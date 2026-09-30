@@ -1732,3 +1732,32 @@ cost it again:
 
     GH_TOKEN=$(gh auth token --user emperormk01) \
       git -c credential.helper='!gh auth git-credential' push origin main
+
+## 28. A version that never moves is worse than no version
+
+`ceraa version` printed `0.1.0` for v0.1.1, and would have printed it for every
+release after. `internal/build.Version` was a `const`, and the release build
+never set it, so the tag named one version and the binary named another. Nothing
+failed: the installer verified checksums, the binary ran, the prompt loaded, and
+the one number that was supposed to identify the build was wrong. A tester caught
+it from the release notes saying `v0.1.1` next to a binary reporting `0.1.0`.
+
+It is a `var` now, set with `-ldflags "-X ceraa/internal/build.Version=$VERSION"`,
+where `VERSION` is the tag. `-X` can only write a string variable, so the change
+from `const` to `var` is the fix, not a stylistic choice.
+
+A plain `go build` from the tree now reports `0.1.0-dev`. That matters: injecting
+a release version into a working build is what let every release claim to be
+0.1.0 in the first place. A development build says what it is.
+
+Two tests guard it. One asserts the version is assignable, which fails to compile
+if it ever becomes a `const` again, because `-X` would silently stop working. The
+other runs the built binary and compares its output to the release tag, so a
+mismatch between a tag and its artifact is a test failure rather than something a
+user reports.
+
+The general lesson is the one the prompt file and this version share: the
+failures in this file that cost real time are the ones that **start cleanly**.
+A wrong constant, a prompt that silently degrades, a signature that returns
+`200` with `101` inside it. Each of those has a test now that asserts the
+agreement rather than the presence of a value.
