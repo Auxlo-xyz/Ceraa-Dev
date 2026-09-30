@@ -5,7 +5,7 @@ Async-first Go coding agent with a durable Telegram bridge.
 ## What it is
 
 - **Shared agent engine:** CLI and Telegram use the same `harness/coordinator.Runner`.
-- **Compact tool interface:** the LLM sees one `run` function plus a compact active-tool catalog; the harness dispatches inner calls through the existing registry while preserving permissions, cancellation, redaction, and durable results.
+- **Native tool definitions:** the LLM sees one definition per registered tool, each a terse contract; usage guidance lives in the system prompt rather than in the descriptions, so the schema stays small.
 - **Durable execution:** sessions, model steps, tool operations, and recovery checkpoints are persisted as JSON.
 - **Concurrent tools:** tool calls from one model response run concurrently with cancellation, permissions, and durable result records.
 - **Telegram bridge:** long polling, no inbound port, strict user/chat allowlist, inline keyboards, callback controls, and a persistent Menu button.
@@ -20,7 +20,8 @@ go build -o bin/ceraa .
 ./bin/ceraa doctor
 ./bin/ceraa start
 ./bin/ceraa version
-./bin/ceraa "list files in ."
+./bin/ceraa chat              # interactive terminal session
+./bin/ceraa ask "list files in ."
 ```
 
 `setup` asks only for the Telegram bot token. Start the service with `ceraa start`, then choose a provider and complete provider/model/API-key setup in Telegram onboarding. Credentials supplied through environment variables are not copied into the config file. `doctor` checks configuration, provider reachability, Telegram connectivity, workspace access, and writable storage.

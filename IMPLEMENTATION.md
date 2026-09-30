@@ -1486,3 +1486,249 @@ It was not run. The concurrency under test is `sync.Map` for owner storage and a
 plain read outside the registration window, and the ordering that mattered is now
 covered by a deterministic test rather than by instrumentation. If it is wanted,
 it belongs on a quiet host, not alongside the thing it is meant to protect.
+
+## 24. A vendor's signed API is a reverse-engineering project wearing a library's clothes
+
+Adding Qoder as a subscription provider started as ordinary auth work and turned
+into the largest single investigation in this file. The auth half completed. The
+inference half is blocked, and the blocker is worth writing down precisely so
+nobody re-derives it.
+
+**What works.** The device-authorization flow is fully proven. Login is a browser
+approval at `https://qoder.com/device/selectAccounts` carrying a PKCE
+`S256` challenge, and the CLI polls `GET /api/v1/deviceToken/poll`. Pending is
+HTTP `404`, not `202` or a JSON body, which is the detail that makes a naive
+client think it failed. Success returns a string `token` in a JSON object. A
+refresh token is issued and stored. `GET /api/v1/userinfo` accepts the bearer and
+returns the account. The client id `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb` is the
+one a working approval presents; the other id in the bundle does not complete a
+login. This is all in `internal/qoderauth` and gated behind `CERAA_LIVE_QODER=1`
+so it never runs in CI.
+
+`CERAA_PROBE_HOME` overrides the test's credential store, so a token obtained for
+a probe survives the test process. Without it the store is a `t.TempDir()` that
+vanishes, and every probe needed a fresh browser approval. The default stays a
+temp dir: a real token must never land in the working tree by accident.
+
+**What does not work.** Inference needs a request signature, and a valid bearer is
+not sufficient. A direct `POST` to
+`/algo/api/v2/service/pro/sse/agent_chat_generation` with a good token, the right
+headers and a body the server parses returns:
+
+    200 text/event-stream
+    data: {"code":"101","message":"Signature invalid"}
+
+The `200` is the SSE channel opening. The `101` is the actual answer. A signature
+is computed per request and the key is compiled into a WebAssembly module.
+
+**The signature is not optional and not per-auth-method.** The request builder
+attaches `.withSignature("auth")` independently of which bearer kind is in play,
+and every `endpoint("inference")` and `endpoint("openapi")` call carries it:
+`models.list`, `webSearch.search`, `chatLike`, `inference.queue.*`,
+`inference.videos.*`, BYOK `check`. There is a second auth type, `.withSignature("sign")`,
+used by `getRegionEndpointsV3` and `codeStatistics.track`, and an unsigned
+`withRawBearerToken()` on `getRegionEndpointsV5`. So the signer is on
+essentially every real call, and swapping a device token for a PAT or a
+service-account key would not avoid it. The bearer kinds are handled separately in
+`applyBearer`; the signature is a different mechanism entirely.
+
+**Where the key lives.** The signer is `qoder_auth_wasm_bg.wasm`, a Rust/wbindgen
+module. Its exports name the roles: `QoderContext` (with
+`qodercontext_prepareRequest`), `ProfileEncryptor`, `credential_storage_encrypt`,
+`credential_storage_decrypt`, `build_httpdns_url`. It is called as
+`signer({endpoint, path, method, authType, body, headers})` and returns
+`{url, headers, body}`, so it rewrites the request rather than only adding a
+header. The signer receives **no key**: `authType` is `"auth"` or `"sign"` and
+nothing else. The key is therefore compiled into the module, which means it
+cannot be recovered black-box from request and response pairs. A black-box
+approach fails here in a way that is not obvious until you try it.
+
+**The same finding, elsewhere in the bundle, is a decoy.** A plain-JS
+`AuthManager.generateSignature` does exist and is exactly
+`HMAC-SHA256(hexDecode(key), message) -> hex`, next to an Aliyun HTTPDNS client
+with a 300000 ms signature expiry. It is the HTTPDNS signature, not the request
+auth. Reading it as the request signer is a dead end that reads as progress.
+
+**Why the module could not be extracted.** `qodercli` is a Bun standalone
+executable. The only raw `\0asm` magic in its 180 MB is the `photon` image
+library, which is not the signer. None of the 3864 zstd blobs is a wasm module
+either. The module is stored in Bun's asset format with a per-file encoding that
+was not decoded. Memory capture, which is the obvious alternative, fails because
+the decompressed module exists for a few milliseconds before compile and GC: a
+partial 10347-byte module was caught once, with its code section unwritten, and
+the complete one was never caught across roughly fifteen attempts over an idle
+TUI, a streaming request and a tight poll at the load moment.
+
+The honest position: extracting the module is a multi-day reverse-engineering
+project on its own, before any crypto work begins. It is the only remaining
+blocker for Qoder inference, and it has not been started properly.
+
+**The pragmatic alternative exists and was not taken.** Qoder fronts models that
+are available first-party with an ordinary API key: Qwen from DashScope, Kimi from
+Moonshot, GLM from z.ai, DeepSeek from its own API. Route A, shelling out to the
+official `qodercli`, also works today with no reverse engineering. Neither was
+adopted, because the owner asked for the direct integration. That is a decision
+to revisit, not a dead end, and it is recorded here so the next person does not
+mistake this section for "Qoder is impossible".
+
+**What was committed anyway.** The auth package, the seventeen-model list read
+from `qodercli --list-models` (which includes routing aliases such as `Auto`, not
+just model names), and the probe support. The provider is registered and
+resolvable; only the signed transport is missing. The 403 is the only thing
+between the current state and a working Qoder call.
+
+## 25. A CLI is a second front end, not a second agent
+
+`ceraa` could take a prompt and print a reply. It could not hold a conversation,
+because `internal/agent.Run` built a runner, ran one turn and exited, and its
+callbacks were `fmt.Print` of a bare `» toolname` line. That is a one-shot
+invocation wearing the name of a CLI.
+
+`ceraa chat` is an interactive REPL in `internal/tui` and `cmd/chat.go`. The
+important decision was what *not* to build. The Telegram bridge already assembles
+a complete agent: coordinator, tool registry, permission manager, memory and
+skill stores, compactor, session store, provider resolution including all five
+subscription transports. `internal/tui/session.go` reuses that assembly rather
+than reimplementing it, so there is one agent and two front ends. A tool that
+exists on only one front end is a tool the other front end walks around, which is
+also why the CLI's risky-command list is a deliberate copy of the bridge's rather
+than an omission.
+
+**The rendering is monochrome on purpose.** `Palette` emits only dim and bold,
+with `NO_COLOR` honoured and a piped destination forced to plain text. Colour
+would encode state the glyphs already carry, and this is read for hours. The
+`Palette` is a value with no state, so two of them cannot disagree about whether
+colour is on.
+
+**A line loop, not a full-screen program.** It works over SSH, it pipes to `less`,
+and every line a run produced stays in the scrollback where it can be copied. A
+full-screen TUI is prettier and works in none of those cases. `ceraa ask` exists
+separately for the one-shot shape, writing to stdout with a plain palette so a
+script can capture it without stripping escapes.
+
+**The renderer is not a race waiting to happen.** The coordinator dispatches
+tools concurrently and the spinner repaints on its own goroutine, so several
+callbacks arrive at once. Every renderer method takes a mutex. The race detector
+could not be used here: `CGO_ENABLED=1 go test -race` needs a C compiler and this
+host has no root for `apt`, so concurrency is covered by a test that drives
+callbacks from eight goroutines and asserts the footer is not interleaved. That
+is weaker than `-race` and is recorded as such rather than described as a race
+test.
+
+**Two bugs the tests and a real terminal found, neither of which was a logic
+error.** `slash` originally returned one bool meaning both "handled" and "end",
+so `/help` fell through to the unknown-command branch and told the user to try
+`/help`. And `/sessions` marked the current session by slice index, so every row
+printed `(current)`. Both are the kind of thing a code review misses and a
+typed command finds.
+
+## 26. The mascot is drawn in the foreground, and getting that wrong looked like incompetence
+
+The CLI banner needed the mascot from `mascot.PNG`. The first attempt was a
+generic rounded face with two dot eyes and a straight mouth, drawn by eye. It
+was not the mascot, and the wink and the lobed cloud are the entire character.
+
+**Measure the image, do not eyeball it.** Flood-filling the black regions
+enclosed by white finds the two features exactly: the open eye at x 190-356,
+y 268-535, a tall oval 167 wide by 268 high, and the wink at x 412-644,
+y 350-448, a wide flat shape 233 wide by 99 high. Both sit at roughly y 400, and
+that shared baseline is what makes the face read as a wink rather than two eyes
+looking around. Half-block characters double the vertical resolution, so fifteen
+rows carry the thirty scanlines the shape needs to stay round.
+
+**The figure and the ground were inverted, and that was the actual bug.** The
+first version drew the cloud as black block characters, filling the shape. The
+PNG is a white cloud on a black field and a terminal is light ink on a dark
+background, so filling the shape made the cloud vanish and left only the two
+voids where the eyes are. It looked like an abomination because it *was* two
+holes in a black slab. Every hand-tuning pass before that was trying to make an
+inverted image legible without noticing the polarity. Drawing the same shape as
+ink fixes it in one step: the cloud is the ink, the eyes are the absence of ink,
+and the terminal rendering matches the source instead of opposing it.
+
+**SVGs are not an option and it is not close.** SVG is resolution-independent
+vector data with no pixel dimensions, so it must be rasterized before anything can
+display it. Every terminal graphics protocol that exists (kitty, iTerm2, sixel,
+WezTerm) accepts raster input only. Rasterizing at startup would mean bundling a
+rasterizer, depending on a kitty-capable terminal, and breaking in tmux, over
+plain SSH and on Windows. Block characters are the portable answer.
+
+**One static face, because a mascot is the same face every time.** Five states
+with a per-state face swap was animation nobody asked for, and it meant five
+drawings to keep in sync with the PNG. `State` remains, because the status line
+and prompt marker use it to report what a run is doing, which is a different job
+from drawing a face.
+
+**A test that measured bytes, and passed on a drawing that was too big.** The
+block glyphs are three-byte UTF-8, so `len()` reported every row three times too
+wide. The width assertion had been green against a mascot that overran the
+terminal. It now counts runes, and the eye test measures the voids rather than
+looking for a glyph, because both features are now absences of ink. Asserting on
+a block character was asserting the old inverted rendering.
+
+Playwright was installed under `/tmp` with its browsers, and the eleven missing
+shared libraries were extracted from Debian packages into a local sysroot,
+because the host has no root for `apt`. That is what rendered and reviewed these
+drawings; four rounds of visual review caught a blank cell, merged eyes, the
+byte-count bug and a genuinely over-wide variant.
+
+## 27. A binary distribution is a file download, and packaging is a product surface
+
+The source repo is private. Someone wanted to try Ceraa anyway.
+
+**The premise had to be corrected first.** Installing a Go binary needs no source:
+`kubectl`, `docker`, `ripgrep`, `go` and `node` all install this way. Source is
+involved only if the tester compiles it themselves. So a public release of
+prebuilt binaries exposes no source, and the only things worth protecting are
+credentials. Verified on the built artifacts: zero source paths, and the system
+prompt is absent because it is read from disk rather than embedded. A Go build
+does leak function names, and no linker flag can prevent it, because the runtime
+needs `.gopclntab` for panic tracebacks and GC stack walks. `scripts/build.sh`
+already documents this rather than implying `-s -w` hides it.
+
+**The system prompt must ship as a file, and its absence is invisible.** Ceraa
+reads `prompt/system.txt` from disk and never embeds it, on purpose: exactly one
+copy, so an edit cannot be silently shadowed by a stale build. `v0.1.0` shipped
+binaries only, so a fresh install fell back to a one-line identity and lost the
+agent's tools guidance, edit rules and verification discipline. It starts
+cleanly and behaves wrongly, which is the worst way to fail, and a tester found
+it from a `ceraa version` warning.
+
+The loader already searches the executable's own directory, so the fix needed no
+rebuild: ship `prompt/system.txt` as a release asset and have `install.sh` place
+it beside the binary, checksummed like everything else. `scripts/release.sh`
+builds the four binaries, stages the prompt, licence and notice and writes
+`SHA256SUMS` together, so the release cannot be assembled forgetting the prompt
+again. Three tests guard it: the shipped prompt must equal the tree copy, the
+resolution order must include the executable's directory, and a missing prompt
+must be reported loudly. The prompt is not documentation and not a secret; it is
+the agent's behaviour, and without it the product does not work.
+
+**A checksum must be matched on the exact filename.** `install.sh` greps
+`" $asset$"` rather than a prefix, because a prefix match would also accept an
+asset named `ceraa-linux-amd64-notreally`.
+
+**The public repo holds four files**: `LICENSE`, `NOTICE`, `README.md`,
+`install.sh`. The release holds four binaries, `system.txt` and `SHA256SUMS`.
+Source, `AGENTS.md`, session tests, TODO and REQUIREMENT stay private.
+
+**`gh` device login needs a TTY, and there is a documented way to run it here.**
+An earlier attempt hand-drove `gh auth login` through a pty and failed, because
+`gh` blocks on a terminal capability query (`ESC]11;?`, the background-colour
+request) that a synthetic pty never answers, and the one-time code never appears.
+`agents-md/git-auth.md` has the answer:
+`setsid -f env GH_BROWSER=true gh auth login --hostname github.com --git-protocol https --web > /tmp/gh-auth-login.log 2>&1`.
+The code is in the log. This is recorded because the failure mode is misleading:
+it looks like a menu the agent failed to answer, and it is not.
+
+OAuth cannot be completed headlessly, and should not be. The device flow
+requires a human at a browser precisely so no agent can self-authorize. A PAT
+pasted into chat lands in the session log, which the device flow avoids.
+
+**The active `gh` account is Auxlo-xyz now, and that is a trap.** Pushing to the
+private repo needs `--user emperormk01` on the token, or the remote 404s because
+the active account cannot see it. This cost a confusing failure once and will
+cost it again:
+
+    GH_TOKEN=$(gh auth token --user emperormk01) \
+      git -c credential.helper='!gh auth git-credential' push origin main
