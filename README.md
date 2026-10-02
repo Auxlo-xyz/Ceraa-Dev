@@ -8,7 +8,7 @@ Async-first Go coding agent with a durable Telegram bridge.
 - **Native tool definitions:** the LLM sees one definition per registered tool, each a terse contract; usage guidance lives in the system prompt rather than in the descriptions, so the schema stays small.
 - **Durable execution:** sessions, model steps, tool operations, and recovery checkpoints are persisted as JSON.
 - **Concurrent tools:** tool calls from one model response run concurrently with cancellation, permissions, and durable result records.
-- **Telegram bridge:** long polling, no inbound port, strict user/chat allowlist, inline keyboards, callback controls, and a persistent Menu button.
+- **Telegram bridge:** long polling, strict user/chat allowlist, inline keyboards, callback controls, a persistent Menu button, and a Mini App served on loopback.
 - **Adaptive workflows:** compact project memory, approval-based skill proposals, evaluation baselines, and durable scheduled jobs.
 - **Cost visibility:** provider usage is tracked by input, output, cached input, cache writes, reasoning, and total tokens. OpenRouter pricing is refreshed daily and stale prices are never used silently.
 - **Providers:** OpenAI-compatible APIs, with no automatic provider or model default; choose a provider during Telegram onboarding.
@@ -514,7 +514,7 @@ Large tool results are written to a file and replaced in the model context with 
 
 ## Docker
 
-The image is a long-polling service, so it does not expose an HTTP port. It includes CA certificates for provider, Telegram, and web-tool HTTPS requests, runs as a non-root user, and keeps runtime state under `/data/ceraa`.
+The image is a long-polling service. Its Mini App listens on loopback only and reaches the internet through a Cloudflare tunnel rather than a published port, so no port is exposed. Set `CERAA_MINIAPP=0` and `CERAA_MINIAPP_TUNNEL=0` to run without it. It includes CA certificates for provider, Telegram, and web-tool HTTPS requests, runs as a non-root user, and keeps runtime state under `/data/ceraa`.
 
 Build the image:
 

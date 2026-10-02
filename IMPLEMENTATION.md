@@ -1855,12 +1855,36 @@ called whenever an address is published, from both the command and the boot path
 
 On-demand opening was then the remaining half of the fault. With the surface off
 after a restart, the button names a tunnel that died with the previous process,
-and the watchdog deliberately refuses to open one unasked. `CERAA_MINIAPP=1` and
-`CERAA_MINIAPP_TUNNEL=1` in `run_ceraa.sh` make the surface come up at every
-boot, which is what finally makes the button reliable.
+and the watchdog deliberately refuses to open one unasked.
 
-That trade is worth stating plainly. Before, opening the surface took a deliberate
-`/web`. Now a port and a tunnel come up unattended at every boot, in front of an
+### The surface is now on unless it is turned off
+
+The last step inverted the default. `Enabled` and `TunnelEnabled` read as explicit
+truthy lists, so a bot token on its own produced no Mini App at all and `/web` was
+the only way in. That is a working surface nobody configures, so both now default
+to on and the recognised values are the ways of saying no:
+
+```go
+switch strings.ToLower(strings.TrimSpace(envs.Get("MINIAPP"))) {
+case "0", "false", "no", "off", "none", "disabled":
+    return false
+default:
+    return true
+}
+```
+
+The comment that stood there said a typo in a variable that opens a port must land
+on closed. That was right for the old default and is deliberately given up here:
+an unrecognised value now opens the port, and the test says so in a case so the
+trade cannot be rediscovered by surprise. `CERAA_MINIAPP=0` with
+`CERAA_MINIAPP_TUNNEL=0` is how a host publishes nothing.
+
+Two things were wrong in the README the moment this changed and had to change with
+it, which is the useful signal: it claimed "no inbound port" in the summary and
+again in the container section. Both now describe loopback-only binding with the
+tunnel as the way out, and name the two variables that stop it.
+
+That trade is worth stating plainly. A port and a tunnel come up unattended at
 agent with `bash` and a credential store. What holds it is loopback-only binding,
 `initData` verified on every request against the bot token, and an exact user-id
 match — none of which changed, and all of which were there when the choice was
