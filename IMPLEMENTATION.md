@@ -1761,3 +1761,180 @@ failures in this file that cost real time are the ones that **start cleanly**.
 A wrong constant, a prompt that silently degrades, a signature that returns
 `200` with `101` inside it. Each of those has a test now that asserts the
 agreement rather than the presence of a value.
+
+## 29. A Mini App that could not open, and a hostname that would not stay put
+
+The Mini App existed and worked in every test. It could not be opened, because
+Telegram hands it a credential the page was not looking in, and once that was
+fixed it still could not be reached, because a quick tunnel mints a new hostname
+every time it starts and the place the hostname was written down does not
+update.
+
+Both faults were silent in the way that costs the most time. The first produced
+a bare `unauthorized` with no application around it and a log line that said
+nothing, by design. The second produced Cloudflare's 1033, which names a hostname
+rather than anything that caused it. Both were found by a person tapping a
+button, not by a test.
+
+### The credential arrives in the fragment, not the query string
+
+Telegram delivers `initData` in the URL fragment:
+
+```
+https://the-surface/?#tgWebAppData=hash=...&user=...
+```
+
+A fragment is never sent to a server, and `location.search` is empty for one. So
+the page found no payload, never set its `Authorization` header, and every call
+behind it was refused — including the navigation that loads the page, which the
+server refused because no credential had been presented. The surface was
+unreachable by the only route that could have supplied the credential.
+
+Both halves of the code were built on the wrong assumption, which is why neither
+looked wrong in review. `index.html` read `location.search` and said so in a
+comment: *"It arrives in the query string because a navigation cannot carry a
+header."* The first clause is a navigation carrying a header; the second is a
+navigation carrying a query string, which Telegram does not do. `identify` said the
+mirror of it: *"The query form exists because the first request is a page
+navigation, and a navigation cannot carry a header the page has not loaded yet."*
+Half of each sentence is right, and the halves that are wrong agree with each
+other, so neither reads as a mistake.
+
+The page now reads the fragment and keeps the query string as a fallback, because
+`/events` genuinely needs it: an `EventSource` cannot set an `Authorization`
+header, so that one request is built by hand.
+
+### The shell has to load before it can prove who is asking
+
+Fixing the page was not enough. `Handler` put authentication outside the mux so
+that no future route could skip it — a deliberate choice, with a test named for
+it — and that meant `/` was refused before the HTML existed to read its own
+credential. Chicken and egg, resolved only by serving the shell without one.
+
+The exemption is decided by asking the mux which pattern matched, not by listing
+paths, so a route added later inherits the check without anyone editing
+`Handler`. Two details of Go's routing had to be handled, and both were wrong in
+the first attempt of the fix:
+
+- The root is reported as `GET /{$}`, not `/`. Comparing against `/` silently
+  matched nothing, which left the shell refused and looked like the fix not
+  working.
+- A path under `/api/` that matches no route falls through to the catch-all.
+  Without a namespace guard it answered `404`, where it had answered `401`, and a
+  probe learns from that which prefixes exist.
+
+`/api/` is therefore refused even on paths that match nothing, which is what it
+did before any of this. `resolveAsset` still rejects absolute paths and `..`, so
+what the exemption exposes is a directory of static files holding no data.
+
+### Why the request that was refused is not logged
+
+```go
+if !errors.Is(err, ErrMissingInitData) {
+    warn("Mini App request refused: " + err.Error())
+}
+```
+
+A missing fragment is not logged, and the surface is on the public internet. Any
+scanner or crawler that finds the tunnel URL would otherwise fill the log. The
+cost is that the single most common failure produces no trace at all, and it is
+the reason this took as long as it did. A forged payload *is* logged, which is how
+verification was confirmed to be running rather than short-circuiting.
+
+### A hostname that changes every start
+
+A quick tunnel is handed a random hostname per start. The surface was on-demand,
+so every restart killed the tunnel, left the menu button naming the dead one, and
+produced 1033 on the next tap. Force-stopping Telegram does not help, because the
+client was correct and the hostname genuinely did not resolve.
+
+BotFather is where a Mini App URL normally lives, and it is the wrong home for
+this one: it is a static field with no way to be told the new value. The menu
+button is the one surface Telegram lets the bot rewrite, so `setChatMenuButton` is
+called whenever an address is published, from both the command and the boot path.
+
+On-demand opening was then the remaining half of the fault. With the surface off
+after a restart, the button names a tunnel that died with the previous process,
+and the watchdog deliberately refuses to open one unasked. `CERAA_MINIAPP=1` and
+`CERAA_MINIAPP_TUNNEL=1` in `run_ceraa.sh` make the surface come up at every
+boot, which is what finally makes the button reliable.
+
+That trade is worth stating plainly. Before, opening the surface took a deliberate
+`/web`. Now a port and a tunnel come up unattended at every boot, in front of an
+agent with `bash` and a credential store. What holds it is loopback-only binding,
+`initData` verified on every request against the bot token, and an exact user-id
+match — none of which changed, and all of which were there when the choice was
+made.
+
+### StartTunnel was a trap, and it is still there
+
+The watchdog needed to know a client had died, and nothing could tell it. `done`
+closes when the child is reaped, but nothing exposed that, and `StartTunnel`
+answered with a recorded origin whenever a tunnel existed:
+
+```go
+if s.tunnel != nil {
+    return s.tunnel.Origin(), nil
+}
+```
+
+So a dead tunnel keeps handing back a hostname that resolves nowhere. Anything
+that trusted `TunnelAddress()` was advertising a corpse with no error anywhere.
+
+`Tunnel.Gone()` reports the state, `Server.TunnelGone()` is the cheap predicate,
+and `EnsureTunnel()` returns an origin only if something is still serving it.
+`StartTunnel` is deliberately unchanged — other callers depend on it, and the new
+test states its behaviour as a fact rather than pretending otherwise, skipping if
+that ever changes.
+
+The watchdog itself ticks every two minutes, replaces a dead client, and moves
+the button if the origin moved. It does not message the chat: a repair that sent
+a message every few minutes would be worse than the fault it fixes.
+
+### The race that was introduced doing it
+
+The first version passed the published address as a `*string` to a goroutine with
+no lock, while the command path wrote it from its own. That is a data race, not a
+stale value, and it would have shown up as the watchdog republishing the button
+forever — a quieter version of the fault it exists to repair. The state is
+package level behind `miniAppPublishedOrigin` and `noteMiniAppPublished`, guarded
+by the same mutex that makes "exactly one surface" true across both paths that
+can open one. Confirmed with `go test -race`.
+
+### A gap that is still open
+
+`handleWebShare` routes both branches through `publishMiniAppAddress`, and the
+tests cover that helper rather than the routing. Reverting the call in
+`commands.go` leaves the suite green; that was checked rather than assumed.
+Closing it needs a `miniAppSurface` interface, because there is no way to
+construct a `*miniapp.Server` carrying a tunnel address from another package.
+Worth more than the churn it looks like, and not yet done.
+
+### Two tests that fail only because the bot is running
+
+`TestStartTunnelReportsWhyThereIsNoClient` and
+`TestStartTunnelRefusesAfterTheSurfaceIsClosed` bind `127.0.0.1:8787`, which is
+`listenAddress` — the same port the running surface holds. They fail identically
+on a clean tree, so they are not caused by anything here, but they do mean the
+package cannot be tested while the bot is up. Giving those two an ephemeral port
+would fix it.
+
+### What was considered and rejected
+
+**A named tunnel** with a stable hostname, `ceraa.example.com`. The correct answer
+if this becomes a surface someone relies on daily, and rejected only because it
+needs a Cloudflare account and a domain. The watchdog makes a changing hostname
+survivable; it does not stop it changing.
+
+**Enumerating the public paths** in `Handler` instead of matching the pattern.
+Simpler to read, and it is the arrangement that lets a route added later sit
+outside the check without anybody noticing, which is the failure the original
+design was written to prevent.
+
+**Serving the assets from the process.** The shell is on disk so the UI can be
+edited without a rebuild, and `build.sh` asserts there is no `//go:embed`
+anywhere in the tree so the system prompt is absent from both plain and stripped
+builds. Embedding the HTML would have satisfied one of those and broken the other.
+
+**Repairing the button from the chat.** Asking the user to re-run `/web` whenever
+the tunnel moved was simpler, and it is the failure this whole section is about.
