@@ -50,11 +50,11 @@ decision, not a slip.
 5. **Both schemes are real.** Every colour is a token so
    `prefers-color-scheme: light` needs no branch below line 53.
 6. **Reduced motion is honoured.** There are two `@media (prefers-reduced-motion:
-   reduce)` blocks: 407-414 for the shimmer and 688-695 for everything. A new
+   reduce)` blocks: 425-437 for the shimmer and the running glyph, and 710-718 for everything else. A universal `*` rule does not reliably reach a `::after` pseudo-element's animation, so a pulse drawn through one has to be named explicitly. A new
    animation has to be neutralized in both or in the global one.
 7. **Focus and disabled are explicit.** `:focus-visible` (58) and
    `button:disabled` (61) are global so no control misses them.
-8. **The status pill and the mascot are one thing.** `state()` (1362) writes one
+8. **The status pill and the mascot are one thing.** `state()` (1384) writes one
    `data-state` to both `#state` and `#face` from the `PHASE` map (993). Do not set
    either independently.
 9. **Declaration order matters at the top of the script.** The element lookups
@@ -93,7 +93,7 @@ Selectors are exact.
 | Scroll container | `#open` | 192 | Direct children rise in (`#open > *`, 666). |
 | Empty state | `.empty-center` | 210 | Hidden once a `.msg` or `h2` exists (`:has`, 201). |
 | Idle dashes | `.idle-mark i` | 217 | Three `<i>`; the 2nd is offset. |
-| Assistant message | `.msg` / `.msg .body` | 229/230 | No fill. Markdown-rendered. |
+| Assistant message | `.msg` / `.msg .body` | 230 | No fill. Markdown-rendered. |
 | **User message** | `.msg.user .body` | 238 | The only fill (`--fill`); radius `min(50%, calc(var(--s) * 12))`. |
 | Session heading | `#open h2` | — | Fades in. |
 | Stats row | `#stats` | 221 | `.k` label / `.v` value. |
@@ -104,32 +104,33 @@ margin-only; no element is introduced by them.
 
 ### Tool call (a "step") — collapsible
 
-Built by `toolCard()` (1088) so replay and live events are identical. Output is
-collapsed by default and opened by `toggleTool()` (1003).
+Built by `toolCard()` (1110) so replay and live events are identical. Output is
+collapsed by default and opened by `toggleTool()` (1025).
 
 | Part | Selector | Line | Notes |
 |---|---|---|---|
 | Card | `.tool` | 249 | `data-s="running|done|error"`, `data-open="true|false"`. |
 | Node | `.tool-node` | 277 | 15px circle; masks the rail behind it. |
 | Running node | `.tool[data-s="running"] .tool-node` | 286 | Becomes a `>_` glyph, `breathe` pulse. |
-| Rail | `.tool:has(+ .tool)::after` | 304 | 1px connector to the next step. |
-| Head / name / state | `.tool-head` / `.tool-name` / `.tool-state` | 308/315/336 | `::before` is the state dot. |
-| Running name shimmer | `.tool[data-s="running"] .tool-name` | 320 | `background-clip: text` sweep. |
-| Chevron | `.tool-chevron` | 346 | `display:block` only with `.has-out`; rotates 180° when open. |
-| Output | `.tool-out` | 353 | `pre`, `textContent` only, top hairline, `max-height: 22em`. |
+| Running glyph colour | `.tool[data-s="running"] .tool-node::after` | 292 | `color: var(--text)`, not a literal — the node has no fill, so white-on-white hid it in light. |
+| Rail | `.tool:has(+ .tool)::after` | 306 | 1px connector to the next step. |
+| Head / name / state | `.tool-head` / `.tool-name` / `.tool-state` | 347 | `::before` is the state dot. |
+| Running name shimmer | `.tool[data-s="running"] .tool-name` | 322 | `background-clip: text` sweep. |
+| Chevron | `.tool-chevron` | 357 | `display:block` only with `.has-out`; rotates 180° when open. |
+| Output | `.tool-out` | 364 | `pre`, `textContent` only, top hairline, `max-height: 22em`. |
 | Collapsing / expanding | `.tool-out.collapsing` / `.expanding` | 365 | Holds `display:block !important` during the height animation. |
-| Inline error | `.tool-line` | 369 | |
+| Inline error | `.tool-line` | 380 | |
 
 `.tool.has-out .tool-head` (306-309) makes the head a real control: `role`,
-`tabindex`, `aria-expanded` and a `title` are set in `setToolOut()` (1137), and
+`tabindex`, `aria-expanded` and a `title` are set in `setToolOut()` (1159), and
 `toolCard()` wires click plus Enter/Space.
 
 ### Thinking
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Indicator | `.thinking` | 373 | |
-| Shimmer text | `.thinking-text` / `.thinking span` | 379 | Sweep across the label. Built by `thinkingShow()` (1512). |
+| Indicator | `.thinking` | 384 | |
+| Shimmer text | `.thinking-text` / `.thinking span` | 390 | Sweep across the label. Built by `thinkingShow()` (1534). |
 
 The three `<i>` dots are still styled but `.thinking i { display: none }` (376) —
 the indicator is the shimmer text, not dots.
@@ -138,8 +139,8 @@ the indicator is the shimmer text, not dots.
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Card | `.ask` | 621 | Amber left edge only. |
-| Row / buttons | `.ask-row` / `.ask-btn` | 627/628 | Buttons render runtime choices. |
+| Card | `.ask` | 643 | Amber left edge only. |
+| Row / buttons | `.ask-row` / `.ask-btn` | 650 | Buttons render runtime choices. |
 
 ### Markdown bodies
 
@@ -152,14 +153,14 @@ quote `.mq`, rule `.mhr`, plus `a`, `code`, `pre`, `ul/ol/li`,
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Wrapper | `#composer-wrap` | 450 | Positions the scroll button above the bar. |
-| Scroll button | `#scroll-bottom` | 455 | `data-visible="true|false"`; 32px pill, eases the scroll in `scrollToLatest()` (1424). |
-| Bar | `#composer` | 494 | Hairline border, pill radius. |
-| Input | `#prompt` | 502 | `textarea rows=1`, auto-grows. |
-| Send | `#send` | 508 | Disabled when empty or a run is in flight (`syncSend()`, 1372). |
-| Stop | `#stop` | 517 | Shown only while running. |
+| Wrapper | `#composer-wrap` | 472 | Positions the scroll button above the bar. |
+| Scroll button | `#scroll-bottom` | 477 | `data-visible="true|false"`; 32px pill, eases the scroll in `scrollToLatest()` (1446). |
+| Bar | `#composer` | 516 | Hairline border, pill radius. |
+| Input | `#prompt` | 524 | `textarea rows=1`, auto-grows. |
+| Send | `#send` | 530 | Disabled when empty or a run is in flight (`syncSend()`, 1372). |
+| Stop | `#stop` | 539 | Shown only while running. |
 
-`updateScrollBtn()` (1417) decides visibility: it shows only when the transcript
+`updateScrollBtn()` (1439) decides visibility: it shows only when the transcript
 is scrollable by more than 40px **and** the reader is not already at the bottom,
 so it never appears over a conversation that fits.
 
@@ -167,14 +168,14 @@ so it never appears over a conversation that fits.
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Panel | `#panel` | 530 | Takes the screen rather than floating. |
-| Head | `.panel-head` | 539 | Holds the title and the top close button. |
+| Panel | `#panel` | 552 | Takes the screen rather than floating. |
+| Head | `.panel-head` | 561 | Holds the title and the top close button. |
 | Top close | `#panel-close-top` | 732 (markup) | Also closes on Escape. |
-| Primary button | `.ask-btn.primary` | 589 | Accent-filled Save. |
-| Field row | `.field` | 548 | `input[type=text]` and `[type=password]` at 550. |
-| Toggle | `.switch` / `.switch-track` | 568/572 | `auto_compaction`; the checkbox is visually hidden. |
-| Status message | `#panel-msg` | 593 | Auto-clears after 3.5s. |
-| Secret list | `#secret-list` | 602 | Delete button rules at 612-617. |
+| Primary button | `.ask-btn.primary` | 611 | Accent-filled Save. |
+| Field row | `.field` | 570 | `input[type=text]` and `[type=password]` at 550. |
+| Toggle | `.switch` / `.switch-track` | 594 | `auto_compaction`; the checkbox is visually hidden. |
+| Status message | `#panel-msg` | 615 | Auto-clears after 3.5s. |
+| Secret list | `#secret-list` | 624 | Delete button rules at 612-617. |
 
 ## The two state machines
 
@@ -198,7 +199,7 @@ change if a new status appears.
 
 ## The showcase fallback
 
-`renderShowcase()` (1228) builds a hardcoded transcript and is called when there
+`renderShowcase()` (1250) builds a hardcoded transcript and is called when there
 are no sessions, when `/api/sessions` fails, and when the page is opened without
 `initData`. It exists so the surface can be exercised without a server.
 
@@ -212,17 +213,27 @@ the only places to change.
 
 | Keyframe | Line | Used by |
 |---|---|---|
-| `textShimmer` | 399 | Running tool name, thinking text. |
-| `rise` | 652 | Entrance for `#open > *` and the panel body. |
-| `fadeIn` | 656 | Headings, stats, the panel. |
-| `breathe` | 657 | Status dot, live dot, idle dash, `>_` glyph. |
-| `bob` | 661 | Mascot. |
+| `textShimmer` | 417 | Running tool name, thinking text. |
+| `rise` | 674 | Entrance for `#open > *` and the panel body. |
+| `fadeIn` | 678 | Headings, stats, the panel. |
+| `breathe` | 679 | Status dot, live dot, idle dash, `>_` glyph. |
+| `bob` | 683 | Mascot. |
 
 Transitions are declared inline on the elements that need them (e.g. `.icon` at
 86, `.tool-out` at 353, `#scroll-bottom` at 455).
 
-Two reduced-motion blocks: 407-414 kills the shimmer and restores
-`-webkit-text-fill-color`, and 688-695 kills every transition and animation.
+Two reduced-motion blocks: 425-437 stops the shimmer and the `>_` glyph and
+restores `-webkit-text-fill-color`, and 710-718 kills every transition and
+animation. The glyph is named explicitly rather than left to the universal
+selector in the second block, because that selector does not reach a
+`::after` pseudo-element's animation — measured, not assumed.
+
+### Feature-query guard
+
+Both shimmer gradients (`@supports (color: color-mix(...))`) are opt-in. They
+also set `-webkit-text-fill-color: transparent`, which hides text outright if
+the gradient is dropped as invalid, so a client without `color-mix` gets plain
+`var(--text)` instead of no text at all.
 
 ## Precise edit recipes
 
@@ -241,20 +252,20 @@ differ in light, in the light block (38-53). Never a raw value in a rule.
 **Change the status pill or its dot.** `#state` (110) and `#state::before` (118);
 per-state colours 122-126.
 
-**Change the thinking indicator.** `.thinking-text` (379) and `@keyframes
+**Change the thinking indicator.** `.thinking-text` (390) and `@keyframes
 textShimmer` (399). Both are neutralized again at 407-414.
 
 **Change the tool rail.** `.tool:has(+ .tool)::after` (302); the node that masks
 it is `.tool-node` (277). The running node is a different shape at 286, so the
 rail and the `>_` glyph do not share a centre — check both if you move either.
 
-**Change the collapse animation.** `toggleTool()` (1003) drives it; the timing
+**Change the collapse animation.** `toggleTool()` (1025) drives it; the timing
 constants are the `270` values and `.tool-out`'s transition at 353.
 
-**Add a new message role.** Add a class in `renderSession()` (1184) and give it a
+**Add a new message role.** Add a class in `renderSession()` (1206) and give it a
 rule. Keep the no-fill rule unless it is the user's own message.
 
-**Change send/stop enable logic.** `syncSend()` (1372) and `streaming(on)` (1376).
+**Change send/stop enable logic.** `syncSend()` (1394) and `streaming(on)` (1376).
 
 ## What this file does not cover
 
