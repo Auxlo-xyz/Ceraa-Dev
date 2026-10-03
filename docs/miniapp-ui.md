@@ -1,14 +1,13 @@
 # Mini App UI: element reference
 
 Everything visual in the Telegram Mini App lives in one file,
-[`miniapp/index.html`](../miniapp/index.html): markup lines 504-553, the stylesheet
-lines 8-502, and the script lines 555-1489. There is no framework, no build step
-for the page, and no component library. An edit is a text edit.
+[`miniapp/index.html`](../miniapp/index.html): markup, stylesheet and script,
+with no framework and no component library. An edit is a text edit.
 
 This document and its machine-readable companion
-[`miniapp-elements.json`](miniapp-elements.json) are a map of that file so an edit
-can be made precisely without running it. The JSON is generated; this prose is
-the part you read first.
+[`miniapp-elements.json`](miniapp-elements.json) are a map of that file so an
+edit can be made precisely without running it. The JSON is generated; this prose
+is the part you read first.
 
 - Line numbers are 1-based against the file **as of the last regeneration** and
   are correct to the byte. If you edit the page, re-run
@@ -30,10 +29,6 @@ creates at runtime. It needs only Python 3 and the file.
 
 The `rendered` section is captured separately, from a running surface in
 headless Chrome, and folded in when `MINIAPP_COMPUTED` points at that capture.
-It is the only part that records what the browser actually resolved — the
-user bubble at `rgb(31, 31, 31)` with radius `min(50%, 48px)`, the mascot at
-26px, a tool node at 15px — which is the fastest way to tell what a rule
-resolved to without a browser to hand.
 
 ## The rules that decide any new edit
 
@@ -48,23 +43,29 @@ decision, not a slip.
    (`.msg.user .body`, `--fill`). Assistant text, tool cards, and results have no
    background and no box. Stacked grey panels are what this design removed; do not
    reintroduce one per message.
-3. **Hairlines for structure.** `#line` (a 1px rule) draws rails, node outlines,
+3. **Hairlines for structure.** `--line` (a 1px rule) draws rails, node outlines,
    and top borders. Fills are reserved for the one user bubble.
 4. **Accent is scarce.** `--accent` marks the live/running/active state only:
    the run node, the send icon, the focus ring. It is not decoration.
 5. **Both schemes are real.** Every colour is a token so
    `prefers-color-scheme: light` needs no branch below line 53.
-6. **Reduced motion is honoured.** The `@media (prefers-reduced-motion: reduce)`
-   block (484-492) must keep neutralizing new animation.
+6. **Reduced motion is honoured.** There are two `@media (prefers-reduced-motion:
+   reduce)` blocks: 407-414 for the shimmer and 688-695 for everything. A new
+   animation has to be neutralized in both or in the global one.
 7. **Focus and disabled are explicit.** `:focus-visible` (58) and
    `button:disabled` (61) are global so no control misses them.
-8. **The status pill and the mascot are one thing.** `state()` (908) writes one
-   `data-state` to both `#state` and `#face` from the `PHASE` map (898). Do not set
+8. **The status pill and the mascot are one thing.** `state()` (1362) writes one
+   `data-state` to both `#state` and `#face` from the `PHASE` map (993). Do not set
    either independently.
+9. **Declaration order matters at the top of the script.** The element lookups
+   (`stateEl`, `faceEl`, `promptEl`, `sendEl`, `stopEl`) and the `PHASE` map sit
+   near `TOOL_WORD` because `renderShowcase()` runs during the session-list fetch,
+   long before the turn machinery. A `var` read before its assignment is
+   `undefined`, and `state()` would throw.
 
 ## Elements by region
 
-Selectors are exact. "Box" is the measured size at a 430px viewport.
+Selectors are exact.
 
 ### Chrome / top bar
 
@@ -89,120 +90,171 @@ Selectors are exact. "Box" is the measured size at a 430px viewport.
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Scroll container | `#open` | 192 | Direct children rise in (`#open > *`, 462). |
+| Scroll container | `#open` | 192 | Direct children rise in (`#open > *`, 666). |
 | Empty state | `.empty-center` | 210 | Hidden once a `.msg` or `h2` exists (`:has`, 201). |
 | Idle dashes | `.idle-mark i` | 217 | Three `<i>`; the 2nd is offset. |
-| Assistant message | `.msg` + `.msg .body` | 229/230 | No fill. Markdown-rendered. |
-| **User message** | `.msg.user .body` | 239 | The only fill (`--fill`); radius `min(50%, 48px)`. |
+| Assistant message | `.msg` / `.msg .body` | 229/230 | No fill. Markdown-rendered. |
+| **User message** | `.msg.user .body` | 238 | The only fill (`--fill`); radius `min(50%, calc(var(--s) * 12))`. |
 | Session heading | `#open h2` | — | Fades in. |
 | Stats row | `#stats` | 221 | `.k` label / `.v` value. |
 
-### Tool call (a "step")
+The spacing rules between a step and the text that follows it are 253-275
+(`.tool + .msg`, `.tool + .ask`, `.msg .body + .tool` and friends). They are
+margin-only; no element is introduced by them.
 
-Built by `toolCard()` (767) so replay and live events are identical.
+### Tool call (a "step") — collapsible
+
+Built by `toolCard()` (1088) so replay and live events are identical. Output is
+collapsed by default and opened by `toggleTool()` (1003).
 
 | Part | Selector | Line | Notes |
 |---|---|---|---|
-| Card | `.tool` | 250 | `data-s="running|done|error"`. |
-| Node | `.tool-node` | 255 | 15px circle; masks the rail behind it. |
-| Rail | `.tool:has(+ .tool)::after` | 272 | 1px connector to the next step. |
-| Head / name / state | `.tool-head` / `.tool-name` / `.tool-state` | 276/277/281 | `::before` is the state dot. |
-| Output | `.tool-out` | 291 | `pre`, `textContent` only, top hairline, `max-height`. |
-| Inline error | `.tool-line` | 300 | |
+| Card | `.tool` | 249 | `data-s="running|done|error"`, `data-open="true|false"`. |
+| Node | `.tool-node` | 277 | 15px circle; masks the rail behind it. |
+| Running node | `.tool[data-s="running"] .tool-node` | 286 | Becomes a `>_` glyph, `breathe` pulse. |
+| Rail | `.tool:has(+ .tool)::after` | 304 | 1px connector to the next step. |
+| Head / name / state | `.tool-head` / `.tool-name` / `.tool-state` | 308/315/336 | `::before` is the state dot. |
+| Running name shimmer | `.tool[data-s="running"] .tool-name` | 320 | `background-clip: text` sweep. |
+| Chevron | `.tool-chevron` | 346 | `display:block` only with `.has-out`; rotates 180° when open. |
+| Output | `.tool-out` | 353 | `pre`, `textContent` only, top hairline, `max-height: 22em`. |
+| Collapsing / expanding | `.tool-out.collapsing` / `.expanding` | 365 | Holds `display:block !important` during the height animation. |
+| Inline error | `.tool-line` | 369 | |
+
+`.tool.has-out .tool-head` (306-309) makes the head a real control: `role`,
+`tabindex`, `aria-expanded` and a `title` are set in `setToolOut()` (1137), and
+`toolCard()` wires click plus Enter/Space.
 
 ### Thinking
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Dots | `.thinking` | 305 | Three `<i>` staggered, plus a `<span>` label. |
+| Indicator | `.thinking` | 373 | |
+| Shimmer text | `.thinking-text` / `.thinking span` | 379 | Sweep across the label. Built by `thinkingShow()` (1512). |
+
+The three `<i>` dots are still styled but `.thinking i { display: none }` (376) —
+the indicator is the shimmer text, not dots.
 
 ### Ask / permission card
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Card | `.ask` | 417 | Amber left edge only. |
-| Row / buttons | `.ask-row` / `.ask-btn` | 423/424 | Buttons render runtime choices. |
+| Card | `.ask` | 621 | Amber left edge only. |
+| Row / buttons | `.ask-row` / `.ask-btn` | 627/628 | Buttons render runtime choices. |
 
 ### Markdown bodies
 
-`.msg .body` is filled by `md()`. Its element classes: headings `.mh1`-`.mh4`
-(335-337), quote `.mq` (338), rule `.mhr` (346), plus `a`, `code`, `pre`,
-`ul/ol/li`, `table/th/td` (321-345). These are produced as HTML strings and
-injected via `innerHTML`; tool results are never parsed, always `textContent`.
+`.msg .body` is filled by `md()`. Its element classes: headings `.mh1`-`.mh4`,
+quote `.mq`, rule `.mhr`, plus `a`, `code`, `pre`, `ul/ol/li`,
+`table/th/td` (411-449). These are produced as HTML strings and injected via
+`innerHTML`; tool results are never parsed, always `textContent`.
 
-### Composer
+### Composer and scroll-to-bottom
 
 | Element | Selector | Line | Notes |
 |---|---|---|---|
-| Bar | `#composer` | 351 | Hairline top; pill radius. |
-| Input | `#prompt` | 359 | `textarea rows=1`, auto-grows; `#prompt:focus` at 364. |
-| Send | `#send` | 365 | Disabled when empty or a run is in flight (`syncSend`, 918). |
-| Stop | `#stop` | 374 | Shown only while running; `hidden` otherwise (382). |
+| Wrapper | `#composer-wrap` | 450 | Positions the scroll button above the bar. |
+| Scroll button | `#scroll-bottom` | 455 | `data-visible="true|false"`; 32px pill, eases the scroll in `scrollToLatest()` (1424). |
+| Bar | `#composer` | 494 | Hairline border, pill radius. |
+| Input | `#prompt` | 502 | `textarea rows=1`, auto-grows. |
+| Send | `#send` | 508 | Disabled when empty or a run is in flight (`syncSend()`, 1372). |
+| Stop | `#stop` | 517 | Shown only while running. |
+
+`updateScrollBtn()` (1417) decides visibility: it shows only when the transcript
+is scrollable by more than 40px **and** the reader is not already at the bottom,
+so it never appears over a conversation that fits.
 
 ### Settings panel
 
-`#panel` (387), `#panel > div` (394), heading, `.field` rows (397),
-`.field input[type=text]` (399), `.panel-row` (406), `#panel-msg` (407),
-`#secret-list` (408), secrets inputs (536-538).
+| Element | Selector | Line | Notes |
+|---|---|---|---|
+| Panel | `#panel` | 530 | Takes the screen rather than floating. |
+| Head | `.panel-head` | 539 | Holds the title and the top close button. |
+| Top close | `#panel-close-top` | 732 (markup) | Also closes on Escape. |
+| Primary button | `.ask-btn.primary` | 589 | Accent-filled Save. |
+| Field row | `.field` | 548 | `input[type=text]` and `[type=password]` at 550. |
+| Toggle | `.switch` / `.switch-track` | 568/572 | `auto_compaction`; the checkbox is visually hidden. |
+| Status message | `#panel-msg` | 593 | Auto-clears after 3.5s. |
+| Secret list | `#secret-list` | 602 | Delete button rules at 612-617. |
 
 ## The two state machines
 
 Both are attribute-driven so CSS owns the appearance.
 
-**Run state.** `state(text)` (908) looks `text` up in `PHASE` (898) and writes
+**Run state.** `state(text)` (1362) looks `text` up in `PHASE` (993) and writes
 the result to both `#state` and `#face` as `data-state`. Any unmapped non-empty
-string is a failure (`error`). Vocabulary: `idle`, `thinking`, `working`,
-`asking`, `done`, `error`. Mascot poses per state are at 143-147; pill colours
-at 122-126.
+string is a failure (`error`) — so a label that is not a `PHASE` key paints the
+error mascot. Vocabulary: `idle`, `thinking`, `working`, `asking`, `done`,
+`error`. Mascot poses per state are at 143-147; pill colours at 122-126.
 
-**Tool state.** `setToolState(card, status)` (781) folds the server status into
+**Tool state.** `setToolState(card, status)` (1125) folds the server status into
 one of three `data-s` values — `running`, `done`, `error` — and writes a human
-word from `TOOL_WORD` (759: `pending→waiting`, `running→running`,
+word from `TOOL_WORD` (978: `pending→waiting`, `running→running`,
 `completed→done`, `canceled→cancelled`, `cancel_requested→stopping`). Node and
-label colours are at 264-290.
+label colours are at 286-303 and 337-340.
 
 The server's own `OperationStatus` vocabulary is broader than what CSS renders;
 `setToolState` is the single place that folds it, so it is the only thing to
 change if a new status appears.
 
+## The showcase fallback
+
+`renderShowcase()` (1228) builds a hardcoded transcript and is called when there
+are no sessions, when `/api/sessions` fails, and when the page is opened without
+`initData`. It exists so the surface can be exercised without a server.
+
+**It is also a masking risk.** Any of those three conditions renders a
+fabricated conversation — fake tool output, fake permission buttons — instead of
+an error, so a broken or unauthorised surface looks like data. If that trade is
+not wanted, the three `renderShowcase()` call sites (1304, 1313, 1316, 1319) are
+the only places to change.
+
 ## Motion
 
-Keyframes: `rise` (448, entrance), `fadeIn` (452, headings/stats), `breathe`
-(453, status dot), `bob` (457, mascot + thinking dots). All are neutralized by
-the reduced-motion block (484-491). Transitions are declared inline on the
-elements that need them (e.g. `.icon`, 86).
+| Keyframe | Line | Used by |
+|---|---|---|
+| `textShimmer` | 399 | Running tool name, thinking text. |
+| `rise` | 652 | Entrance for `#open > *` and the panel body. |
+| `fadeIn` | 656 | Headings, stats, the panel. |
+| `breathe` | 657 | Status dot, live dot, idle dash, `>_` glyph. |
+| `bob` | 661 | Mascot. |
+
+Transitions are declared inline on the elements that need them (e.g. `.icon` at
+86, `.tool-out` at 353, `#scroll-bottom` at 455).
+
+Two reduced-motion blocks: 407-414 kills the shimmer and restores
+`-webkit-text-fill-color`, and 688-695 kills every transition and animation.
 
 ## Precise edit recipes
 
-These are the edits most likely to be wanted, with exact anchors. Line numbers
-are for the current file.
+Exact anchors for the edits most likely to be wanted.
 
-**Change the user's bubble shape or fill.** Only `.msg.user .body` (239).
+**Change the user's bubble shape or fill.** Only `.msg.user .body` (238).
 `background` is `--fill`; `border-radius` is `min(50%, calc(var(--s) * 12))`.
 Raising the `* 12` raises the ceiling; the `50%` keeps one-line bubbles pill.
 
 **Change a colour anywhere.** Edit the token in `:root` (12-35) and, if it should
 differ in light, in the light block (38-53). Never a raw value in a rule.
 
-**Change the mascot size or corner.** `#face` (136): `width/height`, `border-radius`
-(currently 7px), `overflow:hidden`.
+**Change the mascot size or corner.** `#face` (136): `width/height`,
+`border-radius` (currently 7px), `overflow:hidden`.
 
 **Change the status pill or its dot.** `#state` (110) and `#state::before` (118);
 per-state colours 122-126.
 
-**Change the thinking dots.** `.thinking i` (310) and their `:nth-child` delays
-(314-315); the shared `bob` keyframe is at 457.
+**Change the thinking indicator.** `.thinking-text` (379) and `@keyframes
+textShimmer` (399). Both are neutralized again at 407-414.
 
-**Change the tool rail.** `.tool:has(+ .tool)::after` (272); the node that masks
-it is `.tool-node` (255).
+**Change the tool rail.** `.tool:has(+ .tool)::after` (302); the node that masks
+it is `.tool-node` (277). The running node is a different shape at 286, so the
+rail and the `>_` glyph do not share a centre — check both if you move either.
 
-**Add a new message role.** Add a class in `renderSession` (`el("div", "msg" ...)`,
-line 850) and give it a rule. Keep the no-fill rule unless it is the user's own
-message.
+**Change the collapse animation.** `toggleTool()` (1003) drives it; the timing
+constants are the `270` values and `.tool-out`'s transition at 353.
 
-**Change send/stop enable logic.** `syncSend()` (918) and `streaming(on)` (922);
-the markup swaps via the `hidden` attribute on `#stop` (382) and `disabled` on
-`#send`.
+**Add a new message role.** Add a class in `renderSession()` (1184) and give it a
+rule. Keep the no-fill rule unless it is the user's own message.
+
+**Change send/stop enable logic.** `syncSend()` (1372) and `streaming(on)` (1376).
 
 ## What this file does not cover
 
