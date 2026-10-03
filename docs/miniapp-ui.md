@@ -16,6 +16,11 @@ is the part you read first.
   line, the runtime elements the script builds, the two state machines, and a
   `rendered` block of measured computed styles from a real browser.
 
+If you are here to make one specific change: read "The rules that decide any new
+edit" (what you must not break), find the element in "Elements by region", then
+use "Precise edit recipes". "Failure modes already paid for" is the list of
+things that shipped broken here, and "Verifying a change" is how each was caught.
+
 ## How to regenerate
 
 ```
@@ -29,6 +34,121 @@ creates at runtime. It needs only Python 3 and the file.
 
 The `rendered` section is captured separately, from a running surface in
 headless Chrome, and folded in when `MINIAPP_COMPUTED` points at that capture.
+
+## Runtime contract
+
+What the page talks to, and what arrives. None of this is visible in the markup,
+and guessing at it is how a UI change ends up wired to an event that never fires.
+
+Authentication: Telegram puts the credential in the URL fragment, which a browser
+never sends, so the shell (`GET /{$}`) is the one route reachable without one.
+Every other call carries `Authorization: tma <initData>`. `/events` is the
+exception — an `EventSource` cannot set a header, so it takes `?initData=`.
+
+Routes (`internal/miniapp/server.go`):
+
+| Route | Used for |
+|---|---|
+| `GET /{$}` | The shell. Unauthenticated by necessity. |
+| `GET /api/sessions` | The session list; empty result falls back to the showcase. |
+| `GET /api/sessions/{id}` | One session's transcript and stats. |
+| `POST /prompt` | Start a run. `409` means one is already going. |
+| `POST /api/sessions/{id}/cancel` | Stop. `409` means it already finished, which is the outcome the button wanted. |
+| `POST /api/permission`, `POST /api/answer` | Answer a card. |
+| `GET`/`POST /api/settings` | Settings read and write. |
+| `GET /api/secrets`, `PUT`/`DELETE /api/secrets/{name}` | Stored secrets. |
+| `GET /events` | Server-sent events. Falls back to `/api/events?wait=20000` polling if no `hello` arrives in 2.5s. |
+
+Event payloads, as published in `internal/telegram/agent-bridge.go`:
+
+| Event | Data |
+|---|---|
+| `permission` | `tool`, `args`, `request_id` |
+| `question` | `request_id`, `header`, `question`, `options`, `free_form` |
+| `content` | `delta` |
+| `thinking` | `delta` — the reasoning, streamed separately from content |
+| `tool_start` | `call_id`, `tool`, `args` |
+| `tool_end` | `call_id`, `tool`, `label`, `status`, `outcome` |
+| `complete` | `text` |
+| `error` | `message` |
+| `stale` | — (the buffer aged out; re-read the session) |
+
+Two contract details that constrain the UI:
+
+- `tool_start`/`tool_end` are paired by **`call_id`, never by tool name**. Two
+  consecutive calls of the same tool would otherwise both land on one card.
+- `args` is in the payload and is **deliberately not rendered**. Arguments arrive
+  as a `map`, so default formatting emits `map[...]` and a `content` field would
+  dump a whole file into the chat. This is a project-wide rule, not a UI one.
+
+Tool status is folded to exactly three values by `setToolState()`. The store's
+full vocabulary (`harness/sessionstore/store.go`) is `pending`, `running`,
+`completed`, `failed`, `canceled`, `unknown`, `cancel_requested`,
+`canceled_unknown`; anything matching `/pend|run/` becomes `running`,
+`/fail|error|cancel/` becomes `error`, everything else `done`. That fold is the
+only place to change if a new status appears.
+
+## Verifying a change
+
+**A fix you cannot observe is not a fix.** Every bug in this file's history was
+invisible to reading the code and obvious the moment it was rendered. Three
+techniques did the finding; all of them are cheap.
+
+1. **Computed style is not what is drawn.** `getComputedStyle` reports the
+   *specified* background colour even when the element is mid-animation and the
+   composited pixel is a blend of it. Measure `getBoundingClientRect()` *after*
+   the animation settles, or the reading is a lie.
+2. **Sample the pixels.** For anything about colour, contrast or visibility,
+   screenshot and count the pixels that differ from the background. The `>_`
+   glyph was `color: #fff` on a white page; the computed style read
+   `rgb(255,255,255)` as designed and the rendered region was 400/400 pure white
+   — nothing drawn at all. Only the pixel count showed it.
+3. **Emulate both schemes and reduced motion, then look.** `Emulation
+   .setEmulatedMedia` over CDP takes `prefers-color-scheme` and
+   `prefers-reduced-motion`. Reading a state transition needs a wait of one
+   transition length (~450ms here); reading sooner returns the *previous* value,
+   which is how three states can look identical.
+
+Checks worth running before committing a UI change:
+
+```
+python3 scripts/extract-miniapp.py            # regenerate the map
+PATH=/usr/local/go/bin:$PATH ./scripts/build.sh   # ships index.html + mascot.svg
+PATH=/usr/local/go/bin:$PATH go test ./...
+```
+
+Two tests fail on a machine where the bot is already running, because they want
+port 8787: `TestStartTunnelReportsWhyThereIsNoClient` and
+`TestStartTunnelRefusesAfterTheSurfaceIsClosed`. They are not yours.
+
+`index.html` is served from disk, so a markup or CSS edit is live with no
+restart. A Go edit needs the build *and* a restart.
+
+## Failure modes already paid for
+
+Each of these shipped once and was caught by rendering rather than reading.
+
+- **A value read before it is assigned.** `var` hoists the name, not the
+  assignment. `renderShowcase()` runs from the session-list fetch, far above
+  where `stateEl` and `PHASE` were declared, so `state()` threw on every load
+  that took the showcase path. Anything the top-level bootstrap can reach has to
+  be declared with the other lookups, near the top.
+- **A raw colour where a token belongs.** `color: #fff` on a node with no fill is
+  white-on-white in the light scheme. The rule is rule 1 above and it is not
+  stylistic: a literal is invisible in one scheme.
+- **`-webkit-text-fill-color: transparent` outside a feature query.** Paired with
+  a gradient that older clients drop as invalid, this is not a degraded effect —
+  it is no text at all. The shimmer gradients are inside
+  `@supports (color: color-mix(...))` for exactly this reason.
+- **A universal selector does not reach a pseudo-element's animation.** The
+  `* { animation: none !important }` in the reduced-motion block left the `>_`
+  glyph pulsing, because the pulse is drawn through `::after`. It is named
+  explicitly instead.
+- **Reading a transition without waiting.** Six samples of the rendered glyph
+  showed a spread of 13 with reduced motion on, and 0 after the fix. If a value
+  looks identical across states, suspect you read it too early.
+- **Copying a file by hand.** The hamburger icon's path acquired a duplicated
+  segment in transcription (`M4 12h16` twice). Diff before shipping a paste.
 
 ## The rules that decide any new edit
 
@@ -62,6 +182,71 @@ decision, not a slip.
    near `TOOL_WORD` because `renderShowcase()` runs during the session-list fetch,
    long before the turn machinery. A `var` read before its assignment is
    `undefined`, and `state()` would throw.
+
+## Design intent
+
+The look came out of a deliberate removal, and an edit that puts any of it back
+is fighting the original decision rather than improving on it.
+
+The transcript used to read as **grey panels stacked on grey**: every message
+and every tool result carried its own fill and border. That is what a run looks
+like when every block is emphasised equally, which is to say not emphasised at
+all. The rules here follow from removing it:
+
+- **The assistant's reply is the thing the screen is for**, so it gets nothing —
+  no fill, no frame, no caption. Only your own message is marked, because "you
+  said this" is the one distinction a reader has to be able to make at a glance.
+- **Structure is a hairline, not a surface.** A tool call is a *step*: one dot,
+  one 1px rail to the next step, one rule above its output. The rail is drawn by
+  the step that is followed by another, so it stops where the sequence stops
+  instead of trailing into the reply.
+- **Accent is scarce on purpose.** `--accent` means "this is live or running".
+  Spending it on decoration spends the reader's ability to detect a run.
+- **The mascot is the run state, not an ornament.** It is a pure function of the
+  same phase the pill reports, written from one assignment, so the two cannot
+  disagree. This mirrors `internal/tui/mascot.go`, where a run is a state machine
+  and the mascot is a function of it.
+- **The mascot's own black square is deliberate.** It equals `--bg` in dark and
+  reads as a logo badge in light, so one file serves both themes with no second
+  copy.
+- **Motion is a confirmation, not a performance.** Everything is under a second,
+  the breathing is used where it marks a state change, and the parts that carried
+  no information were deleted rather than given an effect. The `bob` keyframe is
+  shared by the mascot and the waiting indicator precisely so a reader learns to
+  read that shape as "working" instead of as decoration.
+
+## What is built, and what is deliberately not
+
+State as of this writing, so the next reader does not mistake a decision for an
+oversight.
+
+- **Collapsible tool steps.** Collapsed by default; chevron, `role="button"`,
+  `tabindex`, `aria-expanded`, click and Enter/Space, animated height.
+- **Collapsible thought block.** Reasoning streamed as its own event, shown above
+  the reply, same anatomy as a tool step. Streaming only — see below.
+- **Running state.** `>_` glyph while a step runs, shimmer across the running
+  name and the waiting label, both neutralized under reduced motion and behind a
+  feature query.
+- **Scroll-to-bottom button** in `#composer-wrap`, shown only when the transcript
+  scrolls and the reader is not already at the bottom.
+- **Settings**: top close button, accent-filled Save, a switch for
+  `auto_compaction`, password inputs for secret values, delete on stored secrets.
+- **Markdown** for assistant messages: headings, lists, quotes, rules, tables,
+  code fences, inline emphasis, links restricted to `http(s)`.
+
+Deliberately not done:
+
+- **Reasoning is not persisted.** `sessionstore.Message` keeps `Reasoning` and
+  `detailOf` counts it in the token estimate, but `sessionMsg` omits it, so a
+  re-opened session shows the reply without its thought block. Adding
+  `Reasoning string \`json:"reasoning,omitempty"\`` to that struct and rendering
+  it in `renderSession` would close this; it is a Go change and it grows every
+  transcript payload.
+- **`renderShowcase()` masks failures.** It is the fallback for a *failed* session
+  fetch as well as for an empty list, so an unreachable surface shows a
+  fabricated conversation rather than an error. The four call sites are named in
+  the section above if that trade should change.
+- **Tool arguments are never rendered**, by project rule.
 
 ## Elements by region
 
@@ -145,7 +330,7 @@ one, replaces the shimmer label with the block. `setToolOut()` (1224) carries
 the reader's open/closed choice across updates and keeps the ARIA correct.
 
 The reasoning arrives as its own `thinking` event carrying `{"delta": ...}`
-(`internal/telegram/agent-bridge.go:231`, from `runner.go:652`). If the provider
+(`internal/telegram/agent-bridge.go:231`, fed by `runner.go:653`). If the provider
 sends no reasoning the block never appears and the shimmer label stands — which
 is the point of gating on a non-empty delta.
 
@@ -299,16 +484,11 @@ rule. Keep the no-fill rule unless it is the user's own message.
 
 ## What this file does not cover
 
-- **Reasoning is not persisted across a re-open.** The thought block is built
-  from live `thinking` events only. `sessionstore.Message` keeps a `Reasoning`
-  field and `detailOf` counts it in the token estimate, but `sessionMsg`
-  (`internal/miniapp/server.go:598`) does not send it to the page — a deliberate
-  choice recorded in that type's comment ("none of which a transcript needs").
-  Adding `Reasoning string \`json:"reasoning,omitempty"\`` to that struct and
-  rendering it in `renderSession` would make thought blocks survive a re-open;
-  it is a Go change and a transcript-size one, so it is not done here.
 - The Go side that serves these assets: `internal/miniapp/server.go`
   (`resolveAsset`, 501; `handleAsset`, 468).
 - The TUI mascot state machine the header mirrors: `internal/tui/mascot.go`.
 - The runtime message/status vocabulary: `internal/telegram/agent-bridge.go` and
-  `harness/sessionstore/store.go`.
+  `harness/sessionstore/store.go` — summarised under "Runtime contract" above,
+  but those files are the authority if the two ever disagree.
+- The reason reasoning is not persisted is written up under "What is built, and
+  what is deliberately not"; the field to add is named there.
