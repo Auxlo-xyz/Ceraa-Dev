@@ -156,6 +156,25 @@ here takes markdown and lets the server render it.
   the reader only ever saw the tail of the thinking, and every tool call a line in
   a list that grew into a wall. `toolMessageIDs` is a map keyed by call id, and a
   thought block is opened by `endThoughtBlock` being called on the transition.
+- Memory carries **provenance**, and it is weighted rather than filtered. `Stated`
+  1.0, `Unknown` 0.8, `Inferred` 0.7, `Imported` 0.6, `Tool` 0.5. A tool
+  observation is worth less than something the user said outright, because the model
+  is the thing being uncertain about and the user is not. The ordering runs against
+  the usual assumption and it is the point.
+- The extractor already emitted a confidence and `Commit` **threw away everything
+  that was not "high"**, so a medium inference was discarded on the first session
+  and could never be re-asserted. That is the one thing repetition was supposed to
+  be able to fix. `VeracityForConfidence` maps it instead. A `low` confidence still
+  returns empty: a weak guess is a guess, not a lesser fact, and storing it lets the
+  agent confidently re-derive it later as knowledge.
+- Corroboration **scales the provenance ceiling; it never interpolates toward it**.
+  The first attempt was `ceiling*(1-(1-c)*0.5)`, which let an inference converge on
+  its 0.7 ceiling and pass a stated memory sitting at 0.63 on one confirmation, so
+  forty re-assertions of a guess outranked the user. `TestProvenanceOrdersScoresAndCorroborationOnlyLiftsThem`
+  walks seen=1..40 and asserts no weaker provenance ever catches a stronger one.
+- An unset provenance reads as `Unknown`, never as zero, or upgrading would empty
+  the prompt block of every store in the field. A **repeat only ever raises**
+  provenance: the user restating a preference the agent had inferred is a vouch.
 - **A provider may put its reasoning on the content channel, and Atria does
   exactly that when no reasoning level was requested.** The run log records it as
   `reasoning=""`, and the symptom is an answer message that opens with the same
