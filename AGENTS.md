@@ -190,6 +190,15 @@ here takes markdown and lets the server render it.
   **nothing is truncated**: the old six-line window existed because bullets
   shared one paragraph, and a window over a list that grows for twenty minutes
   reads as the run forgetting what it did.
+- An abandoned preview is retired. A run that errors, or that a new prompt
+  supersedes, never reaches `finish`, so the preview used to keep its streaming
+  cursor forever: a message in the chat still claiming to be typing minutes after
+  the run ended. `resolvePreview` publishes what was produced without the cursor,
+  or deletes the message when nothing was. Both `fail` and `stop` call it.
+- The API trace measures `rich_message.markdown`, not just `text`. A rich call
+  leaves `text` empty, so the trace reported `textlen=0` for every rich send and
+  edit and could not answer the question it exists for. It now logs `mdlen` and a
+  one-line `preview` of whichever field carries the body.
 - There is exactly **one** assistant message per run. A thought used to be sent
   as a second message that replaced it and deleted the first, and every failed
   delete left a bare `▌` bubble sitting between the reader and the answer. The
