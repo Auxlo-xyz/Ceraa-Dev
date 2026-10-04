@@ -166,6 +166,16 @@ here takes markdown and lets the server render it.
   mid-word, so `OnStepReasoningOnly` reports the boundary (a step with no tool
   call is the answer, by this runner's own definition) and the renderer folds the
   text back into the thought. Do not try to classify the deltas instead.
+- **A tool call closes the answer block too, not only the thought.** One answer
+  message per run meant every fragment the model wrote during a long run was edited
+  into the same bubble, each edit replacing the last, so the run ended showing only
+  its final fragment. The run log showed it as one message whose text went
+  `Container: ...` and then grew into a longer inventory line: the model rewriting
+  its own notes, not a reader watching prose arrive. `endAnswerBlock` publishes the
+  fragment and releases the message, so the next thing written opens its own.
+- `markReasoningOnly` **releases** the answer message rather than keeping it.
+  Keeping it meant the next content delta landed on a message whose text had just
+  been folded into a thought, which is the overwrite it was meant to prevent.
 - A tool call is the boundary between thinking blocks, because that is where the
   model stops reasoning and starts acting. The closing block is published on the
   way out rather than left carrying a live cursor.
