@@ -150,6 +150,21 @@ whose renderer this one was judged against. The Go port keeps the parts that
 carry over; the markdown-to-blocks converter did not, because `sendRichMessage`
 here takes markdown and lets the server render it.
 
+- **One message per thinking block and one per tool call**, never reused and
+  never merged. A single message for the whole run made every block of reasoning
+  one bubble redrawn for the entire run, so the last block overwrote the first and
+  the reader only ever saw the tail of the thinking, and every tool call a line in
+  a list that grew into a wall. `toolMessageIDs` is a map keyed by call id, and a
+  thought block is opened by `endThoughtBlock` being called on the transition.
+- A tool call is the boundary between thinking blocks, because that is where the
+  model stops reasoning and starts acting. The closing block is published on the
+  way out rather than left carrying a live cursor.
+- Opening a message is never rate limited. The redraw floor paces a block that
+  already exists; applying it to creation meant a new block arriving inside the
+  window accumulated text onto a thought with no message to show it on.
+- `go test ./internal/miniapp` needs port 8787, and a running bot holds it. Two
+  failures there mean the bot is up, not that the code is broken. Check before
+  concluding anything, and do not stop the service to get a green number.
 - Three messages, never fewer and never merged. The reference implementation is
   `grinev/opencode-telegram-bot` (`src/bot/events/session-runtime-state.ts`):
   `thinkingStreamer` is its own `ResponseStreamer`, `toolCallStreamer` its own
