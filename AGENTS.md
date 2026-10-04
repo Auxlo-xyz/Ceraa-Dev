@@ -182,9 +182,6 @@ here takes markdown and lets the server render it.
 - Opening a message is never rate limited. The redraw floor paces a block that
   already exists; applying it to creation meant a new block arriving inside the
   window accumulated text onto a thought with no message to show it on.
-- `go test ./internal/miniapp` needs port 8787, and a running bot holds it. Two
-  failures there mean the bot is up, not that the code is broken. Check before
-  concluding anything, and do not stop the service to get a green number.
 - Three messages, never fewer and never merged. The reference implementation is
   `grinev/opencode-telegram-bot` (`src/bot/events/session-runtime-state.ts`):
   `thinkingStreamer` is its own `ResponseStreamer`, `toolCallStreamer` its own
