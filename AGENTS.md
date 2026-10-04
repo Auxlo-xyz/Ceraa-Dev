@@ -121,10 +121,11 @@
   default to three lines, and every redraw re-applies that default, so a reader
   who had opened it was shut again on the next tick. That collapse-reset was the
   flicker, and it is the thing not to reintroduce.
-- It paces itself on `thoughtMinInterval` (one redraw a second) instead of
-  riding the 300ms stream signal. A signal inside the window is held rather than
-  spent, so what accumulated goes out on the next one. Redrawing as fast as the
-  answer moved is what made it unreadable.
+- It paces itself on `thoughtMinInterval`, which is also the first tier of the
+  stream throttle ladder (one redraw a second), instead of riding every stream
+  signal. A signal inside the window is held rather than spent, so what
+  accumulated goes out on the next one. Redrawing as fast as the answer moved is
+  what made it unreadable.
 - The first send is recorded in `sentThought`. Leaving it empty cost one
   identical redraw at the start of every run, which Telegram answered
   "message is not modified" to.
@@ -137,6 +138,43 @@
   and `TestThoughtStreamsInSeparateMessage`, which asserts exactly one thought
   redraw per run. The plain fallback must know both wrapper spellings: it only
   learned `<blockquote>` when the streaming form dropped `expandable`.
+
+## Stream rendering
+
+Ported from Soraa Code's telegram bridge (`soraacode/telegram-bridge/dist/bot`),
+whose renderer this one was judged against. The Go port keeps the parts that
+carry over; the markdown-to-blocks converter did not, because `sendRichMessage`
+here takes markdown and lets the server render it.
+
+- The outbound floor widens with the age of the run instead of staying flat.
+  `streamThrottle` returns 1s under a minute, 2s under five, 5s under fifteen and
+  10s after. A flat floor paced a twenty minute run the same as a two second
+  one, which is how the recorded incident ended in a 429 with retry after 227s.
+  Every tier is at least `thoughtMinInterval`.
+- `sentStream` is compared per message, not per text: `sentStreamID` records the
+  id the text was accepted on. The preview replacement swaps `messageID`
+  underneath the buffer, and a text-only comparison reads the new message's
+  seeded content as already delivered. That case used to be settled by timing,
+  which is a race rather than an invariant.
+- A running tool line is updated in place, keyed by call id, not appended. The
+  label fallback only applies when there is no call id, and never for a running
+  line, where merging two concurrent calls that share a label would drop one.
+- Elapsed time comes from an own ticker (`runToolTicker`), never from the event
+  stream: a tool that blocks prints nothing and emits nothing. A line earns a
+  duration only after `toolElapsedThreshold` (20s), the shown number is bucketed
+  by `bucketElapsed` so it only moves when it changes, and the ticker announces
+  on every look rather than only on a change. The first look can land inside the
+  throttle window, and a change swallowed there would otherwise never be
+  published, because the next look has nothing left to announce.
+- Durations render as `1h 2m 3s` after a `🕒`, and past `toolElapsedMax` (2h) as
+  `>2h`. Never `⏳`: `TestToolActivityStaysOnAssistantMessage` rejects it.
+- Pinned by `TestStreamThrottleWidensWithTheAgeOfTheRun`,
+  `TestRunningToolKeepsOneLinePerCall`,
+  `TestRunningToolEarnsADurationOnlyAfterTheThreshold` and
+  `TestRunningToolTickerReachesThePreview`.
+- Not ported: the `blocks` payload, the stable streaming boundary (worth little
+  without the block renderer), and multi-part streaming, which would spread the
+  preview across several messages where Ceraa keeps it on one.
 
 ## Disk, logs and databases
 
