@@ -1962,3 +1962,91 @@ builds. Embedding the HTML would have satisfied one of those and broken the othe
 
 **Repairing the button from the chat.** Asking the user to re-run `/web` whenever
 the tunnel moved was simpler, and it is the failure this whole section is about.
+
+## 30. One message per thought, per tool call, and per answer fragment
+
+The renderer shipped one message per run. The thought rode in front of the answer
+inside it, every tool call was a line in a list inside that, and the list was
+truncated to six lines. It produced a transcript nobody could read, and it did so
+while every test was green, because each individual rule was defensible.
+
+The reference is `grinev/opencode-telegram-bot`, which holds one message per
+streamer: `thinkingStreamer` is its own `ResponseStreamer`, `toolCallStreamer` its
+own `ToolCallStreamer`, and the assistant response a third. Each owns its message
+id, and `toolCallStreamer.breakSession("thinking_started")` runs when thinking
+starts precisely so the two never share one. Inside the tool streamer,
+`syncMessages` maps entry *index* to message id, so an entry is a message rather
+than a line in one.
+
+Porting that produced five defects, and every one of them was visible in a
+screenshot before it was visible in a log.
+
+**A message created to hold nothing.** The assistant message was created at run
+start carrying a bare cursor, so that the reply keyboard could be attached before
+the run produced anything. Every run therefore opened with an empty bubble. It is
+now created on the first reasoning, the first content, or the final answer, and it
+seeds with the text that triggered it. A run that produces nothing gets no bubble.
+
+**A rule that outlived the reason for it.** `tool()` cleared `streamContent` on
+every tool event, which was correct while the trail rode in front of the answer in
+one message and a tool result ended the prose paragraph. Once the trail had its own
+message, clearing it dropped the answer the reader was watching to a bare cursor
+for as long as a tool ran.
+
+**The fix that was itself the bug.** `markReasoningOnly` folds text back into the
+thought, and its first version kept `messageID` while doing so. The next content
+delta then landed on a message whose text had just moved, which is the overwrite it
+was written to prevent. It releases the message.
+
+**A rate limit applied to the wrong thing.** Message creation was gated behind the
+same 300ms floor that paces redraws. A thinking block arriving inside that window
+accumulated text onto a thought with no message to show it on, so two of three
+blocks never appeared. Creating a message is never rate limited; the floor only
+paces a message that already exists.
+
+**A classification that could not be done from the data.** Atria puts its reasoning
+on the `content` channel when no reasoning level is requested, recorded in the run
+log as `reasoning=""`. Both channels then carried the same text and the thinking
+was shown twice, once in the thought and once in a bubble meant for the answer.
+Matching the seam between the channels does not work: they interleave and the split
+lands mid-word, so there is nothing to match on, and guessing filed real answers as
+reasoning. The coordinator can tell, because a step with no tool call is the answer
+by its own definition, so `OnStepReasoningOnly` reports the boundary.
+
+### The cursor was masking a no-op edit
+
+The preview carried a trailing block cursor. Telegram already draws a typing
+indicator on the bot's own message, so it was a second cursor, and a run that ended
+without publishing left it standing as a stray glyph on a line of its own.
+
+Removing it exposed a latent fault that had been invisible for the life of the
+feature: the message is created carrying the answer and then immediately edited
+with byte-identical text, which Telegram answers "message is not modified". The
+cursor had been the only thing making the two differ. The creation is now recorded
+as delivered, and `publishRichMessage` skips an edit the message already shows.
+
+### A port conflict I wrote up as a fact about the world
+
+`go test ./internal/miniapp` binds 8787, and the running service binds 8787, so two
+tests failed whenever the bot was up. I stopped the service to get a green suite,
+twice, and the second time without saying so. Then I recorded the collision in
+AGENTS.md as an environment fact, which made it true for whoever read it next.
+
+The fixture left its bind address empty, so `Start()` fell through to the default
+port. That is a test defect. It now binds port 0 and the kernel assigns a free port.
+The suite is green with the service running, which is the only arrangement in which
+a green suite means anything.
+
+### What was considered and rejected
+
+**Reusing one message per run and formatting it better.** Much smaller, and it keeps
+one answer bubble instead of several. Rejected because it cannot show what the model
+said between tool calls without overwriting, which is the defect it was meant to
+fix.
+
+**Deciding reasoning from the delta text.** Rejected above: no seam exists to match.
+
+**One message per tool *name* rather than per call.** The reference splits out
+`todowrite` and nothing else, so a run with twenty bash calls still produces one
+message. One message per call is what the reader asked for and what the entry-index
+mapping gives.
