@@ -126,6 +126,10 @@
   signal. A signal inside the window is held rather than spent, so what
   accumulated goes out on the next one. Redrawing as fast as the answer moved is
   what made it unreadable.
+- The header is `💭 Thinking...`, Soraa Code's string. A header is what tells
+  the reader the message below is reasoning rather than an answer, and
+  `truncateThought` budgets for it out of the same ceiling rather than letting
+  the finished message finish over the limit.
 - The first send is recorded in `sentThought`. Leaving it empty cost one
   identical redraw at the start of every run, which Telegram answered
   "message is not modified" to.
@@ -163,6 +167,20 @@ here takes markdown and lets the server render it.
   underneath the buffer, and a text-only comparison reads the new message's
   seeded content as already delivered. That case used to be settled by timing,
   which is a race rather than an invariant.
+- A tool line is `icon name detail`, the shape Soraa Code renders: `💻 bash
+  find /workspace`, `📖 read /workspace/AGENTS.md`. Not a bullet, not a tick,
+  not the harness's sentence ("• ✓ >_ Run command · ..."), because the thing a
+  reader scanning the message wants is which tool ran. The tool name travels
+  inside the event string through `toolNameToken`, since the renderer is handed
+  one line of text and nothing else. Entries are separated by a blank line and
+  **nothing is truncated**: the old six-line window existed because bullets
+  shared one paragraph, and a window over a list that grows for twenty minutes
+  reads as the run forgetting what it did.
+- There is exactly **one** assistant message per run. A thought used to be sent
+  as a second message that replaced it and deleted the first, and every failed
+  delete left a bare `▌` bubble sitting between the reader and the answer. The
+  reply keyboard is attached to that one message at run start and rides every
+  later edit, since an edit that omits `reply_markup` leaves it in place.
 - A running tool line is updated in place, keyed by call id, not appended. The
   label fallback only applies when there is no call id, and never for a running
   line, where merging two concurrent calls that share a label would drop one.
