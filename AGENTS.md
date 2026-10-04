@@ -150,6 +150,20 @@ whose renderer this one was judged against. The Go port keeps the parts that
 carry over; the markdown-to-blocks converter did not, because `sendRichMessage`
 here takes markdown and lets the server render it.
 
+- Three messages, never fewer and never merged. The reference implementation is
+  `grinev/opencode-telegram-bot` (`src/bot/events/session-runtime-state.ts`):
+  `thinkingStreamer` is its own `ResponseStreamer`, `toolCallStreamer` its own
+  `ToolCallStreamer`, and the assistant response a third. Each owns its message
+  id, and `toolCallStreamer.breakSession("thinking_started")` runs when thinking
+  starts so the two never share. Three separate `sed`-visible bubbles, not one
+  bubble with a blockquote and text under it.
+- No message is created until it has something in it. `ensureMessageLocked` runs
+  on the first reasoning, the first content, or the final answer, and it seeds the
+  message with the content that triggered it rather than a cursor. Creating the
+  assistant message up front carrying a bare `▌` put an empty bubble at the top of
+  every run, and clearing `streamContent` on every tool event (which made sense
+  when the trail rode in front of the answer in one message) dropped the answer to
+  a bare cursor for as long as a tool ran.
 - Every action gets its own message, which is the part that was ported first.
   `messageID` is the answer alone, `toolMessageID` is the tool trail, `thoughtID`
   is the thought. The trail is created on the first tool report rather than at
