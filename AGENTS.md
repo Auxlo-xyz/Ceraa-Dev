@@ -156,6 +156,16 @@ here takes markdown and lets the server render it.
   the reader only ever saw the tail of the thinking, and every tool call a line in
   a list that grew into a wall. `toolMessageIDs` is a map keyed by call id, and a
   thought block is opened by `endThoughtBlock` being called on the transition.
+- **A provider may put its reasoning on the content channel, and Atria does
+  exactly that when no reasoning level was requested.** The run log records it as
+  `reasoning=""`, and the symptom is an answer message that opens with the same
+  sentence as the thought block above it: the thinking shown twice, once in a
+  bubble meant for the answer, and the run ending with the answer published into a
+  message that had been carrying reasoning all along. The two channels cannot be
+  told apart from the deltas, because they interleave and the split lands
+  mid-word, so `OnStepReasoningOnly` reports the boundary (a step with no tool
+  call is the answer, by this runner's own definition) and the renderer folds the
+  text back into the thought. Do not try to classify the deltas instead.
 - A tool call is the boundary between thinking blocks, because that is where the
   model stops reasoning and starts acting. The closing block is published on the
   way out rather than left carrying a live cursor.
