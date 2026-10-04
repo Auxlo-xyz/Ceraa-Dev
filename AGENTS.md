@@ -1,4 +1,4 @@
-# AGENTS.md — Ceraa
+# AGENTS.md: Ceraa
 
 ## Module
 
@@ -12,7 +12,7 @@
 ## Build
 
 - `go build -o bin/ceraa .`
-- Go 1.27 (`go 1.27`), single binary, no Node/Bun. **Ship with `./scripts/build.sh`** — it adds `-trimpath -buildvcs=false -ldflags="-s -w"`. A bare `go build` ships 28k symbols, every source path, the commit hash and the whole system prompt.
+- Go 1.27 (`go 1.27`), single binary, no Node/Bun. **Ship with `./scripts/build.sh`**: it adds `-trimpath -buildvcs=false -ldflags="-s -w"`. A bare `go build` ships 28k symbols, every source path, the commit hash and the whole system prompt.
 - System prompt only from `prompt/system.txt`, and there is exactly one copy of
   it. Never embed it in the binary or keep a second copy under `internal/`:
   a previous version embedded one and silently overrode it from disk, so an edit
@@ -146,6 +146,13 @@ whose renderer this one was judged against. The Go port keeps the parts that
 carry over; the markdown-to-blocks converter did not, because `sendRichMessage`
 here takes markdown and lets the server render it.
 
+- Every action gets its own message, which is the part that was ported first.
+  `messageID` is the answer alone, `toolMessageID` is the tool trail, `thoughtID`
+  is the thought. The trail is created on the first tool report rather than at
+  run start, so a run with no tools leaves no empty progress bubble, and it is
+  never deleted: it is the record of what the run did and it outlives the answer
+  above it. The reply keyboard stays on the answer message, which is still the
+  one created first and the one edited down to the final answer.
 - The outbound floor widens with the age of the run instead of staying flat.
   `streamThrottle` returns 1s under a minute, 2s under five, 5s under fifteen and
   10s after. A flat floor paced a twenty minute run the same as a two second
@@ -167,14 +174,15 @@ here takes markdown and lets the server render it.
   throttle window, and a change swallowed there would otherwise never be
   published, because the next look has nothing left to announce.
 - Durations render as `1h 2m 3s` after a `🕒`, and past `toolElapsedMax` (2h) as
-  `>2h`. Never `⏳`: `TestToolActivityStaysOnAssistantMessage` rejects it.
-- Pinned by `TestStreamThrottleWidensWithTheAgeOfTheRun`,
+  `>2h`. Never `⏳`: `TestToolActivityGetsItsOwnMessage` rejects it.
+- Pinned by `TestToolActivityGetsItsOwnMessage`,
+  `TestStreamThrottleWidensWithTheAgeOfTheRun`,
   `TestRunningToolKeepsOneLinePerCall`,
   `TestRunningToolEarnsADurationOnlyAfterTheThreshold` and
   `TestRunningToolTickerReachesThePreview`.
 - Not ported: the `blocks` payload, the stable streaming boundary (worth little
   without the block renderer), and multi-part streaming, which would spread the
-  preview across several messages where Ceraa keeps it on one.
+  answer preview across several messages where Ceraa keeps it on one.
 
 ## Disk, logs and databases
 
@@ -186,7 +194,7 @@ here takes markdown and lets the server render it.
   therefore shrinks the *logical* size but the physical file does not truncate:
   `page_count` drops while the file keeps its old byte length and
   `integrity_check` still passes. The tail only frees on restart. Never
-  truncate or replace the file under that connection — the assistant is writing
+  truncate or replace the file under that connection: the assistant is writing
   to it. Confirm the tail is unreferenced (`page_count * page_size` vs file
   size) before calling it reclaimable, and say plainly that it needs a restart.
 - Unlinking a file a process still holds open frees nothing. Check
