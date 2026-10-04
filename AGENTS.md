@@ -33,8 +33,12 @@
   distribution, and never to the private source repo. `install.sh` and
   `ceraa update` both read `releases/latest` there, so a tag that was not
   published there is not a release as far as an installed copy is concerned.
-- Publish the four platform binaries plus `LICENSE`, `NOTICE`, `SHA256SUMS` and
-  `system.txt`. The public repo's `artifacts.yml` runs on `release: published`
+- Publish the four platform binaries plus `LICENSE`, `NOTICE`, `SHA256SUMS`,
+  `system.txt` and `miniapp-index.html`. The Mini App page is a flat asset
+  because a release asset cannot contain a slash; `install.sh` puts it back at
+  `<install dir>/miniapp/index.html`, which is the third place `resolveAsset`
+  looks. A release without it starts fine and serves nothing at `/web`.
+  The public repo's `artifacts.yml` runs on `release: published`
   and fails if the binary reports a version the tag does not name, if
   `system.txt` is missing or empty, or if a hand-installed copy runs on the
   fallback prompt. It reads the artifact's own output rather than trusting the
