@@ -110,6 +110,33 @@
   redraw per run. The plain fallback must know both wrapper spellings: it only
   learned `<blockquote>` when the streaming form dropped `expandable`.
 
+## Disk, logs and databases
+
+- `data/opencode-telegram/backups/` holds a **rolling daily** backup of
+  `opencode.db` (new file each run, oldest retained). Deleting one frees space
+  for only a moment before the job writes another; it is not reclaimable
+  headroom. Treat live `opencode.db` plus its current backup as fixed cost.
+- The daemon keeps every `data/db/*.db` open for its whole lifetime. `VACUUM`
+  therefore shrinks the *logical* size but the physical file does not truncate:
+  `page_count` drops while the file keeps its old byte length and
+  `integrity_check` still passes. The tail only frees on restart. Never
+  truncate or replace the file under that connection — the assistant is writing
+  to it. Confirm the tail is unreferenced (`page_count * page_size` vs file
+  size) before calling it reclaimable, and say plainly that it needs a restart.
+- Unlinking a file a process still holds open frees nothing. Check
+  `/proc/*/fd` first; an open log file also means the writer is still
+  appending to it.
+- Stuck WAL files are normal at a size just over the auto-checkpoint
+  threshold. `PRAGMA wal_checkpoint(TRUNCATE)` is safe: it returns busy and
+  changes nothing if a reader is in the way.
+- `data/db/assistant-logs.db` pre-allocates pages for a `llm_request_logs`
+  table that is normally 0 rows, so its size reflects past writes, not present
+  data. Check `page_count` and `freelist_count` before believing a `du` figure.
+- `data/logs/` (assistant logs) has **no rotation**; `bot/logs/` does. The
+  `schedule-worker` child is a known offender: it opened yesterday's
+  `assistant-<date>.log` and never rotated, so it keeps appending to a file the
+  day has moved past.
+
 ## Git
 
 - **Push after every fix, without asking.** The owner authorised this standing.
