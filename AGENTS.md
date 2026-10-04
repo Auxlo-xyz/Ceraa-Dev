@@ -19,7 +19,31 @@
   to the embedded file looked like it had been lost. It is read at startup, so an
   edit needs a restart but not a rebuild. It is resolved against the working
   directory and then the executable's directory, and its absence is logged
-  rather than passing unnoticed.
+   rather than passing unnoticed.
+
+## Release
+
+- `scripts/release.sh <version>` is the only release path. It injects the tag
+  into `build.Version` and stages `system.txt`, and those two are the whole
+  point: a build without them ships a binary that lies about its version and an
+  agent that runs on the one-line fallback prompt. The `dist` job in
+  `.github/workflows/ci.yml` builds it on every push, so the script and the
+  workflow cannot drift apart unnoticed.
+- Releases are published to **Auxlo-xyz/ceraa**, the public binary
+  distribution, and never to the private source repo. `install.sh` and
+  `ceraa update` both read `releases/latest` there, so a tag that was not
+  published there is not a release as far as an installed copy is concerned.
+- Publish the four platform binaries plus `LICENSE`, `NOTICE`, `SHA256SUMS` and
+  `system.txt`. The public repo's `artifacts.yml` runs on `release: published`
+  and fails if the binary reports a version the tag does not name, if
+  `system.txt` is missing or empty, or if a hand-installed copy runs on the
+  fallback prompt. It reads the artifact's own output rather than trusting the
+  build, because both of those failures historically looked green.
+- `.github/workflows/release.yml` was deleted. It rebuilt with different flags
+  (no `-X` version, `-buildvcs` left on) and staged no prompt, which is exactly
+  the pair of failures `artifacts.yml` exists to catch, and it published to the
+  private repo where nobody installs from. Tag pushes therefore trigger nothing:
+  publishing is deliberate and by hand.
 
 ## Adding a tool
 
