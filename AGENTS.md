@@ -86,6 +86,30 @@
   multi-round error from one provider is a missing observation, not a missing
   idea.
 
+## Thought streaming
+
+- The thought block is a plain `<blockquote>` while a run is live, and only the
+  published copy is `expandable`. An expandable blockquote is collapsed by
+  default to three lines, and every redraw re-applies that default, so a reader
+  who had opened it was shut again on the next tick. That collapse-reset was the
+  flicker, and it is the thing not to reintroduce.
+- It paces itself on `thoughtMinInterval` (one redraw a second) instead of
+  riding the 300ms stream signal. A signal inside the window is held rather than
+  spent, so what accumulated goes out on the next one. Redrawing as fast as the
+  answer moved is what made it unreadable.
+- The first send is recorded in `sentThought`. Leaving it empty cost one
+  identical redraw at the start of every run, which Telegram answered
+  "message is not modified" to.
+- `sendMessageDraft` was tried first (`de64f1c`) and reverted (`d299f19`): it
+  still flickered, and a draft has no slot in the message list, so it sat in a
+  different place from the message it eventually became. Do not reach for it
+  again without a new observation.
+- Pinned by `TestAStreamingThoughtHasNoCollapseStateToReset`,
+  `TestAThoughtOnlyRedrawsOncePerSecond`, `TestAThoughtFallbackStripsEveryWrapper`,
+  and `TestThoughtStreamsInSeparateMessage`, which asserts exactly one thought
+  redraw per run. The plain fallback must know both wrapper spellings: it only
+  learned `<blockquote>` when the streaming form dropped `expandable`.
+
 ## Git
 
 - **Push after every fix, without asking.** The owner authorised this standing.
