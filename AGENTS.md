@@ -167,6 +167,24 @@ here takes markdown and lets the server render it.
   be able to fix. `VeracityForConfidence` maps it instead. A `low` confidence still
   returns empty: a weak guess is a guess, not a lesser fact, and storing it lets the
   agent confidently re-derive it later as knowledge.
+- Decay is **typed**, and the type comes from the statement's wording rather than a
+  field the model fills in. The extractor is asked for a preference every time and
+  would oblige with a type for everything, so asking again yields no information.
+  Half-lives: `profile` 3650d, `instruction` 1825d, `preference` 1095d, `decision`
+  and `constraint` 730d, `goal` and `context` 365d, `error` 270d, `observation`
+  120d, `request` 45d. An untyped or unrecognised entry keeps the old 30d constant,
+  so upgrading changes nothing about how a store in the field decays.
+- The ordering is by **how often the claim stops being true, not by importance**.
+  That is what keeps a `goal` (important, short-lived) from being treated as durable
+  and a `preference` (ordinary, long-lived) as disposable. A profile asserted once
+  reads for 17 years; a request asserted twenty times reads for 164 days and is
+  still forgotten.
+- The classifier's **order is load-bearing** and each position is a judgement about
+  which way to be wrong. Constraint and Error are tested before the imperative block,
+  so "do not use the vendored SDK" is not mistaken for a generic instruction. A
+  one-off phrase loses to an imperative anywhere in the sentence, so "for this task,
+  always run the gate" keeps the long life; getting that backwards forgets a
+  directive the user meant to keep.
 - Corroboration **scales the provenance ceiling; it never interpolates toward it**.
   The first attempt was `ceiling*(1-(1-c)*0.5)`, which let an inference converge on
   its 0.7 ceiling and pass a stated memory sitting at 0.63 on one confirmation, so
