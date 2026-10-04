@@ -179,6 +179,13 @@ here takes markdown and lets the server render it.
   and a `preference` (ordinary, long-lived) as disposable. A profile asserted once
   reads for 17 years; a request asserted twenty times reads for 164 days and is
   still forgotten.
+- The **extractor asks for the type**, because the kind of claim is semantic and
+  wording is not always enough: "we went with SQLite" is a decision to a reader and
+  a preference to a pattern matcher. It used to describe itself as a preference
+  extractor and pin a four-field schema, so **no other type could ever be named**
+  and `AddTyped` had no production caller. `MemoryTypeFromName` validates the answer
+  and the classifier decides on anything unrecognised, so a model that invents a
+  type loses the field rather than the memory's lifetime.
 - The classifier's **order is load-bearing** and each position is a judgement about
   which way to be wrong. Constraint and Error are tested before the imperative block,
   so "do not use the vendored SDK" is not mistaken for a generic instruction. A
