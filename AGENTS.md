@@ -301,6 +301,43 @@ here takes markdown and lets the server render it.
   without the block renderer), and multi-part streaming, which would spread the
   answer preview across several messages where Ceraa keeps it on one.
 
+## Documents
+
+- `harness/document` reads what `read` cannot: zips unpack, PDF/DOCX/PPTX
+  become text. Stdlib only (`archive/zip`, `encoding/xml`, `compress/zlib`),
+  because a format reader must never add a dependency that can break a build.
+- A zip unpacks next to itself into `<name>.extracted` with a marker of the
+  archive's size and mtime, so a second read reuses it. The read returns the
+  member listing with paths, never the bytes: the bytes were the mojibake this
+  replaces.
+- Refusals are per member and reported, never silent. Zip-slip paths, symlinks
+  and device nodes are refused, not cleaned; nested zips are listed, not
+  expanded. The header size is a claim, so the bomb budget counts bytes
+  actually written: 1000 files, 16 MB per file, 64 MB total.
+- DOCX reads `word/document.xml` plus numbered headers and footers; PPTX reads
+  slides in numeric order with slide markers, because string sorting puts
+  slide10 before slide2. Both match XML on the local name after any prefix.
+- PDF reads FlateDecode content streams through page `/Contents` references,
+  collecting `Tj`/`TJ` strings with a -120 word-gap heuristic and WinAnsi
+  decoding. Font, encoding and image streams are excluded, or "Adobe-Identity"
+  reports as document text. Anything else (scans, encryption, object streams)
+  fails naming the gap: a scanned PDF says it needs unavailable OCR rather
+  than succeeding empty, because empty reads as "says nothing".
+- Fixtures are built in code, never checked in as binaries: a binary fixture
+  cannot be read in review. The PDF fixture has real xref offsets, or the
+  object splitter test proves nothing.
+- Search indexes documents by content: extracted text for PDF/DOCX/PPTX,
+  member names for zips, plus extracted text members indexed at once (the
+  walker never visits them on that pass) and marked seen (or the end-of-run
+  prune deletes them). Extraction failures index nothing, which was the old
+  behaviour for all of these.
+- Telegram accepts any document Telegram delivers; voice is saved but STT is
+  still not wired. Video, sticker and other message kinds have no inbound
+  handler.
+- Pinned by the `harness/document` tests, `TestAReadUnpacksAZipInsteadOfTranscribingIt`,
+  `TestAReadOfAScannedPdfFailsWithTheActualGap` and
+  `TestDocumentsIndexByExtractedText`.
+
 ## Disk, logs and databases
 
 - `data/opencode-telegram/backups/` holds a **rolling daily** backup of
