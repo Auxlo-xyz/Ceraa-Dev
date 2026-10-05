@@ -334,6 +334,15 @@ here takes markdown and lets the server render it.
 - Telegram accepts any document Telegram delivers; voice is saved but STT is
   still not wired. Video, sticker and other message kinds have no inbound
   handler.
+- A saved file is recorded as a pending upload and prefixed to the next run's
+  prompt with its saved path, because the save notice is a chat message no run
+  ever sees. Without this "check that file out" resolved against stale
+  conversation: the recorded incident read "that file" as `.gitignore` minutes
+  after a zip arrived. Notes are per chat, oldest first, capped at five, and
+  consumed on take, so the next prompt is never told twice.
+- Uploads land in `<repo>/files` (`paths.FilesDir`, `CERAA_FILES_DIR`
+  overrides), never `/tmp`: the old `/tmp/ceraa-uploads` was wiped on reboot
+  and saved documents silently vanished with their extractions.
 - Pinned by the `harness/document` tests, `TestAReadUnpacksAZipInsteadOfTranscribingIt`,
   `TestAReadOfAScannedPdfFailsWithTheActualGap` and
   `TestDocumentsIndexByExtractedText`.
