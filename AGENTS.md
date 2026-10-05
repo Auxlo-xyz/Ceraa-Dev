@@ -148,7 +148,7 @@
   signal. A signal inside the window is held rather than spent, so what
   accumulated goes out on the next one. Redrawing as fast as the answer moved is
   what made it unreadable.
-- The header is `💭 Thinking...`, Soraa Code's string. A header is what tells
+- The header is `Thought`. A header is what tells
   the reader the message below is reasoning rather than an answer, and
   `truncateThought` budgets for it out of the same ceiling rather than letting
   the finished message finish over the limit.
