@@ -22,7 +22,12 @@
 - Reading is fine: git status, reviewing a file, checking a log. Writing
   unasked is the failure this section exists to prevent.
 - The live bot starts with its working directory pinned to the repo root and
-  runs `bin/ceraa` there. Uploads land in `<repo>/files` via `paths.FilesDir`.
+  runs `bin/ceraa` there. Uploads land in `/workspace/ceraa/files`, pinned by
+  `CERAA_FILES_DIR` in the bot's env file: that path is data, not source, and
+  the pin is what keeps user files out of the tree. The exe-anchored
+  `<repo>/files` fallback in `paths.FilesDir` is for shell and dev use only.
+  `/workspace/ceraa/files` is recreated if missing; the env file itself lives
+  in `/tmp` and must be recreated with the pin after any wipe.
 
 ## Build
 
