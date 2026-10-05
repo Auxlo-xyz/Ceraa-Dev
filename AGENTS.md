@@ -9,6 +9,21 @@
   directory, and `ceraa` the only name anywhere. There is no compatibility
   shim for any earlier name.
 
+## Source location
+
+- Canonical source lives at `/workspace/development/ceraa`. It was moved out
+  of `/workspace/ceraa` so the repo path is never mistaken for the bot's work
+  area, and the move must not be reversed without the owner.
+- Agent runs must not write under `/workspace/development/ceraa` except for an
+  explicit source change the owner requested. Session work happens in the
+  session workdir. `files/`, `sessions/` and `workspace/` inside the tree are
+  runtime data, git-ignored, and not source; their presence does not make the
+  tree a work area.
+- Reading is fine: git status, reviewing a file, checking a log. Writing
+  unasked is the failure this section exists to prevent.
+- The live bot starts with its working directory pinned to the repo root and
+  runs `bin/ceraa` there. Uploads land in `<repo>/files` via `paths.FilesDir`.
+
 ## Build
 
 - `go build -o bin/ceraa .`
