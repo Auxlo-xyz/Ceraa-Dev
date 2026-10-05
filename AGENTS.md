@@ -279,8 +279,10 @@ here takes markdown and lets the server render it.
   underneath the buffer, and a text-only comparison reads the new message's
   seeded content as already delivered. That case used to be settled by timing,
   which is a race rather than an invariant.
-- A tool line is `icon name detail`, the shape Soraa Code renders: `💻 bash
-  find /workspace`, `📖 read /workspace/AGENTS.md`. Not a bullet, not a tick,
+- A tool line is the tool rendered as itself: working tools (shell, browser,
+  media, search, fetch, patch) are a bold word with no glyph, the rest a mark
+  plus a name: `<b>bash</b> find /workspace`, `📚 read /workspace/AGENTS.md`.
+  Not a bullet, not a tick,
   not the harness's sentence ("• ✓ >_ Run command · ..."), because the thing a
   reader scanning the message wants is which tool ran. The tool name travels
   inside the event string through `toolNameToken`, since the renderer is handed
