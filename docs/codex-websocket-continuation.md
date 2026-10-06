@@ -1,9 +1,41 @@
 # Codex WebSocket transport and `previous_response_id` continuation
 
-Status: **proposed, not implemented.** Written for review before any transport
-change. Nothing in the SSE path depends on this landing.
+Status: **dropped, not implemented.** `previous_response_id` was measured against
+the live endpoint and is rejected outright on the SSE path, so the continuation
+benefit has no partial version to salvage. Keeping SSE costs nothing that was
+ever going to be kept. The design is recorded below for the record, and the
+measured constraint that closed it is in "Measured constraint" further down.
 
-## What this would change
+## Measured constraint: `previous_response_id` is integral to WebSocket
+
+This was an open question and is now answered, not inferred. Against the live
+endpoint:
+
+| request | result |
+|---|---|
+| ordinary SSE request | `200`, returns a `response.id` |
+| same request plus `previous_response_id` in the body, `store: false` | `400` |
+| `previous_response_id` set to a deliberately bogus id | `400`, `{"detail":"Unsupported parameter: previous_response_id"}` |
+
+The field is not merely ignored on SSE, it is refused. The three facts fit
+together:
+
+1. `store: true` is rejected, so the endpoint stores no responses.
+2. `previous_response_id` in the request body is rejected, so a request cannot
+   point at a stored response.
+3. Continuation therefore has no body-level representation at all. The only
+   place it can live is connection-scoped state on a WebSocket.
+
+This matches the reference implementation's structure: the delta body is built
+only inside the WebSocket path, and its comment says continuation works "via
+connection-scoped previous_response_id state". So dropping the WebSocket
+transport drops delta continuation with it.
+
+The SSE bandwidth win that survives without delta would have to come from
+compressing the request body instead. That was measured as unnecessary for now
+and is not part of this document.
+
+## What this would have changed
 
 Today every Codex request resends the whole conversation. At 23,270 input tokens
 that is the entire prefix on the wire for each turn, and cache reuse is what
@@ -147,11 +179,21 @@ Step 2 is the one worth doing even if delta is never enabled: a WebSocket
 transport that sends full bodies still removes per-request connection setup, and
 it exercises every failure path under real traffic.
 
-## Open questions for review
+## Questions this raised, now closed
 
-- Is the goal latency and bandwidth, or billed tokens? The answer decides whether
-  this is worth the complexity at all.
-- Can two turns for one session ever be in flight at once? If yes, the pool needs
-  serialization; if no, that risk disappears.
-- Should this be opt-in per install, or on by default once the fallback rate
-  proves out?
+- *Is the goal latency and bandwidth, or billed tokens?* Bandwidth. Billed
+  tokens barely move, because the server processes the same context either way.
+- *Can `previous_response_id` be had without WebSocket?* No. Measured, above.
+  This is what decided the outcome: there is no half of this worth keeping.
+- *Can two turns for one session be in flight at once?* Never answered, and now
+  moot. It was the likeliest source of a real correctness bug.
+- *Opt-in or default?* Moot.
+
+## Why dropping it is not a loss
+
+The SSE path with the session header and the beta flag reads 91.6% of the
+prefix, up from roughly 22% before. That is the whole of the money available
+here. The WebSocket work existed to cut bytes on the wire and to make cache
+misses irrelevant, and neither was ever a billing win. So the cache problem this
+started from is solved on the transport we kept, and the proposal that followed
+it can go.
