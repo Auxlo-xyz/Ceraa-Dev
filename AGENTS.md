@@ -45,16 +45,64 @@
 
 ## Release
 
+### Distribution policy — read before any release
+
+- **Ceraa is not open source. The source stays private, permanently.**
+  `emperormk01/ceraa` holds the source and is never published. The only thing
+  that leaves this machine is the set of built release artifacts, and they go to
+  **Auxlo-xyz/ceraa**. Never publish source, never make the source repo public,
+  and never attach source, a tarball of the tree, or a diff to a release.
+- **CI on `emperormk01/ceraa` is disabled on purpose, because Actions minutes
+  cost money.** The workflow file `.github/workflows/ci.yml` is kept in the repo
+  but the workflow is `disabled_manually`. Do not suggest re-enabling it, do not
+  offer it as a safety net, and do not treat its absence as a problem to fix.
+  This has come up repeatedly, so: **CI is off, that is the design, the local
+  gate is the gate.**
+- Because there is no CI, **the local checks below are the only gate there is.**
+  Run them by hand before every release and do not describe a release as verified
+  while skipping one.
+- An earlier version of this file claimed the `dist` job "builds it on every
+  push, so the script and the workflow cannot drift apart unnoticed". That was
+  wrong once the workflow was disabled, and it is the sentence that led to
+  proposing CI be re-enabled mid-release. Removed deliberately so it cannot
+  mislead again.
+
+### Procedure
+
 - `scripts/release.sh <version>` is the only release path. It injects the tag
   into `build.Version` and stages `system.txt`, and those two are the whole
   point: a build without them ships a binary that lies about its version and an
-  agent that runs on the one-line fallback prompt. The `dist` job in
-  `.github/workflows/ci.yml` builds it on every push, so the script and the
-  workflow cannot drift apart unnoticed.
+  agent that runs on the one-line fallback prompt. It strips a leading `v` from
+  the version argument itself, so `v0.6.3` and `0.6.3` are equivalent.
 - Releases are published to **Auxlo-xyz/ceraa**, the public binary
   distribution, and never to the private source repo. `install.sh` and
   `ceraa update` both read `releases/latest` there, so a tag that was not
   published there is not a release as far as an installed copy is concerned.
+- The local gate, in order, since no CI runs it:
+  `git status` clean, then
+  `go build -trimpath -o bin/ceraa .`, `go vet ./...`,
+  `gofmt -l main.go cmd harness internal`, `bash -n` on the three shell scripts,
+  then `go test ./...`. Two notes from doing this:
+  - `gofmt -l .` is what the `check` target runs and it reports hundreds of
+    unformatted files, all inside `workspace/.toolchain/`, a Go toolchain
+    checkout in the gitignored runtime `workspace/`. It is not our source and
+    never appears in a fresh checkout. Scope `gofmt` to the source dirs.
+  - `make test` is `go test -race ./...` and the race detector needs cgo. Where
+    there is no gcc it cannot link, so say plainly that the race gate did not
+    run rather than implying the suite covered it.
+- After `release.sh`, verify before publishing: all four binaries exist with the
+  right architecture (ELF x86-64/aarch64, Mach-O x86_64/arm64), `ceraa
+  version` reports exactly `ceraa <tag-without-v>`, `sha256sum -c SHA256SUMS`
+  passes, `system.txt` and `miniapp-index.html` are non-empty and byte-identical
+  to `prompt/system.txt` and `internal/miniapp/assets/index.html`, and a binary
+  with `system.txt` side by side runs without the loader's fallback warning.
+- Only `ceraa-linux-amd64` can actually be executed where releases are cut, so
+  the other three are cross-compiled and their version and architecture are
+  checked rather than run. Say so rather than implying all four were tested.
+  Every binary contains the literal `<version>-dev` once as dead data; the
+  shipped v0.6.2 has the same signature, so this is expected and harmless.
+- Publish the release on **Auxlo-xyz/ceraa** first, then push the source tag to
+  the private repo. Then confirm `artifacts.yml` passed on the public repo.
 - Publish the four platform binaries plus `LICENSE`, `NOTICE`, `SHA256SUMS`,
   `system.txt` and `miniapp-index.html`. The Mini App page is a flat asset
   because a release asset cannot contain a slash; `install.sh` puts it back at
