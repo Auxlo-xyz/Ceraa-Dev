@@ -409,6 +409,80 @@ here takes markdown and lets the server render it.
 - A credential embedded in the remote URL is a leak, not a convenience. Prefer an
   SSH remote or a credential helper.
 
+## Design system
+
+The Mini App is the only designed surface Ceraa has. Its tokens live in
+`internal/miniapp/assets/index.html` under `:root`, and they are the whole
+palette. The system calls itself the **CERAA FOLIO DESIGN SYSTEM** - "Daylight
+Architectural / Swiss Broadsheet" - and the two rules that follow from that name
+are the ones that get broken.
+
+- **Sienna is an accent, not a background.** `--accent` carries numbers, the
+  ACTIVE tag, a status mark. The ground is warm paper. A full-bleed saturated
+  sienna field inverts the hierarchy and the page stops reading as
+  architectural - that is what makes a banner or a promo shot of it look like
+  something else.
+- **Rules are structure, not decoration.** A 1px `--rule` separates a header
+  from the body beneath it. Drawn where it separates nothing, it reads as a
+  stray line; that is why `.hairline-list` carries one and `.card .hairline-list`
+  does not.
+
+### Type
+
+Three faces, loaded from Google Fonts at the top of the page.
+
+| Token | Family | Use | Weights loaded |
+|---|---|---|---|
+| `--sf` | Bricolage Grotesque | Display and UI: headings, names, body copy | 400 / 600 / 800 |
+| `--mono` | JetBrains Mono | Everything technical: labels, paths, IDs, tool text, the uppercase eyebrows | 400 / 600 / 700 |
+| `--serif` | Newsreader | Italic accent only | 400 / 600, plus italic |
+
+`--serif` is a seasoning, not a fourth voice. One italic line against
+Bricolage Grotesque works; a serif paragraph does not.
+
+### Palette
+
+| Token | Hex | Role |
+|---|---|---|
+| `--ground` | `#F6F4EF` | Page background, warm museum paper |
+| `--well` | `#ECE8DF` | Recessed control well: inputs, triggers |
+| `--well-hover` | `#E3DEC3` | Well hover |
+| `--ink` | `#121110` | Primary text, deep carbon |
+| `--ink-2` | `#524E46` | Secondary text, warm umber |
+| `--ink-3` | `#6B665E` | Muted text, taupe |
+| `--rule` | `#D8D3C8` | Hairline divider |
+| `--rule-strong` | `#121110` | Primary structural rule |
+| `--accent` | `#B83A08` | Burnt sienna / vermilion |
+| `--fault` | `#A81E14` | Semantic failure only |
+
+Cards are `#FFFDF9`, which is `--ground` warmed one step, not a token of its
+own.
+
+Use the tokens. A literal hex in a new rule is a second palette waiting to
+happen, and it is the reason a divergence between a staged dashboard and the
+embedded one is invisible until it ships.
+
+Two exceptions worth knowing before "fixing" them:
+
+- The decorative inline SVG near the top of the Overview tab carries its own
+  reds (`#FF0000` and family). That is illustration, not chrome, and it is not
+  drifting from the palette.
+- `mascot.svg` is greyscale on purpose. It sits in the masthead beside dark
+  text, and a coloured mark there competes with the wordmark.
+
+### What this surface cannot do
+
+**The Telegram bot sets no font.** It sends `Markdown` and `HTML` parse modes
+only, so a `<b>` renders in whatever the reader's client uses - never
+Bricolage Grotesque. Bold is the only emphasis Telegram offers, which is why the
+run trail uses it to separate the verbs of a run from its nouns and nothing
+else.
+
+A brand font belongs to the Mini App and to artwork. Reaching for one in the
+bot is not possible, and reaching for the UGC project's type in Ceraa is a
+mistake: `/workspace/AGENTS.md` documents DM Sans and a cream-and-yellow palette
+for **Auxlo XYZ UGC**, a different product. Those rules do not apply here.
+
 ## Style
 
 - Go only, no TypeScript
