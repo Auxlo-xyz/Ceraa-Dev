@@ -119,6 +119,64 @@
   private repo where nobody installs from. Tag pushes therefore trigger nothing:
   publishing is deliberate and by hand.
 
+### Publishing gotchas — read before running `gh release`
+
+Every item here was hit during the v0.6.3 cut. The first one is the dangerous
+one, because it reports success while doing nothing.
+
+- **Never judge a `gh` command's success by piping it.** This is the mistake
+  that matters:
+
+  ```bash
+  # WRONG. Prints OK for every asset while every upload failed.
+  for f in $assets; do
+    if gh release upload v0.6.3 "$f" --clobber 2>&1 | tail -1; then echo "OK $f"; fi
+  done
+  ```
+
+  The pipeline's exit status is `tail`'s, not `gh`'s, so a failing `gh` looks
+  like a success. Every upload in that loop actually failed with `release not
+  found` and all nine printed `OK`. Capture the output, then test `$?` of `gh`
+  itself:
+
+  ```bash
+  for f in $assets; do
+    out=$(gh release upload v0.6.3 "$f" --clobber 2>&1); rc=$?
+    if [ $rc -eq 0 ]; then echo "OK   $f"; else echo "FAIL $f rc=$rc ${out:0:120}"; fi
+  done
+  ```
+
+  Or `set -o pipefail` before the loop. Never `if some_cmd | tail -1` where
+  `some_cmd` is the thing whose failure you are trying to detect.
+- **Publish in stages, not in one `gh release create ... <assets>`.** Create the
+  draft, upload each asset separately, confirm the count is nine and that every
+  remote size matches `stat -c%s` locally, and only then flip `draft=false`.
+  Uploading is the slow, failure-prone part; doing it against a draft means a
+  mid-way failure costs nothing and `artifacts.yml` does not fire until the
+  release is actually published.
+- **`gh release create` can half-succeed and fail to clean up.** On v0.6.3 it
+  created a draft, uploaded 8 of 9 assets, then returned `HTTP 500` while trying
+  to delete the draft it had made, so an incomplete draft survived. If a create
+  fails, check for a leftover before retrying, and delete it rather than
+  uploading into it:
+
+  ```bash
+  gh api repos/Auxlo-xyz/ceraa/releases --jq '.[] | select(.draft==true) | "\(.id) \(.tag_name)"'
+  gh api -X DELETE repos/Auxlo-xyz/ceraa/releases/<id>
+  gh api repos/Auxlo-xyz/ceraa/git/ref/tags/<tag>   # confirm no stray tag
+  ```
+- **`gh api` types values by flag: `-f` is a string, `-F` is typed.** Creating
+  the draft with `-f draft=true` is rejected with `422 ... "true" is not a
+  boolean`. Use `-F draft=true` and `-F draft=false`.
+- **A `Zs` process is dead, not alive.** After `kill -TERM`, `ps -o stat=` on the
+  old daemon shows `Zs` when it has exited but has not been reaped, because its
+  parent shell is gone. A `kill -0` poll loop never terminates on it and looks
+  like a hung shutdown. Check for the `Z` and proceed; do not sit waiting and do
+  not decide the process is stuck.
+- **The publish is the only irreversible step.** Everything before it, building,
+  verifying, uploading to a draft, is safe to redo. Confirm the draft's contents
+  before setting `draft=false`, and treat a published release as done.
+
 ## Adding a tool
 
 - A tool must be reachable twice: listed in `toolDefs` so the model can choose
