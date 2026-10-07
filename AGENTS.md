@@ -203,6 +203,86 @@ one, because it reports success while doing nothing.
   field dumps an entire file into the chat message. Show the argument that
   identifies the call, report a payload as a size, and bound everything.
 
+## Outbound network
+
+- Every tool that can reach the network goes through `harness/netguard`.
+  `webfetch` and the browser previously checked only the URL scheme, which meant
+  `http://169.254.169.254/` and `http://127.0.0.1/` were both reachable - cloud
+  instance credentials at the first, and the Mini App, the catalog cache and the
+  bridge on the second. The browser is the cheap way in, because `needsPermission`
+  deliberately exempts it.
+- **Two checks, not one, and both are load-bearing.** `CheckURL` refuses at the
+  point the model asked, so the error can name the address - that is the useful
+  failure. `DialContext` refuses at connect time, which is the one that actually
+  holds, because a name can resolve to a public address during validation and to
+  loopback when the transport dials it. Removing the pre-flight check from
+  webfetch does not fail its test, because the dialer still catches it. That is
+  the design working, not a redundant layer.
+- Blocked ranges are loopback, unspecified, link-local (which is where cloud
+  metadata lives), RFC 1918, CGNAT `100.64/10` - which Go's `IsPrivate` does not
+  cover, and which on a hosted box is often the hypervisor's management interface
+  - multicast, plus the metadata hostnames by name. IPv6 and `::ffff:` mapped
+  forms are covered; `net.IP` handles the mapping and the tests assert it.
+- **Do not add a network tool that skips netguard.** The guard is not applied by
+  the tool registry, so a new tool that dials is unguarded by default and nothing
+  will tell you. Wire it explicitly, the way `webfetch.go` does.
+- `CERAA_ALLOW_PRIVATE_NET` reopens named ranges, because "look at the app I am
+  running on localhost" is legitimate work and a guard that cannot be configured
+  gets disabled instead. It is logged once on first use. Keep it that way: an
+  egress exception nobody knows about is the same as no guard.
+- What the browser guard does **not** cover, stated so nobody assumes otherwise:
+  navigation happens inside Chromium over CDP, so the dialer layer is not in that
+  path. A page that navigates itself - `location.href`, a redirect chain, a form
+  post - is not re-checked, and `browser_eval` runs in the page, so script there
+  can fetch any origin. Closing that means intercepting inside Chromium, which is
+  a larger change than the guard and has not been done.
+
+## Verifying a finding
+
+`harness/verify` is the policy for "is this bug real". It exists because the
+alternative is the model confirming its own finding: the same transcript, the
+same tools, and a prior that a bug was requested. XBOW reached the top of
+HackerOne's US leaderboard and concluded from their own runs that models are good
+at finding and bad at validating, so they used non-AI code for the second half.
+
+- **`Decide()` is pure and total, and that is the point.** No I/O, no clock, no
+  globals, every input path returns a verdict. A policy you can read in one screen
+  can be *the definition* of the policy rather than an implementation of it, and it
+  is testable exhaustively instead of by example. Do not add state to it.
+- **`markerInBaseline` is the false-Proven guard.** A validator that fetches a
+  fresh response, finds its own canary, and declares success has proved the server
+  echoes input - true of essentially every web server, and not a vulnerability.
+  The marker has to have been in the ORIGINAL recorded response too. Never drop
+  this check to make a finding pass.
+- **Four verdicts, not two.** `PROVEN` is the only reportable one. `REFUTED` means
+  the evidence says no. `UNPROVEN` means there was nothing to check. `INCONCLUSIVE`
+  means the check could not run. Collapsing the last two is how a validator starts
+  eating real findings while its logs show only rejections, so `Inconclusive`
+  exists and must be reachable from every unrun path.
+- **Controls answer one question: what would a naive check have accepted here that
+  is not this bug?** A 200 is what a public page returns. A reflected parameter is
+  what a web server does. Every control carries the obligation it enforces and an
+  unmet obligation is reported with its detail, because a reader who cannot
+  disagree with a result cannot use it.
+- **Obligations resolve three ways, not two**: `Established`, `Contradicted` and
+  `Missing`. "I looked and it did not fire" and "nothing was instrumented" are
+  different claims and `Verify` maps them to different verdicts. An exchange
+  carrying no observations has not answered the question; an exchange carrying
+  observations of other kinds has.
+- **A satisfied control still faces the anchor requirement.** Two gates catching
+  different mistakes is not redundancy for its own sake: a control can be
+  satisfied entirely from the re-derivation, and an unanchored marker is the
+  reflection-versus-execution confusion wearing a different hat.
+- `DefaultSecretPatterns` mirrors `harness/redact` deliberately. The redactor
+  already knows what a credential looks like because it exists to remove them; a
+  scanner that disagreed with the redactor about that is a bug waiting to happen,
+  and one list cannot drift from itself. A matched secret is masked in the
+  obligation detail, because a finding that quotes a credential in full is the one
+  place Ceraa's own redaction guarantee would be defeated.
+- The package deliberately fetches nothing. Feeding it live exchanges later is a
+  separate decision, and the shape is meant to allow that without changing any of
+  the logic above.
+
 ## Providers
 
 - Prefer a provider's native API over its OpenAI-compatibility shim. The shim
