@@ -38,7 +38,57 @@ export TELEGRAM_BOT_TOKEN=123:ABC
 ./bin/ceraa start
 ```
 
-The unified `ceraa start` command runs the Telegram service in the foreground. The systemd unit is `ceraa.service`.
+## Running the service
+
+`ceraa start` runs the Telegram service in the foreground. A second `start` is
+refused, not queued: the daemon records its pid, process group and start time in
+`ceraa.pid` before its first poll, so two daemons cannot fight over one Telegram
+offset.
+
+| command | what it does |
+|---|---|
+| `ceraa start` | Start the Telegram service in the foreground. Refuses if one is already running. |
+| `ceraa stop` | Stop a running service. SIGTERM, 8s grace, then kill. Clears a stale pid file left by a daemon that died without running its cleanup. |
+| `ceraa restart` | Restart **in place**: the running daemon execs a new image of itself, so the pid and its environment are preserved. Use this rather than stop-then-start when the daemon holds credentials your shell does not. |
+| `ceraa doctor` | Check configuration, provider reachability, Telegram connectivity, workspace access and writable storage. |
+| `ceraa version` | Print the version and the licence notice. |
+
+`restart` execing in place is the reason to prefer it over `stop` then `start`:
+a separate `start` inherits *your* shell's environment, not the daemon's, so a
+credential that lives only in the daemon's env file is lost.
+
+### Keeping it running
+
+`ceraa start` runs in the foreground and exits if the process dies. On a host with
+no init system, nothing restarts it, so use the bundled supervisor:
+
+```bash
+./scripts/ceraa-supervisor.sh start    # start once and report the pid
+./scripts/ceraa-supervisor.sh stop     # stop via `ceraa stop`
+setsid nohup ./scripts/ceraa-supervisor.sh watch &   # stay up and restart on death
+```
+
+`watch` holds an `flock` so only one watcher runs, reads liveness from the pid file
+(never from `pgrep`, which also matches the shell running the grep), and restarts
+the daemon when it disappears. Every path it uses is overridable and derives from
+`RUNTIME_DIR`, which defaults to `$REPO_ROOT/../../ceraa/runtime`:
+
+```
+RUNTIME_DIR/bin/ceraa          the binary it runs
+RUNTIME_DIR/run_ceraa.sh       the launcher, which supplies credentials
+RUNTIME_DIR/ceraa.log          daemon output
+RUNTIME_DIR/supervisor.log     the watcher's own log
+RUNTIME_DIR/supervisor.lock    the single-watcher lock
+```
+
+Set `RUNTIME_DIR` to relocate all of them at once. `run_ceraa.sh` is the only
+thing that reads `TELEGRAM_BOT_TOKEN`, and it is deliberately not tracked by git.
+
+### systemd
+
+`ceraa.service` is provided for hosts that have systemd. Its paths assume the
+layout above, so adjust `WorkingDirectory`, `ExecStart` and `EnvironmentFile`
+before installing it. Where systemd is absent, use the supervisor instead.
 
 ## Configuration
 
