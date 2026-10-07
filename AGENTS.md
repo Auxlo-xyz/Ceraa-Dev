@@ -686,7 +686,7 @@ Bricolage Grotesque works; a serif paragraph does not.
 
 | Token | Hex | Role |
 |---|---|---|
-| `--ground` | `#F6F4EF` | Page background, warm museum paper |
+| `--ground` | `#FAF8F4` | Page background, warm museum paper |
 | `--well` | `#ECE8DF` | Recessed control well: inputs, triggers |
 | `--well-hover` | `#E3DEC3` | Well hover |
 | `--ink` | `#121110` | Primary text, deep carbon |
@@ -698,7 +698,10 @@ Bricolage Grotesque works; a serif paragraph does not.
 | `--fault` | `#A81E14` | Semantic failure only |
 
 Cards are `#FFFDF9`, which is `--ground` warmed one step, not a token of its
-own.
+own. **That is a ceiling on how light `--ground` may get**: it sits only 5 units
+below the card, and if the ground ever passes `#FFFDF9` the cards become darker
+than the page and the raised/recessed hierarchy inverts. Lightening further means
+lifting the card too, not only the ground.
 
 Use the tokens. A literal hex in a new rule is a second palette waiting to
 happen, and it is the reason a divergence between a staged dashboard and the
