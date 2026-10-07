@@ -657,6 +657,13 @@ are the ones that get broken.
   a saturated blue on warm cream paper is a colder pairing than sienna was, and
   that is a judgement to revisit rather than assume. If it reads cold, the fix
   is a less saturated blue, not a full-bleed one.
+- **Destructive affordances stay `--fault`, not `--accent`.** `.card-btn.danger`,
+  `.icon-btn.danger` and `.mini-btn.danger` were briefly moved onto the accent
+  for visual consistency and that was wrong: a blue delete button does not read
+  as destructive. The accent and the fault colour must stay distinguishable, so
+  the palette carries two semantics and neither borrows the other's hue. Every
+  delete is additionally behind a confirm step, so the protection is not
+  colour-dependent alone.
 - **Rules are structure, not decoration.** A 1px `--rule` separates a header
   from the body beneath it. Drawn where it separates nothing, it reads as a
   stray line; that is why `.hairline-list` carries one and `.card .hairline-list`
@@ -700,11 +707,14 @@ embedded one is invisible until it ships.
 Two exceptions worth knowing before "fixing" them:
 
 - The wordmark SVG beside "Dashboard" is illustration, not chrome, and it is
-  **not** driven by `--accent`. It is ~485 hand-coloured `<path>` fills forming a
-  shading ramp, recoloured to blue by scaling `#25A8FD` by each original's
-  luminance, so `#25A8FD` is the ramp's peak. Editing `--accent` will not move
-  it, and that is intentional. It was a red ramp (`#FF0000` and family) until
-  the accent changed; a recolour means recomputing the ramp, not editing a token.
+  **not** driven by `--accent`. It is 485 hand-coloured `<path>` fills (91
+  distinct) forming a shading ramp, originally red (`#FF0000` and family). It is
+  recoloured by scaling `--accent` by each original's luminance, so the accent
+  hex is the ramp's peak. Editing `--accent` will not move it. A recolour means
+  rebuilding the ramp from the original red fills in git
+  (`git show b9a1be7:internal/miniapp/assets/index.html`), not scaling the
+  current blue again: the scale factor is applied in gamma-encoded sRGB, so
+  applying it twice is not idempotent.
 - `mascot.svg` is greyscale on purpose. It sits in the masthead beside dark
   text, and a coloured mark there competes with the wordmark.
 
