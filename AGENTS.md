@@ -698,7 +698,7 @@ Bricolage Grotesque works; a serif paragraph does not.
 | `--rule` | `#E1E1E1` | Hairline divider |
 | `--rule-strong` | `#121110` | Primary structural rule |
 | `--accent` | `#2AA6F2` | Azure, a 50/50 mix of `#25A8FD` and `#30A3E6` |
-| `--fault` | `#A81E14` | Semantic failure only |
+| `--fault` | `#FF0000` | Semantic failure and destructive actions |
 
 Cards are `#F1F1F1`, a literal rather than a token, and they are the **same
 grey as `--well`** - that is deliberate, not a duplication. The page is stark
