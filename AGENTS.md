@@ -21,15 +21,27 @@
   tree a work area.
 - Reading is fine: git status, reviewing a file, checking a log. Writing
   unasked is the failure this section exists to prevent.
-- The live bot starts with its working directory pinned to the repo root and
-  runs `bin/ceraa` there. Runtime data lives outside the tree, pinned in the
-  bot's env file: uploads in `/workspace/ceraa/files` (`CERAA_FILES_DIR`),
-  sessions, todos, goals, snapshots and the update inbox in
+- The live bot runs from `/workspace/ceraa/runtime/bin/ceraa`, not from the repo
+  and not from `/tmp`. Runtime data lives outside the tree, pinned in
+  `/workspace/ceraa/runtime/env.sh`: uploads in `/workspace/ceraa/files`
+  (`CERAA_FILES_DIR`), sessions, todos, goals, snapshots and the update inbox in
   `/workspace/ceraa/sessions` (`CERAA_SESSION_FILE`), session work in
   `/workspace/ceraa/workspace` (`CERAA_WORKSPACE_ROOT`). The CWD-relative
-  `sessions` fallbacks in code are for shell use only. `/workspace/ceraa`
-  holds data, never source; the env file itself lives in `/tmp` and all three
-  pins must be recreated with it after any wipe.
+  `sessions` fallbacks in code are for shell use only. `/workspace/ceraa` holds
+  data and runtime, never source.
+- **The runtime is on `/workspace` because `/tmp` was wiped three times in one
+  day**, each time taking the running bot, the binary and `env.sh` with it. The
+  bot token is not recoverable after a wipe, so losing that file means the owner
+  has to re-supply it before anything runs.
+- `env.sh` holds `TELEGRAM_BOT_TOKEN` and is mode 600 inside a mode 700 directory.
+  `/workspace/ceraa` is deliberately not a git repo and sits outside
+  `/workspace/development/ceraa`, which is what keeps the credential uncommittable
+  by accident. Never move the env file inside the source tree, and never paste its
+  contents into a shell command that gets logged.
+- `system.txt` is read from disk at startup and sits beside the executable at
+  `/workspace/ceraa/runtime/bin/system.txt`. It is not embedded and its absence is
+  logged rather than ignored, so a bot that starts from a fresh copy of the
+  runtime directory will run on the fallback prompt until it is staged.
 
 ## Build
 
