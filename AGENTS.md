@@ -651,7 +651,8 @@ are the ones that get broken.
   architectural - that is what makes a banner or a promo shot of it look like
   something else.
 
-  The accent was burnt sienna (`#B83A08`) and is now azure (`#25A8FD`). The
+  The accent was burnt sienna (`#B83A08`) and is now a darkened azure
+  (`#026FB6`) for text on the warm ground. The
   rule is about *role*, not hue, so changing it does not change the rule - but
   a saturated blue on warm cream paper is a colder pairing than sienna was, and
   that is a judgement to revisit rather than assume. If it reads cold, the fix
@@ -686,7 +687,7 @@ Bricolage Grotesque works; a serif paragraph does not.
 | `--ink-3` | `#6B665E` | Muted text, taupe |
 | `--rule` | `#D8D3C8` | Hairline divider |
 | `--rule-strong` | `#121110` | Primary structural rule |
-| `--accent` | `#25A8FD` | Azure accent |
+| `--accent` | `#026FB6` | Azure, darkened so accent text clears 4.5:1 on paper |
 | `--fault` | `#A81E14` | Semantic failure only |
 
 Cards are `#FFFDF9`, which is `--ground` warmed one step, not a token of its
@@ -698,9 +699,12 @@ embedded one is invisible until it ships.
 
 Two exceptions worth knowing before "fixing" them:
 
-- The decorative inline SVG near the top of the Overview tab carries its own
-  reds (`#FF0000` and family). That is illustration, not chrome, and it is not
-  drifting from the palette.
+- The wordmark SVG beside "Dashboard" is illustration, not chrome, and it is
+  **not** driven by `--accent`. It is ~485 hand-coloured `<path>` fills forming a
+  shading ramp, recoloured to blue by scaling `#25A8FD` by each original's
+  luminance, so `#25A8FD` is the ramp's peak. Editing `--accent` will not move
+  it, and that is intentional. It was a red ramp (`#FF0000` and family) until
+  the accent changed; a recolour means recomputing the ramp, not editing a token.
 - `mascot.svg` is greyscale on purpose. It sits in the masthead beside dark
   text, and a coloured mark there competes with the wordmark.
 
