@@ -42,6 +42,36 @@
   `/workspace/ceraa/runtime/bin/system.txt`. It is not embedded and its absence is
   logged rather than ignored, so a bot that starts from a fresh copy of the
   runtime directory will run on the fallback prompt until it is staged.
+- **The daemon is supervised by `scripts/ceraa-supervisor.sh watch`, and that is
+  the only supported way to run it.** There is no init system on this host: PID 1
+  is `uvicorn`, systemd is absent and cron is absent, so nothing restarts the bot
+  and a crash stays a crash. Start the watcher detached:
+  `setsid nohup ./scripts/ceraa-supervisor.sh watch &`.
+- **Do not manage the daemon with `kill` and `nohup`.** The daemon claims a slot
+  in `ceraa.pid` recording pid, pgid *and* start ticks before its first poll, and
+  a second `ceraa start` refuses when a different live process holds it. A
+  hand-started daemon is two daemons fighting over one Telegram offset, which is
+  the race that guard exists to prevent. `ceraa stop` also clears a pid file left
+  by a daemon that died without running its cleanup; `kill` leaves it orphaned.
+- Use `ceraa start` / `stop` / `restart` and `ceraa doctor`. `restart` execs the
+  daemon in place, which keeps its own environment - and the caller may not hold
+  that environment, because the credential lives in
+  `/workspace/ceraa/runtime/env.sh`.
+- The supervisor derives every path from `RUNTIME_DIR`
+  (`$REPO_ROOT/../../ceraa/runtime`), so relocating a host is one variable rather
+  than six. Its log, lock and the daemon log are all under `RUNTIME_DIR` and
+  **not `/tmp`**, because a supervisor whose lock and logs are wiped with `/tmp`
+  is worse than no supervisor: the lock release looks like a second watcher being
+  admitted, and the log history goes with the crash it was meant to explain.
+- `RUNTIME_DIR/run_ceraa.sh` is the launcher's job and the only thing that reads
+  the token. It is not tracked by git and must not be. It must default to `start`
+  when given no arguments, because the supervisor invokes it with none and a bare
+  `ceraa` prints its help and exits zero - a failure that reads as a crash rather
+  than as a missing argument.
+- The watcher holds an flock so only one runs. Liveness is read from the pid file
+  including `start_ticks`, never from `pgrep`, which also matches the shell
+  running the grep; and a `Z` state is treated as dead, because `kill -0` succeeds
+  on a zombie and PID 1 here does not reap.
 
 ## Build
 
