@@ -651,8 +651,8 @@ are the ones that get broken.
   architectural - that is what makes a banner or a promo shot of it look like
   something else.
 
-  The accent was burnt sienna (`#B83A08`) and is now a darkened azure
-  (`#026FB6`) for text on the warm ground. The
+  The accent was burnt sienna (`#B83A08`) and is now azure, a 50/50 mix of
+  `#25A8FD` and `#30A3E6`. The
   rule is about *role*, not hue, so changing it does not change the rule - but
   a saturated blue on warm cream paper is a colder pairing than sienna was, and
   that is a judgement to revisit rather than assume. If it reads cold, the fix
@@ -687,7 +687,7 @@ Bricolage Grotesque works; a serif paragraph does not.
 | `--ink-3` | `#6B665E` | Muted text, taupe |
 | `--rule` | `#D8D3C8` | Hairline divider |
 | `--rule-strong` | `#121110` | Primary structural rule |
-| `--accent` | `#026FB6` | Azure, darkened so accent text clears 4.5:1 on paper |
+| `--accent` | `#2AA6F2` | Azure, a 50/50 mix of `#25A8FD` and `#30A3E6` |
 | `--fault` | `#A81E14` | Semantic failure only |
 
 Cards are `#FFFDF9`, which is `--ground` warmed one step, not a token of its
