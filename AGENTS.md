@@ -707,14 +707,21 @@ embedded one is invisible until it ships.
 Two exceptions worth knowing before "fixing" them:
 
 - The wordmark SVG beside "Dashboard" is illustration, not chrome, and it is
-  **not** driven by `--accent`. It is 485 hand-coloured `<path>` fills (91
-  distinct) forming a shading ramp, originally red (`#FF0000` and family). It is
-  recoloured by scaling `--accent` by each original's luminance, so the accent
-  hex is the ramp's peak. Editing `--accent` will not move it. A recolour means
-  rebuilding the ramp from the original red fills in git
-  (`git show b9a1be7:internal/miniapp/assets/index.html`), not scaling the
-  current blue again: the scale factor is applied in gamma-encoded sRGB, so
-  applying it twice is not idempotent.
+  **not** driven by `--accent`. It was 485 hand-coloured `<path>` fills forming a
+  red shading ramp; it is now flat: every non-black fill is `--accent` verbatim
+  and only the 32 original black paths stay black as the outline.
+
+  **Count the paths that actually paint before believing any statement about
+  this mark.** 296 of the 485 paths have `d=""` and render nothing, so an
+  occurrence count of a colour across the block is mostly stubs. Of the 189 that
+  paint, 183 are `--accent` and 6 are black.
+
+  A luminance-scaled ramp was tried and rejected: the artwork is a dark-red blob,
+  so scaling it faithfully left 49% of the visible mark near-black and it read as
+  dark navy rather than as the accent. Flat was what was wanted. Rebuild from the
+  originals in git (`git show b9a1be7:internal/miniapp/assets/index.html`) rather
+  than recolouring the current file again - the old scale was applied in
+  gamma-encoded sRGB and is not idempotent.
 - `mascot.svg` is greyscale on purpose. It sits in the masthead beside dark
   text, and a coloured mark there competes with the wordmark.
 
