@@ -667,6 +667,14 @@ this look like Ceraa and not like a settings screen.
   the palette carries two semantics and neither borrows the other's hue. Every
   delete is additionally behind a confirm step, so the protection is not
   colour-dependent alone.
+- **Token counts scale, and one rule serves both scopes.** `scaleTokens` and
+  `formatScaled` live above the `window.CeraaApi` closure because two scopes
+  need them: `fmtK` holds **raw** tokens, while the chart readout holds tokens
+  **already divided by thousands** and lifts them before calling. That multiply
+  is load-bearing - without it 25637 scales as 25637 raw and prints 25.6k,
+  the same unreadable number wearing a different letter. A hardcoded
+  `suffix=k` is the bug this replaced; `TestTokenCountsScaleToMillionsAndBillions`
+  pins the thresholds and the lift.
 - **Rules are structure, not decoration.** A 1px `--rule` separates a header
   from the body beneath it. Drawn where it separates nothing, it reads as a
   stray line; that is why `.hairline-list` carries one and `.card .hairline-list`
