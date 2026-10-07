@@ -642,8 +642,11 @@ here takes markdown and lets the server render it.
 The Mini App is the only designed surface Ceraa has. Its tokens live in
 `internal/miniapp/assets/index.html` under `:root`, and they are the whole
 palette. The system calls itself the **CERAA FOLIO DESIGN SYSTEM** - "Daylight
-Architectural / Swiss Broadsheet" - and the two rules that follow from that name
-are the ones that get broken.
+Architectural / Swiss Broadsheet" - and the rules that follow from that name are
+the ones that get broken. Note that the palette is now neutral white and grey
+(Telegram's model) while the *typographic* rules below are unchanged: the mono
+eyebrows, the hairline-as-structure, and the display face are still what make
+this look like Ceraa and not like a settings screen.
 
 - **The accent is an accent, not a background.** `--accent` carries numbers, the
   ACTIVE tag, a status mark. The ground is warm paper. A full-bleed saturated
@@ -686,22 +689,32 @@ Bricolage Grotesque works; a serif paragraph does not.
 
 | Token | Hex | Role |
 |---|---|---|
-| `--ground` | `#FAF8F4` | Page background, warm museum paper |
-| `--well` | `#ECE8DF` | Recessed control well: inputs, triggers |
-| `--well-hover` | `#E3DEC3` | Well hover |
+| `--ground` | `#FFFFFF` | Page background, stark white |
+| `--well` | `#F1F1F1` | Recessed control well: inputs, triggers |
+| `--well-hover` | `#E6E6E6` | Well hover |
 | `--ink` | `#121110` | Primary text, deep carbon |
-| `--ink-2` | `#524E46` | Secondary text, warm umber |
-| `--ink-3` | `#6B665E` | Muted text, taupe |
-| `--rule` | `#D8D3C8` | Hairline divider |
+| `--ink-2` | `#595959` | Secondary text, neutral grey |
+| `--ink-3` | `#757575` | Muted text, neutral grey |
+| `--rule` | `#E1E1E1` | Hairline divider |
 | `--rule-strong` | `#121110` | Primary structural rule |
 | `--accent` | `#2AA6F2` | Azure, a 50/50 mix of `#25A8FD` and `#30A3E6` |
 | `--fault` | `#A81E14` | Semantic failure only |
 
-Cards are `#FFFDF9`, which is `--ground` warmed one step, not a token of its
-own. **That is a ceiling on how light `--ground` may get**: it sits only 5 units
-below the card, and if the ground ever passes `#FFFDF9` the cards become darker
-than the page and the raised/recessed hierarchy inverts. Lightening further means
-lifting the card too, not only the ground.
+Cards are `#F1F1F1`, a literal rather than a token, and they are the **same
+grey as `--well`** - that is deliberate, not a duplication. The page is stark
+white and cards are a grey fill on it, so a card reads as **recessed**, the
+opposite of the earlier cream-paper system where a near-white card read as raised
+on a warmer ground. This is Telegram's model. Two consequences worth knowing:
+a card no longer implies elevation, so anything that used the card's lightness to
+mean "raised" now has to mean it another way; and `--ground` has no ceiling any
+more, because white is already the top of the range.
+
+The palette is neutral, not warm, and that is a deliberate departure from the
+"warm museum paper" name the system was originally described with. Warm greys
+(`#524E46` umber, `#6B665E` taupe) were removed rather than kept: on stark white
+beside a neutral grey fill they read as dirty rather than as warm. Every neutral
+was re-picked for contrast against `#FFFFFF` rather than shifted by eye -
+`--ink-2` 7.00:1, `--ink-3` 4.61:1, both clearing AA for body text.
 
 Use the tokens. A literal hex in a new rule is a second palette waiting to
 happen, and it is the reason a divergence between a staged dashboard and the
