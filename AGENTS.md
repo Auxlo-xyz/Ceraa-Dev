@@ -645,11 +645,17 @@ palette. The system calls itself the **CERAA FOLIO DESIGN SYSTEM** - "Daylight
 Architectural / Swiss Broadsheet" - and the two rules that follow from that name
 are the ones that get broken.
 
-- **Sienna is an accent, not a background.** `--accent` carries numbers, the
+- **The accent is an accent, not a background.** `--accent` carries numbers, the
   ACTIVE tag, a status mark. The ground is warm paper. A full-bleed saturated
-  sienna field inverts the hierarchy and the page stops reading as
+  accent field inverts the hierarchy and the page stops reading as
   architectural - that is what makes a banner or a promo shot of it look like
   something else.
+
+  The accent was burnt sienna (`#B83A08`) and is now azure (`#25A8FD`). The
+  rule is about *role*, not hue, so changing it does not change the rule - but
+  a saturated blue on warm cream paper is a colder pairing than sienna was, and
+  that is a judgement to revisit rather than assume. If it reads cold, the fix
+  is a less saturated blue, not a full-bleed one.
 - **Rules are structure, not decoration.** A 1px `--rule` separates a header
   from the body beneath it. Drawn where it separates nothing, it reads as a
   stray line; that is why `.hairline-list` carries one and `.card .hairline-list`
@@ -680,7 +686,7 @@ Bricolage Grotesque works; a serif paragraph does not.
 | `--ink-3` | `#6B665E` | Muted text, taupe |
 | `--rule` | `#D8D3C8` | Hairline divider |
 | `--rule-strong` | `#121110` | Primary structural rule |
-| `--accent` | `#B83A08` | Burnt sienna / vermilion |
+| `--accent` | `#25A8FD` | Azure accent |
 | `--fault` | `#A81E14` | Semantic failure only |
 
 Cards are `#FFFDF9`, which is `--ground` warmed one step, not a token of its
