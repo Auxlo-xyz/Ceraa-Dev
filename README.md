@@ -546,7 +546,7 @@ The runner persists the system/setup prefix, conversation, assistant tool calls,
 | `harness/sessionnamer` | Automatic Gemini session-title generation and fallback naming |
 | `harness/contextbuilder` | Request assembly, system/context setup, and token budgeting |
 | `harness/operation` | Concurrent tool execution and cancellation |
-| `harness/tool` | Built-in tools, catalog tools, memory, and skill proposal tools |
+| `harness/tool` | Built-in tools, catalog tools, and skill proposal tools |
 | `harness/compaction` | Conversation summarization and tool-output pruning |
 | `harness/memory` | Compact project and session memory |
 | `harness/skills` | Versioned skills, feedback proposals, approval, and rollback |

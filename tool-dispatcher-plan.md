@@ -69,7 +69,7 @@ Use the run tool for every tool action. Do not call unavailable names.
 </tool-catalog>
 ```
 
-The catalog will be generated from the active registry so optional memory and skill tools are included only when enabled for the current user. Descriptions will be shortened and deterministic. The catalog must not contain credentials, provider URLs containing secrets, or implementation-only data.
+The catalog will be generated from the active registry so the skill tools are included only when enabled for the current user. Descriptions will be shortened and deterministic. The catalog must not contain credentials, provider URLs containing secrets, or implementation-only data.
 
 ## Dispatch Flow
 
