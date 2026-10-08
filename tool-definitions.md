@@ -41,7 +41,6 @@ The production LLM interface exposes one native `run` function. The active inner
 Use the run tool for every tool action. Do not call unavailable names.
 - bash(command): Execute a bash command and return the combined stdout/stderr output.
 - command_catalog(query): List available slash commands and their descriptions.
-- fts_search(query): Indexed full-text search via SQLite FTS5.
 - glob(pattern): Glob a file pattern and return matched paths.
 - grep(pattern): Search for a pattern in files using ripgrep.
 - mcp_catalog(query): List configured MCP servers and their tools.

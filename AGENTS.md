@@ -219,6 +219,18 @@ one, because it reports success while doing nothing.
   verifying, uploading to a draft, is safe to redo. Confirm the draft's contents
   before setting `draft=false`, and treat a published release as done.
 
+## Search
+
+- **There is no index and no search tool.** `fts_search` and the whole
+  `harness/search` package were removed on purpose: ripgrep from the shell
+  covers search, and the index was a second, quietly-stale answer to the same
+  question. Do not reintroduce either, and do not reintroduce a maintained
+  index behind another name. The prompt tells the model to use `rg`, and
+  `rg` is provisioned on PATH.
+- The Project menu is still per-project, and the workspace restriction still
+  applies to project selection. What it no longer governs is indexing, because
+  there is no index.
+
 ## Adding a tool
 
 - A tool must be reachable twice: listed in `toolDefs` so the model can choose

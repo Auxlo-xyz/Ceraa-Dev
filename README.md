@@ -199,7 +199,7 @@ Open **Project** from the control hub and choose the folder where the agent shou
 
 The project is important. The agent should work inside the selected project unless you explicitly choose another path. Telegram will not run the first task until a project is selected. Projects live under `CERAA_WORKSPACE_ROOT`; create or place project directories there before selecting them.
 
-The Project menu lists directories under the workspace root. FTS indexes are stored per project under the workspace `.ceraa/index` directory, so search results do not cross project boundaries. System files can still be inspected with the read tool and shell commands; the workspace restriction applies to project selection and FTS indexing, not a global tool-path sandbox.
+The Project menu lists directories under the workspace root. System files can still be inspected with the read tool and shell commands; the workspace restriction applies to project selection, not a global tool-path sandbox. Search runs through rg from the shell rather than a maintained index, so there is no per-project index to keep current.
 
 ### 6. Send your first task
 
@@ -558,7 +558,7 @@ The runner persists the system/setup prefix, conversation, assistant tool calls,
 
 ## Tool behavior
 
-The default registry includes shell, read, write, view image, browser, web fetch, web search, FTS search, question, todo, and goal tools. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Memory and skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
+The default registry includes shell, read, write, view image, browser, web fetch, web search, question, todo, and goal tools. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Memory and skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
 
 Large tool results are written to a file and replaced in the model context with a short path/size/tail summary. Web-search context limits are enforced. Snapshot, todo, permission, and operation state remain durable across restarts.
 
