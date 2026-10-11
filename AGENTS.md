@@ -418,50 +418,26 @@ here takes markdown and lets the server render it.
   the reader only ever saw the tail of the thinking, and every tool call a line in
   a list that grew into a wall. `toolMessageIDs` is a map keyed by call id, and a
   thought block is opened by `endThoughtBlock` being called on the transition.
-- Memory carries **provenance**, and it is weighted rather than filtered. `Stated`
-  1.0, `Unknown` 0.8, `Inferred` 0.7, `Imported` 0.6, `Tool` 0.5. A tool
-  observation is worth less than something the user said outright, because the model
-  is the thing being uncertain about and the user is not. The ordering runs against
-  the usual assumption and it is the point.
-- The extractor already emitted a confidence and `Commit` **threw away everything
-  that was not "high"**, so a medium inference was discarded on the first session
-  and could never be re-asserted. That is the one thing repetition was supposed to
-  be able to fix. `VeracityForConfidence` maps it instead. A `low` confidence still
-  returns empty: a weak guess is a guess, not a lesser fact, and storing it lets the
-  agent confidently re-derive it later as knowledge.
-- Decay is **typed**, and the type comes from the statement's wording rather than a
-  field the model fills in. The extractor is asked for a preference every time and
-  would oblige with a type for everything, so asking again yields no information.
-  Half-lives: `profile` 3650d, `instruction` 1825d, `preference` 1095d, `decision`
-  and `constraint` 730d, `goal` and `context` 365d, `error` 270d, `observation`
-  120d, `request` 45d. An untyped or unrecognised entry keeps the old 30d constant,
-  so upgrading changes nothing about how a store in the field decays.
-- The ordering is by **how often the claim stops being true, not by importance**.
-  That is what keeps a `goal` (important, short-lived) from being treated as durable
-  and a `preference` (ordinary, long-lived) as disposable. A profile asserted once
-  reads for 17 years; a request asserted twenty times reads for 164 days and is
-  still forgotten.
-- The **extractor asks for the type**, because the kind of claim is semantic and
-  wording is not always enough: "we went with SQLite" is a decision to a reader and
-  a preference to a pattern matcher. It used to describe itself as a preference
-  extractor and pin a four-field schema, so **no other type could ever be named**
-  and `AddTyped` had no production caller. `MemoryTypeFromName` validates the answer
-  and the classifier decides on anything unrecognised, so a model that invents a
-  type loses the field rather than the memory's lifetime.
-- The classifier's **order is load-bearing** and each position is a judgement about
-  which way to be wrong. Constraint and Error are tested before the imperative block,
-  so "do not use the vendored SDK" is not mistaken for a generic instruction. A
-  one-off phrase loses to an imperative anywhere in the sentence, so "for this task,
-  always run the gate" keeps the long life; getting that backwards forgets a
-  directive the user meant to keep.
-- Corroboration **scales the provenance ceiling; it never interpolates toward it**.
-  The first attempt was `ceiling*(1-(1-c)*0.5)`, which let an inference converge on
-  its 0.7 ceiling and pass a stated memory sitting at 0.63 on one confirmation, so
-  forty re-assertions of a guess outranked the user. `TestProvenanceOrdersScoresAndCorroborationOnlyLiftsThem`
-  walks seen=1..40 and asserts no weaker provenance ever catches a stronger one.
-- An unset provenance reads as `Unknown`, never as zero, or upgrading would empty
-  the prompt block of every store in the field. A **repeat only ever raises**
-  provenance: the user restating a preference the agent had inferred is a vouch.
+- Memory is an **append-only log** (`Memory.md` at the project root), never a
+  ranked store. The store re-rendered and re-ranked itself against a wall clock
+  on every request, and that volatility sat ahead of the cache seam and rebuilt
+  the cached prefix on every turn. The log cannot do that: nothing re-ranks,
+  nothing decays, and delivery reads the tail rather than the whole.
+- Memory reaches the model through **sidekick annotations on tool results**,
+  never through a prompt block. No mode renders memory into the prompt anymore;
+  `MemoryDelivery` "prompt" and "cached" deliver nothing, and only "sidekick"
+  delivers, from the log tail.
+- The extractor still emits a confidence and `VeracityForConfidence` maps it:
+  high reads as stated, medium as inferred. A `low` confidence still returns
+  empty: a weak guess is a guess, not a lesser fact, and writing it to a log
+  with no rewrite operation would make it permanent.
+- The **extractor still names the type**, because the log writer keeps only
+  durable kinds of claim (profile, preference, goal, constraint) and has to tell
+  task state apart from a durable fact about the person. `MemoryTypeFromName`
+  validates the answer; an invented type is discarded rather than written.
+- The log writer **dedups against the recent tail and caps one compaction's
+  write**, because a duplicate in a log with no rewrite operation is permanent.
+  A withheld sentence stays eligible rather than being retired unseen.
 - **A provider may put its reasoning on the content channel, and Atria does
   exactly that when no reasoning level was requested.** The run log records it as
   `reasoning=""`, and the symptom is an answer message that opens with the same

@@ -413,7 +413,7 @@ severity.
 
 **Fifth, external time-boxes and the attempts/kills ledger.** Ceraa already has
 the primitives: `harness/sessionstore` for durable state, the scheduler for
-resumable runs, and a `patterns` record fits the existing memory store.
+resumable runs, and a `patterns` record fits the append-only memory log.
 
 **Sixth, and deliberately last: more tools.** `0x4m4/hexstrike-ai` has 12,478
 stars and 151 MCP tools. Reading the code, all 151 are thin wrappers posting to

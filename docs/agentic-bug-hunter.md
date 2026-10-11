@@ -428,9 +428,9 @@ exists only in the older one.
    not.** Cheap to implement, and it preserves evidence that a naive design
    throws away.
 
-6. **The `report_outcome` vocabulary.** Ceraa's memory store is already durable
-   and already has typed provenance. Recording a terminal verdict per finding
-   closes a loop it currently cannot close.
+6. **The `report_outcome` vocabulary.** Ceraa's memory log is already durable
+   and append-only. Recording a terminal verdict per finding closes a loop it
+   currently cannot close.
 
 ## 10. What not to take
 
