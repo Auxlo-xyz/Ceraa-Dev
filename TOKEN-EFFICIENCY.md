@@ -37,6 +37,7 @@ anyway. Fixed in `0ed31ba` and `f44b56f`.
 ## 2. Shipped
 
 Four commits, each self-contained, all with tests, all reverted independently.
+Two more landed with the compaction review below.
 
 ### `426ae27` Stop reporting appends as prefix regressions
 
@@ -88,7 +89,74 @@ Measured saving from the two that move money: **$0**, because neither was
 correcting a cost, they were correcting the instruments that would tell us about
 cost. The one material change is that the cost metric now exists and is right.
 
-## 3. Flagged, not shipped
+## 3. Compaction, reviewed after the fact
+
+The first pass measured compaction and flagged it without reading it. That was
+the wrong order. Reading the code found the same reasoning-inflation bug in a
+third and fourth place, and one thing measurement could not have found at all.
+
+### Shipped: `2b27bd6`, `8d05569`
+
+`estimateMessage` counted `Reasoning` and `ReasoningDetails`, and the Codex
+transport sends neither. Four call sites were affected:
+
+- `growthSinceCheckpoint` counted **32,617 tokens where 22,855 had arrived**. That
+  is the gate whose stated job is "refuse to fold the same history twice", and
+  it was measuring 43% more growth than existed.
+- `selectMessageUnits`' keep budget was spent on reasoning, so the un-folded tail
+  was smaller than `DefaultKeepTokens = 8000` was written to allow.
+- The `EstimatedContext` local fallback reported sessions larger than they are.
+- `summariseInBand`'s fit check refuses with "the context cannot carry a
+  summary". It could refuse on sessions that fit.
+
+`New` now reads the transport from the provider config it is already handed,
+rather than taking a flag each caller must remember. A caller that forgets fails
+silently, and the failure is an early fold that costs a summarisation request
+every time it fires. `8d05569` gives the two status cards and the refusal check
+the same function, because a card whose stated job is to explain whether
+compaction ran cannot use a different number than the trigger did.
+
+Every one of these is a **quality** fix. None lowers cost; two of them stop
+spending a model request per fold on folds that were premature.
+
+### Not shipped: the fold store is write-only
+
+`RetainFold` writes `fold-<id>.json` into `sessions/folds/`, holding the whole
+discarded head with secrets redacted, up to 4 MB per entry. A child agent
+traced every consumer:
+
+- `ReadFold` has **no caller outside tests**.
+- No `os.Open`, `Glob` or `WalkDir` anywhere targets `folds/`. The miniapp file
+  browser is confined to `files/` and `workspace/`; there is no fold endpoint.
+- `FoldLedger` is per-`Compactor` in-memory state, trimmed to 8, and the
+  Compactor is constructed fresh per run. Only `entry.ID` escapes, and only into
+  the filename.
+
+So the comment at `compaction.go:1141`, "without the original messages no later
+turn can decompress or verify it", describes a capability nothing implements.
+178 KB on disk today, and it grows with every fold.
+
+**Not deleted, deliberately.** The archive sidecar (`*.compacted.json`, 2.5 MB
+across three sessions) *is* read, by `recall_archive` and its siblings, so that
+one is earning its place. The fold store may still be worth keeping as a
+diagnostic you intend to wire up. That is a decision about intent, not about the
+code, and it is yours.
+
+### Two open questions I could not settle
+
+**Fold retention scope.** `ArchiveKeep = 2` is applied by `pruneFolds` across
+the whole `folds/` directory, which is shared by every session. The constant's
+comment says "retained per session"; the implementation is global. With two live
+sessions, one silently evicts the other's folds. I started a test for this and
+then reverted it: fixing it means changing retention, which interacts with
+whether the fold store should exist at all. Solve that first.
+
+**`ArchiveDir = cfg.SessionFile`.** That is a directory path, which is why folds
+land in `sessions/folds/`. The name reads like a file path. It works, so I left
+it, but it is why the fold directory is shared and why the scoping question
+exists.
+
+## 4. Flagged, not shipped
 
 Ranked by share of spend × fraction removable ÷ quality risk.
 
@@ -169,7 +237,7 @@ prefix of the parent's, which it is not (the system prompt differs by the role
 paragraph). **Likely not achievable as stated.** Recorded as an open question,
 not a proposal.
 
-## 4. Gaps
+## 5. Gaps
 
 - **Reasoning continuity is unresolved on Codex.** Option 3 above is the current
   state: the model does not get its own reasoning back, and this is a known
@@ -184,6 +252,10 @@ not a proposal.
 - **Race tests have never run.** `gcc` is not installed:
   `cgo: C compiler "gcc" not found`. The concurrent-write paths in archive and
   fold are untested.
-- **Validation is green at each commit, not since.** Rerun:
-  `gofmt -l . && go vet ./... && go test ./... -count=1`. All four commits were
-  pushed through this.
+- **No concurrency test anywhere in `harness/compaction`.** No `go func`,
+  `WaitGroup` or `Parallel` in any of its four test files. `writeArchive` takes
+  an flock and `writeFoldAtomic` does not, so concurrent folds in one session
+  can race on the sidecar. Race tests cannot confirm this: gcc is absent.
+- **Compaction was reviewed after the first report, not before it.** The
+  reasoning-inflation bug was in three places; the first pass found two and
+  flagged the third by measurement alone. Measure first is not review.
