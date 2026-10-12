@@ -9,7 +9,7 @@ Async-first Go coding agent with a durable Telegram bridge.
 - **Durable execution:** sessions, model steps, tool operations, and recovery checkpoints are persisted as JSON.
 - **Concurrent tools:** tool calls from one model response run concurrently with cancellation, permissions, and durable result records.
 - **Telegram bridge:** long polling, strict user/chat allowlist, inline keyboards, callback controls, a persistent Menu button, and a Mini App served on loopback.
-- **Adaptive workflows:** compact project memory, approval-based skill proposals, evaluation baselines, and durable scheduled jobs.
+- **Adaptive workflows:** approval-based skill proposals, evaluation baselines, and durable scheduled jobs.
 - **Cost visibility:** provider usage is tracked by input, output, cached input, cache writes, reasoning, and total tokens. OpenRouter pricing is refreshed daily and stale prices are never used silently.
 - **Providers:** OpenAI-compatible APIs, with no automatic provider or model default; choose a provider during Telegram onboarding.
 
@@ -127,9 +127,8 @@ The OpenRouter catalog endpoint requires no authentication. Pricing is calculate
 
 Open the control hub with `/menu`, the persistent `📋 Menu` button, or the inline hub shown after `/start`.
 
-The hub provides buttons for status, sessions, provider/model, agent mode, project, tools, todos, context, compaction, snapshots, permissions, memory, skill proposals, evaluations, schedules, and workspace files.
+The hub provides buttons for status, sessions, provider/model, agent mode, project, tools, todos, context, compaction, snapshots, permissions, skill proposals, evaluations, schedules, and workspace files.
 
-- **Memory:** add compact facts through the Add Memory button, then send the fact as the next normal message. Saved entries can be removed with buttons.
 - **Skills:** feedback can create a versioned skill proposal through the agent. Approve or reject proposals with inline buttons. Approved versions can be rolled back from the skill store.
 - **Evaluations:** the Eval button shows runs, success rate, average tokens, requests, and known cost per task. Candidate harness changes are guarded against quality drops, unknown costs, and cost-per-task regressions.
 - **Schedules:** choose an interval button, then send the task as the next normal message. Jobs survive restarts, are locked against duplicate execution, and send results back to Telegram.
@@ -302,7 +301,7 @@ Changes the response style.
 - **Default** uses normal responses.
 - **Compact** uses shorter responses and more aggressive context compaction.
 
-## Context and memory
+## Context
 
 ### Context
 
@@ -327,16 +326,6 @@ Use:
 ```
 
 to request compaction on the next run.
-
-### Memory
-
-Stores useful facts, preferences, decisions, and project knowledge.
-
-```text
-/memory
-```
-
-Use **Add Memory**, then send the fact as the next normal message.
 
 ### Todos
 
@@ -521,7 +510,7 @@ coordinator.Runner
      |                    | OpenRouter catalog  |
      |                    | daily price refresh  |
      v                    +----------------------+
-sessionstore + memory + approved skills
+sessionstore + approved skills
      |
      v
 contextbuilder -> llm.StreamingClient -> provider /chat/completions
@@ -547,7 +536,6 @@ The runner persists the system/setup prefix, conversation, assistant tool calls,
 | `harness/operation` | Concurrent tool execution and cancellation |
 | `harness/tool` | Built-in tools, catalog tools, and skill proposal tools |
 | `harness/compaction` | Conversation summarization and tool-output pruning |
-| `harness/memory` | Compact project and session memory |
 | `harness/skills` | Versioned skills, feedback proposals, approval, and rollback |
 | `harness/evaluation` | Per-run metrics, baselines, and quality/cost guards |
 | `harness/scheduler` | Durable interval/one-time jobs and restart recovery |
@@ -557,7 +545,7 @@ The runner persists the system/setup prefix, conversation, assistant tool calls,
 
 ## Tool behavior
 
-The default registry includes shell, read, write, view image, browser, web fetch, web search, question, todo, and goal tools. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Memory and skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
+The default registry includes shell, read, write, view image, browser, web fetch, web search, question, todo, and goal tools. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
 
 Large tool results are written to a file and replaced in the model context with a short path/size/tail summary. Web-search context limits are enforced. Snapshot, todo, permission, and operation state remain durable across restarts.
 
@@ -589,7 +577,7 @@ docker run -d \\
   ceraa
 ```
 
-`/data/ceraa` persists configuration, sessions, memory, skills, evaluations, schedules, model pricing cache, and the encrypted secret store. `/workspace` is the project the agent operates on. Use `docker logs -f ceraa` for process logs. Provider and Telegram environment variables remain supported as overrides; the normal onboarding path configures them from Telegram.
+`/data/ceraa` persists configuration, sessions, skills, evaluations, schedules, model pricing cache, and the encrypted secret store. `/workspace` is the project the agent operates on. Use `docker logs -f ceraa` for process logs. Provider and Telegram environment variables remain supported as overrides; the normal onboarding path configures them from Telegram.
 
 ## Development
 
