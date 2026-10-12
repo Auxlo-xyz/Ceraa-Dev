@@ -111,7 +111,7 @@ Environment variables override `ceraa.json` and `~/.config/ceraa/config.json`.
 | `CERAA_MODEL_CATALOG_URL` | `https://openrouter.ai/api/v1/models` | Public model metadata and pricing catalog |
 | `CERAA_MODEL_CATALOG_CACHE` | `~/.config/ceraa/model-catalog.json` | Local model catalog cache |
 | `CERAA_MODEL_CATALOG_REFRESH_HOURS` | `24` | Maximum catalog age before refresh |
-| `view_image` | tool | Shows the model what is in an image, using the active provider's own multimodal support. Works on any vision-capable model; a model that rejects media is recorded in `~/.config/ceraa/media-support.json` and not asked again. |
+| `read` | tool | Reads a file or lists a directory, and attaches an image file to the model natively, using the active provider's own multimodal support: the image itself, not a transcription of it. Works on any vision-capable model; a model that rejects media is recorded in `~/.config/ceraa/media-support.json` and not asked again. |
 | `send_media` | tool | Sends a file the agent produced to the user on Telegram. Telegram only, since it needs a destination. Holds no token or chat id: the model names a file and the configured account decides where it goes. |
 | `browser` | tool | Drives a real headless Chromium via go-rod: `open`, `screenshot`, `text`, `html`, `click`, `type`, `eval`, `status`, `close`. Chromium is downloaded once into `~/.config/ceraa/browser`. Not gated by approval prompts. |
 | `llm.reasoning` | *(provider default)* | Thinking level: `off`, `minimal`, `low`, `medium`, `high`, `max`. Clamped to what the model supports. Gemini 3 uses `thinkingLevel`; Gemini 2.5 uses `thinkingBudget` |
