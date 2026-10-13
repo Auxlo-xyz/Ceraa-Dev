@@ -217,11 +217,19 @@ for the content.
 
 ### D. System prompt: 2.2% of the request
 
-1,642 tokens, 6,570 bytes, 75 lines. It is fully in the cached prefix, so at
-$0.02/M it costs $0.0003 per request. Trimming it is not worth the quality risk.
+The embedded prompt is 1,642 tokens, 6,570 bytes, and 75 lines. It is fully in
+the cached prefix, so at $0.02/M it costs about $0.0003 per request. Trimming
+it is not worth the quality risk.
 
-No change recommended. Recorded here so it is not re-proposed: this was on the
-original candidate list and the arithmetic removes it.
+The volatile prompt material is already separated in `harness/coordinator/runner.go`:
+identity, the embedded prompt, the workspace block, and approved skills form the
+stable cache prefix; the current date is appended after the cache seam. Memory is
+not placed in the system prompt. Tests in `workspacecontext_test.go` and
+`seamcheck_test.go` pin this boundary.
+
+**Decision: no prompt trimming.** The prompt is small, cached, and performance
+sensitive. Keep the exact embedded prompt contract and do not remove guidance
+without measured quality evidence.
 
 ### E. Subagent prefix sharing
 
@@ -237,7 +245,51 @@ prefix of the parent's, which it is not (the system prompt differs by the role
 paragraph). **Likely not achievable as stated.** Recorded as an open question,
 not a proposal.
 
-## 5. Gaps
+## 5. Volatile prompt placement
+
+Prompt assembly is split at a measured cache seam in
+`harness/coordinator/runner.go`. The stable prefix contains the model identity,
+the embedded `prompt/system.txt`, the session workspace, and approved skills.
+The current date is outside that prefix because it changes daily. Memory is not
+injected into the system prompt.
+
+This is intentionally not a second mutable prompt source. The embedded system
+prompt stays binary-authoritative. Runtime context is added by the coordinator
+only where it must be session-specific.
+
+The seam tests verify that workspace and skill context remain cached, the date
+remains outside the cached prefix, and missing optional blocks do not shift the
+boundary incorrectly.
+
+## 6. Cache decisions and open measurement work
+
+The cache work is separated into shipped facts and experiments that need paired
+measurements. The current safe decisions are:
+
+- Keep the embedded system prompt unchanged. It is small and cached.
+- Keep the current cache seam. Stable identity, prompt, workspace, and approved
+  skills stay before it; the daily date stays after it.
+- Keep hidden replay tools out of the offered tool schema. The loadout test
+  measures this directly.
+- Keep the current tool-result cap and pointerization until a task-quality
+  comparison shows a smaller result is safe.
+- Keep the checkpoint chain limit unchanged until cache accounting compares the
+  extra fold misses against the saved checkpoint tokens.
+
+The next useful cache experiments are not automatic optimizations. They need
+controlled runs with the same repository state and task class:
+
+1. Compare checkpoint-chain limits using cache hit rate, cost per completed task,
+   turns, and tool-call errors.
+2. Compare stale-result pointer sizes using re-read frequency and task quality.
+3. Measure reasoning continuity separately on transports that can replay it.
+4. Fix or isolate provider accounting when reported cached tokens exceed input
+   tokens.
+
+Do not claim a token saving from instrumentation fixes alone. A measurement
+correction can change attribution without changing provider usage.
+
+## 7. Gaps
 
 - **Reasoning continuity is unresolved on Codex.** Option 3 above is the current
   state: the model does not get its own reasoning back, and this is a known

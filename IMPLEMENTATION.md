@@ -1,5 +1,7 @@
 # IMPLEMENTATION.md — Ceraa Extraction from Soraacode
 
+The durable run-event pilot is complete for the narrow run lifecycle. Session records carry a small, secret-free append-only run event list. The implementation records run start, terminal transitions, and restart interruptions, and exposes a latest-event projector. Storage-size and projection-consistency checks are covered by tests.
+
 > Source analysis: `/workspace/soraacode` (Bun 1.3 + Effect, 400+ TS files, `agent/core`, `agent/llm`, `agent/soraacode`, `telegram-bridge`) vs `/workspace/ceraa` (Go 1.27 single binary).
 
 ## 1. Overview
