@@ -294,10 +294,10 @@ The two must agree.
 
 ### Tier 2 — the prompt · ALREADY DONE
 
-There is nothing to do. The prompt was never embedded: `internal/prompt/prompt.go`
-reads it from disk, with candidates in the working directory, the executable's
-directory, and `$CERAA_SYSTEM_PROMPT`, and falls back to a one-line identity rather
-than a second copy so the two cannot drift.
+There is nothing to do. The prompt is compiled into the binary from
+`prompt/system.txt`. There is no runtime prompt override because Ceraa's
+performance depends on one controlled prompt being used consistently. Prompt
+changes require a rebuild and release.
 
 The remaining Tier 2 idea, fetching it from a server expanded from a compact seed,
 is a licence/metering feature rather than a protection one, and is not worth doing
@@ -339,7 +339,7 @@ commit, absolute source paths.
 | `ceraa/` package and function names | 1,912 strings | the whole package structure |
 | Provider endpoints | 20 | `auth.openai.com/api/accounts/deviceauth/token`, `api.workos.com/user_management/*`, `api.x.ai/v1`, `api.cline.bot/api/v1/auth/*`, `api.minimax.io/anthropic`, `agent.minimax.io/mavis/api/v1/llm/v1`, `api.telegram.org/bot` |
 | Internal secret names | many | `ceraa_xai_xai`, `ceraa_cline_account`, `ceraa_minimax_code_challenge`, `codex_access_token` |
-| Environment variable names | — | `CERAA_SYSTEM_PROMPT`, `CERAA_RUN_TIMEOUT`, `PROMPT_CACHE_TTL`, `MODEL_CATALOG_URL` |
+| Environment variable names | — | `CERAA_RUN_TIMEOUT`, `PROMPT_CACHE_TTL`, `MODEL_CATALOG_URL` |
 | Internal command and callback vocabulary | — | `subagent_type`, `provider:minimax`, `compaction_level`, `provider_profiles`, `search:prompt`, `worktree:list` |
 | Error-message fragments | — | `read pid file`, `write config`, `encode config`, `session store`, `memory/AGENTS.md`, `git reset --hard` |
 | CDP method names and Chrome flags | — | from go-rod: `Page.navigate`, `Browser.close`, `--disable-gpu`, `google-chrome`, `user-data-dir` |

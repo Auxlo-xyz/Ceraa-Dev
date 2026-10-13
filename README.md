@@ -598,9 +598,10 @@ go build -o bin/ceraa .
 ```
 
 The system prompt is compiled into the binary from `prompt/system.txt`. It is the
-single source used at build time, so changing it requires a rebuild. Set
-`CERAA_SYSTEM_PROMPT` to intentionally load an override from elsewhere. The
-project is Go-only and uses the short module path `ceraa`.
+single source used at build time, so changing it requires a rebuild. There is no
+prompt environment override: Ceraa performance depends on one controlled prompt
+being used consistently. The project is Go-only and uses the short module path
+`ceraa`.
 
 ## License
 

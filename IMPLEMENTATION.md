@@ -220,7 +220,9 @@ Ceraa: `internal/config/config.go:10` `CERAA_API_URL/KEY/MODEL`, `internal/secre
 
 Soraacode: `prompt/system.txt`, `session/system.ts` + `instruction.ts` + `reminders.ts`, `instruction-context.ts` registry, `agent.ts` Plan/Build.
 
-Ceraa: `internal/prompt/prompt.go` reads `prompt/system.txt` at startup as the single copy (no embedded duplicate), `harness/contextbuilder/builder.go` truncates.
+The implementation record now states that the prompt is embedded in the binary,
+that `prompt/system.txt` is the build-time source, and that no runtime prompt
+override exists because prompt consistency is performance-critical.
 
 ### 3.7 Permissions/Skills/Plugins/MCP/LSP/PTY
 
@@ -284,7 +286,8 @@ Ceraa: no server, only the `bin/ceraa start` poller.
 
 - Keep module `ceraa` short per `AGENTS.md:5`, imports `ceraa/internal/...`.
 - Binary `go build -o bin/ceraa .` Go 1.27 single.
-- System prompt only from `prompt/system.txt`, one copy, read at startup, not embedded.
+- System prompt is compiled into the binary from `prompt/system.txt`; there is no
+  runtime prompt override because prompt consistency is performance-critical.
 - Async-first coordinator already exists, extend dispatch to concurrent.
 - Web tools via Exa/Parallel MCP already via `webfetch/websearch`.
 - Use `modernc.org/sqlite` for FTS (already added), keep `WAL` mode, batch in transactions.
@@ -1686,24 +1689,11 @@ does leak function names, and no linker flag can prevent it, because the runtime
 needs `.gopclntab` for panic tracebacks and GC stack walks. `scripts/build.sh`
 already documents this rather than implying `-s -w` hides it.
 
-**The system prompt must ship as a file, and its absence is invisible.** Ceraa
-reads `prompt/system.txt` from disk and never embeds it, on purpose: exactly one
-copy, so an edit cannot be silently shadowed by a stale build. `v0.1.0` shipped
-binaries only, so a fresh install fell back to a one-line identity and lost the
-agent's tools guidance, edit rules and verification discipline. It starts
-cleanly and behaves wrongly, which is the worst way to fail, and a tester found
-it from a `ceraa version` warning.
-
-The loader already searches the executable's own directory, so the fix needed no
-rebuild: ship `prompt/system.txt` as a release asset and have `install.sh` place
-it beside the binary, checksummed like everything else. `scripts/release.sh`
-builds the four binaries, stages the prompt, licence and notice and writes
-`SHA256SUMS` together, so the release cannot be assembled forgetting the prompt
-again. Three tests guard it: the shipped prompt must equal the tree copy, the
-resolution order must include the executable's directory, and a missing prompt
-must be reported loudly. The prompt is not documentation and not a secret; it is
-the agent's behaviour, and without it the product does not work.
-
+**The system prompt is compiled into the binary.** `prompt/system.txt` is the
+build-time source, and there is no runtime prompt override because Ceraa's
+performance depends on one controlled prompt being used consistently. Changing
+the prompt requires a rebuild and release. The Mini App is also embedded, so a
+released binary is self-contained for both the agent prompt and dashboard.
 **A checksum must be matched on the exact filename.** `install.sh` greps
 `" $asset$"` rather than a prefix, because a prefix match would also accept an
 asset named `ceraa-linux-amd64-notreally`.
