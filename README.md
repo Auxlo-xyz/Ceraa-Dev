@@ -597,7 +597,10 @@ go vet ./...
 go build -o bin/ceraa .
 ```
 
-The system prompt is maintained in `prompt/system.txt` and is the only copy; it is not embedded in the binary. It is read at startup, so editing it takes effect after a restart and does not require a rebuild. Set `CERAA_SYSTEM_PROMPT` to load it from elsewhere. The project is Go-only and uses the short module path `ceraa`.
+The system prompt is compiled into the binary from `prompt/system.txt`. It is the
+single source used at build time, so changing it requires a rebuild. Set
+`CERAA_SYSTEM_PROMPT` to intentionally load an override from elsewhere. The
+project is Go-only and uses the short module path `ceraa`.
 
 ## License
 
