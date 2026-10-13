@@ -601,4 +601,6 @@ The system prompt is maintained in `prompt/system.txt` and is the only copy; it 
 
 ## License
 
-MIT - Emperor M.K
+PolyForm Noncommercial License 1.0.0. See [LICENSE](LICENSE) for the full terms.
+
+Commercial use is not permitted under this license.
