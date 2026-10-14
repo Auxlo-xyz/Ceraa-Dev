@@ -1,0 +1,757 @@
+# AGENTS.md: Ceraa
+
+## Module
+
+- Module name: `ceraa` (short, no `github.com/...` prefix)
+- Internal imports use `ceraa/internal/...`, not `github.com/emperormk01/ceraa/...`
+- Keep GitHub path only in README clone URL, not in Go imports
+- `CERAA_*` is the only supported env prefix, `~/.config/ceraa` the only data
+  directory, and `ceraa` the only name anywhere. There is no compatibility
+  shim for any earlier name.
+
+## Source location
+
+- Canonical source lives at `/workspace/development/ceraa`. It was moved out
+  of `/workspace/ceraa` so the repo path is never mistaken for the bot's work
+  area, and the move must not be reversed without the owner.
+- Agent runs must not write under `/workspace/development/ceraa` except for an
+  explicit source change the owner requested. Session work happens in the
+  session workdir. `files/`, `sessions/` and `workspace/` inside the tree are
+  runtime data, git-ignored, and not source; their presence does not make the
+  tree a work area.
+- Reading is fine: git status, reviewing a file, checking a log. Writing
+  unasked is the failure this section exists to prevent.
+- The live bot runs from `/workspace/ceraa/runtime/bin/ceraa`, not from the repo
+  and not from `/tmp`. Runtime data lives outside the tree, pinned in
+  `/workspace/ceraa/runtime/env.sh`: uploads in `/workspace/ceraa/files`
+  (`CERAA_FILES_DIR`), sessions, todos, goals, snapshots and the update inbox in
+  `/workspace/ceraa/sessions` (`CERAA_SESSION_FILE`), session work in
+  `/workspace/ceraa/workspace` (`CERAA_WORKSPACE_ROOT`). The CWD-relative
+  `sessions` fallbacks in code are for shell use only. `/workspace/ceraa` holds
+  data and runtime, never source.
+- **The runtime is on `/workspace` because `/tmp` was wiped three times in one
+  day**, each time taking the running bot, the binary and `env.sh` with it. The
+  bot token is not recoverable after a wipe, so losing that file means the owner
+  has to re-supply it before anything runs.
+- `env.sh` holds `TELEGRAM_BOT_TOKEN` and is mode 600 inside a mode 700 directory.
+  `/workspace/ceraa` is deliberately not a git repo and sits outside
+  `/workspace/development/ceraa`, which is what keeps the credential uncommittable
+  by accident. Never move the env file inside the source tree, and never paste its
+  contents into a shell command that gets logged.
+- `system.txt` is read from disk at startup and sits beside the executable at
+  `/workspace/ceraa/runtime/bin/system.txt`. It is not embedded and its absence is
+  logged rather than ignored, so a bot that starts from a fresh copy of the
+  runtime directory will run on the fallback prompt until it is staged.
+- **The daemon is supervised by `scripts/ceraa-supervisor.sh watch`, and that is
+  the only supported way to run it.** There is no init system on this host: PID 1
+  is `uvicorn`, systemd is absent and cron is absent, so nothing restarts the bot
+  and a crash stays a crash. Start the watcher detached:
+  `setsid nohup ./scripts/ceraa-supervisor.sh watch &`.
+- **Do not manage the daemon with `kill` and `nohup`.** The daemon claims a slot
+  in `ceraa.pid` recording pid, pgid *and* start ticks before its first poll, and
+  a second `ceraa start` refuses when a different live process holds it. A
+  hand-started daemon is two daemons fighting over one Telegram offset, which is
+  the race that guard exists to prevent. `ceraa stop` also clears a pid file left
+  by a daemon that died without running its cleanup; `kill` leaves it orphaned.
+- Use `ceraa start` / `stop` / `restart` and `ceraa doctor`. `restart` execs the
+  daemon in place, which keeps its own environment - and the caller may not hold
+  that environment, because the credential lives in
+  `/workspace/ceraa/runtime/env.sh`.
+- The supervisor derives every path from `RUNTIME_DIR`
+  (`$REPO_ROOT/../../ceraa/runtime`), so relocating a host is one variable rather
+  than six. Its log, lock and the daemon log are all under `RUNTIME_DIR` and
+  **not `/tmp`**, because a supervisor whose lock and logs are wiped with `/tmp`
+  is worse than no supervisor: the lock release looks like a second watcher being
+  admitted, and the log history goes with the crash it was meant to explain.
+- `RUNTIME_DIR/run_ceraa.sh` is the launcher's job and the only thing that reads
+  the token. It is not tracked by git and must not be. It must default to `start`
+  when given no arguments, because the supervisor invokes it with none and a bare
+  `ceraa` prints its help and exits zero - a failure that reads as a crash rather
+  than as a missing argument.
+- The watcher holds an flock so only one runs. Liveness is read from the pid file
+  including `start_ticks`, never from `pgrep`, which also matches the shell
+  running the grep; and a `Z` state is treated as dead, because `kill -0` succeeds
+  on a zombie and PID 1 here does not reap.
+
+## Build
+
+- `go build -o bin/ceraa .`
+- Go 1.27 (`go 1.27`), single binary, no Node/Bun. **Ship with `./scripts/build.sh`**: it adds `-trimpath -buildvcs=false -ldflags="-s -w"`. A bare `go build` ships 28k symbols, every source path, the commit hash and the whole system prompt.
+- System prompt only from `prompt/system.txt`, and there is exactly one copy of
+  it. Never embed it in the binary or keep a second copy under `internal/`:
+  a previous version embedded one and silently overrode it from disk, so an edit
+  to the embedded file looked like it had been lost. It is read at startup, so an
+  edit needs a restart but not a rebuild. It is resolved against the working
+  directory and then the executable's directory, and its absence is logged
+   rather than passing unnoticed.
+
+## Release
+
+### Distribution policy — read before any release
+
+- **Ceraa is not open source. The source stays private, permanently.**
+  `emperormk01/ceraa` holds the source and is never published. The only thing
+  that leaves this machine is the set of built release artifacts, and they go to
+  **Auxlo-xyz/ceraa**. Never publish source, never make the source repo public,
+  and never attach source, a tarball of the tree, or a diff to a release.
+- **CI on `emperormk01/ceraa` is disabled on purpose, because Actions minutes
+  cost money.** The workflow file `.github/workflows/ci.yml` is kept in the repo
+  but the workflow is `disabled_manually`. Do not suggest re-enabling it, do not
+  offer it as a safety net, and do not treat its absence as a problem to fix.
+  This has come up repeatedly, so: **CI is off, that is the design, the local
+  gate is the gate.**
+- Because there is no CI, **the local checks below are the only gate there is.**
+  Run them by hand before every release and do not describe a release as verified
+  while skipping one.
+- An earlier version of this file claimed the `dist` job "builds it on every
+  push, so the script and the workflow cannot drift apart unnoticed". That was
+  wrong once the workflow was disabled, and it is the sentence that led to
+  proposing CI be re-enabled mid-release. Removed deliberately so it cannot
+  mislead again.
+
+### Procedure
+
+- `scripts/release.sh <version>` is the only release path. It injects the tag
+  into `build.Version` and stages `system.txt`, and those two are the whole
+  point: a build without them ships a binary that lies about its version and an
+  agent that runs on the one-line fallback prompt. It strips a leading `v` from
+  the version argument itself, so `v0.6.3` and `0.6.3` are equivalent.
+- Releases are published to **Auxlo-xyz/ceraa**, the public binary
+  distribution, and never to the private source repo. `install.sh` and
+  `ceraa update` both read `releases/latest` there, so a tag that was not
+  published there is not a release as far as an installed copy is concerned.
+- The local gate, in order, since no CI runs it:
+  `git status` clean, then
+  `go build -trimpath -o bin/ceraa .`, `go vet ./...`,
+  `gofmt -l main.go cmd harness internal`, `bash -n` on the three shell scripts,
+  then `go test ./...`. Two notes from doing this:
+  - `gofmt -l .` is what the `check` target runs and it reports hundreds of
+    unformatted files, all inside `workspace/.toolchain/`, a Go toolchain
+    checkout in the gitignored runtime `workspace/`. It is not our source and
+    never appears in a fresh checkout. Scope `gofmt` to the source dirs.
+  - `make test` is `go test -race ./...` and the race detector needs cgo. Where
+    there is no gcc it cannot link, so say plainly that the race gate did not
+    run rather than implying the suite covered it.
+- After `release.sh`, verify before publishing: all four binaries exist with the
+  right architecture (ELF x86-64/aarch64, Mach-O x86_64/arm64), `ceraa
+  version` reports exactly `ceraa <tag-without-v>`, `sha256sum -c SHA256SUMS`
+  passes, `system.txt` and `miniapp-index.html` are non-empty and byte-identical
+  to `prompt/system.txt` and `internal/miniapp/assets/index.html`, and a binary
+  with `system.txt` side by side runs without the loader's fallback warning.
+- Only `ceraa-linux-amd64` can actually be executed where releases are cut, so
+  the other three are cross-compiled and their version and architecture are
+  checked rather than run. Say so rather than implying all four were tested.
+  Every binary contains the literal `<version>-dev` once as dead data; the
+  shipped v0.6.2 has the same signature, so this is expected and harmless.
+- Publish the release on **Auxlo-xyz/ceraa** first, then push the source tag to
+  the private repo. Then confirm `artifacts.yml` passed on the public repo.
+- Publish the four platform binaries plus `LICENSE`, `NOTICE`, `SHA256SUMS`,
+  `system.txt` and `miniapp-index.html`. The Mini App page is a flat asset
+  because a release asset cannot contain a slash; `install.sh` puts it back at
+  `<install dir>/miniapp/index.html`, which is the third place `resolveAsset`
+  looks. A release without it starts fine and serves nothing at `/web`.
+  The public repo's `artifacts.yml` runs on `release: published`
+  and fails if the binary reports a version the tag does not name, if
+  `system.txt` is missing or empty, or if a hand-installed copy runs on the
+  fallback prompt. It reads the artifact's own output rather than trusting the
+  build, because both of those failures historically looked green.
+- `.github/workflows/release.yml` was deleted. It rebuilt with different flags
+  (no `-X` version, `-buildvcs` left on) and staged no prompt, which is exactly
+  the pair of failures `artifacts.yml` exists to catch, and it published to the
+  private repo where nobody installs from. Tag pushes therefore trigger nothing:
+  publishing is deliberate and by hand.
+
+### Publishing gotchas — read before running `gh release`
+
+Every item here was hit during the v0.6.3 cut. The first one is the dangerous
+one, because it reports success while doing nothing.
+
+- **Never judge a `gh` command's success by piping it.** This is the mistake
+  that matters:
+
+  ```bash
+  # WRONG. Prints OK for every asset while every upload failed.
+  for f in $assets; do
+    if gh release upload v0.6.3 "$f" --clobber 2>&1 | tail -1; then echo "OK $f"; fi
+  done
+  ```
+
+  The pipeline's exit status is `tail`'s, not `gh`'s, so a failing `gh` looks
+  like a success. Every upload in that loop actually failed with `release not
+  found` and all nine printed `OK`. Capture the output, then test `$?` of `gh`
+  itself:
+
+  ```bash
+  for f in $assets; do
+    out=$(gh release upload v0.6.3 "$f" --clobber 2>&1); rc=$?
+    if [ $rc -eq 0 ]; then echo "OK   $f"; else echo "FAIL $f rc=$rc ${out:0:120}"; fi
+  done
+  ```
+
+  Or `set -o pipefail` before the loop. Never `if some_cmd | tail -1` where
+  `some_cmd` is the thing whose failure you are trying to detect.
+- **Publish in stages, not in one `gh release create ... <assets>`.** Create the
+  draft, upload each asset separately, confirm the count is nine and that every
+  remote size matches `stat -c%s` locally, and only then flip `draft=false`.
+  Uploading is the slow, failure-prone part; doing it against a draft means a
+  mid-way failure costs nothing and `artifacts.yml` does not fire until the
+  release is actually published.
+- **`gh release create` can half-succeed and fail to clean up.** On v0.6.3 it
+  created a draft, uploaded 8 of 9 assets, then returned `HTTP 500` while trying
+  to delete the draft it had made, so an incomplete draft survived. If a create
+  fails, check for a leftover before retrying, and delete it rather than
+  uploading into it:
+
+  ```bash
+  gh api repos/Auxlo-xyz/ceraa/releases --jq '.[] | select(.draft==true) | "\(.id) \(.tag_name)"'
+  gh api -X DELETE repos/Auxlo-xyz/ceraa/releases/<id>
+  gh api repos/Auxlo-xyz/ceraa/git/ref/tags/<tag>   # confirm no stray tag
+  ```
+- **`gh api` types values by flag: `-f` is a string, `-F` is typed.** Creating
+  the draft with `-f draft=true` is rejected with `422 ... "true" is not a
+  boolean`. Use `-F draft=true` and `-F draft=false`.
+- **A `Zs` process is dead, not alive.** After `kill -TERM`, `ps -o stat=` on the
+  old daemon shows `Zs` when it has exited but has not been reaped, because its
+  parent shell is gone. A `kill -0` poll loop never terminates on it and looks
+  like a hung shutdown. Check for the `Z` and proceed; do not sit waiting and do
+  not decide the process is stuck.
+- **The publish is the only irreversible step.** Everything before it, building,
+  verifying, uploading to a draft, is safe to redo. Confirm the draft's contents
+  before setting `draft=false`, and treat a published release as done.
+
+## Search
+
+- **There is no index and no search tool.** `fts_search` and the whole
+  `harness/search` package were removed on purpose: ripgrep from the shell
+  covers search, and the index was a second, quietly-stale answer to the same
+  question. Do not reintroduce either, and do not reintroduce a maintained
+  index behind another name. The prompt tells the model to use `rg`, and
+  `rg` is provisioned on PATH.
+- The Project menu is still per-project, and the workspace restriction still
+  applies to project selection. What it no longer governs is indexing, because
+  there is no index.
+
+## Adding a tool
+
+- A tool must be reachable twice: listed in `toolDefs` so the model can choose
+  it, and executed by the operation manager. A tool that is only registered is
+  offered to the model and then fails on every call.
+- Test the seam, not the pieces. Calling `tool.Run` directly, and separately
+  driving the browser driver, both pass while the tool is unreachable in
+  production. Go through `prepareTools` -> operation manager -> executor ->
+  tool, and read the result off `opMgr.Results()`.
+- Keep anything with external state (a browser, a long-lived process) behind a
+  narrow interface and owned by a manager, so it is testable without the real
+  thing and crashable without taking the process down.
+- Declare such a tool `Sequential()`. A batch is one model turn, so the calls in
+  it are a pipeline the model expects in order, not independent work. This
+  overrides "concurrent tool dispatch" for that tool only; one sequential tool
+  serialises the whole batch.
+- A relative path from the model means "where my commands run", which is the
+  session workdir, not the Ceraa process directory. Resolve it with
+  `ResolvePathFrom(spec.Args["workdir"], path)` or a file the model just created
+  will look missing. Name the resolved path in any "not found" error, so a
+  retry can correct itself.
+- Never render tool arguments for a human with `%v` or `Sprint`. They arrive as
+  a `map`, so Go's default formatting emits `map[...]` syntax and a `content`
+  field dumps an entire file into the chat message. Show the argument that
+  identifies the call, report a payload as a size, and bound everything.
+
+## Outbound network
+
+- Every tool that can reach the network goes through `harness/netguard`.
+  `webfetch` and the browser previously checked only the URL scheme, which meant
+  `http://169.254.169.254/` and `http://127.0.0.1/` were both reachable - cloud
+  instance credentials at the first, and the Mini App, the catalog cache and the
+  bridge on the second. The browser is the cheap way in, because `needsPermission`
+  deliberately exempts it.
+- **Two checks, not one, and both are load-bearing.** `CheckURL` refuses at the
+  point the model asked, so the error can name the address - that is the useful
+  failure. `DialContext` refuses at connect time, which is the one that actually
+  holds, because a name can resolve to a public address during validation and to
+  loopback when the transport dials it. Removing the pre-flight check from
+  webfetch does not fail its test, because the dialer still catches it. That is
+  the design working, not a redundant layer.
+- Blocked ranges are loopback, unspecified, link-local (which is where cloud
+  metadata lives), RFC 1918, CGNAT `100.64/10` - which Go's `IsPrivate` does not
+  cover, and which on a hosted box is often the hypervisor's management interface
+  - multicast, plus the metadata hostnames by name. IPv6 and `::ffff:` mapped
+  forms are covered; `net.IP` handles the mapping and the tests assert it.
+- **Do not add a network tool that skips netguard.** The guard is not applied by
+  the tool registry, so a new tool that dials is unguarded by default and nothing
+  will tell you. Wire it explicitly, the way `webfetch.go` does.
+- `CERAA_ALLOW_PRIVATE_NET` reopens named ranges, because "look at the app I am
+  running on localhost" is legitimate work and a guard that cannot be configured
+  gets disabled instead. It is logged once on first use. Keep it that way: an
+  egress exception nobody knows about is the same as no guard.
+- What the browser guard does **not** cover, stated so nobody assumes otherwise:
+  navigation happens inside Chromium over CDP, so the dialer layer is not in that
+  path. A page that navigates itself - `location.href`, a redirect chain, a form
+  post - is not re-checked, and `browser_eval` runs in the page, so script there
+  can fetch any origin. Closing that means intercepting inside Chromium, which is
+  a larger change than the guard and has not been done.
+
+## Verifying a finding
+
+`harness/verify` is the policy for "is this bug real". It exists because the
+alternative is the model confirming its own finding: the same transcript, the
+same tools, and a prior that a bug was requested. XBOW reached the top of
+HackerOne's US leaderboard and concluded from their own runs that models are good
+at finding and bad at validating, so they used non-AI code for the second half.
+
+- **`Decide()` is pure and total, and that is the point.** No I/O, no clock, no
+  globals, every input path returns a verdict. A policy you can read in one screen
+  can be *the definition* of the policy rather than an implementation of it, and it
+  is testable exhaustively instead of by example. Do not add state to it.
+- **`markerInBaseline` is the false-Proven guard.** A validator that fetches a
+  fresh response, finds its own canary, and declares success has proved the server
+  echoes input - true of essentially every web server, and not a vulnerability.
+  The marker has to have been in the ORIGINAL recorded response too. Never drop
+  this check to make a finding pass.
+- **Four verdicts, not two.** `PROVEN` is the only reportable one. `REFUTED` means
+  the evidence says no. `UNPROVEN` means there was nothing to check. `INCONCLUSIVE`
+  means the check could not run. Collapsing the last two is how a validator starts
+  eating real findings while its logs show only rejections, so `Inconclusive`
+  exists and must be reachable from every unrun path.
+- **Controls answer one question: what would a naive check have accepted here that
+  is not this bug?** A 200 is what a public page returns. A reflected parameter is
+  what a web server does. Every control carries the obligation it enforces and an
+  unmet obligation is reported with its detail, because a reader who cannot
+  disagree with a result cannot use it.
+- **Obligations resolve three ways, not two**: `Established`, `Contradicted` and
+  `Missing`. "I looked and it did not fire" and "nothing was instrumented" are
+  different claims and `Verify` maps them to different verdicts. An exchange
+  carrying no observations has not answered the question; an exchange carrying
+  observations of other kinds has.
+- **A satisfied control still faces the anchor requirement.** Two gates catching
+  different mistakes is not redundancy for its own sake: a control can be
+  satisfied entirely from the re-derivation, and an unanchored marker is the
+  reflection-versus-execution confusion wearing a different hat.
+- `DefaultSecretPatterns` mirrors `harness/redact` deliberately. The redactor
+  already knows what a credential looks like because it exists to remove them; a
+  scanner that disagreed with the redactor about that is a bug waiting to happen,
+  and one list cannot drift from itself. A matched secret is masked in the
+  obligation detail, because a finding that quotes a credential in full is the one
+  place Ceraa's own redaction guarantee would be defeated.
+- The package deliberately fetches nothing. Feeding it live exchanges later is a
+  separate decision, and the shape is meant to allow that without changing any of
+  the logic above.
+
+## Providers
+
+- Prefer a provider's native API over its OpenAI-compatibility shim. The shim
+  carries provider-specific fields in places the OpenAI schema does not define,
+  and every workaround for that is a guess about how a shim translates them.
+- Support matrices are per model, not per family. Check the vendor's table and
+  clamp a requested value to something its model accepts; sending an
+  unsupported one is a hard 400. Do not map a fine-grained scale onto a coarse
+  one and hope.
+- A provider endpoint can be strict about fields the rest of the codebase treats
+  as free. The Codex endpoint rejects `store: true`, `stream: false`,
+  `temperature`, and `max_output_tokens` with a 400, and answers with two
+  different error envelopes. Its accepted model list was found by probing, not
+  by copying another client, whose list is stale in both directions. Probe the
+  live endpoint before trusting a reference implementation's request shape, and
+  keep the established constraints encoded as tests that assert the forbidden
+  fields are absent.
+
+- A fix you cannot observe is not a fix. Log what the request actually carried
+  and what actually came back, so a failure is diagnosable from a log instead of
+  from a guess. Record the endpoint host, never credentials or content.
+
+## Diagnosing a failure
+
+- Read the file before concluding anything about it. Guessing a JSON key or
+  reading a plausible-looking directory produced two wrong conclusions in a row
+  on the same incident.
+- The bot's `HOME` is `/home/assistant`, so its data directory is
+  `~/.config/ceraa` **there**. `/workspace/.config/ceraa` belongs to the CLI.
+- Check that a toolchain still exists before relying on it. The Go install has
+  now been deleted from this host **twice** in one session, each time silently
+  blocking every build. If `/usr/local/go/bin/go` is gone, look for a copy before
+  reinstalling: a subagent had left go1.27.1 at `/tmp/opencode/go`, and
+  `cp -a /tmp/opencode/go /usr/local/go` restored it. `scripts/build.sh` now
+  fails loudly when no Go is found rather than building something unexpected.
+- One wrong diagnosis is a signal to instrument, not to guess again. A
+  multi-round error from one provider is a missing observation, not a missing
+  idea.
+
+## Thought streaming
+
+- The thought block is a plain `<blockquote>` while a run is live, and only the
+  published copy is `expandable`. An expandable blockquote is collapsed by
+  default to three lines, and every redraw re-applies that default, so a reader
+  who had opened it was shut again on the next tick. That collapse-reset was the
+  flicker, and it is the thing not to reintroduce.
+- It paces itself on `thoughtMinInterval`, which is also the first tier of the
+  stream throttle ladder (one redraw a second), instead of riding every stream
+  signal. A signal inside the window is held rather than spent, so what
+  accumulated goes out on the next one. Redrawing as fast as the answer moved is
+  what made it unreadable.
+- The header is `Thought`. A header is what tells
+  the reader the message below is reasoning rather than an answer, and
+  `truncateThought` budgets for it out of the same ceiling rather than letting
+  the finished message finish over the limit.
+- The first send is recorded in `sentThought`. Leaving it empty cost one
+  identical redraw at the start of every run, which Telegram answered
+  "message is not modified" to.
+- `sendMessageDraft` was tried first (`de64f1c`) and reverted (`d299f19`): it
+  still flickered, and a draft has no slot in the message list, so it sat in a
+  different place from the message it eventually became. Do not reach for it
+  again without a new observation.
+- Pinned by `TestAStreamingThoughtHasNoCollapseStateToReset`,
+  `TestAThoughtOnlyRedrawsOncePerSecond`, `TestAThoughtFallbackStripsEveryWrapper`,
+  and `TestThoughtStreamsInSeparateMessage`, which asserts exactly one thought
+  redraw per run. The plain fallback must know both wrapper spellings: it only
+  learned `<blockquote>` when the streaming form dropped `expandable`.
+
+## Stream rendering
+
+Ported from Soraa Code's telegram bridge (`soraacode/telegram-bridge/dist/bot`),
+whose renderer this one was judged against. The Go port keeps the parts that
+carry over; the markdown-to-blocks converter did not, because `sendRichMessage`
+here takes markdown and lets the server render it.
+
+- **One message per thinking block and one per tool call**, never reused and
+  never merged. A single message for the whole run made every block of reasoning
+  one bubble redrawn for the entire run, so the last block overwrote the first and
+  the reader only ever saw the tail of the thinking, and every tool call a line in
+  a list that grew into a wall. `toolMessageIDs` is a map keyed by call id, and a
+  thought block is opened by `endThoughtBlock` being called on the transition.
+- Memory is an **append-only log** (`Memory.md` at the project root), never a
+  ranked store. The store re-rendered and re-ranked itself against a wall clock
+  on every request, and that volatility sat ahead of the cache seam and rebuilt
+  the cached prefix on every turn. The log cannot do that: nothing re-ranks,
+  nothing decays, and delivery reads the tail rather than the whole.
+- Memory reaches the model through **sidekick annotations on tool results**,
+  never through a prompt block. No mode renders memory into the prompt anymore;
+  `MemoryDelivery` "prompt" and "cached" deliver nothing, and only "sidekick"
+  delivers, from the log tail.
+- The extractor still emits a confidence and `VeracityForConfidence` maps it:
+  high reads as stated, medium as inferred. A `low` confidence still returns
+  empty: a weak guess is a guess, not a lesser fact, and writing it to a log
+  with no rewrite operation would make it permanent.
+- The **extractor still names the type**, because the log writer keeps only
+  durable kinds of claim (profile, preference, goal, constraint) and has to tell
+  task state apart from a durable fact about the person. `MemoryTypeFromName`
+  validates the answer; an invented type is discarded rather than written.
+- The log writer **dedups against the recent tail and caps one compaction's
+  write**, because a duplicate in a log with no rewrite operation is permanent.
+  A withheld sentence stays eligible rather than being retired unseen.
+- **A provider may put its reasoning on the content channel, and Atria does
+  exactly that when no reasoning level was requested.** The run log records it as
+  `reasoning=""`, and the symptom is an answer message that opens with the same
+  sentence as the thought block above it: the thinking shown twice, once in a
+  bubble meant for the answer, and the run ending with the answer published into a
+  message that had been carrying reasoning all along. The two channels cannot be
+  told apart from the deltas, because they interleave and the split lands
+  mid-word, so `OnStepReasoningOnly` reports the boundary (a step with no tool
+  call is the answer, by this runner's own definition) and the renderer folds the
+  text back into the thought. Do not try to classify the deltas instead.
+- **A tool call closes the answer block too, not only the thought.** One answer
+  message per run meant every fragment the model wrote during a long run was edited
+  into the same bubble, each edit replacing the last, so the run ended showing only
+  its final fragment. The run log showed it as one message whose text went
+  `Container: ...` and then grew into a longer inventory line: the model rewriting
+  its own notes, not a reader watching prose arrive. `endAnswerBlock` publishes the
+  fragment and releases the message, so the next thing written opens its own.
+- `markReasoningOnly` **releases** the answer message rather than keeping it.
+  Keeping it meant the next content delta landed on a message whose text had just
+  been folded into a thought, which is the overwrite it was meant to prevent.
+- A tool call is the boundary between thinking blocks, because that is where the
+  model stops reasoning and starts acting. The closing block is published on the
+  way out rather than left carrying a live cursor.
+- Opening a message is never rate limited. The redraw floor paces a block that
+  already exists; applying it to creation meant a new block arriving inside the
+  window accumulated text onto a thought with no message to show it on.
+- Three messages, never fewer and never merged. The reference implementation is
+  `grinev/opencode-telegram-bot` (`src/bot/events/session-runtime-state.ts`):
+  `thinkingStreamer` is its own `ResponseStreamer`, `toolCallStreamer` its own
+  `ToolCallStreamer`, and the assistant response a third. Each owns its message
+  id, and `toolCallStreamer.breakSession("thinking_started")` runs when thinking
+  starts so the two never share. Three separate `sed`-visible bubbles, not one
+  bubble with a blockquote and text under it.
+- No message is created until it has something in it. `ensureMessageLocked` runs
+  on the first reasoning, the first content, or the final answer, and it seeds the
+  message with the content that triggered it rather than a cursor. Creating the
+  assistant message up front carrying a bare `▌` put an empty bubble at the top of
+  every run, and clearing `streamContent` on every tool event (which made sense
+  when the trail rode in front of the answer in one message) dropped the answer to
+  a bare cursor for as long as a tool ran.
+- Every action gets its own message, which is the part that was ported first.
+  `messageID` is the answer alone, `toolMessageID` is the tool trail, `thoughtID`
+  is the thought. The trail is created on the first tool report rather than at
+  run start, so a run with no tools leaves no empty progress bubble, and it is
+  never deleted: it is the record of what the run did and it outlives the answer
+  above it. The reply keyboard stays on the answer message, which is still the
+  one created first and the one edited down to the final answer.
+- The outbound floor widens with the age of the run instead of staying flat.
+  `streamThrottle` returns 1s under a minute, 2s under five, 5s under fifteen and
+  10s after. A flat floor paced a twenty minute run the same as a two second
+  one, which is how the recorded incident ended in a 429 with retry after 227s.
+  Every tier is at least `thoughtMinInterval`.
+- `sentStream` is compared per message, not per text: `sentStreamID` records the
+  id the text was accepted on. The preview replacement swaps `messageID`
+  underneath the buffer, and a text-only comparison reads the new message's
+  seeded content as already delivered. That case used to be settled by timing,
+  which is a race rather than an invariant.
+- A tool line is the tool rendered as itself: working tools (shell, browser,
+  media, search, fetch, patch) are a bold word with no glyph, the rest a mark
+  plus a name: `<b>bash</b> find /workspace`, `📚 read /workspace/AGENTS.md`.
+  Not a bullet, not a tick,
+  not the harness's sentence ("• ✓ >_ Run command · ..."), because the thing a
+  reader scanning the message wants is which tool ran. The tool name travels
+  inside the event string through `toolNameToken`, since the renderer is handed
+  one line of text and nothing else. Entries are separated by a blank line and
+  **nothing is truncated**: the old six-line window existed because bullets
+  shared one paragraph, and a window over a list that grows for twenty minutes
+  reads as the run forgetting what it did.
+- An abandoned preview is retired. A run that errors, or that a new prompt
+  supersedes, never reaches `finish`, so the preview used to keep its streaming
+  cursor forever: a message in the chat still claiming to be typing minutes after
+  the run ended. `resolvePreview` publishes what was produced without the cursor,
+  or deletes the message when nothing was. Both `fail` and `stop` call it.
+- The API trace measures `rich_message.markdown`, not just `text`. A rich call
+  leaves `text` empty, so the trace reported `textlen=0` for every rich send and
+  edit and could not answer the question it exists for. It now logs `mdlen` and a
+  one-line `preview` of whichever field carries the body.
+- There is exactly **one** assistant message per run. A thought used to be sent
+  as a second message that replaced it and deleted the first, and every failed
+  delete left a bare `▌` bubble sitting between the reader and the answer. The
+  reply keyboard is attached to that one message at run start and rides every
+  later edit, since an edit that omits `reply_markup` leaves it in place.
+- A running tool line is updated in place, keyed by call id, not appended. The
+  label fallback only applies when there is no call id, and never for a running
+  line, where merging two concurrent calls that share a label would drop one.
+- Elapsed time comes from an own ticker (`runToolTicker`), never from the event
+  stream: a tool that blocks prints nothing and emits nothing. A line earns a
+  duration only after `toolElapsedThreshold` (20s), the shown number is bucketed
+  by `bucketElapsed` so it only moves when it changes, and the ticker announces
+  on every look rather than only on a change. The first look can land inside the
+  throttle window, and a change swallowed there would otherwise never be
+  published, because the next look has nothing left to announce.
+- Durations render as `1h 2m 3s` after a `🕒`, and past `toolElapsedMax` (2h) as
+  `>2h`. Never `⏳`: `TestToolActivityGetsItsOwnMessage` rejects it.
+- Pinned by `TestToolActivityGetsItsOwnMessage`,
+  `TestStreamThrottleWidensWithTheAgeOfTheRun`,
+  `TestRunningToolKeepsOneLinePerCall`,
+  `TestRunningToolEarnsADurationOnlyAfterTheThreshold` and
+  `TestRunningToolTickerReachesThePreview`.
+- Not ported: the `blocks` payload, the stable streaming boundary (worth little
+  without the block renderer), and multi-part streaming, which would spread the
+  answer preview across several messages where Ceraa keeps it on one.
+
+## Documents
+
+- `harness/document` reads what `read` cannot: zips unpack, PDF/DOCX/PPTX
+  become text. Stdlib only (`archive/zip`, `encoding/xml`, `compress/zlib`),
+  because a format reader must never add a dependency that can break a build.
+- A zip unpacks next to itself into `<name>.extracted` with a marker of the
+  archive's size and mtime, so a second read reuses it. The read returns the
+  member listing with paths, never the bytes: the bytes were the mojibake this
+  replaces.
+- Refusals are per member and reported, never silent. Zip-slip paths, symlinks
+  and device nodes are refused, not cleaned; nested zips are listed, not
+  expanded. The header size is a claim, so the bomb budget counts bytes
+  actually written: 1000 files, 16 MB per file, 64 MB total.
+- DOCX reads `word/document.xml` plus numbered headers and footers; PPTX reads
+  slides in numeric order with slide markers, because string sorting puts
+  slide10 before slide2. Both match XML on the local name after any prefix.
+- PDF reads FlateDecode content streams through page `/Contents` references,
+  collecting `Tj`/`TJ` strings with a -120 word-gap heuristic and WinAnsi
+  decoding. Font, encoding and image streams are excluded, or "Adobe-Identity"
+  reports as document text. Anything else (scans, encryption, object streams)
+  fails naming the gap: a scanned PDF says it needs unavailable OCR rather
+  than succeeding empty, because empty reads as "says nothing".
+- Fixtures are built in code, never checked in as binaries: a binary fixture
+  cannot be read in review. The PDF fixture has real xref offsets, or the
+  object splitter test proves nothing.
+- Search indexes documents by content: extracted text for PDF/DOCX/PPTX,
+  member names for zips, plus extracted text members indexed at once (the
+  walker never visits them on that pass) and marked seen (or the end-of-run
+  prune deletes them). Extraction failures index nothing, which was the old
+  behaviour for all of these.
+- Telegram accepts any document Telegram delivers; voice is saved but STT is
+  still not wired. Video, sticker and other message kinds have no inbound
+  handler.
+- A saved file is recorded as a pending upload and prefixed to the next run's
+  prompt with its saved path, because the save notice is a chat message no run
+  ever sees. Without this "check that file out" resolved against stale
+  conversation: the recorded incident read "that file" as `.gitignore` minutes
+  after a zip arrived. Notes are per chat, oldest first, capped at five, and
+  consumed on take, so the next prompt is never told twice.
+- Uploads land in `<repo>/files` (`paths.FilesDir`, `CERAA_FILES_DIR`
+  overrides), never `/tmp`: the old `/tmp/ceraa-uploads` was wiped on reboot
+  and saved documents silently vanished with their extractions.
+- Pinned by the `harness/document` tests, `TestAReadUnpacksAZipInsteadOfTranscribingIt`,
+  `TestAReadOfAScannedPdfFailsWithTheActualGap` and
+  `TestDocumentsIndexByExtractedText`.
+
+## Disk, logs and databases
+
+- `data/opencode-telegram/backups/` holds a **rolling daily** backup of
+  `opencode.db` (new file each run, oldest retained). Deleting one frees space
+  for only a moment before the job writes another; it is not reclaimable
+  headroom. Treat live `opencode.db` plus its current backup as fixed cost.
+- The daemon keeps every `data/db/*.db` open for its whole lifetime. `VACUUM`
+  therefore shrinks the *logical* size but the physical file does not truncate:
+  `page_count` drops while the file keeps its old byte length and
+  `integrity_check` still passes. The tail only frees on restart. Never
+  truncate or replace the file under that connection: the assistant is writing
+  to it. Confirm the tail is unreferenced (`page_count * page_size` vs file
+  size) before calling it reclaimable, and say plainly that it needs a restart.
+- Unlinking a file a process still holds open frees nothing. Check
+  `/proc/*/fd` first; an open log file also means the writer is still
+  appending to it.
+- Stuck WAL files are normal at a size just over the auto-checkpoint
+  threshold. `PRAGMA wal_checkpoint(TRUNCATE)` is safe: it returns busy and
+  changes nothing if a reader is in the way.
+- `data/db/assistant-logs.db` pre-allocates pages for a `llm_request_logs`
+  table that is normally 0 rows, so its size reflects past writes, not present
+  data. Check `page_count` and `freelist_count` before believing a `du` figure.
+- `data/logs/` (assistant logs) has **no rotation**; `bot/logs/` does. The
+  `schedule-worker` child is a known offender: it opened yesterday's
+  `assistant-<date>.log` and never rotated, so it keeps appending to a file the
+  day has moved past.
+
+## Git
+
+- **Push after every fix, without asking.** The owner authorised this standing.
+  This host has wiped `/workspace` twice in one session and took an entire Go
+  toolchain with it, so an unpushed commit is a commit that may not survive.
+- Never print a remote URL. `git remote -v` renders the embedded credential, and
+  that output lands in the session. Read the host from
+  `git config --get remote.origin.url | sed 's#//.*@#//#'` instead.
+- A credential embedded in the remote URL is a leak, not a convenience. Prefer an
+  SSH remote or a credential helper.
+
+## Design system
+
+The Mini App is the only designed surface Ceraa has. Its tokens live in
+`internal/miniapp/assets/index.html` under `:root`, and they are the whole
+palette. The system calls itself the **CERAA FOLIO DESIGN SYSTEM** - "Daylight
+Architectural / Swiss Broadsheet" - and the rules that follow from that name are
+the ones that get broken. Note that the palette is now neutral white and grey
+(Telegram's model) while the *typographic* rules below are unchanged: the mono
+eyebrows, the hairline-as-structure, and the display face are still what make
+this look like Ceraa and not like a settings screen.
+
+- **The accent is an accent, not a background.** `--accent` carries numbers, the
+  ACTIVE tag, a status mark. The ground is warm paper. A full-bleed saturated
+  accent field inverts the hierarchy and the page stops reading as
+  architectural - that is what makes a banner or a promo shot of it look like
+  something else.
+
+  The accent was burnt sienna (`#B83A08`) and is now azure, a 50/50 mix of
+  `#25A8FD` and `#30A3E6`. The
+  rule is about *role*, not hue, so changing it does not change the rule - but
+  a saturated blue on warm cream paper is a colder pairing than sienna was, and
+  that is a judgement to revisit rather than assume. If it reads cold, the fix
+  is a less saturated blue, not a full-bleed one.
+- **Destructive affordances stay `--fault`, not `--accent`.** `.card-btn.danger`,
+  `.icon-btn.danger` and `.mini-btn.danger` were briefly moved onto the accent
+  for visual consistency and that was wrong: a blue delete button does not read
+  as destructive. The accent and the fault colour must stay distinguishable, so
+  the palette carries two semantics and neither borrows the other's hue. Every
+  delete is additionally behind a confirm step, so the protection is not
+  colour-dependent alone.
+- **Token counts scale, and one rule serves both scopes.** `scaleTokens` and
+  `formatScaled` live above the `window.CeraaApi` closure because two scopes
+  need them: `fmtK` holds **raw** tokens, while the chart readout holds tokens
+  **already divided by thousands** and lifts them before calling. That multiply
+  is load-bearing - without it 25637 scales as 25637 raw and prints 25.6k,
+  the same unreadable number wearing a different letter. A hardcoded
+  `suffix=k` is the bug this replaced; `TestTokenCountsScaleToMillionsAndBillions`
+  pins the thresholds and the lift.
+- **Rules are structure, not decoration.** A 1px `--rule` separates a header
+  from the body beneath it. Drawn where it separates nothing, it reads as a
+  stray line; that is why `.hairline-list` carries one and `.card .hairline-list`
+  does not.
+
+### Type
+
+Three faces, loaded from Google Fonts at the top of the page.
+
+| Token | Family | Use | Weights loaded |
+|---|---|---|---|
+| `--sf` | Bricolage Grotesque | Display and UI: headings, names, body copy | 400 / 600 / 800 |
+| `--mono` | JetBrains Mono | Everything technical: labels, paths, IDs, tool text, the uppercase eyebrows | 400 / 600 / 700 |
+| `--serif` | Newsreader | Italic accent only | 400 / 600, plus italic |
+
+`--serif` is a seasoning, not a fourth voice. One italic line against
+Bricolage Grotesque works; a serif paragraph does not.
+
+### Palette
+
+| Token | Hex | Role |
+|---|---|---|
+| `--ground` | `#FFFFFF` | Page background, stark white |
+| `--well` | `#F1F1F1` | Recessed control well: inputs, triggers |
+| `--well-hover` | `#E6E6E6` | Well hover |
+| `--ink` | `#121110` | Primary text, deep carbon |
+| `--ink-2` | `#595959` | Secondary text, neutral grey |
+| `--ink-3` | `#757575` | Muted text, neutral grey |
+| `--rule` | `#E1E1E1` | Hairline divider |
+| `--rule-strong` | `#121110` | Primary structural rule |
+| `--accent` | `#2AA6F2` | Azure, a 50/50 mix of `#25A8FD` and `#30A3E6` |
+| `--fault` | `#FF0000` | Semantic failure and destructive actions |
+
+Cards are `#F1F1F1`, a literal rather than a token, and they are the **same
+grey as `--well`** - that is deliberate, not a duplication. The page is stark
+white and cards are a grey fill on it, so a card reads as **recessed**, the
+opposite of the earlier cream-paper system where a near-white card read as raised
+on a warmer ground. This is Telegram's model. Two consequences worth knowing:
+a card no longer implies elevation, so anything that used the card's lightness to
+mean "raised" now has to mean it another way; and `--ground` has no ceiling any
+more, because white is already the top of the range.
+
+The palette is neutral, not warm, and that is a deliberate departure from the
+"warm museum paper" name the system was originally described with. Warm greys
+(`#524E46` umber, `#6B665E` taupe) were removed rather than kept: on stark white
+beside a neutral grey fill they read as dirty rather than as warm. Every neutral
+was re-picked for contrast against `#FFFFFF` rather than shifted by eye -
+`--ink-2` 7.00:1, `--ink-3` 4.61:1, both clearing AA for body text.
+
+Use the tokens. A literal hex in a new rule is a second palette waiting to
+happen, and it is the reason a divergence between a staged dashboard and the
+embedded one is invisible until it ships.
+
+Two exceptions worth knowing before "fixing" them:
+
+- The wordmark SVG beside "Dashboard" is illustration, not chrome, and it is
+  **not** driven by `--accent`. It was 485 hand-coloured `<path>` fills forming a
+  red shading ramp; it is now flat: every non-black fill is `--accent` verbatim
+  and only the 32 original black paths stay black as the outline.
+
+  **Count the paths that actually paint before believing any statement about
+  this mark.** 296 of the 485 paths have `d=""` and render nothing, so an
+  occurrence count of a colour across the block is mostly stubs. Of the 189 that
+  paint, 183 are `--accent` and 6 are black.
+
+  A luminance-scaled ramp was tried and rejected: the artwork is a dark-red blob,
+  so scaling it faithfully left 49% of the visible mark near-black and it read as
+  dark navy rather than as the accent. Flat was what was wanted. Rebuild from the
+  originals in git (`git show b9a1be7:internal/miniapp/assets/index.html`) rather
+  than recolouring the current file again - the old scale was applied in
+  gamma-encoded sRGB and is not idempotent.
+- `mascot.svg` is greyscale on purpose. It sits in the masthead beside dark
+  text, and a coloured mark there competes with the wordmark.
+
+### What this surface cannot do
+
+**The Telegram bot sets no font.** It sends `Markdown` and `HTML` parse modes
+only, so a `<b>` renders in whatever the reader's client uses - never
+Bricolage Grotesque. Bold is the only emphasis Telegram offers, which is why the
+run trail uses it to separate the verbs of a run from its nouns and nothing
+else.
+
+A brand font belongs to the Mini App and to artwork. Reaching for one in the
+bot is not possible, and reaching for the UGC project's type in Ceraa is a
+mistake: `/workspace/AGENTS.md` documents DM Sans and a cream-and-yellow palette
+for **Auxlo XYZ UGC**, a different product. Those rules do not apply here.
+
+## Style
+
+- Go only, no TypeScript
+- Async-first coordinator with concurrent tool dispatch
+- Web tools (webfetch, websearch) via Exa/Parallel MCP
