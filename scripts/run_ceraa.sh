@@ -12,7 +12,9 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] && [ -r "$HERE/env.sh" ]; then
+# env.sh wins: an inherited TELEGRAM_BOT_TOKEN (e.g. from a shared shell that
+# also set up another bot) must not silently override the owner-managed file.
+if [ -r "$HERE/env.sh" ]; then
 	# shellcheck disable=SC1091
 	. "$HERE/env.sh"
 fi
