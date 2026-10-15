@@ -92,6 +92,14 @@
   that leaves this machine is the set of built release artifacts, and they go to
   **Auxlo-xyz/ceraa**. Never publish source, never make the source repo public,
   and never attach source, a tarball of the tree, or a diff to a release.
+- **Markdown files go to the private repo only.** No `*.md` file is ever
+  pushed to Auxlo-xyz/ceraa: not AGENTS.md, not docs, not READMEs. The public
+  repo carries code and release artifacts; prose about how the system is built,
+  run, and released stays on `emperormk01/ceraa`. A commit touching a `.md`
+  file is pushed to `origin` and never to `auxlo`, and before any push to the
+  public branch, `git diff --name-only` against it is checked for `.md` files.
+  (Oct 2026: a rule commit was pushed public and had to be backed out with a
+  forced update. That is the incident this rule exists to prevent.)
 - **CI on `emperormk01/ceraa` is disabled on purpose, because Actions minutes
   cost money.** The workflow file `.github/workflows/ci.yml` is kept in the repo
   but the workflow is `disabled_manually`. Do not suggest re-enabling it, do not
