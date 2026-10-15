@@ -38,10 +38,11 @@
   `/workspace/development/ceraa`, which is what keeps the credential uncommittable
   by accident. Never move the env file inside the source tree, and never paste its
   contents into a shell command that gets logged.
-- `system.txt` is read from disk at startup and sits beside the executable at
-  `/workspace/ceraa/runtime/bin/system.txt`. It is not embedded and its absence is
-  logged rather than ignored, so a bot that starts from a fresh copy of the
-  runtime directory will run on the fallback prompt until it is staged.
+- The system prompt is compiled into the binary from `prompt/system.txt`
+  (`prompt/embed.go`) and the Mini App page likewise from
+  `internal/miniapp/assets/`. There are no sidecar files at runtime: a
+  `system.txt` or `miniapp-index.html` beside the executable is ignored, and
+  a prompt or page change needs a rebuild, not a restart.
 - **The daemon is supervised by `scripts/ceraa-supervisor.sh watch`, and that is
   the only supported way to run it.** There is no init system on this host: PID 1
   is `uvicorn`, systemd is absent and cron is absent, so nothing restarts the bot
@@ -78,12 +79,9 @@
 - `go build -o bin/ceraa .`
 - Go 1.27 (`go 1.27`), single binary, no Node/Bun. **Ship with `./scripts/build.sh`**: it adds `-trimpath -buildvcs=false -ldflags="-s -w"`. A bare `go build` ships 28k symbols, every source path, the commit hash and the whole system prompt.
 - System prompt only from `prompt/system.txt`, and there is exactly one copy of
-  it. Never embed it in the binary or keep a second copy under `internal/`:
-  a previous version embedded one and silently overrode it from disk, so an edit
-  to the embedded file looked like it had been lost. It is read at startup, so an
-  edit needs a restart but not a rebuild. It is resolved against the working
-  directory and then the executable's directory, and its absence is logged
-   rather than passing unnoticed.
+  it. It is compiled into the binary (`prompt/embed.go`): never keep a second
+  copy under `internal/`, and never ship a `system.txt` sidecar in releases,
+  which the runtime would ignore. A prompt edit needs a rebuild.
 
 ## Release
 
@@ -112,10 +110,10 @@
 ### Procedure
 
 - `scripts/release.sh <version>` is the only release path. It injects the tag
-  into `build.Version` and stages `system.txt`, and those two are the whole
-  point: a build without them ships a binary that lies about its version and an
-  agent that runs on the one-line fallback prompt. It strips a leading `v` from
-  the version argument itself, so `v0.6.3` and `0.6.3` are equivalent.
+  into `build.Version`, which is the whole point: a build without it ships a
+  binary that lies about its version. It strips a leading `v` from the version
+  argument itself, so `v0.6.3` and `0.6.3` are equivalent. No sidecars are
+  staged: the prompt and the Mini App page are compiled into the binaries.
 - Releases are published to **Auxlo-xyz/ceraa**, the public binary
   distribution, and never to the private source repo. `install.sh` and
   `ceraa update` both read `releases/latest` there, so a tag that was not
@@ -123,7 +121,7 @@
 - The local gate, in order, since no CI runs it:
   `git status` clean, then
   `go build -trimpath -o bin/ceraa .`, `go vet ./...`,
-  `gofmt -l main.go cmd harness internal`, `bash -n` on the three shell scripts,
+  `gofmt -l main.go cmd harness internal`, `bash -n` on the shell scripts,
   then `go test ./...`. Two notes from doing this:
   - `gofmt -l .` is what the `check` target runs and it reports hundreds of
     unformatted files, all inside `workspace/.toolchain/`, a Go toolchain
@@ -134,10 +132,8 @@
     run rather than implying the suite covered it.
 - After `release.sh`, verify before publishing: all four binaries exist with the
   right architecture (ELF x86-64/aarch64, Mach-O x86_64/arm64), `ceraa
-  version` reports exactly `ceraa <tag-without-v>`, `sha256sum -c SHA256SUMS`
-  passes, `system.txt` and `miniapp-index.html` are non-empty and byte-identical
-  to `prompt/system.txt` and `internal/miniapp/assets/index.html`, and a binary
-  with `system.txt` side by side runs without the loader's fallback warning.
+  version` reports exactly `ceraa <tag-without-v>`, and `sha256sum -c SHA256SUMS`
+  passes.
 - Only `ceraa-linux-amd64` can actually be executed where releases are cut, so
   the other three are cross-compiled and their version and architecture are
   checked rather than run. Say so rather than implying all four were tested.
@@ -145,16 +141,14 @@
   shipped v0.6.2 has the same signature, so this is expected and harmless.
 - Publish the release on **Auxlo-xyz/ceraa** first, then push the source tag to
   the private repo. Then confirm `artifacts.yml` passed on the public repo.
-- Publish the four platform binaries plus `LICENSE`, `NOTICE`, `SHA256SUMS`,
-  `system.txt` and `miniapp-index.html`. The Mini App page is a flat asset
-  because a release asset cannot contain a slash; `install.sh` puts it back at
-  `<install dir>/miniapp/index.html`, which is the third place `resolveAsset`
-  looks. A release without it starts fine and serves nothing at `/web`.
+- Publish the four platform binaries plus `LICENSE`, `NOTICE` and `SHA256SUMS`.
+  No sidecars: `system.txt` and `miniapp-index.html` are compiled into the
+  binaries and the runtime ignores copies beside the executable, so shipping
+  them only invites editing a file that changes nothing.
   The public repo's `artifacts.yml` runs on `release: published`
-  and fails if the binary reports a version the tag does not name, if
-  `system.txt` is missing or empty, or if a hand-installed copy runs on the
-  fallback prompt. It reads the artifact's own output rather than trusting the
-  build, because both of those failures historically looked green.
+  and fails if the binary reports a version the tag does not name. It reads
+  the artifact's own output rather than trusting the build, because a version
+  mismatch historically looked green.
 - `.github/workflows/release.yml` was deleted. It rebuilt with different flags
   (no `-X` version, `-buildvcs` left on) and staged no prompt, which is exactly
   the pair of failures `artifacts.yml` exists to catch, and it published to the

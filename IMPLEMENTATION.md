@@ -1701,8 +1701,9 @@ released binary is self-contained for both the agent prompt and dashboard.
 asset named `ceraa-linux-amd64-notreally`.
 
 **The public repo holds four files**: `LICENSE`, `NOTICE`, `README.md`,
-`install.sh`. The release holds four binaries, `system.txt`, `miniapp-index.html`,
-`SHA256SUMS`, and the license assets.
+`install.sh`. The release holds four binaries, `SHA256SUMS`,
+and the license assets. No sidecars: the prompt and the Mini App page are
+compiled into the binaries.
 
 **`gh` device login needs a TTY, and there is a documented way to run it here.**
 An earlier attempt hand-drove `gh auth login` through a pty and failed, because
