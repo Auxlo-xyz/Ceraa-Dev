@@ -2,6 +2,33 @@
 
 Async-first Go coding agent with a durable Telegram bridge.
 
+## Install
+
+From a release binary (recommended):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Auxlo-xyz/ceraa/main/install.sh | sh
+```
+
+This picks your platform, verifies the checksum, and installs `ceraa`. Then:
+
+```bash
+ceraa setup     # Telegram bot token, then provider/model in Telegram onboarding
+ceraa doctor    # configuration, provider, Telegram, workspace, storage
+ceraa start     # run the Telegram bridge
+```
+
+Or build from source (Go 1.27):
+
+```bash
+go build -o bin/ceraa .
+./bin/ceraa setup
+```
+
+`ceraa update` moves an installed copy to a newer release. Releases live at
+`https://github.com/Auxlo-xyz/ceraa/releases` with SHA256SUMS beside every
+binary.
+
 ## What it is
 
 - **Shared agent engine:** CLI and Telegram use the same `harness/coordinator.Runner`.
@@ -23,6 +50,8 @@ go build -o bin/ceraa .
 ./bin/ceraa chat              # interactive terminal session
 ./bin/ceraa ask "list files in ."
 ```
+
+(When installed from a release, `bin/ceraa` above is just `ceraa`.)
 
 `setup` asks only for the Telegram bot token. Start the service with `ceraa start`, then choose a provider and complete provider/model/API-key setup in Telegram onboarding. Credentials supplied through environment variables are not copied into the config file. `doctor` checks configuration, provider reachability, Telegram connectivity, workspace access, and writable storage.
 
@@ -293,17 +322,6 @@ Changes how the agent approaches the task.
 - **Build** can inspect and change the project.
 - **Plan** creates a plan without changing files.
 
-### Variant
-
-Changes the response style.
-
-```text
-/variant
-```
-
-- **Default** uses normal responses.
-- **Compact** uses shorter responses and more aggressive context compaction.
-
 ## Context
 
 ### Context
@@ -358,25 +376,10 @@ Opens the workspace file browser.
 
 ### Search
 
-Searches the project index.
-
-```text
-/search <query>
-```
-
-Example:
-
-```text
-/search authentication
-```
-
-### Index
-
-Builds or refreshes the project search index.
-
-```text
-/index
-```
+The project search index was removed: there is no index to keep current, and
+the agent searches with `rg` from the shell instead. The `/search` and
+`/index` entries still appear in the command list but have no backend; use the
+agent or the shell for search.
 
 ### Snapshots
 
@@ -499,8 +502,6 @@ tokens encrypted; `/codex-status` reports whether a credential is held and
 whether Codex is the active provider. Device code authorization must be enabled
 for the account in ChatGPT under **Codex → Security** first. Choosing
 🧠 Codex (ChatGPT) in the provider menu activates the subscription as a provider.
-See [docs/codex-auth.md](docs/codex-auth.md) for the sign-in protocol, the
-inference endpoint and its constraints, token rotation, and how to run the tests.
 
 ## Architecture
 
