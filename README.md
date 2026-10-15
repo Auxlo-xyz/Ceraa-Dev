@@ -83,6 +83,9 @@ RUNTIME_DIR/supervisor.lock    the single-watcher lock
 
 Set `RUNTIME_DIR` to relocate all of them at once. `run_ceraa.sh` is the only
 thing that reads `TELEGRAM_BOT_TOKEN`, and it is deliberately not tracked by git.
+`scripts/run_ceraa.sh` is a reference copy: it reads `RUNTIME_DIR/env.sh` (mode
+600, never committed) and defaults to `start` when called with no arguments,
+which is how the supervisor invokes it.
 
 ### systemd
 
