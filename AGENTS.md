@@ -109,6 +109,13 @@
 
 ### Procedure
 
+- **Push before you build.** Every commit the release contains must already be
+  on the source repo before `scripts/release.sh` runs. Push first, then build:
+  a release built from unpushed commits is unreproducible, and this host has
+  wiped `/workspace` twice in one session, so an unpushed commit the release
+  was built from may not survive the day. `git status` clean is not enough; the
+  commits have to be on the remote, verified by the push output naming the
+  branch, not just by a clean tree.
 - `scripts/release.sh <version>` is the only release path. It injects the tag
   into `build.Version`, which is the whole point: a build without it ships a
   binary that lies about its version. It strips a leading `v` from the version
