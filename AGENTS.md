@@ -535,6 +535,37 @@ here takes markdown and lets the server render it.
   without the block renderer), and multi-part streaming, which would spread the
   answer preview across several messages where Ceraa keeps it on one.
 
+## Idle compaction
+
+- A session that goes quiet past 90% of its prompt-cache TTL is folded while
+  the entry is still alive, so a returning turn reprocesses the summary
+  instead of the whole conversation. The fold runs on the still-warm prefix,
+  which is what makes the fold itself cheap: the summariser's read is a cache
+  read rather than a full-price rewrite.
+- It is the complement of the keepalive, not a second one. `cachewarm` spends
+  a one-token refresh to hold the entry while a return is likely (up to an
+  hour); the sweeper spends one summarisation to shrink the session once it
+  has not come. Same seam (`IdleCompactFraction`, mirroring
+  `cachewarm.RefreshFraction`), opposite direction.
+- The decision is pure (`DecideIdleCompact` in `harness/compaction/idle.go`):
+  auto off refuses, below `IdleMinTokens` (30k) refuses, growth below
+  `MinFoldGrowthTokens` since the last checkpoint refuses, unknown TTL
+  refuses, idle short of the seam refuses. The growth gate is the idempotency:
+  one fold per idle episode, across sweeps and restarts, with no cursor kept.
+- Last activity is the session file's mtime (`Store.LastModified`), not a
+  schema field: every completed turn saves, and a timestamp column would need
+  backfilling every existing session for what the filesystem already records.
+  Saving the fold moves the mtime, which retires the episode.
+- The sweeper (`watchIdleSessions` in `internal/telegram/idlecompact.go`)
+  visits chat-bound sessions every five minutes, skips chats with a run in
+  flight (the runner holds that transcript in memory and a second writer
+  would lose turns), compacts in-band like the Mini App button, and stays
+  silent: it repairs cost, not correctness. A stale pending keepalive refuses
+  itself on its signature check before spending anything, so there is nothing
+  to disarm.
+- Pinned by the `TestIdleCompact*` tests, which assert each refusal names
+  itself and the seam follows the provider TTL rather than a hardcoded hour.
+
 ## Documents
 
 - `harness/document` reads what `read` cannot: zips unpack, PDF/DOCX/PPTX
