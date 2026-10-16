@@ -206,9 +206,12 @@ the same reason `goalContinuations < 100` lives there.
 | context | **written brief, never a fork** | biggest single saving |
 | per-subagent usage | into `TypeTokens`/`TypeCost` with a subagent label | otherwise a cheap fan-out and an expensive one look identical |
 
-Reuse what already exists: `goal.TokenBudget`/`TokensUsed` is **already enforced**
-at `harness/coordinator/runner.go:640` (sets the goal blocked when exhausted).
-Do not build a parallel budget mechanism.
+Reuse what already exists: `goal.TokenBudget`/`TokensUsed` is enforced as a fence
+in the goal-continuation loop (the final-answer branch of
+`harness/coordinator/runner.go`): exhausting the budget sets the goal `paused`
+and stops the loop, rather than failing the run. This is new — before it, the
+counters were written on every continuation and read by nothing, so the only
+ceiling was the continuation count. Do not build a parallel budget mechanism.
 
 Background mode: opencode gates it behind `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS`
 and strips `background` from the exposed schema when off. Worth copying — a
