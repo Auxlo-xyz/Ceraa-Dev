@@ -27,6 +27,7 @@ type outboundText struct {
 type fakeTransport struct {
 	mu         sync.Mutex
 	loggedIn   bool
+	selfJID    string
 	incoming   chan InboundMessage
 	closed     bool
 	sent       []outboundText
@@ -67,6 +68,12 @@ func (f *fakeTransport) IsLoggedIn() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.loggedIn
+}
+
+func (f *fakeTransport) SelfJID() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.selfJID
 }
 
 func (f *fakeTransport) SendText(ctx context.Context, toJID, text string) (string, error) {

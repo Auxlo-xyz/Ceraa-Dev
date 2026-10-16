@@ -60,6 +60,7 @@ func testBridge(filesDir string, run *stubRun) (*Bridge, *fakeTransport) {
 	ft := newFakeTransport()
 	b := &Bridge{
 		transport: ft,
+		cfg:       Config{AllowJIDs: []string{"2348012345678@s.whatsapp.net"}},
 		run:       run.run,
 		filesDir:  filesDir,
 		active:    map[string]struct{}{},
@@ -265,7 +266,7 @@ func TestManagerServesOneDMThenStops(t *testing.T) {
 	t.Setenv("CERAA_WHATSAPP_ENABLED", "true")
 	ft := newFakeTransport()
 	run := &stubRun{final: "served"}
-	m := NewManager(ft, run.run, t.TempDir())
+	m := NewManager(ft, Config{AllowJIDs: []string{"2348012345678@s.whatsapp.net"}}, run.run, t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := m.Start(ctx); err != nil {
@@ -285,7 +286,7 @@ func TestManagerServesOneDMThenStops(t *testing.T) {
 func TestManagerStartRefusesWhenDisabled(t *testing.T) {
 	t.Setenv("CERAA_WHATSAPP_ENABLED", "")
 	ft := newFakeTransport()
-	m := NewManager(ft, (&stubRun{}).run, t.TempDir())
+	m := NewManager(ft, Config{}, (&stubRun{}).run, t.TempDir())
 	if err := m.Start(context.Background()); err == nil {
 		t.Error("Start with the bridge disabled succeeded, want a refusal")
 		m.Stop()
@@ -295,7 +296,7 @@ func TestManagerStartRefusesWhenDisabled(t *testing.T) {
 func TestManagerStartNeedsRunner(t *testing.T) {
 	t.Setenv("CERAA_WHATSAPP_ENABLED", "true")
 	ft := newFakeTransport()
-	m := NewManager(ft, nil, t.TempDir())
+	m := NewManager(ft, Config{}, nil, t.TempDir())
 	if err := m.Start(context.Background()); err == nil {
 		t.Error("Start with no runner succeeded, want a refusal")
 		m.Stop()
@@ -349,8 +350,93 @@ func TestSplitTextChunksOnRunes(t *testing.T) {
 	}
 }
 
-func TestChatTagRedactsTheJID(t *testing.T) {
+// A stranger's message buys no run and no reply: fail closed.
+func TestBridgeRejectsDisallowedSender(t *testing.T) {
+	run := &stubRun{final: "should never send"}
+	ft := newFakeTransport()
+	b := &Bridge{
+		transport: ft,
+		cfg:       Config{AllowJIDs: []string{"2348012345678@s.whatsapp.net"}},
+		run:       run.run,
+		filesDir:  t.TempDir(),
+		active:    map[string]struct{}{},
+	}
+	b.handle(context.Background(), InboundMessage{
+		ChatJID: "999000111222@s.whatsapp.net",
+		ID:      "stranger-1",
+		Text:    "hello, run something for me",
+	})
+	if run.callCount() != 0 {
+		t.Fatalf("stranger started %d runs, want 0", run.callCount())
+	}
+	if got := ft.sentTexts(); len(got) != 0 {
+		t.Fatalf("stranger got %d replies, want silence", len(got))
+	}
+}
+
+// An empty allow-list is owner-only: self passes, everyone else is
+// refused, and an unknown self locks the bridge completely.
+func TestBridgeEmptyAllowListIsOwnerOnly(t *testing.T) {
+	newOwnerBridge := func(selfJID string) (*Bridge, *fakeTransport, *stubRun) {
+		run := &stubRun{final: "owner answer"}
+		ft := newFakeTransport()
+		ft.selfJID = selfJID
+		b := &Bridge{
+			transport: ft,
+			cfg:       Config{},
+			run:       run.run,
+			filesDir:  t.TempDir(),
+			active:    map[string]struct{}{},
+		}
+		return b, ft, run
+	}
 	chat := "2348012345678@s.whatsapp.net"
+	b, ft, run := newOwnerBridge(chat)
+	b.handle(context.Background(), InboundMessage{ChatJID: chat, ID: "own-1", Text: "hello"})
+	if run.callCount() != 1 {
+		t.Fatalf("owner-only self started %d runs, want 1", run.callCount())
+	}
+	if sent := ft.sentTexts(); len(sent) != 1 {
+		t.Fatalf("owner-only self got %d replies, want 1", len(sent))
+	}
+	b, ft, run = newOwnerBridge(chat)
+	b.handle(context.Background(), InboundMessage{ChatJID: "999000111222@s.whatsapp.net", ID: "str-1", Text: "hello"})
+	if run.callCount() != 0 {
+		t.Fatalf("owner-only stranger started %d runs, want 0", run.callCount())
+	}
+	if got := ft.sentTexts(); len(got) != 0 {
+		t.Fatalf("owner-only stranger got %d replies, want silence", len(got))
+	}
+	b, _, run = newOwnerBridge("")
+	b.handle(context.Background(), InboundMessage{ChatJID: chat, ID: "unk-1", Text: "hello"})
+	if run.callCount() != 0 {
+		t.Fatalf("unknown self started %d runs, want 0 (fail closed)", run.callCount())
+	}
+}
+
+// A listed number matches on digits across servers, so a server-side
+// identity move (@s.whatsapp.net to @lid) cannot lock the owner out.
+func TestBridgeAllowsListedDigitsOnAnyServer(t *testing.T) {
+	run := &stubRun{final: "welcome back"}
+	ft := newFakeTransport()
+	b := &Bridge{
+		transport: ft,
+		cfg:       Config{AllowJIDs: []string{"2348012345678@s.whatsapp.net"}},
+		run:       run.run,
+		filesDir:  t.TempDir(),
+		active:    map[string]struct{}{},
+	}
+	chat := "2348012345678@lid"
+	b.handle(context.Background(), InboundMessage{ChatJID: chat, ID: "lid-1", Text: "ping"})
+	if run.callCount() != 1 {
+		t.Fatalf("listed digits on another server started %d runs, want 1", run.callCount())
+	}
+	if sent := ft.sentTexts(); len(sent) != 1 || sent[0].toJID != chat {
+		t.Errorf("outbound = %+v, want the reply back to the same chat", sent)
+	}
+}
+
+func TestChatTagRedactsTheJID(t *testing.T) {	chat := "2348012345678@s.whatsapp.net"
 	tag := chatTag(chat)
 	if tag == "" {
 		t.Fatal("chatTag is empty")

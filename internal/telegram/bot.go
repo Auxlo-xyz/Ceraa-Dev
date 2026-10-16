@@ -804,7 +804,12 @@ func Run() error {
 	// conversation. The keepalive holds the entry while a return is likely;
 	// this shrinks the session once it has not come.
 	go watchIdleSessions()
-	// Report completed device logins to the chat that started them.
+	// WhatsApp rides inside the same daemon and the same pid slot: one
+	// process, two surfaces. Off by default; a nil return means off or
+	// failed, and Telegram keeps running either way.
+	if waBridge := startWhatsAppBridge(cfg, token, allowID); waBridge != nil {
+		defer waBridge.Stop()
+	} // Report completed device logins to the chat that started them.
 	registerCodexCompletion(token)
 	registerHermesCompletion(token)
 	registerXaiCompletion(token)

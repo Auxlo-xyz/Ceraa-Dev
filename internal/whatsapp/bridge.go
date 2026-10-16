@@ -53,6 +53,7 @@ type RunFunc func(ctx context.Context, rc coordinator.RunnerConfig, prompt strin
 // Bridge maps one WhatsApp DM to one agent run.
 type Bridge struct {
 	transport Transport
+	cfg       Config
 	run       RunFunc
 	filesDir  string
 
@@ -72,11 +73,11 @@ type Manager struct {
 
 // NewManager builds a Manager. An empty filesDir resolves via
 // paths.FilesDir, which honors CERAA_FILES_DIR.
-func NewManager(t Transport, run RunFunc, filesDir string) *Manager {
+func NewManager(t Transport, cfg Config, run RunFunc, filesDir string) *Manager {
 	if filesDir == "" {
 		filesDir = paths.FilesDir()
 	}
-	return &Manager{bridge: &Bridge{transport: t, run: run, filesDir: filesDir, active: map[string]struct{}{}}}
+	return &Manager{bridge: &Bridge{transport: t, cfg: cfg, run: run, filesDir: filesDir, active: map[string]struct{}{}}}
 }
 
 // Start connects and serves inbound messages until ctx ends or Stop runs.
@@ -153,6 +154,13 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 	if msg.GroupJID != "" {
 		// Groups are phase two.
 		logger.Info(fmt.Sprintf("whatsapp group skipped tag=%s", tag))
+		return
+	}
+	if !b.cfg.Allowed(msg.ChatJID, b.transport.SelfJID()) {
+		// Fail closed: a stranger's message buys no run and no reply.
+		// The tag is a hash, so this line cannot be used to harvest
+		// the sender, only to confirm a skip happened.
+		logger.Info(fmt.Sprintf("whatsapp sender not allowed tag=%s", tag))
 		return
 	}
 	prompt := strings.TrimSpace(msg.Text)

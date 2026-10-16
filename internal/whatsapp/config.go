@@ -51,12 +51,16 @@ func (c Config) DBPath() string {
 }
 
 // Allowed reports whether senderJID may use the bridge. An empty
-// allow-list means owner-only mode: only the paired device owner
-// (selfJID) passes and every other sender is rejected. The transport
-// itself does not filter; the bridge layer calls this per message.
+// allow-list is owner-only mode: only the linked account itself passes.
+// In practice self-messages never reach this check (the bridge skips
+// FromMe first), so pair the empty list with the allow-list below in
+// real installs: put your own number in the list, e.g.
+// CERAA_WHATSAPP_ALLOW_JIDS=2348012345678@s.whatsapp.net. An unknown
+// self ("" ) fails closed. The transport itself does not filter; the
+// bridge calls this per message.
 func (c Config) Allowed(senderJID, selfJID string) bool {
 	if len(c.AllowJIDs) == 0 {
-		return normalizeJID(senderJID) == normalizeJID(selfJID)
+		return selfJID != "" && normalizeJID(senderJID) == normalizeJID(selfJID)
 	}
 	want := normalizeJID(senderJID)
 	for _, entry := range c.AllowJIDs {
@@ -64,7 +68,41 @@ func (c Config) Allowed(senderJID, selfJID string) bool {
 			return true
 		}
 	}
+	// Server-suffix tolerance: a listed phone number matches the same
+	// digits on any server (@s.whatsapp.net vs @lid), so a server-side
+	// identity migration cannot lock the owner out. Digits only, so a
+	// group or broadcast id never matches a phone entry.
+	return digitsMatch(c.AllowJIDs, senderJID)
+}
+
+// digitsMatch reports whether any allow entry carries the same digit
+// string as the sender's user part.
+func digitsMatch(entries []string, senderJID string) bool {
+	want := jidDigits(senderJID)
+	if want == "" {
+		return false
+	}
+	for _, entry := range entries {
+		if jidDigits(entry) == want {
+			return true
+		}
+	}
 	return false
+}
+
+// jidDigits keeps only the digits of the user part before the @.
+func jidDigits(raw string) string {
+	user := strings.TrimSpace(raw)
+	if at := strings.Index(user, "@"); at >= 0 {
+		user = user[:at]
+	}
+	var b strings.Builder
+	for _, r := range user {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // parseAllowList splits the comma-separated env value, dropping blanks.

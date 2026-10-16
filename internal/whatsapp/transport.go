@@ -33,6 +33,9 @@ type Transport interface {
 	Connect(ctx context.Context) error
 	Disconnect() error
 	IsLoggedIn() bool
+	// SelfJID is the linked account, "" when unknown. The bridge uses
+	// it for the owner-only allow-list mode.
+	SelfJID() string
 	SendText(ctx context.Context, toJID, text string) (string, error)
 	Incoming() <-chan InboundMessage
 }
@@ -85,6 +88,14 @@ func (t *ChatTransport) Disconnect() error {
 // IsLoggedIn reports whether the session is paired.
 func (t *ChatTransport) IsLoggedIn() bool {
 	return t.client.IsLoggedIn()
+}
+
+// SelfJID names the linked account, or "" when there is no session yet.
+func (t *ChatTransport) SelfJID() string {
+	if t.client == nil || t.client.Store == nil || t.client.Store.ID == nil {
+		return ""
+	}
+	return t.client.Store.ID.String()
 }
 
 // SendText delivers text to toJID (bare number or full JID) and returns
