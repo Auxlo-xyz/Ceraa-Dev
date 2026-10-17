@@ -15,8 +15,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # env.sh wins: an inherited TELEGRAM_BOT_TOKEN (e.g. from a shared shell that
 # also set up another bot) must not silently override the owner-managed file.
 if [ -r "$HERE/env.sh" ]; then
+	# set -a, or sourcing only sets shell variables and none of them reach the
+	# child: every key in env.sh except the one exported below would be dropped
+	# silently, which is the whole reason the file exists.
+	set -a
 	# shellcheck disable=SC1091
 	. "$HERE/env.sh"
+	set +a
 fi
 export TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 
