@@ -43,9 +43,15 @@ The allow-list deserves a paragraph. With it empty, only the linked
 account itself passes, and self-messages never reach the check (own
 messages are skipped first), so an empty list effectively serves nobody.
 Put your own number in the list or nobody can use the bridge, including
-you. A listed number matches on digits across servers, so a move from
-`@s.whatsapp.net` to `@lid` cannot lock you out. Strangers get silence:
-no run, no reply, one hashed line in the log.
+you. You can set it two ways, and both are honored. The variable
+`CERAA_WHATSAPP_ALLOW_JIDS` is the operator's seed, set before the daemon
+starts. The hub's **Allow a number** button is the owner's, stored in
+`whatsapp-allowlist.json` next to the status file and editable at runtime
+with no restart. The hub shows the two apart: environment entries carry a
+`· env` marker and no remove button (a menu cannot edit the variable), and
+stored entries carry a remove button. A listed number matches on digits
+across servers, so a move from `@s.whatsapp.net` to `@lid` cannot lock you
+out. Strangers get silence: no run, no reply, one hashed line in the log.
 
 Set the variables where the daemon reads them (the runtime env file),
 then restart:
@@ -81,6 +87,16 @@ window lapses first, Telegram says so; start the method again.
 Pairing no longer happens at boot. An enabled but unlinked bridge idles
 until a hub button asks, so a restart does not spray QR codes at a chat
 that is not watching.
+
+**Allow your number.** On the same screen, tap **Allow a number** and send
+the phone you will message from, in international format (e.g.
+`2348012345678`). It is the phone you send from, not the linked number:
+Ceraa skips messages sent by the linked account itself, because those are
+its own. The screen calls out an empty allow-list, because that state
+serves nobody, and it refuses a value that is not a phone number rather
+than storing one that will never match. To drop a number later, tap its
+remove button; a `· env` entry has no remove button because it belongs to
+the daemon's environment, not to the hub.
 
 ## 4. Verify it works
 
