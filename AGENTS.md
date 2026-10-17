@@ -186,6 +186,48 @@
   nothing: publishing is deliberate and by hand, and `ci.yml` is the only
   workflow file in either repo. Do not reintroduce a second one.
 
+### Editing files under `.github/workflows/`: the `workflow` scope
+
+- **A token without the `workflow` scope cannot create or update any file under
+  `.github/workflows/`, and the rejection fails the whole branch push, not just
+  that file.** The error is `refusing to allow an OAuth App to create or update
+  workflow '.github/workflows/ci.yml' without 'workflow' scope`. Nothing lands:
+  commits the release depends on are held back with it, so a workflow edit made
+  last blocks the push of everything before it.
+- `gh auth status` lists the token's scopes. A plain `gh auth login` grants
+  `gist`, `read:org`, `repo` and no `workflow`, which is enough to push code and
+  not enough to push `ci.yml`.
+- Fix it with `gh auth refresh -h github.com -s workflow`, then approve the
+  device code as the account `gh` is already logged in as. Here that is
+  `emperormk01`, and the device page also offers `Auxlo-xyz`: pick
+  `emperormk01`. The refresh mints a token for whichever account approves, so
+  approving as `Auxlo-xyz` returns a token for a different account and either
+  replaces the active login or is rejected as a mismatch. `emperormk01` is the
+  one account that can already push to both `emperormk01/ceraa` and
+  `Auxlo-xyz/ceraa`, so it is the one to refresh.
+- Confirm `gh auth status` lists `workflow` before retrying the push. The scope
+  belongs to the token, so it does not survive a re-login or a move to another
+  machine.
+
+### Exercising the release job without publishing
+
+- `gh workflow run ci.yml --repo Auxlo-xyz/ceraa -f tag=v0.8.1` checks an
+  already published release. On a dispatch only `release artifacts` runs;
+  `test`, `fuzz`, `dist` and `docker` skip, because they are gated to `push` and
+  `pull_request`. That asymmetry is the point: a dispatch is the cheap way to
+  re-check a release, and the skips prove the gates work.
+- On a push to `main` the job appears as `release artifacts` with conclusion
+  `skipped`. That is how to tell a change to `ci.yml` is registered without
+  waiting for a release to fire it.
+- Verified on v0.8.1, 2026-10-17: the 7-asset set matched, `verified 6 file(s)`,
+  `ceraa-linux-amd64` and `ceraa-linux-arm64` (the latter under
+  `qemu-aarch64-static`) both printed `ceraa 0.8.1`, and both Darwin binaries
+  parsed as 64-bit Mach-O, `x86_64` and `arm64`, each carrying `0.8.1`.
+- A change to `ci.yml` reaches the public repo only once it is mirrored there;
+  the private copy stays `disabled_manually`. Mirror the code commit to
+  `Auxlo-xyz/ceraa` and turn the `workflow` scope on first, since the mirror
+  push hits the same `.github/workflows/` restriction.
+
 ### Publishing gotchas — read before running `gh release`
 
 Every item here was hit during the v0.6.3 cut. The first one is the dangerous
