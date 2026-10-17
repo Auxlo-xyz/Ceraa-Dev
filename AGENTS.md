@@ -106,9 +106,15 @@
   offer it as a safety net, and do not treat its absence as a problem to fix.
   This has come up repeatedly, so: **CI is off, that is the design, the local
   gate is the gate.**
-- Because there is no CI, **the local checks below are the only gate there is.**
-  Run them by hand before every release and do not describe a release as verified
-  while skipping one.
+- Because there is no CI on the source repo, **the local checks below are the
+  only gate there is for a cut.** Run them by hand before every release and do
+  not describe a release as verified while skipping one.
+- The public repo's `ci.yml` is active and is the one automated check that
+  exists: the suite and the release path on push to `main`, and the
+  release-artifact job on `release: published`. Public repositories do not
+  consume Actions minutes, which is why this one runs while the private one
+  stays off. `ci.yml` is the only workflow file in either repo; do not add a
+  second one.
 - An earlier version of this file claimed the `dist` job "builds it on every
   push, so the script and the workflow cannot drift apart unnoticed". That was
   wrong once the workflow was disabled, and it is the sentence that led to
@@ -155,20 +161,30 @@
   Every binary contains the literal `<version>-dev` once as dead data; the
   shipped v0.6.2 has the same signature, so this is expected and harmless.
 - Publish the release on **Auxlo-xyz/ceraa** first, then push the source tag to
-  the private repo. Then confirm `artifacts.yml` passed on the public repo.
+  the private repo. Then confirm the release-artifact job passed on the public
+  repo: publishing fires `.github/workflows/ci.yml` job `artifacts` (shown as
+  `release artifacts`) on `release: published`, and a `workflow_dispatch` with
+  an optional `tag` input re-runs the same job, which is the only way to
+  exercise it without publishing.
 - Publish the four platform binaries plus `LICENSE`, `NOTICE` and `SHA256SUMS`.
   No sidecars: `system.txt` and `miniapp-index.html` are compiled into the
   binaries and the runtime ignores copies beside the executable, so shipping
   them only invites editing a file that changes nothing.
-  The public repo's `artifacts.yml` runs on `release: published`
-  and fails if the binary reports a version the tag does not name. It reads
-  the artifact's own output rather than trusting the build, because a version
-  mismatch historically looked green.
+  The public repo's `ci.yml` carries a `release: published` job
+  (`artifacts`, displayed as `release artifacts`) that fails if a binary reports
+  a version the tag does not name, if the attached assets are not exactly the
+  seven documented ones, or if a checksum does not match. It reads the artifact's
+  own output rather than trusting the build, because a version mismatch
+  historically looked green. Both Linux builds are executed, the arm64 one under
+  qemu; the two Darwin builds are checked rather than run, for their architecture
+  in the Mach-O header and the version the linker injected, because no Intel
+  macOS runner remains on GitHub to run the x86_64 one.
 - `.github/workflows/release.yml` was deleted. It rebuilt with different flags
   (no `-X` version, `-buildvcs` left on) and staged no prompt, which is exactly
-  the pair of failures `artifacts.yml` exists to catch, and it published to the
-  private repo where nobody installs from. Tag pushes therefore trigger nothing:
-  publishing is deliberate and by hand.
+  the pair of failures `ci.yml`'s release job exists to catch, and it published
+  to the private repo where nobody installs from. Tag pushes therefore trigger
+  nothing: publishing is deliberate and by hand, and `ci.yml` is the only
+  workflow file in either repo. Do not reintroduce a second one.
 
 ### Publishing gotchas — read before running `gh release`
 
@@ -200,11 +216,11 @@ one, because it reports success while doing nothing.
   Or `set -o pipefail` before the loop. Never `if some_cmd | tail -1` where
   `some_cmd` is the thing whose failure you are trying to detect.
 - **Publish in stages, not in one `gh release create ... <assets>`.** Create the
-  draft, upload each asset separately, confirm the count is nine and that every
+  draft, upload each asset separately, confirm the count is seven and that every
   remote size matches `stat -c%s` locally, and only then flip `draft=false`.
   Uploading is the slow, failure-prone part; doing it against a draft means a
-  mid-way failure costs nothing and `artifacts.yml` does not fire until the
-  release is actually published.
+  mid-way failure costs nothing and the release-artifact job does not fire until
+  the release is actually published.
 - **`gh release create` can half-succeed and fail to clean up.** On v0.6.3 it
   created a draft, uploaded 8 of 9 assets, then returned `HTTP 500` while trying
   to delete the draft it had made, so an incomplete draft survived. If a create
