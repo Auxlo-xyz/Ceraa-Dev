@@ -59,24 +59,28 @@ and the log says why WhatsApp stayed off.
 
 ## 3. Pair the number
 
-Open the hub in Telegram, tap **WhatsApp**, then **Link with QR code**.
-The daemon reserves a pairing channel and sends QR codes to that chat,
-one photo per code, each captioned with its expiry (about a minute for
-the first, seconds for reissues). On the spare phone: WhatsApp >
-Settings > Linked devices > Link a device, and scan.
+Open the hub in Telegram, tap **WhatsApp**, then pick a pairing method.
 
-When the scan lands, Telegram gets "WhatsApp linked. Message the linked
-number to talk to Ceraa." and the hub label flips to "linked". The QR
-image is deleted. If the window lapses first, Telegram says so; tap
-**Link with QR code** again for a fresh code.
+**Link with QR code.** The daemon reserves a pairing channel and sends QR
+codes to that chat, one photo per code, each captioned with its expiry
+(about a minute for the first, seconds for reissues). On the spare phone:
+WhatsApp > Settings > Linked devices > Link a device, and scan.
+
+**Link with phone number.** The daemon asks for the number, you send it in
+international format (digits only, e.g. `2348012345678`), and it replies
+with an 8-char pairing code. On the phone: WhatsApp > Settings > Linked
+devices > Link a device > **Link with phone number instead**, then type
+the code. It expires in about two minutes; tap the button again to get a
+fresh one. This path needs no camera, so it works when scanning is
+awkward.
+
+When the link lands, Telegram gets "WhatsApp linked. Message the linked
+number to talk to Ceraa." and the hub label flips to "linked". If the
+window lapses first, Telegram says so; start the method again.
 
 Pairing no longer happens at boot. An enabled but unlinked bridge idles
-until the Link button asks, so a restart does not spray QR codes at a
-chat that is not watching.
-
-Typing an 8-char pairing code instead of scanning exists in the code
-(`RequestPairCode`) but the hub does not offer it yet; QR is the
-supported path.
+until a hub button asks, so a restart does not spray QR codes at a chat
+that is not watching.
 
 ## 4. Verify it works
 
