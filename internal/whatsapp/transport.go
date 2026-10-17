@@ -125,6 +125,18 @@ func (t *ChatTransport) PairingClient() *whatsmeow.Client {
 	return t.client
 }
 
+// Close releases the session store. Unlinking calls it after Logout and a
+// Disconnect so the database file can be removed; the daemon recreates the
+// transport on the next link. A no-op the second time.
+func (t *ChatTransport) Close() error {
+	if t.container == nil {
+		return nil
+	}
+	err := t.container.Close()
+	t.container = nil
+	return err
+}
+
 // handleEvent routes library events onto the inbound queue.
 func (t *ChatTransport) handleEvent(evt any) {
 	msg, ok := evt.(*events.Message)

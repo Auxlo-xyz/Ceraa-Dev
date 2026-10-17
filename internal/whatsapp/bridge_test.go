@@ -436,7 +436,8 @@ func TestBridgeAllowsListedDigitsOnAnyServer(t *testing.T) {
 	}
 }
 
-func TestChatTagRedactsTheJID(t *testing.T) {	chat := "2348012345678@s.whatsapp.net"
+func TestChatTagRedactsTheJID(t *testing.T) {
+	chat := "2348012345678@s.whatsapp.net"
 	tag := chatTag(chat)
 	if tag == "" {
 		t.Fatal("chatTag is empty")
