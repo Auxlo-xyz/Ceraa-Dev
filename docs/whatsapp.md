@@ -59,19 +59,24 @@ and the log says why WhatsApp stayed off.
 
 ## 3. Pair the number
 
-On the first boot with the bridge enabled and no session, the daemon
-sends QR codes to your Telegram owner chat, one photo per code, each
-captioned with its expiry (about a minute for the first, seconds for
-reissues). On the spare phone: WhatsApp > Settings > Linked devices >
-Link a device, and scan.
+Open the hub in Telegram, tap **WhatsApp**, then **Link with QR code**.
+The daemon reserves a pairing channel and sends QR codes to that chat,
+one photo per code, each captioned with its expiry (about a minute for
+the first, seconds for reissues). On the spare phone: WhatsApp >
+Settings > Linked devices > Link a device, and scan.
 
 When the scan lands, Telegram gets "WhatsApp linked. Message the linked
-number to talk to Ceraa." The QR image is deleted. If the window lapses
-first, Telegram says so; restart the daemon for a fresh code.
+number to talk to Ceraa." and the hub label flips to "linked". The QR
+image is deleted. If the window lapses first, Telegram says so; tap
+**Link with QR code** again for a fresh code.
 
-Prefer typing to scanning: the code flow exists in the code
-(`RequestPairCode`) but has no chat command yet. QR is the supported
-path today.
+Pairing no longer happens at boot. An enabled but unlinked bridge idles
+until the Link button asks, so a restart does not spray QR codes at a
+chat that is not watching.
+
+Typing an 8-char pairing code instead of scanning exists in the code
+(`RequestPairCode`) but the hub does not offer it yet; QR is the
+supported path.
 
 ## 4. Verify it works
 
@@ -103,7 +108,12 @@ path today.
 
 - Stop the bridge but keep the session: set
   `CERAA_WHATSAPP_ENABLED` to anything but `true` and restart.
-  Pairing survives; re-enabling resumes without a scan.
-- Unlink fully: stop the bridge and delete `whatsapp.db` from the
-  Ceraa data dir. Also open Linked devices on the phone and remove
-  the "Ceraa (Linux)" entry, so a stale device does not linger.
+  Pairing survives; re-enabling resumes without a scan, and the hub
+  reports "off" while it is disabled.
+- Unlink from the hub: tap **WhatsApp**, then **Unlink device**. The
+  daemon logs the device out, deletes `whatsapp.db` and returns to the
+  idle "not linked" state. Open Linked devices on the phone and remove
+  the "Ceraa (Linux)" entry too, so a stale device does not linger.
+- Unlink by hand (daemon not running): stop the bridge, delete
+  `whatsapp.db` from the Ceraa data dir, then remove the phone entry as
+  above.
