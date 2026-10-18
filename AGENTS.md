@@ -508,13 +508,15 @@ here takes markdown and lets the server render it.
 - **A provider may put its reasoning on the content channel, and Atria does
   exactly that when no reasoning level was requested.** The run log records it as
   `reasoning=""`, and the symptom is an answer message that opens with the same
-  sentence as the thought block above it: the thinking shown twice, once in a
-  bubble meant for the answer, and the run ending with the answer published into a
-  message that had been carrying reasoning all along. The two channels cannot be
-  told apart from the deltas, because they interleave and the split lands
-  mid-word, so `OnStepReasoningOnly` reports the boundary (a step with no tool
-  call is the answer, by this runner's own definition) and the renderer folds the
-  text back into the thought. Do not try to classify the deltas instead.
+  sentence as the thought block above it. The two channels cannot be told apart
+  from the deltas, because they interleave and the split lands mid-word, so
+  `OnStepReasoningOnly` reports the boundary instead of the renderer guessing: it
+  fires only for a step that ended in tool calls, which is this runner's own
+  definition of still working rather than answering, so whatever the content
+  channel held across that step was reasoning. Firing it unconditionally folded the
+  final answer into a thought and released the message it was streaming in, which
+  is what the `len(calls) > 0` guard exists to prevent. Do not try to classify the
+  deltas instead.
 - **A tool call closes the answer block too, not only the thought.** One answer
   message per run meant every fragment the model wrote during a long run was edited
   into the same bubble, each edit replacing the last, so the run ended showing only
@@ -522,9 +524,22 @@ here takes markdown and lets the server render it.
   `Container: ...` and then grew into a longer inventory line: the model rewriting
   its own notes, not a reader watching prose arrive. `endAnswerBlock` publishes the
   fragment and releases the message, so the next thing written opens its own.
-- `markReasoningOnly` **releases** the answer message rather than keeping it.
-  Keeping it meant the next content delta landed on a message whose text had just
-  been folded into a thought, which is the overwrite it was meant to prevent.
+- `markReasoningOnly` **keeps the preview the reader is already watching.** The
+  earlier fix folded the text into the thought and deleted the bubble, so a
+  sentence that was on screen vanished mid-run and reappeared inside the collapsed
+  thought block, which reads as the run dropping what it had just written. A
+  preview that has a message now keeps it, published as it stands; a step whose
+  preview never opened one folds instead, because there is nothing on screen to
+  keep and discarding the text would lose it. Either way the message is released
+  and `sentStream` goes with it: holding the message meant the next content delta
+  overwrote the reasoning, and holding `sentStream` let `finish` reuse the
+  reasoning bubble for the final answer whenever the answer opened with the same
+  words, which would take the reasoning back off the screen. The buffer is cleared
+  under the same lock that reads it, or the render goroutine could open a message
+  for the text after the branch chose where it belongs and show it in both places.
+  Pinned by `TestAReasoningPreviewThatIsOnScreenIsKeptVisible`, and by
+  `TestReasoningArrivingOnTheContentChannelIsShownOnce`, which asserts the text is
+  shown exactly once whichever destination it took.
 - A tool call is the boundary between thinking blocks, because that is where the
   model stops reasoning and starts acting. The closing block is published on the
   way out rather than left carrying a live cursor.
