@@ -623,6 +623,25 @@ here takes markdown and lets the server render it.
   without the block renderer), and multi-part streaming, which would spread the
   answer preview across several messages where Ceraa keeps it on one.
 
+## Goal
+
+- The goal is one record for the whole owner, keyed by `goal.GlobalKey`
+  (`harness/goal/goal.go`, file `global.goal.json` under the sessions dir), not
+  a per-session one. A run on any surface continues it, a pause observed in one
+  chat is recoverable from another, and the token budget is the same budget
+  everywhere. Every read and write - the runner's continuation loop, `runGoal`,
+  `runTodoWrite`, the Mini App todos - goes through `goal.GlobalKey`.
+- The plan rides the goal record; `todo.Store` is a pass-through keyed by
+  whatever the caller gives it, so callers pass `goal.GlobalKey`. Only the
+  legacy sidecar adoption (`tool.runGoal`, `todo.Store.Load`) still addresses
+  `<session-id>.todos.json`/`.goal.json` files, to migrate them best-effort; on
+  this machine only `7598252261.goal.json` existed and it was renamed to
+  `global.goal.json` at deployment.
+- A child must never continue the goal: `internal/subagent` pins
+  `StopWhenIdle: true` on the child runner, because the goal went global so a
+  child that found it active would spend the owner's budget continuing another
+  run's objective. `goalclose_test.go` pins the same flag for the same reason.
+
 ## Idle compaction
 
 - A session that goes quiet past 90% of its prompt-cache TTL is folded while
