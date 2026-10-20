@@ -188,13 +188,16 @@ tool-call-error rate. Needs a flag.
 
 The chain is append-only by design: the bytes ahead of the newest checkpoint
 never move, so the provider keeps that stretch warm. That trade is right while
-the chain is short and stops being right as it grows, which is exactly what
-`collapseChain` exists for. Lowering `MaxCheckpointChain` to 3 would cut this
-bucket roughly in half and cost one prefix rewrite at the roll, which is paid
-once per epoch rather than every request.
+the chain is short and stops being right as it grows, which is the point past
+`MaxCheckpointChain` where the next fold consolidates the chain instead of
+stacking on it: the roll rides the fold's own summarise request, its
+instruction says so (`consolidationClause`), and the fold write drops the
+standings from the head, so the extra prefix rewrite is paid at the roll, once
+per epoch, rather than every request. Lowering `MaxCheckpointChain` to 3 would
+cut this bucket roughly in half.
 
-- Risk: low-medium. Roll frequency roughly doubles; each roll is a full prefix
-  miss. Needs a flag and the cache-prefix trace to confirm the rewrite is the
+- Risk: low-medium. Roll frequency roughly doubles; each rolled fold is a full
+  prefix miss. Needs the cache-prefix trace to confirm the rewrite is the
   only miss.
 - Validation: `cacheacct` hit rate before/after over 20 runs, plus one manual
   epoch-roll observation.
