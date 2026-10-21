@@ -358,6 +358,44 @@ one, because it reports success while doing nothing.
   can fetch any origin. Closing that means intercepting inside Chromium, which is
   a larger change than the guard and has not been done.
 
+## Recon layer
+
+- The recon tools are `probe` and `scan_secrets`, registered in
+  `harness/tool/registry.go` and implemented in `harness/recon`. The probe is
+  the observation engine: one request, one bounded result, one receipt.
+- **Scope is the authorization, netguard is the wall.** `recon.Gate` decides
+  whether a destination may be contacted at all; `netguard` refuses the
+  host's own network at connect time. Both are load-bearing, for the reasons
+  in the outbound-network section above.
+- **The engagement belongs to the operator, never to the model.** The model
+  cannot set, widen or clear it. `ceraa recon engage` writes the record from
+  outside the agent, and the harness reads that file on every gate check, so
+  `ceraa recon stop` really stops the running daemon: the file is re-read per
+  request rather than cached in memory. `ceraa recon status` shows what is
+  live. This is the only way a scope, a budget or a destructive authorization
+  ever comes into force.
+- Without an engagement the floor is observation-grade: public web requests
+  are allowed, the host's own machine is refused, and no budget applies.
+  `probe` stays available in that state on purpose; a recon tool that cannot
+  be used without paperwork is a tool nobody reaches for.
+- **The budget is metered per request, not per call.** A `path_list` of 30 is
+  30 gated and 30 charged requests. On a rate-limit failure the request is
+  never dialed, and the summary ends by naming the limit instead of
+  silently truncating.
+- **Destructive methods are refused unless the record says otherwise.**
+  `PUT`, `PATCH` and `DELETE` need `--allow-destructive` on the engagement.
+  `POST` deliberately does not: webhooks, login forms and search endpoints
+  cannot be tested without it.
+- Receipts live under `<data>/recon/receipts/`. Each cites the method, url,
+  status, sha256 and a header subset. They are evidence, not a warehouse: the
+  body head is bounded and cookie values are never kept.
+- Redirects are never followed. The gate applied to the URL that was asked
+  for, so a 3xx is a result to be probed explicitly, not a hop to a host
+  nobody authorized.
+- The probe sends `GET` by default. A request body is allowed on `POST`,
+  `PUT` and `PATCH` only, and a JSON object body is serialized and sent as
+  `application/json` unless the caller sets a `Content-Type` of its own.
+
 ## Verifying a finding
 
 `harness/verify` is the policy for "is this bug real". It exists because the
