@@ -411,6 +411,43 @@ one, because it reports success while doing nothing.
   `PUT` and `PATCH` only, and a JSON object body is serialized and sent as
   `application/json` unless the caller sets a `Content-Type` of its own.
 
+## Recon toolkit
+
+Ten tools sit beside the probe, all of them registered in
+`harness/tool/registry.go` and all of them going through the same scope
+gate, the same rate budget and the same receipt trail. They are native Go,
+because there is no nuclei, ffuf, katana, nmap or sqlmap on this host and
+an external binary is a dependency the wall cannot govern.
+
+- `harness/jar` keeps named login sessions: cookies on disk at 0600, values
+  never printed and never listed. `auth_login` performs the login, `auth_replay`
+  replays a request with the session, `auth_sessions` lists and deletes them.
+  The replay is a normal probe, so it lands in the receipt trail.
+- `harness/scan` is the sweep engine: `discover` walks a wordlist and reports
+  hits with their receipts, `fuzz` mutates one parameter and reports marker
+  matches and size deltas, `ports` maps TCP ports through the guarded dialer
+  and distinguishes closed from filtered. The default wordlist is embedded and
+  carries the paths that matter in a bug bounty.
+- `harness/enum` is the passive half: certificate transparency for
+  subdomains (crt.sh with a Cert Spotter fallback, because crt.sh answers 502
+  more often than not), DNS records, and the network registration of an address
+  through rdap.org with stat.ripe.net behind it. A source that did not answer
+  leaves its field empty rather than guessing.
+- `harness/nuclei` runs Nuclei HTTP templates in process: the template parser,
+  the variable renderer, the word, regex, status, size and binary matchers, and
+  the DSL and non-HTTP types skipped with the reason shown. A template that
+  cannot be observed is skipped, not reported as a miss.
+- `harness/findings` is the record: a finding is `confirmed`, `ruled_out` or
+  `open_proof_gap`, and it carries the PoC, the evidence, the counterargument,
+  the CVSS vector and the remediation. `ceraa report` renders it as Markdown or
+  HTML. A report that hid the ruled out findings and the open gaps would be
+  worse than no report, because the reader could not tell what was checked.
+- **The catalogue is the cached prefix**, so the 16KB definition ceiling was
+  recalibrated to 32KB when the ten tools landed. The catalogue is a cache
+  write, not a per-request bill, and the measured runs read 97 percent of
+  their input from cache. The ceiling still exists because an unbounded
+  catalogue is how a registry rots into prose.
+
 ## Verifying a finding
 
 `harness/verify` is the policy for "is this bug real". It exists because the
