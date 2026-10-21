@@ -372,8 +372,8 @@ one, because it reports success while doing nothing.
   outside the agent, and the harness reads that file on every gate check, so
   `ceraa recon stop` really stops the running daemon: the file is re-read per
   request rather than cached in memory. `ceraa recon status` shows what is
-  live. This is the only way a scope, a budget or a destructive authorization
-  ever comes into force.
+  live. It is optional: without a record the floor is observation-grade, and
+  the operator's own words carry the authorization that a record would.
 - Without an engagement the floor is observation-grade: public web requests
   are allowed, the host's own machine is refused, and no budget applies.
   `probe` stays available in that state on purpose; a recon tool that cannot
@@ -382,10 +382,25 @@ one, because it reports success while doing nothing.
   30 gated and 30 charged requests. On a rate-limit failure the request is
   never dialed, and the summary ends by naming the limit instead of
   silently truncating.
-- **Destructive methods are refused unless the record says otherwise.**
-  `PUT`, `PATCH` and `DELETE` need `--allow-destructive` on the engagement.
-  `POST` deliberately does not: webhooks, login forms and search endpoints
-  cannot be tested without it.
+- **Freedom is the default, restriction is opt-in.** With no engagement on
+  record there is nothing to narrow, so the verbs a pentest needs
+  (`PUT`, `PATCH`, `DELETE`, `POST`) are available without a form, a record
+  or a ceremony. An engagement is how an operator narrows that deliberately:
+  a scoped run that does not carry `--allow-destructive` refuses the
+  state-changing verbs, and one that carries it allows them explicitly. The
+  rule is opt-in restriction, never opt-in permission.
+- **The operator's words are carried with the request.** The coordinator
+  derives the hosts the operator named from the transcript and hands them to
+  the tools, and a refusal names them: "the operator named example.com, but
+  the engagement does not authorize destructive requests". The signal is
+  diagnostic, not a gate. A host the operator named covers its subdomains;
+  a host only the model said covers nothing, and nothing depends on that
+  being true.
+- **The probe identifies itself.** The default User-Agent is
+  `ceraa-recon/<version>`, not Go's `Go-http-client/1.1`. Traffic that
+  reaches someone else's logs should be findable in them. An engagement's
+  `UserAgent` overrides it, because a named engagement should identify
+  itself the way the operator wants it identified.
 - Receipts live under `<data>/recon/receipts/`. Each cites the method, url,
   status, sha256 and a header subset. They are evidence, not a warehouse: the
   body head is bounded and cookie values are never kept.
