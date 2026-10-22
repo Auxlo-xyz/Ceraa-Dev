@@ -710,6 +710,18 @@ at finding and bad at validating, so they used non-AI code for the second half.
 - A fix you cannot observe is not a fix. Log what the request actually carried
   and what actually came back, so a failure is diagnosable from a log instead of
   from a guess. Record the endpoint host, never credentials or content.
+- **A keepalive is not an answer.** The transport's idle watchdog counts bytes,
+  and a gateway that sends SSE comments, role-only chunks or repeated usage
+  resets it forever, so the run waits with nothing to show and the owner sees a
+  bot that went quiet. `stallWatch` (harness/coordinator/stall.go) bounds the
+  wait on usable output instead: content, reasoning, tool calls or reasoning
+  details reset it, an empty delta does not. The window is `stallLimit`, 6
+  minutes, chosen to sit above the slowest legitimate first token seen (a
+  HIGH-reasoning Gemini turn past two minutes) and below a tool's own ceiling.
+  It cancels a private stream context, not the run's, so the failure is recorded
+  as `RunFailed` with the stall reason rather than looking like a cancellation.
+  Pinned by `TestRunFailsWhenTheProviderOnlySendsKeepalives` and, for the other
+  direction, `TestRunAcceptsAnAnswerThatKeepsArriving`.
 - **A 200 stream can carry an error.** The Cline gateway answers a rejected
   request with `data: {"error":{"code":"stream_initialization_failed",...}}`
   followed by `data: [DONE]`, and the HTTP status is 200. `readStream` ignored

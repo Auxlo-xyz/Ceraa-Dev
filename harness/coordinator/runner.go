@@ -805,7 +805,16 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		var reasoningDetails []json.RawMessage
 		var calls []llm.StreamedToolCall
 		var usage llm.UsageInfo
-		err = client.Stream(ctx, request, func(delta llm.ProviderResponse) {
+		// The stream gets its own context so a stall can abandon the request
+		// without making the run look like a cancellation: ctx stays clean, so
+		// the failure below is reported as one and carries the reason.
+		stall := newStallWatch(stallLimit)
+		streamCtx, cancelStream := context.WithCancel(ctx)
+		stall.Start(cancelStream)
+		err = client.Stream(streamCtx, request, func(delta llm.ProviderResponse) {
+			if countsAsProgress(delta) {
+				stall.Kick()
+			}
 			if delta.Content != "" {
 				content.WriteString(delta.Content)
 				if r.cb.OnContent != nil {
@@ -839,6 +848,15 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 			}
 		})
+		stall.Stop()
+		cancelStream()
+		// Replaces whatever the canceled request returned, because "context
+		// canceled" is true and useless: the owner needs to know the provider
+		// held the connection open and said nothing.
+		if stallErr := stall.Err(); stallErr != nil {
+			logger.Warn(stallErr.Error())
+			err = stallErr
+		}
 		if r.cb.OnCost != nil {
 			r.cb.OnCost(runCost, pricingStatus)
 		}
