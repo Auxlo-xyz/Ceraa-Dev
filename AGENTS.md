@@ -316,6 +316,17 @@ one, because it reports success while doing nothing.
 - The prompt pins the binary as `/workspace/ceraa/runtime/bin/ceraa`: the runtime
   directory is not on the daemon's PATH and `/usr/local/bin` is not writable on
   this host.
+- **Deploy with `mv`, never `cp` over the running binary.** `cp` truncates the
+  file in place, and on this filesystem truncating a mapped executable is not
+  refused: the daemon took a fault and died at 09:30 on Oct 22 2026, which the
+  supervisor masked as a routine restart. Copy to a temporary name in the same
+  directory, then `mv` it over the path, so the running process keeps its inode.
+- **`ceraa restart` reports a false error under the supervisor.** The SIGUSR1
+  path ends the process rather than exec-ing in place, so the supervisor starts
+  a replacement with a new pid while `runRestart` is still watching the old pid
+  file, and it fails with `pid file changed hands during restart` after the
+  daemon is already healthy. Read the pid file and the supervisor log before
+  treating that message as a failure.
 - Covered by `harness/tool/browser_cli_test.go` for flag parsing, refs, the
   usage list and the refusals, and by the live sequence `open`, `snapshot`,
   `type @N`, `click @N`, `text <selector>`, `shot`, `close`.
