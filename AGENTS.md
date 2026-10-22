@@ -339,12 +339,13 @@ one, because it reports success while doing nothing.
   refused: the daemon took a fault and died at 09:30 on Oct 22 2026, which the
   supervisor masked as a routine restart. Copy to a temporary name in the same
   directory, then `mv` it over the path, so the running process keeps its inode.
-- **`ceraa restart` reports a false error under the supervisor.** The SIGUSR1
-  path ends the process rather than exec-ing in place, so the supervisor starts
-  a replacement with a new pid while `runRestart` is still watching the old pid
-  file, and it fails with `pid file changed hands during restart` after the
-  daemon is already healthy. Read the pid file and the supervisor log before
-  treating that message as a failure.
+- **`ceraa restart` execs in place, and prints a false error when it cannot.**
+  The SIGUSR1 path re-execs the binary at its path, so the pid stays the same and
+  the command prints `Ceraa restarted (pid N)`. It only reports `pid file changed
+  hands during restart` when the exec failed and the supervisor started a
+  replacement with a new pid, which is what happened at 09:39 on Oct 22 2026
+  immediately after a `cp` over the running binary: the exec could not start the
+  freshly truncated file. Deploy with `mv`, then restart, and the exec succeeds.
 - Covered by `harness/tool/browser_cli_test.go` for flag parsing, refs, the
   usage list and the refusals, and by the live sequence `open`, `snapshot`,
   `type @N`, `click @N`, `text <selector>`, `shot`, `close`.
