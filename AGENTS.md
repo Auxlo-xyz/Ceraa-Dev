@@ -442,11 +442,39 @@ an external binary is a dependency the wall cannot govern.
   the CVSS vector and the remediation. `ceraa report` renders it as Markdown or
   HTML. A report that hid the ruled out findings and the open gaps would be
   worse than no report, because the reader could not tell what was checked.
-- **The catalogue is the cached prefix**, so the 16KB definition ceiling was
-  recalibrated to 32KB when the ten tools landed. The catalogue is a cache
-  write, not a per-request bill, and the measured runs read 97 percent of
-  their input from cache. The ceiling still exists because an unbounded
-  catalogue is how a registry rots into prose.
+- **The catalogue is the cached prefix**, so its size is a cache write, not a
+  per-request bill. Measured against the provider, not estimated: the
+  pre-recon catalogue was 13KB and 3,337 tokens, and the system prompt was
+  1,502. The fifteen recon tools took the catalogue to 42KB, which is 10,600
+  tokens of prefix on every turn, and fifteen schemas written as essays were
+  most of that. Trimming every description to one sentence and every
+  property description to a short phrase brought the catalogue to 29KB and
+  the measured prefix to 9,317 tokens (1,742 system, 7,575 tools).
+- **The ceiling is 32KB and it is measured.** An unbounded catalogue is how a
+  registry rots into prose, and the descriptions stop being the tool's
+  contract and start being its essay.
+- **`CERAA_TOOLSET` is the operator's lever.** The default is the full set,
+  because the full set is the edge: a session that has to be configured into
+  the port scanner and the directory reader is a session that cannot use
+  them. `core` offers the web review set and hides the internal specialists
+  (ports, enum, ldap, kerb). A hidden tool stays executable, so a run that
+  knows a tool by name can still reach it.
+- **The four agent packages that arrived with the toolkit** are worth
+  knowing about, because each one is a different kind of capability:
+  `harness/creds` (credential testing and the wordlists), `harness/act`
+  (LDAP over a hand written BER codec, and the Kerberos roast), `harness/verify`
+  (the four verdicts, the marker guard, the controls and obligations) and
+  `harness/creds` plus `harness/coverage` plus `harness/history` (the sweep
+  memory and the receipt trail made queryable).
+- **`harness/verify` is the answer to a model that validates its own
+  finding.** The policy is pure, total and fetches nothing; the tool fetches
+  the exchange and hands it over. PROVEN is the only reportable verdict, a
+  marker the baseline also carries is never proven, and a payload that was
+  only reflected is refuted.
+- **The engagement record opens the private ranges the operator names**
+  (`--allow-private`). The egress wall still refuses them by default, and
+  the wall honours the record at dial time, so an internal engagement opens
+  and closes with the engagement rather than with a restart.
 
 ## Verifying a finding
 
