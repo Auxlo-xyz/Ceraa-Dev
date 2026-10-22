@@ -445,11 +445,20 @@ an external binary is a dependency the wall cannot govern.
 - **The catalogue is the cached prefix**, so its size is a cache write, not a
   per-request bill. Measured against the provider, not estimated: the
   pre-recon catalogue was 13KB and 3,337 tokens, and the system prompt was
-  1,502. The fifteen recon tools took the catalogue to 42KB, which is 10,600
-  tokens of prefix on every turn, and fifteen schemas written as essays were
-  most of that. Trimming every description to one sentence and every
-  property description to a short phrase brought the catalogue to 29KB and
-  the measured prefix to 9,317 tokens (1,742 system, 7,575 tools).
+  1,502. The fifteen recon tools took the catalogue to 42KB, which is about
+  10,500 tokens of tools on every turn, and fifteen schemas written as
+  essays were most of that. Trimming every description to one sentence and
+  every property description to a short phrase took the catalogue from 42KB
+  to 30KB, about 3,000 tokens of tools removed, and the measured tool count
+  is 7,575 tokens with the system prompt at 1,742.
+- **The two measured points are 29 tools at 28.8KB and 7,191 tokens, and 40
+  tools at 30.1KB and 7,575 tokens.** The prefix rose by 496 tokens between
+  them, and every one of those 496 is the six extra tools and the extra
+  prompt lines that arrived in the same round, not a trim that failed. The
+  10,500 figure for the untrimmed catalogue is derived from the provider's
+  own 4 bytes per token, because the untrimmed build was never measured
+  against the provider: the measurement that produced 7,191 was of the
+  29-tool build.
 - **The ceiling is 32KB and it is measured.** An unbounded catalogue is how a
   registry rots into prose, and the descriptions stop being the tool's
   contract and start being its essay.
