@@ -286,6 +286,40 @@ one, because it reports success while doing nothing.
   verifying, uploading to a draft, is safe to redo. Confirm the draft's contents
   before setting `draft=false`, and treat a published release as done.
 
+## Browser
+
+- **The browser is a shell command, not a schema.** `ceraa browser <action>`
+  drives one detached headless Chromium, and the model reaches it through
+  `bash`. The eight `browser_*` entries cost 3,051 bytes of the cached
+  catalogue (35 tools at 28,410 bytes before, 27 at 25,359 after) and taught one
+  action per round trip; a command carries a whole flow in one call.
+- Actions: `open <url>` or `open --file <path>`, `snapshot`, `text [selector]`,
+  `html [selector]`, `click <@ref|selector>`, `type <@ref|selector> <text>
+  [--submit]`, `eval <js>`, `shot [path] [--full]`, `status`, `close`.
+- **State is a detached process, not process memory.** Every command is a fresh
+  process, so the browser is launched with `--remote-debugging-port` and recorded
+  in `<data>/browser/session.json`; the next command attaches to that port. The
+  page, cookies and scroll position persist, and a 30 minute idle timeout retires
+  a forgotten browser. `/json/version` is the liveness check, so a record left by
+  a crash is replaced rather than trusted.
+- **A snapshot numbers the controls, not the DOM.** `snapshot` tags visible
+  interactive elements with `data-ceraa-ref="N"` and prints `@N`, so `click @3`
+  survives a class rename. A ref belongs to one snapshot: after a navigation the
+  next `snapshot` renumbers it.
+- **The guards did not move.** `open` still runs `validateBrowserURL`, so `file:`
+  and `javascript:` are refused and `netguard` blocks this host's own network.
+  The local-file door is `--file`, resolved through `ResolvePath`. A refusal
+  prints the reason and exits non-zero.
+- The nine browser tools stay registered hidden, because sessions recorded before
+  the change still call them by name. Hidden means executable, so replay works
+  and neither shape is offered twice.
+- The prompt pins the binary as `/workspace/ceraa/runtime/bin/ceraa`: the runtime
+  directory is not on the daemon's PATH and `/usr/local/bin` is not writable on
+  this host.
+- Covered by `harness/tool/browser_cli_test.go` for flag parsing, refs, the
+  usage list and the refusals, and by the live sequence `open`, `snapshot`,
+  `type @N`, `click @N`, `text <selector>`, `shot`, `close`.
+
 ## Search
 
 - **There is no index and no search tool.** `fts_search` and the whole
