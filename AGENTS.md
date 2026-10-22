@@ -360,9 +360,19 @@ one, because it reports success while doing nothing.
 
 ## Recon layer
 
-- The recon tools are `probe` and `scan_secrets`, registered in
-  `harness/tool/registry.go` and implemented in `harness/recon`. The probe is
-  the observation engine: one request, one bounded result, one receipt.
+- The recon tools are `probe`, `scan_secrets`, `sweep`, `nuclei`, `ports`,
+  `cred`, `enum`, `ldap`, `kerb`, `auth`, `finding` and `ledger`, registered
+  in `harness/tool/registry.go`. The probe is the observation engine: one
+  request, one bounded result, one receipt.
+- **A tool earns a catalogue entry by encoding state, a policy, or a
+  capability the model cannot write in a shell in five minutes.** The auth
+  tools, the two sweep tools, the verify tool and the two memory tools were
+  each two or three entries for one capability, and the catalogue is the
+  cached prefix of every request: every entry is tokens the model reads on
+  every turn. They are now one entry each, dispatched on a `mode` argument,
+  and the old names resolve to the new ones through
+  `canonicalToolAliases` so a session recorded before the merge still
+  replays.
 - **Scope is the authorization, netguard is the wall.** `recon.Gate` decides
   whether a destination may be contacted at all; `netguard` refuses the
   host's own network at connect time. Both are load-bearing, for the reasons
@@ -420,14 +430,16 @@ because there is no nuclei, ffuf, katana, nmap or sqlmap on this host and
 an external binary is a dependency the wall cannot govern.
 
 - `harness/jar` keeps named login sessions: cookies on disk at 0600, values
-  never printed and never listed. `auth_login` performs the login, `auth_replay`
-  replays a request with the session, `auth_sessions` lists and deletes them.
-  The replay is a normal probe, so it lands in the receipt trail.
-- `harness/scan` is the sweep engine: `discover` walks a wordlist and reports
-  hits with their receipts, `fuzz` mutates one parameter and reports marker
-  matches and size deltas, `ports` maps TCP ports through the guarded dialer
-  and distinguishes closed from filtered. The default wordlist is embedded and
-  carries the paths that matter in a bug bounty.
+  never printed and never listed. The `auth` tool performs the login, replays
+  a request with the session, and lists or deletes the stored ones, with the
+  mode argument choosing. The replay is a normal probe, so it lands in the
+  receipt trail.
+- `harness/scan` is the sweep engine, behind one `sweep` tool: mode paths
+  walks a wordlist and reports hits with their receipts, mode params mutates
+  one parameter and reports marker matches and size deltas. `ports` maps TCP
+  ports through the guarded dialer and distinguishes closed from filtered.
+  The default wordlist is embedded and carries the paths that matter in a
+  bug bounty.
 - `harness/enum` is the passive half: certificate transparency for
   subdomains (crt.sh with a Cert Spotter fallback, because crt.sh answers 502
   more often than not), DNS records, and the network registration of an address
@@ -437,11 +449,16 @@ an external binary is a dependency the wall cannot govern.
   the variable renderer, the word, regex, status, size and binary matchers, and
   the DSL and non-HTTP types skipped with the reason shown. A template that
   cannot be observed is skipped, not reported as a miss.
-- `harness/findings` is the record: a finding is `confirmed`, `ruled_out` or
-  `open_proof_gap`, and it carries the PoC, the evidence, the counterargument,
-  the CVSS vector and the remediation. `ceraa report` renders it as Markdown or
+- `harness/findings` is the record, behind the `finding` tool: a finding is
+  `confirmed`, `ruled_out` or `open_proof_gap`, and it carries the PoC, the
+  evidence, the counterargument, the CVSS vector and the remediation. The
+  same tool in mode verify runs the `harness/verify` policy over an exchange
+  and attaches the verdict. `ceraa report` renders the record as Markdown or
   HTML. A report that hid the ruled out findings and the open gaps would be
   worse than no report, because the reader could not tell what was checked.
+- `harness/coverage` and `harness/history` are the sweep's memory, behind
+  the `ledger` tool: mode record what a technique was tried, mode gaps for
+  the techniques that were not, mode list and replay for the receipt trail.
 - **The catalogue is the cached prefix**, so its size is a cache write, not a
   per-request bill. Measured against the provider, not estimated: the
   pre-recon catalogue was 13KB and 3,337 tokens, and the system prompt was
