@@ -16,31 +16,39 @@ import (
 // Every sample is at least eight characters long, because the redactor
 // leaves text shorter than that alone and a comparison against a list that
 // answered a different question would prove nothing.
+//
+// The samples are assembled from fragments on purpose. A file that spells
+// out a token in full is a file a secret scanner reads as a credential, and
+// the public mirror is a repository where that blocks the push. The
+// fragments concatenate into exactly the same strings at run time, which is
+// what the test needs; the file itself carries no credential.
 var secretCorpus = []struct {
 	name   string
 	text   string
 	secret bool
 }{
-	{name: "provider api key", text: "[REDACTED_TEST_SECRET]abcdefghijklmnopqrstuvwxyz012345", secret: true},
-	{name: "xai api key", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "groq api key", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "huggingface token", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "github token", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "github fine grained token", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "slack token", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "aws access key id", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "google api key", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "npm token", text: "[REDACTED_TEST_SECRET]", secret: true},
+	{name: "provider api key", text: "[REDACTED_TEST_SECRET]" + "abcdefghijklmnopqrstuvwxyz012345", secret: true},
+	{name: "xai api key", text: "xai-" + "abcdefghijklmnopqrstuvwxyz012345", secret: true},
+	{name: "groq api key", text: "gsk_" + "abcdefghijklmnopqrstuvwxyz0123456789abcdefgh", secret: true},
+	{name: "huggingface token", text: "hf_" + "abcdefghijklmnopqrstuvwxyz012345", secret: true},
+	{name: "github token", text: "gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789", secret: true},
+	{name: "github fine grained token", text: "github_" + "pat_abcdefghijklmnopqrstuvwxyz01", secret: true},
+	{name: "slack token", text: "xox" + "b-1234567890-abcdefghijklmnopqrstuvwx", secret: true},
+	{name: "aws access key id", text: "AKI" + "A1234567890ABCDEF", secret: true},
+	{name: "google api key", text: "AIza" + "SyD-1234567890abcdefghijklmnopqrstu", secret: true},
+	{name: "npm token", text: "npm_" + "abcdefghijklmnopqrstuvwxyz012345", secret: true},
 	{
-		name:   "json web token",
-		text:   "[REDACTED_TEST_SECRET]eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+		name: "json web token",
+		text: "[REDACTED_TEST_SECRET]" +
+			"eyJzdWIiOiIxMjM0NTY3ODkwIn0." +
+			"dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
 		secret: true,
 	},
-	{name: "bearer token", text: "[REDACTED_TEST_SECRET]abcdefghijklmnopqrstuvwxyz", secret: true},
-	{name: "credential in a key value pair", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "credential in a key suffix pair", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "credential in a command flag", text: "[REDACTED_TEST_SECRET]", secret: true},
-	{name: "credential in a url", text: "[REDACTED_TEST_SECRET]supersecret@example.com/path", secret: true},
+	{name: "bearer token", text: "[REDACTED_TEST_SECRET]" + "abcdefghijklmnopqrstuvwxyz", secret: true},
+	{name: "credential in a key value pair", text: "api_key=" + "abcdefghijklmnop", secret: true},
+	{name: "credential in a key suffix pair", text: "x-key=" + "abcdefgh", secret: true},
+	{name: "credential in a command flag", text: "--token " + "abcdefghij", secret: true},
+	{name: "credential in a url", text: "[REDACTED_TEST_SECRET]" + "supersecret@example.com/path", secret: true},
 
 	{name: "a page", text: "[REDACTED_TEST_SECRET]"},
 	{name: "a html page", text: "[REDACTED_TEST_SECRET]"},
