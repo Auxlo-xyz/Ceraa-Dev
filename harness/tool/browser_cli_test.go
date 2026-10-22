@@ -3,6 +3,7 @@ package tool
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 )
@@ -64,7 +65,7 @@ func TestSnapshotRefsBecomeSelectors(t *testing.T) {
 func TestBrowserCLIUsageNamesEveryAction(t *testing.T) {
 	usage := browserCLIUsage()
 	for _, action := range []string{
-		"open", "snapshot", "text", "html", "click", "type", "eval", "shot", "status", "close",
+		"open", "snapshot", "text", "html", "click", "type", "eval", "shot", "viewport", "status", "close",
 	} {
 		if !strings.Contains(usage, action) {
 			t.Errorf("usage does not name the %q action", action)
@@ -118,4 +119,114 @@ func openFileFlag(args []string) string {
 		}
 	}
 	return ""
+}
+
+func TestBrowserCLIViewportParsesTheSizesPeopleWrite(t *testing.T) {
+	for _, raw := range []string{"390x844", "390X844", "390*844", " 390 x 844 ", "390×844"} {
+		width, height, err := parseBrowserCLIViewport(raw)
+		if err != nil {
+			t.Fatalf("%q: %v", raw, err)
+		}
+		if width != 390 || height != 844 {
+			t.Errorf("%q parsed as %dx%d", raw, width, height)
+		}
+	}
+	for _, raw := range []string{"", "390", "390x", "x844", "0x844", "abc", "390x844x2", "99999999x1"} {
+		if _, _, err := parseBrowserCLIViewport(raw); err == nil {
+			t.Errorf("%q was accepted", raw)
+		}
+	}
+}
+
+func TestBrowserCLIViewportFlagsCompose(t *testing.T) {
+	current := browserCLIViewport{Width: 1280, Height: 800}
+	cases := []struct {
+		name  string
+		args  []string
+		want  string
+		error bool
+	}{
+		{name: "phone", args: []string{"--viewport", "390x844", "--mobile", "--dpr", "2"}, want: "390x844 mobile dpr 2"},
+		{name: "width only keeps height", args: []string{"--width", "1024"}, want: "1024x800 desktop dpr 1"},
+		{name: "desktop after mobile", args: []string{"--mobile", "--desktop"}, error: true},
+		{name: "desktop resets the ratio", args: []string{"--desktop"}, want: "1280x800 desktop dpr 1"},
+		{name: "desktop keeps an explicit ratio", args: []string{"--desktop", "--dpr", "2"}, want: "1280x800 desktop dpr 2"},
+		{name: "dpr too high", args: []string{"--dpr", "9"}, error: true},
+		{name: "dpr too low", args: []string{"--dpr", "0.1"}, error: true},
+	}
+	for _, test := range cases {
+		rest, flags, err := splitBrowserCLIFlags(test.args, []string{"mobile", "desktop"},
+			[]string{"viewport", "width", "height", "dpr"})
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if len(rest) != 0 {
+			t.Errorf("%s: positional = %v", test.name, rest)
+		}
+		have, changed, err := browserCLIViewportFromFlags(current, flags)
+		if test.error {
+			if err == nil {
+				t.Errorf("%s: accepted", test.name)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if !changed {
+			t.Errorf("%s: reported no change", test.name)
+		}
+		if have.String() != test.want {
+			t.Errorf("%s: got %q, want %q", test.name, have.String(), test.want)
+		}
+	}
+}
+
+func TestBrowserCLIViewportDefaultsToDesktop(t *testing.T) {
+	if got := (browserCLIViewport{}).String(); got != "1280x800 desktop dpr 1" {
+		t.Errorf("default viewport = %q", got)
+	}
+	if _, changed, err := browserCLIViewportFromFlags(browserCLIViewport{}, browserCLIFlags{}); err != nil || changed {
+		t.Errorf("an empty flag set reported changed=%v, err=%v", changed, err)
+	}
+}
+
+func TestBrowserCLISessionRemembersTheViewport(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+	phone := browserCLIViewport{Width: 390, Height: 844, Mobile: true, DPR: 2}
+	if err := saveBrowserCLISession(browserCLISession{PID: 1, Port: 2, Viewport: &phone}); err != nil {
+		t.Fatal(err)
+	}
+	session, ok := loadBrowserCLISession()
+	if !ok {
+		t.Fatal("the session did not load back")
+	}
+	if got := sessionBrowserCLIViewport(session).String(); got != "390x844 mobile dpr 2" {
+		t.Errorf("remembered viewport = %q", got)
+	}
+	// A session written before viewports existed must read as the default,
+	// not as a zero size that would blank the page.
+	raw := []byte(`{"pid":1,"port":2,"last_used":0}`)
+	if err := os.WriteFile(browserCLISessionFile(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session, ok = loadBrowserCLISession()
+	if !ok {
+		t.Fatal("a legacy session did not load")
+	}
+	if got := sessionBrowserCLIViewport(session).String(); got != "1280x800 desktop dpr 1" {
+		t.Errorf("legacy session viewport = %q", got)
+	}
+}
+
+func TestBrowserCLIUsageTeachesTheViewport(t *testing.T) {
+	usage := browserCLIUsage()
+	for _, want := range []string{"--viewport 390x844", "--mobile", "--dpr", "780x1688"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("usage does not mention %q", want)
+		}
+	}
+	if !browserCLIActions["viewport"] {
+		t.Error("viewport is missing from the action list")
+	}
 }

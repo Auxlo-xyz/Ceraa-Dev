@@ -295,7 +295,25 @@ one, because it reports success while doing nothing.
   action per round trip; a command carries a whole flow in one call.
 - Actions: `open <url>` or `open --file <path>`, `snapshot`, `text [selector]`,
   `html [selector]`, `click <@ref|selector>`, `type <@ref|selector> <text>
-  [--submit]`, `eval <js>`, `shot [path] [--full]`, `status`, `close`.
+  [--submit]`, `eval <js>`, `shot [path] [--full]`, `viewport [<WxH>]`,
+  `status`, `close`.
+- **Viewport flags are what make a phone capture one command.** `open <url>
+  --viewport 390x844 --mobile --dpr 2 --wait 2000` then `shot --full` renders
+  the mobile layout (390 CSS px, touch on, 780x1688 pixels). `--mobile` also
+  turns on touch emulation; `--desktop` resets the ratio to 1 unless `--dpr` is
+  given. The size is stored in the session, so a later `shot` keeps it.
+  Without these flags the model had to leave the CLI and drive Chromium by
+  hand: on Oct 22 2026 a single mobile screenshot cost 7 round trips, one
+  `--help`, one `rg` over the runtime directory, and a raw `LD_LIBRARY_PATH`
+  Chromium launch, because no flag existed.
+- **Full-page capture clips, it does not resize.** `shot --full` asks for the
+  content size and captures a clip with `captureBeyondViewport`, so the
+  emulated viewport survives the shot. rod's `Page.Screenshot(true, nil)`
+  rewrites the device metrics and then clears them, which would silently throw
+  away the phone size.
+- `shot` prints the pixel size, the byte size and the viewport, because that is
+  the only way to tell a phone capture from a desktop one. Send the file with
+  `send_media <path>`.
 - **State is a detached process, not process memory.** Every command is a fresh
   process, so the browser is launched with `--remote-debugging-port` and recorded
   in `<data>/browser/session.json`; the next command attaches to that port. The

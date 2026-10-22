@@ -15,10 +15,14 @@ package tool
 // with the cookies and scroll position from the first still there.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net"
 	"net/http"
@@ -51,6 +55,86 @@ type browserCLISession struct {
 	PID      int   `json:"pid"`
 	Port     int   `json:"port"`
 	LastUsed int64 `json:"last_used"`
+	// Viewport is the page size the last command asked for. It lives in the
+	// state file because each command is a new process: without it, a shot
+	// would fall back to the launcher's default and quietly lose the phone
+	// size an earlier command set.
+	Viewport *browserCLIViewport `json:"viewport,omitempty"`
+}
+
+// browserCLIViewport is the emulated page size, in CSS pixels.
+type browserCLIViewport struct {
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	Mobile bool    `json:"mobile"`
+	DPR    float64 `json:"dpr"`
+}
+
+const (
+	browserCLIDefaultWidth  = 1280
+	browserCLIDefaultHeight = 800
+	browserCLIMinDPR        = 0.5
+	browserCLIMaxDPR        = 4
+	browserCLIMaxViewport   = 10_000
+)
+
+func (v browserCLIViewport) resolved() browserCLIViewport {
+	if v.Width <= 0 {
+		v.Width = browserCLIDefaultWidth
+	}
+	if v.Height <= 0 {
+		v.Height = browserCLIDefaultHeight
+	}
+	if v.DPR <= 0 {
+		v.DPR = 1
+	}
+	return v
+}
+
+// String is what every action prints, so the page size is visible in the output
+// rather than inferred from the screenshot.
+func (v browserCLIViewport) String() string {
+	v = v.resolved()
+	mode := "desktop"
+	if v.Mobile {
+		mode = "mobile"
+	}
+	return fmt.Sprintf("%dx%d %s dpr %g", v.Width, v.Height, mode, v.DPR)
+}
+
+func sessionBrowserCLIViewport(session browserCLISession) browserCLIViewport {
+	if session.Viewport == nil {
+		return browserCLIViewport{}.resolved()
+	}
+	return session.Viewport.resolved()
+}
+
+// applyBrowserCLIViewport drives the emulation override. Width and height are
+// CSS pixels, so a 390x844 phone with --dpr 2 captures at 780x1688.
+func applyBrowserCLIViewport(page *rod.Page, viewport browserCLIViewport) error {
+	viewport = viewport.resolved()
+	if err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
+		Width:             viewport.Width,
+		Height:            viewport.Height,
+		DeviceScaleFactor: viewport.DPR,
+		Mobile:            viewport.Mobile,
+	}); err != nil {
+		return fmt.Errorf("set viewport %s: %w", viewport, err)
+	}
+	touchPoints := 5
+	if viewport.Mobile {
+		if err := (proto.EmulationSetTouchEmulationEnabled{
+			Enabled:        true,
+			MaxTouchPoints: &touchPoints,
+		}).Call(page); err != nil {
+			return fmt.Errorf("enable touch: %w", err)
+		}
+		return nil
+	}
+	if err := (proto.EmulationSetTouchEmulationEnabled{Enabled: false}).Call(page); err != nil {
+		return fmt.Errorf("disable touch: %w", err)
+	}
+	return nil
 }
 
 func browserCLISessionDir() string {
@@ -260,7 +344,13 @@ func ensureBrowserCLI(ctx context.Context) (*rodDriver, error) {
 		if launchErr != nil {
 			return nil, fmt.Errorf("%w (relaunching the browser also failed: %v)", err, launchErr)
 		}
-		return attachBrowserCLI(ctx, session)
+		driver, err = attachBrowserCLI(ctx, session)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := applyBrowserCLIViewport(driver.page, sessionBrowserCLIViewport(session)); err != nil {
+		return nil, err
 	}
 	_ = saveBrowserCLISession(session)
 	return driver, nil
@@ -321,6 +411,8 @@ func RunBrowserCLI(ctx context.Context, out io.Writer, args []string) error {
 		return browserCLIEval(ctx, out, driver, rest)
 	case "shot":
 		return browserCLIShot(ctx, out, driver, rest)
+	case "viewport":
+		return browserCLISetViewport(ctx, out, driver, rest)
 	}
 	return fmt.Errorf("unknown browser action %q\n\n%s", action, browserCLIUsage())
 }
@@ -329,6 +421,7 @@ func RunBrowserCLI(ctx context.Context, out io.Writer, args []string) error {
 var browserCLIActions = map[string]bool{
 	"open": true, "snapshot": true, "text": true, "html": true, "click": true,
 	"type": true, "eval": true, "shot": true, "status": true, "close": true,
+	"viewport": true,
 }
 
 func browserCLIUsage() string {
@@ -343,9 +436,17 @@ Actions:
   click <@ref|selector>            Click one element.
   type <@ref|selector> <text>...   Type into one element. --submit presses Enter.
   eval <javascript>                Run JavaScript in the page, result as JSON.
-  shot [path] [--full]             Screenshot the page. --selector crops one element.
-  status                           Report the browser and the current page.
+  shot [path] [--full] [--wait n]  Screenshot the page. --selector crops one element.
+  viewport [<WxH>]                 Show or change the emulated page size.
+  status                           Report the browser, page and viewport.
   close                            Close the browser.
+
+Viewport flags, accepted by open, shot and viewport:
+  --viewport 390x844   --width 390   --height 844   --dpr 2
+  --mobile             emulates a phone (touch plus mobile layout)
+  --desktop            the opposite of --mobile
+The size is remembered for later commands. A 390x844 phone at --dpr 2
+captures at 780x1688 pixels.
 
 The page persists between commands, so a ref read from snapshot works in a
 later command until the page changes.`
@@ -373,11 +474,14 @@ func browserCLIStatus(ctx context.Context, out io.Writer) error {
 	}
 	fmt.Fprintln(out, "browser is open")
 	fmt.Fprintln(out, formatPageInfo(info))
+	fmt.Fprintf(out, "viewport: %s\n", sessionBrowserCLIViewport(session))
 	return nil
 }
 
 func browserCLIOpen(ctx context.Context, out io.Writer, args []string) error {
-	rest, flags, err := splitBrowserCLIFlags(args, nil, []string{"file", "wait"})
+	rest, flags, err := splitBrowserCLIFlags(args,
+		[]string{"mobile", "desktop"},
+		[]string{"file", "wait", "viewport", "width", "height", "dpr"})
 	if err != nil {
 		return err
 	}
@@ -393,12 +497,17 @@ func browserCLIOpen(ctx context.Context, out io.Writer, args []string) error {
 	if err != nil {
 		return err
 	}
+	viewport, err := browserCLIApplyViewportFlags(driver, flags)
+	if err != nil {
+		return err
+	}
 	info, err := driver.Navigate(ctx, target)
 	if err != nil {
 		return err
 	}
 	sleepMillis(wait)
 	fmt.Fprintln(out, formatPageInfo(info))
+	fmt.Fprintf(out, "viewport: %s\n", viewport)
 	return nil
 }
 
@@ -504,7 +613,9 @@ func browserCLIEval(ctx context.Context, out io.Writer, driver *rodDriver, args 
 }
 
 func browserCLIShot(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
-	rest, flags, err := splitBrowserCLIFlags(args, []string{"full"}, []string{"selector"})
+	rest, flags, err := splitBrowserCLIFlags(args,
+		[]string{"full", "mobile", "desktop"},
+		[]string{"selector", "wait", "viewport", "width", "height", "dpr"})
 	if err != nil {
 		return err
 	}
@@ -522,11 +633,228 @@ func browserCLIShot(ctx context.Context, out io.Writer, driver *rodDriver, args 
 	if err := ensureParentDir(path); err != nil {
 		return err
 	}
-	if err := driver.Screenshot(ctx, path, flags.has("full"), browserCLITarget(flags.value("selector"))); err != nil {
+	wait, err := flags.intValue("wait")
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "screenshot saved to %s\n", path)
+	viewport, err := browserCLIApplyViewportFlags(driver, flags)
+	if err != nil {
+		return err
+	}
+	sleepMillis(wait)
+	width, height, err := browserCLICapture(ctx, driver, path, flags.has("full"), browserCLITarget(flags.value("selector")))
+	if err != nil {
+		return err
+	}
+	info, statErr := os.Stat(path)
+	size := int64(0)
+	if statErr == nil {
+		size = info.Size()
+	}
+	fmt.Fprintf(out, "screenshot saved to %s (%dx%d px, %s, viewport %s)\n",
+		path, width, height, humanBytes(size), viewport)
 	return nil
+}
+
+// browserCLICapture writes the page to path and reports the pixel size, which
+// is the only way a caller can tell a phone capture from a desktop one.
+func browserCLICapture(ctx context.Context, driver *rodDriver, path string, fullPage bool, selector string) (int, int, error) {
+	page := driver.actionPage(ctx)
+	var (
+		raw []byte
+		err error
+	)
+	switch {
+	case selector != "":
+		element, findErr := page.Element(selector)
+		if findErr != nil {
+			return 0, 0, fmt.Errorf("find %q: %w", selector, findErr)
+		}
+		raw, err = element.Screenshot(proto.PageCaptureScreenshotFormatPng, 0)
+	case fullPage:
+		// A clip against the content size captures the whole page without
+		// resizing the viewport, so a mobile override survives the shot. rod's
+		// own full-page path rewrites the metrics and then clears them.
+		metrics, metricErr := proto.PageGetLayoutMetrics{}.Call(page)
+		if metricErr != nil {
+			return 0, 0, fmt.Errorf("measure page: %w", metricErr)
+		}
+		if metrics.CSSContentSize == nil {
+			return 0, 0, errors.New("page has no content size")
+		}
+		raw, err = page.Screenshot(false, &proto.PageCaptureScreenshot{
+			Format: proto.PageCaptureScreenshotFormatPng,
+			Clip: &proto.PageViewport{
+				X:      0,
+				Y:      0,
+				Width:  metrics.CSSContentSize.Width,
+				Height: metrics.CSSContentSize.Height,
+				Scale:  1,
+			},
+			FromSurface:           true,
+			CaptureBeyondViewport: true,
+		})
+	default:
+		raw, err = page.Screenshot(false, nil)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("capture screenshot: %w", err)
+	}
+	if len(raw) == 0 {
+		return 0, 0, fmt.Errorf("screenshot of %s produced no image", screenshotTarget(selector))
+	}
+	config, _, decodeErr := image.DecodeConfig(bytes.NewReader(raw))
+	if decodeErr != nil {
+		return 0, 0, fmt.Errorf("read screenshot size: %w", decodeErr)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		return 0, 0, fmt.Errorf("write screenshot to %s: %w", path, err)
+	}
+	return config.Width, config.Height, nil
+}
+
+func humanBytes(size int64) string {
+	switch {
+	case size >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(size)/(1<<20))
+	case size >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(size)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", size)
+	}
+}
+
+// browserCLISetViewport changes the emulated size of the page already open.
+func browserCLISetViewport(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+	rest, flags, err := splitBrowserCLIFlags(args, []string{"mobile", "desktop"},
+		[]string{"viewport", "width", "height", "dpr"})
+	if err != nil {
+		return err
+	}
+	if len(rest) > 1 {
+		return errors.New("viewport takes at most one size, written as 390x844")
+	}
+	if len(rest) == 1 {
+		if flags.has("viewport") {
+			return errors.New("viewport takes the size once, either as an argument or with --viewport")
+		}
+		flags["viewport"] = rest[0]
+	}
+	viewport, err := browserCLIApplyViewportFlags(driver, flags)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "viewport: %s\n", viewport)
+	return nil
+}
+
+// browserCLIApplyViewportFlags resolves the viewport flags shared by open, shot
+// and viewport, applies a change to the live page and records it in the state
+// file. With no flags it re-applies the remembered size, which is what keeps a
+// later command in the same phone size as the one that set it.
+func browserCLIApplyViewportFlags(driver *rodDriver, flags browserCLIFlags) (browserCLIViewport, error) {
+	session, ok := loadBrowserCLISession()
+	if !ok {
+		return browserCLIViewport{}.resolved(), errors.New("browser state is missing")
+	}
+	current := sessionBrowserCLIViewport(session)
+	next, changed, err := browserCLIViewportFromFlags(current, flags)
+	if err != nil {
+		return current, err
+	}
+	if err := applyBrowserCLIViewport(driver.page, next); err != nil {
+		return current, err
+	}
+	if changed {
+		session.Viewport = &next
+		if err := saveBrowserCLISession(session); err != nil {
+			return current, err
+		}
+	}
+	return next, nil
+}
+
+// browserCLIViewportFromFlags reads --viewport/--width/--height/--dpr/--mobile
+// over the current size. It returns whether anything was asked for, so an
+// unchanged command does not rewrite the state file.
+func browserCLIViewportFromFlags(current browserCLIViewport, flags browserCLIFlags) (browserCLIViewport, bool, error) {
+	next := current.resolved()
+	changed := false
+	if raw := flags.value("viewport"); raw != "" {
+		width, height, err := parseBrowserCLIViewport(raw)
+		if err != nil {
+			return current, false, err
+		}
+		next.Width, next.Height = width, height
+		changed = true
+	}
+	if raw := flags.value("width"); raw != "" {
+		width, err := parseBrowserCLIDimension("width", raw)
+		if err != nil {
+			return current, false, err
+		}
+		next.Width = width
+		changed = true
+	}
+	if raw := flags.value("height"); raw != "" {
+		height, err := parseBrowserCLIDimension("height", raw)
+		if err != nil {
+			return current, false, err
+		}
+		next.Height = height
+		changed = true
+	}
+	if raw := flags.value("dpr"); raw != "" {
+		ratio, err := strconv.ParseFloat(raw, 64)
+		if err != nil || ratio < browserCLIMinDPR || ratio > browserCLIMaxDPR {
+			return current, false, fmt.Errorf("--dpr must be between %g and %g, got %q", float64(browserCLIMinDPR), float64(browserCLIMaxDPR), raw)
+		}
+		next.DPR = ratio
+		changed = true
+	}
+	mobile, desktop := flags.has("mobile"), flags.has("desktop")
+	switch {
+	case mobile && desktop:
+		return current, false, errors.New("--mobile and --desktop are exclusive")
+	case mobile:
+		next.Mobile = true
+		changed = true
+	case desktop:
+		next.Mobile = false
+		changed = true
+		// A phone capture at dpr 2 is deliberate; carrying that ratio into a
+		// desktop capture is not, and it doubles the image for no reason.
+		if flags.value("dpr") == "" {
+			next.DPR = 1
+		}
+	}
+	return next.resolved(), changed, nil
+}
+
+func parseBrowserCLIViewport(raw string) (int, int, error) {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	for _, separator := range []string{"x", "*", "×"} {
+		if left, right, ok := strings.Cut(normalized, separator); ok {
+			width, err := parseBrowserCLIDimension("viewport", strings.TrimSpace(left))
+			if err != nil {
+				return 0, 0, err
+			}
+			height, err := parseBrowserCLIDimension("viewport", strings.TrimSpace(right))
+			if err != nil {
+				return 0, 0, err
+			}
+			return width, height, nil
+		}
+	}
+	return 0, 0, fmt.Errorf("--viewport must be written as WIDTHxHEIGHT, e.g. 390x844, got %q", raw)
+}
+
+func parseBrowserCLIDimension(name, raw string) (int, error) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || value <= 0 || value > browserCLIMaxViewport {
+		return 0, fmt.Errorf("--%s must be a number between 1 and %d, got %q", name, browserCLIMaxViewport, raw)
+	}
+	return value, nil
 }
 
 // browserCLISnapshot renders the page the way a model reads it: a bounded text

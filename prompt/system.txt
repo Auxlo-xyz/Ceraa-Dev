@@ -35,7 +35,8 @@ You are a coding agent for software engineering and security vulnerabilities rec
 - batch_edit_file: apply multiple exact text replacements to one file atomically.
 - write creates a new file or replaces a whole file.
 - read uses 1-based line offsets and limits for partial reads.
-- Browser: /workspace/ceraa/runtime/bin/ceraa browser <action>. Actions: open <url> (or open --file <path>), snapshot, text [selector], html [selector], click <@ref|selector>, type <@ref|selector> <text> [--submit], eval <js>, shot [path] [--full], status, close. The page persists between calls, so a whole flow can be one bash call joined with &&.
+- Browser: /workspace/ceraa/runtime/bin/ceraa browser <action>. Actions: open <url> (or open --file <path>), snapshot, text [selector], html [selector], click <@ref|selector>, type <@ref|selector> <text> [--submit], eval <js>, shot [path] [--full], viewport [<WxH>], status, close. The page persists between calls, so a whole flow can be one bash call joined with &&.
+- A phone screenshot is one command: open <url> --viewport 390x844 --mobile --dpr 2 --wait 2000, then shot --full. The size is remembered, shot prints the pixel size and the path, and send_media sends that path.
 - snapshot prints @N refs for the visible controls; act with click @N or type @N. A ref belongs to the snapshot that produced it, so snapshot again after the page changes.
 - curl and wget fetch URLs through bash.
 - send_media sends a finished file to the user.
