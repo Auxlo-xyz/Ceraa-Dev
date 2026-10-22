@@ -767,7 +767,12 @@ func addReasoningFields(message map[string]any, item Item, compatibility Compati
 		message[compatibility.ReasoningField] = item.Reason
 	}
 	if len(item.ReasoningDetails) > 0 {
-		message["reasoning_details"] = item.ReasoningDetails
+		// Normalized, not raw: history written before the merge was fixed
+		// carries an array of arrays, and forwarding that costs the whole
+		// turn to a provider-side 400.
+		if details := NormalizeReasoningDetails(item.ReasoningDetails); len(details) > 0 {
+			message["reasoning_details"] = details
+		}
 	}
 }
 
@@ -1290,9 +1295,12 @@ func (c *StreamingClient) readStreamWithCompatibility(r io.Reader, onDelta func(
 			break
 		}
 		var event struct {
-			ID      string `json:"id"`
-			Model   string `json:"model"`
-			Choices []struct {
+			Error     json.RawMessage `json:"error"`
+			ErrorText string          `json:"errorText"`
+			Type      string          `json:"type"`
+			ID        string          `json:"id"`
+			Model     string          `json:"model"`
+			Choices   []struct {
 				Delta struct {
 					Content         *string         `json:"content"`
 					Reasoning       *string         `json:"reasoning_content"`
@@ -1320,6 +1328,15 @@ func (c *StreamingClient) readStreamWithCompatibility(r io.Reader, onDelta func(
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return &StreamError{Err: fmt.Errorf("decode provider stream event: %w", err), Retryable: false, Partial: emitted}
+		}
+		// An error can arrive inside a 200 stream, and treating that as the end
+		// of the turn is how a provider 400 became "The model completed without
+		// producing a final response": the gateway sends {"error":...} then
+		// [DONE], the reader saw no choices, and returned success with nothing.
+		// The status code is not enough to catch it, because the transport-level
+		// status is 200.
+		if detail, failed := providerStreamError(event.Error, event.ErrorText, event.Type); failed {
+			return &StreamError{Err: fmt.Errorf("provider stream error: %s", detail), Retryable: retryableProviderError(detail), Partial: emitted}
 		}
 		if event.ID != "" {
 			responseID = event.ID
@@ -1410,6 +1427,77 @@ func (c *StreamingClient) readStreamWithCompatibility(r io.Reader, onDelta func(
 	}
 	onDelta(ProviderResponse{Done: true, FinishReason: finishReason, ResponseID: responseID, ResponseModel: responseModel})
 	return nil
+}
+
+// providerStreamError reports whether a decoded stream event carries a
+// provider error, and returns its text.
+//
+// Three shapes reach this path and all three mean the same thing: an OpenAI
+// object under "error", a string under "error", and the data-stream protocol's
+// {"type":"error","errorText":...}. A JSON null is not an error and is what
+// most ordinary chunks carry.
+func providerStreamError(raw json.RawMessage, errorText, eventType string) (string, bool) {
+	if text := strings.TrimSpace(errorText); text != "" {
+		return clipProviderError(text), true
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		if eventType == "error" {
+			return "the provider reported an error with no detail", true
+		}
+		return "", false
+	}
+	var text string
+	if json.Unmarshal(trimmed, &text) == nil && strings.TrimSpace(text) != "" {
+		return clipProviderError(text), true
+	}
+	var object struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	}
+	if json.Unmarshal(trimmed, &object) == nil {
+		parts := make([]string, 0, 3)
+		for _, value := range []string{object.Code, object.Type, object.Message} {
+			if strings.TrimSpace(value) != "" && !containsString(parts, value) {
+				parts = append(parts, strings.TrimSpace(value))
+			}
+		}
+		if len(parts) > 0 {
+			return clipProviderError(strings.Join(parts, ": ")), true
+		}
+	}
+	return clipProviderError(string(trimmed)), true
+}
+
+// clipProviderError bounds the text that reaches a log or a chat message. A
+// provider that fails does not get to paste its whole request back.
+func clipProviderError(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) <= 400 {
+		return text
+	}
+	return string(runes[:400]) + "..."
+}
+
+// retryableProviderError decides whether the same request may work again.
+//
+// The default is no: a malformed request is the common cause of an error
+// inside a 200 stream, and retrying it three times only delays the report. The
+// transient shapes are named so a rate limit or a cold gateway still retries.
+func retryableProviderError(detail string) bool {
+	lower := strings.ToLower(detail)
+	for _, marker := range []string{
+		"rate limit", "rate_limit", "too many requests", "429",
+		"timeout", "timed out", "overloaded", "unavailable",
+		"temporarily", "try again", "502", "503", "504",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func streamedToolKey(index *int, id string, fallback int) string {

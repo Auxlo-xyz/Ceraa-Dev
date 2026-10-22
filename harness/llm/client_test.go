@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -687,5 +688,54 @@ func TestBreakdownAttributesReasoningOnlyWhereItIsSent(t *testing.T) {
 	// The turn still counts, under the source that does reach the provider.
 	if dropped.Conversation == 0 {
 		t.Fatal("the assistant turn stopped being attributed to anything")
+	}
+}
+
+// A provider error can arrive as an SSE data event inside a 200 response, and
+// the Cline gateway does exactly that: {"error":{...}} then [DONE]. The reader
+// used to see no choices, treat [DONE] as a clean end, and report an empty
+// success, which surfaced to the user as "The model completed without
+// producing a final response." while the real cause was a provider-side 400.
+func TestReadStreamSurfacesProviderErrorInsideSuccessStream(t *testing.T) {
+	client := &StreamingClient{}
+	body := "data: {\"error\":{\"code\":\"stream_initialization_failed\",\"message\":\"Failed to create stream: request failed with status 400: invalid_request_error at messages.57.reasoning_details.0\",\"type\":\"stream_error\"}}\n\n" +
+		"data: [DONE]\n\n"
+	err := client.readStream(strings.NewReader(body), func(ProviderResponse) {})
+	if err == nil {
+		t.Fatal("expected the provider error, got a clean end of stream")
+	}
+	if !strings.Contains(err.Error(), "invalid_request_error") || !strings.Contains(err.Error(), "reasoning_details.0") {
+		t.Fatalf("error = %q, want the provider's own message", err)
+	}
+	var streamErr *StreamError
+	if !errors.As(err, &streamErr) {
+		t.Fatalf("error type = %T, want *StreamError", err)
+	}
+	if streamErr.Retryable {
+		t.Fatal("a malformed request must not be retried")
+	}
+
+	// A null error is what every ordinary chunk carries and must not fail.
+	ok := "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	if err := client.readStream(strings.NewReader(ok), func(ProviderResponse) {}); err != nil {
+		t.Fatalf("null error field failed the stream: %v", err)
+	}
+}
+
+func TestProviderStreamErrorClassifiesTransientFailures(t *testing.T) {
+	for _, tc := range []struct {
+		detail string
+		want   bool
+	}{
+		{"stream_error: Rate limit exceeded", true},
+		{"upstream returned 503 Service Unavailable", true},
+		{"invalid_request_error: expected object, received array", false},
+	} {
+		if got := retryableProviderError(tc.detail); got != tc.want {
+			t.Fatalf("retryableProviderError(%q) = %v, want %v", tc.detail, got, tc.want)
+		}
+	}
+	if _, failed := providerStreamError(nil, "", "error"); !failed {
+		t.Fatal("type=error with no detail should still fail the stream")
 	}
 }

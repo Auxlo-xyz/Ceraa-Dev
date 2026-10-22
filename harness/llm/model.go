@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -116,17 +117,83 @@ type Item struct {
 }
 
 func MergeReasoningDetails(parts []json.RawMessage) json.RawMessage {
-	if len(parts) == 0 {
+	flat := make([]json.RawMessage, 0, len(parts))
+	for _, part := range parts {
+		flat = append(flat, flattenReasoningDetails(part)...)
+	}
+	if len(flat) == 0 {
 		return nil
 	}
-	if len(parts) == 1 {
-		return append(json.RawMessage(nil), parts[0]...)
-	}
-	data, err := json.Marshal(parts)
+	data, err := json.Marshal(flat)
 	if err != nil {
 		return nil
 	}
 	return data
+}
+
+// NormalizeReasoningDetails returns the detail list as the flat array of
+// objects the chat-completions transports send.
+//
+// The shape matters on the wire. Every streaming chunk carries its own
+// reasoning_details array, and merging them by concatenating the raw values
+// produced an array of arrays: [[{...}],[{...}]]. The Cline gateway forwards
+// that to the model provider as-is and the provider refuses the whole request
+// with "expected object, received array" at messages.N.reasoning_details.0, so
+// the turn came back empty instead of answering.
+//
+// Flattening happens at both ends on purpose: the merge no longer creates the
+// nested shape, and this repairs history written before it stopped. Sessions
+// live on disk across upgrades, and a stored array of arrays would keep
+// poisoning every turn that replayed it.
+func NormalizeReasoningDetails(raw json.RawMessage) json.RawMessage {
+	flat := flattenReasoningDetails(raw)
+	if len(flat) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(flat)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// flattenReasoningDetails collects the object entries of a detail blob,
+// descending one array level at a time. Anything that is not an object is
+// dropped: a string or a number is not a reasoning block, and forwarding it is
+// what the provider rejects.
+func flattenReasoningDetails(raw json.RawMessage) []json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] != '[' {
+		var probe map[string]any
+		if json.Unmarshal(trimmed, &probe) != nil {
+			return nil
+		}
+		return []json.RawMessage{trimmed}
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil
+	}
+	out := make([]json.RawMessage, 0, len(items))
+	for _, item := range items {
+		item = bytes.TrimSpace(item)
+		if len(item) == 0 || bytes.Equal(item, []byte("null")) {
+			continue
+		}
+		if item[0] == '[' {
+			out = append(out, flattenReasoningDetails(item)...)
+			continue
+		}
+		var probe map[string]any
+		if json.Unmarshal(item, &probe) != nil {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // RepairToolArgumentsJSON makes a tool call's arguments usable.

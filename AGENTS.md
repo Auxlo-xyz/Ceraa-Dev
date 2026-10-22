@@ -710,6 +710,29 @@ at finding and bad at validating, so they used non-AI code for the second half.
 - A fix you cannot observe is not a fix. Log what the request actually carried
   and what actually came back, so a failure is diagnosable from a log instead of
   from a guess. Record the endpoint host, never credentials or content.
+- **A 200 stream can carry an error.** The Cline gateway answers a rejected
+  request with `data: {"error":{"code":"stream_initialization_failed",...}}`
+  followed by `data: [DONE]`, and the HTTP status is 200. `readStream` ignored
+  the `error` field, saw `[DONE]` with no choices, and returned a clean end, so
+  a provider 400 reached the user as "The model completed without producing a
+  final response." Every reader that treats `[DONE]` as success must fail the
+  stream on an error event first; `providerStreamError` handles the OpenAI
+  object, the bare string, and the data-stream `{"type":"error","errorText":...}`
+  shape, and `retryableProviderError` retries only the transient wording
+  (rate limit, 429, 5xx, timeout, overloaded). Pinned by
+  `TestReadStreamSurfacesProviderErrorInsideSuccessStream`.
+- **`reasoning_details` is a flat array of objects, and merging chunks used to
+  nest it.** Each streaming chunk carries its own array, so concatenating the
+  raw values stored `[[{...}],[{...}]]`; the gateway forwards that to the model
+  provider, which rejects the whole turn with "Invalid input: expected object,
+  received array" at `messages.N.reasoning_details.0` and returns an empty
+  answer. `MergeReasoningDetails` flattens at merge time and
+  `NormalizeReasoningDetails` flattens again when encoding, because sessions
+  written before the fix are replayed verbatim after an upgrade. Non-object
+  entries are dropped rather than forwarded. Pinned by
+  `TestMergeReasoningDetailsFlattensChunkArrays`,
+  `TestNormalizeReasoningDetailsRepairsNestedHistory` and
+  `TestEncodeMessagesFlattensStoredNestedReasoningDetails`.
 
 ## Diagnosing a failure
 
