@@ -362,6 +362,49 @@ one, because it reports success while doing nothing.
   applies to project selection. What it no longer governs is indexing, because
   there is no index.
 
+## Web fetch
+
+- **`format` only started meaning something on Oct 22 2026.** Until then both
+  `text` and `markdown` ran `extractTextFromHTML`, which deleted tags with no
+  separator and `strings.Fields`-joined the result: a page arrived as one
+  238 KB line with scripts and JSON-LD still in it. If a page looks like a wall
+  of run-together words, that is the old build, not the site.
+- The converter is `harness/tool/html2markdown.go`: `golang.org/x/net/html`
+  parse, then a renderer over `main` -> `article` -> `body`. `text` mode reuses
+  it with `plain=true`, `html` mode returns the body verbatim. Non-HTML bodies
+  (JSON, plain text) pass through untouched.
+- Content root: the largest `<main>`, else `<article>`, else `<body>`, but only
+  if it holds at least 20 characters of text. An empty `<main>` is an SPA shell
+  and the body wins; a short non-empty `<main>` is the author's answer and is
+  never second-guessed. Dropped on the way: `script`, `style`, `nav`, `aside`,
+  `footer`, `form`, `noscript`, `svg`, and the button/input/select/textarea
+  controls.
+- Markdown is structure, not decoration: headings, `**bold**`, `*italic*`,
+  nested lists, blockquotes, pipe tables with a separator row, fenced code with
+  a `language-*` hint, `[text](url)` and `![alt](src)` resolved absolute against
+  the request URL. `javascript:`, `mailto:` and bare `#fragment` targets are
+  dropped. Entities are decoded by the parser, so `It&#39;s` becomes `It's`.
+- Whitespace: inline text is collapsed per text node (never inside `<pre>`),
+  blank lines are collapsed to one, and every `<div>`/`<section>`/`<p>` ends a
+  line. Without the div break, a filter bar of spans in sibling divs reads as
+  `GeneralArbitrationImmunefi Standard...`.
+- Hard cap is `markdownCharLimit` (256 KB), with a truncation note. Most pages
+  land far below it; the tool output spool in `harness/coordinator/runner.go`
+  still applies on top.
+- **`atom.H1`..`atom.H6` are hashes, not a sequence.** `atom.H2 - atom.H1` is
+  263,424, so the tidy-looking `int(n.DataAtom-atom.H1+1)` heading level turned
+  one `<h2>` into a quarter-megabyte of `#`. Use an explicit level map, and
+  never derive an ordinal from an atom constant.
+- Measured Oct 22 2026, old one-line text vs new markdown:
+  `immunefi.com/bug-bounty` 436 KB HTML -> 238,147 chars / 1 line -> **1,805
+  chars / 58 lines**; `vulns.co/platforms` 40 KB -> 17,725 / 1 -> **6,432 / 41**;
+  `example.com` -> 174 chars / 3 lines.
+- **webfetch cannot see hydrated content.** React/Vue tables are empty in the
+  HTML it receives (Immunefi's 158 programme rows are all client-rendered), so
+  the table header is all you get. When the data is built in the browser, use
+  `ceraa browser open <url>` and `ceraa browser text`, not a bigger timeout.
+  The prompt says this; keep it to one clause, it is not worth a paragraph.
+
 ## Adding a tool
 
 - A tool must be reachable twice: listed in `toolDefs` so the model can choose
