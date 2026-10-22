@@ -596,3 +596,30 @@ func TestTheCatalogueCarriesOneFindingTool(t *testing.T) {
 		t.Errorf("the catalogue carries %d finding entries, want 1", count)
 	}
 }
+
+// The callback control is nameable and, without an instrumented address, it
+// leaves the finding inconclusive rather than refuted.
+func TestTheFindingToolAcceptsTheCallbackControl(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+	tl := &FindingTool{}
+	spec, err := tl.Translate(map[string]any{
+		"mode":          "verify",
+		"url":           "https://example.com/fetch?u=1",
+		"status":        float64(200),
+		"response_body": "ok",
+		"controls":      []any{"callback"},
+	})
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	out, err := tl.Run(spec)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out, "verdict: INCONCLUSIVE") {
+		t.Errorf("a quiet callback check is not inconclusive:\n%s", out)
+	}
+	if !strings.Contains(out, "obligation callback: Missing") {
+		t.Errorf("the callback obligation is not missing:\n%s", out)
+	}
+}

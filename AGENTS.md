@@ -519,8 +519,9 @@ one, because it reports success while doing nothing.
   `UserAgent` overrides it, because a named engagement should identify
   itself the way the operator wants it identified.
 - Receipts live under `<data>/recon/receipts/`. Each cites the method, url,
-  status, sha256 and a header subset. They are evidence, not a warehouse: the
-  body head is bounded and cookie values are never kept.
+  status, sha256 and a header subset, plus the callback host when the request
+  carried one. They are evidence, not a warehouse: the body head is bounded
+  and cookie values are never kept.
 - Redirects are never followed. The gate applied to the URL that was asked
   for, so a 3xx is a result to be probed explicitly, not a hop to a host
   nobody authorized.
@@ -651,6 +652,39 @@ at finding and bad at validating, so they used non-AI code for the second half.
   and one list cannot drift from itself. A matched secret is masked in the
   obligation detail, because a finding that quotes a credential in full is the one
   place Ceraa's own redaction guarantee would be defeated.
+- **Blind findings are confirmed out of band, inside the tools that already
+  exist.** `{{oast}}` anywhere in a probe's `url`, a header value or the body is
+  replaced by a unique callback host; the result prints `oob http://<host>` and
+  the receipt records it. `finding verify` with `controls:["callback"]` polls
+  that host and proves the finding on the interaction that arrived. No catalogue
+  entry was added for it: the marker rides an existing argument and the control
+  rides an existing enum, +225 bytes over 27 tools total. Adding a tool would
+  have cost about 380.
+- **`harness/oast` is the callback client, standard library only.** The wire
+  protocol is interactsh's: RSA-2048 key, a 20-char correlation id plus a
+  13-char zbase32 nonce, `POST /register` carrying the base64 PEM public key,
+  `GET /poll?id=&secret=`. The `aes_key` is RSA-OAEP with SHA-256 and each
+  interaction is **AES-CTR with the IV in the first block** - not GCM, which is
+  the trap. The session lives at `<data>/oast/session.json` at 0600, because the
+  private key has to survive a restart or every pending callback is lost, and
+  the servers are tried in order (`oast.pro`, `.live`, `.online`, `.fun`) with
+  the first that registers owning the session. Pulling in the projectdiscovery
+  client would have brought its whole dependency tree for ~150 lines of
+  protocol.
+- **A quiet window is `INCONCLUSIVE`, never `REFUTED`.** The control resolves
+  `Missing` both when the exchange injected no address and when the address
+  stayed quiet for the 12s budget, so the verdict rule degrades to Inconclusive
+  instead of claiming the bug is absent. A blind test that times out has not
+  disproved anything.
+- **The callback control is opt-in.** It is in `AllControls()`, not
+  `DefaultControls()`: its question does not apply to a reflected finding, and a
+  `Missing` obligation beside established ones would weaken every ordinary
+  verdict to `UNPROVEN`. The wait only happens when the caller named it.
+- **Attribution is per payload.** Two findings never share a host, so an
+  interaction cannot be credited to the wrong finding, and `recon.ReceiptOOB`
+  lets verification recover the host from the receipt when the model re-fires
+  the substituted URL it copied out of a probe result instead of one carrying
+  the marker.
 - The package deliberately fetches nothing. Feeding it live exchanges later is a
   separate decision, and the shape is meant to allow that without changing any of
   the logic above.
