@@ -362,7 +362,13 @@ func trimCompleteTurns(items []llm.Item, limit int, replayReasoning bool) []llm.
 		groupTokens := EstimateMessagesFor(groups[i], replayReasoning)
 		if total+groupTokens > limit {
 			if keepFrom == len(groups) {
-				return prefix
+				// Nothing fits whole. Returning the prefix alone used to be the
+				// answer, and it produced a request with no user turn: the
+				// provider rejects that with "messages must not be empty", the
+				// run fails, and the next message trims identically, so the
+				// session can never recover. Keeping the newest question with a
+				// truncated body answers less of it, but answers.
+				return newestQuestionOnly(prefix, groups, limit, replayReasoning)
 			}
 			break
 		}
@@ -374,6 +380,29 @@ func trimCompleteTurns(items []llm.Item, limit int, replayReasoning bool) []llm.
 		result = append(result, groups[i]...)
 	}
 	return result
+}
+
+// newestQuestionOnly keeps the latest user text and nothing else from a turn
+// too large to send whole. Tool calls and results go with the rest of the turn:
+// a result whose call was dropped is a request every transport rejects, and the
+// bound is what keeps the request sendable at all.
+func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, replayReasoning bool) []llm.Item {
+	budget := (limit - EstimateMessagesFor(prefix, replayReasoning) - 20) * 4
+	budget = budget * 9 / 10
+	if budget < 160 {
+		return prefix
+	}
+	for i := len(groups) - 1; i >= 0; i-- {
+		for _, item := range groups[i] {
+			if item.Kind != "text" || item.Role != llm.RoleUser || strings.TrimSpace(item.Text) == "" {
+				continue
+			}
+			item.Text = Truncate(item.Text, budget)
+			item.Images = nil
+			return append(prefix, item)
+		}
+	}
+	return prefix
 }
 
 // Truncate cuts a string to maxChars, preserving complete lines if possible.

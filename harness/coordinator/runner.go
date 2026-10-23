@@ -788,6 +788,17 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			SystemCacheSeam: r.systemCacheSeam(),
 			SessionID:       r.cfg.SessionID,
 		}
+		if len(sess.Messages) > 1 && !hasConversationTurn(request.Messages) {
+			// A run that had history to send lost all of it in assembly, leaving
+			// only the system prompt. Sending that
+			// would be forwarded as an empty messages array and refused by the
+			// provider with "messages must not be empty (2013)", which is a
+			// transport-shaped report for a budget problem we can see here. Fail
+			// locally, before the request exists on the wire, with the one thing
+			// the owner can act on.
+			runErr := fmt.Errorf("context window exhausted: the system prompt and tool catalogue leave no room for a conversation turn; start a new chat or fold this one")
+			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, runErr)
+		}
 		breakdown := llm.EstimateTokenBreakdownFor(request.Messages, request.Tools, r.replaysReasoning())
 		countRequestBeforeUse(&runBreakdown, breakdown)
 		if traceCache {
@@ -1316,6 +1327,25 @@ func (r *Runner) attachLiveRequest() {
 	r.cfg.Compactor.LiveRequest = func(_ context.Context, sess *sessionstore.Session) llm.StreamRequest {
 		return r.LiveRequest(sess)
 	}
+}
+
+// hasConversationTurn reports whether a request carries something the provider
+// can answer. A request of only system messages is not a conversation: gateways
+// forward it as an empty messages array and the provider refuses it with
+// "messages must not be empty (2013)". Trimming produced exactly that once, so
+// the runner checks rather than trusting the assembly.
+func hasConversationTurn(items []llm.Item) bool {
+	for _, item := range items {
+		switch item.Kind {
+		case "tool_call", "tool_calls":
+			return true
+		case "text":
+			if item.Role != llm.RoleSystem && strings.TrimSpace(item.Text) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func normalizeDispatcherMessages(items []llm.Item) []llm.Item {

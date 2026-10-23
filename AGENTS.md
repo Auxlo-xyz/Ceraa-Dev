@@ -733,6 +733,25 @@ at finding and bad at validating, so they used non-AI code for the second half.
   shape, and `retryableProviderError` retries only the transient wording
   (rate limit, 429, 5xx, timeout, overloaded). Pinned by
   `TestReadStreamSurfacesProviderErrorInsideSuccessStream`.
+- **Never send a request with no conversation turn.** The trimmer used to drop
+  the newest exchange when it did not fit whole, leaving only the system prompt.
+  Gateways forward that as an empty messages array, the provider refuses it with
+  "messages must not be empty (2013)", and the next message trimmed identically,
+  so one refusal became a session that could not recover. `trimCompleteTurns`
+  now keeps the newest user text, truncated, and drops that turn's tool calls and
+  results with it; `Run` refuses locally (before any provider call) when a run
+  that had history still assembles to the system prompt alone, with a message
+  naming the budget instead of a transport-shaped 400. Pinned by
+  `TestOversizedTurnKeepsTheNewestQuestion` and
+  `TestRunFailsBeforeSendingARequestWithNoTurn`.
+- **A provider error is compacted to the reason it names.** The gateway returns
+  one string of wrapper hops ending in the provider's own JSON, so the old text
+  put "invalid params, messages must not be empty (2013)" past the fold after
+  four "failed to ..." prefixes. `compactProviderMessage` keeps the innermost
+  `message` (plus the provider's `param` when it is a string) and
+  `clipProviderError` caps it at 200 runes. Errors are stored on `Runs[].Error`
+  and never appended to the session messages, so they cannot enter the context.
+  Pinned by `TestProviderStreamErrorKeepsTheInnermostReason`.
 - **`reasoning_details` is a flat array of objects, and merging chunks used to
   nest it.** Each streaming chunk carries its own array, so concatenating the
   raw values stored `[[{...}],[{...}]]`; the gateway forwards that to the model

@@ -1451,34 +1451,125 @@ func providerStreamError(raw json.RawMessage, errorText, eventType string) (stri
 	if json.Unmarshal(trimmed, &text) == nil && strings.TrimSpace(text) != "" {
 		return clipProviderError(text), true
 	}
-	var object struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	}
+	var object providerErrorObject
 	if json.Unmarshal(trimmed, &object) == nil {
-		parts := make([]string, 0, 3)
-		for _, value := range []string{object.Code, object.Type, object.Message} {
-			if strings.TrimSpace(value) != "" && !containsString(parts, value) {
-				parts = append(parts, strings.TrimSpace(value))
-			}
-		}
-		if len(parts) > 0 {
-			return clipProviderError(strings.Join(parts, ": ")), true
+		if detail := compactProviderMessage(object); detail != "" {
+			return detail, true
 		}
 	}
 	return clipProviderError(string(trimmed)), true
 }
 
+// providerErrorObject is the shape every gateway uses for a failure inside a 200
+// stream, whether or not it also carries a top-level "error".
+type providerErrorObject struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Type    string `json:"type"`
+}
+
+// compactProviderMessage reduces a gateway error to the one sentence that says
+// what the provider refused.
+//
+// Gateways wrap the provider's own failure several layers deep and paste the
+// whole chain back as one string: "Failed to create stream: inference request
+// failed: failed to generate stream from Vercel: failed to invoke model X:
+// request failed with status 400: {\"error\":{\"message\":\"invalid params,
+// messages must not be empty (2013)\",...}}". Every layer before the last names
+// a hop rather than a cause, and the JSON tail is the cause.
+//
+// This matters beyond readability. The text is stored on the run, sent to the
+// owner, and re-read by whoever diagnoses the failure; the version that kept the
+// chain pushed the actual reason past the fold, and the run looked like a
+// transport outage instead of a request the provider refused to parse. The
+// innermost message plus the provider's own parameter name is what a reader can
+// act on.
+func compactProviderMessage(object providerErrorObject) string {
+	message := strings.TrimSpace(object.Message)
+	detail := message
+	if inner := lastJSONStringField(message, "message"); inner != "" {
+		detail = inner
+	}
+	if detail == "" {
+		detail = strings.TrimSpace(object.Code)
+	}
+	if detail == "" {
+		detail = strings.TrimSpace(object.Type)
+	}
+	if detail == "" {
+		return ""
+	}
+	// The parameter names where the provider rejected the request, which is the
+	// difference between "invalid input" and knowing which message to fix.
+	if param := lastJSONStringField(message, "param"); param != "" && param != detail {
+		detail += " (" + param + ")"
+	}
+	return clipProviderError(detail)
+}
+
+// lastJSONStringField returns the value of the last occurrence of a JSON string
+// field in text, unescaping the common sequences.
+//
+// It exists for a message that already had one JSON layer decoded and embeds
+// another, so decoding the whole string again is not possible. A non-string value
+// (an object, an array, null) yields nothing: the provider's param is sometimes a
+// nested object, and half of one is noise.
+func lastJSONStringField(text, field string) string {
+	needle := `"` + field + `":"`
+	index := strings.LastIndex(text, needle)
+	if index < 0 {
+		return ""
+	}
+	start := index + len(needle)
+	if start >= len(text) {
+		return ""
+	}
+	switch text[start] {
+	case '{', '[', 'n':
+		return ""
+	}
+	var out strings.Builder
+	escaped := false
+	for i := start; i < len(text); i++ {
+		char := text[i]
+		if escaped {
+			switch char {
+			case 'n':
+				out.WriteByte('\n')
+			case 't':
+				out.WriteByte('\t')
+			case 'r':
+				out.WriteByte('\r')
+			default:
+				out.WriteByte(char)
+			}
+			escaped = false
+			continue
+		}
+		if char == '\\' {
+			escaped = true
+			continue
+		}
+		if char == '"' {
+			return strings.TrimSpace(out.String())
+		}
+		out.WriteByte(char)
+	}
+	return ""
+}
+
 // clipProviderError bounds the text that reaches a log or a chat message. A
-// provider that fails does not get to paste its whole request back.
+// provider that fails does not get to paste its whole request back, and the owner
+// does not get a paragraph where a reason belongs. Short enough to read in a chat
+// bubble, long enough to name the failure and its parameter.
 func clipProviderError(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
+	const limit = 200
 	runes := []rune(text)
-	if len(runes) <= 400 {
+	if len(runes) <= limit {
 		return text
 	}
-	return string(runes[:400]) + "..."
+	return string(runes[:limit]) + "..."
 }
 
 // retryableProviderError decides whether the same request may work again.

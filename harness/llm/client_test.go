@@ -722,6 +722,31 @@ func TestReadStreamSurfacesProviderErrorInsideSuccessStream(t *testing.T) {
 	}
 }
 
+// The gateway's message is a chain of hops and then the provider's own error as
+// embedded JSON. Everything before the last layer is transport, and the version
+// that kept it pushed the actual reason past a fold in every place it was shown.
+func TestProviderStreamErrorKeepsTheInnermostReason(t *testing.T) {
+	body := `data: {"error":{"code":"stream_initialization_failed","message":"Failed to create stream: inference request failed: failed to generate stream from Vercel: failed to invoke model minimax-m3.1-flash: request failed with status 400: {\"error\":{\"message\":\"invalid params, messages must not be empty (2013)\",\"type\":\"bad_request_error\",\"param\":{\"error\":\"invalid params\"}}}","type":"stream_error"}}
+data: [DONE]
+
+`
+	client := &StreamingClient{}
+	err := client.readStream(strings.NewReader(body), func(ProviderResponse) {})
+	if err == nil {
+		t.Fatal("expected the provider error, got a clean end of stream")
+	}
+	want := "invalid params, messages must not be empty (2013)"
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want %q", err, want)
+	}
+	if strings.Contains(err.Error(), "Failed to create stream") || strings.Contains(err.Error(), "Vercel") {
+		t.Fatalf("error = %q, still carries the gateway's wrapper chain", err)
+	}
+	if len([]rune(err.Error())) > 260 {
+		t.Fatalf("error is %d runes, want a single short line", len([]rune(err.Error())))
+	}
+}
+
 func TestProviderStreamErrorClassifiesTransientFailures(t *testing.T) {
 	for _, tc := range []struct {
 		detail string
