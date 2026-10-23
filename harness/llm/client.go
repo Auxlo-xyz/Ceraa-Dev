@@ -1463,9 +1463,13 @@ func providerStreamError(raw json.RawMessage, errorText, eventType string) (stri
 // providerErrorObject is the shape every gateway uses for a failure inside a 200
 // stream, whether or not it also carries a top-level "error".
 type providerErrorObject struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Type    string `json:"type"`
+	// Code is raw because gateways send it as a string, a number or an enum
+	// object, and a typed string would fail the whole decode on the numeric form
+	// and lose the message with it.
+	Code     json.RawMessage `json:"code"`
+	Message  string          `json:"message"`
+	Type     string          `json:"type"`
+	Metadata map[string]any  `json:"metadata"`
 }
 
 // compactProviderMessage reduces a gateway error to the one sentence that says
@@ -1491,13 +1495,22 @@ func compactProviderMessage(object providerErrorObject) string {
 		detail = inner
 	}
 	if detail == "" {
-		detail = strings.TrimSpace(object.Code)
+		detail = strings.Trim(strings.TrimSpace(string(object.Code)), `"`)
 	}
 	if detail == "" {
 		detail = strings.TrimSpace(object.Type)
 	}
 	if detail == "" {
 		return ""
+	}
+	// Cline's gateway answers a failed upstream call with that sentence and
+	// nothing else. The cause, when it exists at all, is in metadata.raw; the
+	// failure is retryable either way, so the sentence must not hide a detail
+	// that would have saved the guess.
+	if strings.EqualFold(detail, "provider returned error") {
+		if upstream := providerMetadataDetail(object.Metadata); upstream != "" {
+			detail = upstream
+		}
 	}
 	// The parameter names where the provider rejected the request, which is the
 	// difference between "invalid input" and knowing which message to fix.
@@ -1514,6 +1527,19 @@ func compactProviderMessage(object providerErrorObject) string {
 // another, so decoding the whole string again is not possible. A non-string value
 // (an object, an array, null) yields nothing: the provider's param is sometimes a
 // nested object, and half of one is noise.
+// providerMetadataDetail is the upstream reason a gateway tucks into
+// metadata, when it sends one.
+func providerMetadataDetail(metadata map[string]any) string {
+	for _, key := range []string{"raw", "detail", "reason", "message"} {
+		text, _ := metadata[key].(string)
+		text = strings.TrimSpace(text)
+		if text != "" && !strings.EqualFold(text, "provider returned error") {
+			return clipProviderError(text)
+		}
+	}
+	return ""
+}
+
 func lastJSONStringField(text, field string) string {
 	needle := `"` + field + `":"`
 	index := strings.LastIndex(text, needle)
@@ -1583,6 +1609,10 @@ func retryableProviderError(detail string) bool {
 		"rate limit", "rate_limit", "too many requests", "429",
 		"timeout", "timed out", "overloaded", "unavailable",
 		"temporarily", "try again", "502", "503", "504",
+		// The gateway's catch-all for an upstream failure it cannot describe.
+		// Retrying is the only way to tell a quota from a blip, and a refusal
+		// comes back as a specific message instead.
+		"provider returned error", "internal error",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

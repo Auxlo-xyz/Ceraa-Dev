@@ -771,6 +771,14 @@ at finding and bad at validating, so they used non-AI code for the second half.
   `clipProviderError` caps it at 200 runes. Errors are stored on `Runs[].Error`
   and never appended to the session messages, so they cannot enter the context.
   Pinned by `TestProviderStreamErrorKeepsTheInnermostReason`.
+- **"Provider returned error" is retryable.** That is Cline's entire answer
+  when an upstream call fails, with no status and no reason; the live audit run
+  `run_1792734670884908590` died on it at request 7 of 7 without a retry because
+  the sentence matched no transient marker. It is now in
+  `retryableProviderError`, `metadata.raw` is surfaced when the gateway sends
+  one (`providerMetadataDetail`), and `code` decodes from a number as well as a
+  string. Pinned by `TestAGenericGatewayErrorKeepsTheUpstreamDetail` and the
+  retry table in `TestProviderStreamErrorClassifiesTransientFailures`.
 - **`reasoning_details` is a flat array of objects, and merging chunks used to
   nest it.** Each streaming chunk carries its own array, so concatenating the
   raw values stored `[[{...}],[{...}]]`; the gateway forwards that to the model

@@ -754,6 +754,9 @@ func TestProviderStreamErrorClassifiesTransientFailures(t *testing.T) {
 	}{
 		{"stream_error: Rate limit exceeded", true},
 		{"upstream returned 503 Service Unavailable", true},
+		// Cline's opaque sentence is a gateway failure, not a request the
+		// provider refused to parse. The live audit died on it unretried.
+		{"Provider returned error", true},
 		{"invalid_request_error: expected object, received array", false},
 	} {
 		if got := retryableProviderError(tc.detail); got != tc.want {
@@ -762,5 +765,26 @@ func TestProviderStreamErrorClassifiesTransientFailures(t *testing.T) {
 	}
 	if _, failed := providerStreamError(nil, "", "error"); !failed {
 		t.Fatal("type=error with no detail should still fail the stream")
+	}
+}
+
+// The generic sentence hides the upstream reason in metadata.raw when the
+// gateway has one, and the reason is what decides whether a retry can help.
+func TestAGenericGatewayErrorKeepsTheUpstreamDetail(t *testing.T) {
+	raw := json.RawMessage(`{"message":"Provider returned error","code":500,"metadata":{"raw":"upstream: 503 service unavailable"}}`)
+	detail, failed := providerStreamError(raw, "", "")
+	if !failed {
+		t.Fatal("the generic body was read as a clean stream")
+	}
+	if !strings.Contains(detail, "503 service unavailable") {
+		t.Errorf("detail = %q, want the metadata reason", detail)
+	}
+	if !retryableProviderError(detail) {
+		t.Error("the upstream detail was not classified for a retry")
+	}
+	// A numeric code must not cost the message, which a string-typed field would.
+	raw = json.RawMessage(`{"message":"invalid params","code":400}`)
+	if detail, failed := providerStreamError(raw, "", ""); !failed || detail != "invalid params" {
+		t.Errorf("detail = %q failed=%v, want the message with a numeric code", detail, failed)
 	}
 }
