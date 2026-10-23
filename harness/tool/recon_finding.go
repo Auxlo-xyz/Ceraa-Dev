@@ -435,8 +435,55 @@ func findingClosureStatus(value any, mode string) (findings.Status, error) {
 			return findingDefaultStatus(mode), nil
 		}
 		return findings.ParseStatus(typed)
+	case map[string]any:
+		// Models that cannot express a union sometimes send the state as a
+		// tagged map, {"open_proof_gap": true}. The reading is unambiguous, so
+		// take it rather than failing the call and spending a turn on a retry.
+		if state, ok := singleTaggedStatus(typed); ok {
+			return findings.ParseStatus(state)
+		}
 	}
-	return "", fmt.Errorf("status is the closure state for %s, not a number", mode)
+	return "", fmt.Errorf("status for %s is the closure state %s, as a plain string; got %s. A response status is only valid in verify mode",
+		mode, statusChoices(), statusValueKind(value))
+}
+
+// singleTaggedStatus reads {"<state>": true} as the state. Anything else is
+// left to the error, which names the shape it wanted.
+func singleTaggedStatus(value map[string]any) (string, bool) {
+	if len(value) != 1 {
+		return "", false
+	}
+	for state, marked := range value {
+		on, _ := marked.(bool)
+		if !on {
+			return "", false
+		}
+		state = strings.TrimSpace(state)
+		if _, err := findings.ParseStatus(state); err != nil {
+			return "", false
+		}
+		return state, true
+	}
+	return "", false
+}
+
+func statusChoices() string {
+	return "confirmed, ruled_out or open_proof_gap"
+}
+
+func statusValueKind(value any) string {
+	switch value.(type) {
+	case map[string]any:
+		return "an object"
+	case float64, int, int64:
+		return "a number"
+	case bool:
+		return "a boolean"
+	case []any:
+		return "an array"
+	default:
+		return fmt.Sprintf("%T", value)
+	}
 }
 
 // findingDefaultStatus is the state a new finding starts in. An update keeps

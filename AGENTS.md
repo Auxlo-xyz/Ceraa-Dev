@@ -1038,6 +1038,21 @@ here takes markdown and lets the server render it.
 - Pinned by the `TestIdleCompact*` tests, which assert each refusal names
   itself and the seam follows the provider TTL rather than a hardcoded hour.
 
+## Findings
+
+- `finding` carries one `status` property with two readings: the closure state
+  (`confirmed`, `ruled_out`, `open_proof_gap`) for `add`/`update`, and the HTTP
+  response status (an integer) for `verify`. The schema leaves the type open
+  because one property cannot be two types; `Translate` refuses each mode's
+  reading of the other's value.
+- Models that cannot express that union send a tagged map,
+  `{"open_proof_gap": true}`. `findingClosureStatus` reads a single-key map
+  whose value is `true` as the state (`singleTaggedStatus`). Refusing it cost
+  two identical retries in the live audit before the finding was recorded.
+- The error names the states and the shape it got (`an object`, `a number`),
+  never `not a number` for an object. A wrong-type status error that
+  mis-describes the value sends the model into an identical retry.
+
 ## Documents
 
 - `harness/document` reads what `read` cannot: zips unpack, PDF/DOCX/PPTX

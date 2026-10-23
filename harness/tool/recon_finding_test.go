@@ -251,6 +251,35 @@ func TestTheSharedStatusIsReadPerMode(t *testing.T) {
 	}
 }
 
+// A model that cannot express the union sent {"open_proof_gap": true}. The
+// reading is unambiguous, and refusing it burned two turns on identical
+// retries while the audit was trying to record its only result.
+func TestATaggedStatusMapIsReadAsTheClosureState(t *testing.T) {
+	tl := &FindingTool{}
+	spec, err := tl.Translate(map[string]any{
+		"title":  "No confirmed impact",
+		"status": map[string]any{"open_proof_gap": true},
+	})
+	if err != nil {
+		t.Fatalf("translate a tagged status: %v", err)
+	}
+	if spec.Args["status"] != findings.StatusOpenProofGap {
+		t.Errorf("status = %v, want %v", spec.Args["status"], findings.StatusOpenProofGap)
+	}
+	// Two keys are not a tag, and the error has to say what was wanted rather
+	// than calling an object a number.
+	_, err = tl.Translate(map[string]any{
+		"title":  "No confirmed impact",
+		"status": map[string]any{"open_proof_gap": true, "confirmed": true},
+	})
+	if err == nil {
+		t.Fatal("a two-key status map was accepted")
+	}
+	if !strings.Contains(err.Error(), "open_proof_gap") || !strings.Contains(err.Error(), "object") {
+		t.Errorf("error does not name the states and the shape it got: %v", err)
+	}
+}
+
 func TestTheFindingToolComputesTheCVSSScore(t *testing.T) {
 	tl := &FindingTool{}
 	spec, err := tl.Translate(map[string]any{
