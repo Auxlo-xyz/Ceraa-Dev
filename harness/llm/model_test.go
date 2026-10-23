@@ -272,12 +272,38 @@ func TestMergeReasoningDetailsFlattensChunkArrays(t *testing.T) {
 	if err := json.Unmarshal(merged, &flat); err != nil {
 		t.Fatalf("merged details are not an array of objects: %v (%s)", err, merged)
 	}
-	if len(flat) != 3 {
-		t.Fatalf("merged %d entries, want 3: %s", len(flat), merged)
+	// One turn's chunks are one block, not one block per chunk. Storing the
+	// latter is what made a 204k request measure at 1.1M and get cut to nothing.
+	if len(flat) != 1 {
+		t.Fatalf("merged %d entries, want 1: %s", len(flat), merged)
 	}
-	for i, want := range []string{"a", "b", "c"} {
-		if flat[i]["text"] != want {
-			t.Fatalf("entry %d = %#v, want text %q", i, flat[i], want)
+	if flat[0]["text"] != "abc" {
+		t.Fatalf("merged text = %#v, want abc", flat[0]["text"])
+	}
+}
+
+// Coalescing is limited to prose. A signature or a change of format marks a
+// block whose value the provider checks, and joining two of those would invent
+// a value it rejects.
+func TestCoalesceKeepsSignedAndDifferentlyFormattedBlocks(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"type":"reasoning.text","text":"a","format":"f1"},
+		{"type":"reasoning.text","text":"b","format":"f1"},
+		{"type":"reasoning.text","text":"c","format":"f2"},
+		{"type":"reasoning.text","text":"d","signature":"sig"},
+		{"type":"reasoning.text","text":"e","signature":"sig"},
+		{"type":"reasoning.encrypted","data":"x"}]`)
+	var flat []map[string]any
+	if err := json.Unmarshal(NormalizeReasoningDetails(raw), &flat); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ab", "c", "d", "e", ""}
+	if len(flat) != len(want) {
+		t.Fatalf("got %d entries, want %d: %s", len(flat), len(want), raw)
+	}
+	for i, text := range want {
+		if got := flat[i]["text"]; (text != "" && got != text) || (text == "" && got != nil) {
+			t.Fatalf("entry %d text = %#v, want %q", i, got, text)
 		}
 	}
 }
@@ -289,8 +315,11 @@ func TestNormalizeReasoningDetailsRepairsNestedHistory(t *testing.T) {
 	if err := json.Unmarshal(normalized, &flat); err != nil {
 		t.Fatalf("normalized details are not an array of objects: %v (%s)", err, normalized)
 	}
-	if len(flat) != 2 {
-		t.Fatalf("normalized %d entries, want 2: %s", len(flat), normalized)
+	if len(flat) != 1 {
+		t.Fatalf("normalized %d entries, want 1: %s", len(flat), normalized)
+	}
+	if flat[0]["text"] != "ab" {
+		t.Fatalf("normalized text = %#v, want ab", flat[0]["text"])
 	}
 	if NormalizeReasoningDetails(json.RawMessage(`null`)) != nil {
 		t.Fatal("null details should normalize to nothing")

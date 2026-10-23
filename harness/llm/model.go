@@ -121,6 +121,7 @@ func MergeReasoningDetails(parts []json.RawMessage) json.RawMessage {
 	for _, part := range parts {
 		flat = append(flat, flattenReasoningDetails(part)...)
 	}
+	flat = coalesceReasoningDetails(flat)
 	if len(flat) == 0 {
 		return nil
 	}
@@ -146,7 +147,7 @@ func MergeReasoningDetails(parts []json.RawMessage) json.RawMessage {
 // live on disk across upgrades, and a stored array of arrays would keep
 // poisoning every turn that replayed it.
 func NormalizeReasoningDetails(raw json.RawMessage) json.RawMessage {
-	flat := flattenReasoningDetails(raw)
+	flat := coalesceReasoningDetails(flattenReasoningDetails(raw))
 	if len(flat) == 0 {
 		return nil
 	}
@@ -155,6 +156,72 @@ func NormalizeReasoningDetails(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	return data
+}
+
+// coalesceReasoningDetails joins the consecutive text blocks one streamed turn
+// produces into a single block.
+//
+// Reasoning arrives as a delta per chunk, so a long turn stored one entry per
+// chunk: measured on a live audit session, 1,608 entries and 163k characters of
+// JSON for 26k characters of thinking. The wrapper repeats "type", "format" and
+// "index" on every entry, so 84 percent of the stored bytes were that repetition,
+// and the same text sits again in the message's reasoning field.
+//
+// That is not just disk. Every estimate of the request charges the stored JSON,
+// and the trim measures candidates with it, so the repetition inflated a 204k
+// request to 1.1M on paper and the first overage cut the whole conversation. One
+// block per turn keeps the text intact and the measurement honest.
+//
+// Only text blocks with the same type and format are joined, in order. Signed or
+// encrypted blocks are left as they are: concatenating those changes a value the
+// provider validates.
+func coalesceReasoningDetails(flat []json.RawMessage) []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(flat))
+	for _, entry := range flat {
+		var incoming reasoningTextBlock
+		if json.Unmarshal(entry, &incoming) != nil || !incoming.mergeable() {
+			out = append(out, entry)
+			continue
+		}
+		if len(out) > 0 {
+			var previous struct {
+				reasoningTextBlock
+				Index int `json:"index"`
+			}
+			if json.Unmarshal(out[len(out)-1], &previous) == nil && previous.mergeable() &&
+				previous.Type == incoming.Type && previous.Format == incoming.Format {
+				previous.Text += incoming.Text
+				if merged, err := json.Marshal(previous); err == nil {
+					out[len(out)-1] = merged
+					continue
+				}
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// reasoningTextBlock is the shape of one text delta in a reasoning stream.
+type reasoningTextBlock struct {
+	Type      string `json:"type"`
+	Text      string `json:"text"`
+	Format    string `json:"format"`
+	Signature string `json:"signature"`
+}
+
+// mergeable names the blocks that are prose and only prose. A signature or a
+// ciphertext is a value the provider validates, so it keeps its own entry and
+// one entry per delta even when the type name says "text".
+func (b reasoningTextBlock) mergeable() bool {
+	if b.Text == "" || b.Signature != "" {
+		return false
+	}
+	switch b.Type {
+	case "reasoning.text", "text":
+		return true
+	}
+	return false
 }
 
 // flattenReasoningDetails collects the object entries of a detail blob,

@@ -744,6 +744,25 @@ at finding and bad at validating, so they used non-AI code for the second half.
   naming the budget instead of a transport-shaped 400. Pinned by
   `TestOversizedTurnKeepsTheNewestQuestion` and
   `TestRunFailsBeforeSendingARequestWithNoTurn`.
+- **Reasoning is stored one block per turn, not one per chunk.** Each streamed
+  delta arrived as its own `reasoning.text` entry, so a long turn persisted
+  thousands of them: measured on a live audit session, 1,608 entries and 163k
+  characters of JSON for 26k characters of thinking, 84 percent wrapper overhead.
+  `coalesceReasoningDetails` joins consecutive text blocks of the same type and
+  format, in order, and leaves signed or encrypted blocks alone; it runs in
+  `MergeReasoningDetails`, in `NormalizeReasoningDetails`, on render in the
+  builder, and on every save (which repairs sessions recorded before the fix:
+  one live file went from 5.6MB to 2.1MB, entries 24,448 to 123). Pinned by
+  `TestMergeReasoningDetailsFlattensChunkArrays`,
+  `TestCoalesceKeepsSignedAndDifferentlyFormattedBlocks`.
+- **Trim on the provider's scale, not the local estimate.** The trigger already
+  read the provider's count of the last accepted request, but the cut measured
+  candidates locally, where every stored reasoning block is charged. On the Cline
+  gateway a request the provider counted at 204k measured at 1.1M, so a 7 percent
+  overage looked five times over and the first trim cut the conversation to the
+  system prompt. `trimScale` scales candidate sizes by `provider count / local
+  estimate` (never above one), so the cut is proportional to what is billed.
+  Pinned by `TestTrimCutsAtTheProvidersScale` and `TestTrimScaleNeverExceedsOne`.
 - **A provider error is compacted to the reason it names.** The gateway returns
   one string of wrapper hops ending in the provider's own JSON, so the old text
   put "invalid params, messages must not be empty (2013)" past the fold after
