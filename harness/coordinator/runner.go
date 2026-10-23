@@ -668,7 +668,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// so a cap placed at the call site would miss them.
 	soft, yieldAt, hardAt := r.budgetPoints()
 	budgetWarned, budgetYielded := false, false
-	goalUsageBase := 0
 	goalContinuations := 0
 	correctiveToolRetryUsed := false
 	finalContentRetryUsed := false
@@ -992,42 +991,32 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// The goal continuation decision is made before the answer is saved,
 			// because the pause case has to travel with the answer the owner reads.
 			//
-			// Three refusals sit ahead of the continuation, each a case where
+			// Two refusals sit ahead of the continuation, each a case where
 			// continuing would spend without progress:
 			//
 			//   - plan mode, which touches no files by definition, so every
 			//     continuation can only produce more plan text;
 			//   - a question still holding its channel open, where the run is
 			//     waiting on a human and continuing would answer with the model's
-			//     own guess, the fabrication the question exists to prevent;
-			//   - the token budget, which was written on every continuation and
-			//     read by nothing, so the only real ceiling was the continuation
-			//     count: a hundred turns of an unbounded run on a scheduled job
-			//     with nobody watching. Exhausting it pauses the goal rather than
-			//     failing the run, because the work already done is worth keeping.
+			//     own guess, the fabrication the question exists to prevent.
+			//
+			// The only ceiling is the continuation count. A token budget used to
+			// sit here and paused goals at a fixed spend, which cut long coding
+			// objectives mid-flight; a goal is a long-haul task and the owner
+			// decides when it is done, not a counter.
 			continueGoal := false
 			continueObjective := ""
-			pauseReason := ""
 			if !r.cfg.StopWhenIdle && goalContinuations < 100 {
 				if goalStore, goalErr := goal.New(r.cfg.GoalDir); goalErr == nil {
 					// The goal is the owner's one goal; this run continues it
 					// wherever it was created, so no session id enters the key.
 					if current, exists, loadErr := goalStore.Load(goal.GlobalKey); loadErr == nil && exists && current.Status == goal.StatusActive && strings.TrimSpace(current.Objective) != "" {
-						current.TokensUsed += runUsage.TotalTokens - goalUsageBase
-						goalUsageBase = runUsage.TotalTokens
 						current.Iterations++
 						switch {
 						case r.cfg.PlanMode:
 							// Producing a plan is not progress the loop can continue.
 						case len(question.Default.Pending(r.cfg.SessionID)) > 0:
 							// An open question means the run is waiting on the human.
-						case current.TokenBudget > 0 && current.TokensUsed >= current.TokenBudget:
-							pauseReason = fmt.Sprintf("paused at token budget (%d of %d used)", current.TokensUsed, current.TokenBudget)
-							current.Status = goal.StatusPaused
-							current.Reason = pauseReason
-							if _, saveErr := goalStore.Save(goal.GlobalKey, current); saveErr == nil {
-								logger.Warn("goal " + pauseReason)
-							}
 						default:
 							if _, saveErr := goalStore.Save(goal.GlobalKey, current); saveErr == nil {
 								continueGoal = true
@@ -1036,9 +1025,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						}
 					}
 				}
-			}
-			if pauseReason != "" {
-				answer = strings.TrimRight(answer, "\n") + "\n\n[goal " + pauseReason + ". Send a message to resume.]"
 			}
 			sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleAssistant, Content: answer, Reasoning: messageReasoning, ReasoningDetails: messageReasoningDetails, Usage: usage})
 			if err := r.store.Save(sess); err != nil {

@@ -985,10 +985,17 @@ here takes markdown and lets the server render it.
 
 - The goal is one record for the whole owner, keyed by `goal.GlobalKey`
   (`harness/goal/goal.go`, file `global.goal.json` under the sessions dir), not
-  a per-session one. A run on any surface continues it, a pause observed in one
-  chat is recoverable from another, and the token budget is the same budget
-  everywhere. Every read and write - the runner's continuation loop, `runGoal`,
-  `runTodoWrite`, the Mini App todos - goes through `goal.GlobalKey`.
+  a per-session one. A run on any surface continues it, and a pause observed in
+  one chat is recoverable from another. Every read and write - the runner's
+  continuation loop, `runGoal`, `runTodoWrite`, the Mini App todos - goes through
+  `goal.GlobalKey`.
+- **Goals have no token budget.** A fixed spend cap paused long coding
+  objectives mid-flight: the live audit goal stopped at `6,812,903` of a
+  `120,000` budget with work in progress. `Goal.TokenBudget`/`TokensUsed`, the
+  `token_budget` tool argument, and the pause branch in the continuation loop are
+  removed. The only ceiling is the continuation count (100), and the goal ends
+  when it is completed, blocked, or paused by the owner. Do not reintroduce a
+  spend fence here.
 - The plan rides the goal record; `todo.Store` is a pass-through keyed by
   whatever the caller gives it, so callers pass `goal.GlobalKey`. Only the
   legacy sidecar adoption (`tool.runGoal`, `todo.Store.Load`) still addresses
