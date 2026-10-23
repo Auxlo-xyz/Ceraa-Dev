@@ -669,6 +669,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	soft, yieldAt, hardAt := r.budgetPoints()
 	budgetWarned, budgetYielded := false, false
 	goalContinuations := 0
+	// toolCalls counts the calls that actually ran, not the turns that carried
+	// them. A turn can dispatch several calls at once, so the number that says
+	// "this is a multi-step task" is the work done, not the requests spent.
+	toolCalls := 0
 	correctiveToolRetryUsed := false
 	finalContentRetryUsed := false
 	forceFinalResponse := false
@@ -1095,6 +1099,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// a harness bug.
 				if name := toolByCall[result.OpID]; name != "" {
 					recordToolCall(name)
+					toolCalls++
 					if result.Error != "" {
 						recordToolError(name, result.Error)
 					}
@@ -1112,7 +1117,12 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// row whose Status and Error had already been rewritten from this
 				// same event - two answers to "did this fail" taken a few lines
 				// apart. The goal close rides the same sum for the same reason.
-				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result)
+				//
+				// The goal reminder is keyed to the run's tool-call count rather
+				// than to the result itself: it is the count crossing the line
+				// that makes the task multi-step, and this is the result the
+				// model reads next.
+				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls)
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
@@ -2324,6 +2334,75 @@ func (r *Runner) goalCloseNote(sess *sessionstore.Session, result operation.Resu
 		return goalCloseNudge
 	}
 	return ""
+}
+
+// goalSetupAfter is the number of completed tool calls a run may make before
+// the harness asks for a goal. Six is late enough that the shape of the task is
+// visible and early enough that the remaining work still fits in one goal, and
+// it is small enough to catch the read-build-verify loop before it becomes the
+// whole run.
+const goalSetupAfter = 6
+
+// goalSetupNudge is the harness's own cue to record a goal. It is a reminder,
+// not an auto-created goal: only the model knows the objective, and a goal with
+// a guessed objective is worse than none because the continuation loop would
+// then pursue the guess.
+const goalSetupNudge = "<goal_reminder>\n" +
+	"This run has made %d tool calls and has no active goal, so it is a multi-step task. " +
+	"Before the next step, call create_goal with a one-sentence objective, then update_goal with the remaining work as todos. " +
+	"The goal is what survives this run: it is read back on later turns, continued automatically while active, and closed with a reason when done. " +
+	"If the task is already finished, report that instead of creating a goal.\n" +
+	"</goal_reminder>"
+
+// goalSetupNote asks for a goal on the call that makes the run multi-step.
+//
+// The system prompt already tells the model to use the goal tools, but that
+// instruction arrives before the model can know the size of the task: at the
+// first turn every request looks like it needs one answer. The sixth completed
+// call is the first evidence it does not, so the reminder rides that result and
+// lands in the same turn the model is still working in.
+//
+// Quiet when a goal already exists in a live state. Active is already being
+// continued, paused is waiting on the human, and blocked carries a reason the
+// model wrote; asking for a new goal in any of those would overwrite the record
+// instead of extending it. A completed goal is a finished task, so a later
+// multi-step task may replace it.
+//
+// Quiet on the goal tools themselves. A create that just succeeded shows up in
+// the store, and a close that just fired already carries goalCloseNudge; adding
+// this to either would tell the model to do what it just did.
+//
+// Like the other notes it rides the model-facing result and never the operation
+// record.
+func (r *Runner) goalSetupNote(sess *sessionstore.Session, result operation.ResultEvent, calls int) string {
+	if calls != goalSetupAfter {
+		return ""
+	}
+	for _, op := range sess.Operations {
+		if op.ID != result.OpID {
+			continue
+		}
+		switch op.SpecType {
+		case "create_goal", "update_goal", "get_goal":
+			return ""
+		}
+		break
+	}
+	store, err := goal.New(r.cfg.GoalDir)
+	if err != nil {
+		return ""
+	}
+	current, exists, err := store.Load(goal.GlobalKey)
+	if err != nil {
+		return ""
+	}
+	if exists {
+		switch current.Status {
+		case goal.StatusActive, goal.StatusPaused, goal.StatusBlocked:
+			return ""
+		}
+	}
+	return fmt.Sprintf(goalSetupNudge, calls)
 }
 
 // instructionTrigger reads what the completed operation was about.
