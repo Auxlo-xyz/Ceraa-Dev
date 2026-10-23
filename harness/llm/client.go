@@ -841,6 +841,42 @@ func chatImageParts(paths []string) []any {
 	return parts
 }
 
+// imageOmittedNote is the model-facing text that replaces a stripped image, so
+// the model stops re-requesting what this run cannot see.
+func imageOmittedNote(model string) string {
+	return "[image omitted: this run's model (" + model + ") cannot read images. " +
+		"Answer from the text around it, or tell the user you cannot see images this run.]"
+}
+
+// stripImageItems removes every image path from the history and notes the loss
+// once, on the first item that carried one. Tool results, user attachments and
+// screenshots all travel as Images paths, so this is the one place a text-only
+// model is protected: the request goes out without the bytes the provider has
+// said it will refuse.
+func stripImageItems(items []Item, note string) []Item {
+	out := make([]Item, len(items))
+	copy(out, items)
+	changed := false
+	for i := range out {
+		if len(out[i].Images) == 0 {
+			continue
+		}
+		if !changed {
+			if out[i].Text == "" {
+				out[i].Text = note
+			} else {
+				out[i].Text += "\n" + note
+			}
+			changed = true
+		}
+		out[i].Images = nil
+	}
+	if !changed {
+		return items
+	}
+	return out
+}
+
 func normalizeItemsForChat(items []Item) []Item {
 	results := make(map[string]struct{})
 	for _, item := range items {
@@ -1088,6 +1124,12 @@ func retryWithoutReasoning(err error, reason ReasonLevel) bool {
 // streamOpenAI is the OpenAI-compatible path: chat completions on any host
 // that speaks it.
 func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, onDelta func(ProviderResponse)) error {
+	// The learned-refusal gate: a model the provider has already refused an
+	// image for is not offered one again. Stripping here is cheaper than
+	// another failed turn, and the note explains the gap to the model.
+	if ok, _ := ModelSupportsMedia(c.cfg.Model); !ok {
+		req.Messages = stripImageItems(req.Messages, imageOmittedNote(c.cfg.Model))
+	}
 	compatibility := compatibilityFor(c.cfg)
 	url := chatCompletionsURL(c.cfg.BaseURL)
 	msgs := encodeMessagesWithCompatibility(req.Messages, c.cfg.GeminiThoughtSignatures, compatibility)
@@ -1200,6 +1242,29 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		encoded = reencoded
 		return true
 	}
+	// A provider that refuses an image mid-stream ("Beam supports text input
+	// only") is repaired rather than retried blind: the refusal is recorded so
+	// later turns never send images to this model, and this request is rebuilt
+	// without them, with a note where each image was. Once per request, like
+	// the reasoning echo repair.
+	imageStripped := false
+	stripImagesRetry := func(detail string) bool {
+		if imageStripped || !IsMediaRefusal(detail) {
+			return false
+		}
+		imageStripped = true
+		RecordMediaRefusal(c.cfg.Model, "provider refused an image: "+detail)
+		req.Messages = stripImageItems(req.Messages, imageOmittedNote(c.cfg.Model))
+		msgs = encodeMessagesWithCompatibility(req.Messages, c.cfg.GeminiThoughtSignatures, compatibility)
+		body["messages"] = msgs
+		applyCacheBreakpoints(msgs, c.cfg, req.SystemCacheSeam)
+		reencoded, encodeErr := json.Marshal(body)
+		if encodeErr != nil {
+			return false
+		}
+		encoded = reencoded
+		return true
+	}
 	// attempts tracks completed provider round trips, including the one in flight
 	// when the loop exits, so the reported count is the number actually made.
 	attempts := 0
@@ -1305,6 +1370,12 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		}
 		err = c.readStreamWithCompatibility(resp.Body, onDelta, compatibility)
 		_ = resp.Body.Close()
+		if streamErr, ok := err.(*StreamError); ok && !streamErr.Partial && stripImagesRetry(streamErr.Error()) {
+			// A repair is not a failed attempt: the rebuilt request goes out on
+			// the same attempt slot, whatever the retry budget is.
+			attempt--
+			continue
+		}
 		if streamErr, ok := err.(*StreamError); ok && !streamErr.Partial && reasoningEchoError(streamErr.Error()) && retryWithReasoningEcho() {
 			continue
 		}
