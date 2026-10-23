@@ -788,3 +788,91 @@ func TestAGenericGatewayErrorKeepsTheUpstreamDetail(t *testing.T) {
 		t.Errorf("detail = %q failed=%v, want the message with a numeric code", detail, failed)
 	}
 }
+
+// A model that requires the echo rejects the whole history when one assistant
+// step has no reasoning, so every assistant message carries a non-empty value.
+func TestReasoningEchoFillsEveryAssistantMessage(t *testing.T) {
+	items := []Item{
+		{Kind: "tool_calls", ToolCalls: []ToolCall{{ID: "c1", Name: "read", Args: "{}"}}},
+		{Kind: "text", Role: RoleTool, CallID: "c1", Name: "read", Output: "ok"},
+		{Kind: "text", Role: RoleAssistant, Text: "done"},
+		{Kind: "text", Role: RoleAssistant, Text: "reasoned", Reason: "because"},
+		{Kind: "text", Role: RoleUser, Text: "next"},
+	}
+	msgs := encodeMessagesWithCompatibility(items, false, Compatibility{
+		ReasoningField:         "reasoning_content",
+		RequiresToolResultName: true,
+		RequiresReasoningEcho:  true,
+	})
+	var assistants int
+	for _, msg := range msgs {
+		if msg["role"] != "assistant" {
+			continue
+		}
+		assistants++
+		text, _ := msg["reasoning_content"].(string)
+		if text == "" {
+			t.Errorf("assistant message has no reasoning_content: %#v", msg)
+		}
+	}
+	if assistants != 3 {
+		t.Fatalf("encoded %d assistant messages, want 3", assistants)
+	}
+	// Without the requirement the placeholder must not appear: it is a repair
+	// for a demanded field, not a field every provider should receive.
+	plain := encodeMessagesWithCompatibility(items, false, Compatibility{ReasoningField: "reasoning_content"})
+	for _, msg := range plain {
+		if msg["role"] == "assistant" && msg["reasoning_content"] == reasoningEchoPlaceholder {
+			t.Errorf("the placeholder was sent without the requirement: %#v", msg)
+		}
+	}
+}
+
+// The recovery path has to work for a model Ceraa does not know in advance.
+// The first request is refused over the missing echo, the retry carries it, and
+// the second request must not repeat the mistake.
+func TestMissingReasoningEchoIsRepairedOnceAndRetried(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		requests++
+		messages, _ := body["messages"].([]any)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			_, _ = w.Write([]byte(`data: {"error":{"message":"Missing required parameter: 'messages[2].reasoning_content'. This model needs the reasoning of every earlier assistant message"}}`))
+			_, _ = w.Write([]byte("\n\ndata: [DONE]\n\n"))
+			return
+		}
+		for _, raw := range messages {
+			message, _ := raw.(map[string]any)
+			if message["role"] != "assistant" {
+				continue
+			}
+			text, _ := message["reasoning_content"].(string)
+			if text == "" {
+				t.Errorf("the retry still lacks reasoning_content: %#v", message)
+			}
+		}
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	client := New(ProviderConfig{BaseURL: server.URL, Model: "unknown-model", APIKey: "test", MaxRetries: 2})
+	err := client.Stream(t.Context(), StreamRequest{
+		Messages: []Item{
+			{Kind: "text", Role: RoleUser, Text: "go"},
+			{Kind: "text", Role: RoleAssistant, Text: "done"},
+			{Kind: "text", Role: RoleUser, Text: "continue"},
+		},
+	}, func(ProviderResponse) {})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2: one refused and one repaired", requests)
+	}
+}

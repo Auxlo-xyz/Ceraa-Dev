@@ -779,6 +779,17 @@ at finding and bad at validating, so they used non-AI code for the second half.
   one (`providerMetadataDetail`), and `code` decodes from a number as well as a
   string. Pinned by `TestAGenericGatewayErrorKeepsTheUpstreamDetail` and the
   retry table in `TestProviderStreamErrorClassifiesTransientFailures`.
+- **A model that demands the reasoning echo gets it on every assistant
+  message.** Reflection's Beam API refuses the whole history with
+  `Missing required parameter: 'messages[N].reasoning_content'` when one earlier
+  assistant step has none, including the tool-call steps that came back without
+  reasoning and the fallback answers Ceraa synthesizes. `addReasoningFields`
+  sends a single-space placeholder when `Compatibility.RequiresReasoningEcho`
+  is set (Beam models), and `streamOpenAI` repairs and retries once for any
+  model whose error names the parameter, so an unknown provider is covered
+  without being hardcoded. Pinned by
+  `TestReasoningEchoFillsEveryAssistantMessage` and
+  `TestMissingReasoningEchoIsRepairedOnceAndRetried`.
 - **`reasoning_details` is a flat array of objects, and merging chunks used to
   nest it.** Each streaming chunk carries its own array, so concatenating the
   raw values stored `[[{...}],[{...}]]`; the gateway forwards that to the model

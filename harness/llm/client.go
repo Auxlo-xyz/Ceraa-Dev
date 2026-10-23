@@ -172,6 +172,12 @@ type Compatibility struct {
 	RequiresToolResultName bool
 	StrictTools            bool
 	ReasoningField         string
+	// RequiresReasoningEcho is for models that reject the whole history when any
+	// earlier assistant message lacks reasoning_content. A placeholder is sent
+	// for the steps that genuinely had none (a synthesized fallback answer, a
+	// step the model answered without reasoning), because the provider demands
+	// a non-empty value and an absent field fails the request.
+	RequiresReasoningEcho bool
 }
 
 func DefaultConfig() ProviderConfig {
@@ -233,6 +239,12 @@ func compatibilityFor(cfg ProviderConfig) Compatibility {
 	if strings.Contains(base, "openrouter.ai") {
 		compatibility.MaxTokensField = "max_tokens"
 		compatibility.SupportsDeveloperRole = false
+	}
+	// Reflection's Beam API requires reasoning_content on every earlier
+	// assistant message and rejects the history when one is missing, including
+	// the tool-call steps that came back without reasoning.
+	if strings.Contains(model, "beam") {
+		compatibility.RequiresReasoningEcho = true
 	}
 	if cfg.Compatibility != nil {
 		provided := *cfg.Compatibility
@@ -763,6 +775,7 @@ func encodeMessagesWithCompatibility(items []Item, geminiThoughtSignatures bool,
 }
 
 func addReasoningFields(message map[string]any, item Item, compatibility Compatibility) {
+	reasoned := item.Reason != ""
 	if item.Reason != "" {
 		message[compatibility.ReasoningField] = item.Reason
 	}
@@ -772,7 +785,41 @@ func addReasoningFields(message map[string]any, item Item, compatibility Compati
 		// turn to a provider-side 400.
 		if details := NormalizeReasoningDetails(item.ReasoningDetails); len(details) > 0 {
 			message["reasoning_details"] = details
+			reasoned = true
 		}
+	}
+	if compatibility.RequiresReasoningEcho && !reasoned {
+		message[compatibility.ReasoningField] = reasoningEchoPlaceholder
+	}
+}
+
+// reasoningEchoPlaceholder is the value sent where the provider demands a
+// reasoning_content on a step that has none. A single space is non-empty, so it
+// satisfies the requirement without pretending there was reasoning.
+const reasoningEchoPlaceholder = " "
+
+// reasoningEchoError reports whether a provider error says a cached assistant
+// message went out without its reasoning.
+func reasoningEchoError(detail string) bool {
+	lower := strings.ToLower(detail)
+	if !strings.Contains(lower, "reasoning_content") {
+		return false
+	}
+	return strings.Contains(lower, "missing required parameter") ||
+		strings.Contains(lower, "needs the reasoning")
+}
+
+// injectReasoningEcho fills reasoning_content on every assistant message that
+// has none, for the recovery path that cannot know the model in advance.
+func injectReasoningEcho(msgs []map[string]any) {
+	for _, msg := range msgs {
+		if msg["role"] != "assistant" {
+			continue
+		}
+		if text, ok := msg["reasoning_content"].(string); ok && strings.TrimSpace(text) != "" {
+			continue
+		}
+		msg["reasoning_content"] = reasoningEchoPlaceholder
 	}
 }
 
@@ -1137,6 +1184,22 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 
 	var lastErr error
 	recoveries := 0
+	// The reasoning echo repair is once per request: a model that wants it will
+	// accept the placeholder, and a model that does not is not asked twice.
+	echoRetried := false
+	retryWithReasoningEcho := func() bool {
+		if echoRetried {
+			return false
+		}
+		echoRetried = true
+		injectReasoningEcho(msgs)
+		reencoded, encodeErr := json.Marshal(body)
+		if encodeErr != nil {
+			return false
+		}
+		encoded = reencoded
+		return true
+	}
 	// attempts tracks completed provider round trips, including the one in flight
 	// when the loop exits, so the reported count is the number actually made.
 	attempts := 0
@@ -1198,6 +1261,12 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 			}
 			providerErr := &ProviderError{Status: resp.StatusCode, Body: string(raw), Retryable: shouldRetry(resp), RetryAfter: retryAfter(resp.Header)}
 			lastErr = providerErr
+			// A 400 that names a missing reasoning_content is repaired rather
+			// than retried: the history is what is wrong, and resending the same
+			// body would be refused identically.
+			if providerErr.Status == 400 && reasoningEchoError(string(raw)) && retryWithReasoningEcho() {
+				continue
+			}
 			// A gate rejection (for example a hosted provider refusing a request
 			// with no live session) cannot be fixed by repeating the same call,
 			// but it can be fixed by repairing provider state and asking once
@@ -1236,6 +1305,9 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		}
 		err = c.readStreamWithCompatibility(resp.Body, onDelta, compatibility)
 		_ = resp.Body.Close()
+		if streamErr, ok := err.(*StreamError); ok && !streamErr.Partial && reasoningEchoError(streamErr.Error()) && retryWithReasoningEcho() {
+			continue
+		}
 		if streamErr, ok := err.(*StreamError); ok && streamErr.Retryable && !streamErr.Partial && attempt < c.cfg.MaxRetries {
 			delay := retryDelay(streamErr, attempt, c.cfg.RetryBackoff)
 			if c.cfg.OnRetry != nil {
