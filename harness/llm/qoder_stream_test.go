@@ -360,3 +360,118 @@ func TestQoderTransportWaitsOnQueue(t *testing.T) {
 		t.Errorf("refreshes = %d, want none: a queue is not an auth failure", got)
 	}
 }
+
+// A refusal can arrive as an object, and the envelope carries its own status.
+// Both shapes used to decode as a heartbeat, which reported the symptom
+// ("stream ended without a terminal event") and threw the cause away.
+func TestUnwrapQoderEnvelopeRefusalsOfEveryShape(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"object error", `{"body":null,"error":{"message":"context length exceeded","type":"invalid_request_error"}}`, "context length exceeded"},
+		{"status with body", "{\"statusCode\":\"500\",\"statusCodeValue\":500,\"body\":\"{\\\"error\\\":{\\\"message\\\":\\\"upstream exploded\\\"}}\"}", "upstream exploded"},
+		{"status alone", `{"statusCode":"502","statusCodeValue":502}`, "status 502"},
+		{"execution failed object", `{"execution_failed":{"message":"tool runtime died"}}`, "tool runtime died"},
+	} {
+		inner, skip, fail := unwrapQoderEnvelope([]byte(tc.raw))
+		if skip || fail == nil {
+			t.Errorf("%s: skip=%v fail=%v, want a refusal", tc.name, skip, fail)
+			continue
+		}
+		if !strings.Contains(fail.Error(), tc.want) {
+			t.Errorf("%s: fail=%q, want %q", tc.name, fail.Error(), tc.want)
+		}
+		if inner != "" {
+			t.Errorf("%s: inner=%q, want nothing forwarded", tc.name, inner)
+		}
+	}
+	// The live success envelope must keep streaming, not read as a refusal.
+	if inner, skip, fail := unwrapQoderEnvelope([]byte(`{"headers":{"Content-Type":["application/json"]},"body":"{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}","statusCodeValue":200,"statusCode":"OK"}`)); fail != nil || skip || !strings.Contains(inner, `"content":"hi"`) {
+		t.Errorf("success envelope: inner=%q skip=%v fail=%v", inner, skip, fail)
+	}
+}
+
+// A cut during thinking carries no text the caller has seen, so the turn can be
+// replayed. This is the failure the live DeepSeek stream produced: reasoning was
+// already on the wire, the shared parser called it partial, and the retry loop
+// refused to run, failing the whole run with a terminal-event error.
+func TestQoderTransportRetriesACutDuringThinking(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if atomic.AddInt32(&calls, 1) == 1 {
+			fmt.Fprint(w, "data: {\"body\": \"{\\\"choices\\\":[{\\\"delta\\\":{\\\"reasoning_content\\\":\\\"thinking\\\"}}]}\"}\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"body\": \"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"ok\\\"}}]}\"}\n\n")
+		fmt.Fprint(w, "data: {\"body\": \"{\\\"choices\\\":[{\\\"delta\\\":{},\\\"finish_reason\\\":\\\"stop\\\"}]}\"}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client := New(ProviderConfig{
+		Model:            "DeepSeek-Flash",
+		BaseURL:          srv.URL,
+		QoderNative:      true,
+		QoderCredentials: testQoderCreds(),
+		MaxRetries:       1,
+		RetryBackoff:     time.Millisecond,
+		HTTPClient:       srv.Client(),
+	})
+	var content strings.Builder
+	err := client.Stream(context.Background(), StreamRequest{
+		Messages: []Item{{Kind: "text", Role: RoleUser, Text: "hi"}},
+	}, func(r ProviderResponse) { content.WriteString(r.Content) })
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Errorf("requests = %d, want the initial plus one retry", got)
+	}
+	if content.String() != "ok" {
+		t.Errorf("content = %q, want ok", content.String())
+	}
+}
+
+// Text already handed to the caller is different: replaying it would duplicate
+// the answer, so a cut after visible content still fails rather than retries.
+func TestQoderTransportDoesNotRetryACutAfterVisibleText(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if atomic.AddInt32(&calls, 1) == 1 {
+			fmt.Fprint(w, "data: {\"body\": \"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"partial\\\"}}]}\"}\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client := New(ProviderConfig{
+		Model:            "DeepSeek-Flash",
+		BaseURL:          srv.URL,
+		QoderNative:      true,
+		QoderCredentials: testQoderCreds(),
+		MaxRetries:       2,
+		RetryBackoff:     time.Millisecond,
+		HTTPClient:       srv.Client(),
+	})
+	var content strings.Builder
+	err := client.Stream(context.Background(), StreamRequest{
+		Messages: []Item{{Kind: "text", Role: RoleUser, Text: "hi"}},
+	}, func(r ProviderResponse) { content.WriteString(r.Content) })
+	if err == nil {
+		t.Fatal("stream succeeded, want the terminal-event failure")
+	}
+	if !strings.Contains(err.Error(), "terminal event") {
+		t.Errorf("err = %v, want the terminal-event failure", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Errorf("requests = %d, want no retry after visible text", got)
+	}
+	if content.String() != "partial" {
+		t.Errorf("content = %q, want the partial text preserved", content.String())
+	}
+}
