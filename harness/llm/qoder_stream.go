@@ -74,6 +74,8 @@ func (c *StreamingClient) streamQoder(ctx context.Context, req StreamRequest, on
 	}
 
 	rebuilt, waited, refreshed, retried := false, false, false, false
+	holds := 0
+	const maxHolds = 3
 	for {
 		uid, token, machine, err := qoderIdentity(ctx, c.cfg.QoderCredentials)
 		if err != nil {
@@ -116,6 +118,22 @@ func (c *StreamingClient) streamQoder(ctx context.Context, req StreamRequest, on
 		}
 		if status >= 300 {
 			return &ProviderError{Status: status, Body: string(raw), Retryable: shouldRetryStatus(status)}
+		}
+		if streamErrTyped, ok := streamErr.(*StreamError); ok {
+			// A capacity hold arrives as a 200 stream carrying a 403 frame, so it
+			// never reaches the HTTP branches above. Waiting is the whole point of
+			// the frame: the host names the delay because the model is expected to
+			// come back, and failing the run there showed the user the raw JSON.
+			if refusal, ok := streamErrTyped.Err.(*qoderModelError); ok && refusal.queue > 0 && holds < maxHolds {
+				holds++
+				if c.cfg.OnRetry != nil {
+					c.cfg.OnRetry(fmt.Errorf("qoder: model at capacity"), holds, refusal.queue)
+				}
+				if !sleepContext(ctx, refusal.queue) {
+					return context.Cause(ctx)
+				}
+				continue
+			}
 		}
 		// A stream that stopped without a terminal event is replayable only
 		// while no answer text reached the caller; readQoderStream reports that
@@ -249,12 +267,14 @@ func qoderQueued(raw []byte) bool {
 // documented room hold; an absent figure waits that long rather than guessing.
 func qoderQueueDelay(raw []byte) time.Duration {
 	var body struct {
-		Delay       int `json:"delay"`
-		RetryAfter  int `json:"retry_after"`
-		WaitSeconds int `json:"wait_seconds"`
+		Delay             int `json:"delay"`
+		RetryAfter        int `json:"retry_after"`
+		WaitSeconds       int `json:"wait_seconds"`
+		RetryAfterSeconds int `json:"retryAfterSeconds"`
+		WaitTime          int `json:"waitTime"`
 	}
 	if err := json.Unmarshal(raw, &body); err == nil {
-		for _, seconds := range []int{body.Delay, body.RetryAfter, body.WaitSeconds} {
+		for _, seconds := range []int{body.Delay, body.RetryAfter, body.WaitSeconds, body.RetryAfterSeconds, body.WaitTime} {
 			if seconds > 0 && seconds <= 60 {
 				return time.Duration(seconds) * time.Second
 			}
@@ -267,10 +287,18 @@ func shouldRetryStatus(status int) bool {
 	return status == http.StatusTooManyRequests || status >= 500
 }
 
-// qoderModelError is a model_error frame from inside an otherwise accepted
-// stream: the transport worked, the model call did not.
+// qoderModelError is a refusal frame from inside an otherwise accepted stream:
+// the transport worked, the model call did not.
+//
+// queue and pricing are classifications, not extra text. A capacity hold is
+// temporary and the frame says how long, so the turn waits it out; a plan
+// refusal is permanent for this account and retrying burns the budget. The
+// host reports both as an HTTP 200 stream carrying a 403 envelope, so the
+// status alone cannot tell them apart.
 type qoderModelError struct {
 	message string
+	queue   time.Duration
+	pricing bool
 }
 
 func (e *qoderModelError) Error() string { return "qoder: " + e.message }
@@ -322,7 +350,11 @@ func readQoderStream(r io.Reader, onDelta func(ProviderResponse), c *StreamingCl
 	}
 	err := c.readStreamWithCompatibility(pr, wrapped, Compatibility{SupportsFinishReason: false})
 	if modelErr, ok := unwrapPipeError(err); ok {
-		return &StreamError{Err: modelErr, Retryable: false, Partial: true}
+		hold := false
+		if refusal, ok := modelErr.(*qoderModelError); ok {
+			hold = refusal.queue > 0
+		}
+		return &StreamError{Err: modelErr, Retryable: hold, Partial: sawContent}
 	}
 	if streamErr, ok := err.(*StreamError); ok {
 		// Partial decides whether the retry loop may resend the request. It has
@@ -360,6 +392,96 @@ func unwrapPipeError(err error) (error, bool) {
 		cause = unwrapper.Unwrap()
 	}
 	return nil, false
+}
+
+// qoderRefusalError classifies a refusal by its payload. The host nests these
+// as JSON inside JSON strings (a 403 envelope whose message is a 10605 frame
+// whose message is the hold), so the search walks the string layers rather
+// than trusting the outer shape.
+func qoderRefusalError(message string) *qoderModelError {
+	hold, pricing := qoderRefusalDetails(message)
+	err := &qoderModelError{queue: hold, pricing: pricing}
+	switch {
+	case hold > 0:
+		err.message = "the model is at capacity; the hold is " + hold.Round(time.Second).String()
+	case pricing:
+		err.message = "this model is not included in your Qoder plan; see " + qoderPricingURL
+	default:
+		err.message = strings.TrimSpace(message)
+		if err.message == "" {
+			err.message = "the host refused the request"
+		}
+	}
+	return err
+}
+
+const qoderPricingURL = "https://qoder.com/pricing"
+
+// qoderRefusalDetails reads a capacity hold and a plan refusal out of a
+// refusal payload, following quoted JSON up to a few levels deep.
+func qoderRefusalDetails(text string) (time.Duration, bool) {
+	var hold time.Duration
+	pricing := false
+	var walk func(string, int)
+	walk = func(value string, depth int) {
+		if depth > 4 {
+			return
+		}
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return
+		}
+		if strings.HasPrefix(trimmed, `"`) {
+			var inner string
+			if json.Unmarshal([]byte(trimmed), &inner) == nil && strings.TrimSpace(inner) != trimmed {
+				walk(inner, depth+1)
+			}
+			return
+		}
+		if !strings.HasPrefix(trimmed, "{") {
+			return
+		}
+		var object map[string]json.RawMessage
+		if json.Unmarshal([]byte(trimmed), &object) != nil {
+			return
+		}
+		for key, raw := range object {
+			switch strings.ToLower(key) {
+			case "isqueued":
+				var queued bool
+				if json.Unmarshal(raw, &queued) == nil && queued && hold == 0 {
+					hold = 30 * time.Second
+				}
+			case "retryafterseconds", "waittime", "wait_seconds", "retry_after", "delay":
+				var seconds int
+				if json.Unmarshal(raw, &seconds) == nil && seconds > 0 && seconds <= 90 {
+					hold = time.Duration(seconds) * time.Second
+				}
+			case "subcode":
+				var code string
+				if json.Unmarshal(raw, &code) == nil && strings.EqualFold(code, "RESOURCE_LIMIT") && hold == 0 {
+					hold = 30 * time.Second
+				}
+			case "code":
+				var code string
+				if json.Unmarshal(raw, &code) == nil && code == "10605" && hold == 0 {
+					hold = 30 * time.Second
+				}
+			case "pricingurl":
+				var url string
+				if json.Unmarshal(raw, &url) == nil && strings.TrimSpace(url) != "" {
+					pricing = true
+				}
+			case "message", "error", "errormessage":
+				var inner string
+				if json.Unmarshal(raw, &inner) == nil {
+					walk(inner, depth+1)
+				}
+			}
+		}
+	}
+	walk(text, 0)
+	return hold, pricing
 }
 
 // qoderStatusOK reports the envelope's own success spelling. The live stream
@@ -451,7 +573,7 @@ func unwrapQoderEnvelope(data []byte) (inner string, skip bool, fail error) {
 	// delta instead of failing the stream.
 	for _, refusal := range []json.RawMessage{envelope.ModelError, envelope.Error, envelope.ExecutionError} {
 		if message := qoderFailureText(refusal); message != "" {
-			return "", false, &qoderModelError{message: message}
+			return "", false, qoderRefusalError(message)
 		}
 	}
 	// The envelope carries its own status, and a refused frame can arrive with
@@ -459,11 +581,11 @@ func unwrapQoderEnvelope(data []byte) (inner string, skip bool, fail error) {
 	// left the caller with "the stream ended without a terminal event", which
 	// names a symptom and hides the cause.
 	if code := strings.TrimSpace(envelope.StatusCode); code != "" && !qoderStatusOK(code) {
-		return "", false, &qoderModelError{message: qoderEnvelopeRefusal(envelope.Body, envelope.Message, code)}
+		return "", false, qoderRefusalError(qoderEnvelopeRefusal(envelope.Body, envelope.Message, code))
 	}
 	if envelope.StatusCodeValue >= 300 {
 		code := fmt.Sprintf("%d", envelope.StatusCodeValue)
-		return "", false, &qoderModelError{message: qoderEnvelopeRefusal(envelope.Body, envelope.Message, code)}
+		return "", false, qoderRefusalError(qoderEnvelopeRefusal(envelope.Body, envelope.Message, code))
 	}
 	if envelope.Code != "" {
 		code := strings.TrimSpace(envelope.Code)
@@ -472,7 +594,7 @@ func unwrapQoderEnvelope(data []byte) (inner string, skip bool, fail error) {
 			if message == "" {
 				message = "error code " + code
 			}
-			return "", false, &qoderModelError{message: message}
+			return "", false, qoderRefusalError(message)
 		}
 	}
 	if len(bytes.TrimSpace(envelope.Body)) == 0 {

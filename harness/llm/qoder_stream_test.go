@@ -532,3 +532,90 @@ func TestQoderPayloadKeepsMessagesThatCarryReasoning(t *testing.T) {
 		t.Errorf("assistant text missing from history: %+v", history[3])
 	}
 }
+
+// The host reports a capacity hold as a 200 stream carrying a 403 envelope
+// whose message is itself a nested 10605 frame. It has to classify as a wait,
+// not a refusal: the frame names the delay because the model comes back.
+func TestUnwrapQoderEnvelopeReadsACapacityHold(t *testing.T) {
+	raw := `{"body":"{\"code\":\"403\",\"message\":\"{\\\"code\\\":\\\"10605\\\",\\\"message\\\":\\\"{\\\\\\\"isQueued\\\\\\\":true,\\\\\\\"modelKey\\\\\\\":\\\\\\\"dfmodel\\\\\\\",\\\\\\\"queueCount\\\\\\\":0,\\\\\\\"queueType\\\\\\\":\\\\\\\"p3\\\\\\\",\\\\\\\"retryAfterSeconds\\\\\\\":30,\\\\\\\"serviceAvailable\\\\\\\":false,\\\\\\\"subCode\\\\\\\":\\\\\\\"RESOURCE_LIMIT\\\\\\\",\\\\\\\"waitTime\\\\\\\":30}\\\",\\\"subCode\\\":\\\"RESOURCE_LIMIT\\\"}\"}","statusCodeValue":403,"statusCode":"FORBIDDEN"}`
+	_, _, fail := unwrapQoderEnvelope([]byte(raw))
+	if fail == nil {
+		t.Fatal("hold decoded as a heartbeat")
+	}
+	refusal, ok := fail.(*qoderModelError)
+	if !ok {
+		t.Fatalf("fail type = %T", fail)
+	}
+	if refusal.queue != 30*time.Second {
+		t.Errorf("queue = %v, want 30s", refusal.queue)
+	}
+	if refusal.pricing {
+		t.Error("a hold is not a plan refusal")
+	}
+	if !strings.Contains(refusal.Error(), "capacity") {
+		t.Errorf("error = %q, want it to name the hold", refusal.Error())
+	}
+}
+
+// A model outside the plan is permanent for this account: no wait, and the
+// message should point at the plan rather than echo a bare pricingUrl object.
+func TestUnwrapQoderEnvelopeReadsAPlanRefusal(t *testing.T) {
+	_, _, fail := unwrapQoderEnvelope([]byte(`{"body":"{\"code\":\"112\",\"message\":\"{\\\"pricingUrl\\\":\\\"https://qoder.com/pricing?client=qoder\\\"}\"}","statusCodeValue":403,"statusCode":"FORBIDDEN"}`))
+	refusal, ok := fail.(*qoderModelError)
+	if !ok {
+		t.Fatalf("fail = %v (%T), want a refusal", fail, fail)
+	}
+	if refusal.queue != 0 {
+		t.Errorf("queue = %v, a plan refusal must not wait", refusal.queue)
+	}
+	if !refusal.pricing {
+		t.Error("the pricing payload was not recognised")
+	}
+	if !strings.Contains(refusal.Error(), "not included") {
+		t.Errorf("error = %q, want the plan wording", refusal.Error())
+	}
+}
+
+// A hold on the stream waits its named delay and then succeeds, without
+// spending the network-retry budget on it.
+func TestQoderTransportWaitsOutACapacityHold(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if atomic.AddInt32(&calls, 1) == 1 {
+			fmt.Fprint(w, "data: {\"body\": \"{\\\"code\\\":\\\"10605\\\",\\\"message\\\":\\\"{\\\\\\\"isQueued\\\\\\\":true,\\\\\\\"retryAfterSeconds\\\\\\\":1,\\\\\\\"subCode\\\\\\\":\\\\\\\"RESOURCE_LIMIT\\\\\\\"}\\\"}\",\"statusCodeValue\":403,\"statusCode\":\"FORBIDDEN\"}\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"body\": \"{\\\"choices\\\":[{\\\"delta\\\":{\\\"content\\\":\\\"ok\\\"}}]}\"}\n\n")
+		fmt.Fprint(w, "data: {\"body\": \"{\\\"choices\\\":[{\\\"delta\\\":{},\\\"finish_reason\\\":\\\"stop\\\"}]}\"}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client := New(ProviderConfig{
+		Model:            "DeepSeek-Flash",
+		BaseURL:          srv.URL,
+		QoderNative:      true,
+		QoderCredentials: testQoderCreds(),
+		MaxRetries:       0,
+		RetryBackoff:     time.Millisecond,
+		HTTPClient:       srv.Client(),
+	})
+	var content strings.Builder
+	start := time.Now()
+	err := client.Stream(context.Background(), StreamRequest{
+		Messages: []Item{{Kind: "text", Role: RoleUser, Text: "hi"}},
+	}, func(r ProviderResponse) { content.WriteString(r.Content) })
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Errorf("requests = %d, want the hold then the answer", got)
+	}
+	if content.String() != "ok" {
+		t.Errorf("content = %q, want ok", content.String())
+	}
+	if elapsed := time.Since(start); elapsed < time.Second {
+		t.Errorf("waited %v, want the frame's delay honoured", elapsed)
+	}
+}
