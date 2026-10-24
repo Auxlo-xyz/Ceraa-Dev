@@ -47,6 +47,7 @@ func TestQoderModelMapping(t *testing.T) {
 		"Auto":           "auto",
 		"DeepSeek-Flash": "dfmodel",
 		"MiniMax-M3":     "mmodel",
+		"GLM-5.2":        "gm51model",
 		"qfmodel":        "qfmodel",
 	} {
 		info, ok := QoderModelFor(display)
@@ -617,5 +618,17 @@ func TestQoderTransportWaitsOutACapacityHold(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < time.Second {
 		t.Errorf("waited %v, want the frame's delay honoured", elapsed)
+	}
+}
+
+// The picker (QoderModels) and the transport directory (QoderModelTable) are
+// separate lists, so a name added to one and not the other is selectable and
+// then refused before signing, which reads as "unknown model" for a model the
+// menu just offered.
+func TestEveryQoderPickerNameResolvesToAKey(t *testing.T) {
+	for _, name := range QoderModels {
+		if _, ok := QoderModelFor(name); !ok {
+			t.Errorf("picker offers %q but the transport directory has no entry for it", name)
+		}
 	}
 }
