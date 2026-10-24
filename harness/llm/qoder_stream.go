@@ -560,7 +560,18 @@ func qoderPayloadFromRequest(req StreamRequest, info QoderModel) map[string]any 
 			}
 			continue
 		}
-		if item.Kind == "reasoning" || strings.TrimSpace(item.Reason) != "" {
+		if item.Kind == "reasoning" {
+			// A standalone reasoning carrier has nothing else to send, so it is
+			// the only item this endpoint drops. The history's Message has no
+			// reasoning field, so a message that merely carries one keeps its
+			// text and calls and the reasoning is simply not encoded.
+			//
+			// Skipping every item with a non-empty Reason dropped real turns:
+			// once reasoning replay was wired into the builder, an assistant
+			// tool call arrived with its reasoning attached, vanished here, and
+			// left its tool result with no call to answer. The host refuses that
+			// history with a bare "Error in upstream response" and names nothing,
+			// so every tool-using Qoder session failed on its second turn.
 			continue
 		}
 		switch {

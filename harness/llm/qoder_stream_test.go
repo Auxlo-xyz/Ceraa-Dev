@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -473,5 +474,61 @@ func TestQoderTransportDoesNotRetryACutAfterVisibleText(t *testing.T) {
 	}
 	if content.String() != "partial" {
 		t.Errorf("content = %q, want the partial text preserved", content.String())
+	}
+}
+
+// A message that carries reasoning is not a reasoning item. It used to be
+// dropped whole, which removed an assistant tool call and left its result
+// orphaned in the history; the host answers that with "Error in upstream
+// response" and fails every tool-using turn after the first.
+func TestQoderPayloadKeepsMessagesThatCarryReasoning(t *testing.T) {
+	info, ok := QoderModelFor("DeepSeek-Flash")
+	if !ok {
+		t.Fatal("no DeepSeek-Flash model entry")
+	}
+	payload := qoderPayloadFromRequest(StreamRequest{Messages: []Item{
+		{Kind: "text", Role: RoleSystem, Text: "you are a test"},
+		{Kind: "text", Role: RoleUser, Text: "run echo hi"},
+		{Kind: "tool_call", Role: RoleAssistant, CallID: "call-1", Name: "bash", Args: `{"command":"echo hi"}`, Reason: "Run the command."},
+		{Kind: "text", Role: RoleTool, CallID: "call-1", Name: "bash", Output: "hi"},
+		{Kind: "reasoning", Role: RoleAssistant, Reason: "standalone thought"},
+		{Kind: "text", Role: RoleAssistant, Text: "done", Reason: "Explain the result."},
+		{Kind: "text", Role: RoleUser, Text: "thanks"},
+	}}, info)
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var body struct {
+		Messages []struct {
+			Role       string          `json:"role"`
+			Content    json.RawMessage `json:"content"`
+			ToolCallID string          `json:"tool_call_id"`
+			ToolCalls  []struct {
+				ID string `json:"id"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode payload: %v\n%s", err, raw)
+	}
+	history := body.Messages
+	// The two users are the opening turn and the closing one; the standalone
+	// reasoning item is the only thing dropped.
+	if len(history) != 5 {
+		t.Fatalf("history has %d entries, want 5: user, assistant call, tool result, assistant text, user\n%s", len(history), raw)
+	}
+	if history[0].Role != "user" || history[4].Role != "user" {
+		t.Errorf("user turns missing: %+v", history)
+	}
+	if len(history[1].ToolCalls) != 1 || history[1].ToolCalls[0].ID != "call-1" {
+		t.Errorf("assistant tool call missing from history: %+v", history[1])
+	}
+	if history[2].Role != "tool" || history[2].ToolCallID != "call-1" {
+		t.Errorf("tool result lost its call: %+v", history[2])
+	}
+	if history[3].Role != "assistant" || !strings.Contains(string(history[3].Content), "done") {
+		t.Errorf("assistant text missing from history: %+v", history[3])
 	}
 }
