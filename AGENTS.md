@@ -1324,6 +1324,19 @@ Traps, on purpose:
 - **Never run `go mod vendor` again.** With no `replace` it re-vendors from
   the upstream module cache and silently overwrites the trimmed fork with
   upstream v0.163.0. Refreshing the fork is a manual operation.
+- The `telegram/uploader` and `telegram/uploader/source` packages were added
+  to `vendor/` by hand on 2026-10-28 (copied from the fork checkout, wired
+  into `vendor/modules.txt` next to `telegram/downloader`); the send path in
+  `internal/telegram/mtproto_upload.go` needs them for files past the Bot API
+  send cap. Upstream modules.txt never carried them either, so a re-vendor
+  loses them the same way it loses the trim.
+- The trim schema keeps `caption:flags.1?string` on `inputMediaUploadedDocument`
+  (restored 2026-10-28): the send path sets the caption on the uploaded media.
+  `deep_trim.py` would drop it again on a fresh trim, so a re-trim must either
+  keep the field or be rerun with the send path's field use in its keep set.
+ With no `replace` it re-vendors from
+  the upstream module cache and silently overwrites the trimmed fork with
+  upstream v0.163.0. Refreshing the fork is a manual operation.
 - The regeneration inputs live in `third_party/gotd-schema/`:
   `telegram-trim.tl` (the schema actually compiled into `vendor/`) and
   `deep_trim.py` (the trimmer that produced it from upstream v0.163.0's
