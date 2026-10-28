@@ -1286,3 +1286,48 @@ for **Auxlo XYZ UGC**, a different product. Those rules do not apply here.
 - Go only, no TypeScript
 - Async-first coordinator with concurrent tool dispatch
 - Web tools (webfetch, websearch) via Exa/Parallel MCP
+
+## Release size cap
+
+The Ceraa binary must stay under **50 MB** on a deploy box and as an uploaded
+artifact. Every release ships **two variants per target**: the unpacked build
+under the plain name, and a UPX-packed copy under a `.upx` suffix, so
+consumers pick what they prefer. Deploys on size-capped boxes use the packed
+one: unpacked binaries measure ~56 MB, packed ones ~16 MB (measured
+2026-10-27). The unpacked Linux binaries exceed the cap by themselves; they
+ship for users who want them, not for capped deploys.
+
+`scripts/release.sh` packs every target it can and ships the rest unpacked
+only. UPX does not support Mach-O, so the darwin targets have no `.upx`
+variant; do not ship `--force-macos` output, it cannot be verified to run.
+The script fails hard when `upx` is not on PATH, because packed variants are
+default deliverables, not a fallback.
+
+UPX tradeoffs, accepted on purpose: the packed binary unpacks in memory at
+launch (slightly slower start, the same resident footprint after warm-up),
+and some antivirus scanners flag UPX-packed Go binaries. That is why the
+unpacked variant stays on offer beside it.
+
+`upx` is not installed system-wide on the deploy box; the release script
+needs it on PATH for the packed variants.
+
+## Vendored gotd fork
+
+`vendor/github.com/gotd/td` is **not** upstream gotd: it is the locally
+trimmed fork whose MTProto schema (`_schema/telegram.tl`) was deep-trimmed on
+2026-10-27 to cut the release binary from ~63 MB to ~56 MB (see "Release size
+cap"). `go.mod` carries a plain `require github.com/gotd/td v0.163.0` with no
+`replace`; builds resolve to `vendor/`.
+
+Traps, on purpose:
+
+- **Never run `go mod vendor` again.** With no `replace` it re-vendors from
+  the upstream module cache and silently overwrites the trimmed fork with
+  upstream v0.163.0. Refreshing the fork is a manual operation.
+- The regeneration inputs live in `third_party/gotd-schema/`:
+  `telegram-trim.tl` (the schema actually compiled into `vendor/`) and
+  `deep_trim.py` (the trimmer that produced it from upstream v0.163.0's
+  schema). The generator (`gotdgen --mapping --slices --updates-classifier`)
+  lives in the local fork checkout at `/workspace/development/gotd`; if that
+  checkout disappears, clone upstream gotd at v0.163.0, run the trimmer, and
+  regenerate.
