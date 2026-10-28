@@ -1330,10 +1330,16 @@ Traps, on purpose:
   `internal/telegram/mtproto_upload.go` needs them for files past the Bot API
   send cap. Upstream modules.txt never carried them either, so a re-vendor
   loses them the same way it loses the trim.
-- The trim schema keeps `caption:flags.1?string` on `inputMediaUploadedDocument`
-  (restored 2026-10-28): the send path sets the caption on the uploaded media.
-  `deep_trim.py` would drop it again on a fresh trim, so a re-trim must either
-  keep the field or be rerun with the send path's field use in its keep set.
+- `inputMediaUploadedDocument#37c9330` carries **no caption field**. A
+  hand-inserted `caption:flags.1?string` (removed 2026-10-28) corrupted every
+  captioned send: it shared flag bit 1 with `ttl_seconds`, so the encoder
+  wrote a string where the server reads an int and sendMedia died with
+  INPUT_FETCH_ERROR. Captions ride `messages.sendMedia`'s required
+  `message:string` instead; `deep_trim.py` omitting the field is correct.
+- Big uploads must use 512 KB parts (`WithPartSize(512 << 10)` in the send
+  path): the uploader's default 128 KB parts pass on files up to ~30 MB but a
+  60 MB file at 480 parts was rejected with INPUT_FETCH_ERROR on every retry,
+  while the same file at 120 x 512 KB parts sent.
  With no `replace` it re-vendors from
   the upstream module cache and silently overwrites the trimmed fork with
   upstream v0.163.0. Refreshing the fork is a manual operation.

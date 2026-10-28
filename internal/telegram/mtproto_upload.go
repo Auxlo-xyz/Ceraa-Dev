@@ -80,7 +80,15 @@ func mtprotoUpload(token string, chatID int64, path, name, caption string) error
 		if err != nil {
 			return err
 		}
-		uploaded, err := uploader.NewUploader(api).Upload(
+		// Part size 512 KB is deliberate. The uploader's default 128 KB
+		// parts pass the small-part count, but the server refuses a send
+		// whose upload used enough of them: a 60 MB file split into 480
+		// parts died on sendMedia with INPUT_FETCH_ERROR on every retry,
+		// while the same file at 120 x 512 KB parts and a 30 MB file at
+		// 240 x 128 KB parts both sent. 512 KB is the API's documented
+		// maximum, keeps the part count low, and still fits the 2000 MB
+		// bot ceiling at exactly 4000 parts.
+		uploaded, err := uploader.NewUploader(api).WithPartSize(512 << 10).Upload(
 			ctx, uploader.NewUpload(name, file, info.Size()),
 		)
 		if err != nil {
@@ -90,12 +98,14 @@ func mtprotoUpload(token string, chatID int64, path, name, caption string) error
 		if err != nil {
 			return fmt.Errorf("random id: %w", err)
 		}
-		// The caption rides on the media, not the request: sendMedia takes
-		// its message text from the input media's caption field.
+		// The caption rides on the request's message field, not the media:
+		// at this layer inputMediaUploadedDocument#37c9330 carries no
+		// caption field at all, and a hand-added one serialized as an
+		// extra string under the ttl_seconds flag bit, which the server
+		// rejected with INPUT_FETCH_ERROR on every captioned send.
 		media := &tg.InputMediaUploadedDocument{
 			File:     uploaded,
 			MimeType: mtprotoMimeType(path),
-			Caption:  truncateForTelegram(caption),
 			Attributes: []tg.DocumentAttributeClass{
 				&tg.DocumentAttributeFilename{FileName: name},
 			},
@@ -103,6 +113,7 @@ func mtprotoUpload(token string, chatID int64, path, name, caption string) error
 		_, err = api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
 			Peer:     peer,
 			Media:    media,
+			Message:  truncateForTelegram(caption),
 			RandomID: randomID,
 		})
 		if err != nil {
