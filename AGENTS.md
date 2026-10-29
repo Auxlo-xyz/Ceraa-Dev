@@ -1313,6 +1313,9 @@ needs it on PATH for the packed variants.
 
 ## Release distribution: the gl.auxlo.xyz relay
 
+Status 2026-10-29: the gl-relay worker was deleted the same day, at Trey's request. He does not want extra dependencies or subdomains on his Cloudflare zone (usage burn rate), and deploy-time decisions about his account go to him first. The section below is kept for reference only until the release upload route is re-chosen.
+
+
 Releases are never built or uploaded by GitLab CI (the 400 CI minutes per
 month would not survive it). Everything release-side happens on this box:
 
