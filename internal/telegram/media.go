@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -58,6 +59,19 @@ func (s *telegramMediaSender) SendMedia(ctx context.Context, path, caption strin
 	field, ok := mediaUploadField[method]
 	if !ok {
 		return "", fmt.Errorf("unsupported media method %q", method)
+	}
+
+	// Files past the Bot API send cap go out over MTProto, the mirror of
+	// the download path in mtproto.go: the raw API carries no such limit.
+	if info, statErr := file.Stat(); statErr == nil && info.Size() > botAPISendLimit {
+		if err := mtprotoUpload(s.token, s.chatID, path, filepath.Base(path), caption); err == nil {
+			return fmt.Sprintf("sent %s to the user", filepath.Base(path)), nil
+		} else if !errors.Is(err, errMTProtoUnavailable) {
+			return "", fmt.Errorf("send %s: %w", filepath.Base(path), err)
+		}
+		// No application credential: the Bot API path below runs and
+		// reports Telegram's own too-big error, the same trade the
+		// download path makes.
 	}
 
 	var body bytes.Buffer
