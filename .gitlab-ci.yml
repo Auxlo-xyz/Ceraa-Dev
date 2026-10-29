@@ -96,7 +96,7 @@ artifacts:
     # this job happens to read.
     - |
       set -euo pipefail
-      want="LICENSE NOTICE SHA256SUMS ceraa-darwin-amd64 ceraa-darwin-arm64 ceraa-linux-amd64 ceraa-linux-arm64"
+      want="LICENSE NOTICE SHA256SUMS ceraa-darwin-amd64 ceraa-darwin-arm64 ceraa-linux-amd64 ceraa-linux-amd64.upx ceraa-linux-arm64 ceraa-linux-arm64.upx"
       got=$(cd out && ls -1 | sort | tr '\n' ' ' | sed 's/ $//')
       echo "expected: $want"
       echo "present:  $got"
@@ -140,24 +140,24 @@ artifacts:
     - |
       set -euo pipefail
       python3 - "${CI_COMMIT_TAG#v}" <<'PY'
-import struct, sys
-version = sys.argv[1].encode()
-want = {"ceraa-darwin-amd64": 0x01000007, "ceraa-darwin-arm64": 0x0100000C}
-names = {0x01000007: "x86_64", 0x0100000C: "arm64"}
-bad = 0
-for name, cpu in want.items():
-    blob = open("out/" + name, "rb").read()
-    magic, cputype = struct.unpack("<II", blob[:8])
-    if magic != 0xFEEDFACF:
-        print(f"{name} is not a 64-bit Mach-O")
-        bad += 1
-    elif cputype != cpu:
-        print(f"{name} is {names.get(cputype, hex(cputype))}, want {names[cpu]}")
-        bad += 1
-    elif version not in blob:
-        print(f"{name} does not carry version {version.decode()}")
-        bad += 1
-    else:
-        print(f"{name}: Mach-O {names[cpu]}, carries {version.decode()}")
-sys.exit(1 if bad else 0)
-PY
+      import struct, sys
+      version = sys.argv[1].encode()
+      want = {"ceraa-darwin-amd64": 0x01000007, "ceraa-darwin-arm64": 0x0100000C}
+      names = {0x01000007: "x86_64", 0x0100000C: "arm64"}
+      bad = 0
+      for name, cpu in want.items():
+          blob = open("out/" + name, "rb").read()
+          magic, cputype = struct.unpack("<II", blob[:8])
+          if magic != 0xFEEDFACF:
+              print(f"{name} is not a 64-bit Mach-O")
+              bad += 1
+          elif cputype != cpu:
+              print(f"{name} is {names.get(cputype, hex(cputype))}, want {names[cpu]}")
+              bad += 1
+          elif version not in blob:
+              print(f"{name} does not carry version {version.decode()}")
+              bad += 1
+          else:
+              print(f"{name}: Mach-O {names[cpu]}, carries {version.decode()}")
+      sys.exit(1 if bad else 0)
+      PY
