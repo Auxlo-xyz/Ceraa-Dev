@@ -1311,6 +1311,37 @@ unpacked variant stays on offer beside it.
 `upx` is not installed system-wide on the deploy box; the release script
 needs it on PATH for the packed variants.
 
+## Release distribution: the gl.auxlo.xyz relay
+
+Releases are never built or uploaded by GitLab CI (the 400 CI minutes per
+month would not survive it). Everything release-side happens on this box:
+
+- `scripts/release.sh` builds and packs the binaries; see "Release size
+  cap" for the unpacked/UPX pairing.
+- Uploads go through the `gl-relay` Cloudflare Worker at
+  `https://gl.auxlo.xyz` (source: `scripts/gl-relay/`). It takes
+  `POST /upload/{version}/{filename}` two ways: multipart/form-data with a
+  single binary part named `file`, or `application/json`
+  `{"file_url": "<url>"}` which it streams from that URL. Either way it
+  PUTs the bytes to the GitLab generic package registry
+  (`/api/v4/projects/88247287/packages/generic/ceraa/{version}/{filename}`)
+  and forwards the caller's `PRIVATE-TOKEN` header, storing and logging
+  nothing. Deploy it with wrangler; `routes` in `wrangler.toml` attaches
+  the custom domain because workers.dev is disabled on this account.
+- The release object itself is created via the GitLab API
+  (`POST /projects/88247287/releases` with `tag_name`, `name`,
+  `description` and `assets.links`). Point the asset links at the `api/v4`
+  package URLs: the `/-/packages` UI URLs throw a Cloudflare challenge at
+  script-style clients, the `api/v4` ones serve curl and browsers alike,
+  and `internal/selfupdate` plus `install.sh` already use the `api/v4`
+  paths.
+- Anonymous downloads require the project's
+  `package_registry_access_level=enabled` (set 2026-10-29 together with
+  `releases_access_level` and `builds_access_level`).
+- Proven end to end on v1.0.1 (2026-10-29): nine assets uploaded, all
+  sha256-verified against the published `SHA256SUMS`, and
+  `releases/permalink/latest` resolving to the release.
+
 ## Vendored gotd fork
 
 `vendor/github.com/gotd/td` is **not** upstream gotd: it is the locally

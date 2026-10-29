@@ -1,0 +1,9 @@
+name = "gl-relay"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+
+# workers.dev is disabled on this account, so the relay answers on its own
+# hostname on the auxlo.xyz zone.
+routes = [
+  { pattern = "gl.auxlo.xyz", custom_domain = true }
+]
