@@ -10,10 +10,11 @@ secret.key
 secrets.json
 *.secret.key
 
-# Build/local artifacts
+# Build/local artifacts. bin/ is anchored to the repo root so it cannot
+# swallow vendored packages that have a bin directory (gotd/td/bin).
 dist/
 sessions/
-bin/
+/bin/
 .lock
 testdata-fuzz/
 
