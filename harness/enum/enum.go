@@ -46,7 +46,7 @@ const (
 
 // userAgent identifies these requests the way the probe identifies its own.
 // Traffic that lands in someone else's logs should be findable in them.
-var userAgent = "ceraa-recon/" + build.Version + " (+https://github.com/emperormk01/ceraa)"
+var userAgent = "ceraa-recon/" + build.Version + " (+https://gitlab.com/emperormk01/ceraa)"
 
 // Resolver is the DNS seam.
 //

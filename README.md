@@ -9,7 +9,7 @@ Async-first Go coding agent with a durable Telegram bridge.
 From a release binary (recommended):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Auxlo-xyz/ceraa/main/install.sh | sh
+curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
 ```
 
 This picks your platform, verifies the checksum, and installs `ceraa`. Then:
@@ -28,7 +28,7 @@ go build -o bin/ceraa .
 ```
 
 `ceraa update` moves an installed copy to a newer release. Releases live at
-`https://github.com/Auxlo-xyz/ceraa/releases` with SHA256SUMS beside every
+`https://gitlab.com/auxloxyz/ceraa/-/releases` with SHA256SUMS beside every
 binary.
 
 ## What it is
