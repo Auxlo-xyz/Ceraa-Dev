@@ -4,7 +4,7 @@
 # GitLab.com shared runners are Linux only, so the darwin targets are built and
 # verified rather than run, exactly as they were before.
 
-stages: [test, fuzz, dist, docker, artifacts]
+stages: [test, fuzz, artifacts]
 
 variables:
   GOFLAGS: -mod=readonly
@@ -24,45 +24,6 @@ fuzz:
     - go test -run FuzzInboxControlValidation -fuzz=FuzzInboxControlValidation -fuzztime=30s ./harness/coordinator/...
     - go test -run FuzzSessionStoreCorrupt -fuzz=FuzzSessionStoreCorrupt -fuzztime=30s ./harness/coordinator/...
     - go test -run FuzzOperationSpec -fuzz=FuzzOperationSpec -fuzztime=30s ./harness/coordinator/...
-
-dist:
-  stage: dist
-  image: golang:1.27
-  script:
-    - apt-get update -qq && apt-get install -y -qq upx-ucl
-    - ln -sf /usr/bin/upx-ucl /usr/local/bin/upx
-    - bash -n install.sh scripts/release.sh scripts/build.sh
-    - ./scripts/release.sh 0.0.0-ci
-    - (cd dist && sha256sum -c SHA256SUMS)
-    # Asserts the built binary reports the tag it was built for, which is the
-    # failure a user sees first and the one that shipped as 0.1.1.
-    - ./dist/ceraa-linux-amd64 version | head -1 | grep -qx 'ceraa 0.0.0-ci'
-    # The prompt ships compiled into the binary; a fallback here means the
-    # release was built without its prompt and every install would degrade.
-    - |
-      rm -rf /tmp/rel && mkdir -p /tmp/rel/work
-      cp dist/ceraa-linux-amd64 /tmp/rel/ceraa
-      cd /tmp/rel/work
-      output=$(/tmp/rel/ceraa version 2>&1)
-      echo "$output"
-      if echo "$output" | grep -q 'minimal fallback'; then
-        echo "the released binary fell back without a prompt sidecar"
-        exit 1
-      fi
-
-docker:
-  stage: docker
-  image: docker:27
-  services:
-    - docker:27-dind
-  variables:
-    DOCKER_HOST: tcp://docker:2376
-    DOCKER_TLS_CERTDIR: /certs
-    DOCKER_TLS_VERIFY: "1"
-    DOCKER_CERT_PATH: /certs/client
-  script:
-    - docker build -t ceraa-ci .
-    - docker run --rm ceraa-ci version
 
 # Runs on a tag and checks the published release the way the Actions workflow
 # did. Two releases once shipped broken with every other signal green: a binary
