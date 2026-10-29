@@ -1,0 +1,163 @@
+# CI for ceraa on GitLab. The checks mirror what the Actions workflow carried:
+# build and test, fuzz smoke runs, a full release build verified down to install
+# and checksum, a Docker build, and release-artifact checks that run on a tag.
+# GitLab.com shared runners are Linux only, so the darwin targets are built and
+# verified rather than run, exactly as they were before.
+
+stages: [test, fuzz, dist, docker, artifacts]
+
+variables:
+  GOFLAGS: -mod=readonly
+
+test:
+  stage: test
+  image: golang:1.27
+  script:
+    - make build
+    - make check
+    - make test
+
+fuzz:
+  stage: fuzz
+  image: golang:1.27
+  script:
+    - go test -run FuzzInboxControlValidation -fuzz=FuzzInboxControlValidation -fuzztime=30s ./harness/coordinator/...
+    - go test -run FuzzSessionStoreCorrupt -fuzz=FuzzSessionStoreCorrupt -fuzztime=30s ./harness/coordinator/...
+    - go test -run FuzzOperationSpec -fuzz=FuzzOperationSpec -fuzztime=30s ./harness/coordinator/...
+
+dist:
+  stage: dist
+  image: golang:1.27
+  script:
+    - apt-get update -qq && apt-get install -y -qq upx-ucl
+    - ln -sf /usr/bin/upx-ucl /usr/local/bin/upx
+    - bash -n install.sh scripts/release.sh scripts/build.sh
+    - ./scripts/release.sh 0.0.0-ci
+    - (cd dist && sha256sum -c SHA256SUMS)
+    # Asserts the built binary reports the tag it was built for, which is the
+    # failure a user sees first and the one that shipped as 0.1.1.
+    - ./dist/ceraa-linux-amd64 version | head -1 | grep -qx 'ceraa 0.0.0-ci'
+    # The prompt ships compiled into the binary; a fallback here means the
+    # release was built without its prompt and every install would degrade.
+    - |
+      rm -rf /tmp/rel && mkdir -p /tmp/rel/work
+      cp dist/ceraa-linux-amd64 /tmp/rel/ceraa
+      cd /tmp/rel/work
+      output=$(/tmp/rel/ceraa version 2>&1)
+      echo "$output"
+      if echo "$output" | grep -q 'minimal fallback'; then
+        echo "the released binary fell back without a prompt sidecar"
+        exit 1
+      fi
+
+docker:
+  stage: docker
+  image: docker:27
+  services:
+    - docker:27-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: /certs/client
+  script:
+    - docker build -t ceraa-ci .
+    - docker run --rm ceraa-ci version
+
+# Runs on a tag and checks the published release the way the Actions workflow
+# did. Two releases once shipped broken with every other signal green: a binary
+# reporting a version the tag did not name, and a release missing its prompt.
+# Both were silent, so these assertions read the artifact's own output rather
+# than trusting a build that could have succeeded while the upload did not.
+# The release must already exist with its assets attached before the tag
+# pipeline runs; the release process publishes assets, then the release, then
+# pushes the tag this job reads.
+artifacts:
+  stage: artifacts
+  image: golang:1.27
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - apt-get update -qq && apt-get install -y -qq jq qemu-user-static
+    # Download every asset link the release carries.
+    - |
+      set -euo pipefail
+      mkdir -p out
+      curl -fsSL "https://gitlab.com/api/v4/projects/$CI_PROJECT_ID/releases/$CI_COMMIT_TAG" |
+        jq -r '.assets.links[].url' |
+        while IFS= read -r url; do
+          [ -n "$url" ] || continue
+          curl -fsSL --output-dir out -O "$url"
+        done
+        ls -l out
+    # Nothing else is ever attached: no source, no tarball of the tree, no
+    # prompt sidecar. A file outside this set means the distribution policy
+    # changed by accident, so assert the whole set rather than only the files
+    # this job happens to read.
+    - |
+      set -euo pipefail
+      want="LICENSE NOTICE SHA256SUMS ceraa-darwin-amd64 ceraa-darwin-arm64 ceraa-linux-amd64 ceraa-linux-arm64"
+      got=$(cd out && ls -1 | sort | tr '\n' ' ' | sed 's/ $//')
+      echo "expected: $want"
+      echo "present:  $got"
+      if [ "$got" != "$want" ]; then
+        echo "the attached assets are not the documented set"
+        exit 1
+      fi
+    # SHA256SUMS covers the four binaries plus LICENSE and NOTICE: six entries,
+    # and it does not list itself. The count is asserted too, because a run
+    # that verified no files is green and means nothing.
+    - |
+      set -euo pipefail
+      cd out
+      checked=$(sha256sum -c SHA256SUMS | grep -c ': OK$' || true)
+      echo "verified $checked file(s)"
+      if [ "$checked" -lt 6 ]; then
+        echo "SHA256SUMS verified $checked of 6 files"
+        exit 1
+      fi
+    # A CGO_ENABLED=0 Go binary is static and runs as-is, so the second Linux
+    # build runs under qemu. This is the version line, not a search for a
+    # string that happens to be in the file.
+    - |
+      set -euo pipefail
+      tag="$CI_COMMIT_TAG"
+      want="ceraa ${tag#v}"
+      chmod +x out/ceraa-linux-amd64 out/ceraa-linux-arm64
+      for entry in "ceraa-linux-amd64:" "ceraa-linux-arm64:qemu-aarch64-static"; do
+        bin="${entry%%:*}"
+        runner="${entry#*:}"
+        got=$($runner "./out/$bin" version 2>/dev/null | head -1)
+        echo "$bin says: $got"
+        if [ "$got" != "$want" ]; then
+          echo "$bin reports '$got' but the tag says '$want'"
+          exit 1
+        fi
+      done
+    # Neither Darwin binary can execute on a Linux runner, so these two are
+    # checked rather than run: the CPU type in the Mach-O header, and the
+    # version the linker injected. Say checked, not tested.
+    - |
+      set -euo pipefail
+      python3 - "${CI_COMMIT_TAG#v}" <<'PY'
+import struct, sys
+version = sys.argv[1].encode()
+want = {"ceraa-darwin-amd64": 0x01000007, "ceraa-darwin-arm64": 0x0100000C}
+names = {0x01000007: "x86_64", 0x0100000C: "arm64"}
+bad = 0
+for name, cpu in want.items():
+    blob = open("out/" + name, "rb").read()
+    magic, cputype = struct.unpack("<II", blob[:8])
+    if magic != 0xFEEDFACF:
+        print(f"{name} is not a 64-bit Mach-O")
+        bad += 1
+    elif cputype != cpu:
+        print(f"{name} is {names.get(cputype, hex(cputype))}, want {names[cpu]}")
+        bad += 1
+    elif version not in blob:
+        print(f"{name} does not carry version {version.decode()}")
+        bad += 1
+    else:
+        print(f"{name}: Mach-O {names[cpu]}, carries {version.decode()}")
+sys.exit(1 if bad else 0)
+PY

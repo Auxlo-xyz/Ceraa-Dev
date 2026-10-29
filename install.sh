@@ -5,8 +5,8 @@
 # embedded, so installation does not need source or sidecar assets.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/Auxlo-xyz/ceraa/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/Auxlo-xyz/ceraa/main/install.sh | sh -s -- --version v0.2.0
+#   curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
+#   curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh -s -- --version v0.2.0
 #
 # Options, passed after `--`:
 #   --version VERSION   release tag to install (default: the latest release)
@@ -14,7 +14,8 @@
 #   --verify-only       check the download and checksum, then stop
 set -eu
 
-REPO="Auxlo-xyz/ceraa"
+# REPO is the GitLab project path, percent-encoded as the API asks for it.
+REPO="auxloxyz%2Fceraa"
 VERSION=""
 INSTALL_DIR=""
 VERIFY_ONLY=0
@@ -59,20 +60,20 @@ asset="ceraa-$os-$arch"
 # Resolve the release. The API is used rather than the /releases/latest redirect so
 # a wrong tag produces a clear message instead of an HTML page.
 if [ -z "$VERSION" ]; then
-  api="https://api.github.com/repos/$REPO/releases/latest"
+  api="https://gitlab.com/api/v4/projects/$REPO/releases/permalink/latest"
   info "resolving the latest release"
   body="$(curl -fsSL "$api")" || die "could not reach $api"
   VERSION="$(printf '%s' "$body" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-  [ -n "$VERSION" ] || die "could not read a tag_name from the GitHub API response"
+  [ -n "$VERSION" ] || die "could not read a tag_name from the GitLab API response"
 else
-  api="https://api.github.com/repos/$REPO/releases/tags/$VERSION"
+  api="https://gitlab.com/api/v4/projects/$REPO/releases/$VERSION"
 fi
 info "installing $VERSION ($asset)"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-base="https://github.com/$REPO/releases/download/$VERSION"
+base="https://gitlab.com/api/v4/projects/$REPO/packages/generic/ceraa/$VERSION"
 info "downloading"
 curl -fsSL -o "$tmp/$asset" "$base/$asset" || die "download failed: $base/$asset"
 curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "download failed: $base/SHA256SUMS"

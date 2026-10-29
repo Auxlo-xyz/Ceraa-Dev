@@ -64,7 +64,7 @@ const (
 //
 // It is a var because the version is injected at link time, and a const
 // would have frozen the development version into every release.
-var defaultProbeUserAgent = "ceraa-recon/" + build.Version + " (+https://github.com/emperormk01/ceraa)"
+var defaultProbeUserAgent = "ceraa-recon/" + build.Version + " (+https://gitlab.com/emperormk01/ceraa)"
 
 // probeClient is the client every probe dial goes through. nil means the
 // guarded fleet client, whose transport enforces the netguard address rules

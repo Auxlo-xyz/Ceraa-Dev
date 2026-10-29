@@ -3,8 +3,8 @@
 ## Module
 
 - Module name: `ceraa` (short, no `github.com/...` prefix)
-- Internal imports use `ceraa/internal/...`, not `github.com/emperormk01/ceraa/...`
-- Keep GitHub path only in README clone URL, not in Go imports
+- Internal imports use `ceraa/internal/...`, not `gitlab.com/emperormk01/ceraa/...`
+- Keep the GitLab path only in the README clone URL, not in Go imports
 - `CERAA_*` is the only supported env prefix, `~/.config/ceraa` the only data
   directory, and `ceraa` the only name anywhere. There is no compatibility
   shim for any earlier name.
@@ -88,9 +88,9 @@
 ### Distribution policy — read before any release
 
 - **Ceraa is not open source. The source stays private, permanently.**
-  `emperormk01/ceraa` holds the source and is never published. The only thing
-  that leaves this machine is the set of built release artifacts, and they go to
-  **Auxlo-xyz/ceraa**. Never publish source, never make the source repo public,
+  `emperormk01/ceraa` on GitLab holds the source and is never published. The only
+  thing that leaves this machine is the set of built release artifacts, and they
+  go to **auxloxyz/ceraa** on GitLab. Never publish source, never make the source repo public,
   and never attach source, a tarball of the tree, or a diff to a release.
 - **Markdown files go to the private repo only.** No `*.md` file is ever
   pushed to Auxlo-xyz/ceraa: not AGENTS.md, not docs, not READMEs. The public

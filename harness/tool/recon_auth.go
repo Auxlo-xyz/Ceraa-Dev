@@ -71,7 +71,7 @@ var authSessionDir = filepath.Join(paths.DataDir(), "recon", "sessions")
 // authUserAgent identifies the login to the target, the way the probe
 // identifies itself: traffic that reaches someone else's logs should be
 // findable in them.
-var authUserAgent = "ceraa-recon/" + build.Version + " (+https://github.com/emperormk01/ceraa)"
+var authUserAgent = "ceraa-recon/" + build.Version + " (+https://gitlab.com/emperormk01/ceraa)"
 
 // replayHeaders are the request headers worth keeping with a session.
 //
