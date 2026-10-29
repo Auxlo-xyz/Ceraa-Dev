@@ -947,7 +947,7 @@ func (c *Compactor) mergeTier(ctx context.Context, sess *sessionstore.Session, f
 // them from the head. The roll is therefore no longer a separate LLM call; it
 // rides the one summarise request and the one prefix rewrite the fold already
 // pays for.
-const MaxCheckpointChain = 6
+const MaxCheckpointChain = 4
 
 // consolidationClause is appended to the compaction instruction when the
 // storage prefix it is sent over stands over more checkpoints than
