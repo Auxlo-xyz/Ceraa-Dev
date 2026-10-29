@@ -44,15 +44,21 @@ import (
 )
 
 // Repo is the public binary distribution, and the only place a release exists.
-const Repo = "Auxlo-xyz/ceraa"
+// It is written as a GitLab project path with the slash percent-encoded, which
+// is how every GitLab API URL below asks for it.
+const Repo = "auxloxyz%2Fceraa"
 
 // The two endpoints, as vars rather than consts so a test can point them at a
 // local server. They are not settings: nothing in the product is configurable
 // about where a release comes from, because a tool that decides at runtime what
 // to download is a tool that can be made to download something else.
 var (
-	apiLatestURL    = "https://api.github.com/repos/" + Repo + "/releases/latest"
-	releaseDownload = "https://github.com/" + Repo + "/releases/download/"
+	// permalink/latest is GitLab's stable alias for the newest release.
+	apiLatestURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/permalink/latest"
+	// Release assets are published to the project's generic package registry,
+	// one package named ceraa per tag, and the release page links at these
+	// same URLs.
+	releaseDownload = "https://gitlab.com/api/v4/projects/" + Repo + "/packages/generic/ceraa/"
 )
 
 // fetchBudget bounds a whole update: the API call, the checksum file, the
@@ -103,10 +109,8 @@ func Latest(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Named, because the API answers a request it cannot identify with 403 and
-	// a bare Go user agent is not an identification.
+	// Named, so the request identifies itself in GitLab's access logs.
 	req.Header.Set("User-Agent", "ceraa/"+build.Version)
-	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("reach %s: %w", apiLatestURL, err)

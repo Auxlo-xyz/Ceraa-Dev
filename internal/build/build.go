@@ -17,7 +17,7 @@ const (
 
 	// Notice includes the required attribution. The complete license text is
 	// distributed separately in LICENSE and referenced by the CLI.
-	Notice = "Required Notice: Copyright " + Owner + " (https://github.com/emperormk01/ceraa)\nPolyForm Noncommercial License 1.0.0"
+	Notice = "Required Notice: Copyright " + Owner + " (https://gitlab.com/emperormk01/ceraa)\nPolyForm Noncommercial License 1.0.0"
 
 	// LicenseURL points at the terms.
 	LicenseURL = "See the LICENSE file distributed with this software."
