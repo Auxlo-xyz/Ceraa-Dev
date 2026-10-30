@@ -56,8 +56,8 @@ const Repo = "auxloxyz%2Fceraa"
 var (
 	// permalink/latest is GitLab's stable alias for the newest release.
 	apiLatestURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/permalink/latest"
-	// /releases/tag/<tag> is the same document pinned to one tag.
-	apiTagURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/tag/"
+	// /releases/<tag> is the same document pinned to one tag.
+	apiTagURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/"
 	// Release assets are attached to the release, and the release JSON above
 	// names each asset's URL. Older releases published their assets to the
 	// generic package registry, one package named ceraa per tag, so the
