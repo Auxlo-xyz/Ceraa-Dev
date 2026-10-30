@@ -243,7 +243,7 @@ func stubRelease(t *testing.T, tag string, files map[string][]byte) *httptest.Se
 	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, releaseDoc("http://"+r.Host+"/download/"+tag+"/"))
 	})
-	mux.HandleFunc("/tag/"+tag, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/releases/"+tag, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, releaseDoc("http://"+r.Host+"/download/"+tag+"/"))
 	})
 	for name, data := range files {
@@ -266,7 +266,7 @@ func stubRelease(t *testing.T, tag string, files map[string][]byte) *httptest.Se
 
 	oldLatest, oldTag, oldDownload := apiLatestURL, apiTagURL, releaseDownload
 	apiLatestURL = srv.URL + "/latest"
-	apiTagURL = srv.URL + "/tag/"
+	apiTagURL = srv.URL + "/releases/"
 	releaseDownload = srv.URL + "/download/"
 	t.Cleanup(func() {
 		apiLatestURL, apiTagURL, releaseDownload = oldLatest, oldTag, oldDownload
@@ -297,7 +297,7 @@ func stubReleaseNoLinks(t *testing.T, tag string, files map[string][]byte) {
 
 	oldLatest, oldTag, oldDownload := apiLatestURL, apiTagURL, releaseDownload
 	apiLatestURL = srv.URL + "/latest"
-	apiTagURL = srv.URL + "/tag/"
+	apiTagURL = srv.URL + "/releases/"
 	releaseDownload = srv.URL + "/download/"
 	t.Cleanup(func() {
 		apiLatestURL, apiTagURL, releaseDownload = oldLatest, oldTag, oldDownload
