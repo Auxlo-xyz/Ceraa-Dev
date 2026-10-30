@@ -139,6 +139,13 @@
   distribution, and never to the private source repo. `install.sh` and
   `ceraa update` both read `releases/latest` there, so a tag that was not
   published there is not a release as far as an installed copy is concerned.
+- Release assets are attached to the release itself: each file is uploaded
+  through the project uploads API (multipart, one file per call) and added to
+  the release as an asset link. `selfupdate` and `install.sh` resolve the
+  asset URLs from the release JSON and fall back to the generic package
+  registry path for a release that names no links. The registry upload route
+  left with the relay, so a release published without asset links is not
+  installable.
 - The local gate, in order, since no CI runs it:
   `git status` clean, then
   `go build -trimpath -o bin/ceraa .`, `go vet ./...`,
