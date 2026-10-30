@@ -13,7 +13,7 @@ secrets.json
 # Build/local artifacts
 dist/
 sessions/
-bin/
+/bin/
 .lock
 testdata-fuzz/
 
