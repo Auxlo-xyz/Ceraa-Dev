@@ -3,14 +3,9 @@ package whatsapp
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
-	"go.mau.fi/whatsmeow/store/sqlstore"
-
-	_ "modernc.org/sqlite"
 )
 
 // deviceOSName is what the phone lists under Linked devices. The library
@@ -19,25 +14,22 @@ import (
 const deviceOSName = "Ceraa"
 
 // openSession loads or creates the persisted device state and returns a
-// client for it. The store upgrades itself on open. Auto reconnect keeps
-// its default (on); nothing here changes it.
-func openSession(ctx context.Context, dbPath string) (*whatsmeow.Client, *sqlstore.Container, error) {
+// client for it. The session lives in a single bbolt file; see
+// boltstore.go. Auto reconnect keeps its default (on); nothing here
+// changes it.
+func openSession(ctx context.Context, dbPath string) (*whatsmeow.Client, *waStore, error) {
 	// The linked-device label is read from DeviceProps, which is a
 	// package-level default set before pairing, so a fresh link is
 	// registered as Ceraa instead of the library's own name.
 	store.SetOSInfo(deviceOSName, [3]uint32{1, 0, 0})
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
-		return nil, nil, fmt.Errorf("whatsapp: create session dir: %w", err)
-	}
-	dsn := "file:" + dbPath + "?_pragma=foreign_keys(1)"
-	container, err := sqlstore.New(ctx, "sqlite", dsn, nil)
+	w, err := openBoltStore(ctx, dbPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("whatsapp: open session store: %w", err)
+		return nil, nil, err
 	}
-	device, err := container.GetFirstDevice(ctx)
+	device, err := w.GetFirstDevice(ctx)
 	if err != nil {
-		_ = container.Close()
+		_ = w.Close()
 		return nil, nil, fmt.Errorf("whatsapp: load device: %w", err)
 	}
-	return whatsmeow.NewClient(device, nil), container, nil
+	return whatsmeow.NewClient(device, nil), w, nil
 }

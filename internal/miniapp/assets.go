@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+
+	"ceraa/internal/gzembed"
 )
 
 // The dashboard ships inside the binary. A staged copy next to the executable
@@ -19,8 +21,24 @@ import (
 // and one canonical copy beats two that drift. scripts/build.sh and
 // scripts/release.sh stage from this same path.
 //
-//go:embed assets/index.html assets/mascot.svg
-var embeddedAssets embed.FS
+//go:embed assets/index.html.gz assets/mascot.svg.gz
+var embeddedGz embed.FS
+
+// embeddedAssets is the shipped page, decompressed once at startup so the
+// first request never waits on a lazy read.
+var embeddedAssets = mustAssets()
+
+func mustAssets() map[string][]byte {
+	m := make(map[string][]byte, 2)
+	for _, name := range []string{"index.html", "mascot.svg"} {
+		gz, err := embeddedGz.ReadFile("assets/" + name + ".gz")
+		if err != nil {
+			panic("miniapp: missing embedded asset " + name + ": " + err.Error())
+		}
+		m[name] = gzembed.Decompress(gz)
+	}
+	return m
+}
 
 // embeddedAsset reads a shipped asset straight from the binary.
 func embeddedAsset(name string) ([]byte, string, bool) {
@@ -29,8 +47,8 @@ func embeddedAsset(name string) ([]byte, string, bool) {
 	default:
 		return nil, "", false
 	}
-	data, err := embeddedAssets.ReadFile("assets/" + name)
-	if err != nil {
+	data, ok := embeddedAssets[name]
+	if !ok {
 		return nil, "", false
 	}
 	ext := strings.ToLower(filepath.Ext(name))

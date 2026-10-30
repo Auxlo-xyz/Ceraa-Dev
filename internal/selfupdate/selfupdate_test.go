@@ -231,8 +231,20 @@ func stubRelease(t *testing.T, tag string, files map[string][]byte) *httptest.Se
 		t.Fatalf("assetName: %v", err)
 	}
 	mux := http.NewServeMux()
+	// releaseDoc is the document the real API serves: the tag plus the URL of
+	// every asset. The links point back at this same server.
+	releaseDoc := func(base string) string {
+		links := make([]string, 0, len(files))
+		for name := range files {
+			links = append(links, fmt.Sprintf(`{"name":%q,"url":%q}`, name, base+name))
+		}
+		return fmt.Sprintf(`{"tag_name":%q,"assets":{"links":[%s]}}`, tag, strings.Join(links, ","))
+	}
 	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"tag_name":%q}`, tag)
+		fmt.Fprint(w, releaseDoc("http://"+r.Host+"/download/"+tag+"/"))
+	})
+	mux.HandleFunc("/tag/"+tag, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, releaseDoc("http://"+r.Host+"/download/"+tag+"/"))
 	})
 	for name, data := range files {
 		if name == "SHA256SUMS" || name == asset {
@@ -252,14 +264,85 @@ func stubRelease(t *testing.T, tag string, files map[string][]byte) *httptest.Se
 	})
 	srv := httptest.NewServer(mux)
 
-	oldLatest, oldDownload := apiLatestURL, releaseDownload
+	oldLatest, oldTag, oldDownload := apiLatestURL, apiTagURL, releaseDownload
 	apiLatestURL = srv.URL + "/latest"
+	apiTagURL = srv.URL + "/tag/"
 	releaseDownload = srv.URL + "/download/"
 	t.Cleanup(func() {
-		apiLatestURL, releaseDownload = oldLatest, oldDownload
+		apiLatestURL, apiTagURL, releaseDownload = oldLatest, oldTag, oldDownload
 		srv.Close()
 	})
 	return srv
+}
+
+// stubReleaseNoLinks stands in for an older release that published its assets
+// to the package registry and carries no asset links at all.
+func stubReleaseNoLinks(t *testing.T, tag string, files map[string][]byte) {
+	t.Helper()
+	asset, err := assetName()
+	if err != nil {
+		t.Fatalf("assetName: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"tag_name":%q,"assets":{"links":[]}}`, tag)
+	})
+	mux.HandleFunc("/download/"+tag+"/"+asset, func(w http.ResponseWriter, r *http.Request) {
+		w.Write(files[asset])
+	})
+	mux.HandleFunc("/download/"+tag+"/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(files["SHA256SUMS"])
+	})
+	srv := httptest.NewServer(mux)
+
+	oldLatest, oldTag, oldDownload := apiLatestURL, apiTagURL, releaseDownload
+	apiLatestURL = srv.URL + "/latest"
+	apiTagURL = srv.URL + "/tag/"
+	releaseDownload = srv.URL + "/download/"
+	t.Cleanup(func() {
+		apiLatestURL, apiTagURL, releaseDownload = oldLatest, oldTag, oldDownload
+		srv.Close()
+	})
+}
+
+// A release that names no asset links is fetched from the package registry
+// path instead, which is where older releases published their assets.
+func TestApplyFallsBackToTheRegistryWhenTheReleaseNamesNoLinks(t *testing.T) {
+	_, target := stubTarget(t)
+	asset, _ := assetName()
+	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+	sums := []byte(releaseLine(asset, updated))
+	stubReleaseNoLinks(t, "v0.5.0", map[string][]byte{
+		asset:        updated,
+		"SHA256SUMS": sums,
+	})
+
+	if _, err := Apply(context.Background(), ""); err != nil {
+		t.Fatalf("Apply via the registry fallback: %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != string(updated) {
+		t.Fatalf("the binary was not replaced via the fallback: %v", err)
+	}
+}
+
+// A tag asked for by name is resolved from that tag's own release document,
+// not from the newest release.
+func TestApplyFollowsAnExplicitTag(t *testing.T) {
+	stubTarget(t)
+	asset, _ := assetName()
+	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+	stubRelease(t, "v0.5.0", map[string][]byte{
+		asset:        updated,
+		"SHA256SUMS": []byte(releaseLine(asset, updated)),
+	})
+
+	result, err := Apply(context.Background(), "v0.5.0")
+	if err != nil {
+		t.Fatalf("Apply with an explicit tag: %v", err)
+	}
+	if result.Tag != "v0.5.0" || !result.Replaced {
+		t.Errorf("Tag = %q, Replaced = %v", result.Tag, result.Replaced)
+	}
 }
 
 // stubTarget installs a scratch file as the thing that gets replaced. Without

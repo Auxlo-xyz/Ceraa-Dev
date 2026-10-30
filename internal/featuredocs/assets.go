@@ -7,13 +7,38 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+
+	"ceraa/internal/gzembed"
 )
 
-// Assets contains short feature-use guides shipped with the binary.
-// Development notes remain in the source repository and are not embedded.
+// Assets contains short feature-use guides shipped with the binary, gzipped
+// to keep the binary small and decompressed once at startup. Development
+// notes remain in the source repository and are not embedded.
 //
-//go:embed assets/*.md
-var Assets embed.FS
+//go:embed assets/*.md.gz
+var assetsGz embed.FS
+
+// Assets is the bundled guides, keyed by their shipped paths
+// ("assets/<guide>.md") so the walk and install paths are unchanged.
+var Assets fs.FS = mustDocs()
+
+func mustDocs() fs.FS {
+	entries, err := assetsGz.ReadDir("assets")
+	if err != nil {
+		panic("featuredocs: missing embedded guides: " + err.Error())
+	}
+	files := make(map[string][]byte, len(entries))
+	for _, entry := range entries {
+		name := strings.TrimSuffix(entry.Name(), ".gz")
+		gz, err := assetsGz.ReadFile("assets/" + entry.Name())
+		if err != nil {
+			panic("featuredocs: missing embedded guide " + entry.Name() + ": " + err.Error())
+		}
+		files["assets/"+name] = gzembed.Decompress(gz)
+	}
+	return gzembed.NewFS(files)
+}
 
 // Files returns the bundled feature guide names in stable order.
 func Files() ([]string, error) {
@@ -59,7 +84,7 @@ func Install(dir string) error {
 		return err
 	}
 	for _, name := range entries {
-		data, err := Assets.ReadFile(name)
+		data, err := fs.ReadFile(Assets, name)
 		if err != nil {
 			return err
 		}
