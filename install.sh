@@ -59,24 +59,41 @@ asset="ceraa-$os-$arch"
 
 # Resolve the release. The API is used rather than the /releases/latest redirect so
 # a wrong tag produces a clear message instead of an HTML page.
+# Resolve the release. The API is used rather than the /releases/latest redirect so
+# a wrong tag produces a clear message instead of an HTML page. The release JSON
+# is fetched in both cases: it names the tag when none was asked for, and it
+# carries the URLs the release's assets actually live at.
 if [ -z "$VERSION" ]; then
   api="https://gitlab.com/api/v4/projects/$REPO/releases/permalink/latest"
   info "resolving the latest release"
-  body="$(curl -fsSL "$api")" || die "could not reach $api"
-  VERSION="$(printf '%s' "$body" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-  [ -n "$VERSION" ] || die "could not read a tag_name from the GitLab API response"
 else
   api="https://gitlab.com/api/v4/projects/$REPO/releases/$VERSION"
+fi
+body="$(curl -fsSL "$api")" || die "could not reach $api"
+if [ -z "$VERSION" ]; then
+  VERSION="$(printf '%s' "$body" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$VERSION" ] || die "could not read a tag_name from the GitLab API response"
 fi
 info "installing $VERSION ($asset)"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
+# The release's own asset links are where the bytes live; the package registry
+# path stays as the fallback for a release that names no links.
 base="https://gitlab.com/api/v4/projects/$REPO/packages/generic/ceraa/$VERSION"
+link_url() {
+  _rest="${body#*\"name\":\"$1\",\"url\":\"\"}"
+  [ "$_rest" = "$body" ] && return 1
+  printf '%s' "${_rest%%\"*}"
+}
+sums_url="$(link_url SHA256SUMS)"
+asset_url="$(link_url "$asset")"
+[ -n "$sums_url" ] || sums_url="$base/SHA256SUMS"
+[ -n "$asset_url" ] || asset_url="$base/$asset"
 info "downloading"
-curl -fsSL -o "$tmp/$asset" "$base/$asset" || die "download failed: $base/$asset"
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "download failed: $base/SHA256SUMS"
+curl -fsSL -o "$tmp/$asset" "$asset_url" || die "download failed: $asset_url"
+curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url" || die "download failed: $sums_url"
 # Match by suffix and not by prefix: a substring match would also accept
 # "ceraa-linux-amd64-notreally".
 info "verifying checksum"

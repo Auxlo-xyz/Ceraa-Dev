@@ -19,10 +19,33 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"ceraa/internal/gzembed"
 )
 
-//go:embed templates/*.yaml
-var embeddedTemplates embed.FS
+//go:embed templates/*.yaml.gz
+var templatesGz embed.FS
+
+// embeddedTemplates is the shipped template set, decompressed once at
+// startup so a first scan never waits on a lazy read.
+var embeddedTemplates fs.FS = mustTemplates()
+
+func mustTemplates() fs.FS {
+	entries, err := templatesGz.ReadDir("templates")
+	if err != nil {
+		panic("nuclei: missing embedded templates: " + err.Error())
+	}
+	files := make(map[string][]byte, len(entries))
+	for _, entry := range entries {
+		name := strings.TrimSuffix(entry.Name(), ".gz")
+		gz, err := templatesGz.ReadFile("templates/" + entry.Name())
+		if err != nil {
+			panic("nuclei: missing embedded template " + entry.Name() + ": " + err.Error())
+		}
+		files["templates/"+name] = gzembed.Decompress(gz)
+	}
+	return gzembed.NewFS(files)
+}
 
 // Load reads templates from a directory (recursively, .yaml and .yml) or a
 // single file.
@@ -106,7 +129,7 @@ func LoadEmbedded() ([]Template, []error) {
 			continue
 		}
 		name := "templates/" + entry.Name()
-		data, err := embeddedTemplates.ReadFile(name)
+		data, err := fs.ReadFile(embeddedTemplates, name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the embedded template %s could not be read: %w", name, err))
 			continue

@@ -3,9 +3,10 @@
 //
 // The public repository carries no source, so an installed copy cannot build
 // itself a new version and cannot ask a build system for one. The only two
-// things that exist are the release API, which names the tag, and the release
-// download, which serves the bytes plus the SHA256SUMS that say which bytes
-// were published. install.sh performs the same three steps in shell; this
+// things that exist are the release API, which names the tag and carries the
+// URLs its assets live at, and those assets, the binaries plus the SHA256SUMS
+// that say which bytes were published. install.sh performs the same three
+// steps in shell; this
 // package exists because the shell script installs a copy the running process
 // does not have yet, and this one replaces the copy that is running.
 //
@@ -55,9 +56,12 @@ const Repo = "auxloxyz%2Fceraa"
 var (
 	// permalink/latest is GitLab's stable alias for the newest release.
 	apiLatestURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/permalink/latest"
-	// Release assets are published to the project's generic package registry,
-	// one package named ceraa per tag, and the release page links at these
-	// same URLs.
+	// /releases/tag/<tag> is the same document pinned to one tag.
+	apiTagURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/tag/"
+	// Release assets are attached to the release, and the release JSON above
+	// names each asset's URL. Older releases published their assets to the
+	// generic package registry, one package named ceraa per tag, so the
+	// registry path stays as the fallback for a release that names no links.
 	releaseDownload = "https://gitlab.com/api/v4/projects/" + Repo + "/packages/generic/ceraa/"
 )
 
@@ -147,6 +151,49 @@ func Check(ctx context.Context) (Status, error) {
 	return status, nil
 }
 
+// fetchRelease reads one release document: the tag it names and the URLs its
+// assets live at. An empty tag asks for the newest release; a named tag asks
+// for that one.
+func fetchRelease(ctx context.Context, tag string) (string, map[string]string, error) {
+	url := apiLatestURL
+	if tag != "" {
+		url = apiTagURL + tag
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	// Named, so the request identifies itself in GitLab's access logs.
+	req.Header.Set("User-Agent", "ceraa/"+build.Version)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", nil, fmt.Errorf("reach %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, fmt.Errorf("release: HTTP %d from the release API", resp.StatusCode)
+	}
+	var body struct {
+		TagName string `json:"tag_name"`
+		Assets  struct {
+			Links []struct {
+				Name string `json:"name"`
+				URL  string `json:"url"`
+			} `json:"links"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSumsBytes)).Decode(&body); err != nil {
+		return "", nil, fmt.Errorf("read the release API response: %w", err)
+	}
+	links := make(map[string]string, 2)
+	for _, link := range body.Assets.Links {
+		if link.Name != "" && link.URL != "" {
+			links[link.Name] = link.URL
+		}
+	}
+	return strings.TrimSpace(body.TagName), links, nil
+}
+
 // Apply fetches tag (the newest release when empty), verifies it, checks that
 // the candidate actually runs and reports the version the tag names, and only
 // then renames it over the running binary.
@@ -164,10 +211,15 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	if tag == "" {
-		if tag, err = Latest(ctx); err != nil {
+	var links map[string]string
+	if tag != "" {
+		if tag, err = normalizeTag(tag); err != nil {
 			return result, err
 		}
+	}
+	tag, links, err = fetchRelease(ctx, tag)
+	if err != nil {
+		return result, err
 	}
 	if tag, err = normalizeTag(tag); err != nil {
 		return result, err
@@ -180,12 +232,23 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	}
 	result.Binary = target
 
+	// Assets ride the release's own links when the release names them; a
+	// release that names none falls back to the package registry path, where
+	// older releases published their assets.
 	base := releaseDownload + tag
-	sums, err := fetch(ctx, base+"/SHA256SUMS", maxSumsBytes)
+	sumsURL := links["SHA256SUMS"]
+	if sumsURL == "" {
+		sumsURL = base + "/SHA256SUMS"
+	}
+	assetURL := links[asset]
+	if assetURL == "" {
+		assetURL = base + "/" + asset
+	}
+	sums, err := fetch(ctx, sumsURL, maxSumsBytes)
 	if err != nil {
 		return result, err
 	}
-	binary, err := fetch(ctx, base+"/"+asset, maxBinaryBytes)
+	binary, err := fetch(ctx, assetURL, maxBinaryBytes)
 	if err != nil {
 		return result, err
 	}
