@@ -83,7 +83,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # path stays as the fallback for a release that names no links.
 base="https://gitlab.com/api/v4/projects/$REPO/packages/generic/ceraa/$VERSION"
 link_url() {
-  _rest="${body#*\"name\":\"$1\",\"url\":\"\"}"
+  _rest="${body#*\"name\":\"$1\",\"url\":\"}"
   [ "$_rest" = "$body" ] && return 1
   printf '%s' "${_rest%%\"*}"
 }
