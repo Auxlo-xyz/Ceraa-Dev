@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"mime"
 	"os"
-	"strings"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -88,7 +88,7 @@ func mtprotoUpload(token string, chatID int64, path, name, caption string) error
 		// 240 x 128 KB parts both sent. 512 KB is the API's documented
 		// maximum, keeps the part count low, and still fits the 2000 MB
 		// bot ceiling at exactly 4000 parts.
-		uploaded, err := uploader.NewUploader(api).WithPartSize(512 << 10).Upload(
+		uploaded, err := uploader.NewUploader(api).WithPartSize(512<<10).Upload(
 			ctx, uploader.NewUpload(name, file, info.Size()),
 		)
 		if err != nil {

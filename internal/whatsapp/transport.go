@@ -10,7 +10,6 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -94,7 +93,7 @@ type dispatchItem struct {
 type ChatTransport struct {
 	cfg       Config
 	client    *whatsmeow.Client
-	container *sqlstore.Container
+	container *waStore
 	incoming  chan InboundMessage
 	// dispatch is the ordered pipeline between the event handler and the
 	// incoming queue. See runDispatch.

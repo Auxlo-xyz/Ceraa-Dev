@@ -1,6 +1,7 @@
 package featuredocs
 
 import (
+	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestFeatureGuidesAreEmbedded(t *testing.T) {
 		t.Fatalf("embedded guides = %v, want %v", got, want)
 	}
 	for _, name := range want {
-		data, err := Assets.ReadFile(name)
+		data, err := fs.ReadFile(Assets, name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -32,14 +33,14 @@ func TestFeatureGuidesAreEmbedded(t *testing.T) {
 			t.Fatalf("embedded guide %q is empty", name)
 		}
 	}
-	miniapp, err := Assets.ReadFile("assets/miniapp.md")
+	miniapp, err := fs.ReadFile(Assets, "assets/miniapp.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(miniapp), "Agents, Providers & Secrets") || !strings.Contains(string(miniapp), "Context & Roots") {
 		t.Fatal("Mini App guide does not describe its user-facing boards")
 	}
-	secrets, err := Assets.ReadFile("assets/setting-secrets.md")
+	secrets, err := fs.ReadFile(Assets, "assets/setting-secrets.md")
 	if err != nil {
 		t.Fatal(err)
 	}

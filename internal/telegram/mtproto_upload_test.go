@@ -26,9 +26,9 @@ func TestMTProtoUploadNoCredential(t *testing.T) {
 
 func TestMTProtoPeerTarget(t *testing.T) {
 	cases := []struct {
-		chatID    int64
-		kind      string
-		id        int64
+		chatID int64
+		kind   string
+		id     int64
 	}{
 		{7598252261, "user", 7598252261},
 		{483920, "user", 483920},
