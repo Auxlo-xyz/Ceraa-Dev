@@ -96,6 +96,7 @@ github.com/gotd/td/crypto
 github.com/gotd/td/crypto/srp
 github.com/gotd/td/exchange
 github.com/gotd/td/fileid
+github.com/gotd/td/internal/nopotel
 github.com/gotd/td/mt
 github.com/gotd/td/mtproto
 github.com/gotd/td/mtproto/salts
@@ -295,6 +296,10 @@ github.com/yuin/goldmark/renderer
 github.com/yuin/goldmark/renderer/html
 github.com/yuin/goldmark/text
 github.com/yuin/goldmark/util
+# go.etcd.io/bbolt v1.3.11
+## explicit; go 1.22
+go.etcd.io/bbolt
+
 # go.mau.fi/libsignal v0.2.2
 ## explicit; go 1.25.0
 go.mau.fi/libsignal/cipher
