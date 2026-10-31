@@ -367,7 +367,7 @@ def sync_loop():
         time.sleep(SYNC_MIN * 60)
 
 
-FILES_SYNC_MIN = float(os.environ.get("CERAA_FILES_SYNC_MINUTES", "60"))
+FILES_SYNC_MIN = float(os.environ.get("CERAA_FILES_SYNC_MINUTES", "15"))
 FILES_SYNC_CAP = int(os.environ.get("CERAA_FILES_SYNC_MAX_FILES", "250"))
 
 
