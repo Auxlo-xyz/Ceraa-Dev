@@ -2,8 +2,8 @@
 
 Updated 2026-10-31. A click-by-click path for one human at a fresh machine: no accounts exist yet, no files exist yet. This is the recipe that put a real bot on Render's free tier (service UltraMar, https://ultramar.onrender.com). The two deploy files it references live in this repo and contain no credentials and no personal data:
 
-- `scripts/render/app.py` - the host program you upload to Hugging Face
-- `scripts/render/render-command.txt` - the one-line start command you paste into Render
+- `scripts/render-huggingface-setup/app.py` - the host program you upload to Hugging Face
+- `scripts/render-huggingface-setup/render-command.txt` - the one-line start command you paste into Render
 
 Placeholders you fill in as you go: `<your-name>` (your Hugging Face username), `<bot-token>` (from @BotFather), `<tg-user-id>` (your Telegram numeric id), `<binary-url>` or `<gitlab-token>` (how the binary gets fetched).
 
@@ -31,7 +31,7 @@ Render's free web service is the one no-card host left that runs a daemon: 750 i
 1. Account: sign up at https://huggingface.co/join. Free, email only.
 2. Access token: open https://huggingface.co/settings/tokens, Create new token, name it `ceraa-render`, type **Read and Write** (write is needed because the host pushes state back every 10 minutes), create, and copy the `hf_...` value now - it is shown once.
 3. Dataset: open https://huggingface.co/new-dataset, name it `ceraa-session`, visibility **Private**, create. A public dataset would expose your session state; private is mandatory.
-4. Upload `scripts/render/app.py` from this repo to the dataset root. On the dataset page: Add file, Upload file, commit. Or from a terminal:
+4. Upload `scripts/render-huggingface-setup/app.py` from this repo to the dataset root. On the dataset page: Add file, Upload file, commit. Or from a terminal:
 
 ```
 pip install -U "huggingface_hub[cli]"
@@ -86,7 +86,7 @@ Restore order is dataset-first: synced-back files land before the zips unpack, a
 
 Binary note: `app.py` fetches the `ceraa-linux-amd64` binary from a GitLab release asset. Project uploads download anonymously only through the id-based path `https://gitlab.com/-/project/<project-id>/uploads/<secret>/<file>`; the namespace-path form redirects anonymous visitors to a sign-in page. If you would rather keep the release fully private, skip `CERAA_BIN_URL` and set `CERAA_GITLAB_PROJECT = <owner>/<project>` plus `GITLAB_TOKEN = <token with read_api>`; the app resolves the release by tag (`CERAA_TAG`, default `v1.0.2`) and rewrites the link itself.
 
-6. Advanced, Docker Command: paste the single line from `scripts/render/render-command.txt` after replacing `<your-name>` in the dataset URL. It must stay one line.
+6. Advanced, Docker Command: paste the single line from `scripts/render-huggingface-setup/render-command.txt` after replacing `<your-name>` in the dataset URL. It must stay one line.
 7. Create Web Service. Nothing builds (the image is pulled as is), then the container boots.
 
 ## Part 3: first boot and verification
@@ -111,7 +111,7 @@ Message your bot on Telegram. It answers only the Telegram id in `bridge-state.j
 
 | Symptom | Meaning | Fix |
 | --- | --- | --- |
-| `Application exited early`, no output | The command never ran as intended (exec-form trap) or died before the port opened | Use the zero-space `python3 -c` bootstrap in `scripts/render/render-command.txt` |
+| `Application exited early`, no output | The command never ran as intended (exec-form trap) or died before the port opened | Use the zero-space `python3 -c` bootstrap in `scripts/render-huggingface-setup/render-command.txt` |
 | `BOOT:` lines then an `HTTP 401` traceback | `HF_TOKEN` missing or wrong on Render | Re-set the env var, redeploy |
 | Dataset download 401 without a token | The dataset is private | The bootstrap already sends `[REDACTED_TEST_SECRET]$HF_TOKEN`; check the token type is Read and Write |
 | Bot answers everyone "unauthorized" | The seed had no usable `bridge-state.json` | Re-zip the seed with `{"allowed_user_id": <tg-user-id>}` and restart |
