@@ -61,6 +61,9 @@ SYNC_FILES = [
 ]
 if "config.json" not in SYNC_FILES:  # provider creds must survive reboots
     SYNC_FILES.append("config.json")
+for _name in ("secret.key", "secrets.json"):  # provider login store + its key must survive reboots
+    if _name not in SYNC_FILES:
+        SYNC_FILES.append(_name)
 
 
 def say(state, detail=""):
