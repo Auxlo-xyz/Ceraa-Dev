@@ -60,6 +60,8 @@ SYNC_FILES = [
     ).split(",")
     if f.strip()
 ]
+if "config.json" not in SYNC_FILES:  # provider creds must survive reboots
+    SYNC_FILES.append("config.json")
 
 
 def say(state, detail=""):
@@ -174,6 +176,8 @@ def restore_session():
                             continue  # never clobber newer session state
                     else:
                         dst = CONF / name
+                        if dst.exists():
+                            continue  # never clobber newer synced-back state
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     dst.write_bytes(zf.read(name))
         zs = seed / "ceraa-sessions.zip"
