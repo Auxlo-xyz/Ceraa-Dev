@@ -12,12 +12,7 @@ Boot sequence (daemon thread, status shown in the gradio UI):
   4. `ceraa start` with XDG_CONFIG_HOME pointed at the restored dir
   5. watchdog restarts the daemon if the pid dies; a sync loop uploads
      the state files back to the dataset every CERAA_SYNC_MINUTES
-  6. self-ping keeps the service awake (RENDER_EXTERNAL_URL / SPACE_HOST)
-
-Required environment: HF_TOKEN, TELEGRAM_BOT_TOKEN, CERAA_SESSION_REPO,
-and CERAA_BIN_URL or CERAA_GITLAB_PROJECT + GITLAB_TOKEN. See
-docs/render-hosting.md for the full walkthrough. No credentials live in
-this file.
+  6. self-ping keeps the Space awake when SPACE_HOST is set
 """
 
 import json
@@ -276,6 +271,19 @@ def watchdog():
         time.sleep(30)
 
 
+def read_log_tail(path, max_bytes=24000, max_lines=120):
+    """Last chunk of the daemon log, so crash context survives box restarts."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read().decode("utf-8", "replace")
+        return "\n".join(data.splitlines()[-max_lines:])
+    except Exception:
+        return ""
+
+
 def sync_loop():
     if not (SESSION_REPO and HF_TOKEN):
         say("running", "no session sync configured (CERAA_SESSION_REPO / HF_TOKEN missing)")
@@ -297,6 +305,14 @@ def sync_loop():
             except Exception as e:
                 with LOCK:
                     STATUS["detail"] = f"sync {name} failed: {e}"
+        tail = read_log_tail(DATA / "ceraa.log")
+        if tail:
+            try:
+                dst = stage / "logs-tail.txt"
+                dst.write_text(tail)
+                ops.append(("logs-tail.txt", dst))
+            except Exception:
+                pass
         sess = DATA / "sessions"
         if sess.exists():
             for src2 in sorted(sess.glob("*.json")):
