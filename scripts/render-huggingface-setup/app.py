@@ -281,52 +281,66 @@ def sync_loop():
     time.sleep(90)  # let the bot settle before the first sync
     while True:
         stage.mkdir(parents=True, exist_ok=True)
+        ops = []  # (path_in_repo, local_path)
         for name in SYNC_FILES:
-            src = CONF / name
-            if not src.exists():
+            src2 = CONF / name
+            if not src2.exists():
                 continue
             try:
                 dst = stage / name
-                shutil.copy2(src, dst)  # snapshot before upload
-                api.upload_file(
-                    path_or_fileobj=str(dst), path_in_repo=name,
-                    repo_id=SESSION_REPO, repo_type="dataset",
-                    commit_message=f"sync {name}",
-                )
+                shutil.copy2(src2, dst)  # snapshot before upload
+                ops.append((name, dst))
             except Exception as e:
                 with LOCK:
                     STATUS["detail"] = f"sync {name} failed: {e}"
         sess = DATA / "sessions"
         if sess.exists():
-            for src in sorted(sess.glob("*.json")):
+            for src2 in sorted(sess.glob("*.json")):
                 try:
-                    dst = stage / src.name
-                    shutil.copy2(src, dst)
-                    api.upload_file(
-                        path_or_fileobj=str(dst), path_in_repo="sessions/" + src.name,
-                        repo_id=SESSION_REPO, repo_type="dataset",
-                        commit_message=f"sync sessions/{src.name}",
-                    )
+                    dst = stage / src2.name
+                    shutil.copy2(src2, dst)
+                    ops.append(("sessions/" + src2.name, dst))
                 except Exception as e:
                     with LOCK:
-                        STATUS["detail"] = f"sync {src.name} failed: {e}"
+                        STATUS["detail"] = f"sync {src2.name} failed: {e}"
             for sub in ("tool-output", "subagent-output"):
                 sdir = sess / sub
                 if sdir.exists():
-                    for src in sdir.rglob("*"):
-                        if not src.is_file():
+                    for src2 in sdir.rglob("*"):
+                        if not src2.is_file():
                             continue
                         try:
-                            dst = stage / src.name
-                            shutil.copy2(src, dst)
-                            api.upload_file(
-                                path_or_fileobj=str(dst),
-                                path_in_repo="sessions/" + str(src.relative_to(sess)),
-                                repo_id=SESSION_REPO, repo_type="dataset",
-                                commit_message=f"sync sessions/{src.relative_to(sess)}",
-                            )
+                            dst = stage / src2.name
+                            shutil.copy2(src2, dst)
+                            ops.append(("sessions/" + str(src2.relative_to(sess)), dst))
                         except Exception:
                             pass
+        if ops:
+            try:
+                if CommitOperationAdd is not None:
+                    # HF caps repos at 128 commits/hour, so push everything in
+                    # as few commits as possible (chunks of 100 files).
+                    for i in range(0, len(ops), 100):
+                        chunk = ops[i:i + 100]
+                        api.create_commit(
+                            repo_id=SESSION_REPO, repo_type="dataset",
+                            operations=[CommitOperationAdd(
+                                path_in_repo=p, path_or_fileobj=str(f))
+                                for p, f in chunk],
+                            commit_message="sync %d files" % len(chunk),
+                        )
+                else:  # old hub version: fall back to per-file uploads
+                    for p, f in ops:
+                        api.upload_file(
+                            path_or_fileobj=str(f), path_in_repo=p,
+                            repo_id=SESSION_REPO, repo_type="dataset",
+                            commit_message=f"sync {p}",
+                        )
+                with LOCK:
+                    STATUS["detail"] = "synced %d files" % len(ops)
+            except Exception as e:
+                with LOCK:
+                    STATUS["detail"] = "sync batch failed: %s" % e
         time.sleep(SYNC_MIN * 60)
 
 
