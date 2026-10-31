@@ -156,7 +156,7 @@ def restore_session():
             if not p.is_file():
                 continue
             rel = p.relative_to(seed)
-            if rel.parts and rel.parts[0] == "sessions":
+            if rel.parts and rel.parts[0] in ("sessions", "files", "workspace"):
                 dst = DATA / rel
                 if dst.exists():
                     continue  # synced-back state is newer than the seed
@@ -344,6 +344,71 @@ def sync_loop():
         time.sleep(SYNC_MIN * 60)
 
 
+FILES_SYNC_MIN = float(os.environ.get("CERAA_FILES_SYNC_MINUTES", "60"))
+FILES_SYNC_CAP = int(os.environ.get("CERAA_FILES_SYNC_MAX_FILES", "250"))
+
+
+def files_sync_loop():
+    """Back up the bot's saved files + workspace hourly, changed files only."""
+    if not (SESSION_REPO and HF_TOKEN) or CommitOperationAdd is None:
+        return
+    api = HfApi(token=HF_TOKEN)
+    roots = []
+    for env, sub in (("CERAA_FILES_DIR", "files"), ("CERAA_WORKSPACE_ROOT", "workspace")):
+        p = Path(os.environ.get(env, str(DATA / sub)))
+        if p.exists():
+            roots.append((p, sub))
+    if not roots:
+        return
+    # the manifest lives in the dataset so deltas survive box restarts
+    try:
+        mf = api.hf_hub_download(SESSION_REPO, "files-manifest.json",
+                                 repo_type="dataset", token=HF_TOKEN)
+        manifest = json.loads(Path(mf).read_text())
+    except Exception:
+        manifest = {}
+    time.sleep(120)  # let boot settle; the saved-files backfill starts after
+    while True:
+        sigs = {}  # rel -> "size:mtime"
+        ops = []
+        for p, sub in roots:
+            for src2 in sorted(p.rglob("*")):
+                if not src2.is_file():
+                    continue
+                rel = sub + "/" + str(src2.relative_to(p))
+                try:
+                    st = src2.stat()
+                except OSError:
+                    continue
+                sig = "%d:%d" % (st.st_size, int(st.st_mtime))
+                sigs[rel] = sig
+                if manifest.get(rel) == sig:
+                    continue  # unchanged since the last upload
+                if len(ops) >= FILES_SYNC_CAP:
+                    continue  # backfill continues next cycle
+                ops.append(CommitOperationAdd(path_in_repo=rel, path_or_fileobj=str(src2)))
+        if ops:
+            uploaded = {o.path_in_repo for o in ops}
+            updated = dict(manifest)
+            for rel, sig in sigs.items():
+                if manifest.get(rel) == sig or rel in uploaded:
+                    updated[rel] = sig
+            ops.append(CommitOperationAdd(
+                path_in_repo="files-manifest.json",
+                path_or_fileobj=json.dumps(updated).encode()))
+            try:
+                api.create_commit(
+                    repo_id=SESSION_REPO, repo_type="dataset", operations=ops,
+                    commit_message="sync %d saved files" % (len(ops) - 1))
+                manifest = updated
+                with LOCK:
+                    STATUS["detail"] = "saved files: %d synced" % (len(ops) - 1)
+            except Exception as e:
+                with LOCK:
+                    STATUS["detail"] = "saved files sync failed: %s" % e
+        time.sleep(FILES_SYNC_MIN * 60)
+
+
 def keepalive():
     url = os.environ.get("RENDER_EXTERNAL_URL") or (f"https://{SPACE_HOST}/" if SPACE_HOST else "")
     if not url:
@@ -368,6 +433,7 @@ def boot():
         start_bot()
         threading.Thread(target=watchdog, daemon=True).start()
         threading.Thread(target=sync_loop, daemon=True).start()
+        threading.Thread(target=files_sync_loop, daemon=True).start()
         threading.Thread(target=keepalive, daemon=True).start()
         say("running", f"daemon started, syncing every {SYNC_MIN:g} min")
     except Exception:
