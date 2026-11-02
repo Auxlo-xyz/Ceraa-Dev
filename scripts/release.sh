@@ -47,6 +47,16 @@ elif [ -f "$CERAA_ENV_FILE" ]; then
   fi
 fi
 
+# A release binary without the baked MTProto app credential degrades silently:
+# downloads past the Bot API 20 MB cap fall back to a refusal, which is how a
+# hotfix build shipped credential-less by accident on 2026-11-02. Fail loud
+# instead of shipping that.
+if [ -z "${CERAA_TG_API_ID:-}" ] || [ -z "${CERAA_TG_API_HASH:-}" ]; then
+  echo "release: no MTProto app credential found (set CERAA_TG_API_ID and CERAA_TG_API_HASH, or let $CERAA_ENV_FILE define them)" >&2
+  echo "release: refusing to cut a release whose >20 MB downloads would silently fail" >&2
+  exit 1
+fi
+
 # Same flags as scripts/build.sh: -trimpath removes absolute build paths,
 # -buildvcs=false removes the commit hash, and -s -w strip the symbol table and
 # DWARF. Only this script adds -X for the version, which is what makes a release
