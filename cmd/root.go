@@ -60,6 +60,15 @@ var startCmd = &cobra.Command{
 	Use:   "start",
 	Short: "Start the Ceraa Telegram service",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// A start while a daemon already holds the slot is a restart request:
+		// the operator ran start to get a fresh boot, so signal the running
+		// daemon to exec itself and wait, instead of refusing and leaving the
+		// operator to discover that restart is a separate command.
+		if _, running, err := liveDaemon(); err != nil {
+			return err
+		} else if running {
+			return restartRunning()
+		}
 		if err := telegram.Run(); err != nil {
 			return err
 		}
@@ -124,24 +133,43 @@ var docsCmd = &cobra.Command{
 // its deferred teardown, short enough that a wedged daemon is not a long wait.
 const stopGrace = 8 * time.Second
 
-func runStop() error {
-	path := procfile.Path(paths.DataDir())
+// liveDaemonPath reads the daemon slot at path and reports whether a live
+// daemon holds it. A record whose process is gone is stale and is cleared in
+// place, so the caller neither blocks on nor signals a slot nobody holds.
+func liveDaemonPath(path string) (procfile.Record, bool, error) {
 	rec, err := procfile.Read(path)
 	if os.IsNotExist(err) {
-		fmt.Println("Ceraa is not running (no pid file).")
-		return nil
+		return rec, false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read pid file: %w", err)
+		return rec, false, fmt.Errorf("read pid file: %w", err)
 	}
-	// Clear a record left by a daemon that died without running its cleanup, so
-	// the next start is not blocked by a slot nobody holds.
 	matches, matchErr := procfile.Matches(rec)
 	if matchErr != nil || !matches {
 		if rmErr := procfile.Remove(path); rmErr != nil {
-			return rmErr
+			return rec, false, rmErr
 		}
 		fmt.Printf("Ceraa is not running; cleared stale pid file for %d.\n", rec.PID)
+		return rec, false, nil
+	}
+	return rec, true, nil
+}
+
+// liveDaemon and restartRunning are variables so a test can drive the
+// start-while-running branch without a real daemon on the machine.
+var (
+	liveDaemon     = func() (procfile.Record, bool, error) { return liveDaemonPath(procfile.Path(paths.DataDir())) }
+	restartRunning = runRestart
+)
+
+func runStop() error {
+	path := procfile.Path(paths.DataDir())
+	rec, running, err := liveDaemonPath(path)
+	if err != nil {
+		return err
+	}
+	if !running {
+		fmt.Println("Ceraa is not running (no pid file).")
 		return nil
 	}
 	outcome, termErr := procfile.Terminate(rec, stopGrace)
@@ -172,22 +200,12 @@ const restartWait = 30 * time.Second
 // this shell would not: the caller may not even hold the daemon's env file.
 func runRestart() error {
 	path := procfile.Path(paths.DataDir())
-	rec, err := procfile.Read(path)
-	if os.IsNotExist(err) {
-		fmt.Println("Ceraa is not running (no pid file). Start it with ceraa start.")
-		return nil
-	}
+	rec, running, err := liveDaemonPath(path)
 	if err != nil {
-		return fmt.Errorf("read pid file: %w", err)
+		return err
 	}
-	// Same stale-slot clearing as runStop: a record left by a daemon that died
-	// without running its cleanup must not block, and must not be signalled.
-	matches, matchErr := procfile.Matches(rec)
-	if matchErr != nil || !matches {
-		if rmErr := procfile.Remove(path); rmErr != nil {
-			return rmErr
-		}
-		fmt.Printf("Ceraa is not running; cleared stale pid file for %d.\n", rec.PID)
+	if !running {
+		fmt.Println("Ceraa is not running (no pid file). Start it with ceraa start.")
 		return nil
 	}
 	mark, markErr := os.Stat(path)

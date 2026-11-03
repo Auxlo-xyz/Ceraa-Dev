@@ -56,6 +56,7 @@ require (
 	github.com/ysmood/gson v0.7.3 // indirect
 	github.com/ysmood/leakless v0.9.0 // indirect
 	github.com/yuin/goldmark v1.8.5 // indirect
+	gitlab.com/emperormk01/faze v0.5.0 // indirect
 	go.etcd.io/bbolt v1.3.11 // indirect
 	go.mau.fi/libsignal v0.2.2 // indirect
 	go.mau.fi/util v0.11.0 // indirect

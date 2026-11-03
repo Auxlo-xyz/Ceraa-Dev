@@ -61,7 +61,7 @@ func configuredStore() (*sessionstore.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sessionstore.New(cfg.SessionFile)
+	return sessionstore.NewFaze(cfg.SessionFile)
 }
 
 func currentSessionID(chatID int64) string {
@@ -772,19 +772,29 @@ func handleRenameSession(token string, chatID int64, text string) {
 	}
 	oldID := parts[1]
 	newID := parts[2]
-	cfg, err := config.Load()
+	store, err := configuredStore()
 	if err != nil {
 		send(token, chatID, "Config error: "+err.Error())
 		return
 	}
-	oldPath := filepath.Join(cfg.SessionFile, oldID+".json")
-	newPath := filepath.Join(cfg.SessionFile, newID+".json")
-	if _, err := os.Stat(oldPath); err != nil {
+	if !store.Exists(oldID) {
 		send(token, chatID, "Session not found: "+oldID)
 		return
 	}
-	if err := os.Rename(oldPath, newPath); err != nil {
+	sess, err := store.Load(oldID)
+	if err != nil {
 		send(token, chatID, "Rename failed: "+err.Error())
+		return
+	}
+	sess.ID = newID
+	if err := store.Save(sess); err != nil {
+		send(token, chatID, "Rename failed: "+err.Error())
+		return
+	}
+	// DeleteRecord, not Delete: the sidecars (archive, todos, goal) stay
+	// under the old id, exactly as the file rename used to leave them.
+	if err := store.DeleteRecord(oldID); err != nil {
+		send(token, chatID, "Renamed, old copy cleanup failed: "+err.Error())
 		return
 	}
 	if currentSessionID(chatID) == oldID {

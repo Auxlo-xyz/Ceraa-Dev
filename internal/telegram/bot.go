@@ -19,6 +19,8 @@ import (
 	"ceraa/internal/geminiauth"
 	"ceraa/internal/hermesauth"
 	"ceraa/internal/logger"
+	"ceraa/internal/sessiondb"
+	"ceraa/harness/sessionstore"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/oauthdevice"
@@ -777,6 +779,20 @@ func Run() error {
 	if err := os.MkdirAll(cfg.WorkspaceRootPath(), 0o755); err != nil {
 		return fmt.Errorf("create workspace root: %w", err)
 	}
+	// The daemon owns the shared faze session database for the whole run, and
+	// serves session reads and writes to sibling processes (the CLI) on the
+	// local socket. Opening the database here takes that claim at boot instead
+	// of letting the first session use race for it.
+	if _, err := sessiondb.DB(); err != nil {
+		return fmt.Errorf("open session database: %w", err)
+	}
+	sessCtx, cancelSess := context.WithCancel(context.Background())
+	defer cancelSess()
+	go func() {
+		if err := sessionstore.Serve(sessCtx); err != nil {
+			logger.Get().Warn("session socket stopped: " + err.Error())
+		}
+	}()
 	startup, err := resolveTelegramStartup(cfg)
 	if err != nil {
 		return err
