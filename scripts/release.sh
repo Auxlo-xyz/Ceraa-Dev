@@ -61,12 +61,26 @@ fi
 # -buildvcs=false removes the commit hash, and -s -w strip the symbol table and
 # DWARF. Only this script adds -X for the version, which is what makes a release
 # report the tag rather than the -dev default.
+# CERAA_GCFLAGS lets a memory-starved build box opt packages out of
+# optimization, exactly as scripts/build.sh does (that script documents the
+# why: the gotd packages peak near 3 GiB when fully optimized, which kills
+# every build on a ~3 GiB budget). Same ;-separated spec list, spelled out
+# the same way so bash does no word-splitting.
+gcflags_args=()
+if [ -n "${CERAA_GCFLAGS:-}" ]; then
+  IFS=';' read -ra gcflags_specs <<< "$CERAA_GCFLAGS"
+  for spec in "${gcflags_specs[@]}"; do
+    gcflags_args+=("-gcflags=$spec")
+  done
+fi
+
 for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
   set -- $target
   echo "release: building ceraa-$1-$2"
   CGO_ENABLED=0 GOOS="$1" GOARCH="$2" \
     go build -trimpath -buildvcs=false \
       -ldflags="$RELEASE_LDFLAGS" \
+      ${gcflags_args[@]+"${gcflags_args[@]}"} \
       -o "dist/ceraa-$1-$2" .
 done
 
