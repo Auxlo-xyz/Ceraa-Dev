@@ -320,7 +320,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
 	}
-	store, err := sessionstore.New(cfg.SessionFile)
+	store, err := sessionstore.NewFaze(cfg.SessionFile)
 	if err != nil {
 		return err
 	}
