@@ -1,0 +1,5 @@
+Paste this whole line into Render's Docker Command field, after replacing
+<your-name> with your Hugging Face username. The only spaces in it are the
+two after python3 and -c; keep it exactly one line.
+
+python3 -c s=__import__('sys');o=__import__('os');t=__import__('threading');hs=__import__('http.server',fromlist=['q']);sb=__import__('subprocess');u=__import__('urllib.request',fromlist=['q']);o.dup2(1,2);print('BOOT:bootstrap-running',flush=True);p=int(o.environ.get('PORT','10000'));srv=hs.ThreadingHTTPServer(('0.0.0.0',p),hs.SimpleHTTPRequestHandler);t.Thread(target=srv.serve_forever,daemon=True).start();sb.run([s.executable,'-m','pip','install','--no-input','--progress-bar','off','requests','huggingface_hub'],check=True);h={'Authorization':'Bearer'+chr(32)+o.environ.get('HF_TOKEN','')};open('/tmp/app.py','wb').write(u.urlopen(u.Request('https://huggingface.co/datasets/<your-name>/ceraa-session/resolve/main/app.py',headers=h),timeout=120).read());print('BOOT:app.py-fetched-launching-bot',flush=True);o.execv(s.executable,[s.executable,'/tmp/app.py'])

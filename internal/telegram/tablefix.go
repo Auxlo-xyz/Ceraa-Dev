@@ -6,11 +6,13 @@ import "strings"
 //
 // The model's tables reach Telegram's server-side parser in the shape the
 // model actually wrote, and the parser follows the rich-markdown dialect:
-// header row first, a delimiter row under it, then body rows. Two habits from
-// live transcripts break that shape: the delimiter row emitted ABOVE the
-// header, and the delimiter row missing entirely. Nothing here asks the agent
-// to write better tables: fixTables rewrites the message at the send choke
-// into the shape the dialect expects, and passes anything else through
+// the table opens on a fresh line, header row first, a delimiter row under
+// it, then body rows. Three habits from live transcripts break that shape:
+// the delimiter row emitted ABOVE the header, the delimiter row missing
+// entirely, and the table opening flush against the line above it, which
+// folds the whole table into that line's paragraph. Nothing here asks the
+// agent to write better tables: fixTables rewrites the message at the send
+// choke into the shape the dialect expects, and passes anything else through
 // untouched.
 
 // fixTables rewrites malformed pipe tables in md into the shape Telegram's
@@ -37,6 +39,20 @@ func fixTables(md string) string {
 			out = append(out, line)
 			i++
 			continue
+		}
+		// Fault four: the table opens flush against the line above it. The
+		// parser reads that line and the header row as one paragraph, so the
+		// table scatters into the paragraph's text instead of rendering. A
+		// blank line goes in above the header, the same fresh-line shape the
+		// system prompt asks the agent for. Live fault of Nov 2: the
+		// novel-writer summary opened its command table straight under
+		// "**Commands**:" and every row came out scattered.
+		if len(out) > 0 {
+			prev := out[len(out)-1]
+			if strings.TrimSpace(prev) != "" && !isTableLine(prev) {
+				out = append(out, "")
+				healed = true
+			}
 		}
 		end := i
 		for end < len(lines) && isTableLine(lines[end]) {

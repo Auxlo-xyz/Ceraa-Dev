@@ -47,7 +47,7 @@ func runSessions(out io.Writer, sessionID string) error {
 		}
 		return fmt.Errorf("inspect session store %q: %w", cfg.SessionFile, err)
 	}
-	store, err := sessionstore.New(cfg.SessionFile)
+	store, err := sessionstore.NewAuto(cfg.SessionFile)
 	if err != nil {
 		return fmt.Errorf("open session store: %w", err)
 	}
