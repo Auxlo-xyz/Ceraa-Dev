@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"ceraa/internal/envs"
@@ -213,6 +216,54 @@ func (t *Tunnel) Close() {
 	<-t.done
 }
 
+// reapStaleTunnels kills tunnel clients an earlier life of this daemon left
+// behind, before a fresh one is spawned.
+//
+// A quick tunnel is one process among the daemon's children, and it outlives
+// its parent: a daemon that dies by signal, by panic, or under the OOM killer
+// leaves the client running, fronting an origin whose announcement went with
+// the daemon that read it. Nothing references that origin any more, because
+// the next boot mints a new address and points the button at it, so the
+// leftover is pure leak: a live process holding a connection for a URL nobody
+// will load again, and the box collects one per crash.
+//
+// The match is on the client's own command line rather than its name, so an
+// override client is cleaned up too: a "--url" argument whose value is this
+// surface's address, in the bare or http form the spawn and the client's own
+// logging use, describes exactly one thing, the tunnel for this port. A
+// zombie is skipped: it is already dead and a signal to it does nothing.
+func reapStaleTunnels(address string) {
+	self := os.Getpid()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		args := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+		for i, arg := range args {
+			if arg != "--url" || i+1 >= len(args) {
+				continue
+			}
+			next := args[i+1]
+			if next != address && next != "http://"+address {
+				break
+			}
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+			time.Sleep(300 * time.Millisecond)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			break
+		}
+	}
+}
+
 // startTunnel runs the client against address and returns once it has said
 // where it put it.
 //
@@ -229,6 +280,7 @@ func startTunnel(base context.Context, command, address string) (*Tunnel, error)
 	if base == nil {
 		base = context.Background()
 	}
+	reapStaleTunnels(address)
 	ctx, cancel := context.WithCancel(base)
 	cmd := exec.CommandContext(ctx, command, "tunnel", "--url", address, "--no-autoupdate")
 	// Without this, Wait blocks on a pipe a child of the client is still

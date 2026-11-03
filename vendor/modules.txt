@@ -591,3 +591,11 @@ modernc.org/sqlite/vtab
 rsc.io/qr
 rsc.io/qr/coding
 rsc.io/qr/gf256
+# gitlab.com/emperormk01/faze v0.5.0
+## explicit; go 1.23.4
+gitlab.com/emperormk01/faze
+gitlab.com/emperormk01/faze/internal/core
+gitlab.com/emperormk01/faze/internal/encrypt
+gitlab.com/emperormk01/faze/internal/memtable
+gitlab.com/emperormk01/faze/internal/sst
+gitlab.com/emperormk01/faze/internal/wal
