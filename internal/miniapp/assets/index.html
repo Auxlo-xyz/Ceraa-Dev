@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="theme-color" content="#101013" media="(prefers-color-scheme: dark)" />
   <title>Ceraa — Dashboard</title>
   <meta name="description" content="Ceraa control plane: provider profiles, reasoning effort, encrypted secret store, session ledger, and token cache telemetry." />
   <meta property="og:title" content="Ceraa — Control Plane & Telemetry" />
@@ -19,6 +22,7 @@
      * Fluid responsive 6-step typographic hierarchy + zero horizontal overflow
      * ========================================================================= */
     :root {
+  color-scheme: light dark;
       --sf: "Bricolage Grotesque", -apple-system, BlinkMacSystemFont, sans-serif;
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
       --serif: "Newsreader", Georgia, serif;
@@ -472,7 +476,7 @@
       color: var(--ink);
       cursor: pointer;
       position: relative;
-      transition: background 0.22s cubic-bezier(0.2, 0.9, 0.3, 1), color 0.2s ease, transform 0.18s ease;
+      will-change: transform; transition: background 0.22s cubic-bezier(0.2, 0.9, 0.3, 1), color 0.2s ease, transform 0.18s ease;
     }
     .capsule-nav-item:hover {
       color: var(--ink);
@@ -507,6 +511,8 @@
         background: rgba(255, 255, 255, 0.96);
         backdrop-filter: blur(16px);
         -webkit-backdrop-filter: blur(16px);
+          transform: translateZ(0);
+          -webkit-transform: translateZ(0);
         box-shadow: 0 16px 40px rgba(18, 17, 16, 0.14), 0 3px 10px rgba(18, 17, 16, 0.06);
       }
       .mobile-capsule-wrapper .capsule-nav-item {
@@ -1299,7 +1305,63 @@
       margin-top: 10px;
       flex-wrap: wrap;
     }
+  /* ---- native dark (stops android force-dark from inverting) ---- */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ground: #101013;
+        --well: #1B1B20;
+        --well-hover: #26262C;
+        --ink: #F0EFEC;
+        --ink-2: #A9A9A6;
+        --ink-3: #8B8B88;
+        --rule: #2B2B31;
+        --rule-strong: #F0EFEC;
+      }
+      svg [fill="#000000"], svg [fill="#121110"] { fill: var(--ink); }
+      .capsule-dock { background: rgba(23, 23, 27, 0.96); border-color: rgba(255, 255, 255, 0.09); }
+      .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
+      .card { background: #1B1B20; }
+      .pick-row { background: #1B1B20; }
+      .pick-row.is-active { background: #26262C; }
+      .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.96); }
+    }
+    html.dark {
+      --ground: #101013;
+      --well: #1B1B20;
+      --well-hover: #26262C;
+      --ink: #F0EFEC;
+      --ink-2: #A9A9A6;
+      --ink-3: #8B8B88;
+      --rule: #2B2B31;
+      --rule-strong: #F0EFEC;
+    }
+    html.dark svg [fill="#000000"], html.dark svg [fill="#121110"] { fill: var(--ink); }
+    html.dark .capsule-dock { background: rgba(23, 23, 27, 0.96); border-color: rgba(255, 255, 255, 0.09); }
+    html.dark .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
+    html.dark .card { background: #1B1B20; }
+    html.dark .pick-row { background: #1B1B20; }
+    html.dark .pick-row.is-active { background: #26262C; }
+    html.dark .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.96); }
   </style>
+<script>
+    (function () {
+      function apply() {
+        try {
+          var w = window.Telegram && window.Telegram.WebApp;
+          var dark = (w && w.colorScheme === 'dark') || !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', !!dark);
+        } catch (e) {}
+      }
+      apply();
+      try {
+        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        mq.addEventListener ? mq.addEventListener('change', apply) : mq.addListener(apply);
+      } catch (e) {}
+      window.addEventListener('DOMContentLoaded', apply);
+      setTimeout(apply, 60);
+      setTimeout(apply, 600);
+    })();
+  </script>
 </head>
 <body>
   <div id="root"></div>
@@ -1550,7 +1612,7 @@
               Cache Read
             </span>
             <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "#121110" }} />
+              <span className="legend-swatch" style={{ background: "var(--ink)" }} />
               Input + Output
             </span>
             <span className="legend-item">
