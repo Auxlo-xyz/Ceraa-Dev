@@ -1,6 +1,7 @@
 package secret
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,9 +36,8 @@ func TestInitAndSetGetDelete(t *testing.T) {
 		t.Errorf("expected secret value, got %q", val)
 	}
 
-	// Verify it's not stored in plaintext
-	data, _ := os.ReadFile(secretFile)
-	plaintext := string(data)
+	// Verify it's not stored in plaintext, wherever the store keeps it
+	plaintext := readStoreBytes(t, filepath.Join(dir, "faze-secrets"))
 	if containsPlaintext(plaintext, "sk-12345678901234567890") {
 		t.Error("secret stored in plaintext")
 	}
@@ -80,6 +80,26 @@ func TestEmptyStore(t *testing.T) {
 	if len(names) != 0 {
 		t.Errorf("expected empty list, got %v", names)
 	}
+}
+
+func readStoreBytes(t *testing.T, dir string) string {
+	t.Helper()
+	var buf []byte
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		buf = append(buf, data...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	return string(buf)
 }
 
 func containsPlaintext(s, secret string) bool {
@@ -145,5 +165,84 @@ func TestReservedPrefixesAreExposedForValidation(t *testing.T) {
 		if !IsInternal(prefix + "anything") {
 			t.Errorf("exposed prefix %q does not match IsInternal", prefix)
 		}
+	}
+}
+
+// TestLegacyFileMigratesIntoFaze covers the one-time move: a secrets.json the
+// database does not know yet is written in on the next Init, and the file is
+// parked as a backup once every name landed.
+func TestLegacyFileMigratesIntoFaze(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "secret.key")
+	secretFile := filepath.Join(dir, "secrets.json")
+
+	if err := Init(keyFile, secretFile); err != nil {
+		t.Fatal(err)
+	}
+	// Re-initialize to load the generated key, then forge a legacy file the
+	// way the old store wrote it.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.RLock()
+	st := defaultStore
+	mu.RUnlock()
+	if st == nil {
+		t.Fatal("store not initialized")
+	}
+	enc, nonce, err := encrypt(st.key, "legacy-value-42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := map[string]Entry{
+		"legacy_key":      {Encrypted: enc, Nonce: nonce, CreatedAt: 1700000000},
+		"legacy_user_key": {Encrypted: enc, Nonce: nonce, CreatedAt: 1700000001, Internal: false},
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second init migrates the file.
+	if err := Init(keyFile, secretFile); err != nil {
+		t.Fatal(err)
+	}
+
+	val, err := Get("legacy_key")
+	if err != nil || val != "legacy-value-42" {
+		t.Fatalf("legacy entry not migrated: val=%q err=%v", val, err)
+	}
+	names := List()
+	found := 0
+	for _, n := range names {
+		if n == "legacy_key" || n == "legacy_user_key" {
+			found++
+		}
+	}
+	if found != 2 {
+		t.Fatalf("expected both legacy names migrated, got %v", names)
+	}
+	if _, err := os.Stat(secretFile); !os.IsNotExist(err) {
+		t.Fatalf("secrets.json still in place after migration: err=%v", err)
+	}
+	if _, err := os.Stat(secretFile + ".pre-faze-secrets"); err != nil {
+		t.Fatalf("backup file missing after migration: %v", err)
+	}
+
+	// A fresh store instance reads the migrated entries back from the
+	// database, not from the map.
+	mu.Lock()
+	defaultStore = nil
+	mu.Unlock()
+	if err := Init(keyFile, secretFile); err != nil {
+		t.Fatal(err)
+	}
+	val, err = Get("legacy_key")
+	if err != nil || val != "legacy-value-42" {
+		t.Fatalf("migrated entry not durable across restart: val=%q err=%v", val, err)
 	}
 }

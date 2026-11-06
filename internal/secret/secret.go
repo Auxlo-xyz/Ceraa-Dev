@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gitlab.com/emperormk01/faze"
 )
 
 // Entry is a single encrypted secret.
@@ -30,9 +32,11 @@ type Entry struct {
 	Internal bool `json:"internal,omitempty"`
 }
 
-// store is the on-disk secret store.
+// store is the secret store. The entries live in an embedded faze database
+// (durable per write, its own transient-error unstick); the map is the read
+// cache every lookup already goes through.
 type store struct {
-	path    string
+	db      *faze.DB
 	key     []byte // 32-byte AES key
 	entries map[string]Entry
 }
@@ -56,24 +60,78 @@ func Init(keyFile, secretFile string) error {
 		return fmt.Errorf("secret store key: %w", err)
 	}
 
-	loaded := make(map[string]Entry)
-	data, err := os.ReadFile(secretFile)
-	if err == nil {
+	// Legacy entries from the single-file store, if one is still present.
+	// They merge into the database below; where a name exists in both, the
+	// database copy wins.
+	legacy := make(map[string]Entry)
+	if data, err := os.ReadFile(secretFile); err == nil {
 		var persisted map[string]Entry
 		if err := json.Unmarshal(data, &persisted); err == nil {
-			loaded = persisted
+			legacy = persisted
 		}
+	}
+
+	// The entries live in their own faze directory next to the key file.
+	// The session store's faze directory is a different one, so the two
+	// stores never share a lock or a WAL.
+	db, err := faze.Open(faze.Options{Dir: fazeDir(secretFile)})
+	if err != nil {
+		return fmt.Errorf("secret store open: %w", err)
+	}
+
+	loaded := make(map[string]Entry)
+	ents, err := db.Scan(nil, nil)
+	if err != nil {
+		db.Close()
+		return fmt.Errorf("secret store scan: %w", err)
+	}
+	for _, e := range ents {
+		if e.IsTomb() {
+			continue
+		}
+		var entry Entry
+		if err := json.Unmarshal(e.Value, &entry); err == nil {
+			loaded[string(e.Key)] = entry
+		}
+	}
+
+	// One-time migration: a legacy entry the database is missing is written
+	// in. Only when every legacy name landed does the file move aside; a
+	// failed write keeps it in place for the next start to retry, and the
+	// merged map serves reads meanwhile.
+	unmigrated := 0
+	for name, entry := range legacy {
+		if _, ok := loaded[name]; ok {
+			continue
+		}
+		raw, err := json.Marshal(entry)
+		if err == nil {
+			err = db.Put([]byte(name), raw)
+		}
+		if err != nil {
+			unmigrated++
+			continue
+		}
+		loaded[name] = entry
+	}
+	if _, err := os.Stat(secretFile); err == nil && unmigrated == 0 {
+		os.Rename(secretFile, secretFile+".pre-faze-secrets")
 	}
 
 	mu.Lock()
 	defaultStore = &store{
-		path:    secretFile,
+		db:      db,
 		key:     key,
 		entries: loaded,
 	}
 	mu.Unlock()
 
 	return nil
+}
+
+// fazeDir returns the database directory for a secrets.json path.
+func fazeDir(secretFile string) string {
+	return filepath.Join(filepath.Dir(secretFile), "faze-secrets")
 }
 
 func loadOrCreateKey(path string) ([]byte, error) {
@@ -148,17 +206,18 @@ func set(name, value string, internal bool) error {
 		return fmt.Errorf("secret store not initialized")
 	}
 
-	defaultStore.entries[name] = Entry{
+	entry := Entry{
 		Encrypted: encrypted,
 		Nonce:     nonce,
 		CreatedAt: time.Now().Unix(),
 		Internal:  internal,
 	}
+	defaultStore.entries[name] = entry
 
-	// save reads the map it is handed, so it runs under the write lock rather
-	// than taking its own: two entries written together must be the same bytes
-	// on disk as the ones in memory when the file is closed.
-	return defaultStore.save()
+	// persist runs under the write lock rather than taking its own: two
+	// entries written together must be the same bytes on disk as the ones
+	// in memory.
+	return defaultStore.persist(name, entry)
 }
 
 // Get decrypts and returns a secret.
@@ -287,8 +346,11 @@ func Delete(name string) error {
 	if defaultStore == nil {
 		return fmt.Errorf("secret store not initialized")
 	}
+	if err := defaultStore.db.Delete([]byte(name)); err != nil {
+		return fmt.Errorf("secret store delete: %w", err)
+	}
 	delete(defaultStore.entries, name)
-	return defaultStore.save()
+	return nil
 }
 
 // storeKey returns the encryption key for a caller about to encrypt. It takes
@@ -302,12 +364,16 @@ func storeKey() ([]byte, error) {
 	return defaultStore.key, nil
 }
 
-func (s *store) save() error {
-	data, err := json.Marshal(s.entries)
+// persist writes one entry through to the database.
+func (s *store) persist(name string, entry Entry) error {
+	raw, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	return os.WriteFile(s.path, data, 0o600)
+	if err := s.db.Put([]byte(name), raw); err != nil {
+		return fmt.Errorf("secret store write: %w", err)
+	}
+	return nil
 }
 
 func encrypt(key []byte, plaintext string) (encrypted, nonce []byte, err error) {
