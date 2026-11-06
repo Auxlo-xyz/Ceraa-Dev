@@ -91,6 +91,12 @@ func foldIdleSession(cfg *config.Config, store *sessionstore.Store, sessionID st
 		return
 	}
 	compactor := newCompactor(cfg, cfg.EffectiveProviderID(), sessionID)
+	// A profile whose credential lives in the encrypted store (cline, codex,
+	// hermes) carries no APIKey for the static client to send, and the gateway
+	// answers such a request with its canned re-auth 401. Resolve the provider
+	// the way a run does, per attempt, so the fold rides the same credential
+	// the chat turns use.
+	compactor.ResolveModel = providerModelResolver(activeProviderConfig(cfg, cfg.EffectiveProviderID()), sessionID)
 	decision := compaction.DecideIdleCompact(now, lastActive, ttl,
 		compactor.EstimatedContext(sess), compactor.GrowthSinceCheckpoint(sess),
 		compactor.Settings.Auto)
