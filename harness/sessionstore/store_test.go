@@ -10,7 +10,7 @@ import (
 
 func TestSaveIsAtomicAndReloadable(t *testing.T) {
 	dir := t.TempDir()
-	store, err := New(dir)
+	store, err := newTestStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestRecoverMarksRunningOperationUnknown(t *testing.T) {
 }
 
 func TestSessionDisplayTitleAndPersistence(t *testing.T) {
-	store, err := New(t.TempDir())
+	store, err := newTestStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestSessionDisplayTitleAndPersistence(t *testing.T) {
 }
 
 func TestDeleteRemovesSession(t *testing.T) {
-	store, err := New(t.TempDir())
+	store, err := newTestStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

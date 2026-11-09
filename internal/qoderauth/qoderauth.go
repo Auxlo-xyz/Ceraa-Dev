@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/logger"
 	"ceraa/internal/secret"
 )
 
@@ -509,30 +510,39 @@ func storeTokens(tokens tokenResponse, now time.Time) error {
 func (m *Manager) fetchIdentity(ctx context.Context, token string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.endpoints.userInfoURL(), nil)
 	if err != nil {
+		logger.Warn("qoderauth: build identity request: " + err.Error())
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := m.client.Do(req)
 	if err != nil {
+		logger.Warn("qoderauth: identity request failed: " + err.Error())
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		logger.Warn(fmt.Sprintf("qoderauth: identity request status %d", resp.StatusCode))
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
+		logger.Warn("qoderauth: read identity response: " + err.Error())
 		return
 	}
 	var info tokenResponse
 	if err := json.Unmarshal(raw, &info); err != nil {
+		logger.Warn("qoderauth: decode identity response: " + err.Error())
 		return
 	}
 	if strings.TrimSpace(info.UserID) != "" {
-		_ = secret.Set(keyUID, strings.TrimSpace(info.UserID))
+		if serr := secret.Set(keyUID, strings.TrimSpace(info.UserID)); serr != nil {
+			logger.Warn("qoderauth: store uid: " + serr.Error())
+		}
 	}
 	if strings.TrimSpace(info.UserName) != "" {
-		_ = secret.Set(keyNickname, strings.TrimSpace(info.UserName))
+		if serr := secret.Set(keyNickname, strings.TrimSpace(info.UserName)); serr != nil {
+			logger.Warn("qoderauth: store nickname: " + serr.Error())
+		}
 	}
 }
 

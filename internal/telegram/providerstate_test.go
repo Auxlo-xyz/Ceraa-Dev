@@ -144,20 +144,12 @@ func TestModelReasoningAndAgentShareOneDocument(t *testing.T) {
 	if err := providers.setAgent("build"); err != nil {
 		t.Fatal(err)
 	}
-	if err := providers.setAutoCompaction(true); err != nil {
-		t.Fatal(err)
-	}
-
 	model, agent := providers.modelAndAgent()
 	if model != "MiniMax-M3" || agent != "build" {
 		t.Errorf("model/agent = %q/%q", model, agent)
 	}
 	if got := providers.reasoning(); got != "high" {
 		t.Errorf("reasoning = %q", got)
-	}
-	enabled, set := providers.autoCompaction()
-	if !enabled || !set {
-		t.Errorf("autoCompaction = %v, set=%v", enabled, set)
 	}
 }
 

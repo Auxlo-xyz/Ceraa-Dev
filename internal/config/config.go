@@ -23,16 +23,15 @@ type Config struct {
 	LLM              LLMProvider                `json:"llm"`
 	ProviderProfiles map[string]ProviderProfile `json:"provider_profiles,omitempty"`
 	ActiveProvider   string                     `json:"active_provider,omitempty"`
-	// Model, Reasoning, Agent and AutoCompaction are the model-facing settings the
+	// Model, Reasoning and Agent are the model-facing settings the
 	// Telegram menu edits. They used to live in bridge-state.json, which made config
 	// have two sources of truth for one question: the menu and the run path read
 	// "which model is this" from different files under different precedence rules,
 	// so a provider switched from Telegram was not the provider the next run used.
 	// They belong beside ActiveProvider, which is the same kind of decision.
-	Model          string `json:"model,omitempty"`
-	Reasoning      string `json:"reasoning,omitempty"`
-	Agent          string `json:"agent,omitempty"`
-	AutoCompaction *bool  `json:"auto_compaction,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Reasoning string `json:"reasoning,omitempty"`
+	Agent     string `json:"agent,omitempty"`
 	// CompactAtPercent overrides when compaction starts, as a percentage of the
 	// model's window. Nil keeps the compiled default. Zero is not the same as nil:
 	// it is meaningless as a trigger and falls back to the default.
@@ -608,13 +607,10 @@ var loadedFrom string
 // bridge-state.json while the CLI read config.json, so a screen could describe a
 // provider the run path was not using.
 type Selection struct {
-	ActiveProvider string `json:"active_provider,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Agent          string `json:"agent,omitempty"`
-	Reasoning      string `json:"reasoning,omitempty"`
-	// AutoCompaction is a pointer because unset and off are different answers:
-	// unset means the user never chose, and the menu defaults that to on.
-	AutoCompaction *bool                      `json:"auto_compaction,omitempty"`
+	ActiveProvider string                     `json:"active_provider,omitempty"`
+	Model          string                     `json:"model,omitempty"`
+	Agent          string                     `json:"agent,omitempty"`
+	Reasoning      string                     `json:"reasoning,omitempty"`
 	Profiles       map[string]ProviderProfile `json:"provider_profiles,omitempty"`
 }
 
@@ -629,7 +625,6 @@ func LoadSelection() (Selection, error) {
 		Model:          strings.TrimSpace(cfg.Model),
 		Agent:          strings.TrimSpace(cfg.Agent),
 		Reasoning:      strings.TrimSpace(cfg.Reasoning),
-		AutoCompaction: cfg.AutoCompaction,
 		Profiles:       cfg.ProviderProfiles,
 	}, nil
 }

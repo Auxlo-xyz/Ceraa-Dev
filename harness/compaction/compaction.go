@@ -61,8 +61,7 @@ const (
 
 // Settings mirrors soraacode Config.Document.info.compaction
 type Settings struct {
-	Auto   bool `json:"auto"`
-	Buffer int  `json:"buffer"`
+	Buffer int `json:"buffer"`
 	Keep   struct {
 		Tokens int `json:"tokens"`
 	} `json:"keep"`
@@ -80,7 +79,7 @@ type Settings struct {
 }
 
 func DefaultSettings() Settings {
-	s := Settings{Auto: true, Buffer: DefaultBuffer}
+	s := Settings{Buffer: DefaultBuffer}
 	s.Keep.Tokens = DefaultKeepTokens
 	return s
 }
@@ -864,9 +863,6 @@ func (c *Compactor) reserve() int {
 }
 
 func (c *Compactor) NeedsCompaction(sess *sessionstore.Session) bool {
-	if !c.Settings.Auto {
-		return false
-	}
 	// Estimate request size including system prompt overhead
 	if c.EstimatedContext(sess) <= c.compactAt() {
 		return false
@@ -900,9 +896,6 @@ func (c *Compactor) replaysReasoning() bool {
 
 // IsOverflow checks like soraacode overflow.ts isOverflow
 func (c *Compactor) IsOverflow(sess *sessionstore.Session) bool {
-	if !c.Settings.Auto {
-		return false
-	}
 	used := c.EstimatedContext(sess)
 	usable := c.contextLimit() - c.outputReserve()
 	return used >= usable

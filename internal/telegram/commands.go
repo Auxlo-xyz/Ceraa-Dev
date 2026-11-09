@@ -61,7 +61,7 @@ func configuredStore() (*sessionstore.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sessionstore.NewFaze(cfg.SessionFile)
+	return sessionstore.New(cfg.SessionFile)
 }
 
 func currentSessionID(chatID int64) string {
@@ -791,9 +791,9 @@ func handleRenameSession(token string, chatID int64, text string) {
 		send(token, chatID, "Rename failed: "+err.Error())
 		return
 	}
-	// DeleteRecord, not Delete: the sidecars (archive, todos, goal) stay
+	// Delete, not a sidecar sweep: the archive, todos and goal docs stay
 	// under the old id, exactly as the file rename used to leave them.
-	if err := store.DeleteRecord(oldID); err != nil {
+	if err := store.Delete(oldID); err != nil {
 		send(token, chatID, "Renamed, old copy cleanup failed: "+err.Error())
 		return
 	}
@@ -835,35 +835,18 @@ func handleCompaction(token string, chatID int64, text string) {
 				}
 			}
 		}
-		auto, configured := defaultState.autoCompaction()
-		if !configured {
-			auto = true
-		}
 		limit := displayContextLimit(cfg)
-		text := fmt.Sprintf("🗜️ Compaction status\n• Tokens: ~%d / %d\n• Auto: %t\n• Compactions: %d\n• Keep: 8k recent tokens", tokens, limit, auto, compactions)
+		text := fmt.Sprintf("🗜️ Compaction status\n• Tokens: ~%d / %d\n• Compactions: %d\n• Keep: 8k recent tokens", tokens, limit, compactions)
 		sendMenuMarkup(token, chatID, text, menus.Inline("compaction_level", 0))
 		return
 	}
 	level := parts[1]
-	if level == "auto" && len(parts) >= 3 {
-		enabled := parts[2] == "on" || parts[2] == "true"
-		if parts[2] != "on" && parts[2] != "off" && parts[2] != "true" && parts[2] != "false" {
-			send(token, chatID, "Usage: /compaction auto on|off")
-			return
-		}
-		if err := defaultState.setAutoCompaction(enabled); err != nil {
-			send(token, chatID, "Failed to save compaction setting: "+err.Error())
-			return
-		}
-		send(token, chatID, fmt.Sprintf("✅ Automatic compaction %s", map[bool]string{true: "enabled", false: "disabled"}[enabled]))
-		return
-	}
 	if level == "compact" || level == "now" {
 		requestForcedCompaction(currentSessionID(chatID))
 		send(token, chatID, "🗜️ Compaction queued for the next prompt in this session")
 		return
 	}
-	send(token, chatID, "Usage: /compaction [now|auto on|auto off]")
+	send(token, chatID, "Usage: /compaction [now]")
 }
 
 // handleWorktree handles git worktree -> maps to soraacode worktree-service.js

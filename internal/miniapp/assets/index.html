@@ -2336,7 +2336,6 @@
       const [fileScope, setFileScope] = useState("files/");
       const [workspaceFiles, setWorkspaceFiles] = useState({ "files/": [], "workspace/": [] });
 
-      const [autoCompaction, setAutoCompaction] = useState(true);
       const [lastCompactionStatus, setLastCompactionStatus] = useState("Not compacted from here yet");
 
       const triggerManualCompaction = async () => {
@@ -2353,17 +2352,6 @@
           setLastCompactionStatus("Compaction failed: " + (err.message || err));
         }
       };
-
-      const toggleAutoCompaction = async () => {
-        const next = !autoCompaction;
-        try {
-          await Api.call("/api/settings", "POST", { settings: { auto_compaction: next } });
-          setAutoCompaction(next);
-        } catch (err) {
-          setApiError("Auto-compaction failed: " + (err.message || err));
-        }
-      };
-
 
 
       // =======================================================================
@@ -2545,7 +2533,6 @@ contextLimit: p.context_limit || 0,
           promptCacheTTL: p.prompt_cache_ttl || "",
           agentRole: p.agent || ""
         });
-        if (typeof p.auto_compaction === "boolean") setAutoCompaction(p.auto_compaction);
         setParamsDirty(false);
       }
 
@@ -4111,23 +4098,6 @@ contextLimit: p.context_limit || 0,
                   </div>
                 </div>
 
-                {/* Auto-Compaction Toggle */}
-                <div
-                  className="h-row clickable"
-                  onClick={toggleAutoCompaction}
-                  style={{ borderBottom: "1px solid var(--rule)" }}
-                >
-                  <div className="h-left">
-                    <span className={`dot ${autoCompaction ? "" : "idle"}`} />
-                    <div>
-                      <div className="t-row">Auto-Compaction</div>
-                      <div className="t-body">Fold the transcript automatically once context passes the threshold</div>
-                    </div>
-                  </div>
-                  <div className="h-right">
-                    <div className={`switch ${autoCompaction ? "on" : ""}`} />
-                  </div>
-                </div>
               </section>
 
               {/* COLUMN 3: 7. SKILL PROPOSALS (ACCEPT / DISMISS) */}

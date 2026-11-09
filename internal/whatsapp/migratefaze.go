@@ -15,9 +15,9 @@ import (
 	"os"
 	"time"
 
-	faze "gitlab.com/emperormk01/faze"
 	"ceraa/internal/logger"
 	sessiondb "ceraa/internal/sessiondb"
+	faze "gitlab.com/emperormk01/faze"
 	bolt "go.etcd.io/bbolt"
 )
 

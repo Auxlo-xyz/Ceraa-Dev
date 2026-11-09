@@ -14,7 +14,6 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
-
 )
 
 // mtprotoSendTimeout bounds one MTProto send, mirroring the download budget in

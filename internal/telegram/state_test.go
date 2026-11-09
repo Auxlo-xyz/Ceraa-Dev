@@ -89,15 +89,9 @@ func TestBridgeStateRuntimeValues(t *testing.T) {
 	if err := state.setAgent("plan"); err != nil {
 		t.Fatal(err)
 	}
-	if err := state.setAutoCompaction(false); err != nil {
-		t.Fatal(err)
-	}
 	model, agent := state.values()
 	if model != "test/model" || agent != "plan" {
 		t.Fatalf("runtime values = %q %q", model, agent)
-	}
-	if enabled, configured := state.autoCompaction(); !configured || enabled {
-		t.Fatal("expected automatic compaction to be disabled")
 	}
 }
 

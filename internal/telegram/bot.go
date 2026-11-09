@@ -8,6 +8,7 @@ import (
 	"ceraa/harness/question"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessioncontrol"
+	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/claudeauth"
@@ -19,8 +20,6 @@ import (
 	"ceraa/internal/geminiauth"
 	"ceraa/internal/hermesauth"
 	"ceraa/internal/logger"
-	"ceraa/internal/sessiondb"
-	"ceraa/harness/sessionstore"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/oauthdevice"
@@ -30,6 +29,7 @@ import (
 	"ceraa/internal/provision"
 	"ceraa/internal/qoderauth"
 	"ceraa/internal/secret"
+	"ceraa/internal/sessiondb"
 	"ceraa/internal/telegram/keyboard"
 	"ceraa/internal/telegram/menus"
 	"ceraa/internal/xaiauth"
@@ -848,7 +848,9 @@ func Run() error {
 	if schedulerErr != nil {
 		logger.Warn("Scheduler disabled: " + schedulerErr.Error())
 	} else {
-		_ = schedulerStore.Recover(time.Now())
+		if rerr := schedulerStore.Recover(time.Now()); rerr != nil {
+			logger.Warn("scheduler recover failed: " + rerr.Error())
+		}
 		schedulerCtx, cancelScheduler := context.WithCancel(context.Background())
 		defer cancelScheduler()
 		go func() {
@@ -1670,7 +1672,9 @@ func getInitialOffset(token string) int {
 	var out struct {
 		Result []update `json:"result"`
 	}
-	_ = json.Unmarshal(raw, &out)
+	if uerr := json.Unmarshal(raw, &out); uerr != nil {
+		logger.Warn("telegram: decode getUpdates response: " + uerr.Error())
+	}
 	if len(out.Result) == 0 {
 		return 0
 	}
@@ -1760,7 +1764,9 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 	// below is Telegram's, not the sender's: two uploads with the same remote
 	// name overwrite each other, and the save notice carries the original.
 	dir := paths.FilesDir()
-	_ = os.MkdirAll(dir, 0o755)
+	if merr := os.MkdirAll(dir, 0o755); merr != nil {
+		logger.Warn("telegram: create files dir: " + merr.Error())
+	}
 	dst := filepath.Join(dir, filepath.Base(out.Result.FilePath))
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		return "", err

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"ceraa/harness/flock"
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
+	"ceraa/internal/logger"
 )
 
 const schemaVersion = 3
@@ -310,56 +312,31 @@ type Store struct {
 	mu       sync.Mutex
 	dir      string
 	fileLock *flock.Lock
-	st       storage
+	// st is where session records live. Production stores carry records in
+	// faze, the shared session database; the file layout survives as the
+	// import source on first open and as the tests' backend.
+	st storage
 }
 
-// New builds the file-backed store: each record is <dir>/<id>.json, atomically
-// replaced. Kept as the reference backend and for tests that assert on files.
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, st: fileStorage{dir: dir}}, nil
-}
-
-// NewFaze builds a store over the shared faze session database, opened by this
-// process. Daemon-side callers use it: the daemon owns the database. Session
-// files already sitting in dir are carried over on first open.
-func NewFaze(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	st := fazeStorage{}
-	importSessionFiles(dir, st)
-	return &Store{dir: dir, st: st}, nil
-}
-
-// NewAuto builds a store for a process beside the daemon. While the daemon is
-// serving its session socket, reads and writes travel through it; when it is
-// not running, this process opens the faze database itself.
-func NewAuto(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	if sock, err := socketPath(); err == nil {
-		if st, ok := dialSessionSocket(sock); ok {
-			return &Store{dir: dir, st: st}, nil
+	// A process other than the daemon reaches the records through the
+	// daemon's socket when it answers; the daemon itself, and any process
+	// with no daemon running, opens the database directly.
+	var st storage = fazeStorage{}
+	if sock, serr := socketPath(); serr == nil {
+		if ss, ok := dialSessionSocket(sock); ok {
+			st = ss
 		}
 	}
-	return NewFaze(dir)
-}
-
-// DeleteRecord removes the session record but leaves its sidecar files
-// (compaction archive, todos, goal) alone. Rename uses it so a renamed session
-// keeps pointing at its sidecars, which still live under the old id.
-func (s *Store) DeleteRecord(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.lock(); err != nil {
-		return err
+	// Only the process holding the faze database imports session files left
+	// on disk; a socket client reaches the daemon's already-imported store.
+	if _, direct := st.(fazeStorage); direct {
+		importSessionFiles(dir, st)
 	}
-	defer s.unlock()
-	return s.st.Delete(id)
+	return &Store{dir: dir, st: st}, nil
 }
 
 // Dir is where this store keeps its files, and the sidecars beside them: the
@@ -378,10 +355,6 @@ func (s *Store) AcquireRun(id string) (func(), error) {
 		return nil, err
 	}
 	return func() { _ = lock.Release() }, nil
-}
-
-func (s *Store) path(id string) string {
-	return filepath.Join(s.dir, id+".json")
 }
 
 // Exists reports whether a session has ever been written.
@@ -417,10 +390,10 @@ func (s *Store) Load(id string) (*Session, error) {
 func (s *Store) loadUnlocked(id string) (*Session, error) {
 	b, err := s.st.Load(id)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return &Session{ID: id, Version: schemaVersion}, nil
 		}
-		return nil, fmt.Errorf("read session %s: %w", id, err)
+		return nil, fmt.Errorf("load session %s: %w", id, err)
 	}
 	var sess Session
 	if err := json.Unmarshal(b, &sess); err != nil {
@@ -494,7 +467,9 @@ func (s *Store) lock() error {
 
 func (s *Store) unlock() {
 	if s.fileLock != nil {
-		_ = s.fileLock.Release()
+		if rerr := s.fileLock.Release(); rerr != nil {
+			logger.Get().Warn("sessionstore: release file lock: " + rerr.Error())
+		}
 		s.fileLock = nil
 	}
 }
@@ -509,7 +484,9 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	removeTemp := true
 	defer func() {
 		if removeTemp {
-			_ = os.Remove(tmpPath)
+			if rerr := os.Remove(tmpPath); rerr != nil {
+				logger.Get().Warn("sessionstore: remove temp " + tmpPath + ": " + rerr.Error())
+			}
 		}
 	}()
 	if err := tmp.Chmod(mode); err != nil {
@@ -532,7 +509,9 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	}
 	removeTemp = false
 	if dirFile, err := os.Open(dir); err == nil {
-		_ = dirFile.Sync()
+		if serr := dirFile.Sync(); serr != nil {
+			logger.Get().Warn("sessionstore: sync session dir: " + serr.Error())
+		}
 		_ = dirFile.Close()
 	}
 	return nil

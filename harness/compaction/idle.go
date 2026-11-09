@@ -47,10 +47,7 @@ type IdleDecision struct {
 //  4. No known cache lifetime means no known seam, so no fold. Never spend on
 //     a guess about when the entry lapses.
 //  5. A session idle short of the seam keeps its cache entry and is left alone.
-func DecideIdleCompact(now, lastActive time.Time, ttl time.Duration, tokens, growth int, auto bool) IdleDecision {
-	if !auto {
-		return IdleDecision{Reason: "auto compaction off"}
-	}
+func DecideIdleCompact(now, lastActive time.Time, ttl time.Duration, tokens, growth int) IdleDecision {
 	if tokens < IdleMinTokens {
 		return IdleDecision{Reason: "session below the idle fold floor"}
 	}

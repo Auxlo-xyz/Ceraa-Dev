@@ -305,7 +305,7 @@ func TestManualCompactionPersistsTheSummaryItPaidFor(t *testing.T) {
 		t.Fatalf("seed config: %v", err)
 	}
 
-	store, err := sessionstore.NewFaze(dir)
+	store, err := sessionstore.New(dir)
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestManualCompactionPersistsTheSummaryItPaidFor(t *testing.T) {
 	}
 
 	// Re-read through a fresh store: this is what the next run sees.
-	reloaded, err := sessionstore.NewFaze(dir)
+	reloaded, err := sessionstore.New(dir)
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}

@@ -134,7 +134,6 @@ type legacySelection struct {
 	Agent            string                            `json:"agent"`
 	Reasoning        string                            `json:"reasoning"`
 	ProviderProfiles map[string]config.ProviderProfile `json:"provider_profiles"`
-	AutoCompaction   *bool                             `json:"auto_compaction"`
 }
 
 // readLegacySelection reports whether an old bridge-state.json carried a selection
@@ -179,9 +178,6 @@ func adoptLegacySelection(legacy legacySelection) error {
 		}
 		if strings.TrimSpace(cfg.Reasoning) == "" && strings.TrimSpace(legacy.Reasoning) != "" {
 			cfg.Reasoning = strings.TrimSpace(legacy.Reasoning)
-		}
-		if cfg.AutoCompaction == nil && legacy.AutoCompaction != nil {
-			cfg.AutoCompaction = legacy.AutoCompaction
 		}
 		for name, profile := range legacy.ProviderProfiles {
 			if cfg.ProviderProfiles == nil {
@@ -353,14 +349,6 @@ func (s *bridgeState) projectForSession(sessionID string) string {
 		return configuredWorkspaceRoot()
 	}
 	return valid
-}
-
-func (s *bridgeState) setAutoCompaction(enabled bool) error {
-	return providers.setAutoCompaction(enabled)
-}
-
-func (s *bridgeState) autoCompaction() (bool, bool) {
-	return providers.autoCompaction()
 }
 
 func (s *bridgeState) setAlwaysAllow(toolName string, allowed bool) error {
