@@ -15,29 +15,26 @@ import (
 func webSettings() map[string]any {
 	model, agent := defaultState.values()
 	name, profile, _ := defaultState.activeProviderProfile()
-	auto, _ := defaultState.autoCompaction()
 	return map[string]any{
-		"provider":        defaultState.provider(),
-		"provider_name":   name,
-		"provider_model":  profile.Model,
-		"model":           model,
-		"agent":           agent,
-		"reasoning":       defaultState.reasoning(),
-		"auto_compaction": auto,
-		"workspace":       configuredWorkspaceRoot(),
-		"session":         miniapp.WebSessionID,
+		"provider":       defaultState.provider(),
+		"provider_name":  name,
+		"provider_model": profile.Model,
+		"model":          model,
+		"agent":          agent,
+		"reasoning":      defaultState.reasoning(),
+		"workspace":      configuredWorkspaceRoot(),
+		"session":        miniapp.WebSessionID,
 	}
 }
 
 // webSettingKeys is the vocabulary a body may use. Anything else is refused
 // before a single one of them is applied, so a typo cannot half-save a form.
 var webSettingKeys = map[string]string{
-	"reasoning":       "string",
-	"provider":        "string",
-	"agent":           "string",
-	"model":           "string",
-	"auto_compaction": "bool",
-	"update_check":    "bool",
+	"reasoning":    "string",
+	"provider":     "string",
+	"agent":        "string",
+	"model":        "string",
+	"update_check": "bool",
 }
 
 // applyWebSettings changes what the next run uses.
@@ -65,7 +62,7 @@ func applyWebSettings(update map[string]any) error {
 		}
 	}
 
-	order := []string{"reasoning", "provider", "agent", "model", "auto_compaction", "update_check"}
+	order := []string{"reasoning", "provider", "agent", "model", "update_check"}
 	for _, key := range order {
 		raw, ok := update[key]
 		if !ok {
@@ -86,10 +83,6 @@ func applyWebSettings(update map[string]any) error {
 			}
 		case "model":
 			if err := defaultState.setModel(raw.(string)); err != nil {
-				return err
-			}
-		case "auto_compaction":
-			if err := defaultState.setAutoCompaction(raw.(bool)); err != nil {
 				return err
 			}
 		case "update_check":

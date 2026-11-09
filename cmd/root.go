@@ -1,19 +1,25 @@
 package cmd
 
 import (
-	"ceraa/internal/agent"
-	"ceraa/internal/build"
-	"ceraa/internal/config"
-	"ceraa/internal/featuredocs"
-	"ceraa/internal/paths"
-	"ceraa/internal/procfile"
-	"ceraa/internal/telegram"
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"ceraa/harness/sessionstore"
+	"ceraa/internal/agent"
+	"ceraa/internal/build"
+	"ceraa/internal/config"
+	"ceraa/internal/envs"
+	"ceraa/internal/featuredocs"
+	"ceraa/internal/paths"
+	"ceraa/internal/procfile"
+	"ceraa/internal/sessiondb"
+	"ceraa/internal/telegram"
 
 	"github.com/spf13/cobra"
 )
@@ -69,6 +75,23 @@ var startCmd = &cobra.Command{
 		} else if running {
 			return restartRunning()
 		}
+		// Pull the legacy JSON stores into faze before anything reads them:
+		// daemon start is the one moment every store's file location is known.
+		sessions := envs.Get("SESSION_FILE")
+		if sessions == "" {
+			sessions = "sessions"
+		}
+		sessiondb.MigrateDocs(sessions, paths.DataDir(), "evaluations.json")
+		// Serve session records to other processes on this machine: a CLI
+		// reaches the daemon's store through this socket instead of opening
+		// the faze database under the daemon's lock.
+		serveCtx, serveStop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer serveStop()
+		go func() {
+			if serr := sessionstore.Serve(serveCtx); serr != nil {
+				fmt.Fprintln(os.Stderr, "session socket:", serr)
+			}
+		}()
 		if err := telegram.Run(); err != nil {
 			return err
 		}

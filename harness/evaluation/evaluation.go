@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ceraa/harness/flock"
+	"ceraa/internal/sessiondb"
 )
 
 const schemaVersion = 1
@@ -274,15 +275,15 @@ func normalizeSummary(summary Summary) Summary {
 }
 
 func (s *Store) loadUnlocked() (*state, error) {
-	data, err := os.ReadFile(s.path)
+	raw, ok, err := sessiondb.DocLoad(sessiondb.DocName("evaluations", s.path), s.path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &state{Version: schemaVersion, Runs: []RunMetrics{}, Baselines: map[string]Summary{}}, nil
-		}
 		return nil, fmt.Errorf("read evaluation state: %w", err)
 	}
+	if !ok {
+		return &state{Version: schemaVersion, Runs: []RunMetrics{}, Baselines: map[string]Summary{}}, nil
+	}
 	var doc state
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("decode evaluation state: %w", err)
 	}
 	if doc.Version == 0 {
@@ -302,6 +303,9 @@ func (s *Store) saveUnlocked(doc *state) error {
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode evaluation state: %w", err)
+	}
+	if perr := sessiondb.DocPut(sessiondb.DocName("evaluations", s.path), data); perr == nil {
+		return nil
 	}
 	return atomicWrite(s.path, data)
 }

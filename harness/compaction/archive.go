@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ceraa/harness/flock"
+	"ceraa/internal/sessiondb"
 
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
@@ -143,18 +144,12 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 		}
 	}
 
-	path := archivePath(c.ArchiveDir, sessionID)
-	lock, err := flock.Acquire(path + ".lock")
-	if err != nil {
-		c.logf("archive: could not lock %s: %v", path, err)
-		return
-	}
-	defer lock.Release()
+	docName := sessiondb.DocName("archive", c.ArchiveDir) + "/" + sessionID
 	archive := ArchiveFile{SessionID: sessionID}
-	// A corrupt or absent sidecar must not stop a new one being written.
-	if raw, err := os.ReadFile(path); err == nil {
+	// A corrupt or absent archive must not stop a new one being written.
+	if raw, ok, lerr := sessiondb.DocLoad(docName, archivePath(c.ArchiveDir, sessionID)); lerr == nil && ok {
 		if err := json.Unmarshal(raw, &archive); err != nil {
-			c.logf("archive: %s was unreadable and has been replaced: %v", path, err)
+			c.logf("archive: %s was unreadable and has been replaced: %v", sessionID, err)
 			archive = ArchiveFile{SessionID: sessionID}
 		}
 		archive.SessionID = sessionID
@@ -169,6 +164,18 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 		c.logf("archive: could not encode the archive for session %s: %v", sessionID, err)
 		return
 	}
+	if err := sessiondb.DocPut(docName, out); err == nil {
+		return
+	}
+	// The database is not reachable from here: keep the on-disk sidecar as
+	// the fallback, under the file lock that made it safe before the move.
+	path := archivePath(c.ArchiveDir, sessionID)
+	lock, err := flock.Acquire(path + ".lock")
+	if err != nil {
+		c.logf("archive: could not lock %s: %v", path, err)
+		return
+	}
+	defer lock.Release()
 	if err := writeFileAtomic(path, out); err != nil {
 		c.logf("archive: could not write %s, so %s %d is not on disk: %v", path, entry.Kind, entry.Seq, err)
 	}

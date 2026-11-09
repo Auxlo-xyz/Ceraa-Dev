@@ -274,23 +274,3 @@ func (p *providerState) setAgent(agent string) error {
 		return nil
 	})
 }
-
-// autoCompaction reports the setting and whether the user has ever set it. The
-// second value is what distinguishes "off" from "never chosen", and they mean
-// different things to the caller.
-func (p *providerState) autoCompaction() (bool, bool) {
-	cfg, err := p.store.Load()
-	if err != nil || cfg.AutoCompaction == nil {
-		return false, false
-	}
-	return *cfg.AutoCompaction, true
-}
-
-func (p *providerState) setAutoCompaction(enabled bool) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	return p.store.Update(func(cfg *config.Config) error {
-		cfg.AutoCompaction = &enabled
-		return nil
-	})
-}

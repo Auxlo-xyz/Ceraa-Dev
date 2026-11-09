@@ -13,9 +13,9 @@ import (
 	"os"
 	"path/filepath"
 
-	faze "gitlab.com/emperormk01/faze"
 	"ceraa/internal/paths"
 	sessiondb "ceraa/internal/sessiondb"
+	faze "gitlab.com/emperormk01/faze"
 
 	"github.com/gotd/td/session"
 )

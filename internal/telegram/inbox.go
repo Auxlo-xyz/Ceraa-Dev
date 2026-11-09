@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ceraa/internal/envs"
+	"ceraa/internal/sessiondb"
 )
 
 // Inbox provides thread-safe deduplication for Telegram updates.
@@ -124,16 +125,16 @@ func (ib *Inbox) load() error {
 		return nil
 	}
 
-	data, err := os.ReadFile(ib.filePath)
+	raw, ok, err := sessiondb.DocLoad(sessiondb.DocName("telegram/inbox", ib.filePath), ib.filePath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
+	}
+	if !ok {
+		return nil
 	}
 
 	var d inboxData
-	if err := json.Unmarshal(data, &d); err != nil {
+	if err := json.Unmarshal(raw, &d); err != nil {
 		return fmt.Errorf("decode inbox cache: %w", err)
 	}
 
@@ -166,6 +167,9 @@ func (ib *Inbox) saveLocked() {
 
 	payload, err := json.MarshalIndent(inboxData{Records: records}, "", "  ")
 	if err != nil {
+		return
+	}
+	if perr := sessiondb.DocPut(sessiondb.DocName("telegram/inbox", ib.filePath), payload); perr == nil {
 		return
 	}
 	_ = os.WriteFile(ib.filePath, payload, 0644)

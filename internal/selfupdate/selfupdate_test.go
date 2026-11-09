@@ -1,6 +1,8 @@
 package selfupdate
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -532,5 +534,78 @@ func TestStatusSaysWhatMatters(t *testing.T) {
 	quiet := Status{Current: "0.5.0", Latest: "v0.5.0"}
 	if got := quiet.String(); !strings.Contains(got, "current") {
 		t.Errorf("current status = %q", got)
+	}
+}
+
+// Since v1.1.0 the unpacked binaries ship gzipped when they outgrow the upload
+// cap: the release names only <asset>.gz, and Apply is expected to verify the
+// archive against its own hash, unpack it, verify the unpacked bytes against
+// the hash published for the raw binary, and install those bytes.
+func TestApplyUnpacksTheGzippedAsset(t *testing.T) {
+	_, target := stubTarget(t)
+	asset, _ := assetName()
+	updated := []byte("#!/bin/sh\necho 'ceraa 0.6.0'\n")
+	var packed bytes.Buffer
+	zw := gzip.NewWriter(&packed)
+	if _, err := zw.Write(updated); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sums := []byte(releaseLine(asset, updated) + releaseLine(asset+".gz", packed.Bytes()))
+	stubRelease(t, "v0.6.0", map[string][]byte{
+		asset + ".gz": packed.Bytes(),
+		"SHA256SUMS":  sums,
+	})
+
+	result, err := Apply(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Apply from a gzipped asset: %v", err)
+	}
+	if !result.Replaced || result.Tag != "v0.6.0" {
+		t.Errorf("Tag = %q, Replaced = %v", result.Tag, result.Replaced)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(updated) {
+		t.Fatal("the unpacked bytes were not installed")
+	}
+}
+
+// A tampered archive is caught twice: against the digest published for the
+// archive itself, and again after unpacking, against the digest published for
+// the raw binary. Either mismatch aborts the update with nothing replaced.
+func TestApplyRejectsAGzippedAssetWhoseInnerBytesDoNotMatch(t *testing.T) {
+	_, target := stubTarget(t)
+	asset, _ := assetName()
+	updated := []byte("#!/bin/sh\necho 'ceraa 0.6.0'\n")
+	tampered := append([]byte(nil), updated...)
+	tampered[len(tampered)-1] ^= 0xff
+	var packed bytes.Buffer
+	zw := gzip.NewWriter(&packed)
+	if _, err := zw.Write(tampered); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sums := []byte(releaseLine(asset, updated) + releaseLine(asset+".gz", packed.Bytes()))
+	stubRelease(t, "v0.6.0", map[string][]byte{
+		asset + ".gz": packed.Bytes(),
+		"SHA256SUMS":  sums,
+	})
+
+	if _, err := Apply(context.Background(), ""); err == nil {
+		t.Fatal("Apply accepted an archive whose unpacked bytes do not match SHA256SUMS")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) == string(updated) {
+		t.Fatal("the running binary was replaced despite the failed checksum")
 	}
 }

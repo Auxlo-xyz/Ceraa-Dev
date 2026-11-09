@@ -10,9 +10,8 @@ func TestApplyWebSettingsChangesWhatTheNextRunReads(t *testing.T) {
 	defer restore()
 
 	if err := applyWebSettings(map[string]any{
-		"model":           "m1",
-		"agent":           "plan",
-		"auto_compaction": true,
+		"model": "m1",
+		"agent": "plan",
 	}); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -23,9 +22,6 @@ func TestApplyWebSettingsChangesWhatTheNextRunReads(t *testing.T) {
 	}
 	if got["agent"] != "plan" {
 		t.Fatalf("agent = %v, want plan", got["agent"])
-	}
-	if got["auto_compaction"] != true {
-		t.Fatalf("auto_compaction = %v, want true", got["auto_compaction"])
 	}
 }
 
@@ -44,7 +40,6 @@ func TestApplyWebSettingsRefusesABodyItCannotUnderstand(t *testing.T) {
 		{"unknown key", map[string]any{"modle": "x"}},
 		{"model as a number", map[string]any{"model": 7}},
 		{"provider as a bool", map[string]any{"provider": true}},
-		{"auto_compaction as text", map[string]any{"auto_compaction": "yes"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

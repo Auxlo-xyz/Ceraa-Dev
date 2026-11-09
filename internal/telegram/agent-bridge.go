@@ -255,6 +255,20 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 				}
 			},
 			OnCompactionDone: func(ok bool, err error) {
+				// The chat message is transient; the log is what survives to be
+				// grepped when a morning of compaction loops needs explaining.
+				// A failed fold used to leave nothing here at all.
+				if !ok {
+					why := "unknown"
+					if d.compactor != nil {
+						why = string(d.compactor.LastOutcome)
+					}
+					if err != nil {
+						logger.Error("compaction failed (" + why + "): " + err.Error())
+					} else {
+						logger.Warn("compaction made no changes (" + why + ")")
+					}
+				}
 				if d.onTool == nil {
 					return
 				}
@@ -804,9 +818,6 @@ func newCompactor(cfg *config.Config, providerID, sessionID string) *compaction.
 	compactor.ContextLimit = provider.ContextLimit
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
 	compactor.ArchiveDir = cfg.SessionFile
-	if enabled, configured := defaultState.autoCompaction(); configured {
-		compactor.Settings.Auto = enabled
-	}
 	if percent := cfg.CompactAtPercent; percent != nil {
 		compactor.Settings.CompactAtPercent = *percent
 	}
