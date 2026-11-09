@@ -3111,8 +3111,20 @@ func RefreshPromptCache(ctx context.Context, cfg RunnerConfig, reg *tool.Registr
 	// One token is enough to touch every breakpoint in the request. The reply
 	// itself is discarded; what is bought is the write.
 	req.MaxTokens = 1
+	// A recipe replayed after a run carries the run's resolver, and the recipe
+	// for a stored-credential profile (cline, codex, hermes) must ride it: the
+	// static Model has no key for the gateway to accept, and the keepalive
+	// would answer 401 every interval.
+	model := cfg.Model
+	if cfg.ResolveModel != nil {
+		resolved, err := cfg.ResolveModel(ctx)
+		if err != nil {
+			return fmt.Errorf("resolve keepalive provider: %w", err)
+		}
+		model = resolved
+	}
 	usageSeen := false
-	if err := llm.New(cfg.Model).Stream(ctx, req, func(delta llm.ProviderResponse) {
+	if err := llm.New(model).Stream(ctx, req, func(delta llm.ProviderResponse) {
 		if delta.Usage != nil {
 			usageSeen = true
 		}

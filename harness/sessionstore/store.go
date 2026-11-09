@@ -282,8 +282,8 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	defer s.unlock()
-	if err := s.st.Delete(id); err != nil {
-		return err
+	if err := os.Remove(s.path(id)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("delete session %s: %w", id, err)
 	}
 	for _, suffix := range []string{".compacted.json", ".todos.json", ".goal.json"} {
 		if err := os.Remove(filepath.Join(s.dir, id+suffix)); err != nil && !os.IsNotExist(err) {
@@ -310,56 +310,13 @@ type Store struct {
 	mu       sync.Mutex
 	dir      string
 	fileLock *flock.Lock
-	st       storage
 }
 
-// New builds the file-backed store: each record is <dir>/<id>.json, atomically
-// replaced. Kept as the reference backend and for tests that assert on files.
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, st: fileStorage{dir: dir}}, nil
-}
-
-// NewFaze builds a store over the shared faze session database, opened by this
-// process. Daemon-side callers use it: the daemon owns the database. Session
-// files already sitting in dir are carried over on first open.
-func NewFaze(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	st := fazeStorage{}
-	importSessionFiles(dir, st)
-	return &Store{dir: dir, st: st}, nil
-}
-
-// NewAuto builds a store for a process beside the daemon. While the daemon is
-// serving its session socket, reads and writes travel through it; when it is
-// not running, this process opens the faze database itself.
-func NewAuto(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	if sock, err := socketPath(); err == nil {
-		if st, ok := dialSessionSocket(sock); ok {
-			return &Store{dir: dir, st: st}, nil
-		}
-	}
-	return NewFaze(dir)
-}
-
-// DeleteRecord removes the session record but leaves its sidecar files
-// (compaction archive, todos, goal) alone. Rename uses it so a renamed session
-// keeps pointing at its sidecars, which still live under the old id.
-func (s *Store) DeleteRecord(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.lock(); err != nil {
-		return err
-	}
-	defer s.unlock()
-	return s.st.Delete(id)
+	return &Store{dir: dir}, nil
 }
 
 // Dir is where this store keeps its files, and the sidecars beside them: the
@@ -391,7 +348,8 @@ func (s *Store) path(id string) string {
 // the id: there a mistyped conversation and a brand new one are the same
 // response. This is the distinction Load deliberately does not make.
 func (s *Store) Exists(id string) bool {
-	return s.st.Exists(id)
+	info, err := os.Stat(s.path(id))
+	return err == nil && !info.IsDir()
 }
 
 // LastModified reports when a session was last written, without loading it.
@@ -401,7 +359,11 @@ func (s *Store) Exists(id string) bool {
 // no migration: a timestamp field would need backfilling for every existing
 // session, and the filesystem already records it.
 func (s *Store) LastModified(id string) (time.Time, error) {
-	return s.st.Modified(id)
+	info, err := os.Stat(s.path(id))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("stat session %s: %w", id, err)
+	}
+	return info.ModTime(), nil
 }
 
 func (s *Store) Load(id string) (*Session, error) {
@@ -415,7 +377,8 @@ func (s *Store) Load(id string) (*Session, error) {
 }
 
 func (s *Store) loadUnlocked(id string) (*Session, error) {
-	b, err := s.st.Load(id)
+	path := s.path(id)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &Session{ID: id, Version: schemaVersion}, nil
@@ -479,7 +442,7 @@ func (s *Store) saveUnlocked(sess *Session) error {
 	if err != nil {
 		return fmt.Errorf("encode session %s: %w", sess.ID, err)
 	}
-	return s.st.Save(sess.ID, b)
+	return atomicWriteFile(s.path(sess.ID), b, 0o644)
 }
 
 func (s *Store) lock() error {
@@ -652,7 +615,15 @@ func Recover(sess *Session) bool {
 }
 
 func (s *Store) List() ([]string, error) {
-	return s.st.List()
+	matches, err := filepath.Glob(filepath.Join(s.dir, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(matches))
+	for _, m := range matches {
+		ids = append(ids, filepath.Base(m[:len(m)-len(filepath.Ext(m))]))
+	}
+	return ids, nil
 }
 
 // Fork creates a new session copying the parent's messages up to and including

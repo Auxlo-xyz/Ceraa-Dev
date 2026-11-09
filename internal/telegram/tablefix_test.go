@@ -58,57 +58,6 @@ func TestFixTablesInsertsAMissingDelimiter(t *testing.T) {
 	}
 }
 
-// Transcribed from the live transcript of Nov 2 16:15: the novel-writer
-// summary opened its command table straight under the "**Commands**:" label,
-// the parser folded label and table into one paragraph, and every row came
-// out scattered. The blank line above the header is what the dialect needs.
-func TestFixTablesSpreadsAFlushTableOntoItsOwnLine(t *testing.T) {
-	dirty := "**Commands**:\n| Command | What it does |\n|---|---|\n| `/novel-setup` | Scaffold a new novel |"
-	want := "**Commands**:\n\n| Command | What it does |\n|---|---|\n| `/novel-setup` | Scaffold a new novel |"
-	if got := fixTables(dirty); got != want {
-		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
-	}
-}
-
-// Same fault under a heading, as the scoreboards in the same transcript were
-// written: the table opens on the line after the heading with no blank
-// between.
-func TestFixTablesGivesAHeadingBackedTableItsOwnLine(t *testing.T) {
-	dirty := "### Updated Scoreboard\n| File | Score | Mode | Status |\n|---|---|---|---|\n| POLLY | 99% | Easy | \u2705 |"
-	want := "### Updated Scoreboard\n\n| File | Score | Mode | Status |\n|---|---|---|---|\n| POLLY | 99% | Easy | \u2705 |"
-	if got := fixTables(dirty); got != want {
-		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
-	}
-}
-
-// A delimiter emitted above the header AND flush against the label must get
-// both repairs in one pass: the blank above, then the swap.
-func TestFixTablesHealsAFlushDelimiterAboveHeader(t *testing.T) {
-	dirty := "Results:\n|---|---|\n| Mode | RMS |\n| Easy | -21.0 |"
-	want := "Results:\n\n| Mode | RMS |\n|---|---|\n| Easy | -21.0 |"
-	if got := fixTables(dirty); got != want {
-		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
-	}
-}
-
-// A table at the very top of the message has no line above it and must not
-// grow a leading blank.
-func TestFixTablesLeavesALeadingTableAlone(t *testing.T) {
-	dirty := "| A | B |\n|---|---|\n| one | two |"
-	if got := fixTables(dirty); got != dirty {
-		t.Fatalf("fixTables changed a leading table:\n%q", got)
-	}
-}
-
-// A table that already has its blank line above stays untouched; the blank
-// must never be inserted twice.
-func TestFixTablesNeverStacksBlankLinesAboveATable(t *testing.T) {
-	dirty := "Label:\n\n| A | B |\n|---|---|\n| one | two |"
-	if got := fixTables(dirty); got != dirty {
-		t.Fatalf("fixTables stacked a blank line:\n%q", got)
-	}
-}
-
 func TestFixTablesPadsRaggedRowsInPlace(t *testing.T) {
 	dirty := "| A | B | C |\n| one | two |\n| x | y | z |"
 	want := "| A | B | C |\n|---|---|---|\n| one | two | |\n| x | y | z |"

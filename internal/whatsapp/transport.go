@@ -93,7 +93,7 @@ type dispatchItem struct {
 type ChatTransport struct {
 	cfg       Config
 	client    *whatsmeow.Client
-	container *fazeStore
+	container *waStore
 	incoming  chan InboundMessage
 	// dispatch is the ordered pipeline between the event handler and the
 	// incoming queue. See runDispatch.

@@ -24,7 +24,6 @@ package selfupdate
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,9 +70,9 @@ var (
 // short enough that a hung endpoint is noticed while somebody is watching.
 const fetchBudget = 2 * time.Minute
 
-// Size caps. A release binary has run to 60 MB unpacked since v1.1.0 and the
-// prompt is 7 KB; anything vastly larger is not the artifact that was asked
-// for, and an unbounded read is an unbounded allocation.
+// Size caps. A release binary is under 40 MB and the prompt is 7 KB; anything
+// vastly larger is not the artifact that was asked for, and an unbounded read
+// is an unbounded allocation.
 const (
 	maxBinaryBytes = 64 << 20
 	maxSumsBytes   = 1 << 20
@@ -241,17 +240,7 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	if sumsURL == "" {
 		sumsURL = base + "/SHA256SUMS"
 	}
-	// The release names the plain binary when it ships one. Since v1.1.0 the
-	// unpacked binaries outgrew the upload cap and ship gzipped under
-	// <asset>.gz instead, so that name is the fallback and the bytes are
-	// unpacked below. SHA256SUMS carries a hash for both forms, so each leg is
-	// verified against the digest published for exactly the file fetched.
 	assetURL := links[asset]
-	gzipped := false
-	if assetURL == "" {
-		assetURL = links[asset+".gz"]
-		gzipped = assetURL != ""
-	}
 	if assetURL == "" {
 		assetURL = base + "/" + asset
 	}
@@ -259,26 +248,12 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	fetched := asset
-	if gzipped {
-		fetched = asset + ".gz"
-	}
 	binary, err := fetch(ctx, assetURL, maxBinaryBytes)
 	if err != nil {
 		return result, err
 	}
-	if err := verify(sums, fetched, binary); err != nil {
+	if err := verify(sums, asset, binary); err != nil {
 		return result, err
-	}
-	if gzipped {
-		raw, err := gunzip(binary, maxBinaryBytes)
-		if err != nil {
-			return result, fmt.Errorf("unpack %s: %w", fetched, err)
-		}
-		if err := verify(sums, asset, raw); err != nil {
-			return result, err
-		}
-		binary = raw
 	}
 
 	// The candidate is written beside the target and only renamed over it once
@@ -454,24 +429,6 @@ func verify(sums []byte, name string, data []byte) error {
 		return fmt.Errorf("checksum mismatch for %s\n  expected %s\n  got      %s\nThe download is corrupt or was tampered with, so nothing was replaced.", name, want, got)
 	}
 	return nil
-}
-
-// gunzip decompresses a gzipped asset, bounding the output at limit so a
-// malformed archive cannot allocate without end.
-func gunzip(data []byte, limit int64) ([]byte, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	defer zr.Close()
-	out, err := io.ReadAll(io.LimitReader(zr, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(out)) > limit {
-		return nil, fmt.Errorf("the unpacked binary is larger than the %d byte limit", limit)
-	}
-	return out, nil
 }
 
 // checksumFor finds the digest published for exactly this filename.

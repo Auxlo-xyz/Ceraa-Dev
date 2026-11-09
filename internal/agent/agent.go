@@ -69,7 +69,7 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
 	}
-	store, err := sessionstore.NewAuto(cfg.SessionFile)
+	store, err := sessionstore.New(cfg.SessionFile)
 	if err != nil {
 		return fmt.Errorf("session store: %w", err)
 	}
