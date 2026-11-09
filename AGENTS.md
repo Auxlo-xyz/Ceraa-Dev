@@ -9,6 +9,24 @@
   directory, and `ceraa` the only name anywhere. There is no compatibility
   shim for any earlier name.
 
+## Build memory: read before any full build
+
+**The full binary needs about 3 GB of RAM to link, and a plain `-s -w` build
+dies at that ceiling.** Three runs on 2026-11-09 were each killed at the cap;
+the culprit is the link step, which mmap's every object file's symbol graph.
+`GOMEMLIMIT` cannot push that down, because the linker's big consumers are not
+GC-managed heap. The fix that works is to **strip DWARF at compile time**, so
+the linker never loads it:
+
+    GOMAXPROCS=1 GOGC=20 GOMEMLIMIT=1800MiB CGO_ENABLED=0 \
+    go build -p=1 -trimpath -buildvcs=false \
+      -gcflags="all=-dwarf=false" -ldflags="-s -w" -o bin/ceraa .
+
+That completes in about 12 minutes and ships a ~65 MB binary. Removing
+`modernc.org/sqlite` from the tree (2026-11-09, faze-only whatsapp store)
+also shrank the graph. If a build is killed at the memory ceiling, reach for
+this recipe first, not for a smaller package set.
+
 ## Source location
 
 - Canonical source lives at `/workspace/development/ceraa`. It was moved out
@@ -78,6 +96,9 @@
 
 - `go build -o bin/ceraa .`
 - Go 1.27 (`go 1.27`), single binary, no Node/Bun. **Ship with `./scripts/build.sh`**: it adds `-trimpath -buildvcs=false -ldflags="-s -w"`. A bare `go build` ships 28k symbols, every source path, the commit hash and the whole system prompt.
+- **Low-memory hosts must add `-gcflags="all=-dwarf=false"`.** The flags above
+  are right for a normal box; where RAM is capped near 3 GB the link step OOMs
+  unless DWARF is stripped at compile time (see "Build memory" above).
 - System prompt only from `prompt/system.txt`, and there is exactly one copy of
   it. It is compiled into the binary (`prompt/embed.go`): never keep a second
   copy under `internal/`, and never ship a `system.txt` sidecar in releases,
@@ -158,6 +179,9 @@
   - `make test` is `go test -race ./...` and the race detector needs cgo. Where
     there is no gcc it cannot link, so say plainly that the race gate did not
     run rather than implying the suite covered it.
+- The gate's plain `go build` needs ~3 GB to link; on a memory-capped box run
+  it with the dwarf-stripped recipe from "Build memory" instead. A build killed
+  at the ceiling is an OOM, not a code error.
 - After `release.sh`, verify before publishing: all four binaries exist with the
   right architecture (ELF x86-64/aarch64, Mach-O x86_64/arm64), `ceraa
   version` reports exactly `ceraa <tag-without-v>`, and `sha256sum -c SHA256SUMS`
