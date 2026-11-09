@@ -996,17 +996,16 @@ func (r *runRenderer) finish(answer string) {
 // attaching anything.
 func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 	if answer != "" {
-		runes := []rune(answer)
-		if len(runes) <= telegramRichMessageLimit {
+		if len(answer) <= telegramRichMessageLimit {
 			if !r.publishRichMessage(answer, messageID) {
 				if messageID == 0 {
-					sendPlainMessage(r.token, r.chatID, answer)
+					sendPlainFallback(r.token, r.chatID, answer)
 				} else {
 					if err := editTelegramMessage(r.token, r.chatID, messageID, answer); err != nil {
 						logger.Warn("Telegram final message fallback failed: " + err.Error())
 						// The edit failed, so nothing is carrying the keyboard. Fall
 						// back to a fresh send, which does.
-						if sendPlainMessage(r.token, r.chatID, answer) == 0 {
+						if sendPlainFallback(r.token, r.chatID, answer) == 0 {
 							logger.Warn("Telegram final answer could not be delivered")
 						}
 					}
@@ -1016,36 +1015,25 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 					// on sends.
 				}
 			}
-		} else if messageID == 0 {
-			for rest := answer; len([]rune(rest)) > 0; {
-				chunkRunes := []rune(rest)
-				size := telegramRichMessageLimit
-				if len(chunkRunes) < size {
-					size = len(chunkRunes)
-				}
-				chunk := string(chunkRunes[:size])
-				rest = string(chunkRunes[size:])
-				if _, err := sendRichMessage(r.token, r.chatID, chunk); err != nil {
-					sendPlainMessage(r.token, r.chatID, chunk)
-				}
-			}
 		} else {
-			first := string(runes[:telegramRichMessageLimit])
-			if !r.publishRichMessage(first, messageID) {
-				if err := editTelegramMessage(r.token, r.chatID, messageID, first); err != nil {
-					logger.Warn("Telegram long message fallback failed: " + err.Error())
+			chunks := chunkByBytes(answer, telegramRichMessageLimit)
+			if messageID == 0 {
+				for _, chunk := range chunks {
+					if _, err := sendRichMessage(r.token, r.chatID, chunk); err != nil {
+						sendPlainFallback(r.token, r.chatID, chunk)
+					}
 				}
-			}
-			for rest := string(runes[telegramRichMessageLimit:]); len([]rune(rest)) > 0; {
-				chunkRunes := []rune(rest)
-				size := telegramRichMessageLimit
-				if len(chunkRunes) < size {
-					size = len(chunkRunes)
+			} else {
+				first := chunks[0]
+				if !r.publishRichMessage(first, messageID) {
+					if err := editTelegramMessage(r.token, r.chatID, messageID, first); err != nil {
+						logger.Warn("Telegram long message fallback failed: " + err.Error())
+					}
 				}
-				chunk := string(chunkRunes[:size])
-				rest = string(chunkRunes[size:])
-				if _, err := sendRichMessage(r.token, r.chatID, chunk); err != nil {
-					sendPlainMessage(r.token, r.chatID, chunk)
+				for _, chunk := range chunks[1:] {
+					if _, err := sendRichMessage(r.token, r.chatID, chunk); err != nil {
+						sendPlainFallback(r.token, r.chatID, chunk)
+					}
 				}
 			}
 		}
@@ -1198,7 +1186,102 @@ func (r *runRenderer) publishRichMessage(markdown string, messageID int) bool {
 	return true
 }
 
-const telegramRichMessageLimit = 32768
+// telegramRichMessageLimit is the safe ceiling on one rich message body, in
+// UTF-8 bytes. The endpoint refuses anything over 32768 bytes
+// (RICH_MESSAGE_TEXT_TOO_LONG), and its cap is bytes, not runes, so a body full
+// of emoji or other multibyte text crossed it while its rune count still looked
+// legal. 30000 leaves margin below the edge.
+const telegramRichMessageLimit = 30000
+
+// chunkByBytes splits text into pieces of at most maxBytes UTF-8 bytes, cutting
+// at rune boundaries. A cut prefers the last newline before the cap when one is
+// reasonably close, so a chunk boundary usually lands between paragraphs
+// instead of tearing open a code fence or list item.
+func chunkByBytes(text string, maxBytes int) []string {
+	if len(text) <= maxBytes {
+		return []string{text}
+	}
+	var chunks []string
+	for len(text) > maxBytes {
+		cut := maxBytes
+		for cut > 0 && text[cut]&0xC0 == 0x80 {
+			cut--
+		}
+		if cut == 0 {
+			// The first rune alone is wider than the cap; advance by it anyway
+			// so the loop makes progress.
+			cut = 1
+			for cut < len(text) && text[cut]&0xC0 == 0x80 {
+				cut++
+			}
+		}
+		if nl := strings.LastIndexByte(text[:cut], '\n'); nl >= cut/2 {
+			cut = nl + 1
+		}
+		chunks = append(chunks, text[:cut])
+		text = text[cut:]
+	}
+	if text != "" {
+		chunks = append(chunks, text)
+	}
+	return chunks
+}
+
+// sendPlainFallback delivers text the rich path refused, split into plain
+// messages that each fit sendMessage's cap. The old fallback handed the whole
+// body to one plain send, which Telegram rejects wholesale over the cap, so a
+// long answer's tail vanished along with its head.
+func sendPlainFallback(token string, chatID int64, text string) int {
+	sent := 0
+	for _, piece := range chunkTelegramPlain(text, 4000) {
+		if sendPlainMessage(token, chatID, piece) != 0 {
+			sent++
+		}
+	}
+	return sent
+}
+
+// chunkTelegramPlain splits text so each piece fits sendMessage's cap, which
+// counts UTF-16 code units (4096), not bytes or runes: an astral rune such as
+// an emoji is two of them.
+func chunkTelegramPlain(text string, maxUnits int) []string {
+	if utf16Units(text) <= maxUnits {
+		return []string{text}
+	}
+	var (
+		chunks []string
+		start  int
+		units  int
+	)
+	for index, value := range text {
+		width := 1
+		if value >= 0x10000 {
+			width = 2
+		}
+		if units+width > maxUnits && index > start {
+			chunks = append(chunks, text[start:index])
+			start = index
+			units = 0
+		}
+		units += width
+	}
+	if start < len(text) {
+		chunks = append(chunks, text[start:])
+	}
+	return chunks
+}
+
+func utf16Units(text string) int {
+	units := 0
+	for _, value := range text {
+		if value >= 0x10000 {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return units
+}
 
 func editTelegramMessage(token string, chatID int64, messageID int, text string) error {
 	return postTelegramEditMessage(token, map[string]any{
