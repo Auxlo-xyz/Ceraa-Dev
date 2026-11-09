@@ -87,14 +87,14 @@ link_url() {
   [ "$_rest" = "$body" ] && return 1
   printf '%s' "${_rest%%\"*}"
 }
-sums_url="$(link_url SHA256SUMS)"
-asset_url="$(link_url "$asset")"
+sums_url="$(link_url SHA256SUMS || true)"
+asset_url="$(link_url "$asset" || true)"
 gzipped=0
 if [ -z "$asset_url" ]; then
   # Since v1.1.0 the unpacked binaries ship gzipped: they outgrew the ~50 MB
   # upload cap. The plain name is tried first so a release that carries raw
   # binaries again keeps working with no changes here.
-  asset_url="$(link_url "$asset.gz")"
+  asset_url="$(link_url "$asset.gz" || true)"
   gzipped=1
 fi
 [ -n "$sums_url" ] || sums_url="$base/SHA256SUMS"
