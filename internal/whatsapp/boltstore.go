@@ -1233,7 +1233,7 @@ func (w *waStore) GetFirstDevice(_ context.Context) (*store.Device, error) {
 		return nil, err
 	}
 	if raw != nil {
-		device, err := decodeDevice(raw)
+		device, err := w.decodeDevice(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -1257,7 +1257,7 @@ func randomBytes(n int) []byte {
 	return b
 }
 
-func encodeDevice(device *store.Device) []byte {
+func (w *waStore) encodeDevice(device *store.Device) []byte {
 	sd := storedDevice{
 		ID: device.ID, LID: device.LID, RegID: device.RegistrationID,
 		Noise: device.NoiseKey.Priv[:], Ident: device.IdentityKey.Priv[:],
@@ -1274,7 +1274,7 @@ func encodeDevice(device *store.Device) []byte {
 	return mustJSON(sd)
 }
 
-func decodeDevice(raw []byte) (*store.Device, error) {
+func (w *waStore) decodeDevice(raw []byte) (*store.Device, error) {
 	var sd storedDevice
 	if err := json.Unmarshal(raw, &sd); err != nil {
 		return nil, fmt.Errorf("whatsapp: decode stored device: %w", err)
@@ -1314,7 +1314,7 @@ func (w *waStore) PutDevice(_ context.Context, device *store.Device) error {
 	if device.ID == nil {
 		return ErrDeviceIDMustBeSet
 	}
-	if err := w.put(bktDevice, []byte("device"), encodeDevice(device)); err != nil {
+	if err := w.put(bktDevice, []byte("device"), w.encodeDevice(device)); err != nil {
 		return err
 	}
 	if !device.Initialized {

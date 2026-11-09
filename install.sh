@@ -89,20 +89,10 @@ link_url() {
 }
 sums_url="$(link_url SHA256SUMS)"
 asset_url="$(link_url "$asset")"
-gzipped=0
-if [ -z "$asset_url" ]; then
-  # Since v1.1.0 the unpacked binaries ship gzipped: they outgrew the ~50 MB
-  # upload cap. The plain name is tried first so a release that carries raw
-  # binaries again keeps working with no changes here.
-  asset_url="$(link_url "$asset.gz")"
-  gzipped=1
-fi
 [ -n "$sums_url" ] || sums_url="$base/SHA256SUMS"
 [ -n "$asset_url" ] || asset_url="$base/$asset"
-dl="$asset"
-if [ "$gzipped" -eq 1 ]; then dl="$asset.gz"; fi
 info "downloading"
-curl -fsSL -o "$tmp/$dl" "$asset_url" || die "download failed: $asset_url"
+curl -fsSL -o "$tmp/$asset" "$asset_url" || die "download failed: $asset_url"
 curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url" || die "download failed: $sums_url"
 # Match by suffix and not by prefix: a substring match would also accept
 # "ceraa-linux-amd64-notreally".
@@ -118,19 +108,10 @@ verify() {
   got      $got
 The download is corrupt or was tampered with. Do not run it."
 }
-verify "$dl"
+verify "$asset"
 if [ "$VERIFY_ONLY" -eq 1 ]; then
   info "checksum OK. Not installing because --verify-only was passed."
   exit 0
-fi
-
-# A gzipped download is unpacked and the inner binary is verified against the
-# raw hash that SHA256SUMS also lists.
-if [ "$gzipped" -eq 1 ]; then
-  need gzip
-  info "gunzipping"
-  gunzip -c "$tmp/$dl" > "$tmp/$asset" || die "gunzip failed for $dl"
-  verify "$asset"
 fi
 
 # Install location. A system directory needs root, and asking for sudo in a pipe

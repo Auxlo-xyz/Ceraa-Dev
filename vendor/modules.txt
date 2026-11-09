@@ -96,7 +96,6 @@ github.com/gotd/td/crypto
 github.com/gotd/td/crypto/srp
 github.com/gotd/td/exchange
 github.com/gotd/td/fileid
-github.com/gotd/td/internal/nopotel
 github.com/gotd/td/mt
 github.com/gotd/td/mtproto
 github.com/gotd/td/mtproto/salts
@@ -120,11 +119,11 @@ github.com/gotd/td/telegram/auth
 github.com/gotd/td/telegram/auth/qrlogin
 github.com/gotd/td/telegram/dcs
 github.com/gotd/td/telegram/downloader
-github.com/gotd/td/telegram/uploader
-github.com/gotd/td/telegram/uploader/source
 github.com/gotd/td/telegram/internal/manager
 github.com/gotd/td/telegram/internal/upconv
 github.com/gotd/td/telegram/internal/version
+github.com/gotd/td/telegram/uploader
+github.com/gotd/td/telegram/uploader/source
 github.com/gotd/td/testutil
 github.com/gotd/td/tg
 github.com/gotd/td/tgerr
@@ -181,9 +180,6 @@ github.com/ogen-go/ogen/openapi/parser
 github.com/ogen-go/ogen/otelogen
 github.com/ogen-go/ogen/uri
 github.com/ogen-go/ogen/validate
-# github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b
-## explicit; go 1.17
-github.com/petermattis/goid
 # github.com/refraction-networking/utls v1.8.2
 ## explicit; go 1.24
 github.com/refraction-networking/utls
@@ -206,7 +202,6 @@ github.com/remyoudompheng/bigfft
 github.com/rs/zerolog
 github.com/rs/zerolog/internal/cbor
 github.com/rs/zerolog/internal/json
-github.com/rs/zerolog/log
 # github.com/segmentio/asm v1.2.1
 ## explicit; go 1.18
 github.com/segmentio/asm/base64
@@ -296,10 +291,17 @@ github.com/yuin/goldmark/renderer
 github.com/yuin/goldmark/renderer/html
 github.com/yuin/goldmark/text
 github.com/yuin/goldmark/util
+# gitlab.com/emperormk01/faze v0.8.0
+## explicit; go 1.23.4
+gitlab.com/emperormk01/faze
+gitlab.com/emperormk01/faze/internal/core
+gitlab.com/emperormk01/faze/internal/encrypt
+gitlab.com/emperormk01/faze/internal/memtable
+gitlab.com/emperormk01/faze/internal/sst
+gitlab.com/emperormk01/faze/internal/wal
 # go.etcd.io/bbolt v1.3.11
 ## explicit; go 1.22
 go.etcd.io/bbolt
-
 # go.mau.fi/libsignal v0.2.2
 ## explicit; go 1.25.0
 go.mau.fi/libsignal/cipher
@@ -330,7 +332,6 @@ go.mau.fi/libsignal/util/medium
 go.mau.fi/libsignal/util/optional
 # go.mau.fi/util v0.11.0
 ## explicit; go 1.26.0
-go.mau.fi/util/dbutil
 go.mau.fi/util/exbytes
 go.mau.fi/util/exerrors
 go.mau.fi/util/exhttp
@@ -338,7 +339,6 @@ go.mau.fi/util/exmaps
 go.mau.fi/util/exslices
 go.mau.fi/util/exstrings
 go.mau.fi/util/exsync
-go.mau.fi/util/exzerolog
 go.mau.fi/util/fallocate
 go.mau.fi/util/jsonbytes
 go.mau.fi/util/jsontime
@@ -396,8 +396,6 @@ go.mau.fi/whatsmeow/proto/waWa6
 go.mau.fi/whatsmeow/proto/waWeb
 go.mau.fi/whatsmeow/socket
 go.mau.fi/whatsmeow/store
-go.mau.fi/whatsmeow/store/sqlstore
-go.mau.fi/whatsmeow/store/sqlstore/upgrades
 go.mau.fi/whatsmeow/types
 go.mau.fi/whatsmeow/types/events
 go.mau.fi/whatsmeow/util/cbcutil
@@ -591,11 +589,3 @@ modernc.org/sqlite/vtab
 rsc.io/qr
 rsc.io/qr/coding
 rsc.io/qr/gf256
-# gitlab.com/emperormk01/faze v0.7.0
-## explicit; go 1.23.4
-gitlab.com/emperormk01/faze
-gitlab.com/emperormk01/faze/internal/core
-gitlab.com/emperormk01/faze/internal/encrypt
-gitlab.com/emperormk01/faze/internal/memtable
-gitlab.com/emperormk01/faze/internal/sst
-gitlab.com/emperormk01/faze/internal/wal

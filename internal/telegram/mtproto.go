@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/fileid"
+	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 
 	"ceraa/internal/paths"
@@ -67,7 +68,7 @@ func mtprotoDownload(token, fileID, name string) (string, error) {
 	client := telegram.NewClient(appID, appHash, telegram.Options{
 		// The session persists, so the bot authorization handshake runs once
 		// per box and every later download reuses the stored auth key.
-		SessionStorage: fazeSessionStorage{},
+		SessionStorage: &session.FileStorage{Path: filepath.Join(paths.DataDir(), "mtproto.session")},
 	})
 	err = client.Run(ctx, func(ctx context.Context) error {
 		status, err := client.Auth().Status(ctx)
