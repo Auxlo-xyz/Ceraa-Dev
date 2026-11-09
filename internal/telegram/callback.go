@@ -899,14 +899,6 @@ func handleCallback(token string, q *callbackQuery) {
 		handleContextCommand(token, chatID)
 		return
 	}
-	if data == "compaction:auto_on" {
-		handleCompaction(token, chatID, "/compaction auto on")
-		return
-	}
-	if data == "compaction:auto_off" {
-		handleCompaction(token, chatID, "/compaction auto off")
-		return
-	}
 	if strings.HasPrefix(data, "compact:") || strings.HasPrefix(data, "compaction:") {
 		handleCompaction(token, chatID, "/compaction now")
 		return

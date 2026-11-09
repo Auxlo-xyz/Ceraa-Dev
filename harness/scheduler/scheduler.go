@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ceraa/harness/flock"
+	"ceraa/internal/logger"
 )
 
 const schemaVersion = 1
@@ -433,7 +434,9 @@ func (s *Store) RunWithInterval(ctx context.Context, interval time.Duration, cal
 					s.mu.Unlock()
 				}()
 				runError := callback(ctx, job)
-				_ = s.FinishAttempt(job.ID, job.AttemptID, runError)
+				if ferr := s.FinishAttempt(job.ID, job.AttemptID, runError); ferr != nil {
+					logger.Warn(fmt.Sprintf("scheduler: record attempt %s/%s: %v", job.ID, job.AttemptID, ferr))
+				}
 			}(job)
 		}
 		select {
@@ -772,7 +775,9 @@ func atomicWrite(path string, data []byte) error {
 	removeTemp := true
 	defer func() {
 		if removeTemp {
-			_ = os.Remove(tmpPath)
+			if rerr := os.Remove(tmpPath); rerr != nil {
+				logger.Warn(fmt.Sprintf("scheduler: remove temp %s: %v", tmpPath, rerr))
+			}
 		}
 	}()
 	if err := tmp.Chmod(0o644); err != nil {
@@ -795,7 +800,9 @@ func atomicWrite(path string, data []byte) error {
 	}
 	removeTemp = false
 	if dirFile, err := os.Open(dir); err == nil {
-		_ = dirFile.Sync()
+		if serr := dirFile.Sync(); serr != nil {
+			logger.Warn(fmt.Sprintf("scheduler: sync state dir: %v", serr))
+		}
 		_ = dirFile.Close()
 	}
 	return nil

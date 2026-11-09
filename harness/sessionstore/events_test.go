@@ -6,7 +6,7 @@ import (
 )
 
 func TestRunEventsRoundTripAndProjectLatest(t *testing.T) {
-	store, err := New(t.TempDir())
+	store, err := newTestStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestRunEventsAppendSequenceContinuesAfterLegacyEvents(t *testing.T) {
 }
 
 func TestRunEventsRecoverEmptyHistory(t *testing.T) {
-	store, err := New(t.TempDir())
+	store, err := newTestStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,10 +1,13 @@
 package tool
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,6 +20,109 @@ const (
 	defaultTimeoutSecs    = 30
 	maxTimeoutSecs        = 120
 )
+
+// fxAPIBase is the FxTwitter API host. It reads posts and profiles from X
+// without an account and answers plain JSON shaped like the /2/openapi.json
+// schema (SocialThread: code, status, thread, author).
+const fxAPIBase = "https://api.fxtwitter.com"
+
+// fxMaxBytes caps the appended data block, so one oversized post cannot
+// swallow the whole tool result.
+const fxMaxBytes = 16 << 10
+
+// twitterStatusPattern matches an X or Twitter post URL in every shape a
+// link comes in, and captures the status id.
+var twitterStatusPattern = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/(?:[^/]+|i/web)/status(?:es)?/([0-9]+)(?:[/?#].*)?$`)
+
+// twitterProfilePattern matches a bare profile URL. Whether the handle is a
+// real account is left to the API; reserved in-app paths are refused here.
+var twitterProfilePattern = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/?(?:\?.*)?$`)
+
+// fxReservedHandles are the in-app paths a bare x.com/<word> link can point
+// at instead of a profile.
+var fxReservedHandles = map[string]bool{
+	"home": true, "i": true, "search": true, "settings": true,
+	"notifications": true, "messages": true, "compose": true,
+	"explore": true, "intent": true, "bookmarks": true,
+	"hashtag": true, "jobs": true, "personalization": true,
+}
+
+// fxAPIPathFor maps an X or Twitter URL onto its FxTwitter API v2 path, or
+// returns "" when the URL is not one the API covers.
+func fxAPIPathFor(pageURL string) string {
+	if m := twitterStatusPattern.FindStringSubmatch(pageURL); m != nil {
+		return "/2/status/" + m[1]
+	}
+	if m := twitterProfilePattern.FindStringSubmatch(pageURL); m != nil {
+		if fxReservedHandles[strings.ToLower(m[1])] {
+			return ""
+		}
+		return "/2/profile/" + m[1]
+	}
+	return ""
+}
+
+// fetchFxTwitter returns a formatted FxTwitter data block for an X or Twitter
+// URL, or "" when the URL is not one the API covers or the API call fails.
+// Best effort by design: the page fetch itself still stands on its own.
+func fetchFxTwitter(ctx context.Context, client *http.Client, pageURL string) string {
+	apiPath := fxAPIPathFor(pageURL)
+	if apiPath == "" {
+		return ""
+	}
+	apiURL := fxAPIBase + apiPath
+	if err := netguard.CheckURL(ctx, apiURL); err != nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "ceraa/0.1.0 (+go)")
+	req.Header.Set("Accept", "application/json")
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	resp, err := client.Do(req.WithContext(callCtx))
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, fxMaxBytes*2))
+	if err != nil {
+		return ""
+	}
+	var envelope struct {
+		Code   int             `json:"code"`
+		Status json.RawMessage `json:"status"`
+		Author json.RawMessage `json:"author"`
+		User   json.RawMessage `json:"user"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil || envelope.Code != 200 {
+		return ""
+	}
+	doc := envelope.Status
+	if len(doc) == 0 {
+		doc = envelope.Author
+	}
+	if len(doc) == 0 {
+		doc = envelope.User
+	}
+	if len(doc) == 0 {
+		return ""
+	}
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, doc, "", "  ") != nil {
+		return ""
+	}
+	out := pretty.String()
+	if len(out) > fxMaxBytes {
+		out = out[:fxMaxBytes]
+	}
+	return "## Post data from the FxTwitter API\n\nThis is the post's structured data straight from the FxTwitter API (fixupx), which reads X without an account and serves the /2/openapi.json schema (SocialThread: code, status, thread, author). Fetched from " + apiURL + ":\n\n```json\n" + out + "\n```"
+}
 
 // WebFetchTool fetches content from HTTP/HTTPS URLs and returns text or markdown.
 type WebFetchTool struct{}
@@ -119,6 +225,12 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 	}
 
 	if resp.StatusCode >= 400 {
+		// X and Twitter block anonymous page fetches outright, while the
+		// FxTwitter API still answers for the same link, so a status or
+		// profile URL falls back to it before giving up.
+		if fx := fetchFxTwitter(ctx, client, url); fx != "" {
+			return fmt.Sprintf("The page itself did not load (HTTP %d).\n\n%s", resp.StatusCode, fx), nil
+		}
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
 
@@ -138,7 +250,16 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 	}
 
 	content := string(body)
-	return convert(content, url, contentType, format)
+	out, err := convert(content, url, contentType, format)
+	if err != nil {
+		return "", err
+	}
+	// An X or Twitter page fetches to an empty JS shell; the post's real data
+	// comes from the FxTwitter API instead, appended so the reader sees both.
+	if fx := fetchFxTwitter(ctx, client, url); fx != "" {
+		out += "\n\n---\n\n" + fx
+	}
+	return out, nil
 }
 
 func getMime(ct string) string {
