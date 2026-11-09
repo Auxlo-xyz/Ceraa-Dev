@@ -121,7 +121,7 @@ func configuredStore() (*sessionstore.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sessionstore.NewFaze(cfg.SessionFile)
+	return sessionstore.New(cfg.SessionFile)
 }
 
 func InlinePath(path string) map[string]any {

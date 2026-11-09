@@ -108,7 +108,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
 	}
-	store, err := sessionstore.NewAuto(cfg.SessionFile)
+	store, err := sessionstore.New(cfg.SessionFile)
 	if err != nil {
 		return nil, fmt.Errorf("session store: %w", err)
 	}

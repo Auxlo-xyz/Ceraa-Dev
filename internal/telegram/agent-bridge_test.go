@@ -74,7 +74,7 @@ func TestRunAgentMaintainsToolPairsAcrossLongTurns(t *testing.T) {
 		t.Fatalf("expected 3 provider requests, got %d", requests.Load())
 	}
 
-	store, err := sessionstore.NewFaze(dir)
+	store, err := sessionstore.New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

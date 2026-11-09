@@ -11,10 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
 
+	"ceraa/internal/paths"
 )
 
 // mtprotoSendTimeout bounds one MTProto send, mirroring the download budget in
@@ -56,7 +58,7 @@ func mtprotoUpload(token string, chatID int64, path, name, caption string) error
 	client := telegram.NewClient(appID, appHash, telegram.Options{
 		// Same session file as downloads: one authorization per box
 		// serves both directions.
-		SessionStorage: fazeSessionStorage{},
+		SessionStorage: &session.FileStorage{Path: filepath.Join(paths.DataDir(), "mtproto.session")},
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), mtprotoSendTimeout)

@@ -642,6 +642,10 @@ func webTriggerCompaction(sessionID string) (map[string]any, error) {
 		tokens += (len(message.Content) + len(message.ToolResult) + len(message.Reasoning)) / 4
 	}
 	compactor := newCompactor(cfg, cfg.EffectiveProviderID(), sessionID)
+	// Same credential story as the idle fold: a stored-credential profile has
+	// nothing in the static client for the gateway to accept, so resolve per
+	// attempt like a run does.
+	compactor.ResolveModel = providerModelResolver(activeProviderConfig(cfg, cfg.EffectiveProviderID()), sessionID)
 	// In-band is the only way the button summarises: it uses the same request
 	// a run would send. Without a project there is no request to build, so the
 	// button says so instead of summarising from a thinner copy.
