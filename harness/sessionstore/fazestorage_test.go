@@ -3,8 +3,10 @@ package sessionstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,24 +25,29 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func writeSessionFile(t *testing.T, dir, id string) {
+// sessionBytes marshals a session record the way every save path does: the
+// bytes are what storage carries, and the Session shape only comes back
+// after a decode.
+func sessionBytes(t *testing.T, id, title string) []byte {
 	t.Helper()
-	raw, err := json.Marshal(&Session{ID: id, Version: 3, Title: "carried " + id})
+	raw, err := json.Marshal(&Session{ID: id, Version: 3, Title: title})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, id+".json"), raw, 0o644); err != nil {
+	return raw
+}
+
+func writeSessionFile(t *testing.T, dir, id string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), sessionBytes(t, id, "carried "+id), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestFazeStoreRoundTrip(t *testing.T) {
-	store, err := NewFaze(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess := &Session{ID: "faze-rt-1", Version: 3, Title: "round trip"}
-	if err := store.Save(sess); err != nil {
+func TestFazeStorageRoundTrip(t *testing.T) {
+	store := fazeStorage{}
+	raw := sessionBytes(t, "faze-rt-1", "round trip")
+	if err := store.Save("faze-rt-1", raw); err != nil {
 		t.Fatal(err)
 	}
 	if !store.Exists("faze-rt-1") {
@@ -50,20 +57,21 @@ func TestFazeStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Title != "round trip" || got.ID != "faze-rt-1" {
-		t.Fatalf("round trip mismatch: %+v", got)
+	var sess Session
+	if err := json.Unmarshal(got, &sess); err != nil {
+		t.Fatalf("decode saved bytes: %v", err)
 	}
-	// An unknown id reads as a fresh session, same contract as the file store.
-	fresh, err := store.Load("faze-rt-missing")
-	if err != nil {
-		t.Fatal(err)
+	if sess.Title != "round trip" || sess.ID != "faze-rt-1" {
+		t.Fatalf("round trip mismatch: %+v", sess)
 	}
-	if fresh.ID != "faze-rt-missing" || len(fresh.Messages) != 0 {
-		t.Fatalf("unknown id should read fresh: %+v", fresh)
+	// An unknown id is a miss, not a fresh session: the byte-level contract
+	// mirrors the filesystem, and the store above turns it into a fresh read.
+	if _, err := store.Load("faze-rt-missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unknown id should read as ErrNotExist: %v", err)
 	}
-	mt, err := store.LastModified("faze-rt-1")
+	mt, err := store.Modified("faze-rt-1")
 	if err != nil || mt.IsZero() {
-		t.Fatalf("LastModified: %v %v", mt, err)
+		t.Fatalf("Modified: %v %v", mt, err)
 	}
 	ids, err := store.List()
 	if err != nil {
@@ -98,13 +106,15 @@ func TestFazeImportCarriesFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cli-import-1.compacted.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewFaze(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess, err := store.Load("cli-import-1")
+	importSessionFiles(dir, fazeStorage{})
+	store := fazeStorage{}
+	got, err := store.Load("cli-import-1")
 	if err != nil {
 		t.Fatalf("imported session should load: %v", err)
+	}
+	var sess Session
+	if err := json.Unmarshal(got, &sess); err != nil {
+		t.Fatalf("decode imported bytes: %v", err)
 	}
 	if sess.Title != "carried cli-import-1" {
 		t.Fatalf("import carried wrong content: %+v", sess)
@@ -113,16 +123,17 @@ func TestFazeImportCarriesFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "cli-import-1.json.pre-faze")); err != nil {
 		t.Fatalf("imported file should be parked: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "cli-import-1.json")); !os.IsNotExist(err) {
+		t.Fatalf("imported file should have moved: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(dir, "inbox.json")); err != nil {
 		t.Fatalf("inbox.json must stay untouched: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "cli-import-1.compacted.json")); err != nil {
 		t.Fatalf("sidecar must stay untouched: %v", err)
 	}
-	// A second open over the same dir re-imports nothing and stays clean.
-	if _, err := NewFaze(dir); err != nil {
-		t.Fatal(err)
-	}
+	// A second pass over the same dir imports nothing and stays clean.
+	importSessionFiles(dir, fazeStorage{})
 	if _, err := os.Stat(filepath.Join(dir, "cli-import-1.json.pre-faze")); err != nil {
 		t.Fatalf("parked file should stay parked: %v", err)
 	}
@@ -135,11 +146,8 @@ func TestFazeImportKeepsMtime(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(dir, "cli-import-2.json"), old, old); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewFaze(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mt, err := store.LastModified("cli-import-2")
+	importSessionFiles(dir, fazeStorage{})
+	mt, err := fazeStorage{}.Modified("cli-import-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,22 +174,28 @@ func TestSocketRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("socket did not answer the probe")
 	}
-	store := &Store{dir: t.TempDir(), st: st}
-	sess := &Session{ID: "sock-rt-1", Version: 3, Title: "over the socket"}
-	if err := store.Save(sess); err != nil {
+	raw := sessionBytes(t, "sock-rt-1", "over the socket")
+	if err := st.Save("sock-rt-1", raw); err != nil {
 		t.Fatal(err)
 	}
-	if !store.Exists("sock-rt-1") {
+	if !st.Exists("sock-rt-1") {
 		t.Fatal("socket Exists false after Save")
 	}
-	got, err := store.Load("sock-rt-1")
-	if err != nil || got.Title != "over the socket" {
-		t.Fatalf("socket round trip: %v %+v", err, got)
+	got, err := st.Load("sock-rt-1")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := store.Load("sock-missing"); err != nil {
-		t.Fatalf("unknown id should read fresh over the socket: %v", err)
+	var sess Session
+	if err := json.Unmarshal(got, &sess); err != nil {
+		t.Fatalf("decode bytes over the socket: %v", err)
 	}
-	ids, err := store.List()
+	if sess.Title != "over the socket" {
+		t.Fatalf("socket round trip mismatch: %+v", sess)
+	}
+	if _, err := st.Load("sock-missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unknown id should read as ErrNotExist over the socket: %v", err)
+	}
+	ids, err := st.List()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,10 +208,10 @@ func TestSocketRoundTrip(t *testing.T) {
 	if !found {
 		t.Fatalf("socket List missing sock-rt-1: %v", ids)
 	}
-	if err := store.Delete("sock-rt-1"); err != nil {
+	if err := st.Delete("sock-rt-1"); err != nil {
 		t.Fatal(err)
 	}
-	if store.Exists("sock-rt-1") {
+	if st.Exists("sock-rt-1") {
 		t.Fatal("socket Exists true after Delete")
 	}
 	// Cancelling the context stops the server and unlinks the socket.
@@ -209,5 +223,51 @@ func TestSocketRoundTrip(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serveOn did not stop")
+	}
+}
+
+// TestFazeImportFreshness: a session file older than the faze record parks
+// without importing, and a strictly newer file carries over, so a stale file
+// can never clobber fresher history.
+func TestFazeImportFreshness(t *testing.T) {
+	fdir := t.TempDir()
+	var st storage = fazeStorage{}
+
+	past := time.Now().Add(-2 * time.Hour)
+	ms, canMtime := st.(mtimeSetter)
+	if !canMtime {
+		t.Fatal("fazeStorage does not implement mtimeSetter")
+	}
+	if err := ms.saveWithMtime("freshness-probe", []byte(`{"id":"freshness-probe","version":3}`), past); err != nil {
+		t.Fatal(err)
+	}
+
+	oldPath := filepath.Join(fdir, "freshness-probe.json")
+	if err := os.WriteFile(oldPath, []byte(`{"id":"freshness-probe","version":3,"title":"older"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := past.Add(-time.Hour)
+	if err := os.Chtimes(oldPath, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	importSessionFiles(fdir, st)
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatal("stale file was not parked")
+	}
+	raw, err := st.Load("freshness-probe")
+	if err != nil || strings.Contains(string(raw), "older") {
+		t.Fatalf("stale file was imported: err=%v content=%s", err, raw)
+	}
+
+	if err := os.WriteFile(oldPath, []byte(`{"id":"freshness-probe","version":3,"title":"newer"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	importSessionFiles(fdir, st)
+	if _, err := os.Stat(oldPath + ".pre-faze"); err != nil {
+		t.Fatal("newer file was not parked after import")
+	}
+	raw2, err := st.Load("freshness-probe")
+	if err != nil || !strings.Contains(string(raw2), "newer") {
+		t.Fatalf("newer file was not imported: err=%v content=%s", err, raw2)
 	}
 }

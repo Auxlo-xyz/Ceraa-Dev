@@ -2,8 +2,7 @@ package cmd
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +43,11 @@ func TestRunSessionsListsRunsReadOnly(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(filepath.Join(dir, "alpha.json"))
+	beforeSess, err := store.Load("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := json.Marshal(beforeSess)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +62,11 @@ func TestRunSessionsListsRunsReadOnly(t *testing.T) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
 	}
-	after, err := os.ReadFile(filepath.Join(dir, "alpha.json"))
+	afterSess, err := store.Load("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(afterSess)
 	if err != nil {
 		t.Fatal(err)
 	}

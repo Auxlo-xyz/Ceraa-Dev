@@ -2,9 +2,10 @@ package sessionstore
 
 // storage.go abstracts where session records live. Two backends share one
 // Store: the file layout this package started with, and faze, the shared
-// session database (internal/sessiondb). Sidecars, todos, snapshots and
-// goals stay files beside the sessions; only the session record itself
-// moves into faze.
+// session database (internal/sessiondb). The session record and the runtime
+// documents that used to sit beside it as files (the dedup journal,
+// instruction caches, goals, archives) live in faze; their legacy files
+// survive only as one-time import sources.
 
 import (
 	"encoding/binary"
@@ -17,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	faze "gitlab.com/emperormk01/faze"
 	"ceraa/internal/logger"
 	"ceraa/internal/sessiondb"
+	faze "gitlab.com/emperormk01/faze"
 )
 
 // storage is the record-level backend a Store is built over.
@@ -239,9 +240,16 @@ func importSessionFiles(dir string, st storage) {
 			continue
 		}
 		if st.Exists(id) {
-			// Already carried over on an earlier pass: park the stale copy.
-			_ = os.Rename(path, path+".pre-faze")
-			continue
+			// faze already holds this id. Carry the file over only when it
+			// is strictly newer than the faze record; otherwise park the
+			// copy untouched, so a stale file can never clobber fresher
+			// history (the amnesia shape: park beats import).
+			info, ierr := entry.Info()
+			fzTime, merr := st.Modified(id)
+			if ierr != nil || merr != nil || !info.ModTime().After(fzTime) {
+				_ = os.Rename(path, path+".pre-faze")
+				continue
+			}
 		}
 		var saveErr error
 		saved := false

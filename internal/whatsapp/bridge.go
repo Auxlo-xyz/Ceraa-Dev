@@ -148,7 +148,9 @@ func (m *Manager) Stop() {
 		<-done
 	}
 	if m.bridge.transport != nil {
-		_ = m.bridge.transport.Disconnect()
+		if derr := m.bridge.transport.Disconnect(); derr != nil {
+			logger.Warn("whatsapp: transport disconnect failed: " + derr.Error())
+		}
 	}
 }
 
@@ -224,7 +226,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 		// difference between "the bot ignored my photo" and "the bot
 		// tried and told me", and the reason stays in the log.
 		logger.Warn(fmt.Sprintf("whatsapp media download failed tag=%s err=%.80s", tag, msg.MediaError))
-		_ = b.send(ctx, msg.ChatJID, "Ceraa could not download that attachment.")
+		if serr := b.send(ctx, msg.ChatJID, "Ceraa could not download that attachment."); serr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+		}
 		return
 	}
 	// The save notice is a chat message no run ever sees, so the path is
@@ -236,10 +240,14 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 		// The staging file is the transport's and the copy in the files
 		// dir replaces it, so it goes on both paths. Leaving it behind
 		// would leak one file per attachment.
-		_ = os.Remove(msg.MediaPath)
+		if rerr := os.Remove(msg.MediaPath); rerr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp: remove media %s: %v", msg.MediaPath, rerr))
+		}
 		if err != nil {
 			logger.Warn(fmt.Sprintf("whatsapp media save failed tag=%s err=%.80s", tag, err))
-			_ = b.send(ctx, msg.ChatJID, "Ceraa could not save that attachment.")
+			if serr := b.send(ctx, msg.ChatJID, "Ceraa could not save that attachment."); serr != nil {
+				logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+			}
 			return
 		}
 		attached = append(attached, waNote{path: saved, kind: waNoteKind(msg.MediaKind), name: strings.TrimSpace(msg.MediaName)})
@@ -254,7 +262,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 		// next prompt. Without both halves the save was silent and no run
 		// ever learned the file existed, which is the bug telegram's
 		// pending uploads already fixed.
-		_ = b.send(ctx, msg.ChatJID, waNotice(attached[0]))
+		if serr := b.send(ctx, msg.ChatJID, waNotice(attached[0])); serr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+		}
 		b.rememberMedia(msg.ChatJID, attached)
 		logger.Info(fmt.Sprintf("whatsapp media-only saved tag=%s kind=%s", tag, attached[0].kind))
 		return
@@ -268,7 +278,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 			// front of the next run instead of dropping it with this one.
 			b.rememberMedia(msg.ChatJID, attached)
 		}
-		_ = b.send(ctx, msg.ChatJID, waBusyReply)
+		if serr := b.send(ctx, msg.ChatJID, waBusyReply); serr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+		}
 		return
 	}
 	b.active[sessionID] = struct{}{}
@@ -315,7 +327,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 			return
 		}
 		toolLines++
-		_ = b.send(context.Background(), msg.ChatJID, line)
+		if serr := b.send(context.Background(), msg.ChatJID, line); serr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+		}
 	}
 	toolSummary := func() {
 		toolMu.Lock()
@@ -329,7 +343,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 		if skipped == 1 {
 			noun = "tool call"
 		}
-		_ = b.send(context.Background(), msg.ChatJID, fmt.Sprintf("_+%d more %s_", skipped, noun))
+		if serr := b.send(context.Background(), msg.ChatJID, fmt.Sprintf("_+%d more %s_", skipped, noun)); serr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+		}
 	}
 	progress := time.AfterFunc(waProgressAfter, func() {
 		toolMu.Lock()
@@ -340,7 +356,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 		if streamed {
 			return
 		}
-		_ = b.send(context.Background(), msg.ChatJID, waProgressNote)
+		if serr := b.send(context.Background(), msg.ChatJID, waProgressNote); serr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+		}
 	})
 	defer progress.Stop()
 
@@ -392,7 +410,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 	if err != nil {
 		logger.Warn(fmt.Sprintf("whatsapp run error tag=%s err=%.120s", tag, err))
 		toolSummary()
-		_ = b.send(ctx, msg.ChatJID, waFailNote)
+		if serr := b.send(ctx, msg.ChatJID, waFailNote); serr != nil {
+			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+		}
 		return
 	}
 	final := strings.TrimSpace(res.Final)
@@ -413,7 +433,9 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 	// fixed reply already carry WhatsApp's own marks, and passing them
 	// through the converter would turn their bold into italic. Only this
 	// value is still model markdown when it arrives.
-	_ = b.send(ctx, msg.ChatJID, formatEmphasis(final))
+	if serr := b.send(ctx, msg.ChatJID, formatEmphasis(final)); serr != nil {
+		logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
+	}
 	logger.Info(fmt.Sprintf("whatsapp run sent tag=%s answerlen=%d", tag, len(final)))
 }
 

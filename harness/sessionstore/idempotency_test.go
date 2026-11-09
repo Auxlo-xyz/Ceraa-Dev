@@ -6,7 +6,7 @@ import (
 )
 
 func TestExternalActionPersistsReplaysAndConflicts(t *testing.T) {
-	store, err := New(t.TempDir())
+	store, err := newTestStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestExternalActionPersistsReplaysAndConflicts(t *testing.T) {
 }
 
 func TestExternalActionCompletionIsIdempotentAndConflicting(t *testing.T) {
-	store, err := New(t.TempDir())
+	store, err := newTestStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

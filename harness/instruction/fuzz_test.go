@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"ceraa/internal/sessiondb"
 	"ceraa/internal/testsupport"
 )
 
@@ -14,7 +15,10 @@ import (
 // lines into the running bot's bridge.log. The redirection has to be here rather
 // than at each call site because Go runs every package's tests in its own
 // binary and one package's environment is invisible to its siblings.
-func TestMain(m *testing.M) { testsupport.Main(m) }
+func TestMain(m *testing.M) {
+	sessiondb.DisableDocs()
+	testsupport.Main(m)
+}
 
 // FuzzCompileNeverPanics feeds arbitrary bytes to the compiler.
 //

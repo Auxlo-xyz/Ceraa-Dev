@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"ceraa/harness/flock"
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
+	"ceraa/internal/logger"
 )
 
 const schemaVersion = 3
@@ -282,8 +284,8 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	defer s.unlock()
-	if err := os.Remove(s.path(id)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("delete session %s: %w", id, err)
+	if err := s.st.Delete(id); err != nil {
+		return err
 	}
 	for _, suffix := range []string{".compacted.json", ".todos.json", ".goal.json"} {
 		if err := os.Remove(filepath.Join(s.dir, id+suffix)); err != nil && !os.IsNotExist(err) {
@@ -310,13 +312,31 @@ type Store struct {
 	mu       sync.Mutex
 	dir      string
 	fileLock *flock.Lock
+	// st is where session records live. Production stores carry records in
+	// faze, the shared session database; the file layout survives as the
+	// import source on first open and as the tests' backend.
+	st storage
 }
 
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir}, nil
+	// A process other than the daemon reaches the records through the
+	// daemon's socket when it answers; the daemon itself, and any process
+	// with no daemon running, opens the database directly.
+	var st storage = fazeStorage{}
+	if sock, serr := socketPath(); serr == nil {
+		if ss, ok := dialSessionSocket(sock); ok {
+			st = ss
+		}
+	}
+	// Only the process holding the faze database imports session files left
+	// on disk; a socket client reaches the daemon's already-imported store.
+	if _, direct := st.(fazeStorage); direct {
+		importSessionFiles(dir, st)
+	}
+	return &Store{dir: dir, st: st}, nil
 }
 
 // Dir is where this store keeps its files, and the sidecars beside them: the
@@ -337,10 +357,6 @@ func (s *Store) AcquireRun(id string) (func(), error) {
 	return func() { _ = lock.Release() }, nil
 }
 
-func (s *Store) path(id string) string {
-	return filepath.Join(s.dir, id+".json")
-}
-
 // Exists reports whether a session has ever been written.
 //
 // Load answers an unknown id with an empty session rather than an error, which
@@ -348,8 +364,7 @@ func (s *Store) path(id string) string {
 // the id: there a mistyped conversation and a brand new one are the same
 // response. This is the distinction Load deliberately does not make.
 func (s *Store) Exists(id string) bool {
-	info, err := os.Stat(s.path(id))
-	return err == nil && !info.IsDir()
+	return s.st.Exists(id)
 }
 
 // LastModified reports when a session was last written, without loading it.
@@ -359,11 +374,7 @@ func (s *Store) Exists(id string) bool {
 // no migration: a timestamp field would need backfilling for every existing
 // session, and the filesystem already records it.
 func (s *Store) LastModified(id string) (time.Time, error) {
-	info, err := os.Stat(s.path(id))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("stat session %s: %w", id, err)
-	}
-	return info.ModTime(), nil
+	return s.st.Modified(id)
 }
 
 func (s *Store) Load(id string) (*Session, error) {
@@ -377,13 +388,12 @@ func (s *Store) Load(id string) (*Session, error) {
 }
 
 func (s *Store) loadUnlocked(id string) (*Session, error) {
-	path := s.path(id)
-	b, err := os.ReadFile(path)
+	b, err := s.st.Load(id)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return &Session{ID: id, Version: schemaVersion}, nil
 		}
-		return nil, fmt.Errorf("read session %s: %w", id, err)
+		return nil, fmt.Errorf("load session %s: %w", id, err)
 	}
 	var sess Session
 	if err := json.Unmarshal(b, &sess); err != nil {
@@ -442,7 +452,7 @@ func (s *Store) saveUnlocked(sess *Session) error {
 	if err != nil {
 		return fmt.Errorf("encode session %s: %w", sess.ID, err)
 	}
-	return atomicWriteFile(s.path(sess.ID), b, 0o644)
+	return s.st.Save(sess.ID, b)
 }
 
 func (s *Store) lock() error {
@@ -457,7 +467,9 @@ func (s *Store) lock() error {
 
 func (s *Store) unlock() {
 	if s.fileLock != nil {
-		_ = s.fileLock.Release()
+		if rerr := s.fileLock.Release(); rerr != nil {
+			logger.Get().Warn("sessionstore: release file lock: " + rerr.Error())
+		}
 		s.fileLock = nil
 	}
 }
@@ -472,7 +484,9 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	removeTemp := true
 	defer func() {
 		if removeTemp {
-			_ = os.Remove(tmpPath)
+			if rerr := os.Remove(tmpPath); rerr != nil {
+				logger.Get().Warn("sessionstore: remove temp " + tmpPath + ": " + rerr.Error())
+			}
 		}
 	}()
 	if err := tmp.Chmod(mode); err != nil {
@@ -495,7 +509,9 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	}
 	removeTemp = false
 	if dirFile, err := os.Open(dir); err == nil {
-		_ = dirFile.Sync()
+		if serr := dirFile.Sync(); serr != nil {
+			logger.Get().Warn("sessionstore: sync session dir: " + serr.Error())
+		}
 		_ = dirFile.Close()
 	}
 	return nil
@@ -615,15 +631,7 @@ func Recover(sess *Session) bool {
 }
 
 func (s *Store) List() ([]string, error) {
-	matches, err := filepath.Glob(filepath.Join(s.dir, "*.json"))
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(matches))
-	for _, m := range matches {
-		ids = append(ids, filepath.Base(m[:len(m)-len(filepath.Ext(m))]))
-	}
-	return ids, nil
+	return s.st.List()
 }
 
 // Fork creates a new session copying the parent's messages up to and including

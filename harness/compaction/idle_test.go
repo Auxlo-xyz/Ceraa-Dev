@@ -9,7 +9,7 @@ import (
 // would spend a summarisation request to replace a cache that has not lapsed.
 func TestIdleCompactLeavesAFreshSessionAlone(t *testing.T) {
 	now := time.Now()
-	got := DecideIdleCompact(now, now.Add(-time.Minute), time.Hour, 60000, 60000, true)
+	got := DecideIdleCompact(now, now.Add(-time.Minute), time.Hour, 60000, 60000)
 	if got.Fold {
 		t.Errorf("folded a session idle a minute: %s", got.Reason)
 	}
@@ -20,19 +20,9 @@ func TestIdleCompactLeavesAFreshSessionAlone(t *testing.T) {
 // the returning turn reprocesses the summary instead of the conversation.
 func TestIdleCompactFoldsAtTheCacheSeam(t *testing.T) {
 	now := time.Now()
-	got := DecideIdleCompact(now, now.Add(-55*time.Minute), time.Hour, 60000, 60000, true)
+	got := DecideIdleCompact(now, now.Add(-55*time.Minute), time.Hour, 60000, 60000)
 	if !got.Fold {
 		t.Errorf("did not fold a session idle 55m of a 1h TTL: %s", got.Reason)
-	}
-}
-
-// Auto off means off everywhere. An operator who disabled compaction did not
-// ask for a background sweeper to second-guess it.
-func TestIdleCompactRespectsAutoOff(t *testing.T) {
-	now := time.Now()
-	got := DecideIdleCompact(now, now.Add(-2*time.Hour), time.Hour, 60000, 60000, false)
-	if got.Fold {
-		t.Errorf("folded with auto compaction off: %s", got.Reason)
 	}
 }
 
@@ -41,7 +31,7 @@ func TestIdleCompactRespectsAutoOff(t *testing.T) {
 // floor the before and after are nearly the same size.
 func TestIdleCompactRefusesASmallSession(t *testing.T) {
 	now := time.Now()
-	got := DecideIdleCompact(now, now.Add(-2*time.Hour), time.Hour, IdleMinTokens-1, IdleMinTokens, true)
+	got := DecideIdleCompact(now, now.Add(-2*time.Hour), time.Hour, IdleMinTokens-1, IdleMinTokens)
 	if got.Fold {
 		t.Errorf("folded a session below the floor: %s", got.Reason)
 	}
@@ -53,10 +43,10 @@ func TestIdleCompactRefusesASmallSession(t *testing.T) {
 func TestIdleCompactFoldsOneIdleEpisodeOnce(t *testing.T) {
 	now := time.Now()
 	lastActive := now.Add(-2 * time.Hour)
-	if got := DecideIdleCompact(now, lastActive, time.Hour, 60000, MinFoldGrowthTokens, true); !got.Fold {
+	if got := DecideIdleCompact(now, lastActive, time.Hour, 60000, MinFoldGrowthTokens); !got.Fold {
 		t.Fatalf("did not fold %s", got.Reason)
 	}
-	if got := DecideIdleCompact(now, lastActive, time.Hour, 60000, MinFoldGrowthTokens-1, true); got.Fold {
+	if got := DecideIdleCompact(now, lastActive, time.Hour, 60000, MinFoldGrowthTokens-1); got.Fold {
 		t.Errorf("folded twice with no new content: %s", got.Reason)
 	}
 }
@@ -65,7 +55,7 @@ func TestIdleCompactFoldsOneIdleEpisodeOnce(t *testing.T) {
 // about when the entry lapses.
 func TestIdleCompactRefusesWithoutACacheLifetime(t *testing.T) {
 	now := time.Now()
-	got := DecideIdleCompact(now, now.Add(-2*time.Hour), 0, 60000, 60000, true)
+	got := DecideIdleCompact(now, now.Add(-2*time.Hour), 0, 60000, 60000)
 	if got.Fold {
 		t.Errorf("folded with no cache lifetime: %s", got.Reason)
 	}
@@ -75,7 +65,7 @@ func TestIdleCompactRefusesWithoutACacheLifetime(t *testing.T) {
 // rather than folding a session that just spoke.
 func TestIdleCompactTreatsAFutureTimestampAsNow(t *testing.T) {
 	now := time.Now()
-	got := DecideIdleCompact(now, now.Add(time.Minute), time.Hour, 60000, 60000, true)
+	got := DecideIdleCompact(now, now.Add(time.Minute), time.Hour, 60000, 60000)
 	if got.Fold {
 		t.Errorf("folded a session active in the future: %s", got.Reason)
 	}
@@ -85,10 +75,10 @@ func TestIdleCompactTreatsAFutureTimestampAsNow(t *testing.T) {
 // five-minute entry lapses long before an hourly sweep would notice it.
 func TestIdleCompactSeamFollowsTheProviderTTL(t *testing.T) {
 	now := time.Now()
-	if got := DecideIdleCompact(now, now.Add(-4*time.Minute), 5*time.Minute, 60000, 60000, true); got.Fold {
+	if got := DecideIdleCompact(now, now.Add(-4*time.Minute), 5*time.Minute, 60000, 60000); got.Fold {
 		t.Errorf("folded at 80%% of a 5m TTL: %s", got.Reason)
 	}
-	if got := DecideIdleCompact(now, now.Add(-5*time.Minute), 5*time.Minute, 60000, 60000, true); !got.Fold {
+	if got := DecideIdleCompact(now, now.Add(-5*time.Minute), 5*time.Minute, 60000, 60000); !got.Fold {
 		t.Errorf("did not fold past 90%% of a 5m TTL: %s", got.Reason)
 	}
 }

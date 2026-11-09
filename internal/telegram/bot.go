@@ -8,6 +8,7 @@ import (
 	"ceraa/harness/question"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessioncontrol"
+	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/claudeauth"
@@ -28,6 +29,7 @@ import (
 	"ceraa/internal/provision"
 	"ceraa/internal/qoderauth"
 	"ceraa/internal/secret"
+	"ceraa/internal/sessiondb"
 	"ceraa/internal/telegram/keyboard"
 	"ceraa/internal/telegram/menus"
 	"ceraa/internal/xaiauth"
@@ -777,6 +779,20 @@ func Run() error {
 	if err := os.MkdirAll(cfg.WorkspaceRootPath(), 0o755); err != nil {
 		return fmt.Errorf("create workspace root: %w", err)
 	}
+	// The daemon owns the shared faze session database for the whole run, and
+	// serves session reads and writes to sibling processes (the CLI) on the
+	// local socket. Opening the database here takes that claim at boot instead
+	// of letting the first session use race for it.
+	if _, err := sessiondb.DB(); err != nil {
+		return fmt.Errorf("open session database: %w", err)
+	}
+	sessCtx, cancelSess := context.WithCancel(context.Background())
+	defer cancelSess()
+	go func() {
+		if err := sessionstore.Serve(sessCtx); err != nil {
+			logger.Get().Warn("session socket stopped: " + err.Error())
+		}
+	}()
 	startup, err := resolveTelegramStartup(cfg)
 	if err != nil {
 		return err
@@ -832,7 +848,9 @@ func Run() error {
 	if schedulerErr != nil {
 		logger.Warn("Scheduler disabled: " + schedulerErr.Error())
 	} else {
-		_ = schedulerStore.Recover(time.Now())
+		if rerr := schedulerStore.Recover(time.Now()); rerr != nil {
+			logger.Warn("scheduler recover failed: " + rerr.Error())
+		}
 		schedulerCtx, cancelScheduler := context.WithCancel(context.Background())
 		defer cancelScheduler()
 		go func() {
@@ -1654,7 +1672,9 @@ func getInitialOffset(token string) int {
 	var out struct {
 		Result []update `json:"result"`
 	}
-	_ = json.Unmarshal(raw, &out)
+	if uerr := json.Unmarshal(raw, &out); uerr != nil {
+		logger.Warn("telegram: decode getUpdates response: " + uerr.Error())
+	}
 	if len(out.Result) == 0 {
 		return 0
 	}
@@ -1744,7 +1764,9 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 	// below is Telegram's, not the sender's: two uploads with the same remote
 	// name overwrite each other, and the save notice carries the original.
 	dir := paths.FilesDir()
-	_ = os.MkdirAll(dir, 0o755)
+	if merr := os.MkdirAll(dir, 0o755); merr != nil {
+		logger.Warn("telegram: create files dir: " + merr.Error())
+	}
 	dst := filepath.Join(dir, filepath.Base(out.Result.FilePath))
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		return "", err

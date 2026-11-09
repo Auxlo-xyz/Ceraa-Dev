@@ -322,15 +322,10 @@ func webRefreshCatalog() (map[string]any, error) {
 func webRunParams() map[string]any {
 	cfg, _ := config.Load()
 	model, agent := defaultState.values()
-	auto, configured := defaultState.autoCompaction()
-	if !configured {
-		auto = true
-	}
 	out := map[string]any{
-		"reasoning":       defaultState.reasoning(),
-		"agent":           agent,
-		"model":           model,
-		"auto_compaction": auto,
+		"reasoning": defaultState.reasoning(),
+		"agent":     agent,
+		"model":     model,
 	}
 	if cfg != nil {
 		// context_limit is reported raw so the row stays editable, but it is the

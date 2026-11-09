@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"ceraa/internal/logger"
 	"ceraa/internal/paths"
 )
 
@@ -62,7 +63,9 @@ func serveOn(ctx context.Context, sock string, st storage) error {
 	}
 	// Only processes of the same account should reach the daemon's session
 	// database.
-	_ = os.Chmod(sock, 0o600)
+	if cerr := os.Chmod(sock, 0o600); cerr != nil {
+		logger.Get().Warn("sessionstore: chmod socket: " + cerr.Error())
+	}
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()

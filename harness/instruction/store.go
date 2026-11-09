@@ -13,6 +13,7 @@ import (
 
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
+	"ceraa/internal/sessiondb"
 )
 
 // cacheVersion is the on-disk cache shape.
@@ -366,6 +367,12 @@ func (s *Store) writeCache(root, source string, snap Snapshot, diags Diagnostics
 	if err != nil {
 		return
 	}
+	if perr := sessiondb.DocPut("instructions/"+cacheName(root, source), payload); perr == nil {
+		s.mu.Lock()
+		s.stats.CacheWrites++
+		s.mu.Unlock()
+		return
+	}
 	path := cachePath(root, source)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return
@@ -405,12 +412,12 @@ func (s *Store) writeCache(root, source string, snap Snapshot, diags Diagnostics
 // of the cache and a cache that survives without checking is a stale set of
 // rules served to a model that cannot tell.
 func readCache(root, source, digestOfFile string) (*entry, bool) {
-	data, err := os.ReadFile(cachePath(root, source))
-	if err != nil {
+	raw, ok, err := sessiondb.DocLoad("instructions/"+cacheName(root, source), cachePath(root, source))
+	if err != nil || !ok {
 		return nil, false
 	}
 	var payload cachedSnapshot
-	if err := json.Unmarshal(data, &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, false
 	}
 	if payload.Version != cacheVersion || payload.Source != source || payload.Digest != digestOfFile {
@@ -457,6 +464,12 @@ func discardCorruptCache(path string) bool {
 // looks safe. A source is operator configuration, and configuration should
 // never choose where the process writes.
 func cachePath(root, source string) string {
+	return filepath.Join(paths.DataDir(), "instructions", cacheName(root, source)+".json")
+}
+
+// cacheName is the flattened, root-scoped name one source's snapshot is kept
+// under, both for the legacy cache file and for its faze document.
+func cacheName(root, source string) string {
 	name := filepath.Base(filepath.FromSlash(source))
 	clean := strings.Map(func(r rune) rune {
 		switch {
@@ -475,7 +488,7 @@ func cachePath(root, source string) string {
 		clean = strings.TrimSuffix(clean, ext)
 	}
 	rootSum := sha256.Sum256([]byte(root))
-	return filepath.Join(paths.DataDir(), "instructions", hex.EncodeToString(rootSum[:4])+"-"+clean+".json")
+	return hex.EncodeToString(rootSum[:4]) + "-" + clean
 }
 
 // CachePath is where one source's compiled snapshot is kept, so a caller can

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ceraa/internal/sessiondb"
 )
 
 type Status string
@@ -93,18 +95,25 @@ func (s *Store) path(sessionID string) string {
 	return filepath.Join(s.dir, sessionID+".goal.json")
 }
 
+// docName is the faze document holding this store's goal for sessionID. The
+// store's directory is the identity, so two stores pointed at different
+// directories never share a document.
+func (s *Store) docName(sessionID string) string {
+	return sessiondb.DocName("goal", s.dir) + "/" + sessionID
+}
+
 func (s *Store) Load(sessionID string) (Goal, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	data, err := os.ReadFile(s.path(sessionID))
+	raw, ok, err := sessiondb.DocLoad(s.docName(sessionID), s.path(sessionID))
 	if err != nil {
-		if os.IsNotExist(err) {
-			return Goal{}, false, nil
-		}
 		return Goal{}, false, err
 	}
+	if !ok {
+		return Goal{}, false, nil
+	}
 	var value Goal
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := json.Unmarshal(raw, &value); err != nil {
 		return Goal{}, false, fmt.Errorf("decode goal: %w", err)
 	}
 	return value, true, nil
@@ -127,6 +136,9 @@ func (s *Store) Save(sessionID string, value Goal) (Goal, error) {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return Goal{}, err
+	}
+	if perr := sessiondb.DocPut(s.docName(sessionID), data); perr == nil {
+		return value, nil
 	}
 	path := s.path(sessionID)
 	tmp, err := os.CreateTemp(s.dir, "."+filepath.Base(path)+".tmp-*")
@@ -159,6 +171,7 @@ func (s *Store) Save(sessionID string, value Goal) (Goal, error) {
 func (s *Store) Clear(sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_ = sessiondb.DocDelete(s.docName(sessionID))
 	err := os.Remove(s.path(sessionID))
 	if os.IsNotExist(err) {
 		return nil

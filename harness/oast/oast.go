@@ -47,6 +47,7 @@ import (
 
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
+	"ceraa/internal/sessiondb"
 )
 
 // Marker is the placeholder the tools substitute. It expands to a bare host,
@@ -444,12 +445,15 @@ func decrypt(key *rsa.PrivateKey, encryptedKey, payload string) ([]byte, error) 
 func sessionPath() string { return filepath.Join(baseDir, "session.json") }
 
 func load() (*session, *rsa.PrivateKey, error) {
-	data, err := os.ReadFile(sessionPath())
+	raw, ok, err := sessiondb.DocLoad(sessiondb.DocName("oast", baseDir), sessionPath())
 	if err != nil {
 		return nil, nil, err
 	}
+	if !ok {
+		return nil, nil, os.ErrNotExist
+	}
 	var s session
-	if err := json.Unmarshal(data, &s); err != nil {
+	if err := json.Unmarshal(raw, &s); err != nil {
 		return nil, nil, err
 	}
 	if s.Server == "" || s.CorrelationID == "" || s.SecretKey == "" {
@@ -463,11 +467,14 @@ func load() (*session, *rsa.PrivateKey, error) {
 }
 
 func save(s *session) error {
-	if err := os.MkdirAll(baseDir, 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
+		return err
+	}
+	if perr := sessiondb.DocPut(sessiondb.DocName("oast", baseDir), data); perr == nil {
+		return nil
+	}
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
 		return err
 	}
 	tmp := sessionPath() + ".tmp"

@@ -492,7 +492,6 @@ func TestReplaysReasoningDefaultsToTrue(t *testing.T) {
 // reasoning it will never send makes it refuse on sessions that fit.
 func TestInBandRefusalIsMeasuredAgainstWhatTheTransportSends(t *testing.T) {
 	compactor := New(llm.ProviderConfig{BaseURL: "https://chatgpt.com/backend-api/codex"})
-	compactor.Settings.Auto = true
 	compactor.ContextLimit = 40000
 	compactor.MaxOutputTokens = 4096
 	var messages []sessionstore.Message

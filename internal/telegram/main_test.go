@@ -9,6 +9,7 @@ import (
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
+	"ceraa/internal/sessiondb"
 	"ceraa/internal/testsupport"
 )
 
@@ -26,6 +27,7 @@ import (
 // $HOME, which this process shares with the running bot, so setting CERAA_HOME
 // was not enough: the suite appended its own lines to the live bridge.log.
 func TestMain(m *testing.M) {
+	sessiondb.DisableDocs()
 	// Drop the supervisor's own CERAA_* before pinning this binary's. An
 	// inherited CERAA_SESSION_FILE put the session store outside the fixture
 	// the manual compaction tests seed, so they failed with "session not

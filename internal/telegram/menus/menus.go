@@ -866,20 +866,8 @@ func todosMenu(sessionID string) map[string]any {
 }
 
 func compactionMenu() map[string]any {
-	// Unset means the user never chose, which the menu shows as on.
-	auto := true
-	if configured := selection().AutoCompaction; configured != nil {
-		auto = *configured
-	}
-	autoLabel := "⚙️ Auto: on"
-	autoData := "compaction:auto_off"
-	if !auto {
-		autoLabel = "⚙️ Auto: off"
-		autoData = "compaction:auto_on"
-	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
 		{{"text": "🗜️ Compact now", "callback_data": "compact:now"}},
-		{{"text": autoLabel, "callback_data": autoData}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
