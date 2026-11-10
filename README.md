@@ -156,7 +156,7 @@ Environment variables override `ceraa.json` and `~/.config/ceraa/config.json`.
 | `TELEGRAM_BOT_TOKEN` | none | Telegram bot token |
 | `TELEGRAM_ALLOWED_USER_ID` | none | Allowed Telegram user/chat ID |
 | `CERAA_WHATSAPP_ENABLED` | `false` | Enable the WhatsApp bridge |
-| `CERAA_WHATSAPP_DB_FILE` | `<data dir>/whatsapp.db` | WhatsApp session store (bbolt); a relative path resolves against the data dir |
+| `CERAA_WHATSAPP_DB_FILE` | `<data dir>/whatsapp.db` | WhatsApp session store; a relative path resolves against the data dir |
 | `CERAA_WHATSAPP_ALLOW_JIDS` | none | WhatsApp sender allowlist by JID; empty means owner-only |
 
 The OpenRouter catalog endpoint requires no authentication. Pricing is calculated only when the exact model ID has a current, non-provider-variable price. A missing, stale, or uncertain catalog entry produces an explicit unavailable status rather than a guessed cost.
@@ -282,7 +282,7 @@ Messages from the linked phone itself are skipped, so put your own number on the
 - Inbound media is held per chat and attached to the run; `send_media` delivers files back to the chat.
 - The WhatsApp surface is text only: there is no control hub there, so pairing, settings and the project picker run in Telegram.
 
-The session store is a bbolt database at `<data dir>/whatsapp.db`; `CERAA_WHATSAPP_DB_FILE` overrides it.
+The session store lives at `<data dir>/whatsapp.db`; `CERAA_WHATSAPP_DB_FILE` overrides it.
 
 ## Main controls
 
