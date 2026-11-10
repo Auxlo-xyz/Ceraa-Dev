@@ -2,7 +2,7 @@
 
 # Ceraa
 
-Async-first Go coding agent with a durable Telegram bridge.
+Async-first Go coding agent with durable Telegram and WhatsApp bridges.
 
 ## Install
 
@@ -38,9 +38,10 @@ binary.
 - **Durable execution:** sessions, model steps, tool operations, and recovery checkpoints are persisted as JSON.
 - **Concurrent tools:** tool calls from one model response run concurrently with cancellation, permissions, and durable result records.
 - **Telegram bridge:** long polling, strict user/chat allowlist, inline keyboards, callback controls, a persistent Menu button, and a Mini App served on loopback.
+- **WhatsApp bridge:** link a WhatsApp account from the control hub (QR photo or pairing code), owner allowlist, inbound media attached to runs, and `send_media` on both channels.
 - **Adaptive workflows:** approval-based skill proposals, evaluation baselines, and durable scheduled jobs.
 - **Cost visibility:** provider usage is tracked by input, output, cached input, cache writes, reasoning, and total tokens. OpenRouter pricing is refreshed daily and stale prices are never used silently.
-- **Providers:** OpenAI-compatible APIs, with no automatic provider or model default; choose a provider during Telegram onboarding.
+- **Providers:** OpenAI-compatible APIs plus subscription logins (Codex, Hermes, Claude, xAI, MiniMax, Cline, OpenCode Zen, DeepSeek, Gemini), with no automatic provider or model default; choose a provider during onboarding.
 
 ## Quick start
 ```bash
@@ -55,7 +56,7 @@ go build -o bin/ceraa .
 
 (When installed from a release, `bin/ceraa` above is just `ceraa`.)
 
-`setup` asks only for the Telegram bot token. Start the service with `ceraa start`, then choose a provider and complete provider/model/API-key setup in Telegram onboarding. Credentials supplied through environment variables are not copied into the config file. `doctor` checks configuration, provider reachability, Telegram connectivity, workspace access, and writable storage.
+`setup` asks only for the Telegram bot token. Start the service with `ceraa start`, then choose a provider and complete provider/model/API-key setup in Telegram onboarding. Credentials supplied through environment variables are not copied into the config file. `doctor` checks configuration, provider reachability, Telegram connectivity, workspace access, and writable storage. WhatsApp linking happens after this, from the control hub (see [WhatsApp](#whatsapp)).
 
 **There is no default provider.** Ceraa ships with no provider URL, model, or key, and picks none on your behalf: on first run it asks which provider to use and stores that per provider. `CERAA_API_URL`, `CERAA_MODEL`, and `CERAA_API_KEY` are an optional way to pre-seed one from the environment instead.
 
@@ -154,6 +155,9 @@ Environment variables override `ceraa.json` and `~/.config/ceraa/config.json`.
 | `CERAA_TITLE_MODEL` | `gemini-3.5-flash-lite` | Model used for automatic session titles |
 | `TELEGRAM_BOT_TOKEN` | none | Telegram bot token |
 | `TELEGRAM_ALLOWED_USER_ID` | none | Allowed Telegram user/chat ID |
+| `CERAA_WHATSAPP_ENABLED` | `false` | Enable the WhatsApp bridge |
+| `CERAA_WHATSAPP_DB_FILE` | `<data dir>/whatsapp.db` | WhatsApp session store (bbolt); a relative path resolves against the data dir |
+| `CERAA_WHATSAPP_ALLOW_JIDS` | none | WhatsApp sender allowlist by JID; empty means owner-only |
 
 The OpenRouter catalog endpoint requires no authentication. Pricing is calculated only when the exact model ID has a current, non-provider-variable price. A missing, stale, or uncertain catalog entry produces an explicit unavailable status rather than a guessed cost.
 
@@ -167,7 +171,9 @@ The hub provides buttons for status, sessions, provider/model, agent mode, proje
 - **Evaluations:** the Eval button shows runs, success rate, average tokens, requests, and known cost per task. Candidate harness changes are guarded against quality drops, unknown costs, and cost-per-task regressions.
 - **Schedules:** choose an interval button, then send the task as the next normal message. Jobs survive restarts, are locked against duplicate execution, and send results back to Telegram.
 
-Text commands remain available for compatibility, but the normal user flow is the inline control hub and buttons. Telegram assistant output uses a real preview message with `editMessageText` updates, avoiding Telegram client draft gaps and stale preview banners. Tool progress appears in a readable **Tools used** section with concise redacted arguments, never internal operation IDs.
+Text commands remain available for compatibility, but the normal user flow is the inline control hub and buttons.
+
+Newer text commands: `/web` opens the Mini App in a browser through a public tunnel and posts the link; `/purge` re-publishes the Mini App address after a tunnel change; `/cache` prints the prompt-cache report for the current session; `/apilog on|off` traces provider API traffic to the log; `/keyboard` forces the client to rebuild the reply keyboard; `/restart` restarts the daemon in place; `/settings` opens the settings menu; `/context_control` is an alias of `/context`. Telegram assistant output uses a real preview message with `editMessageText` updates, avoiding Telegram client draft gaps and stale preview banners. Tool progress appears in a readable **Tools used** section with concise redacted arguments, never internal operation IDs.
 
 ## Telegram onboarding guide
 
@@ -213,6 +219,8 @@ login starts and the provider activates on approval.
 
 API keys entered during Telegram onboarding are stored in the encrypted secret store.
 
+More subscription providers follow the same shape, each a device login stored in the encrypted secret store with no API key: **Claude**, **Cline**, **DeepSeek**, **Gemini**, **MiniMax**, **OpenCode Zen**, **xAI**, and **Hermes (Nous Portal)**. Pick one from the provider menu; if a credential is already stored, choosing it activates immediately.
+
 ### 3. Session names
 
 After the first meaningful task in a session, Ceraa automatically asks Gemini for a short descriptive title using `gemini-3.5-flash-lite`. The title is saved with the session and appears in the Sessions menu. Configure the key with `CERAA_TITLE_API_KEY`, `GEMINI_API_KEY`, or `/setsecret gemini_title <key>`.
@@ -244,6 +252,37 @@ List the files in this project and explain what the project does.
 The bot shows progress and sends the final answer.
 
 You do not need to memorize commands. Use the buttons for normal actions.
+
+## WhatsApp
+
+Ceraa also runs over WhatsApp from the same daemon, engine, sessions and providers. The bridge starts beside the Telegram poll loop when `CERAA_WHATSAPP_ENABLED=true`.
+
+### Linking
+
+Pairing is driven from the Telegram control hub: open the hub, tap the WhatsApp link entry, and choose how to pair.
+
+- **QR:** the code is rendered as a photo; scan it in WhatsApp under **Settings → Linked devices → Link a device**.
+- **Pairing code:** an 8-character code to enter under **Link with phone number instead**.
+
+The device shows up as `Ceraa (Linux)` in Linked devices. If the link lapses, the hub reports it and the Link button starts pairing again.
+
+### Who can use it
+
+The allowlist decides. With no `CERAA_WHATSAPP_ALLOW_JIDS`, the bridge is owner-only and unknown senders are ignored. Add senders by JID:
+
+```bash
+CERAA_WHATSAPP_ALLOW_JIDS=2348012345678@s.whatsapp.net
+```
+
+Messages from the linked phone itself are skipped, so put your own number on the list when you want to message the bot from it.
+
+### What works over WhatsApp
+
+- Normal agent runs, streamed as text, on the same tools, sessions, providers, skills, schedules and permissions as Telegram.
+- Inbound media is held per chat and attached to the run; `send_media` delivers files back to the chat.
+- The WhatsApp surface is text only: there is no control hub there, so pairing, settings and the project picker run in Telegram.
+
+The session store is a bbolt database at `<data dir>/whatsapp.db`; `CERAA_WHATSAPP_DB_FILE` overrides it.
 
 ## Main controls
 
@@ -494,6 +533,15 @@ These commands are useful but are not required for normal use:
 /command_catalog
 /codex-login
 /codex-status
+/apilog
+/cache
+/keyboard
+/keyboard_reset
+/purge
+/restart
+/settings
+/web
+/context_control
 ```
 
 `detach` stops sending bot updates to the current chat.
@@ -508,7 +556,7 @@ for the account in ChatGPT under **Codex → Security** first. Choosing
 ## Architecture
 
 ```text
-Telegram / CLI
+Telegram / CLI / WhatsApp
      |
      v
 coordinator.Runner
@@ -548,10 +596,14 @@ The runner persists the system/setup prefix, conversation, assistant tool calls,
 | `harness/permission` | Human approval and remembered tool permissions |
 | `harness/primitives` | Bounded shell, file, and glob primitives |
 | `internal/telegram` | Long polling, inline menus, callbacks, scheduler execution, and notifications |
+| `internal/whatsapp` | WhatsApp bridge: linking, allowlist, media, and the bbolt session store |
+| `internal/miniapp` | Loopback web control panel, its public tunnel, and its screens |
+| `internal/secret` | Encrypted secret store |
+| `internal/selfupdate` | In-app release updates |
 
 ## Tool behavior
 
-The default registry includes shell, read, write, view image, browser, web fetch, web search, question, todo, and goal tools. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
+The default registry includes shell, read, write, view image, browser, web fetch, web search, question, todo, goal, and send_media tools, plus the recon toolchain (probe, secret scanning, auth, sweeps, nuclei template scans, findings, ledger) behind a shared scope gate, rate budget and receipt trail. Seven built-in feature guides (authentication, browser, goals, miniapp, navigation, setting-secrets, skills) install to the data dir at startup for the agent to consult. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
 
 Large tool results are written to a file and replaced in the model context with a short path/size/tail summary. Web-search context limits are enforced. Snapshot, todo, permission, and operation state remain durable across restarts.
 
