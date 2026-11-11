@@ -137,7 +137,7 @@ turn can decompress or verify it", describes a capability nothing implements.
 178 KB on disk today, and it grows with every fold.
 
 **Not deleted, deliberately.** The archive sidecar (`*.compacted.json`, 2.5 MB
-across three sessions) *is* read, by `recall_archive` and its siblings, so that
+across three sessions) *is* read, by `recall` and its siblings, so that
 one is earning its place. The fold store may still be worth keeping as a
 diagnostic you intend to wire up. That is a decision about intent, not about the
 code, and it is yours.
