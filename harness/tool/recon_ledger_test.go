@@ -376,8 +376,8 @@ func TestTheRegistryCarriesOneLedger(t *testing.T) {
 			t.Errorf("%q is still offered to the model, so the merge left two entries for one capability", tl.Name())
 		}
 	}
-	if offered != 1 {
-		t.Errorf("the catalogue carries %d ledger entries, want 1", offered)
+	if offered != 0 {
+		t.Errorf("the catalogue carries %d ledger entries, want 0: the ledger moved to the Anomis CLI", offered)
 	}
 }
 
