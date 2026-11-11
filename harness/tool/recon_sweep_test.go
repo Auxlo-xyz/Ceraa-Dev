@@ -258,8 +258,8 @@ func TestTheRegistryCarriesOneSweep(t *testing.T) {
 			offered++
 		}
 	}
-	if offered != 1 {
-		t.Errorf("the catalogue carries %d sweep entries, want 1", offered)
+	if offered != 0 {
+		t.Errorf("the catalogue carries %d sweep entries, want 0: sweep moved to the Anomis CLI", offered)
 	}
 	for _, name := range []string{"discover", "fuzz"} {
 		if _, ok := reg.Get(name); ok {

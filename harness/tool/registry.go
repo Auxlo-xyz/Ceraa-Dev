@@ -430,46 +430,20 @@ func DefaultRegistryWithStores(skillStore *skills.Store) *Registry {
 	r.Register(&ListSecretsTool{})
 
 	r.Register(&WebFetchTool{})
-	// Recon pair: one probe engine (observations + receipts) and one secret
-	// scanner over what the probe saw. Registered together because a scan
-	// without a probe behind it has nothing to scan, and both are inert
-	// until an engagement is active: without one the probe returns
-	// ErrNoMission and the scanner returns "no engagement active".
-	r.Register(&ProbeTool{})
-	r.Register(&ScanSecretsTool{})
-	// The recon toolchain. Every one of these is a request engine that sits
-	// under the same scope gate, the same rate budget and the same receipt
-	// trail as the probe, so registering them here is all it takes for the
-	// model to reach them.
-	// The merged tools. The auth tools, the two sweep tools, the verify tool
-	// and the two memory tools were each two or three catalogue entries for
-	// one capability, and the catalogue is the cached prefix of every
-	// request: every entry is tokens the model reads on every turn.
-	r.Register(&AuthTool{})
-	r.Register(&SweepTool{})
-	r.Register(&NucleiTool{})
-	r.Register(&FindingTool{})
-	r.Register(&LedgerTool{})
-	r.Register(&CredTool{})
-	// The specialists. They are the tools for the work that needs the
-	// operator's engagement to be open first: an internal network, a
-	// directory, a port map. They are offered when the toolset says so and
-	// are always executable, because a tool that is registered but not
-	// offered still runs when something asks for it by name.
-	//
-	// The catalogue is the cached prefix of every request, and every tool
-	// in it is tokens the model reads on every turn. The everyday set is
-	// the web review; the specialists are the internal engagement, and the
-	// operator turns them on for that.
-	specialists := []Tool{&PortsTool{}, &EnumTool{}, &LDAPTool{}, &KerbTool{}}
-	if Toolset() == ToolsetFull {
-		for _, tool := range specialists {
-			r.Register(tool)
-		}
-	} else {
-		for _, tool := range specialists {
-			r.RegisterHidden(tool)
-		}
+	// The security and recon tool set no longer rides this process. It moved
+	// to the Anomis CLI, a standalone binary the system prompt points at
+	// (default /workspace/Ceraa/anomis). The twelve tool faces stay registered
+	// hidden rather than dropped: the catalogue carries none of their tokens
+	// on any turn, while a recorded session that still calls probe or kerb by
+	// name keeps resolving, the same bargain the browser tools and todowrite
+	// struck when they left the catalogue. The engines stay in-tree so the
+	// shared tests keep covering them.
+	for _, tool := range []Tool{
+		&ProbeTool{}, &ScanSecretsTool{}, &AuthTool{}, &SweepTool{},
+		&NucleiTool{}, &FindingTool{}, &LedgerTool{}, &CredTool{},
+		&PortsTool{}, &EnumTool{}, &LDAPTool{}, &KerbTool{},
+	} {
+		r.RegisterHidden(tool)
 	}
 	// One manager per registry, so a run keeps a single browser and a sequence of
 	// actions continues where the last one stopped.

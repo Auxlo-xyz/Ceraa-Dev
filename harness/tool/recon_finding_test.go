@@ -613,7 +613,7 @@ func TestTheFindingDescriptionKeepsTheBehaviourFacts(t *testing.T) {
 
 // The verification was a second catalogue entry, and the catalogue is the
 // cached prefix of every request: one schema for the record and its proof.
-func TestTheCatalogueCarriesOneFindingTool(t *testing.T) {
+func TestTheCatalogueCarriesNoFindingTool(t *testing.T) {
 	reg := DefaultRegistryForUser("x", nil)
 	count := 0
 	for _, item := range reg.Offered() {
@@ -621,8 +621,8 @@ func TestTheCatalogueCarriesOneFindingTool(t *testing.T) {
 			count++
 		}
 	}
-	if count != 1 {
-		t.Errorf("the catalogue carries %d finding entries, want 1", count)
+	if count != 0 {
+		t.Errorf("the catalogue carries %d finding entries, want 0: finding moved to the Anomis CLI", count)
 	}
 }
 
