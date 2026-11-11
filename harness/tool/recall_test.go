@@ -46,7 +46,7 @@ func TestRecallArchiveNeedsAPatternOrAnEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Type != "recall_archive" || spec.Args["regex"] != "panic" || spec.Args["session"] != "ses" {
+	if spec.Type != "recall" || spec.Args["regex"] != "panic" || spec.Args["session"] != "ses" {
 		t.Errorf("unexpected spec: %+v", spec)
 	}
 	spec, err = tool.Translate(map[string]any{"entry": 2.0})
@@ -62,7 +62,7 @@ func TestRecallArchiveRunSearchesAndOpens(t *testing.T) {
 	dir := t.TempDir()
 	writeTestArchive(t, dir, "ses")
 	tool := &RecallArchiveTool{}
-	out, err := tool.Run(operation.Spec{Type: "recall_archive", Args: map[string]any{
+	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
 		"archive_dir": dir, "session_id": "ses", "regex": "map",
 	}})
 	if err != nil {
@@ -71,7 +71,7 @@ func TestRecallArchiveRunSearchesAndOpens(t *testing.T) {
 	if !strings.Contains(out, "entry 0") {
 		t.Errorf("search missed the archived message: %q", out)
 	}
-	out, err = tool.Run(operation.Spec{Type: "recall_archive", Args: map[string]any{
+	out, err = tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
 		"archive_dir": dir, "session_id": "ses", "entry": 0,
 	}})
 	if err != nil {
@@ -86,7 +86,7 @@ func TestRecallArchiveRunFallsBackToTheCallingSession(t *testing.T) {
 	dir := t.TempDir()
 	writeTestArchive(t, dir, "ses")
 	tool := &RecallArchiveTool{}
-	out, err := tool.Run(operation.Spec{Type: "recall_archive", Args: map[string]any{
+	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
 		"archive_dir": dir, "session_id": "ses", "regex": "map",
 	}})
 	if err != nil {

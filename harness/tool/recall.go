@@ -12,7 +12,14 @@ import (
 // history a summary replaced. Summaries are lossy and this is the way back.
 type RecallArchiveTool struct{}
 
-func (t *RecallArchiveTool) Name() string { return "recall_archive" }
+func (t *RecallArchiveTool) Name() string { return "recall" }
+
+// recallArchiveAlias keeps the old name resolvable: a recorded session that
+// still calls recall_archive replays through this hidden registration instead
+// of dying on "unknown tool type".
+type recallArchiveAlias struct{ RecallArchiveTool }
+
+func (t *recallArchiveAlias) Name() string { return "recall_archive" }
 func (t *RecallArchiveTool) Description() string {
 	return "Search archived pre-compaction history, or open one archived entry whole."
 }
@@ -56,7 +63,7 @@ func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, erro
 	} else {
 		specArgs["regex"] = regex
 	}
-	return operation.Spec{Type: "recall_archive", Args: specArgs}, nil
+	return operation.Spec{Type: "recall", Args: specArgs}, nil
 }
 func (t *RecallArchiveTool) TranslateResult(op operation.Operation) string { return op.Output }
 func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
