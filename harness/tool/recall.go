@@ -14,12 +14,6 @@ type RecallArchiveTool struct{}
 
 func (t *RecallArchiveTool) Name() string { return "recall" }
 
-// recallArchiveAlias keeps the old name resolvable: a recorded session that
-// still calls recall_archive replays through this hidden registration instead
-// of dying on "unknown tool type".
-type recallArchiveAlias struct{ RecallArchiveTool }
-
-func (t *recallArchiveAlias) Name() string { return "recall_archive" }
 func (t *RecallArchiveTool) Description() string {
 	return "Search archived pre-compaction history, or open one archived entry whole."
 }
