@@ -1500,11 +1500,6 @@ Commands and file paths run in %s.
 </workspace>`, workdir)
 }
 
-// anomisSecurityNote tells the model where the security tool set lives now.
-// The twelve recon schemas left the catalogue for the Anomis CLI, so this
-// block is the prompt's only word on them.
-const anomisSecurityNote = `Security and recon work runs through the Anomis CLI, a standalone binary this process does not embed. It is expected at /workspace/Ceraa/anomis, and its subcommands carry the security tool set: probe, scan-secrets, auth, cred, sweep, nuclei, finding, ledger, ports, enum, ldap and kerb. anomis <tool> --help is the full argument reference for each, and anomis engage open --target <url> opens the engagement that gates every request-bearing command. If the binary is not at that path yet, say so plainly rather than improvising a security result.`
-
 func (r *Runner) systemPrompt() string {
 	parts, _ := r.systemPromptParts()
 	return strings.Join(parts, "\n\n")
@@ -1555,10 +1550,6 @@ func (r *Runner) systemPromptParts() ([]string, int) {
 		parts = append(parts, skills.CatalogPreamble+"\n\n"+strings.TrimSpace(r.cfg.SkillContext))
 		stableCount++
 	}
-	// The Anomis note is stable too: the binary's path does not move with the
-	// day, so it rides the cached prefix beside the workspace.
-	parts = append(parts, anomisSecurityNote)
-	stableCount++
 	// The date changes daily, so it belongs past the seam, where a change costs
 	// only the part that changed. Memory no longer rides the prompt at all: it
 	// reaches the model through sidekick annotations on tool results instead.
