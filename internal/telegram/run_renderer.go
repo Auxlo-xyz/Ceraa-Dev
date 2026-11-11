@@ -1582,6 +1582,14 @@ func toolArgsSummary(name string, args map[string]any) string {
 		key = "pattern"
 	case "websearch":
 		key = "query"
+	case "recall":
+		key = "regex"
+	}
+	if name == "recall" {
+		// A whole-entry open carries no pattern, so show the entry number.
+		if _, ok := values[key]; !ok {
+			key = "entry"
+		}
 	}
 	value, ok := values[key]
 	if !ok {
@@ -1778,7 +1786,7 @@ func formatToolActivity(tools []toolActivity) string {
 // asking the user a question, and the goal, todo and compaction bookkeeping are
 // not that, and they keep their marks.
 func statusMarkedTool(name string) bool {
-	return name == "browser" || strings.HasPrefix(name, "browser_") || name == "send_media" || name == "list_secrets" || name == "run_command_with_secret"
+	return name == "browser" || strings.HasPrefix(name, "browser_") || name == "send_media" || name == "list_secrets" || name == "run_command_with_secret" || name == "recall"
 }
 
 func boldWordTool(name string) bool {
@@ -1797,6 +1805,9 @@ func boldWordTool(name string) bool {
 		return true
 	// Skills and the secret inventory: the agent reaching for its own capability.
 	case "skill_use", "skill_propose", "list_secrets":
+		return true
+	// The archive search: going looking for what a summary replaced.
+	case "recall":
 		return true
 	}
 	return false

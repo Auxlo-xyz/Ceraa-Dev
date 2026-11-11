@@ -7,7 +7,7 @@ import (
 	"ceraa/harness/llm"
 )
 
-// The retired faces and the recall_archive alias are gone outright, so the
+// The retired faces and the old archive alias are gone outright, so the
 // catalogue is flat: every registered tool is one the model is offered. A
 // hidden registration is cost without benefit, so this pins the catalogue flat.
 func TestTheCatalogIsFlat(t *testing.T) {
