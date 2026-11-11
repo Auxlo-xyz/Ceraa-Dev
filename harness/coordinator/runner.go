@@ -1408,14 +1408,12 @@ func normalizeDispatcherMessages(items []llm.Item) []llm.Item {
 		switch items[i].Kind {
 		case "tool_call":
 			items[i] = normalizeLegacyRunToolCall(items[i])
-			items[i] = splitLegacyBrowserCall(items[i])
 			if items[i].Name != "" {
 				callNames[items[i].CallID] = items[i].Name
 			}
 		case "tool_calls":
 			for j := range items[i].ToolCalls {
 				items[i].ToolCalls[j] = normalizeLegacyRunToolCallRef(items[i].ToolCalls[j])
-				items[i].ToolCalls[j] = splitLegacyBrowserCallRef(items[i].ToolCalls[j])
 				if items[i].ToolCalls[j].Name != "" {
 					callNames[items[i].ToolCalls[j].ID] = items[i].ToolCalls[j].Name
 				}
@@ -3144,103 +3142,4 @@ func RefreshPromptCache(ctx context.Context, cfg RunnerConfig, reg *tool.Registr
 		return errors.New("refresh returned no usage, so nothing is known to be cached")
 	}
 	return nil
-}
-
-// splitLegacyBrowserCall rewrites a recorded combined-browser call into the
-// per-action tool that replaced it.
-//
-// The split exists because the model kept bundling arguments belonging to
-// different actions into one call, and the strongest thing that can be done
-// about that is to stop offering a schema where the bundling is expressible.
-// Sessions recorded before the split still contain `browser` calls, and those
-// stay in the history of a long conversation. Left alone they teach the model
-// the shape that caused the problem, so the history is rewritten to the new
-// names on the way out.
-//
-// Only the name and the action change. The arguments are already what the
-// per-action tool would have been given, minus the action itself, which is the
-// tool's whole identity now.
-func splitLegacyBrowserCall(item llm.Item) llm.Item {
-	if item.Name != "browser" {
-		return item
-	}
-	action, args := takeBrowserAction(item.Args)
-	if !splitBrowserAction(action) {
-		return item
-	}
-	item.Name = "browser_" + action
-	item.Args = args
-	return item
-}
-
-// splitBrowserAction reports whether an action has its own tool.
-//
-// It is a list rather than a blanket rename because the split is not total: the
-// text and html readers were removed, and a recorded call that used one must
-// keep the combined name. The hidden browser tool is still executable precisely
-// so those calls still run, and renaming them to a tool that does not exist
-// would turn a working history into a dead one.
-var splitBrowserActions = map[string]bool{
-	"open": true, "open_file": true, "click": true, "type": true,
-	"screenshot": true, "eval": true, "status": true, "close": true,
-}
-
-func splitBrowserAction(action string) bool { return splitBrowserActions[action] }
-
-func splitLegacyBrowserCallRef(call llm.ToolCall) llm.ToolCall {
-	if call.Name != "browser" {
-		return call
-	}
-	action, args := takeBrowserAction(call.Args)
-	if !splitBrowserAction(action) {
-		return call
-	}
-	call.Name = "browser_" + action
-	call.Args = args
-	return call
-}
-
-// takeBrowserAction lifts the action out of a combined browser argument object
-// and returns the rest. An unparseable object, or one without an action, comes
-// back untouched so the call is left exactly as recorded rather than
-// half-rewritten.
-func takeBrowserAction(raw string) (string, string) {
-	if strings.TrimSpace(raw) == "" {
-		return "", raw
-	}
-	var args map[string]any
-	if err := json.Unmarshal([]byte(raw), &args); err != nil {
-		return "", raw
-	}
-	action, ok := args["action"].(string)
-	if !ok {
-		return "", raw
-	}
-	switch action {
-	case "open":
-		url, hasURL := args["url"].(string)
-		path, hasPath := args["path"].(string)
-		if hasURL == hasPath || (hasURL && strings.TrimSpace(url) == "") || (hasPath && strings.TrimSpace(path) == "") {
-			return "", raw
-		}
-		target := "url"
-		if hasPath {
-			target = "path"
-			action = "open_file"
-		}
-		for key := range args {
-			if key != "action" && key != target && key != "wait_ms" {
-				return "", raw
-			}
-		}
-	case "click", "close", "eval", "html", "screenshot", "status", "text", "type":
-	default:
-		return "", raw
-	}
-	delete(args, "action")
-	rest, err := json.Marshal(args)
-	if err != nil {
-		return "", raw
-	}
-	return action, string(rest)
 }

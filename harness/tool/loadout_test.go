@@ -7,26 +7,23 @@ import (
 	"ceraa/harness/llm"
 )
 
-func TestOfferedToolCatalogCostExcludesHiddenReplayTools(t *testing.T) {
+// The retired faces are gone outright, so the catalogue has no hidden tier.
+// The one exception is the recall_archive alias, kept hidden so a recorded
+// session that still calls the old name keeps replaying. Anything else
+// registered but not offered is a hidden tier again: cost without benefit.
+func TestTheCatalogHasNoHiddenTier(t *testing.T) {
 	reg := DefaultRegistry()
 	all := toolDefinitions(reg.All())
 	offered := toolDefinitions(reg.Offered())
-	if len(all) <= len(offered) {
-		t.Fatalf("all=%d offered=%d, hidden tools were not excluded", len(all), len(offered))
+	if len(all)-len(offered) > 1 {
+		t.Fatalf("all=%d offered=%d: more than the recall_archive alias is hidden", len(all), len(offered))
 	}
-	allTokens := llm.EstimateToolDefinitionTokens(all)
-	offeredTokens := llm.EstimateToolDefinitionTokens(offered)
-	if allTokens <= offeredTokens {
-		t.Fatalf("all=%d offered=%d, hidden definitions did not add cost", allTokens, offeredTokens)
-	}
-	if _, ok := reg.Get("todowrite"); !ok {
-		t.Fatal("hidden replay tool is not executable")
-	}
-	for _, def := range offered {
-		if def.Name == "todowrite" || def.Name == "browser" {
-			t.Fatalf("hidden replay tool %q leaked into offered catalog", def.Name)
+	for _, def := range all {
+		if def.Name == "recall_archive" {
+			return
 		}
 	}
+	t.Fatal("the recall_archive alias is missing, so a recorded call under the old name cannot replay")
 }
 
 func toolDefinitions(tools []Tool) []llm.ToolDef {

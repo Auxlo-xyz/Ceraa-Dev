@@ -430,45 +430,16 @@ func DefaultRegistryWithStores(skillStore *skills.Store) *Registry {
 	r.Register(&ListSecretsTool{})
 
 	r.Register(&WebFetchTool{})
-	// The security and recon tool set no longer rides this process. It moved
-	// to the Anomis CLI, a standalone binary the system prompt points at
-	// (default /workspace/Ceraa/anomis). The twelve tool faces stay registered
-	// hidden rather than dropped: the catalogue carries none of their tokens
-	// on any turn, while a recorded session that still calls probe or kerb by
-	// name keeps resolving, the same bargain the browser tools and todowrite
-	// struck when they left the catalogue. The engines stay in-tree so the
-	// shared tests keep covering them.
-	for _, tool := range []Tool{
-		&ProbeTool{}, &ScanSecretsTool{}, &AuthTool{}, &SweepTool{},
-		&NucleiTool{}, &FindingTool{}, &LedgerTool{}, &CredTool{},
-		&PortsTool{}, &EnumTool{}, &LDAPTool{}, &KerbTool{},
-	} {
-		r.RegisterHidden(tool)
-	}
-	// One manager per registry, so a run keeps a single browser and a sequence of
-	// actions continues where the last one stopped.
-	//
-	// Hidden, all nine of them. The browser is reached through `ceraa browser`
-	// from the shell now: eight schemas cost 3,051 bytes of the cached catalogue
-	// and taught one action per call, while a command can carry a whole flow.
-	// They stay registered and executable because sessions recorded before the
-	// change still call them, and hiding them is what stops the model being
-	// taught two shapes at once.
-	browser := NewBrowserTool()
-	r.RegisterHidden(browser)
-	for _, actionTool := range BrowserActionTools(browser) {
-		r.RegisterHidden(actionTool)
-	}
+	// The retired tool faces are dropped from the registry outright. The
+	// security and recon set moved to the Anomis CLI (default
+	// /workspace/Ceraa/anomis), the browser is reached through `ceraa browser`
+	// from the shell, and todowrite's plan argument moved into update_goal.
+	// A recorded session that still calls one of those names fails fast with
+	// "unknown tool" instead of resolving against a dead shape.
 	// Registered without a factory and attached later by whoever knows how to build a
 	// runner: the tool layer cannot import the coordinator, which imports this one.
 	r.Register(NewTaskTool())
 	r.Register(&QuestionTool{})
-	// Registered hidden, not dropped. The plan it carries moved into
-	// update_goal's todos argument and the catalogue no longer offers it, but
-	// sessions recorded before the merge still call todowrite and the replay
-	// path resolves calls by name. Hiding it is what stops the model being
-	// taught a shape that no longer exists.
-	r.RegisterHidden(&TodoWriteTool{})
 	r.Register(&CreateGoalTool{})
 	r.Register(&GetGoalTool{})
 	r.Register(&UpdateGoalTool{})

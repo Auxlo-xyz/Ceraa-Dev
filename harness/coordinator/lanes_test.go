@@ -19,7 +19,7 @@ func TestABatchRendersEachCallToItsOwnLane(t *testing.T) {
 	runner := &Runner{reg: tool.DefaultRegistry(), store: store, opMgr: operation.New(nil), cfg: RunnerConfig{SessionID: "lanes"}}
 
 	lanes := map[string]string{}
-	for _, name := range []string{"read", "write", "browser_click", "run_command_with_secret"} {
+	for _, name := range []string{"read", "write", "webfetch", "run_command_with_secret"} {
 		reg, ok := runner.reg.Get(name)
 		if !ok {
 			t.Fatalf("%s is not registered", name)
@@ -28,8 +28,7 @@ func TestABatchRendersEachCallToItsOwnLane(t *testing.T) {
 	}
 
 	// Three of these contend for the filesystem and must not be allowed to
-	// interleave; the browser does not touch files, and the secret command and
-	// the media send are their own concerns.
+	// interleave; webfetch and the secret command are their own concerns.
 	for _, pair := range [][2]string{
 		{"write", "edit_line"},
 		{"edit_line", "batch_edit_file"},
@@ -41,8 +40,8 @@ func TestABatchRendersEachCallToItsOwnLane(t *testing.T) {
 				pair[0], pair[1], sequentialQueueFor(reg), sequentialQueueFor(reg2))
 		}
 	}
-	if lanes["browser_click"] == lanes["write"] {
-		t.Error("a browser action shares the filesystem lane")
+	if lanes["webfetch"] == lanes["write"] {
+		t.Error("webfetch shares the filesystem lane")
 	}
 	if lanes["read"] != "" && lanes["read"] == lanes["write"] {
 		t.Error("a read shares the filesystem lane")
