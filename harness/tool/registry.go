@@ -476,6 +476,7 @@ func DefaultRegistryWithStores(skillStore *skills.Store) *Registry {
 	// pulled like a fetched page, never injected, so listing it beside the
 	// goals it resembles is honest about what it is.
 	r.Register(&RecallArchiveTool{})
+	r.RegisterHidden(&recallArchiveAlias{})
 
 	// WebSearch with config from env
 	provider := envs.Get("WEBSEARCH_PROVIDER")
