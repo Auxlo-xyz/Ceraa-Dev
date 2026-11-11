@@ -25,3 +25,4 @@ testdata-fuzz/
 # files/ by design; tracking them would push private material to GitHub on the
 # next git add -A, which the auto-push rule runs after every fix.
 files/
+__pycache__/

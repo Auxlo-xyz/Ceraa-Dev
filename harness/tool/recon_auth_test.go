@@ -477,7 +477,7 @@ func TestTheAuthDescriptionKeepsTheBehaviourFacts(t *testing.T) {
 
 // The three catalogue entries became one, so the model reads one schema
 // instead of three.
-func TestTheRegistryOffersOneAuthTool(t *testing.T) {
+func TestTheRegistryHidesOneAuthTool(t *testing.T) {
 	reg := DefaultRegistryForUser("x", nil)
 	if _, ok := reg.Get("auth"); !ok {
 		t.Error("the registry has no auth tool")
@@ -493,8 +493,8 @@ func TestTheRegistryOffersOneAuthTool(t *testing.T) {
 			count++
 		}
 	}
-	if count != 1 {
-		t.Errorf("the catalogue carries %d auth entries, want 1", count)
+	if count != 0 {
+		t.Errorf("the catalogue carries %d auth entries, want 0: auth moved to the Anomis CLI", count)
 	}
 }
 

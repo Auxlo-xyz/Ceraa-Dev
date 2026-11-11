@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -189,26 +190,27 @@ func TestDispatcherDefinitionsStayCompact(t *testing.T) {
 	}
 }
 
-// TestTheCoreToolsetIsSmaller pins the lever the operator has: the core
-// set is the web review, and the specialists are the internal engagement.
-func TestTheCoreToolsetIsSmaller(t *testing.T) {
-	full := &Runner{reg: tool.DefaultRegistry(), cfg: RunnerConfig{SystemPrompt: "system"}}
-	fullBytes, err := json.Marshal(full.toolDefs())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(tool.ToolsetEnv, "core")
-	core := &Runner{reg: tool.DefaultRegistry(), cfg: RunnerConfig{SystemPrompt: "system"}}
-	coreBytes, err := json.Marshal(core.toolDefs())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(coreBytes) >= len(fullBytes) {
-		t.Errorf("the core toolset is not smaller: %d bytes against %d", len(coreBytes), len(fullBytes))
-	}
-	// A hidden tool stays executable: the registry resolves it by name.
-	if _, ok := core.reg.Get("ldap"); !ok {
-		t.Error("a hidden specialist is not executable")
+// TestTheCatalogueCarriesNoSecurityTools pins the move: the twelve security
+// schemas left the catalogue for the Anomis CLI, so the catalogue costs no
+// tokens for them under any toolset, while the registry still resolves them
+// by name for recorded sessions.
+func TestTheCatalogueCarriesNoSecurityTools(t *testing.T) {
+	for _, set := range []string{"", "core", "full"} {
+		t.Setenv(tool.ToolsetEnv, set)
+		runner := &Runner{reg: tool.DefaultRegistry(), cfg: RunnerConfig{SystemPrompt: "system"}}
+		definition, err := json.Marshal(runner.toolDefs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"probe", "scan_secrets", "auth", "sweep", "nuclei", "finding", "ledger", "cred", "ports", "enum", "ldap", "kerb"} {
+			if bytes.Contains(definition, []byte(`"name":"`+name+`"`)) {
+				t.Errorf("%s is still in the catalogue under the %q toolset", name, set)
+			}
+		}
+		// A hidden tool stays executable: the registry resolves it by name.
+		if _, ok := runner.reg.Get("probe"); !ok {
+			t.Errorf("probe is not executable under the %q toolset", set)
+		}
 	}
 }
 
