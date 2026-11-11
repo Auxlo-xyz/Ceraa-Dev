@@ -23,34 +23,31 @@ func TestTheFullSetIsTheDefault(t *testing.T) {
 	}
 }
 
-// TestTheSpecialistsAreOfferedByDefault is the other half: the specialists
-// are in the catalogue unless the operator asks for the smaller set.
-func TestTheSpecialistsAreOfferedByDefault(t *testing.T) {
-	t.Setenv(ToolsetEnv, "")
-	offered := map[string]bool{}
-	for _, item := range DefaultRegistry().Offered() {
-		offered[item.Name()] = true
-	}
-	for _, name := range []string{"ports", "enum", "ldap", "kerb"} {
-		if !offered[name] {
-			t.Errorf("%s is not offered by default", name)
+// TestTheSpecialistsStayHidden is the other half: the security tool set left
+// the catalogue for the Anomis CLI, so the specialists are registered for
+// replay but offered under no toolset.
+func TestTheSpecialistsStayHidden(t *testing.T) {
+	for _, set := range []string{"", "core", "full"} {
+		t.Setenv(ToolsetEnv, set)
+		reg := DefaultRegistry()
+		offered := map[string]bool{}
+		for _, item := range reg.Offered() {
+			offered[item.Name()] = true
 		}
-	}
-
-	t.Setenv(ToolsetEnv, "core")
-	core := map[string]bool{}
-	for _, item := range DefaultRegistry().Offered() {
-		core[item.Name()] = true
-	}
-	for _, name := range []string{"ports", "enum", "ldap", "kerb"} {
-		if core[name] {
-			t.Errorf("%s is offered in the core set", name)
+		for _, name := range []string{"ports", "enum", "ldap", "kerb"} {
+			if offered[name] {
+				t.Errorf("%s is offered under the %q toolset, want hidden", name, set)
+			}
+			if _, ok := reg.Get(name); !ok {
+				t.Errorf("%s is not registered under the %q toolset, so a recorded session calling it by name would not resolve", name, set)
+			}
 		}
 	}
 	// A hidden tool is still executable: the registry resolves it by name
 	// whether or not it is offered.
+	t.Setenv(ToolsetEnv, "")
 	reg := DefaultRegistry()
 	if _, ok := reg.Get("ldap"); !ok {
-		t.Error("the directory tool is not executable in the core set")
+		t.Error("the directory tool is not executable by name")
 	}
 }
