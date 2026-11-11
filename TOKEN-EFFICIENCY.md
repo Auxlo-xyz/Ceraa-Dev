@@ -272,8 +272,8 @@ measurements. The current safe decisions are:
 - Keep the embedded system prompt unchanged. It is small and cached.
 - Keep the current cache seam. Stable identity, prompt, workspace, and approved
   skills stay before it; the daily date stays after it.
-- Keep the catalogue flat: everything registered is offered to the model. The
-  loadout test pins this; the recall_archive alias is the one hidden exception.
+- Keep the catalogue flat: everything registered is offered to the model, with
+  no hidden tier and no hidden aliases. The loadout test pins this.
 - Keep the current tool-result cap and pointerization until a task-quality
   comparison shows a smaller result is safe.
 - Keep the checkpoint chain limit unchanged until cache accounting compares the
