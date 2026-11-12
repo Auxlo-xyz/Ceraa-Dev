@@ -26,6 +26,8 @@ import (
 	"ceraa/harness/operator"
 	"ceraa/harness/question"
 	"ceraa/harness/sessionstore"
+
+	"ceraa/internal/agentnote"
 	"ceraa/harness/skills"
 	"ceraa/harness/tool"
 	"ceraa/internal/logger"
@@ -526,6 +528,13 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if current := r.systemPrompt(); sess.Messages[0].Content != current {
 			sess.Messages[0].Content = current
 		}
+	}
+	// Pending system notes enter here, ahead of the turn's user message.
+	// Tail append only: the prefix above is untouched, so the provider prompt
+	// cache keeps its hit; splicing a note into the system prompt would
+	// invalidate it for the whole conversation.
+	for _, note := range agentnote.Drain() {
+		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + note.Body})
 	}
 	if user != "" {
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: user})
