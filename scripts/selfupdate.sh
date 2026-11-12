@@ -52,7 +52,7 @@ command -v curl >/dev/null || die "curl not found"
 command -v python3 >/dev/null || die "python3 not found"
 [ -x "$BIN" ] || die "bot binary not found at $BIN"
 
-current=$("$BIN" version 2>/dev/null | awk '{print $2}')
+current=$("$BIN" version 2>/dev/null | head -1 | awk '{print $2}')
 [ -n "$current" ] || die "cannot read the current version from $BIN version"
 
 log "fetching latest release from the mirror"
