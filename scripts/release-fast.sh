@@ -7,10 +7,11 @@
 #   release-fast.sh build      four release binaries (flags identical to release.sh)
 #   release-fast.sh pack       upx the linux pair in parallel, gzip all four,
 #                              stage LICENSE/NOTICE, write SHA256SUMS
-#   release-fast.sh publish    copy dist/ into the mirror clone, commit it on a
-#                              dist-vX.Y.Z hosting branch, force-push it, then
-#                              verify every asset URL answers 200 at the exact
-#                              local byte size
+#   release-fast.sh publish    publish straight from this repo: commit dist/ on
+#                              a dist-vX.Y.Z hosting branch (cut from the mirror
+#                              repo's main inside a temporary worktree), force-
+#                              push it, then verify every asset URL answers 200
+#                              at the exact local byte size
 #   release-fast.sh all        the three in order (one long run)
 #
 # The release-page asset links still go up through the Wajo GitLab connector
@@ -139,25 +140,32 @@ do_pack() {
 }
 
 do_publish() {
-  local MIRROR="${CERAA_MIRROR_DIR:-/workspace/auxlo-xyz/ceraa}"
+  # Publishes straight from this repo: no separate mirror checkout. The
+  # dist branch is cut from the mirror repo's main inside a temporary
+  # worktree, so the working tree here is never touched.
+  local REPO="$(cd "$(dirname "$0")/.." && pwd)"
   local BRANCH="dist-v$VERSION"
-  [ -d "$MIRROR/.git" ] || { echo "release-fast: mirror clone not found at $MIRROR" >&2; exit 1; }
   [ -f dist/SHA256SUMS ] || { echo "release-fast: dist/SHA256SUMS missing; run 'release-fast.sh pack' first" >&2; exit 1; }
-  rm -rf "$MIRROR/dist"
-  cp -a dist "$MIRROR/dist"
   local GITSSH="ssh -i /workspace/.ssh/gitlab_emperormk01 -o IdentitiesOnly=yes -o UserKnownHostsFile=/workspace/.ssh/known_hosts"
   export GIT_SSH_COMMAND="$GITSSH"
   local PUSH_URL="ssh://git@gitlab.com/auxloxyz/ceraa.git"
   if [ "$DRYRUN" = "1" ]; then
-    echo "release-fast: DRYRUN - would commit dist/ on $BRANCH in $MIRROR and force-push to $PUSH_URL"
+    echo "release-fast: DRYRUN - would publish dist/ from $REPO to $PUSH_URL as $BRANCH"
     return 0
   fi
-  git -C "$MIRROR" fetch "$PUSH_URL" main
-  git -C "$MIRROR" checkout -B "$BRANCH" FETCH_HEAD
-  git -C "$MIRROR" add -f dist
-  git -C "$MIRROR" -c user.name="Emperor M.K" -c user.email="emperormk01@gmail.com" \
+  git -C "$REPO" fetch "$PUSH_URL" main
+  local BASE="$(git -C "$REPO" rev-parse FETCH_HEAD)"
+  local WT=/tmp/ceraa-publish-wt
+  git -C "$REPO" worktree remove --force "$WT" 2>/dev/null || true
+  git -C "$REPO" worktree add --detach "$WT" "$BASE"
+  git -C "$WT" checkout -B "$BRANCH" "$BASE"
+  rm -rf "$WT/dist"
+  cp -a dist "$WT/dist"
+  git -C "$WT" add -f dist
+  git -C "$WT" -c user.name="Emperor M.K" -c user.email="emperormk01@gmail.com" \
     commit -m "release artifacts for v$VERSION (temporary hosting branch)"
-  git -C "$MIRROR" push --force "$PUSH_URL" "$BRANCH:$BRANCH"
+  git -C "$WT" push --force "$PUSH_URL" "$BRANCH:$BRANCH"
+  git -C "$REPO" worktree remove --force "$WT"
   echo "release-fast: verifying asset URLs on $BRANCH"
   local base="https://gitlab.com/auxloxyz/ceraa/-/raw/$BRANCH/dist"
   local fail=0 f code got local_size
