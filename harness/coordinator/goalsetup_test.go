@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"ceraa/harness/goal"
+
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
@@ -23,9 +25,13 @@ import (
 // It follows goalCloseSeamRun: the reminder is one more term in the sum at
 // runner.go, so the assertion has to be about the bytes on the wire and the
 // message the session keeps, not about the function that rendered it.
-func goalSetupSeamRun(t *testing.T, sessionID string, calls []scriptedCall) ([]string, *sessionstore.Session) {
+func goalSetupSeamRun(t *testing.T, sessionID string, calls []scriptedCall, goalDirs ...string) ([]string, *sessionstore.Session) {
 	t.Helper()
 	work := t.TempDir()
+	goalDir := ""
+	if len(goalDirs) > 0 {
+		goalDir = goalDirs[0]
+	}
 
 	var (
 		mu         sync.Mutex
@@ -68,6 +74,9 @@ func goalSetupSeamRun(t *testing.T, sessionID string, calls []scriptedCall) ([]s
 	}))
 	t.Cleanup(server.Close)
 
+	if goalDir == "" {
+		goalDir = t.TempDir()
+	}
 	store, err := sessionstore.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +87,7 @@ func goalSetupSeamRun(t *testing.T, sessionID string, calls []scriptedCall) ([]s
 		Model:           llm.FromProvider(server.URL, "test", "test"),
 		ModelCatalogURL: "http://127.0.0.1:1",
 		WorkDir:         work,
-		GoalDir:         t.TempDir(),
+		GoalDir:         goalDir,
 		// A goal created by one of these calls would be continued by the runner,
 		// and a continued run never reaches the final answer these cases are
 		// about. Goal continuation is covered by its own tests.
@@ -172,8 +181,9 @@ func TestTheGoalReminderWaitsForTheSixthCall(t *testing.T) {
 }
 
 // A goal that already exists must not be overwritten by a reminder written for
-// a task that has none. Active is the common case in a continuation, and paused
-// or blocked carry state the model wrote.
+// a task that has none. Active is the common case in a continuation; a paused
+// or blocked goal gets its own variant (covered below), so this seam keeps to
+// the states that stay quiet.
 func TestTheGoalReminderStaysQuietWhenAGoalAlreadyExists(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -223,5 +233,46 @@ func TestTheGoalReminderNeverReachesTheOperationRecord(t *testing.T) {
 		if strings.Contains(op.Output, "<goal_reminder>") {
 			t.Errorf("the reminder leaked into the stored operation record: %q", op.Output)
 		}
+	}
+}
+
+// A paused or blocked goal still stands, so the reminder fires with a variant
+// that names the record and leaves the relatedness call to the model.
+func TestTheGoalReminderNamesAPausedOrBlockedGoal(t *testing.T) {
+	for _, status := range []string{"paused", "blocked"} {
+		t.Run(status, func(t *testing.T) {
+			statusCall := scriptedCall{name: "update_goal", args: fmt.Sprintf(`{"status":%q,"reason":"owner asked"}`, status)}
+			calls := append([]scriptedCall{createGoalCall, statusCall}, bashCalls(goalSetupAfter-2)...)
+			goalDir := t.TempDir()
+			results, _ := goalSetupSeamRun(t, "goal-setup-live-"+status, calls, goalDir)
+			probe, err := goal.New(goalDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			written, ok, loadErr := probe.Load(goal.GlobalKey)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if !ok || written.Status != goal.Status(status) {
+				t.Fatalf("the run left the goal %v (want %s)", written.Status, status)
+			}
+
+			carrying := 0
+			for _, text := range results {
+				if !strings.Contains(text, "<goal_reminder>") {
+					continue
+				}
+				carrying++
+				t.Logf("carrying result (%d chars)", len(text))
+				for _, want := range []string{status, "relates", "get_goal", "create_goal"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("the reminder is missing %q: %q", want, text)
+					}
+				}
+			}
+			if carrying == 0 {
+				t.Fatalf("the reminder never fired on a %s goal", status)
+			}
+		})
 	}
 }
