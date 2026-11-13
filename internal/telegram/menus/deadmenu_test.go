@@ -86,13 +86,13 @@ func TestEverySwitchableProviderHasAHubRow(t *testing.T) {
 // The hub label and the menu must agree about state, or tapping through changes
 // the answer.
 func TestSubscriptionMenuStates(t *testing.T) {
-	if !strings.Contains(mustJSON(subscriptionMenu("Test", "🔑", false, false, "provider:x")), "Sign in") {
+	if !strings.Contains(mustJSON(subscriptionMenu("Test", false, false, "provider:x")), "Sign in") {
 		t.Error("an unsigned provider does not offer sign-in")
 	}
-	if !strings.Contains(mustJSON(subscriptionMenu("Test", "🔑", true, false, "provider:x")), "Switch to") {
+	if !strings.Contains(mustJSON(subscriptionMenu("Test", true, false, "provider:x")), "Switch to") {
 		t.Error("a signed-in but inactive provider does not offer a switch")
 	}
-	if !strings.Contains(mustJSON(subscriptionMenu("Test", "🔑", true, true, "provider:x")), "is active") {
+	if !strings.Contains(mustJSON(subscriptionMenu("Test", true, true, "provider:x")), "is active") {
 		t.Error("an active provider does not say so")
 	}
 }

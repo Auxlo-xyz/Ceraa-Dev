@@ -22,7 +22,7 @@ func TestSecretsMenuListsStoredAndOffersAddSecret(t *testing.T) {
 	})
 	labels := menuLabels(menu)
 
-	if !strings.Contains(strings.Join(labels, "\n"), "➕ Add Secret") {
+	if !strings.Contains(strings.Join(labels, "\n"), "Add Secret") {
 		t.Errorf("the menu should offer Add Secret, got %v", labels)
 	}
 	for _, want := range []string{"GitHub_token", "provider_api_key_custom"} {
@@ -56,7 +56,7 @@ func TestSecretsMenuEmptyStoreStillOffersAdd(t *testing.T) {
 	if !strings.Contains(joined, "none stored") {
 		t.Errorf("an empty store should say so: %v", labels)
 	}
-	if !strings.Contains(joined, "➕ Add Secret") {
+	if !strings.Contains(joined, "Add Secret") {
 		t.Errorf("an empty store must still allow adding one: %v", labels)
 	}
 }

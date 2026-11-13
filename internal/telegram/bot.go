@@ -1340,16 +1340,16 @@ func Run() error {
 			case "/new":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				startNewSession(token, u.Message.Chat.ID)
-			case "/model", "🧠 Model":
+			case "/model", "🧠 Model", "Model":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleModelCommand(token, u.Message.Chat.ID, "/model")
-			case "/agent", "🤖 Agent", "🤖 Mode":
+			case "/agent", "🤖 Agent", "🤖 Mode", "Agent", "Mode":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleAgentCommand(token, u.Message.Chat.ID, "/agent")
-			case "📋 Hub", "📋 Menu":
+			case "📋 Hub", "📋 Menu", "Hub", "Menu":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				sendHub(token, u.Message.Chat.ID)
-			case "📊 Context":
+			case "📊 Context", "Context":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleContextCommand(token, u.Message.Chat.ID)
 			default:
@@ -2150,15 +2150,15 @@ func codexStatusKeyboard(authenticated, active bool) map[string]any {
 	switch {
 	case !authenticated:
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("🔑 Sign in to ChatGPT", "codex:login")},
+			{row("Sign in to ChatGPT", "codex:login")},
 		}}
 	case !active:
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("✅ Switch to Codex", "codex:activate"), row("🔁 Sign in again", "codex:login")},
+			{row("Switch to Codex", "codex:activate"), row("Sign in again", "codex:login")},
 		}}
 	default:
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("🔁 Sign in again", "codex:login")},
+			{row("Sign in again", "codex:login")},
 		}}
 	}
 }
@@ -2462,7 +2462,7 @@ func startXaiLogin(token string, chatID int64) {
 func xaiLoginKeyboard(flow *oauthdevice.Flow) map[string]any {
 	snapshot := flow.Snapshot()
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "🔗 Open Authorization URL", "url": snapshot.VerificationURL}},
+		{{"text": "Open Authorization URL", "url": snapshot.VerificationURL}},
 		{{"text": "✗ Cancel", "callback_data": "xai:cancel:" + snapshot.ID}},
 	}}
 }
@@ -2566,7 +2566,7 @@ func startMinimaxLogin(token string, chatID int64) {
 		"Sign in to MiniMax to use it. Open the link, enter the code, approve, and Ceraa will switch to MiniMax on its own — no need to press Check.\n\n"+
 			"🔐 MiniMax Device Login\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔗 Open Authorization URL", "url": snapshot.VerificationURL}},
+			{{"text": "Open Authorization URL", "url": snapshot.VerificationURL}},
 			{{"text": "✗ Cancel", "callback_data": "minimax:cancel:" + snapshot.ID}},
 		}})
 }
@@ -2708,7 +2708,7 @@ func startDeepSeekLogin(token string, chatID int64) {
 		"Sign in to DeepSeek to use it. Open the link, approve, then paste the code from the browser address bar back here — or type cancel.\n\n"+
 			"🔐 DeepSeek Account Login\n\n1. Open: "+flow.AuthorizeURL+"\n2. Approve, then copy the <code>code</code> value from the address bar\n3. Paste it here and it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔗 Open Authorization URL", "url": flow.AuthorizeURL}},
+			{{"text": "Open Authorization URL", "url": flow.AuthorizeURL}},
 		}})
 }
 
@@ -2816,7 +2816,7 @@ func startQoderLogin(token string, chatID int64) {
 		"Sign in to Qoder to use it. Open the link, approve, and Ceraa will switch to Qoder on its own — no need to press Check. The approval expires in 5 minutes.\n\n"+
 			"🔐 Qoder Device Login\n\n1. Open: "+snapshot.AuthURL+"\n2. Approve in the browser, then it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔗 Open Authorization URL", "url": snapshot.AuthURL}},
+			{{"text": "Open Authorization URL", "url": snapshot.AuthURL}},
 		}})
 }
 
@@ -2910,7 +2910,7 @@ func startGeminiLogin(token string, chatID int64) {
 		"Sign in to Google to use Gemini Code Assist. Open the link, approve, then paste the callback URL from the browser address bar back here — or type cancel. Even the browser's \"unable to connect\" page carries the code in its address.\n\n"+
 			"🔐 Gemini Account Login\n\n1. Open: "+flow.AuthorizeURL+"\n2. Approve, then copy the whole address bar URL\n3. Paste it here and it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔗 Open Authorization URL", "url": flow.AuthorizeURL}},
+			{{"text": "Open Authorization URL", "url": flow.AuthorizeURL}},
 		}})
 }
 
@@ -3019,7 +3019,7 @@ func geminiVerificationText(validation *llm.CodeAssistValidationError) string {
 	}
 	return "<b>Step 2 of 2: " + html.EscapeString(label) + "</b>\n" +
 		html.EscapeString(validation.URL) + "\n\n" +
-		"Finish the check in the browser, then press \"✅ I've verified\"."
+		"Finish the check in the browser, then press \"I've verified\"."
 }
 
 // geminiVerificationKeyboard offers the link and the check. The link is
@@ -3027,9 +3027,9 @@ func geminiVerificationText(validation *llm.CodeAssistValidationError) string {
 func geminiVerificationKeyboard(link string) map[string]any {
 	rows := [][]map[string]string{}
 	if strings.TrimSpace(link) != "" {
-		rows = append(rows, []map[string]string{{"text": "🔗 Verify account", "url": link}})
+		rows = append(rows, []map[string]string{{"text": "Verify account", "url": link}})
 	}
-	rows = append(rows, []map[string]string{{"text": "✅ I've verified", "callback_data": "gemini:verified"}})
+	rows = append(rows, []map[string]string{{"text": "I've verified", "callback_data": "gemini:verified"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -3169,7 +3169,7 @@ func startBuddyLogin(token string, chatID int64, product buddyauth.Product) {
 		"Sign in to "+product.ID+" to use it. Open the link, approve, and Ceraa will switch on its own — no need to press Check. The approval expires in 5 minutes.\n\n"+
 			"🔐 "+product.ID+" Login\n\n1. Open: "+snapshot.AuthURL+"\n2. Approve in the browser, then it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔗 Open Authorization URL", "url": snapshot.AuthURL}},
+			{{"text": "Open Authorization URL", "url": snapshot.AuthURL}},
 		}})
 }
 
@@ -3312,7 +3312,7 @@ func startClaudeLogin(token string, chatID int64) {
 		"Sign in to Claude to use it. Open the link, approve with your Pro/Max account, then paste the code back here — or type cancel.\n\n"+
 			"🔐 Claude Account Login\n\n1. Open: "+flow.AuthorizeURL+"\n2. Approve, then copy the code shown (it may look like <code>code#state</code>)\n3. Paste it here and it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔗 Open Authorization URL", "url": flow.AuthorizeURL}},
+			{{"text": "Open Authorization URL", "url": flow.AuthorizeURL}},
 		}})
 }
 
@@ -3617,7 +3617,7 @@ func startClineLogin(token string, chatID int64) {
 		"Sign in to your Cline Account to use the Cline gateway. Open the link, enter the code, approve, and Ceraa will switch on its own — no need to press Check.\n\n"+
 			"🔐 Cline Account Login\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔗 Open Authorization URL", "url": snapshot.VerificationURL}},
+			{{"text": "Open Authorization URL", "url": snapshot.VerificationURL}},
 			{{"text": "✗ Cancel", "callback_data": "cline:cancel:" + snapshot.ID}},
 		}})
 }
