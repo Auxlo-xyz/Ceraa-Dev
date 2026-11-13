@@ -13,11 +13,12 @@
 #   --check      print current and latest, change nothing
 #   --force      install even when not newer (downgrade or same version)
 #   --unpacked   install the plain .gz variant instead of the packed .upx
-#   --runtime    override the runtime dir (default $CERAA_RUNTIME_DIR)
+#   --runtime    point at a runtime-dir layout (run_ceraa.sh, bin/ceraa,
+#                bot-stdout.log); same as setting CERAA_RUNTIME_DIR
 #
 # Environment:
-#   CERAA_RUNTIME_DIR  where run_ceraa.sh and bot-stdout.log live
-#                      (default /workspace/ceraa/runtime)
+#   CERAA_RUNTIME_DIR  optional runtime-dir layout; without it the binary is
+#                      resolved from PATH (what install.sh sets up)
 #   CERAA_HOME         Ceraa's data dir; the receipt lands here
 #                      (default $HOME/.config/ceraa)
 #
@@ -25,9 +26,9 @@
 # unpacked variant is for machines that cannot exec packed binaries.
 set -euo pipefail
 
-RUNTIME_DIR="${CERAA_RUNTIME_DIR:-/workspace/ceraa/runtime}"
-BIN="$RUNTIME_DIR/bin/ceraa"
-LOG="$RUNTIME_DIR/bot-stdout.log"
+RUNTIME_DIR="${CERAA_RUNTIME_DIR:-}"
+BIN=""
+LOG=""
 DATA_DIR="${CERAA_HOME:-$HOME/.config/ceraa}"
 MIRROR_API="https://gitlab.com/api/v4/projects/88247287"
 
@@ -39,7 +40,7 @@ while [ $# -gt 0 ]; do
     --check)    CHECK=1 ;;
     --force)    FORCE=1 ;;
     --unpacked) VARIANT="unpacked" ;;
-    --runtime)  RUNTIME_DIR="$2"; BIN="$RUNTIME_DIR/bin/ceraa"; LOG="$RUNTIME_DIR/bot-stdout.log"; shift ;;
+    --runtime)  RUNTIME_DIR="$2"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -50,7 +51,18 @@ die() { echo "selfupdate: $*" >&2; exit 1; }
 
 command -v curl >/dev/null || die "curl not found"
 command -v python3 >/dev/null || die "python3 not found"
-[ -x "$BIN" ] || die "bot binary not found at $BIN"
+
+# Resolve the bot binary. A runtime-dir install keeps the bin/ceraa layout;
+# a plain install.sh install puts ceraa on PATH.
+if [ -n "$RUNTIME_DIR" ]; then
+  BIN="$RUNTIME_DIR/bin/ceraa"
+  LOG="$RUNTIME_DIR/bot-stdout.log"
+fi
+if [ -z "$BIN" ]; then
+  BIN="$(command -v ceraa 2>/dev/null || true)"
+fi
+[ -n "$BIN" ] || die "cannot find the ceraa binary: set CERAA_RUNTIME_DIR (runtime-dir layout) or make sure ceraa is on PATH"
+[ -x "$BIN" ] || die "bot binary not found or not executable: $BIN"
 
 current=$("$BIN" version 2>/dev/null | head -1 | awk '{print $2}')
 [ -n "$current" ] || die "cannot read the current version from $BIN version"
@@ -144,14 +156,6 @@ start_bot() {
 bot_alive() { [ -n "$(bot_pids)" ]; }
 bot_ready() { bot_alive && tail -20 "$LOG" 2>/dev/null | grep -q "telegram polling start"; }
 
-swap() {
-  mkdir -p "$RUNTIME_DIR/bin"
-  cp "$stage/$asset_name" "$BIN.new"
-  chmod +x "$BIN.new"
-  mv "$BIN" "$BIN.prev-$stripped_current"
-  mv "$BIN.new" "$BIN"
-}
-
 was_running=0
 bot_alive && was_running=1
 
@@ -162,8 +166,10 @@ stop_bot
 start_bot
 
 ready=0
+cycles=0
 for _ in $(seq 1 45); do
-  if bot_ready; then ready=1; break; fi
+  cycles=$((cycles + 1))
+  if bot_ready && { have_log || [ "$cycles" -ge 8 ]; }; then ready=1; break; fi
   sleep 2
 done
 
@@ -186,13 +192,15 @@ with open(path, "w") as f:
 PY
 start_bot
 ok=0
+cycles=0
 for _ in $(seq 1 45); do
-  if bot_ready; then ok=1; break; fi
+  cycles=$((cycles + 1))
+  if bot_ready && { have_log || [ "$cycles" -ge 8 ]; }; then ok=1; break; fi
   sleep 2
 done
 if [ "$ok" = 1 ]; then
   log "rolled back to $stripped_current, bot is polling; the new image will report the failed update"
 else
-  log "rolled back to $stripped_current but the bot is still not polling; check $LOG"
+  if have_log; then log "rolled back to $stripped_current but the bot is still not polling; check $LOG"; else log "rolled back to $stripped_current but the bot is still not running; check the process list"; fi
 fi
 exit 1
