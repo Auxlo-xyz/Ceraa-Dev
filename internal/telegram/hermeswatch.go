@@ -181,10 +181,10 @@ func hermesStatusKeyboard(signedIn bool) map[string]any {
 	}
 	if signedIn {
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("✅ Switch to Hermes", "provider:hermes"), row("🔁 Sign in again", "provider:hermes:relogin")},
+			{row("Switch to Hermes", "provider:hermes"), row("Sign in again", "provider:hermes:relogin")},
 		}}
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{row("🔑 Sign in to Nous Portal", "provider:hermes")},
+		{row("Sign in to Nous Portal", "provider:hermes")},
 	}}
 }

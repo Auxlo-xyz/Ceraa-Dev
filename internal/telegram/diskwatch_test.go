@@ -1,11 +1,14 @@
 package telegram
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"ceraa/internal/agentnote"
 )
 
 func isolateDiskWatch(t *testing.T) {
@@ -98,6 +101,32 @@ func TestDiskWatchRemindsWhileStuckHigh(t *testing.T) {
 	if notes := diskNotes(); notes != 2 {
 		t.Fatalf("%d notes after the gap elapsed, want 2", notes)
 	}
+}
+
+// readAgentNotes reads the queued note files the same way the runner would,
+// without consuming them: the helper keeps the store intact so assertions run
+// in any order.
+func readAgentNotes(t *testing.T) []agentnote.Note {
+	t.Helper()
+	entries, err := os.ReadDir(DiskNoteTestDir())
+	if err != nil {
+		return nil
+	}
+	var notes []agentnote.Note
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(DiskNoteTestDir(), e.Name()))
+		if err != nil {
+			continue
+		}
+		var n agentnote.Note
+		if json.Unmarshal(raw, &n) == nil && n.Body != "" {
+			notes = append(notes, n)
+		}
+	}
+	return notes
 }
 
 func TestDiskWatchNoteBodyNamesTheDevice(t *testing.T) {

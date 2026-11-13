@@ -202,25 +202,25 @@ func InlineForSession(name string, page int, sessionID string) map[string]any {
 	case "codex":
 		return CodexMenu(codexauth.Authenticated(), selection().ActiveProvider)
 	case "hermes":
-		return subscriptionMenu("Hermes", "🔐", hermesauth.SignedIn(), selection().ActiveProvider == llm.HermesSubscription, "provider:hermes")
+		return subscriptionMenu("Hermes", hermesauth.SignedIn(), selection().ActiveProvider == llm.HermesSubscription, "provider:hermes")
 	case "xai":
-		return subscriptionMenu("xAI", "✳️", xaiauth.SignedIn(), selection().ActiveProvider == llm.XAISubscription, "provider:xai")
+		return subscriptionMenu("xAI", xaiauth.SignedIn(), selection().ActiveProvider == llm.XAISubscription, "provider:xai")
 	case "minimax":
-		return subscriptionMenu("MiniMax", "🎬", minimaxauth.SignedIn(minimaxauth.RegionGlobal), selection().ActiveProvider == llm.MiniMaxSubscription, "provider:minimax")
+		return subscriptionMenu("MiniMax", minimaxauth.SignedIn(minimaxauth.RegionGlobal), selection().ActiveProvider == llm.MiniMaxSubscription, "provider:minimax")
 	case "cline":
-		return subscriptionMenu("Cline", "🦞", clineauth.SignedIn(), selection().ActiveProvider == llm.ClineSubscription, "provider:cline")
+		return subscriptionMenu("Cline", clineauth.SignedIn(), selection().ActiveProvider == llm.ClineSubscription, "provider:cline")
 	case "opencode":
 		return subscriptionAuthMenu("OpenCode Zen", opencodeauth.SignedIn(), selection().ActiveProvider == llm.OpenCodeSubscription, "provider:opencode", true)
 	case "deepseek":
-		return subscriptionMenu("DeepSeek", "🐋", deepseekauth.SignedIn(), selection().ActiveProvider == llm.DeepSeekSubscription, "provider:deepseek")
+		return subscriptionMenu("DeepSeek", deepseekauth.SignedIn(), selection().ActiveProvider == llm.DeepSeekSubscription, "provider:deepseek")
 	case "claude":
-		return subscriptionMenu("Claude", "🟠", claudeauth.SignedIn(), selection().ActiveProvider == llm.ClaudeSubscription, "provider:claude")
+		return subscriptionMenu("Claude", claudeauth.SignedIn(), selection().ActiveProvider == llm.ClaudeSubscription, "provider:claude")
 	case "qoder":
-		return subscriptionMenu("Qoder", "⚡", qoderauth.Authenticated(), selection().ActiveProvider == llm.QoderSubscription, "provider:qoder")
+		return subscriptionMenu("Qoder", qoderauth.Authenticated(), selection().ActiveProvider == llm.QoderSubscription, "provider:qoder")
 	case "gemini":
-		return subscriptionMenu("Gemini", "✨", geminiauth.SignedIn(), selection().ActiveProvider == llm.GeminiSubscription, "provider:gemini")
+		return subscriptionMenu("Gemini", geminiauth.SignedIn(), selection().ActiveProvider == llm.GeminiSubscription, "provider:gemini")
 	case "workbuddy":
-		return subscriptionMenu("WorkBuddy", "🌍", buddyauth.NewWorkBuddyManager().Authenticated(), selection().ActiveProvider == llm.WorkBuddySubscription, "provider:workbuddy")
+		return subscriptionMenu("WorkBuddy", buddyauth.NewWorkBuddyManager().Authenticated(), selection().ActiveProvider == llm.WorkBuddySubscription, "provider:workbuddy")
 	case "hermes:models", "xai:models", "minimax:models", "cline:models", "codex:models",
 		"opencode:models", "deepseek:models", "claude:models", "qoder:models",
 		"gemini:models", "workbuddy:models",
@@ -342,17 +342,17 @@ func ProviderMenu() map[string]any {
 	for _, entry := range entries {
 		label := entry.ID
 		if entry.ID == active {
-			label = "✅ " + label
+			label = "✓ " + label
 		}
 		rows = append(rows, []map[string]string{{"text": label, "callback_data": "select_provider:" + entry.ID}})
 	}
 	// Codex is a row rather than only a profile, because a profile row cannot exist
 	// until the profile does, and leaving it solely in onboarding meant a configured
 	// user had no way to reach it from here.
-	codexLabel := "🧠 Codex (ChatGPT)"
+	codexLabel := "Codex (ChatGPT)"
 	switch {
 	case active == llm.CodexSubscription:
-		codexLabel = "✅ " + codexLabel
+		codexLabel = "✓ " + codexLabel
 	case codexauth.Authenticated():
 		codexLabel += " · switch to it"
 	default:
@@ -361,10 +361,10 @@ func ProviderMenu() map[string]any {
 	rows = append(rows, []map[string]string{{"text": codexLabel, "callback_data": "provider:codex"}})
 	// Hermes is a row for the same reason as Codex. It existed only in onboarding,
 	// so a user who had already signed in had no way to reach it from here.
-	hermesLabel := "🔐 Hermes (Nous Portal)"
+	hermesLabel := "Hermes (Nous Portal)"
 	switch {
 	case active == llm.HermesSubscription:
-		hermesLabel = "✅ " + hermesLabel
+		hermesLabel = "✓ " + hermesLabel
 	case hermesauth.SignedIn():
 		hermesLabel += " · switch to it"
 	default:
@@ -374,10 +374,10 @@ func ProviderMenu() map[string]any {
 	// xAI is a row for the same reason: a subscription profile cannot appear as a
 	// profile row until it exists, so without this a signed-in user could not
 	// reach it from here.
-	xaiLabel := "✳️ xAI (Grok)"
+	xaiLabel := "xAI (Grok)"
 	switch {
 	case active == llm.XAISubscription:
-		xaiLabel = "✅ " + xaiLabel
+		xaiLabel = "✓ " + xaiLabel
 	case xaiauth.SignedIn():
 		xaiLabel += " · switch to it"
 	default:
@@ -385,10 +385,10 @@ func ProviderMenu() map[string]any {
 	}
 	rows = append(rows, []map[string]string{{"text": xaiLabel, "callback_data": "provider:xai"}})
 	// MiniMax is a row for the same reason as the other subscription providers.
-	minimaxLabel := "🎬 MiniMax"
+	minimaxLabel := "MiniMax"
 	switch {
 	case active == llm.MiniMaxSubscription:
-		minimaxLabel = "✅ " + minimaxLabel
+		minimaxLabel = "✓ " + minimaxLabel
 	case minimaxauth.SignedIn(minimaxauth.RegionGlobal):
 		minimaxLabel += " · switch to it"
 	default:
@@ -396,10 +396,10 @@ func ProviderMenu() map[string]any {
 	}
 	rows = append(rows, []map[string]string{{"text": minimaxLabel, "callback_data": "provider:minimax"}})
 	// Cline is a row for the same reason as the other subscription providers.
-	clineLabel := "🦞 Cline Account"
+	clineLabel := "Cline Account"
 	switch {
 	case active == llm.ClineSubscription:
-		clineLabel = "✅ " + clineLabel
+		clineLabel = "✓ " + clineLabel
 	case clineauth.SignedIn():
 		clineLabel += " · switch to it"
 	default:
@@ -408,10 +408,10 @@ func ProviderMenu() map[string]any {
 	rows = append(rows, []map[string]string{{"text": clineLabel, "callback_data": "provider:cline"}})
 	// OpenCode Zen is a row for the same reason as the others: it is an API key
 	// rather than an account login, but it is still a first-class provider.
-	openCodeLabel := "🌌 OpenCode Zen"
+	openCodeLabel := "OpenCode Zen"
 	switch {
 	case active == llm.OpenCodeSubscription:
-		openCodeLabel = "✅ " + openCodeLabel
+		openCodeLabel = "✓ " + openCodeLabel
 	case opencodeauth.SignedIn():
 		openCodeLabel += " · switch to it"
 	default:
@@ -421,10 +421,10 @@ func ProviderMenu() map[string]any {
 	// DeepSeek is a row for the same reason as the others: a subscription
 	// profile cannot appear as a profile row until it exists, so without this
 	// a signed-in user could not reach it from here.
-	deepseekLabel := "🐋 DeepSeek Account"
+	deepseekLabel := "DeepSeek Account"
 	switch {
 	case active == llm.DeepSeekSubscription:
-		deepseekLabel = "✅ " + deepseekLabel
+		deepseekLabel = "✓ " + deepseekLabel
 	case deepseekauth.SignedIn():
 		deepseekLabel += " · switch to it"
 	default:
@@ -433,10 +433,10 @@ func ProviderMenu() map[string]any {
 	rows = append(rows, []map[string]string{{"text": deepseekLabel, "callback_data": "provider:deepseek"}})
 	// Claude is a row for the same reason: a subscription profile cannot
 	// appear as a profile row until it exists.
-	claudeLabel := "🟠 Claude Account"
+	claudeLabel := "Claude Account"
 	switch {
 	case active == llm.ClaudeSubscription:
-		claudeLabel = "✅ " + claudeLabel
+		claudeLabel = "✓ " + claudeLabel
 	case claudeauth.SignedIn():
 		claudeLabel += " · switch to it"
 	default:
@@ -445,10 +445,10 @@ func ProviderMenu() map[string]any {
 	rows = append(rows, []map[string]string{{"text": claudeLabel, "callback_data": "provider:claude"}})
 	// Qoder is a row for the same reason: a subscription profile cannot
 	// appear as a profile row until it exists.
-	qoderLabel := "⚡ Qoder Account"
+	qoderLabel := "Qoder Account"
 	switch {
 	case active == llm.QoderSubscription:
-		qoderLabel = "✅ " + qoderLabel
+		qoderLabel = "✓ " + qoderLabel
 	case qoderauth.Authenticated():
 		qoderLabel += " · switch to it"
 	default:
@@ -457,10 +457,10 @@ func ProviderMenu() map[string]any {
 	rows = append(rows, []map[string]string{{"text": qoderLabel, "callback_data": "provider:qoder"}})
 	// Gemini is a row for the same reason: a subscription profile cannot
 	// appear as a profile row until it exists.
-	geminiLabel := "✨ Gemini Account"
+	geminiLabel := "Gemini Account"
 	switch {
 	case active == llm.GeminiSubscription:
-		geminiLabel = "✅ " + geminiLabel
+		geminiLabel = "✓ " + geminiLabel
 	case geminiauth.SignedIn():
 		geminiLabel += " · switch to it"
 	default:
@@ -469,19 +469,19 @@ func ProviderMenu() map[string]any {
 	rows = append(rows, []map[string]string{{"text": geminiLabel, "callback_data": "provider:gemini"}})
 	// WorkBuddy is the international Tencent account; the domestic CodeBuddy
 	// login is China-gated (WeChat/phone/SSO), so only WorkBuddy is offered.
-	workbuddyLabel := "🌍 WorkBuddy Account"
+	workbuddyLabel := "WorkBuddy Account"
 	switch {
 	case active == llm.WorkBuddySubscription:
-		workbuddyLabel = "✅ " + workbuddyLabel
+		workbuddyLabel = "✓ " + workbuddyLabel
 	case buddyauth.NewWorkBuddyManager().Authenticated():
 		workbuddyLabel += " · switch to it"
 	default:
 		workbuddyLabel += " · sign in"
 	}
 	rows = append(rows, []map[string]string{{"text": workbuddyLabel, "callback_data": "provider:workbuddy"}})
-	rows = append(rows, []map[string]string{{"text": "➕ Custom provider", "callback_data": "provider:custom"}})
-	rows = append(rows, []map[string]string{{"text": "🗑 Remove provider", "callback_data": "provider:remove_menu"}})
-	rows = append(rows, []map[string]string{{"text": "◀️ Back", "callback_data": "menu:hub"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "Custom provider", "callback_data": "provider:custom"}})
+	rows = append(rows, []map[string]string{{"text": "Remove provider", "callback_data": "provider:remove_menu"}})
+	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:hub"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -499,11 +499,11 @@ func ModelMenu(chatID int64) map[string]any {
 	}
 	rows := make([][]map[string]string, 0, 4)
 	if found && strings.TrimSpace(profile.Model) != "" {
-		rows = append(rows, []map[string]string{{"text": "🤖 " + profile.Model, "callback_data": "noop"}})
+		rows = append(rows, []map[string]string{{"text": profile.Model, "callback_data": "noop"}})
 	}
 	rows = append(rows, []map[string]string{{"text": detailsText(active, found, profile), "callback_data": "noop"}})
-	rows = append(rows, []map[string]string{{"text": "🔎 Choose model", "callback_data": "menu:model_catalog"}})
-	rows = append(rows, []map[string]string{{"text": "◀️ Back", "callback_data": "menu:hub"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "Choose model", "callback_data": "menu:model_catalog"}})
+	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:hub"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -626,12 +626,12 @@ func ModelCatalogForChat(chatID int64, query string) map[string]any {
 	}
 	if len(rows) == 0 {
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🔎 Search models", "callback_data": "model_catalog_search"}, {"text": "✏️ Enter model ID", "callback_data": "provider:model_manual"}},
-			{{"text": "⬅️ Provider / Model", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}},
+			{{"text": "Search models", "callback_data": "model_catalog_search"}, {"text": "Enter model ID", "callback_data": "provider:model_manual"}},
+			{{"text": "Provider / Model", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}},
 		}}
 	}
-	rows = append(rows, []map[string]string{{"text": "🔎 Search models", "callback_data": "model_catalog_search"}, {"text": "✏️ Enter model ID", "callback_data": "provider:model_manual"}})
-	rows = append(rows, []map[string]string{{"text": "⬅️ Provider / Model", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "Search models", "callback_data": "model_catalog_search"}, {"text": "Enter model ID", "callback_data": "provider:model_manual"}})
+	rows = append(rows, []map[string]string{{"text": "Provider / Model", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -651,7 +651,7 @@ func agentMenu() map[string]any {
 	for _, value := range []string{"build", "plan"} {
 		label := value
 		if value == agent {
-			label = "✅ " + value
+			label = "✓ " + value
 		}
 		rows = append(rows, []map[string]string{{"text": label, "callback_data": "select_agent:" + value}})
 	}
@@ -669,7 +669,7 @@ func thinkingMenu() map[string]any {
 	for _, value := range []string{"off", "minimal", "low", "medium", "high", "max"} {
 		label := value
 		if value == current {
-			label = "✅ " + value
+			label = "✓ " + value
 		}
 		row = append(row, map[string]string{"text": label, "callback_data": "select_reasoning:" + value})
 		if len(row) == 3 {
@@ -681,9 +681,9 @@ func thinkingMenu() map[string]any {
 		rows = append(rows, row)
 	}
 	// Default clears the runtime override so the provider's own default applies.
-	defaultLabel := "🌐 default"
+	defaultLabel := "default"
 	if current == "" {
-		defaultLabel = "✅ 🌐 default"
+		defaultLabel = "✓ " + defaultLabel
 	}
 	rows = append(rows, []map[string]string{{"text": defaultLabel, "callback_data": "select_reasoning:default"}})
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
@@ -708,20 +708,20 @@ func sessionMenu(active string) map[string]any {
 		}
 		label := fmt.Sprintf("%s · %d msgs", sess.DisplayTitle(), len(sess.Messages))
 		if id == active {
-			label = "✅ " + label
+			label = "✓ " + label
 		}
 		rows = append(rows, []map[string]string{{"text": label, "callback_data": "attach_session:" + id}})
 		rows = append(rows, []map[string]string{
-			{"text": "✏️ Rename", "callback_data": "session_rename:" + id},
-			{"text": "🔁 Regenerate title", "callback_data": "session_regenerate:" + id},
-			{"text": "🗑 Delete", "callback_data": "session_delete:" + id},
+			{"text": "Rename", "callback_data": "session_rename:" + id},
+			{"text": "Regenerate title", "callback_data": "session_regenerate:" + id},
+			{"text": "Delete", "callback_data": "session_delete:" + id},
 		})
 		shown++
 	}
 	if len(rows) == 0 {
 		return simpleMenu("Sessions", "No sessions yet")
 	}
-	rows = append(rows, []map[string]string{{"text": "➕ New session", "callback_data": "new_session"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "New session", "callback_data": "new_session"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -745,7 +745,7 @@ func fileBrowserMenu(path string) map[string]any {
 		rows = append(rows, []map[string]string{{"text": name, "callback_data": "browse:" + filepath.Join(path, entry.Name())}})
 	}
 	if path != "." {
-		rows = append(rows, []map[string]string{{"text": "⬆️ Up", "callback_data": "browse:" + filepath.Dir(path)}})
+		rows = append(rows, []map[string]string{{"text": "Up", "callback_data": "browse:" + filepath.Dir(path)}})
 	}
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
@@ -766,13 +766,13 @@ func projectMenu(roots ...string) map[string]any {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || shown >= 8 {
 			continue
 		}
-		rows = append(rows, []map[string]string{{"text": "📁 " + entry.Name(), "callback_data": "project:" + filepath.Join(root, entry.Name())}})
+		rows = append(rows, []map[string]string{{"text": entry.Name(), "callback_data": "project:" + filepath.Join(root, entry.Name())}})
 		shown++
 	}
 	if len(rows) == 0 {
 		return simpleMenu("Projects", "Workspace root: "+root)
 	}
-	rows = append(rows, []map[string]string{{"text": "📍 Workspace root", "callback_data": "project:" + root}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "Workspace root", "callback_data": "project:" + root}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -783,10 +783,10 @@ func settingsMenu() map[string]any {
 		model, url, limit = cfg.LLM.Model, cfg.LLM.URL, cfg.LLM.ContextLimit
 	}
 	rows := [][]map[string]string{
-		{{"text": "🧠 " + model, "callback_data": "menu:provider"}},
-		{{"text": "🏷️ Session title settings", "callback_data": "menu:title_settings"}},
-		{{"text": "🧮 Context: " + strconv.Itoa(limit), "callback_data": "menu:context"}},
-		{{"text": "🌐 " + url, "callback_data": "noop"}},
+		{{"text": model, "callback_data": "menu:provider"}},
+		{{"text": "Session title settings", "callback_data": "menu:title_settings"}},
+		{{"text": "Context: " + strconv.Itoa(limit), "callback_data": "menu:context"}},
+		{{"text": url, "callback_data": "noop"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}
 	return map[string]any{"inline_keyboard": rows}
@@ -800,26 +800,26 @@ func titleSettingsMenu() map[string]any {
 	}
 	defaultLabel := "Gemini 3.5 Flash Lite"
 	if model == "gemini-3.5-flash-lite" {
-		defaultLabel = "✅ " + defaultLabel
+		defaultLabel = "✓ " + defaultLabel
 	}
-	customLabel := "✏️ Custom model: " + model
+	customLabel := "Custom model: " + model
 	if model == "gemini-3.5-flash-lite" {
-		customLabel = "✏️ Enter custom model ID"
+		customLabel = "Enter custom model ID"
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "🏷️ Current: " + model, "callback_data": "noop"}},
+		{{"text": "Current: " + model, "callback_data": "noop"}},
 		{{"text": defaultLabel, "callback_data": "title_model:default"}},
 		{{"text": customLabel, "callback_data": "title_model:custom"}},
-		{{"text": "🔑 Set Gemini API key", "callback_data": "title_key:set"}, {"text": "🧪 Test title model", "callback_data": "title_test"}},
-		{{"text": "⬅️ Settings", "callback_data": "menu:settings"}, {"text": "✕ Close", "callback_data": "close"}},
+		{{"text": "Set Gemini API key", "callback_data": "title_key:set"}, {"text": "Test title model", "callback_data": "title_test"}},
+		{{"text": "Settings", "callback_data": "menu:settings"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func statusMenu(sessionID string) map[string]any {
 	_ = sessionID
 	rows := [][]map[string]string{
-		{{"text": "🗜️ Compact now", "callback_data": "compact:now"}},
-		{{"text": "💬 Recent messages", "callback_data": "menu:message_history"}},
+		{{"text": "Compact now", "callback_data": "compact:now"}},
+		{{"text": "Recent messages", "callback_data": "menu:message_history"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}
 	return map[string]any{"inline_keyboard": rows}
@@ -828,7 +828,7 @@ func statusMenu(sessionID string) map[string]any {
 func toolsMenu() map[string]any {
 	rows := [][]map[string]string{}
 	for _, registered := range tool.DefaultRegistry().All() {
-		rows = append(rows, []map[string]string{{"text": "🔧 " + registered.Name(), "callback_data": "tool:" + registered.Name()}})
+		rows = append(rows, []map[string]string{{"text": registered.Name(), "callback_data": "tool:" + registered.Name()}})
 		if len(rows) >= 12 {
 			break
 		}
@@ -867,24 +867,24 @@ func todosMenu(sessionID string) map[string]any {
 
 func compactionMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "🗜️ Compact now", "callback_data": "compact:now"}},
+		{{"text": "Compact now", "callback_data": "compact:now"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func permissionMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "🔒 Risky tool approvals", "callback_data": "permission:policy"}},
-		{{"text": "✅ Always allow read/search", "callback_data": "permission:allow_read"}},
-		{{"text": "↩️ Reset policy", "callback_data": "permission:reset"}},
+		{{"text": "Risky tool approvals", "callback_data": "permission:policy"}},
+		{{"text": "Always allow read/search", "callback_data": "permission:allow_read"}},
+		{{"text": "Reset policy", "callback_data": "permission:reset"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func snapshotMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "↩️ Revert latest file", "callback_data": "revert:prompt"}},
-		{{"text": "📋 List snapshots", "callback_data": "snapshots:list"}},
+		{{"text": "Revert latest file", "callback_data": "revert:prompt"}},
+		{{"text": "List snapshots", "callback_data": "snapshots:list"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
@@ -899,7 +899,7 @@ func historyMenu() map[string]any {
 
 func worktreeMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "🌿 Git worktrees", "callback_data": "worktree:list"}},
+		{{"text": "Git worktrees", "callback_data": "worktree:list"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
@@ -921,11 +921,11 @@ func skillMenu() map[string]any {
 			label = label[:28] + "..."
 		}
 		rows = append(rows, []map[string]string{
-			{"text": "✅ " + label, "callback_data": "skill:approve:" + proposal.ID},
+			{"text": label, "callback_data": "skill:approve:" + proposal.ID},
 			{"text": "✗", "callback_data": "skill:reject:" + proposal.ID},
 		})
 	}
-	rows = append(rows, []map[string]string{{"text": "🔄 Refresh", "callback_data": "skill:view"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "Refresh", "callback_data": "skill:view"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -945,12 +945,12 @@ func scheduleMenu() map[string]any {
 		if len(label) > 32 {
 			label = label[:32] + "..."
 		}
-		rows = append(rows, []map[string]string{{"text": "🗑 " + label, "callback_data": "schedule:remove:" + job.ID}})
+		rows = append(rows, []map[string]string{{"text": label, "callback_data": "schedule:remove:" + job.ID}})
 	}
 	rows = append(rows,
-		[]map[string]string{{"text": "➕ Every 30m", "callback_data": "schedule:preset:30m"}, {"text": "➕ Every 1h", "callback_data": "schedule:preset:1h"}},
-		[]map[string]string{{"text": "➕ Every 24h", "callback_data": "schedule:preset:24h"}},
-		[]map[string]string{{"text": "🔄 Refresh", "callback_data": "schedule:view"}, {"text": "✕ Close", "callback_data": "close"}},
+		[]map[string]string{{"text": "Every 30m", "callback_data": "schedule:preset:30m"}, {"text": "Every 1h", "callback_data": "schedule:preset:1h"}},
+		[]map[string]string{{"text": "Every 24h", "callback_data": "schedule:preset:24h"}},
+		[]map[string]string{{"text": "Refresh", "callback_data": "schedule:view"}, {"text": "✕ Close", "callback_data": "close"}},
 	)
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -960,27 +960,27 @@ func simpleMenu(name, msg string) map[string]any {
 		msg = name
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "ℹ️ " + msg, "callback_data": "noop"}, {"text": "✕ Close", "callback_data": "close"}},
+		{{"text": msg, "callback_data": "noop"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func Onboarding() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "🟣 OpenRouter", "callback_data": "onboarding:provider:openrouter"}, {"text": "🟠 Poolside", "callback_data": "onboarding:provider:poolside"}},
-		{{"text": "🔐 Hermes subscription", "callback_data": "onboarding:provider:hermes"}, {"text": "🧠 Codex (ChatGPT)", "callback_data": "onboarding:provider:codex"}},
-		{{"text": "➕ Custom provider", "callback_data": "onboarding:provider:custom"}},
-		{{"text": "🔒 Lock bot to this account", "callback_data": "onboarding:claim"}, {"text": "✕ Close", "callback_data": "close"}},
+		{{"text": "OpenRouter", "callback_data": "onboarding:provider:openrouter"}, {"text": "Poolside", "callback_data": "onboarding:provider:poolside"}},
+		{{"text": "Hermes subscription", "callback_data": "onboarding:provider:hermes"}, {"text": "Codex (ChatGPT)", "callback_data": "onboarding:provider:codex"}},
+		{{"text": "Custom provider", "callback_data": "onboarding:provider:custom"}},
+		{{"text": "Lock bot to this account", "callback_data": "onboarding:claim"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func Root() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "📊 Status", "callback_data": "menu:status"}, {"text": "💬 Sessions", "callback_data": "menu:session"}},
-		{{"text": "🔌 Provider", "callback_data": "menu:provider"}, {"text": "🤖 Model", "callback_data": "menu:model"}},
-		{{"text": "🤖 Mode", "callback_data": "menu:agent"}},
-		{{"text": "🧠 Thinking", "callback_data": "menu:thinking"}},
-		{{"text": "📁 Project", "callback_data": "menu:project"}},
-		{{"text": "🔧 Tools", "callback_data": "menu:tools"}, {"text": "✅ Todos", "callback_data": "menu:todos"}, {"text": "✕ Close", "callback_data": "close"}},
+		{{"text": "Status", "callback_data": "menu:status"}, {"text": "Sessions", "callback_data": "menu:session"}},
+		{{"text": "Provider", "callback_data": "menu:provider"}, {"text": "Model", "callback_data": "menu:model"}},
+		{{"text": "Mode", "callback_data": "menu:agent"}},
+		{{"text": "Thinking", "callback_data": "menu:thinking"}},
+		{{"text": "Project", "callback_data": "menu:project"}},
+		{{"text": "Tools", "callback_data": "menu:tools"}, {"text": "Todos", "callback_data": "menu:todos"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
@@ -1006,14 +1006,14 @@ func SecretsMenu(stored []StoredSecret) map[string]any {
 	rows := [][]map[string]string{}
 	for _, entry := range stored {
 		rows = append(rows, []map[string]string{{
-			"text":          "🗑️ " + entry.Name + " · " + entry.Length,
+			"text":          entry.Name + " · " + entry.Length,
 			"callback_data": "delsecret:" + entry.Name,
 		}})
 	}
 	if len(rows) == 0 {
 		rows = append(rows, []map[string]string{{"text": "— none stored —", "callback_data": "noop"}})
 	}
-	rows = append(rows, []map[string]string{{"text": "➕ Add Secret", "callback_data": "setsecret:"}})
+	rows = append(rows, []map[string]string{{"text": "Add Secret", "callback_data": "setsecret:"}})
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -1047,12 +1047,12 @@ func storedUserSecrets() []StoredSecret {
 // "is WhatsApp linked" without the user opening the menu.
 func whatsAppHubLabel() string {
 	if !whatsapp.LoadConfig().Enabled {
-		return "📱 WhatsApp · off"
+		return "WhatsApp · off"
 	}
 	if whatsapp.LoadStatus().Linked {
-		return "📱 WhatsApp · linked"
+		return "WhatsApp · linked"
 	}
-	return "📱 WhatsApp · not linked"
+	return "WhatsApp · not linked"
 }
 
 // WhatsAppMenu is the pairing screen: the one place a phone user can link
@@ -1070,7 +1070,7 @@ func WhatsAppMenu() map[string]any {
 	switch {
 	case !enabled:
 		rows = append(rows,
-			[]map[string]string{row("⛔ WhatsApp bridge is off", "noop")},
+			[]map[string]string{row("WhatsApp bridge is off", "noop")},
 			[]map[string]string{row("Set CERAA_WHATSAPP_ENABLED=true, then restart", "noop")},
 		)
 	case status.Linked:
@@ -1080,21 +1080,21 @@ func WhatsAppMenu() map[string]any {
 		}
 		rows = append(rows,
 			[]map[string]string{row(label, "noop")},
-			[]map[string]string{row("🔓 Unlink device", "wa:unlink")},
+			[]map[string]string{row("Unlink device", "wa:unlink")},
 		)
 	default:
 		rows = append(rows,
-			[]map[string]string{row("⚠️ Not linked yet", "noop")},
-			[]map[string]string{row("📱 Link with QR code", "wa:link")},
-			[]map[string]string{row("🔢 Link with phone number", "wa:phone")},
+			[]map[string]string{row("Not linked yet", "noop")},
+			[]map[string]string{row("Link with QR code", "wa:link")},
+			[]map[string]string{row("Link with phone number", "wa:phone")},
 		)
 	}
 	if enabled {
 		rows = append(rows, whatsAppAllowRows(row)...)
 	}
 	rows = append(rows, []map[string]string{
-		row("🔁 Refresh", "wa:refresh"),
-		row("◀️ Back", "menu:hub"),
+		row("Refresh", "wa:refresh"),
+		row("Back", "menu:hub"),
 	})
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -1118,30 +1118,30 @@ func whatsAppAllowRows(row func(text, data string) map[string]string) [][]map[st
 		if i >= limit {
 			break
 		}
-		rows = append(rows, []map[string]string{row("👥 "+entry+" · env", "noop")})
+		rows = append(rows, []map[string]string{row(""+entry+" · env", "noop")})
 	}
 	for i, entry := range stored {
 		if i >= limit {
 			break
 		}
-		rows = append(rows, []map[string]string{row("🗑 "+entry, "wa:allowrm:"+entry)})
+		rows = append(rows, []map[string]string{row(""+entry, "wa:allowrm:"+entry)})
 	}
 	if len(env) == 0 && len(stored) == 0 {
-		rows = append(rows, []map[string]string{row("👥 Allow-list empty - only the linked account, whose own messages are skipped", "noop")})
+		rows = append(rows, []map[string]string{row("Allow-list empty - only the linked account, whose own messages are skipped", "noop")})
 	}
-	rows = append(rows, []map[string]string{row("➕ Allow a number", "wa:allow")})
+	rows = append(rows, []map[string]string{row("Allow a number", "wa:allow")})
 	return rows
 }
 
 func Hub() map[string]any {
 	labels := map[string]string{
-		"status": "📊 Status", "session": "💬 Sessions", "provider": "🔌 Provider", "model": "🤖 Model", "agent": "🤖 Mode",
-		"thinking": "🧠 Thinking", "project": "📁 Project", "tools": "🔧 Tools", "todos": "✅ Todos",
-		"context": "🧮 Context", "compaction_level": "🗜️ Compact", "file_browser": "📂 Files",
-		"settings": "⚙️ Settings", "permission": "🔒 Permissions",
-		"message_history": "🕘 History", "snapshots": "↩️ Snapshots", "skills_catalog": "🧩 Tools",
-		"worktree": "🌿 Worktree", "skill": "🧩 Skills", "schedule": "⏰ Schedule",
-		"secrets":  "🔑 Secrets",
+		"status": "Status", "session": "Sessions", "provider": "Provider", "model": "Model", "agent": "Mode",
+		"thinking": "Thinking", "project": "Project", "tools": "Tools", "todos": "Todos",
+		"context": "Context", "compaction_level": "Compact", "file_browser": "Files",
+		"settings": "Settings", "permission": "Permissions",
+		"message_history": "History", "snapshots": "Snapshots", "skills_catalog": "Tools",
+		"worktree": "Worktree", "skill": "Skills", "schedule": "Schedule",
+		"secrets":  "Secrets",
 		"whatsapp": whatsAppHubLabel(),
 		"codex":    codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
 		"opencode": openCodeHubLabel(), "deepseek": deepseekHubLabel(), "claude": claudeHubLabel(), "qoder": qoderHubLabel(),
@@ -1171,11 +1171,11 @@ func Hub() map[string]any {
 func hermesHubLabel() string {
 	switch {
 	case hermesauth.SignedIn() && selection().ActiveProvider == llm.HermesSubscription:
-		return "🔐 Hermes · active"
+		return "Hermes · active"
 	case hermesauth.SignedIn():
-		return "🔐 Hermes · signed in"
+		return "Hermes · signed in"
 	default:
-		return "🔐 Hermes · sign in"
+		return "Hermes · sign in"
 	}
 }
 
@@ -1183,11 +1183,11 @@ func hermesHubLabel() string {
 func xaiHubLabel() string {
 	switch {
 	case xaiauth.SignedIn() && selection().ActiveProvider == llm.XAISubscription:
-		return "✳️ xAI · active"
+		return "xAI · active"
 	case xaiauth.SignedIn():
-		return "✳️ xAI · signed in"
+		return "xAI · signed in"
 	default:
-		return "✳️ xAI · sign in"
+		return "xAI · sign in"
 	}
 }
 
@@ -1203,11 +1203,11 @@ func minimaxHubLabel() string {
 		selection().ActiveProvider, llm.MiniMaxSubscription))
 	switch {
 	case minimaxauth.SignedIn(minimaxauth.RegionGlobal) && selection().ActiveProvider == llm.MiniMaxSubscription:
-		return "🎬 MiniMax · active"
+		return "MiniMax · active"
 	case minimaxauth.SignedIn(minimaxauth.RegionGlobal):
-		return "🎬 MiniMax · signed in"
+		return "MiniMax · signed in"
 	default:
-		return "🎬 MiniMax · sign in"
+		return "MiniMax · sign in"
 	}
 }
 
@@ -1215,11 +1215,11 @@ func minimaxHubLabel() string {
 func clineHubLabel() string {
 	switch {
 	case clineauth.SignedIn() && selection().ActiveProvider == llm.ClineSubscription:
-		return "🦞 Cline · active"
+		return "Cline · active"
 	case clineauth.SignedIn():
-		return "🦞 Cline · signed in"
+		return "Cline · signed in"
 	default:
-		return "🦞 Cline · sign in"
+		return "Cline · sign in"
 	}
 }
 
@@ -1227,11 +1227,11 @@ func clineHubLabel() string {
 func deepseekHubLabel() string {
 	switch {
 	case deepseekauth.SignedIn() && selection().ActiveProvider == llm.DeepSeekSubscription:
-		return "🐋 DeepSeek · active"
+		return "DeepSeek · active"
 	case deepseekauth.SignedIn():
-		return "🐋 DeepSeek · signed in"
+		return "DeepSeek · signed in"
 	default:
-		return "🐋 DeepSeek · sign in"
+		return "DeepSeek · sign in"
 	}
 }
 
@@ -1239,11 +1239,11 @@ func deepseekHubLabel() string {
 func qoderHubLabel() string {
 	switch {
 	case qoderauth.Authenticated() && selection().ActiveProvider == llm.QoderSubscription:
-		return "⚡ Qoder · active"
+		return "Qoder · active"
 	case qoderauth.Authenticated():
-		return "⚡ Qoder · signed in"
+		return "Qoder · signed in"
 	default:
-		return "⚡ Qoder · sign in"
+		return "Qoder · sign in"
 	}
 }
 
@@ -1251,11 +1251,11 @@ func qoderHubLabel() string {
 func geminiHubLabel() string {
 	switch {
 	case geminiauth.SignedIn() && selection().ActiveProvider == llm.GeminiSubscription:
-		return "✨ Gemini · active"
+		return "Gemini · active"
 	case geminiauth.SignedIn():
-		return "✨ Gemini · signed in"
+		return "Gemini · signed in"
 	default:
-		return "✨ Gemini · sign in"
+		return "Gemini · sign in"
 	}
 }
 
@@ -1263,11 +1263,11 @@ func geminiHubLabel() string {
 func workbuddyHubLabel() string {
 	switch {
 	case buddyauth.NewWorkBuddyManager().Authenticated() && selection().ActiveProvider == llm.WorkBuddySubscription:
-		return "🌍 WorkBuddy · active"
+		return "WorkBuddy · active"
 	case buddyauth.NewWorkBuddyManager().Authenticated():
-		return "🌍 WorkBuddy · signed in"
+		return "WorkBuddy · signed in"
 	default:
-		return "🌍 WorkBuddy · sign in"
+		return "WorkBuddy · sign in"
 	}
 }
 
@@ -1275,11 +1275,11 @@ func workbuddyHubLabel() string {
 func claudeHubLabel() string {
 	switch {
 	case claudeauth.SignedIn() && selection().ActiveProvider == llm.ClaudeSubscription:
-		return "🟠 Claude · active"
+		return "Claude · active"
 	case claudeauth.SignedIn():
-		return "🟠 Claude · signed in"
+		return "Claude · signed in"
 	default:
-		return "🟠 Claude · sign in"
+		return "Claude · sign in"
 	}
 }
 
@@ -1295,11 +1295,11 @@ func claudeHubLabel() string {
 func openCodeHubLabel() string {
 	switch {
 	case opencodeauth.SignedIn() && selection().ActiveProvider == llm.OpenCodeSubscription:
-		return "🌌 OpenCode Zen · active"
+		return "OpenCode Zen · active"
 	case opencodeauth.SignedIn():
 		return "🌌 OpenCode Zen · key added"
 	case selection().ActiveProvider == llm.OpenCodeSubscription:
-		return "🌌 OpenCode Zen · active (free)"
+		return "OpenCode Zen · active (free)"
 	default:
 		return "🌌 OpenCode Zen · free tier"
 	}
@@ -1339,11 +1339,11 @@ func subscriptionModelChoices(subscription string) []string {
 func codexHubLabel() string {
 	switch {
 	case codexauth.Authenticated() && selection().ActiveProvider == llm.CodexSubscription:
-		return "🧠 Codex · active"
+		return "Codex · active"
 	case codexauth.Authenticated():
-		return "🧠 Codex · signed in"
+		return "Codex · signed in"
 	default:
-		return "🧠 Codex · sign in"
+		return "Codex · sign in"
 	}
 }
 
@@ -1362,7 +1362,7 @@ func codexHubLabel() string {
 // the hub row and the typed command fell through to a bare Close button. Codex was
 // the only one that ever worked, and the same shape is what makes the others
 // consistent with it.
-func subscriptionMenu(label, icon string, signedIn, active bool, entry string) map[string]any {
+func subscriptionMenu(label string, signedIn, active bool, entry string) map[string]any {
 	return subscriptionAuthMenu(label, signedIn, active, entry, false)
 }
 
@@ -1378,9 +1378,9 @@ func subscriptionAuthMenu(label string, signedIn, active bool, entry string, key
 	row := func(text, data string) map[string]string {
 		return map[string]string{"text": text, "callback_data": data}
 	}
-	addKey, rekey := "🔑 Sign in to "+label, "🔁 Sign in again"
+	addKey, rekey := "Sign in to "+label, "Sign in again"
 	if keyBased {
-		addKey, rekey = "🔑 Add "+label+" key", "🔁 Replace key"
+		addKey, rekey = "Add "+label+" key", "Replace key"
 	}
 	// Re-authentication gets its own callback. It used to be the same entry as
 	// "Switch to", and the entry point activates when a credential exists, so the
@@ -1392,14 +1392,14 @@ func subscriptionAuthMenu(label string, signedIn, active bool, entry string, key
 	switch {
 	case active:
 		rows = append(rows, []map[string]string{
-			row("✅ "+label+" is active", "noop"),
-			row("🧠 Model", entry+":models"),
+			row(""+label+" is active", "noop"),
+			row("Model", entry+":models"),
 			row(rekey, relogin),
 		})
 	case signedIn:
 		rows = append(rows, []map[string]string{
-			row("✅ Switch to "+label, entry),
-			row("🧠 Model", entry+":models"),
+			row("Switch to "+label, entry),
+			row("Model", entry+":models"),
 			row(rekey, relogin),
 		})
 	case keyBased:
@@ -1409,14 +1409,14 @@ func subscriptionAuthMenu(label string, signedIn, active bool, entry string, key
 		// full catalog. Reaching onboarding from here is the same
 		// startOpenCodeOnboarding the other rows reach.
 		rows = append(rows, []map[string]string{
-			row("✨ Use free tier", entry),
-			row("🧠 Model", entry+":models"),
+			row("Use free tier", entry),
+			row("Model", entry+":models"),
 			row(addKey, relogin),
 		})
 	default:
 		rows = append(rows, []map[string]string{row(addKey, entry)})
 	}
-	rows = append(rows, []map[string]string{row("◀️ Back", "menu:hub")})
+	rows = append(rows, []map[string]string{row("Back", "menu:hub")})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -1439,7 +1439,7 @@ func subscriptionCatalogEntries(providerID string) []llm.ModelMetadata {
 	for _, model := range models {
 		name := label + "/" + model
 		if active := selection().ActiveProvider; active == providerID && current == model {
-			name = "✅ " + name
+			name = "✓ " + name
 		}
 		entries = append(entries, llm.ModelMetadata{ID: model, Name: name})
 	}
@@ -1455,7 +1455,7 @@ func subscriptionModelCatalog(entries []llm.ModelMetadata, providerID string) ma
 		rows = append(rows, []map[string]string{{"text": model.Name, "callback_data": "model:" + strconv.Itoa(i)}})
 	}
 	rows = append(rows, []map[string]string{
-		{"text": "◀️ Back", "callback_data": "menu:model"},
+		{"text": "Back", "callback_data": "menu:model"},
 		{"text": "✕ Close", "callback_data": "close"},
 	})
 	return map[string]any{"inline_keyboard": rows}
@@ -1482,7 +1482,7 @@ func subscriptionModelMenu(providerID string) map[string]any {
 	models := subscriptionModelChoices(subscription)
 	if len(models) == 0 {
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "◀️ Back", "callback_data": "menu:" + providerID}},
+			{{"text": "Back", "callback_data": "menu:" + providerID}},
 		}}
 	}
 	label := subscriptionLabel(providerID)
@@ -1491,12 +1491,12 @@ func subscriptionModelMenu(providerID string) map[string]any {
 	for i, model := range models {
 		text := model
 		if active == subscription && currentModel() == model {
-			text = "✅ " + model
+			text = "✓ " + model
 		}
 		_ = i
 		rows = append(rows, []map[string]string{{"text": text, "callback_data": "provider:" + providerID + ":model:" + model}})
 	}
-	rows = append(rows, []map[string]string{{"text": "◀️ Back", "callback_data": "menu:" + providerID}})
+	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:" + providerID}})
 	_ = label
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -1567,16 +1567,16 @@ func CodexMenu(authenticated bool, active string) map[string]any {
 	var rows [][]map[string]string
 	switch {
 	case !authenticated:
-		rows = append(rows, []map[string]string{{"text": "🔑 Sign in to ChatGPT", "callback_data": "codex:login"}})
+		rows = append(rows, []map[string]string{{"text": "Sign in to ChatGPT", "callback_data": "codex:login"}})
 	case !isActive:
 		rows = append(rows, []map[string]string{
-			{"text": "✅ Switch to Codex", "callback_data": "codex:activate"},
-			{"text": "🔁 Sign in again", "callback_data": "codex:login"},
+			{"text": "Switch to Codex", "callback_data": "codex:activate"},
+			{"text": "Sign in again", "callback_data": "codex:login"},
 		})
 	default:
-		rows = append(rows, []map[string]string{{"text": "🔁 Sign in again", "callback_data": "codex:login"}})
+		rows = append(rows, []map[string]string{{"text": "Sign in again", "callback_data": "codex:login"}})
 	}
-	rows = append(rows, []map[string]string{{"text": "◀️ Back", "callback_data": "menu:hub"}})
+	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:hub"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -1595,16 +1595,16 @@ func RemoveProviderMenu(active string) map[string]any {
 		if !entry.Removable {
 			continue
 		}
-		label := "🗑 " + entry.ID
+		label := entry.ID
 		if entry.ID == current || (active != "" && entry.ID == active) {
-			label = "⚠️ " + label + " (active)"
+			label = label + " (active)"
 		}
 		rows = append(rows, []map[string]string{{"text": label, "callback_data": "provider:remove:" + entry.ID}})
 	}
 	if len(rows) == 0 {
 		rows = append(rows, []map[string]string{{"text": "Nothing to remove", "callback_data": "noop"}})
 	}
-	rows = append(rows, []map[string]string{{"text": "◀️ Provider", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "Provider", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -1617,5 +1617,5 @@ func CodexMenuForTest(authenticated bool) map[string]any { return CodexMenu(auth
 // branches are the ones a signed-out environment never renders and a test that
 // probed the real stores could only ever see the sign-in prompt.
 func SubscriptionMenuForTest(label, providerID string, signedIn, active bool) map[string]any {
-	return subscriptionMenu(label, "", signedIn, active, "provider:"+providerID)
+	return subscriptionMenu(label, signedIn, active, "provider:"+providerID)
 }

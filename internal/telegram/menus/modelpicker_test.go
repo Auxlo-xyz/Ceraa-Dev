@@ -29,7 +29,7 @@ func TestSubscriptionProvidersOfferAModelPicker(t *testing.T) {
 // from anywhere a user would look.
 func TestSignedInSubscriptionMenuOffersModels(t *testing.T) {
 	for _, providerID := range []string{"codex", "hermes", "xai", "minimax", "cline"} {
-		raw, _ := json.Marshal(subscriptionMenu("Test", "🔑", true, true, "provider:"+providerID))
+		raw, _ := json.Marshal(subscriptionMenu("Test", true, true, "provider:"+providerID))
 		if !strings.Contains(string(raw), providerID+":models") {
 			t.Errorf("an active %s menu has no model row: %s", providerID, raw)
 		}

@@ -62,7 +62,7 @@ func TestQuestionKeyboardAlwaysOffersTyping(t *testing.T) {
 	}
 	for _, row := range rows {
 		for _, btn := range row {
-			if btn["text"] == "✍️ Type an answer" {
+			if btn["text"] == "Type an answer" {
 				assertUnderLimit(t, "question, type-an-answer", btn["callback_data"])
 				return
 			}

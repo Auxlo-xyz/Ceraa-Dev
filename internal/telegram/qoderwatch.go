@@ -107,10 +107,10 @@ func qoderStatusKeyboard(signedIn bool) map[string]any {
 	}
 	if signedIn {
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("✅ Switch to Qoder", "provider:qoder"), row("🔁 Sign in again", "provider:qoder:relogin")},
+			{row("Switch to Qoder", "provider:qoder"), row("Sign in again", "provider:qoder:relogin")},
 		}}
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{row("🔑 Sign in to Qoder", "provider:qoder")},
+		{row("Sign in to Qoder", "provider:qoder")},
 	}}
 }

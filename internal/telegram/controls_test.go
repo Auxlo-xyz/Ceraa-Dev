@@ -25,13 +25,14 @@ func TestPersistentKeyboardUsesMenuButton(t *testing.T) {
 	foundMode := false
 	for _, row := range keyboardRows {
 		for _, button := range row {
-			if button["text"] == "📋 Hub" {
+			if button["text"] == "Hub" {
 				foundHub = true
 			}
-			if button["text"] == "🤖 Mode" {
+			if button["text"] == "Mode" {
 				foundMode = true
 			}
-			if button["text"] == "🤖 Agent" || button["text"] == "📋 Menu" {
+			if button["text"] == "🤖 Agent" || button["text"] == "📋 Menu" ||
+				button["text"] == "📋 Hub" || button["text"] == "🤖 Mode" {
 				t.Fatal("old keyboard labels should be replaced")
 			}
 		}
