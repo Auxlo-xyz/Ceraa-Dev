@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -112,15 +113,44 @@ func diskWatchStatePath() string {
 }
 
 func loadDiskWatchState() diskWatchState {
+	seeded := latestDiskNoteTime()
 	raw, err := os.ReadFile(diskWatchStatePath())
-	if err != nil {
-		return diskWatchState{Armed: true}
-	}
 	var s diskWatchState
-	if json.Unmarshal(raw, &s) != nil {
-		return diskWatchState{Armed: true}
+	if err != nil || json.Unmarshal(raw, &s) != nil {
+		if seeded.IsZero() {
+			// Genuinely fresh: nothing on file, nothing queued. A boot onto
+			// an already-full device greets once.
+			return diskWatchState{Armed: true}
+		}
+		return diskWatchState{Armed: false, LastRemindedAt: seeded}
 	}
 	return s
+}
+
+// latestDiskNoteTime seeds a fresh state with the newest queued disk note's
+// timestamp. The state file carries the last reminder, but a state loss is a
+// restart-shaped event, and the queued notes survive it: if a disk note was
+// written inside the gap, the fresh state inherits that reminder instead of
+// greeting the boot with a duplicate.
+func latestDiskNoteTime() time.Time {
+	entries, err := os.ReadDir(agentnote.Dir())
+	if err != nil {
+		return time.Time{}
+	}
+	var latest time.Time
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" || !strings.HasSuffix(e.Name(), "-disk.json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+	}
+	return latest
 }
 
 func saveDiskWatchState(s diskWatchState) {

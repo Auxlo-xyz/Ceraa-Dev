@@ -457,7 +457,7 @@ func handleCallback(token string, q *callbackQuery) {
 		editHTML(token, chatID, q.Message.MessageID,
 			"Remove provider <b>"+html.EscapeString(providerID)+"</b>?\n\nIf it is the active provider, Ceraa switches to <b>default</b>.",
 			map[string]any{"inline_keyboard": [][]map[string]string{{
-				{"text": "✅ Remove", "callback_data": "provider:remove_confirm:" + providerID},
+				{"text": "Remove", "callback_data": "provider:remove_confirm:" + providerID},
 				{"text": "✕ Cancel", "callback_data": "menu:provider"},
 			}}})
 		return
@@ -683,7 +683,7 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		markup := map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "🗑 Delete " + sess.DisplayTitle(), "callback_data": "session_delete_confirm:" + id}},
+			{{"text": "Delete " + sess.DisplayTitle(), "callback_data": "session_delete_confirm:" + id}},
 			{{"text": "Cancel", "callback_data": "session_delete_cancel"}},
 		}}
 		editCallback(token, chatID, q.Message.MessageID, "Delete this session? This cannot be undone.", markup)
@@ -995,7 +995,7 @@ func handleCallback(token string, q *callbackQuery) {
 			editCallback(token, chatID, q.Message.MessageID,
 				"This sign-in is no longer active. Start a new one below.",
 				map[string]any{"inline_keyboard": [][]map[string]string{
-					{{"text": "🔁 Start sign-in again", "callback_data": "codex:login"}},
+					{{"text": "Start sign-in again", "callback_data": "codex:login"}},
 				}})
 			return
 		}
@@ -1020,7 +1020,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// Leave a way back. Cancelling used to remove every button.
 		sendHTML(token, chatID, "Login cancelled.",
 			map[string]any{"inline_keyboard": [][]map[string]string{
-				{{"text": "🔁 Start sign-in again", "callback_data": "codex:login"}},
+				{{"text": "Start sign-in again", "callback_data": "codex:login"}},
 			}})
 		return
 	}

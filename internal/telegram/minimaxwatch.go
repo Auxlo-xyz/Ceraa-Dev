@@ -118,10 +118,10 @@ func minimaxStatusKeyboard(signedIn bool) map[string]any {
 	}
 	if signedIn {
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("✅ Switch to MiniMax", "provider:minimax"), row("🔁 Sign in again", "provider:minimax:relogin")},
+			{row("Switch to MiniMax", "provider:minimax"), row("Sign in again", "provider:minimax:relogin")},
 		}}
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{row("🔑 Sign in to MiniMax", "provider:minimax")},
+		{row("Sign in to MiniMax", "provider:minimax")},
 	}}
 }

@@ -174,7 +174,7 @@ func questionKeyboard(p pendingCallback, options []string, freeForm bool) map[st
 	// it marks the next plain message as an answer up front, while here the
 	// user opts into typing by tapping first.
 	typeRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID})
-	rows = append(rows, []map[string]string{{"text": "✍️ Type an answer", "callback_data": "qtype:" + typeRef}})
+	rows = append(rows, []map[string]string{{"text": "Type an answer", "callback_data": "qtype:" + typeRef}})
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }

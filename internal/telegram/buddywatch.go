@@ -115,10 +115,10 @@ func buddyStatusKeyboard(product buddyauth.Product, signedIn bool) map[string]an
 	entry := "provider:" + product.ID
 	if signedIn {
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("✅ Switch to "+product.ID, entry), row("🔁 Sign in again", entry+":relogin")},
+			{row("Switch to "+product.ID, entry), row("Sign in again", entry+":relogin")},
 		}}
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{row("🔑 Sign in to "+product.ID, entry)},
+		{row("Sign in to "+product.ID, entry)},
 	}}
 }

@@ -112,10 +112,10 @@ func xaiStatusKeyboard(signedIn bool) map[string]any {
 	}
 	if signedIn {
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("✅ Switch to xAI", "provider:xai"), row("🔁 Sign in again", "provider:xai:relogin")},
+			{row("Switch to xAI", "provider:xai"), row("Sign in again", "provider:xai:relogin")},
 		}}
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{row("🔑 Sign in to xAI", "provider:xai")},
+		{row("Sign in to xAI", "provider:xai")},
 	}}
 }
