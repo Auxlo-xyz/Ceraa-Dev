@@ -27,9 +27,9 @@ import (
 	"ceraa/harness/question"
 	"ceraa/harness/sessionstore"
 
-	"ceraa/internal/agentnote"
 	"ceraa/harness/skills"
 	"ceraa/harness/tool"
+	"ceraa/internal/agentnote"
 	"ceraa/internal/logger"
 )
 
@@ -2419,6 +2419,28 @@ const goalSetupNudge = "<goal_reminder>\n" +
 	"If the task is already finished, report that instead of creating a goal.\n" +
 	"</goal_reminder>"
 
+// goalSetupLiveNudge is the reminder's variant for a paused or blocked goal:
+// the record still stands, so the reminder names it and leaves the
+// relatedness call to the model, which knows what the current task is.
+const goalSetupLiveNudge = "<goal_reminder>\n" +
+	"This run has made %d tool calls with no goal for this task, but a %s goal already exists: %s. " +
+	"If it relates to this task, call get_goal and continue it; if not, call create_goal with a one-sentence objective. " +
+	"If the task is already finished, report that instead.\n" +
+	"</goal_reminder>"
+
+// liveGoalSummary gives the model just enough of the existing goal to judge
+// relatedness: the objective, plus a paused or blocked goal's own reason.
+func liveGoalSummary(g goal.Goal) string {
+	s := strings.TrimSpace(g.Objective)
+	if r := strings.TrimSpace(g.Reason); r != "" {
+		s += "; reason: " + r
+	}
+	if len(s) > 300 {
+		s = s[:300] + "..."
+	}
+	return s
+}
+
 // goalSetupNote asks for a goal on the call that makes the run multi-step.
 //
 // The system prompt already tells the model to use the goal tools, but that
@@ -2427,11 +2449,10 @@ const goalSetupNudge = "<goal_reminder>\n" +
 // call is the first evidence it does not, so the reminder rides that result and
 // lands in the same turn the model is still working in.
 //
-// Quiet when a goal already exists in a live state. Active is already being
-// continued, paused is waiting on the human, and blocked carries a reason the
-// model wrote; asking for a new goal in any of those would overwrite the record
-// instead of extending it. A completed goal is a finished task, so a later
-// multi-step task may replace it.
+// Quiet on an active goal: it is already being continued. A paused or blocked
+// goal still stands, so the reminder fires with a variant that names the record
+// and leaves it to the model to decide whether it relates to the current task.
+// A completed goal is a finished task, so a later multi-step task may replace it.
 //
 // Quiet on the goal tools themselves. A create that just succeeded shows up in
 // the store, and a close that just fired already carries goalCloseNudge; adding
@@ -2463,8 +2484,10 @@ func (r *Runner) goalSetupNote(sess *sessionstore.Session, result operation.Resu
 	}
 	if exists {
 		switch current.Status {
-		case goal.StatusActive, goal.StatusPaused, goal.StatusBlocked:
+		case goal.StatusActive:
 			return ""
+		case goal.StatusPaused, goal.StatusBlocked:
+			return fmt.Sprintf(goalSetupLiveNudge, calls, current.Status, liveGoalSummary(current))
 		}
 	}
 	return fmt.Sprintf(goalSetupNudge, calls)
