@@ -163,7 +163,7 @@ func TestTheOverrideReopensLoopbackForBothTools(t *testing.T) {
 func TestTheGuardedToolsStillTranslateAndExecute(t *testing.T) {
 	t.Setenv(netguard.AllowPrivateEnv, "")
 	registry := DefaultRegistryWithStores(nil)
-	for _, name := range []string{"webfetch", "browser_open"} {
+	for _, name := range []string{"webfetch"} {
 		if _, ok := registry.Get(name); !ok {
 			t.Errorf("%s is not registered", name)
 		}

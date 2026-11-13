@@ -819,6 +819,12 @@ func Run() error {
 		defer logger.Get().Flush()
 	}
 
+	// The disk guard polls quietly and only speaks (as an agent note) when
+	// the device nears full, so a build or a store cannot silently run it
+	// out of room. Package-level shutdown context: it lives exactly as long
+	// as the process.
+	startDiskWatch(shutdown)
+
 	// Initialize encrypted secret store
 	keyFile := filepath.Join(paths.DataDir(), "secret.key")
 	secretFile := filepath.Join(paths.DataDir(), "secrets.json")
@@ -1011,6 +1017,9 @@ func Run() error {
 	// chat side, so the new image says it is back. Async so a slow send can
 	// never hold the poll loop open.
 	go sendRestartNotice(token)
+	// An update swaps the binary and leaves a receipt; the new image reports
+	// it, so nobody has to ask whether the swap worked.
+	go sendSelfupdateNotice(token, allowID)
 	// The poll loop is an unconditional for{} with no exit, so before a signal
 	// handler existed the deferred scheduler cancel and log flush above could
 	// never run and the process had to be killed outright. Every clean shutdown

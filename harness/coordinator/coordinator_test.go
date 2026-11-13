@@ -207,9 +207,9 @@ func TestTheCatalogueCarriesNoSecurityTools(t *testing.T) {
 				t.Errorf("%s is still in the catalogue under the %q toolset", name, set)
 			}
 		}
-		// A hidden tool stays executable: the registry resolves it by name.
-		if _, ok := runner.reg.Get("probe"); !ok {
-			t.Errorf("probe is not executable under the %q toolset", set)
+		// The old faces are dropped outright: nothing resolves them.
+		if _, ok := runner.reg.Get("probe"); ok {
+			t.Errorf("probe is still registered under the %q toolset", set)
 		}
 	}
 }
@@ -736,33 +736,6 @@ func TestInProcessToolIsOfferedAndDispatched(t *testing.T) {
 		if name == "browser" || strings.HasPrefix(name, "browser_") {
 			t.Errorf("%s is offered; the browser belongs to the shell", name)
 		}
-	}
-
-	sess := &sessionstore.Session{ID: "inproc", Version: 2}
-	prepared, _, _, err := runner.prepareTools(context.Background(), sess, "run1", []llm.StreamedToolCall{
-		{ID: "b1", Name: "browser", Arguments: `{"action":"status"}`},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(prepared) != 1 || prepared[0].tool.Name() != "browser" {
-		t.Fatalf("prepared = %#v", prepared)
-	}
-	if prepared[0].spec.Type != "browser" {
-		t.Fatalf("spec type = %q", prepared[0].spec.Type)
-	}
-	// Status needs no browser, so the call can run here. The result is read from
-	// the manager, which is the path that used to reject the tool by name.
-	select {
-	case result := <-opMgr.Results():
-		if result.Status != operation.StatusCompleted {
-			t.Fatalf("status = %v, error = %q", result.Status, result.Error)
-		}
-		if result.Output == "" {
-			t.Fatal("expected some status output")
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the in-process tool never produced a result")
 	}
 }
 
