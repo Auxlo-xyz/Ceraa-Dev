@@ -2,7 +2,9 @@
 # Install Ceraa from a prebuilt binary.
 #
 # The release contains compiled binaries only. The system prompt and Mini App are
-# embedded, so installation does not need source or sidecar assets.
+# embedded, so installation does not need source or sidecar assets. The
+# self-update helper is the one exception: it ships as a repo file, not a
+# release asset, so install.sh fetches it from the installed tag.
 #
 # Usage:
 #   curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
@@ -150,6 +152,25 @@ mv "$tmp/$asset" "$INSTALL_DIR/ceraa" || die "could not write $INSTALL_DIR/ceraa
 
 info "installed $INSTALL_DIR/ceraa"
 
+# The self-update helper lives in the repo, not among the release assets, so it
+# is fetched from the installed tag; tags that predate it fall back to main.
+selfup_raw() {
+  curl -fsSL "https://gitlab.com/api/v4/projects/$REPO/repository/files/scripts%2Fselfupdate.sh/raw?ref=$1" 2>/dev/null
+}
+selfup="$(selfup_raw "$VERSION")"
+[ -n "$selfup" ] || selfup="$(selfup_raw main)"
+case "$selfup" in
+  *selfupdate*)
+    printf '%s\n' "$selfup" > "$tmp/selfupdate.sh"
+    chmod 0755 "$tmp/selfupdate.sh"
+    mv "$tmp/selfupdate.sh" "$INSTALL_DIR/ceraa-selfupdate" || die "could not write $INSTALL_DIR/ceraa-selfupdate"
+    info "installed $INSTALL_DIR/ceraa-selfupdate"
+    ;;
+  *)
+    info "could not fetch scripts/selfupdate.sh; install it from a repo checkout if you want the self-update helper"
+    ;;
+esac
+
 # The prompt is compiled into the binary and cannot be overridden at runtime.
 
 case ":$PATH:" in
@@ -163,3 +184,4 @@ case ":$PATH:" in
 esac
 
 info "run 'ceraa chat' to start, or 'ceraa setup' for the Telegram bridge"
+info "check for updates with 'ceraa-selfupdate --check'"
