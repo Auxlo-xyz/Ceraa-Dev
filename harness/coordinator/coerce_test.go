@@ -86,7 +86,7 @@ func TestCoercionLeavesAmbiguousValuesAlone(t *testing.T) {
 	}{
 		{"a path is never unwrapped", "read", map[string]any{"path": `{"path":"/x"}`}},
 		{"a quoted non-number stays a string", "read", map[string]any{"path": "/x", "limit": "forty"}},
-		{"a quoted enum is not guessed", "todowrite", map[string]any{"todos": "write the thing"}},
+		{"a string on a number field is not guessed", "recall", map[string]any{"entry": "write the thing"}},
 	} {
 		regTool, ok := reg.Get(tc.tool)
 		if !ok {
