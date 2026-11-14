@@ -22,6 +22,7 @@ import (
 	"ceraa/internal/logger"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
+	"ceraa/internal/modelrefresh"
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
@@ -824,6 +825,10 @@ func Run() error {
 	// out of room. Package-level shutdown context: it lives exactly as long
 	// as the process.
 	startDiskWatch(shutdown)
+
+	// The subscription model pickers stay live: a background pass reads each
+	// provider's models endpoint and what it finds wins over the baked list.
+	modelrefresh.Start(shutdown)
 
 	// Initialize encrypted secret store
 	keyFile := filepath.Join(paths.DataDir(), "secret.key")

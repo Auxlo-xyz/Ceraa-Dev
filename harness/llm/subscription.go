@@ -833,6 +833,19 @@ func IsClineModel(model string) bool {
 // change it. The lists here are the ones the transports already validate
 // against, so a picker offers exactly what the endpoint will accept.
 func SubscriptionModels(subscription string) []string {
+	// A live-fetched list wins when the modelrefresh package has read one:
+	// see the comment on SetRefreshedModels.
+	if models, _, ok := RefreshedModels(subscription); ok {
+		return models
+	}
+	return BakedSubscriptionModels(subscription)
+}
+
+// BakedSubscriptionModels returns the model ids a subscription provider shipped
+// with this binary, in the baked order, regardless of any live-fetched list. The
+// pickers read SubscriptionModels; this is the fallback underneath it and what
+// diagnostics compare a live list against.
+func BakedSubscriptionModels(subscription string) []string {
 	switch subscription {
 	case CodexSubscription:
 		return append([]string(nil), CodexModels...)
