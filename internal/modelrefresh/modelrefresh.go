@@ -1,0 +1,309 @@
+// Package modelrefresh keeps the subscription model pickers live.
+//
+// Every subscription provider's picker reads a list baked at build time. The
+// lists drift between releases: providers retire ids, rename them, and add new
+// ones, and a picker that only ever read the baked list would offer a model the
+// provider no longer serves, or miss one it now does. This package polls each
+// provider's own models endpoint on a timer and hands what it finds to
+// llm.SetRefreshedModels, which SubscriptionModels then reads ahead of the
+// baked list. A provider that cannot be read keeps its baked list, so a picker
+// never offers less than what shipped with the binary.
+//
+// Only the providers with a real models endpoint register a fetcher. Codex,
+// Hermes, Qoder, Gemini and WorkBuddy serve no models list on the endpoints
+// their transports use, so their baked lists stay authoritative; when one of
+// them publishes a models path, adding it is one Fetcher entry.
+//
+// The loop is quiet: one line per provider per pass on stdout, the same shape
+// the bot's other watchers log.
+package modelrefresh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"ceraa/harness/llm"
+	"ceraa/internal/claudeauth"
+	"ceraa/internal/clineauth"
+	"ceraa/internal/deepseekauth"
+	"ceraa/internal/minimaxauth"
+	"ceraa/internal/opencodeauth"
+	"ceraa/internal/xaiauth"
+)
+
+// Fetcher reads one provider's live model list.
+//
+// SignedIn is checked before Fetch; nil means the endpoint answers without a
+// credential (Cline's public catalog, OpenCode's keyless tier), so the list is
+// refreshed regardless of account state.
+type Fetcher struct {
+	Subscription string
+	Label        string
+	SignedIn     func() bool
+	Fetch        func(ctx context.Context) ([]string, error)
+}
+
+// Result records one provider's outcome for one pass.
+type Result struct {
+	Subscription string
+	Label        string
+	Count        int
+	Skipped      bool
+	Err          error
+}
+
+// DefaultFetchers builds the real provider table against client. One fetcher
+// per provider with a models endpoint, in a fixed order so a pass log reads the
+// same way every time.
+func DefaultFetchers(client *http.Client) []Fetcher {
+	return []Fetcher{
+		claudeFetcher(client),
+		deepSeekFetcher(client),
+		xaiFetcher(client),
+		miniMaxFetcher(client),
+		clineFetcher(client),
+		openCodeFetcher(client),
+	}
+}
+
+func claudeFetcher(client *http.Client) Fetcher {
+	return Fetcher{
+		Subscription: llm.ClaudeSubscription,
+		Label:        "claude",
+		SignedIn:     claudeauth.SignedIn,
+		Fetch: func(ctx context.Context) ([]string, error) {
+			token, err := claudeauth.NewTokenSource().AccessToken(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("claude token: %w", err)
+			}
+			return openAIModelIDs(ctx, client, "https://api.anthropic.com/v1/models", map[string]string{
+				"Authorization":     "Bearer " + token,
+				"anthropic-version": "2023-06-01",
+				"anthropic-beta":    llm.ClaudeOAuthBetaHeaders,
+			})
+		},
+	}
+}
+
+func deepSeekFetcher(client *http.Client) Fetcher {
+	return Fetcher{
+		Subscription: llm.DeepSeekSubscription,
+		Label:        "deepseek",
+		SignedIn:     deepseekauth.SignedIn,
+		Fetch: func(ctx context.Context) ([]string, error) {
+			token, err := deepseekauth.NewTokenSource().AccessToken(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("deepseek token: %w", err)
+			}
+			// The account grant authenticates as x-dsh-auth-token on the
+			// chat transports; the models endpoint is served by the
+			// OpenAI-compatible side, so both headers go out and either
+			// acceptance wins.
+			return openAIModelIDs(ctx, client, "https://api.deepseek.com/models", map[string]string{
+				"Authorization":    "Bearer " + token,
+				"x-dsh-auth-token": token,
+			})
+		},
+	}
+}
+
+func xaiFetcher(client *http.Client) Fetcher {
+	return Fetcher{
+		Subscription: llm.XAISubscription,
+		Label:        "xai",
+		SignedIn:     xaiauth.SignedIn,
+		Fetch: func(ctx context.Context) ([]string, error) {
+			token, err := xaiauth.NewTokenSource().AccessToken(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("xai token: %w", err)
+			}
+			return openAIModelIDs(ctx, client, "https://api.x.ai/v1/models", map[string]string{
+				"Authorization": "Bearer " + token,
+			})
+		},
+	}
+}
+
+func miniMaxFetcher(client *http.Client) Fetcher {
+	// The bot only ever signs in the global region (menus, webcontrol), so the
+	// refresh matches what the picker serves.
+	base := strings.TrimRight(llm.MiniMaxBaseURL, "/")
+	return Fetcher{
+		Subscription: llm.MiniMaxSubscription,
+		Label:        "minimax",
+		SignedIn:     func() bool { return minimaxauth.SignedIn(minimaxauth.RegionGlobal) },
+		Fetch: func(ctx context.Context) ([]string, error) {
+			token, err := minimaxauth.NewTokenSource(minimaxauth.RegionGlobal).AccessToken(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("minimax token: %w", err)
+			}
+			return openAIModelIDs(ctx, client, base+"/models", map[string]string{
+				"Authorization": "Bearer " + token,
+			})
+		},
+	}
+}
+
+func clineFetcher(client *http.Client) Fetcher {
+	return Fetcher{
+		Subscription: llm.ClineSubscription,
+		Label:        "cline",
+		Fetch: func(ctx context.Context) ([]string, error) {
+			catalog, err := clineauth.FetchCatalog(ctx, client)
+			if err != nil {
+				return nil, err
+			}
+			ids := make([]string, 0, len(catalog.Free))
+			for _, model := range catalog.Free {
+				ids = append(ids, model.ID)
+			}
+			return ids, nil
+		},
+	}
+}
+
+func openCodeFetcher(client *http.Client) Fetcher {
+	// CredentialFor always resolves: a keyless grant carries the literal
+	// "public" bearer the origin expects, so the models GET works signed out.
+	return Fetcher{
+		Subscription: llm.OpenCodeSubscription,
+		Label:        "opencode",
+		Fetch: func(ctx context.Context) ([]string, error) {
+			credential, err := opencodeauth.CredentialFor(ctx, "")
+			if err != nil {
+				return nil, err
+			}
+			return openAIModelIDs(ctx, client, llm.OpenCodeBaseURL+"/models", map[string]string{
+				"Authorization": "Bearer " + credential.APIKey,
+			})
+		},
+	}
+}
+
+// openAIModelIDs reads an OpenAI-shaped models response: {"data":[{"id":...}]}.
+// Anthropic's /v1/models answers the same shape, so one parser serves claude,
+// deepseek, xai and minimax.
+func openAIModelIDs(ctx context.Context, client *http.Client, url string, headers map[string]string) ([]string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", url, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", url, err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("GET %s: HTTP %d", url, response.StatusCode)
+	}
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("GET %s: %w", url, err)
+	}
+	ids := make([]string, 0, len(payload.Data))
+	for _, model := range payload.Data {
+		ids = append(ids, model.ID)
+	}
+	return ids, nil
+}
+
+// Pass runs one refresh pass over fetchers and stores what it finds. A provider
+// that is signed out is skipped, a failed or empty fetch is recorded on the
+// result, and a good fetch lands in the live store. The whole pass is bounded by
+// ctx.
+func Pass(ctx context.Context, fetchers []Fetcher, client *http.Client) []Result {
+	results := make([]Result, 0, len(fetchers))
+	for _, fetcher := range fetchers {
+		result := Result{Subscription: fetcher.Subscription, Label: fetcher.Label}
+		if fetcher.SignedIn != nil && !fetcher.SignedIn() {
+			result.Skipped = true
+			results = append(results, result)
+			continue
+		}
+		models, err := fetcher.Fetch(ctx)
+		switch {
+		case err != nil:
+			result.Err = err
+		case len(models) == 0:
+			result.Err = errors.New("empty model list")
+		default:
+			// Count is what the store kept, not what arrived: cleaning can
+			// drop duplicates and blanks, and a list that cleans to nothing
+			// is a failed read, not a quiet no-op.
+			if result.Count = llm.SetRefreshedModels(fetcher.Subscription, models, time.Now()); result.Count == 0 {
+				result.Err = errors.New("empty model list")
+			}
+		}
+		results = append(results, result)
+	}
+	return results
+}
+
+// Start runs the refresh loop until ctx is done. The first pass waits a minute
+// after boot so process startup is never delayed by a network read, then the
+// loop ticks every CERAA_MODEL_REFRESH_HOURS hours (default 6, minimum 1).
+func Start(ctx context.Context) {
+	interval := 6 * time.Hour
+	if raw := strings.TrimSpace(os.Getenv("CERAA_MODEL_REFRESH_HOURS")); raw != "" {
+		if hours, err := strconv.ParseFloat(raw, 64); err == nil && hours > 0 {
+			interval = time.Duration(hours * float64(time.Hour))
+		}
+	}
+	if interval < time.Hour {
+		interval = time.Hour
+	}
+	go loop(ctx, interval)
+}
+
+func loop(ctx context.Context, interval time.Duration) {
+	client := &http.Client{Timeout: 15 * time.Second}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Minute):
+	}
+	logPass(ctx, client)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			logPass(ctx, client)
+		}
+	}
+}
+
+func logPass(ctx context.Context, client *http.Client) {
+	for _, result := range Pass(ctx, DefaultFetchers(client), client) {
+		switch {
+		case result.Skipped:
+			fmt.Printf("modelrefresh %s: not signed in, baked list kept\n", result.Label)
+		case result.Err != nil:
+			fmt.Printf("modelrefresh %s: kept baked list: %v\n", result.Label, result.Err)
+		default:
+			fmt.Printf("modelrefresh %s: %d live models\n", result.Label, result.Count)
+		}
+	}
+}
