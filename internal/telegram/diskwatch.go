@@ -191,8 +191,11 @@ func checkDiskThreshold(threshold float64) {
 	due := false
 	switch {
 	case pct < threshold-diskRearmDelta:
-		// Safely below the band: the next crossing warns again.
+		// Safely below the band: the next crossing warns again. A note still
+		// waiting to drain is stale by now, so drop it instead of letting the
+		// next turn spend its tokens on a problem that is already gone.
 		state.Armed = true
+		agentnote.Remove("disk")
 	case pct < threshold:
 		// Inside the band: hold whatever state we had, no flapping.
 	default:

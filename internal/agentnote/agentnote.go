@@ -75,6 +75,26 @@ func Write(kind, body string) error {
 	return os.Rename(name, filepath.Join(Dir(), fmt.Sprintf("%d-%s.json", time.Now().UnixNano(), kind)))
 }
 
+// Remove drops every queued note of one kind that has not drained yet. A
+// watcher that resolved its own alert (the disk recovered before the agent's
+// next run) cancels its note instead of spending that turn on a stale one.
+func Remove(kind string) {
+	if strings.Contains(kind, "/") || strings.Contains(kind, "\\") {
+		return
+	}
+	entries, err := os.ReadDir(Dir())
+	if err != nil {
+		return
+	}
+	suffix := "-" + kind + ".json"
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), suffix) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(Dir(), e.Name()))
+	}
+}
+
 // Drain returns every pending note, oldest first, and consumes them. Garbage
 // is consumed too: a note that survives would greet every later run. Called
 // once per run, at transcript assembly, before the user message lands.
