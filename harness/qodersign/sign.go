@@ -57,7 +57,7 @@ type Signer struct {
 // effects; instantiation only resolves imports.
 func New(ctx context.Context) (*Signer, error) {
 	s := &Signer{g: &glue{heap: newObjectHeap()}}
-	s.rt = wazero.NewRuntime(ctx)
+	s.rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
 	host := buildImports(s.g, s.rt)
 	if _, err := host.Instantiate(ctx); err != nil {
 		s.rt.Close(ctx)
