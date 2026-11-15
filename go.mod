@@ -10,7 +10,6 @@ require (
 	github.com/spf13/cobra v1.8.1
 	github.com/tetratelabs/wazero v1.9.0
 	gitlab.com/emperormk01/faze v1.1.0
-	go.etcd.io/bbolt v1.3.11
 	go.mau.fi/whatsmeow v0.0.0-20261016130820-0b0a1cdac3e2
 	golang.org/x/net v0.61.0
 	golang.org/x/sys v0.49.0

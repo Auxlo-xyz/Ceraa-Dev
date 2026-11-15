@@ -17,10 +17,8 @@ const deviceOSName = "Ceraa"
 
 // openSession loads or creates the persisted device state and returns a
 // client for it. The session lives in the shared faze session database
-// (internal/sessiondb) under the wa namespace; see fazestore.go. A bbolt
-// store left behind by an older build is migrated in on first open, so the
-// device keeps its identity with no re-pair. Auto reconnect keeps its
-// default (on); nothing here changes it.
+// (internal/sessiondb) under the wa namespace; see fazestore.go. Auto
+// reconnect keeps its default (on); nothing here changes it.
 func openSession(ctx context.Context, dbPath string) (*whatsmeow.Client, *fazeStore, error) {
 	// The linked-device label is read from DeviceProps, which is a
 	// package-level default set before pairing, so a fresh link is
@@ -29,9 +27,6 @@ func openSession(ctx context.Context, dbPath string) (*whatsmeow.Client, *fazeSt
 	fdb, err := sessiondb.DB()
 	if err != nil {
 		return nil, nil, fmt.Errorf("whatsapp: open session db: %w", err)
-	}
-	if err := ensureBoltMigrated(ctx, dbPath, fdb); err != nil {
-		return nil, nil, err
 	}
 	w := openFazeStore(fdb)
 	device, err := w.GetFirstDevice(ctx)
