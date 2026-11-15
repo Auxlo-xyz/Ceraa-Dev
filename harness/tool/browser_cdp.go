@@ -91,6 +91,11 @@ func dialCDP(ctx context.Context, wsURL string) (*cdpConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Responses scale with the page: a full-page screenshot or a long html
+	// read is several megabytes of base64. The library's 32 KiB default
+	// rejects anything bigger and drops the whole connection, so a
+	// screenshot of even a modest page killed the browser link.
+	raw.SetReadLimit(64 << 20)
 	runCtx, cancel := context.WithCancel(context.Background())
 	c := &cdpConn{
 		conn:     raw,
@@ -710,13 +715,21 @@ func (d *cdpDriver) elementString(ctx context.Context, selector, primary, fallba
 	if d.session == nil {
 		return "", errors.New("browser has no page")
 	}
-	encoded, err := json.Marshal(selector)
-	if err != nil {
-		return "", err
+	var expr string
+	if selector == "" {
+		expr = fmt.Sprintf(
+			`(function(){var el=document.body; if(!el) return ''; return el.%s||el.%s||'';})()`,
+			primary, fallback)
+	} else {
+		encoded, err := json.Marshal(selector)
+		if err != nil {
+			return "", err
+		}
+		expr = fmt.Sprintf(
+			`(function(){var el=document.querySelector(%s); if(!el) el=document.body; if(!el) return ''; return el.%s||el.%s||'';})()`,
+			encoded, primary, fallback)
 	}
-	out, err := d.session.evaluate(ctx, fmt.Sprintf(
-		`(function(){var el=document.querySelector(%s); if(!el) el=document.body; if(!el) return ''; return el.%s||el.%s||'';})()`,
-		encoded, primary, fallback))
+	out, err := d.session.evaluate(ctx, expr)
 	if err != nil {
 		return "", fmt.Errorf("read from %q: %w", selector, err)
 	}
