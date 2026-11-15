@@ -611,16 +611,17 @@ being used consistently. The project is Go-only and uses the short module path
 
 ## Binary and repository sizes
 
-The repository carries a vendored dependency tree under `vendor/` (including the
-trimmed gotd fork). Vendoring is a source-complete build input, not a measure of
+The repository carries a vendored dependency tree under `vendor/`. The Telegram
+transport is an in-house MTProto client under `internal/telegram/mtproto` (the
+vendored gotd fork was fully evicted from the dependency graph). Vendoring is a source-complete build input, not a measure of
 what Ceraa ships: Go compiles whole packages and the linker drops everything the
 binary does not call, so testdata, per-platform code, and package assets inside
 those directories never reach the binary.
 
 What ships is the single `ceraa` binary:
 
-- Unpacked release build: about 45 MB, under the 50 MB release cap.
-- UPX-packed release build: about 12 MB, the default for size-capped deploys.
+- Unpacked release build: about 26 MB, well under the 50 MB release cap.
+- UPX-packed release build: about 8.5 MB, the default for size-capped deploys.
 - `scripts/release.sh` publishes both variants per target (unpacked plain name,
   packed with a `.upx` suffix); darwin targets ship unpacked only, since UPX
   does not support Mach-O.
