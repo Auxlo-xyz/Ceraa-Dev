@@ -134,7 +134,7 @@ type BashTool struct{}
 
 func (b *BashTool) Name() string { return "bash" }
 func (b *BashTool) Description() string {
-	return "Execute a bash command and return the combined stdout/stderr output."
+	return "Execute a bash command and return the combined stdout/stderr output. The shell remembers its working directory and exported variables between calls."
 }
 func (b *BashTool) Schema() map[string]any {
 	return map[string]any{
