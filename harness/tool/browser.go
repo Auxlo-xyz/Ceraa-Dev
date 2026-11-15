@@ -17,7 +17,7 @@ import (
 	"ceraa/internal/paths"
 )
 
-// BrowserTool drives a real Chromium through go-rod.
+// BrowserTool drives a real Chromium through the DevTools protocol.
 //
 // The driver sits behind an interface so the tool layer can be tested without a
 // browser, and so a browser crash surfaces as an ordinary tool error instead of
@@ -573,7 +573,7 @@ func CloseLiveBrowsers() int {
 func NewBrowserManager(idle time.Duration) *BrowserManager {
 	m := &BrowserManager{
 		idle:      idle,
-		newDriver: func(ctx context.Context) (browserDriver, error) { return newRodDriver(ctx) },
+		newDriver: func(ctx context.Context) (browserDriver, error) { return newCDPDriver(ctx) },
 	}
 	trackManager(m)
 	return m
