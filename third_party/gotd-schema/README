@@ -1,0 +1,15 @@
+# Trimmed gotd schema pipeline
+
+The vendored tg/td packages are regenerated from a schema trimmed to the
+methods ceraa actually calls (32 of 861). Current pipeline:
+
+1. `deep_trim2.py` reads the full gotd schema and writes `telegram-deep2.tl`
+   (methods + the schema types their arguments/constructors need, restored
+   symbols included).
+2. Regenerate with gotdgen (the upstream td generator, built once):
+   `gotdgen -td -out /workspace/gotmp/gen-tg5 telegram-deep2.tl` (see the
+   script header for the flag set), then copy the generated tg/td trees into
+   vendor plus the statics files (json_invoke.go, tg.go, tl_errors_gen.go)
+   from the original vendor tree.
+3. Rebuild with the low-memory recipe from scripts/build.sh; the first
+   compile of regenerated code is a cold one and needs the headroom.

@@ -6,40 +6,71 @@ import (
 	"testing"
 )
 
-// The page inherits the context Chromium was launched with, and newRodDriver
-// cancels that on return. An action that used d.page directly therefore reported
-// "context canceled" for the rest of the browser's life.
+// The old driver kept one page object whose context the launch had bound, and
+// actions that used it directly reported "context canceled" once the operation
+// that opened the page had returned.
 //
 // This failed in production and looked like a screenshot capability problem:
 // open, eval, status and close all worked while screenshot, text, html, click and
 // type failed against the same open page, so the agent routed around it to
-// headless Chrome via bash. Navigate and Eval had been rebinding the context all
-// along, which is the whole reason the failure was selective.
+// headless Chrome via bash. The direct-protocol driver passes the operation's
+// own context into every command, so the failure mode is gone; what must hold
+// instead is that a driver with no session refuses every action cleanly.
 func TestEveryActionBindsItsOwnContext(t *testing.T) {
-	driver := &rodDriver{page: nil}
-	if got := driver.actionPage(context.Background()); got != nil {
-		t.Fatal("actionPage on a driver with no page should not invent one")
+	driver := &cdpDriver{}
+	ctx := context.Background()
+	if _, err := driver.Navigate(ctx, "https://example.com"); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("navigate on a driver with no page: %v", err)
+	}
+	if _, err := driver.Info(ctx); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("info on a driver with no page: %v", err)
+	}
+	if err := driver.Screenshot(ctx, "/tmp/shot.png", false, ""); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("screenshot on a driver with no page: %v", err)
+	}
+	if _, err := driver.Text(ctx, ""); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("text on a driver with no page: %v", err)
+	}
+	if _, err := driver.HTML(ctx, ""); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("html on a driver with no page: %v", err)
+	}
+	if err := driver.Click(ctx, "a"); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("click on a driver with no page: %v", err)
+	}
+	if err := driver.Type(ctx, "input", "x", false); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("type on a driver with no page: %v", err)
+	}
+	if _, err := driver.Eval(ctx, "document.title"); err == nil ||
+		!strings.Contains(err.Error(), "no page") {
+		t.Fatalf("eval on a driver with no page: %v", err)
+	}
+	if err := driver.Close(); err != nil {
+		t.Fatalf("close on a driver with no page: %v", err)
 	}
 }
 
 // This is the production sequence, and reproducing it needed the operation
 // layer's own behaviour.
 //
-// Navigate rebinds d.page to *its* context and stores the result. The operation
-// layer then cancels that context when the call returns (`defer tcancel()`). So
-// d.page is left bound to a context that is already dead, and the next action
-// that uses d.page directly fails with "context canceled" for the rest of the
-// browser's life.
-//
-// That is why open worked and then screenshot, text, html, click and type all
-// failed against the same open page, while eval kept working: eval rebinds. The
-// agent read that as a missing screenshot capability and routed around it to
-// headless Chrome via bash.
+// Navigate used to rebind the driver's page to *its* context, which the
+// operation layer cancelled when the call returned, so every later action that
+// used the stored page failed with "context canceled". That is why open worked
+// and then screenshot, text, html, click and type all failed against the same
+// open page, while eval kept working: eval rebinds. The agent read that as a
+// missing screenshot capability and routed around it to headless Chrome via
+// bash.
 func TestActionSurvivesTheNextOperationCancellingTheLast(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs a real browser")
 	}
-	driver, err := newRodDriver(context.Background())
+	driver, err := newCDPDriver(context.Background())
 	if err != nil {
 		t.Skipf("no browser available: %v", err)
 	}
@@ -81,7 +112,7 @@ func TestCancelledContextIsNoLongerWhatFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs a real browser")
 	}
-	driver, err := newRodDriver(context.Background())
+	driver, err := newCDPDriver(context.Background())
 	if err != nil {
 		t.Skipf("no browser available: %v", err)
 	}
