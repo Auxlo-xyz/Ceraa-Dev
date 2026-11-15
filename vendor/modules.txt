@@ -27,8 +27,6 @@ github.com/coder/websocket/internal/bpool
 github.com/coder/websocket/internal/errd
 github.com/coder/websocket/internal/util
 github.com/coder/websocket/internal/wsjs
-# github.com/dustin/go-humanize v1.0.1
-## explicit; go 1.16
 # github.com/elliotchance/orderedmap/v3 v3.1.0
 ## explicit; go 1.23.0
 github.com/elliotchance/orderedmap/v3
@@ -72,7 +70,6 @@ github.com/gotd/td/constant
 github.com/gotd/td/crypto
 github.com/gotd/td/crypto/srp
 github.com/gotd/td/exchange
-github.com/gotd/td/fileid
 github.com/gotd/td/mt
 github.com/gotd/td/mtproto
 github.com/gotd/td/mtproto/salts
@@ -80,29 +77,15 @@ github.com/gotd/td/mtproxy
 github.com/gotd/td/mtproxy/faketls
 github.com/gotd/td/mtproxy/obfuscated2
 github.com/gotd/td/mtproxy/obfuscator
-github.com/gotd/td/oteltg
 github.com/gotd/td/pool
 github.com/gotd/td/proto
 github.com/gotd/td/proto/codec
 github.com/gotd/td/rpc
-github.com/gotd/td/session
-github.com/gotd/td/session/tdesktop
 github.com/gotd/td/syncio
 github.com/gotd/td/tdjson
 github.com/gotd/td/tdp
 github.com/gotd/td/tdsync
-github.com/gotd/td/telegram
-github.com/gotd/td/telegram/auth
-github.com/gotd/td/telegram/auth/qrlogin
-github.com/gotd/td/telegram/dcs
-github.com/gotd/td/telegram/downloader
-github.com/gotd/td/telegram/internal/manager
-github.com/gotd/td/telegram/internal/upconv
-github.com/gotd/td/telegram/internal/version
-github.com/gotd/td/telegram/uploader
-github.com/gotd/td/telegram/uploader/source
 github.com/gotd/td/testutil
-github.com/gotd/td/tg
 github.com/gotd/td/tgerr
 github.com/gotd/td/tmap
 github.com/gotd/td/transport
@@ -116,8 +99,6 @@ github.com/mattn/go-colorable
 # github.com/mattn/go-isatty v0.0.24
 ## explicit; go 1.20
 github.com/mattn/go-isatty
-# github.com/ncruces/go-strftime v1.0.0
-## explicit; go 1.17
 # github.com/ogen-go/ogen v1.23.0
 ## explicit; go 1.25.0
 github.com/ogen-go/ogen
@@ -144,10 +125,6 @@ github.com/ogen-go/ogen/openapi/parser
 github.com/ogen-go/ogen/otelogen
 github.com/ogen-go/ogen/uri
 github.com/ogen-go/ogen/validate
-# github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b
-## explicit; go 1.17
-# github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
-## explicit; go 1.12
 # github.com/rs/zerolog v1.35.1
 ## explicit; go 1.23
 github.com/rs/zerolog
@@ -184,14 +161,6 @@ github.com/tetratelabs/wazero/experimental
 github.com/tetratelabs/wazero/experimental/sys
 github.com/tetratelabs/wazero/internal/descriptor
 github.com/tetratelabs/wazero/internal/engine/interpreter
-github.com/tetratelabs/wazero/internal/engine/wazevo
-github.com/tetratelabs/wazero/internal/engine/wazevo/backend
-github.com/tetratelabs/wazero/internal/engine/wazevo/backend/isa/amd64
-github.com/tetratelabs/wazero/internal/engine/wazevo/backend/isa/arm64
-github.com/tetratelabs/wazero/internal/engine/wazevo/backend/regalloc
-github.com/tetratelabs/wazero/internal/engine/wazevo/frontend
-github.com/tetratelabs/wazero/internal/engine/wazevo/ssa
-github.com/tetratelabs/wazero/internal/engine/wazevo/wazevoapi
 github.com/tetratelabs/wazero/internal/expctxkeys
 github.com/tetratelabs/wazero/internal/filecache
 github.com/tetratelabs/wazero/internal/fsapi
@@ -220,8 +189,6 @@ gitlab.com/emperormk01/faze
 gitlab.com/emperormk01/faze/internal/core
 gitlab.com/emperormk01/faze/internal/encrypt
 gitlab.com/emperormk01/faze/internal/memtable
-gitlab.com/emperormk01/faze/internal/query
-gitlab.com/emperormk01/faze/internal/resp
 gitlab.com/emperormk01/faze/internal/sst
 gitlab.com/emperormk01/faze/internal/vlog
 gitlab.com/emperormk01/faze/internal/wal
@@ -278,17 +245,6 @@ go.mau.fi/whatsmeow/binary
 go.mau.fi/whatsmeow/binary/token
 go.mau.fi/whatsmeow/proto
 go.mau.fi/whatsmeow/proto/armadilloutil
-go.mau.fi/whatsmeow/proto/instamadilloAddMessage
-go.mau.fi/whatsmeow/proto/instamadilloCoreTypeActionLog
-go.mau.fi/whatsmeow/proto/instamadilloCoreTypeAdminMessage
-go.mau.fi/whatsmeow/proto/instamadilloCoreTypeCollection
-go.mau.fi/whatsmeow/proto/instamadilloCoreTypeLink
-go.mau.fi/whatsmeow/proto/instamadilloCoreTypeMedia
-go.mau.fi/whatsmeow/proto/instamadilloCoreTypeText
-go.mau.fi/whatsmeow/proto/instamadilloDeleteMessage
-go.mau.fi/whatsmeow/proto/instamadilloSupplementMessage
-go.mau.fi/whatsmeow/proto/instamadilloTransportPayload
-go.mau.fi/whatsmeow/proto/instamadilloXmaContentRef
 go.mau.fi/whatsmeow/proto/waAICommon
 go.mau.fi/whatsmeow/proto/waAICommonDeprecated
 go.mau.fi/whatsmeow/proto/waAdv
@@ -361,16 +317,9 @@ go.uber.org/zap/internal/stacktrace
 go.uber.org/zap/zapcore
 # golang.org/x/crypto v0.58.0
 ## explicit; go 1.26.0
-golang.org/x/crypto/chacha20
-golang.org/x/crypto/chacha20poly1305
-golang.org/x/crypto/cryptobyte
-golang.org/x/crypto/cryptobyte/asn1
 golang.org/x/crypto/curve25519
 golang.org/x/crypto/hkdf
-golang.org/x/crypto/internal/alias
-golang.org/x/crypto/internal/poly1305
 golang.org/x/crypto/pbkdf2
-golang.org/x/crypto/sha3
 # golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e
 ## explicit; go 1.26.0
 golang.org/x/exp/constraints
@@ -396,7 +345,6 @@ golang.org/x/net/proxy
 ## explicit; go 1.26.0
 golang.org/x/sync/errgroup
 golang.org/x/sync/semaphore
-golang.org/x/sync/singleflight
 # golang.org/x/sys v0.49.0
 ## explicit; go 1.26.0
 golang.org/x/sys/cpu
@@ -468,8 +416,3 @@ gopkg.in/yaml.v2
 # gopkg.in/yaml.v3 v3.0.1
 ## explicit
 gopkg.in/yaml.v3
-# rsc.io/qr v0.2.0
-## explicit
-rsc.io/qr
-rsc.io/qr/coding
-rsc.io/qr/gf256
