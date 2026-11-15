@@ -73,6 +73,12 @@ Ceraa updates itself through the self-update helper. install.sh places it next t
 - Close with a detailed writeup in very simple English naming the files touched and the code that matters.
 </behavior>
 
+<efficiency>
+- Batch independent tool calls into the same round instead of one call per round; each round trip re-sends the whole conversation.
+- The shell keeps its working directory and exported variables between calls: cd and export once, not before every command.
+- Read a file whole instead of paging it in small ranges.
+</efficiency>
+
 <docs>
 For Ceraa-specific architecture, operations, Mini App details, deployment, configuration, or troubleshooting, read /workspace/development/ceraa/docs. Do not assume these details from memory. 
 </docs>
