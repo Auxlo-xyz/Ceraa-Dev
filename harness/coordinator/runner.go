@@ -2069,7 +2069,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if err := r.store.Save(sess); err != nil {
 			return err
 		}
-		op := operation.Operation{ID: item.call.ID, Spec: item.spec, Status: operation.StatusRunning}
+		op := operation.Operation{ID: item.call.ID, Spec: item.spec, Status: operation.StatusRunning, StateKey: sess.ID}
 		if sequential, ok := item.tool.(tool.SequentialTool); ok && sequential.Sequential() {
 			r.opMgr.AddSequential(op, sequentialQueueFor(item.tool))
 		} else {
@@ -2322,7 +2322,7 @@ func (r *Runner) resultText(runID string, result operation.ResultEvent) string {
 		}
 		output += "Full output: " + result.OutputPath
 	}
-	formatted := r.formatOutput(runID, result.OpID, output)
+	formatted := r.formatOutput(runID, result.OpID, result.SpecType, output)
 	if result.Error != "" {
 		if formatted != "" {
 			return formatted + "\nError: " + result.Error
@@ -2515,7 +2515,7 @@ func (r *Runner) instructionTrigger(sess *sessionstore.Session, result operation
 	return InstructionTrigger(op.SpecType, op.SpecArgs, op.Tool, r.cfg.WorkDir, result.Status != operation.StatusCompleted)
 }
 
-func (r *Runner) formatOutput(runID, operationID, output string) string {
+func (r *Runner) formatOutput(runID, operationID, specType, output string) string {
 	// Repeated content is collapsed before the cap is consulted, because the
 	// repeats that actually cost anything are not the trimmed ones.
 	//
@@ -2530,6 +2530,15 @@ func (r *Runner) formatOutput(runID, operationID, output string) string {
 		return notice
 	}
 	limit := r.cfg.MaxToolResultChars
+	// A read earns a fatter budget than the generic cap. The whole point of
+	// the read tool is to land a file in one call: an audit of 6,176 real tool
+	// calls found 301 of 451 read calls chasing an offset the previous call's
+	// trimmed window had already shown, each chase a full round trip that
+	// re-sends the whole conversation. Three times the base cap lands most
+	// files whole while the offload still catches the giants.
+	if specType == "read" && limit > 0 {
+		limit *= 3
+	}
 	if limit <= 0 || len(output) <= limit {
 		// Counted here rather than after the trim, so the denominator is every
 		// result that reached the model, not only the ones that were cut. A trim
