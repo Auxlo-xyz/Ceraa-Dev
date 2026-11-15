@@ -619,8 +619,8 @@ those directories never reach the binary.
 
 What ships is the single `ceraa` binary:
 
-- Unpacked release build: about 56 MB, over the 50 MB release cap.
-- UPX-packed release build: about 16 MB, the default for size-capped deploys.
+- Unpacked release build: about 45 MB, under the 50 MB release cap.
+- UPX-packed release build: about 12 MB, the default for size-capped deploys.
 - `scripts/release.sh` publishes both variants per target (unpacked plain name,
   packed with a `.upx` suffix); darwin targets ship unpacked only, since UPX
   does not support Mach-O.
