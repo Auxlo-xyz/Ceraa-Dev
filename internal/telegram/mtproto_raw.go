@@ -16,12 +16,8 @@ import (
 "sync"
 
 
-"github.com/gotd/td/bin"
-"github.com/gotd/td/constant"
-tdcrypto "github.com/gotd/td/crypto"
-"github.com/gotd/td/mtproto"
-"github.com/gotd/td/tgerr"
-"github.com/gotd/td/transport"
+bin "ceraa/internal/telegram/tl"
+"ceraa/internal/telegram/mtproto"
 )
 
 
@@ -206,7 +202,7 @@ if addr == "" {
 }
 key, err := decodeStoredKey(c.session.AuthKey, c.session.AuthKeyID)
 if err != nil {
-        key = tdcrypto.AuthKey{}
+        key = mtproto.AuthKey{}
         c.session.AuthKey = nil
         c.session.AuthKeyID = nil
         c.session.Salt = 0
@@ -596,33 +592,24 @@ return prodDCAddrs[2]
 }
 
 
-func decodeStoredKey(rawKey, rawID []byte) (tdcrypto.AuthKey, error) {
-var k tdcrypto.Key
+func decodeStoredKey(rawKey, rawID []byte) (mtproto.AuthKey, error) {
+var k mtproto.Key
 if len(rawKey) != len(k) {
-        return tdcrypto.AuthKey{}, errors.New("invalid auth key length")
+        return mtproto.AuthKey{}, errors.New("invalid auth key length")
 }
 copy(k[:], rawKey)
 key := k.WithID()
 if len(rawID) == len(key.ID) && !bytes.Equal(key.ID[:], rawID) {
-        return tdcrypto.AuthKey{}, errors.New("auth key id mismatch")
+        return mtproto.AuthKey{}, errors.New("auth key id mismatch")
 }
 return key, nil
 }
 
 
 func rawDialer(addr string) mtproto.Dialer {
-return func(ctx context.Context) (transport.Conn, error) {
+return func(ctx context.Context) (net.Conn, error) {
         var d net.Dialer
-        nc, err := d.DialContext(ctx, "tcp", addr)
-        if err != nil {
-                return nil, err
-        }
-        tc, err := transport.Intermediate.Handshake(nc)
-        if err != nil {
-                _ = nc.Close()
-                return nil, err
-        }
-        return tc, nil
+        return d.DialContext(ctx, "tcp", addr)
 }
 }
 
@@ -648,7 +635,7 @@ for {
         if err == nil {
                 return nil
         }
-        waited, werr := tgerr.FloodWait(ctx, err)
+        waited, werr := mtproto.FloodWait(ctx, err)
         if waited {
                 continue
         }
@@ -658,7 +645,7 @@ for {
 
 
 func isHomeMigrateError(err error) (int, bool) {
-rpcErr, ok := tgerr.As(err)
+rpcErr, ok := mtproto.As(err)
 if !ok {
         return 0, false
 }
@@ -673,7 +660,7 @@ return 0, false
 
 
 func isFileMigrateError(err error) (int, bool) {
-rpcErr, ok := tgerr.As(err)
+rpcErr, ok := mtproto.As(err)
 if !ok {
         return 0, false
 }
@@ -688,7 +675,7 @@ return 0, false
 
 
 func isUnauthorizedError(err error) bool {
-rpcErr, ok := tgerr.As(err)
+rpcErr, ok := mtproto.As(err)
 if !ok {
         return false
 }
@@ -1158,14 +1145,56 @@ default:
 }
 
 
-func rawPeerFromTDLib(dialogID constant.TDLibPeerID, accessHash int64) rawInputPeer {
+// rawTDLibPeerID ports the gotd/td/constant.TDLibPeerID subset Ceraa uses.
+type rawTDLibPeerID int64
+
+const (
+	rawMaxTDLibChatID       = 999999999999
+	rawZeroTDLibChannelID   = -1000000000000
+	rawMaxTDLibUserID       = (1 << 40) - 1
+	rawMinBotAPIMonoforumID = -4000000000000
+	rawMaxBotAPIMonoforumID = -2002147483649
+)
+
+func (id rawTDLibPeerID) isUser() bool { return id > 0 && int64(id) <= rawMaxTDLibUserID }
+
+func (id rawTDLibPeerID) isChat() bool { return id < 0 && id >= -rawMaxTDLibChatID }
+
+func (id rawTDLibPeerID) isChannel() bool {
+	if id >= 0 {
+		return false
+	}
+	if int64(id) == rawZeroTDLibChannelID || id.isChat() {
+		return false
+	}
+	// Regular channels: -1997852516352 to -1000000000001
+	if id >= -1997852516352 && id <= -1000000000001 {
+		return true
+	}
+	// Monoforums: -4000000000000 to -2002147483649
+	return id >= rawMinBotAPIMonoforumID && id <= rawMaxBotAPIMonoforumID
+}
+
+func (id rawTDLibPeerID) toPlain() int64 {
+	switch {
+	case id.isUser():
+		return int64(id)
+	case id.isChat():
+		return -int64(id)
+	case id.isChannel():
+		return -(int64(id) - rawZeroTDLibChannelID)
+	}
+	return 0
+}
+
+func rawPeerFromTDLib(dialogID rawTDLibPeerID, accessHash int64) rawInputPeer {
 switch {
-case dialogID.IsUser():
-        return rawInputPeer{kind: "user", id: dialogID.ToPlain(), accessHash: accessHash}
-case dialogID.IsChat():
-        return rawInputPeer{kind: "chat", id: dialogID.ToPlain()}
-case dialogID.IsChannel():
-        return rawInputPeer{kind: "channel", id: dialogID.ToPlain(), accessHash: accessHash}
+case dialogID.isUser():
+        return rawInputPeer{kind: "user", id: dialogID.toPlain(), accessHash: accessHash}
+case dialogID.isChat():
+        return rawInputPeer{kind: "chat", id: dialogID.toPlain()}
+case dialogID.isChannel():
+        return rawInputPeer{kind: "channel", id: dialogID.toPlain(), accessHash: accessHash}
 default:
         return rawInputPeer{}
 }
@@ -1472,7 +1501,7 @@ case pssDialogPhotoSmall, pssDialogPhotoBig:
                 ctor: tlInputPeerPhotoLocID,
                 id:   id,
                 big:  photoSizeType == pssDialogPhotoBig,
-                peer: rawPeerFromTDLib(constant.TDLibPeerID(did), dhash),
+                peer: rawPeerFromTDLib(rawTDLibPeerID(did), dhash),
         }
 case pssStickerSetThumbnail:
         if _, err := b.Long(); err != nil {
@@ -1521,7 +1550,7 @@ case pssDialogPhotoSmallLegacy, pssDialogPhotoBigLegacy:
         loc = rawFileLocation{
                 ctor:     tlInputPeerPhotoLegacyID,
                 big:      photoSizeType == pssDialogPhotoBigLegacy,
-                peer:     rawPeerFromTDLib(constant.TDLibPeerID(did), dhash),
+                peer:     rawPeerFromTDLib(rawTDLibPeerID(did), dhash),
                 volumeID: volumeID,
                 localID:  localID,
         }
