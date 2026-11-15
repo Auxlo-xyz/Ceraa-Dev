@@ -22,7 +22,8 @@ the linker never loads it:
     go build -p=1 -trimpath -buildvcs=false \
       -gcflags="all=-dwarf=false" -ldflags="-s -w" -o bin/ceraa .
 
-That completes in about 12 minutes and ships a ~65 MB binary. Removing
+That completes in about 12 minutes and ships a ~45 MB binary as of the
+2026-11-15 vendor trims (67 MB before them). Removing
 `modernc.org/sqlite` from the tree (2026-11-09, faze-only whatsapp store)
 also shrank the graph. If a build is killed at the memory ceiling, reach for
 this recipe first, not for a smaller package set.
@@ -95,10 +96,32 @@ this recipe first, not for a smaller package set.
 ## Build
 
 - `go build -o bin/ceraa .`
-- Go 1.27 (`go 1.27`), single binary, no Node/Bun. **Ship with `./scripts/build.sh`**: it adds `-trimpath -buildvcs=false -ldflags="-s -w"`. A bare `go build` ships 28k symbols, every source path, the commit hash and the whole system prompt.
-- **Low-memory hosts must add `-gcflags="all=-dwarf=false"`.** The flags above
-  are right for a normal box; where RAM is capped near 3 GB the link step OOMs
-  unless DWARF is stripped at compile time (see "Build memory" above).
+- Go 1.27 (`go 1.27`), single binary, no Node/Bun. A bare `go build` ships 28k
+  symbols, every source path, the commit hash and the whole system prompt.
+- **Release build flags (the recipe v1.2.2 shipped with, 2026-11-15):**
+
+      GOMAXPROCS=1 GOGC=20 GOMEMLIMIT=1800MiB CGO_ENABLED=0 \
+      go build -p=1 -trimpath -buildvcs=false -mod=vendor \
+        -gcflags="all=-dwarf=false" \
+        -ldflags="-s -w -X ceraa/internal/build.Version=vX.Y.Z" \
+        -o bin/ceraa .
+
+  `-s -w` strips symbols; `-gcflags="all=-dwarf=false"` strips DWARF at compile
+  time so the linker never loads it (see "Build memory" above). The version
+  stamp is mandatory: a build without it ships a stale version string. The
+  MTProto application credential is baked from `CERAA_TG_API_ID`/`CERAA_TG_API_HASH`
+  (`-X ceraa/internal/telegram.bakedAPIID` / `bakedAPIHash`, done by
+  `scripts/build.sh`); a release build without it falls back to the Bot API
+  file cap. Pack with `upx 5.0.2 -9` for the `.upx` variant (v1.2.2 measured:
+  45.0 MB unpacked, 12.4 MB packed).
+- **Flag rules (2026-11-15 audit):** never ship a binary built with
+  `CERAA_GCFLAGS="...=-N -l"` - `-N` disables compiler optimizations and inflates
+  the binary. `-gcflags="all=-l"` (inlining off) buys ~5-10% smaller `.text` at
+  some CPU cost; if used at all, apply it selectively to cold generated code
+  (`-gcflags="github.com/gotd/td/tg/...=-l;go.mau.fi/whatsmeow/proto/...=-l"`).
+  Any Docker-based build must pass `-mod=vendor` explicitly alongside the flags
+  above: the current Dockerfile and Makefile omit `-ldflags="-s -w"`,
+  `-buildvcs=false` and `-mod=vendor` (flagged 2026-11-15, unfixed).
 - System prompt only from `prompt/system.txt`, and there is exactly one copy of
   it. It is compiled into the binary (`prompt/embed.go`): never keep a second
   copy under `internal/`, and never ship a `system.txt` sidecar in releases,
