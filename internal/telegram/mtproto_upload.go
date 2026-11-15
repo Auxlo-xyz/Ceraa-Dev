@@ -1,200 +1,283 @@
 package telegram
 
-import (
-	"context"
-	"crypto/rand"
-	"encoding/binary"
-	"fmt"
-	"mime"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
 
-	"github.com/gotd/td/telegram"
-	"github.com/gotd/td/telegram/uploader"
-	"github.com/gotd/td/tg"
+import (
+"context"
+"crypto/md5"
+"crypto/rand"
+"encoding/binary"
+"encoding/hex"
+"fmt"
+"io"
+"mime"
+"os"
+"path/filepath"
+"strings"
+"sync"
+"time"
 )
+
 
 // mtprotoSendTimeout bounds one MTProto send, mirroring the download budget in
 // mtproto.go: a multi-gigabyte transfer can legitimately run long, but an
 // unkillable send is worse than a slow one because the caller moves on.
 const mtprotoSendTimeout = 30 * time.Minute
 
+
 // botAPISendLimit is the largest file the Bot API accepts on a send. Files
 // past it can only go out over MTProto, which is why the raw path exists.
 const botAPISendLimit = 50 << 20
+
+
+const (
+mtprotoUploadPartSize   = 512 << 10 // 512 KB (see comment in mtprotoUpload)
+mtprotoBigFileThreshold = 10 << 20  // 10 MB
+mtprotoUploadWorkers    = 4
+)
+
 
 // mtprotoUpload sends one file to a chat over MTProto, using the baked-in
 // application credential and the bot token as the session. It is the mirror
 // of mtprotoDownload: the hosted Bot API refuses anything past 50 MB on a
 // send, while the raw upload the Bot API wraps has no such limit.
-//
-// The file always travels as a document, whatever media kind the caller
-// asked for: the kinds the Bot API special-cases (photo, video, audio)
-// carry their own smaller caps, and a fifty-megabyte file is document
-// territory regardless. The sender's filename and the caption survive.
-//
-// The session file is shared with the download path, so the bot
-// authorization handshake runs once per box for both directions.
 func mtprotoUpload(token string, chatID int64, path, name, caption string) error {
-	appID, appHash, ok := mtprotoCredentials()
-	if !ok {
-		return errMTProtoUnavailable
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", name, err)
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", name, err)
-	}
-
-	client := telegram.NewClient(appID, appHash, telegram.Options{
-		// Same session file as downloads: one authorization per box
-		// serves both directions.
-		SessionStorage: fazeSessionStorage{},
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), mtprotoSendTimeout)
-	defer cancel()
-
-	return client.Run(ctx, func(ctx context.Context) error {
-		status, err := client.Auth().Status(ctx)
-		if err != nil {
-			return fmt.Errorf("auth status: %w", err)
-		}
-		if !status.Authorized {
-			if _, err := client.Auth().Bot(ctx, token); err != nil {
-				return fmt.Errorf("bot authorization: %w", err)
-			}
-		}
-		api := client.API()
-
-		peer, err := mtprotoResolvePeer(ctx, api, chatID)
-		if err != nil {
-			return err
-		}
-		// Part size 512 KB is deliberate. The uploader's default 128 KB
-		// parts pass the small-part count, but the server refuses a send
-		// whose upload used enough of them: a 60 MB file split into 480
-		// parts died on sendMedia with INPUT_FETCH_ERROR on every retry,
-		// while the same file at 120 x 512 KB parts and a 30 MB file at
-		// 240 x 128 KB parts both sent. 512 KB is the API's documented
-		// maximum, keeps the part count low, and still fits the 2000 MB
-		// bot ceiling at exactly 4000 parts.
-		uploaded, err := uploader.NewUploader(api).WithPartSize(512<<10).Upload(
-			ctx, uploader.NewUpload(name, file, info.Size()),
-		)
-		if err != nil {
-			return fmt.Errorf("mtproto upload: %w", err)
-		}
-		randomID, err := mtprotoRandomID()
-		if err != nil {
-			return fmt.Errorf("random id: %w", err)
-		}
-		// The caption rides on the request's message field, not the media:
-		// at this layer inputMediaUploadedDocument#37c9330 carries no
-		// caption field at all, and a hand-added one serialized as an
-		// extra string under the ttl_seconds flag bit, which the server
-		// rejected with INPUT_FETCH_ERROR on every captioned send.
-		media := &tg.InputMediaUploadedDocument{
-			File:     uploaded,
-			MimeType: mtprotoMimeType(path),
-			Attributes: []tg.DocumentAttributeClass{
-				&tg.DocumentAttributeFilename{FileName: name},
-			},
-		}
-		_, err = api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
-			Peer:     peer,
-			Media:    media,
-			Message:  truncateForTelegram(caption),
-			RandomID: randomID,
-		})
-		if err != nil {
-			return fmt.Errorf("mtproto send: %w", err)
-		}
-		return nil
-	})
+appID, appHash, ok := mtprotoCredentials()
+if !ok {
+        return errMTProtoUnavailable
+}
+file, err := os.Open(path)
+if err != nil {
+        return fmt.Errorf("open %s: %w", name, err)
+}
+defer file.Close()
+info, err := file.Stat()
+if err != nil {
+        return fmt.Errorf("stat %s: %w", name, err)
 }
 
-// mtprotoResolvePeer turns a Bot API chat id into an MTProto input peer. Bot
-// API and raw API name chats differently: Bot API hides access hashes, so
-// the lookup here fetches the real hash where Telegram lets a bot ask, and
-// otherwise relies on the zero-hash form a bot may use for chats it is
-// already part of. The bot has always received at least one message from
-// that chat before sending, which is what makes the zero-hash form hold.
-func mtprotoResolvePeer(ctx context.Context, api *tg.Client, chatID int64) (tg.InputPeerClass, error) {
-	kind, id := mtprotoPeerTarget(chatID)
-	switch kind {
-	case "user":
-		// Bots may address users that already contacted them with a zero
-		// access hash; the lookup is the polite attempt to fetch the real
-		// one, and its failure leaves the zero-hash peer standing.
-		var hash int64
-		users, err := api.UsersGetUsers(ctx, []tg.InputUserClass{&tg.InputUser{UserID: id}})
-		if err == nil {
-			for _, u := range users {
-				if user, ok := u.(*tg.User); ok && user.ID == id {
-					hash = user.AccessHash
-				}
-			}
-		}
-		return &tg.InputPeerUser{UserID: id, AccessHash: hash}, nil
-	case "chat":
-		// A basic group: Bot API negates the raw chat id, MTProto takes it
-		// positive, and no access hash exists to know.
-		return &tg.InputPeerChat{ChatID: id}, nil
-	default:
-		// A supergroup or channel. The trimmed schema no longer carries
-		// channels.getChannels, so the real hash is unavailable to fetch;
-		// bots may pass zero for chats they are in, which the bridge's
-		// chat always is. A refusal here surfaces as a send failure and
-		// the caller reports it, rather than being silently swallowed.
-		return &tg.InputPeerChannel{ChannelID: id, AccessHash: 0}, nil
-	}
+
+client := newRawClient(appID, appHash, fazeSessionStorage{})
+
+
+ctx, cancel := context.WithTimeout(context.Background(), mtprotoSendTimeout)
+defer cancel()
+
+
+return client.Run(ctx, func(ctx context.Context) error {
+        if err := client.ensureBotAuthorized(ctx, token); err != nil {
+                return err
+        }
+        peer, err := mtprotoResolvePeer(ctx, client, chatID)
+        if err != nil {
+                return err
+        }
+        // Part size 512 KB is deliberate. Smaller 128 KB parts pass the
+        // small-part count, but the server rejects a send with too many
+        // parts via INPUT_FETCH_ERROR. 512 KB is the API maximum, keeps
+        // part count low, and fits the 2000 MB bot ceiling at 4000 parts.
+        uploaded, err := rawUploadFile(ctx, client, file, name, info.Size())
+        if err != nil {
+                return fmt.Errorf("mtproto upload: %w", err)
+        }
+        randomID, err := mtprotoRandomID()
+        if err != nil {
+                return fmt.Errorf("random id: %w", err)
+        }
+        var discard rawDiscardDecoder
+        err = client.invokePrimary(ctx, &rawSendMediaReq{
+                Peer:     peer,
+                File:     uploaded,
+                MimeType: mtprotoMimeType(path),
+                FileName: name,
+                Message:  truncateForTelegram(caption),
+                RandomID: randomID,
+        }, &discard)
+        if err != nil {
+                return fmt.Errorf("mtproto send: %w", err)
+        }
+        return nil
+})
 }
+
+
+func rawUploadFile(ctx context.Context, client *rawClient, file *os.File, name string, size int64) (rawInputFile, error) {
+fileID, err := mtprotoRandomInt64()
+if err != nil {
+        return rawInputFile{}, err
+}
+big := size > mtprotoBigFileThreshold
+
+
+var md5Hex string
+if !big {
+        h := md5.New()
+        if _, err := io.Copy(h, file); err != nil {
+                return rawInputFile{}, err
+        }
+        md5Hex = hex.EncodeToString(h.Sum(nil))
+}
+
+
+parts := int((size + mtprotoUploadPartSize - 1) / mtprotoUploadPartSize)
+if parts == 0 {
+        parts = 1
+}
+
+
+uploadCtx, uploadCancel := context.WithCancel(ctx)
+defer uploadCancel()
+
+
+jobs := make(chan int)
+var (
+        wg       sync.WaitGroup
+        errOnce  sync.Once
+        firstErr error
+)
+setErr := func(err error) {
+        if err != nil {
+                errOnce.Do(func() {
+                        firstErr = err
+                        uploadCancel()
+                })
+        }
+}
+
+
+workers := mtprotoUploadWorkers
+if parts < workers {
+        workers = parts
+}
+for w := 0; w < workers; w++ {
+        wg.Add(1)
+        go func() {
+                defer wg.Done()
+                buf := make([]byte, mtprotoUploadPartSize)
+                for partIdx := range jobs {
+                        if uploadCtx.Err() != nil {
+                                return
+                        }
+                        off := int64(partIdx) * mtprotoUploadPartSize
+                        n := mtprotoUploadPartSize
+                        if rem := int(size - off); rem < n {
+                                n = rem
+                        }
+                        if n < 0 {
+                                n = 0
+                        }
+                        chunk := buf[:n]
+                        if n > 0 {
+                                if _, err := io.ReadFull(io.NewSectionReader(file, off, int64(n)), chunk); err != nil {
+                                        setErr(err)
+                                        return
+                                }
+                        }
+
+
+                        var resp rawBoolResp
+                        var err error
+                        if big {
+                                err = client.invokePrimary(uploadCtx, &rawSaveBigFilePartReq{
+                                        FileID:         fileID,
+                                        FilePart:       partIdx,
+                                        FileTotalParts: parts,
+                                        Bytes:          chunk,
+                                }, &resp)
+                        } else {
+                                err = client.invokePrimary(uploadCtx, &rawSaveFilePartReq{
+                                        FileID:   fileID,
+                                        FilePart: partIdx,
+                                        Bytes:    chunk,
+                                }, &resp)
+                        }
+                        if err != nil {
+                                setErr(err)
+                                return
+                        }
+                        if !resp.OK {
+                                setErr(fmt.Errorf("save part %d returned false", partIdx))
+                                return
+                        }
+                }
+        }()
+}
+
+
+for i := 0; i < parts; i++ {
+        select {
+        case jobs <- i:
+        case <-uploadCtx.Done():
+                i = parts
+        }
+}
+close(jobs)
+wg.Wait()
+
+
+if firstErr != nil {
+        return rawInputFile{}, firstErr
+}
+return rawInputFile{
+        Big:         big,
+        ID:          fileID,
+        Parts:       parts,
+        Name:        name,
+        MD5Checksum: md5Hex,
+}, nil
+}
+
+
+// mtprotoResolvePeer turns a Bot API chat id into an MTProto input peer.
+func mtprotoResolvePeer(ctx context.Context, client *rawClient, chatID int64) (rawInputPeer, error) {
+kind, id := mtprotoPeerTarget(chatID)
+switch kind {
+case "user":
+        var hash int64
+        var resp rawUsersGetUsersResp
+        if err := client.invokePrimary(ctx, &rawUsersGetUsersReq{userID: id}, &resp); err == nil && resp.found && resp.id == id {
+                hash = resp.accessHash
+        }
+        return rawInputPeer{kind: "user", id: id, accessHash: hash}, nil
+case "chat":
+        return rawInputPeer{kind: "chat", id: id}, nil
+default:
+        return rawInputPeer{kind: "channel", id: id, accessHash: 0}, nil
+}
+}
+
 
 // mtprotoPeerTarget maps a Bot API chat id onto the raw id MTProto expects,
-// split out from resolution so the arithmetic is testable without a
-// network. Positive ids are users; small negatives are basic groups; the
-// large -100-prefixed negatives are supergroups and channels, whose raw id
-// hides under the prefix.
+// split out from resolution so the arithmetic is testable without a network.
 func mtprotoPeerTarget(chatID int64) (kind string, id int64) {
-	switch {
-	case chatID > 0:
-		return "user", chatID
-	case chatID > -1000000000000:
-		return "chat", -chatID
-	default:
-		return "channel", -chatID - 1000000000000
-	}
+switch {
+case chatID > 0:
+        return "user", chatID
+case chatID > -1000000000000:
+        return "chat", -chatID
+default:
+        return "channel", -chatID - 1000000000000
+}
 }
 
-// mtprotoRandomID gives sendMedia its deduplication id. Telegram treats a
-// repeated pair of (random id, peer) as one message, so the value must be
-// fresh per send and unpredictable enough that a retry cannot collide.
+
+// mtprotoRandomID gives sendMedia its deduplication id.
 func mtprotoRandomID() (int64, error) {
-	var buf [8]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return 0, err
-	}
-	return int64(binary.BigEndian.Uint64(buf[:]) >> 1), nil
+var buf [8]byte
+if _, err := rand.Read(buf[:]); err != nil {
+        return 0, err
 }
+return int64(binary.BigEndian.Uint64(buf[:]) >> 1), nil
+}
+
 
 // mtprotoMimeType picks a content type from the file's extension, falling
-// back to the generic stream type when the extension says nothing. Telegram
-// accepts the generic type for any document; it only refuses an empty one.
+// back to the generic stream type when the extension says nothing.
 func mtprotoMimeType(path string) string {
-	if t := mime.TypeByExtension(filepath.Ext(path)); t != "" {
-		// mime.TypeByExtension may append a charset parameter documents
-		// do not want; the type alone is what Telegram expects.
-		if i := strings.IndexByte(t, ';'); i >= 0 {
-			return t[:i]
-		}
-		return t
-	}
-	return "application/octet-stream"
+if t := mime.TypeByExtension(filepath.Ext(path)); t != "" {
+        if i := strings.IndexByte(t, ';'); i >= 0 {
+                return t[:i]
+        }
+        return t
+}
+return "application/octet-stream"
 }
