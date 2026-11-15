@@ -49,6 +49,8 @@ github.com/vektah/gqlparser/v2 v2.5.27 h1:RHPD3JOplpk5mP5JGX8RKZkt2/Vwj/PZv0HxTd
 github.com/vektah/gqlparser/v2 v2.5.27/go.mod h1:D1/VCZtV3LPnQrcPBeR/q5jkSQIPti0uYCP/RI0gIeo=
 gitlab.com/emperormk01/faze v1.1.0 h1:Kw1nzoJO7FWelcWsfIkjP7zalRb7Fh3HYlBuShvbLfM=
 gitlab.com/emperormk01/faze v1.1.0/go.mod h1:oQNcPvewrNczSJE1VnlUQN1FveC1bfbr50uPNiJoZKE=
+gitlab.com/emperormk01/faze v1.2.0 h1:dWfqk2qcPe41YRJLa/+iY75T5cm2wLUqR9jQd4ESAkM=
+gitlab.com/emperormk01/faze v1.2.0/go.mod h1:oQNcPvewrNczSJE1VnlUQN1FveC1bfbr50uPNiJoZKE=
 go.mau.fi/libsignal v0.2.2 h1:QV+XdzQkm3x3aSG7FcqfGSZuFXz83pRZPBFaPygHbOU=
 go.mau.fi/libsignal v0.2.2/go.mod h1:CRlIQg2J8uYTfDFvNoO8/KcZjs5cey0vbc6oj/bssY0=
 go.mau.fi/util v0.11.0 h1:JNEpkVRxfTdJUC0DIGKiRlLKzl4G/qLX/eVzoP7QuwY=

@@ -8,7 +8,7 @@ require (
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/spf13/cobra v1.8.1
 	github.com/tetratelabs/wazero v1.9.0
-	gitlab.com/emperormk01/faze v1.1.0
+	gitlab.com/emperormk01/faze v1.2.0
 	go.mau.fi/whatsmeow v0.0.0-20261016130820-0b0a1cdac3e2
 	golang.org/x/net v0.61.0
 	golang.org/x/sys v0.49.0
