@@ -1,10 +1,14 @@
-import re, os, shutil
+import re, os
 
-SCHEMA='/workspace/gotmp/telegram-trim.tl'
-OUT='/workspace/gotmp/telegram-deep.tl'
-shutil.copy(SCHEMA, '/workspace/gotmp/telegram-full.bak.tl')
-
+SCHEMA='/workspace/development/ceraa/third_party/gotd-schema/telegram-trim.tl'
+OUT='/workspace/gotmp/telegram-deep2.tl'
+CERAA='/workspace/development/ceraa'
+GOTD='/workspace/gotmp/tdsrc/github.com/gotd/td@v0.163.0'
+SKIP_CERAA=['/.git','/vendor/','/third_party/','/dist/','/launch-video/','/site/','/bin/']
 builtin={'int','long','int256','int128','double','bytes','string','true','#','X','Type','Hash','Natural','Bool'}
+linked=set(open('/workspace/gotmp/linked_pkgs.txt').read().split())
+def pkg_ok(dp):
+    return dp[len(GOTD):].replace('/','.') in linked
 
 def refs_from_args(args):
     out=[]
@@ -19,26 +23,21 @@ def refs_from_args(args):
         tok=re.sub(r'flags[0-9]*\.[0-9]+\?','',tok).strip('%!').strip('#')
         if tok and tok!='true': out.append(tok)
     return out
-
-def refs_of(args,res):
-    return refs_from_args(args)+refs_from_args(res)
+def refs_of(args,res): return refs_from_args(args)+refs_from_args(res)
 
 pat=re.compile(r'\.(\w+)\(')
-referenced=set()
-for dp,_,fns in os.walk('/workspace/development/ceraa'):
-    if '/.git' in dp: continue
-    for fn in fns:
-        if not fn.endswith('.go') or fn.endswith('_test.go'): continue
-        for mm in pat.finditer(open(os.path.join(dp,fn),errors='ignore').read()):
-            referenced.add(mm.group(1))
-gotd='/workspace/go/pkg/mod/github.com/gotd/td@v0.163.0'
-for dp,_,fns in os.walk(gotd):
-    if '/tg/' in dp: continue
-    for fn in fns:
-        if not fn.endswith('.go') or fn.endswith('_test.go'): continue
-        for mm in pat.finditer(open(os.path.join(dp,fn),errors='ignore').read()):
-            referenced.add(mm.group(1))
-print('referenced names:',len(referenced))
+referenced=set(); tgrefs=set()
+def walk(root, skips):
+    for dp,_,fns in os.walk(root):
+        if any(s in dp for s in skips): continue
+        if root==GOTD and not pkg_ok(dp): continue
+        for fn in fns:
+            if not fn.endswith('.go') or fn.endswith('_test.go'): continue
+            text=open(os.path.join(dp,fn),errors='ignore').read()
+            for mm in pat.finditer(text): referenced.add(mm.group(1))
+            for mm in re.finditer(r'tg\.([A-Z]\w+)',text): tgrefs.add(mm.group(1))
+walk(CERAA, SKIP_CERAA); walk(GOTD, [])
+print('referenced method names:',len(referenced),' tg type refs:',len(tgrefs))
 
 lines=open(SCHEMA).read().splitlines()
 defs=[]; section='types'
@@ -50,18 +49,19 @@ for i,l in enumerate(lines):
     if not mm: defs.append(('meta',None,None,section,i)); continue
     defs.append(('def',mm.group(1),(mm.group(3),mm.group(4)),section,i))
 
+def nsform(name):
+    if '.' in name:
+        ns, tail = name.split('.',1)
+        return ns[:1].upper()+ns[1:]+tail[:1].upper()+tail[1:]
+    return name[:1].upper()+name[1:]
+
 funcs=[d for d in defs if d[0]=='def' and d[3]=='functions']
 print('functions:',len(funcs))
+drop_fns=set(d[1] for d in funcs if nsform(d[1]).lower() not in {r.lower() for r in referenced})
+keptfns=[d[1] for d in funcs if d[1] not in drop_fns]
+print('kept functions:',len(keptfns))
+for f in sorted(keptfns): print('   ',f)
 
-def keep_fn(pred):
-    if '.' not in pred: return True
-    tail=pred.split('.',1)[1]
-    return (tail[0].upper()+tail[1:]) in referenced
-
-drop_fns=set(d[1] for d in funcs if not keep_fn(d[1]))
-print('functions to drop:',len(drop_fns))
-
-# forward closure from the kept functions: a class survives only if a kept def references it
 alive=dict((d[1],True) for d in defs if d[0]=='def' and d[1] not in drop_fns)
 needed=set(); changed=True
 while changed:
@@ -72,12 +72,12 @@ while changed:
             if t in builtin or t.startswith('flags'): continue
             if t in needed: continue
             needed.add(t); changed=True
-    # constructors of needed classes become alive, pulling in their refs next round
     for d in defs:
-        if d[0]=='def' and d[1] not in alive and d[2][1].strip() in needed:
+        if d[0]!='def' or d[1] in alive: continue
+        goname=d[1][:1].upper()+d[1][1:]
+        if d[2][1].strip() in needed or goname in tgrefs:
             alive[d[1]]=True; changed=True
-dead=set(d[2][1].strip() for d in defs if d[0]=='def' and d[2][1].strip() not in needed)
-print('dead classes:',len(dead))
+print('needed classes:',len(needed))
 
 removed=set(drop_fns)
 for d in defs:
@@ -85,14 +85,13 @@ for d in defs:
         removed.add(d[1])
 print('cascade removed:',len(removed))
 
-# validation: every class referenced by a kept def must have a surviving constructor
 changed=True
 while changed:
     changed=False
-    alive=[d for d in defs if d[0]=='def' and d[1] not in removed]
-    have=set(d[2][1].strip() for d in alive)
+    al=[d for d in defs if d[0]=='def' and d[1] not in removed]
+    have=set(d[2][1].strip() for d in al)
     need=set()
-    for d in alive:
+    for d in al:
         for t in refs_of(*d[2]):
             if t in builtin or t.startswith('flags'): continue
             need.add(t)
@@ -116,4 +115,4 @@ for d in defs:
 out.extend(pending)
 open(OUT,'w').write('\n'.join(out)+'\n')
 kept=sum(1 for d in defs if d[0]=='def' and d[1] not in removed)
-print('kept defs:',kept)
+print('kept defs:',kept,'of',sum(1 for d in defs if d[0]=='def'))
