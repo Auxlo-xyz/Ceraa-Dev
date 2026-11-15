@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"ceraa/internal/paths"
@@ -212,13 +213,25 @@ func downloadedBrowserPath() (string, bool) {
 			return path, true
 		}
 	}
-	// Legacy layouts from the first-generation downloader.
+	// Legacy layouts from the earlier fetchers, tried newest-guess first:
+	// the nested chrome-linux/chrome layout, the cft-style nested layout,
+	// and a flat chrome sitting at the top of the directory. The flat
+	// layout previously fell through every candidate, so a host holding a
+	// perfectly good downloaded browser was told "no browser found" and
+	// pushed into a fresh download.
 	var legacy []string
 	switch {
 	case runtime.GOOS == "linux":
-		legacy = []string{filepath.Join("chrome-linux", "chrome")}
+		legacy = []string{
+			filepath.Join("chrome-linux", "chrome"),
+			filepath.Join("chrome-linux64", "chrome"),
+			"chrome",
+		}
 	case runtime.GOOS == "darwin":
-		legacy = []string{filepath.Join("chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium")}
+		legacy = []string{
+			filepath.Join("chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+			"Chromium",
+		}
 	}
 	legacyDirs, _ := filepath.Glob(filepath.Join(dir, "chromium-*"))
 	for i := len(legacyDirs) - 1; i >= 0; i-- {
@@ -274,12 +287,15 @@ func downloadBrowser(ctx context.Context) (string, error) {
 	return binary, nil
 }
 
+// cftDownload is one artifact entry from the chrome-for-testing index.
+type cftDownload struct {
+	Platform string
+	URL      string
+}
+
 type cftVersion struct {
 	version   string
-	downloads []struct {
-		Platform string
-		URL      string
-	}
+	downloads []cftDownload
 }
 
 // latestChromeForTesting reads the stable channel's download list.
@@ -299,11 +315,8 @@ func latestChromeForTesting(ctx context.Context) (cftVersion, error) {
 	}
 	var meta struct {
 		Channels map[string]struct {
-			Version   string `json:"version"`
-			Downloads []struct {
-				Platform string `json:"platform"`
-				URL      string `json:"url"`
-			} `json:"downloads"`
+			Version   string          `json:"version"`
+			Downloads json.RawMessage `json:"downloads"`
 		} `json:"channels"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&meta); err != nil {
@@ -313,12 +326,38 @@ func latestChromeForTesting(ctx context.Context) (cftVersion, error) {
 	if !ok {
 		return cftVersion{}, errors.New("the browser download index has no stable channel")
 	}
-	out := cftVersion{version: stable.Version}
-	for _, entry := range stable.Downloads {
-		out.downloads = append(out.downloads, struct {
-			Platform string
-			URL      string
-		}{entry.Platform, entry.URL})
+	entries, err := parseCFTDownloads(stable.Downloads)
+	if err != nil {
+		return cftVersion{}, fmt.Errorf("parse the browser download index: %w", err)
+	}
+	return cftVersion{version: stable.Version, downloads: entries}, nil
+}
+
+// parseCFTDownloads accepts both shapes the chrome-for-testing index has
+// published: the original flat list of {platform,url} entries, and the object
+// keyed by artifact name (chrome, chromedriver, ...) the index later moved to,
+// which the flat-only reader rejected and so broke every fresh install. The
+// browser's own entries lead the result, so the platform search that follows
+// finds chrome even when the object also lists chromedriver and friends.
+func parseCFTDownloads(raw json.RawMessage) ([]cftDownload, error) {
+	var flat []cftDownload
+	if err := json.Unmarshal(raw, &flat); err == nil {
+		return flat, nil
+	}
+	var byArtifact map[string][]cftDownload
+	if err := json.Unmarshal(raw, &byArtifact); err != nil {
+		return nil, errors.New("unrecognised downloads shape")
+	}
+	out := append([]cftDownload{}, byArtifact["chrome"]...)
+	names := make([]string, 0, len(byArtifact))
+	for name := range byArtifact {
+		if name != "chrome" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		out = append(out, byArtifact[name]...)
 	}
 	return out, nil
 }
