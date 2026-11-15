@@ -73,14 +73,17 @@ func TestDiskWatchReArmsBelowTheBand(t *testing.T) {
 		t.Fatalf("%d notes after the first crossing, want 1", notes)
 	}
 	pct = 83
-	checkDiskThreshold(90) // below the re-arm band: re-armed, no note
-	if notes := diskNotes(); notes != 1 {
-		t.Fatalf("%d notes while re-arming, want 1", notes)
+	// Below the re-arm band: re-armed, and the queued note is stale (the
+	// problem it describes is gone), so the guard drops it rather than
+	// letting the next turn spend tokens on it.
+	checkDiskThreshold(90)
+	if notes := diskNotes(); notes != 0 {
+		t.Fatalf("%d notes while re-arming, want 0 (stale note dropped)", notes)
 	}
 	pct = 94
-	checkDiskThreshold(90) // a real second crossing: another note
-	if notes := diskNotes(); notes != 2 {
-		t.Fatalf("%d notes after the second crossing, want 2", notes)
+	checkDiskThreshold(90) // a real second crossing: a fresh note
+	if notes := diskNotes(); notes != 1 {
+		t.Fatalf("%d notes after the second crossing, want 1", notes)
 	}
 }
 
