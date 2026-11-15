@@ -50,6 +50,11 @@ type Operation struct {
 	Status Status `json:"status"`
 	Output string `json:"output,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// StateKey names the shell state this operation runs against: the working
+	// directory and exported variables one call leaves are what the next call
+	// under the same key starts from. Empty keeps the fresh shell every call
+	// has always had.
+	StateKey string `json:"state_key,omitempty"`
 }
 
 // Manager runs operations. Results stream back on Results().
@@ -119,6 +124,9 @@ type ResultEvent struct {
 	OutputPath string
 	Error      string
 	Status     Status
+	// SpecType is the operation type this result came from, so the runner can
+	// budget output per tool rather than one cap for everything.
+	SpecType string
 	// Images are paths the operation wants attached to this result, for a read
 	// that landed on an image file.
 	Images []string
@@ -385,7 +393,7 @@ func (m *LocalManager) add(op Operation) {
 // type had to be added twice, and the second one would drift until a script and
 // a tool call disagreed about what an operation does.
 func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
-	result := ResultEvent{OpID: op.ID}
+	result := ResultEvent{OpID: op.ID, SpecType: op.Spec.Type}
 
 	select {
 	case <-ctx.Done():
@@ -416,8 +424,8 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				break
 			}
 			workDir = operationPath(workDir, workDir)
-			r, err := primitives.RunShellContextWithEnv(ctx, cmd, workDir, SpecTimeout(op.Spec),
-				[]string{envVar + "=" + value})
+			r, err := primitives.RunShellState(ctx, cmd, workDir, SpecTimeout(op.Spec),
+				[]string{envVar + "=" + value}, op.StateKey)
 			// Overwrite the local so it is not left in a long-lived slice while the
 			// rest of the operation finishes.
 			value = ""
@@ -437,7 +445,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 		case "shell":
 			cmd, _ := op.Spec.Args["command"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			r, err := primitives.RunShellContext(ctx, cmd, workDir, SpecTimeout(op.Spec))
+			r, err := primitives.RunShellState(ctx, cmd, workDir, SpecTimeout(op.Spec), nil, op.StateKey)
 			result.Output = r.Content
 			result.OutputPath = r.OutputPath
 			if r.OutputPath != "" {

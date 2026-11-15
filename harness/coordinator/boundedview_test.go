@@ -13,7 +13,7 @@ func trimmedResult(t *testing.T, cap int, body string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	r := &Runner{cfg: RunnerConfig{MaxToolResultChars: cap, ToolOutputDir: dir}}
-	got := r.formatOutput("run1", "call1", body)
+	got := r.formatOutput("run1", "call1", "bash", body)
 	return got, filepath.Join(dir, "run1", "call1.txt")
 }
 

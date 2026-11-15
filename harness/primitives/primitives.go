@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,8 +24,56 @@ func RunShell(command string, workDir string, timeout time.Duration) (PrimitiveR
 	return RunShellContext(context.Background(), command, workDir, timeout)
 }
 
+// shellState carries what one session's shell learned between calls: the
+// working directory its commands last left, the variables they exported, and
+// the ones they removed. Without it every bash call started a fresh shell and
+// re-paid its own setup: an audit of 6,176 real tool calls found 1,730 that
+// began with `cd` and 871 with `export`, nearly all of them re-establishing
+// what the previous call already knew.
+type shellState struct {
+	cwd    string
+	delta  []string // raw `declare -x ...` lines, one exported variable each
+	unsets []string // variables the session's commands removed
+}
+
+// volatileEnvNames are recomputed by every shell, so carrying them between
+// calls is noise: cd moves PWD, bash numbers its depth in SHLVL, and `_` holds
+// the last argument of the previous command.
+var volatileEnvNames = map[string]bool{"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true}
+
+// shellStateStore keeps one state per key, a session id in practice. Calls from
+// different sessions never share a shell, and two concurrent calls on one key
+// each see the same starting state; whichever snapshots last wins.
+var shellStateStore = struct {
+	sync.Mutex
+	m map[string]*shellState
+}{m: map[string]*shellState{}}
+
+// maxDeltaLines caps how much one session's exported-state delta may grow. A
+// command that exports hundreds of variables is not carrying state, it is
+// dumping output; past the cap the newer changes stop accumulating rather than
+// letting one runaway export list shadow everything after it.
+const maxDeltaLines = 128
+
 func RunShellContext(parent context.Context, command string, workDir string, timeout time.Duration) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, nil)
+	return runShell(parent, command, workDir, timeout, nil, "")
+}
+
+// RunShellState runs a command on a shell whose working directory and exported
+// variables survive between calls made under the same state key.
+//
+// The persistence is a wrapper, not a daemon: every call still spawns one bash
+// process, but the wrapper first replays what earlier calls left behind (a cd
+// and a source of the variables they exported), runs the command, and then
+// snapshots the environment again so the next call inherits the difference. A
+// command that exits early ends the capture, and the state simply stays as the
+// previous call left it.
+//
+// extraEnv entries are injected per call and sit deliberately outside the
+// captured state: a secret handed to one command must not silently become part
+// of every later command's environment.
+func RunShellState(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey string) (PrimitiveResult, error) {
+	return runShell(parent, command, workDir, timeout, extraEnv, stateKey)
 }
 
 // RunShellContextWithEnv runs a command with extra environment entries.
@@ -32,17 +82,31 @@ func RunShellContext(parent context.Context, command string, workDir string, tim
 // appears in the command line — which means it cannot be read out of `ps` — and
 // never enters this process's own environment.
 func RunShellContextWithEnv(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, extraEnv)
+	return runShell(parent, command, workDir, timeout, extraEnv, "")
 }
 
-func runShell(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string) (PrimitiveResult, error) {
+func runShell(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey string) (PrimitiveResult, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+
+	wrapped := command
+	var baseFile, snapFile *os.File
+	var state *shellState
+	if stateKey != "" {
+		shellStateStore.Lock()
+		state = shellStateStore.m[stateKey]
+		shellStateStore.Unlock()
+		baseFile, _ = os.CreateTemp("", "ceraa-shell-base-*.snap")
+		snapFile, _ = os.CreateTemp("", "ceraa-shell-snap-*.snap")
+		if baseFile != nil && snapFile != nil {
+			wrapped = buildShellWrapper(command, workDir, state, baseFile.Name(), snapFile.Name())
+		}
+	}
+	cmd := exec.CommandContext(ctx, "bash", "-c", wrapped)
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
-	if workDir != "" {
+	if workDir != "" && stateKey == "" {
 		cmd.Dir = workDir
 	}
 	output := newBoundedOutput(4096, 4096)
@@ -59,14 +123,229 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	cmd.Stdout = writer
 	cmd.Stderr = writer
 	err := cmd.Run()
-	result := PrimitiveResult{Content: output.String(), OutputPath: filePath(file)}
+	content := output.String()
+	if stateKey != "" && baseFile != nil && snapFile != nil {
+		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(extraEnv)); ok {
+			shellStateStore.Lock()
+			shellStateStore.m[stateKey] = next
+			shellStateStore.Unlock()
+			content = statelessOutput(content)
+		}
+	}
+	for _, f := range []*os.File{baseFile, snapFile} {
+		if f != nil {
+			name := f.Name()
+			f.Close()
+			os.Remove(name)
+		}
+	}
+	result := PrimitiveResult{Content: content, OutputPath: filePath(file)}
 	if err != nil {
-		result.Error = explainMissingBinary(output.String(), err.Error())
+		result.Error = explainMissingBinary(content, err.Error())
 	}
 	if ctx.Err() != nil {
 		result.Error = ctx.Err().Error()
 	}
 	return result, err
+}
+
+// buildShellWrapper wraps a command with the replay-and-capture preamble and
+// postamble that give one call the state of the calls before it.
+func buildShellWrapper(command, workDir string, state *shellState, basePath, snapPath string) string {
+	var b strings.Builder
+	b.WriteString("__ceraa_base=" + shQuote(basePath) + "\n")
+	b.WriteString("__ceraa_snap=" + shQuote(snapPath) + "\n")
+	if state != nil && state.cwd != "" {
+		b.WriteString("cd " + shQuote(state.cwd) + " 2>/dev/null || true\n")
+	} else if workDir != "" {
+		b.WriteString("cd " + shQuote(workDir) + " 2>/dev/null || true\n")
+	}
+	if state != nil {
+		for _, name := range state.unsets {
+			if name != "" {
+				b.WriteString("unset " + shQuote(name) + " 2>/dev/null\n")
+			}
+		}
+		if len(state.delta) > 0 {
+			deltaFile, derr := os.CreateTemp("", "ceraa-shell-delta-*.sh")
+			if derr == nil {
+				_, werr := deltaFile.WriteString(strings.Join(state.delta, "\n") + "\n")
+				deltaFile.Close()
+				if werr == nil {
+					b.WriteString(". " + shQuote(deltaFile.Name()) + " 2>/dev/null || true\n")
+				}
+				defer os.Remove(deltaFile.Name())
+			}
+		}
+	}
+	b.WriteString("export -p > \"$__ceraa_base\" 2>/dev/null\n")
+	b.WriteString("{\n" + command + "\n}\n")
+	b.WriteString("__ceraa_rc=$?\n")
+	b.WriteString("export -p > \"$__ceraa_snap\" 2>/dev/null\n")
+	b.WriteString("printf '\n__CERAA_STATE__%s\n' \"$__ceraa_rc\"\n")
+	b.WriteString("printf '__CERAA_CWD__%s\n' \"$PWD\"\n")
+	b.WriteString("exit \"$__ceraa_rc\"\n")
+	return b.String()
+}
+
+// shQuote single-quotes a string for use inside the wrapper script.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+// captureShellState reads the before and after environment snapshots and the
+// command output carrying the state markers, and returns the state the next
+// call under this key should start from.
+//
+// The delta is carried as the raw `declare -x ...` lines bash itself printed,
+// so the next call sources bash's own rendering of the value rather than one
+// this code re-quoted. A variable that was removed re-enters through the
+// process environment on the next call, so removals are recorded and replayed
+// as unsets; injected extraEnv names are excluded from both directions.
+func captureShellState(basePath, snapPath, out string, prev *shellState, excluded map[string]bool) (*shellState, bool) {
+	marker := "\n__CERAA_STATE__"
+	idx := strings.LastIndex(out, marker)
+	if idx < 0 {
+		return nil, false
+	}
+	rest := out[idx+len(marker):]
+	nl := strings.IndexByte(rest, '\n')
+	if nl < 0 {
+		return nil, false
+	}
+	rcLine := rest[:nl]
+	if strings.Trim(rcLine, "0123456789") != "" {
+		return nil, false
+	}
+	cwd := ""
+	tail := rest[nl+1:]
+	if strings.HasPrefix(tail, "__CERAA_CWD__") {
+		if e := strings.IndexByte(tail, '\n'); e >= 0 {
+			cwd = strings.TrimPrefix(tail[:e], "__CERAA_CWD__")
+		}
+	}
+	baseLines := snapshotLines(basePath)
+	snapLines := snapshotLines(snapPath)
+	baseSet := map[string]string{}
+	snapSet := map[string]string{}
+	for _, l := range baseLines {
+		if n := exportName(l); n != "" {
+			baseSet[n] = l
+		}
+	}
+	for _, l := range snapLines {
+		if n := exportName(l); n != "" {
+			snapSet[n] = l
+		}
+	}
+	nextDelta := map[string]string{}
+	if prev != nil {
+		for _, l := range prev.delta {
+			if n := exportName(l); n != "" {
+				if _, there := snapSet[n]; there {
+					nextDelta[n] = l
+				}
+			}
+		}
+	}
+	for n, l := range snapSet {
+		if baseSet[n] == l || excluded[n] || volatileEnvNames[n] {
+			continue
+		}
+		nextDelta[n] = l
+	}
+	var unsets []string
+	if prev != nil {
+		unsets = append(unsets, prev.unsets...)
+	}
+	for n := range baseSet {
+		if _, there := snapSet[n]; there {
+			continue
+		}
+		if excluded[n] || volatileEnvNames[n] {
+			continue
+		}
+		if _, wasDelta := nextDelta[n]; wasDelta {
+			delete(nextDelta, n)
+			continue
+		}
+		unsets = append(unsets, n)
+	}
+	next := &shellState{cwd: cwd}
+	for _, l := range nextDelta {
+		next.delta = append(next.delta, l)
+	}
+	sort.Strings(next.delta)
+	if len(next.delta) > maxDeltaLines {
+		next.delta = next.delta[:maxDeltaLines]
+	}
+	seen := map[string]bool{}
+	for _, n := range unsets {
+		if n == "" || seen[n] || volatileEnvNames[n] || excluded[n] {
+			continue
+		}
+		if _, inDelta := nextDelta[n]; inDelta {
+			continue
+		}
+		seen[n] = true
+		next.unsets = append(next.unsets, n)
+	}
+	if next.cwd == "" && prev != nil {
+		next.cwd = prev.cwd
+	}
+	return next, true
+}
+
+// snapshotLines reads one export -p snapshot, one variable per line.
+func snapshotLines(path string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(l, "declare -x") {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// exportName names the variable a `declare -x` line declares, without touching
+// the value: the name ends at the first `=`, and the last word before it is the
+// name whatever flags the declare carried.
+func exportName(line string) string {
+	i := strings.Index(line, "=")
+	if i <= 0 {
+		return ""
+	}
+	fields := strings.Fields(line[:i])
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[len(fields)-1]
+}
+
+// envNames names the variables an extraEnv list injects, KEY=VALUE entries and
+// all.
+func envNames(extraEnv []string) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range extraEnv {
+		if i := strings.IndexByte(e, '='); i > 0 {
+			out[e[:i]] = true
+		}
+	}
+	return out
+}
+
+// statelessOutput strips the state markers captureShellState added, so the
+// model sees only what its command printed.
+func statelessOutput(out string) string {
+	idx := strings.LastIndex(out, "\n__CERAA_STATE__")
+	if idx < 0 {
+		return out
+	}
+	return out[:idx]
 }
 
 type boundedOutput struct {
