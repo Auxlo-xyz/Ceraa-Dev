@@ -1409,9 +1409,14 @@ Traps, on purpose:
   the upstream module cache and silently overwrites the trimmed fork with
   upstream v0.163.0. Refreshing the fork is a manual operation.
 - The regeneration inputs live in `third_party/gotd-schema/`:
-  `telegram-trim.tl` (the schema actually compiled into `vendor/`) and
-  `deep_trim.py` (the trimmer that produced it from upstream v0.163.0's
-  schema). The generator (`gotdgen --mapping --slices --updates-classifier`)
+  `telegram-deep8c2.tl` (the hand-curated schema actually compiled into
+  `vendor/` as of the item-5 deep trim) and `deep_trim.py` (the original
+  trimmer that produced the earlier trim from upstream v0.163.0's schema).
+  The generator (`gotdgen --mapping --slices --updates-classifier -handlers`)
   lives in the local fork checkout at `/workspace/development/gotd`; if that
   checkout disappears, clone upstream gotd at v0.163.0, run the trimmer, and
-  regenerate.
+  regenerate. Run it with `-handlers`: without that flag the generated
+  package lacks `tg.Entities` and `tg.LoginTokenHandler` and the fork's
+  qrlogin and update dispatch stop compiling. After a regen, restore the
+  three patched statics from `/workspace/gotmp/statics/` (json_invoke.go,
+  tg.go, tl_errors_gen.go).

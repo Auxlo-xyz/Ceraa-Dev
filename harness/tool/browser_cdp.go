@@ -18,7 +18,7 @@ import (
 )
 
 // The driver on this file speaks the DevTools protocol directly over one
-// websocket instead of going through go-rod. The surface the tool layer needs
+// websocket directly. The surface the tool layer needs
 // is narrow (navigate, screenshot, read, click, type, eval), and each piece
 // maps to one or two protocol commands, so the extra library was only carrying
 // a generic client for calls this driver makes a handful of ways.
