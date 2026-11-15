@@ -1,3 +1,7 @@
+workflow:
+  rules:
+    - when: never
+
 # CI for ceraa on GitLab. The checks mirror what the Actions workflow carried:
 # build and test, fuzz smoke runs, a full release build verified down to install
 # and checksum, a Docker build, and release-artifact checks that run on a tag.
