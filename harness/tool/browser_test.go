@@ -233,6 +233,10 @@ func TestScreenshotReportsItsPath(t *testing.T) {
 // TestScreenshotDefaultsIntoTheDataDir pins that a screenshot with no path does
 // not land in the user's project as an untracked file.
 func TestScreenshotDefaultsIntoTheDataDir(t *testing.T) {
+	// The fake driver really writes the shot, so the data dir must point at
+	// a scratch directory: against the live install this test dropped a
+	// 9-byte fake fixture into the real browser-shots folder every run.
+	t.Setenv("CERAA_HOME", t.TempDir())
 	tool, _ := newFakeManager()
 	spec, err := tool.Translate(map[string]any{"action": "screenshot"})
 	if err != nil {
