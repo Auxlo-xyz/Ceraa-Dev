@@ -34,8 +34,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/proto"
 
 	"ceraa/internal/paths"
 )
@@ -111,28 +109,12 @@ func sessionBrowserCLIViewport(session browserCLISession) browserCLIViewport {
 
 // applyBrowserCLIViewport drives the emulation override. Width and height are
 // CSS pixels, so a 390x844 phone with --dpr 2 captures at 780x1688.
-func applyBrowserCLIViewport(page *rod.Page, viewport browserCLIViewport) error {
+func applyBrowserCLIViewport(driver *cdpDriver, viewport browserCLIViewport) error {
 	viewport = viewport.resolved()
-	if err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
-		Width:             viewport.Width,
-		Height:            viewport.Height,
-		DeviceScaleFactor: viewport.DPR,
-		Mobile:            viewport.Mobile,
-	}); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), pageActionTimeout)
+	defer cancel()
+	if err := driver.setViewport(ctx, viewport.Width, viewport.Height, viewport.DPR, viewport.Mobile); err != nil {
 		return fmt.Errorf("set viewport %s: %w", viewport, err)
-	}
-	touchPoints := 5
-	if viewport.Mobile {
-		if err := (proto.EmulationSetTouchEmulationEnabled{
-			Enabled:        true,
-			MaxTouchPoints: &touchPoints,
-		}).Call(page); err != nil {
-			return fmt.Errorf("enable touch: %w", err)
-		}
-		return nil
-	}
-	if err := (proto.EmulationSetTouchEmulationEnabled{Enabled: false}).Call(page); err != nil {
-		return fmt.Errorf("disable touch: %w", err)
 	}
 	return nil
 }
@@ -296,29 +278,25 @@ func freeLocalPort() (int, error) {
 // attachBrowserCLI connects to the recorded browser and returns the page the
 // previous command left open, so the sequence is one page rather than one tab
 // per call.
-func attachBrowserCLI(ctx context.Context, session browserCLISession) (*rodDriver, error) {
+func attachBrowserCLI(ctx context.Context, session browserCLISession) (*cdpDriver, error) {
 	ws, err := session.wsURL(ctx)
 	if err != nil {
 		return nil, err
 	}
-	browser := rod.New().ControlURL(ws)
-	if err := browser.Connect(); err != nil {
+	conn, err := dialCDP(ctx, ws)
+	if err != nil {
 		return nil, fmt.Errorf("connect to chromium: %w", err)
 	}
-	pages, err := browser.Pages()
-	if err != nil || len(pages) == 0 {
-		page, pageErr := browser.Page(proto.TargetCreateTarget{URL: "about:blank"})
-		if pageErr != nil {
-			_ = browser.Close()
-			return nil, fmt.Errorf("open page: %w", pageErr)
-		}
-		return &rodDriver{browser: browser, page: page.Timeout(pageActionTimeout)}, nil
+	driver, err := newCDPDriverFromConn(conn, ctx)
+	if err != nil {
+		conn.close()
+		return nil, err
 	}
-	return &rodDriver{browser: browser, page: pages[len(pages)-1].Timeout(pageActionTimeout)}, nil
+	return driver, nil
 }
 
 // ensureBrowserCLI returns a live browser, launching one if the record is stale.
-func ensureBrowserCLI(ctx context.Context) (*rodDriver, error) {
+func ensureBrowserCLI(ctx context.Context) (*cdpDriver, error) {
 	session, ok := loadBrowserCLISession()
 	if ok {
 		expired := time.Since(time.Unix(session.LastUsed, 0)) > browserCLIIdleTimeout
@@ -349,7 +327,7 @@ func ensureBrowserCLI(ctx context.Context) (*rodDriver, error) {
 			return nil, err
 		}
 	}
-	if err := applyBrowserCLIViewport(driver.page, sessionBrowserCLIViewport(session)); err != nil {
+	if err := applyBrowserCLIViewport(driver, sessionBrowserCLIViewport(session)); err != nil {
 		return nil, err
 	}
 	_ = saveBrowserCLISession(session)
@@ -532,7 +510,7 @@ func browserCLIOpenTarget(rest []string, file string) (string, error) {
 	}
 }
 
-func browserCLIText(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLIText(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	selector, err := browserCLISelectorArg("text", args)
 	if err != nil {
 		return err
@@ -545,7 +523,7 @@ func browserCLIText(ctx context.Context, out io.Writer, driver *rodDriver, args 
 	return nil
 }
 
-func browserCLIHTML(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLIHTML(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	selector, err := browserCLISelectorArg("html", args)
 	if err != nil {
 		return err
@@ -568,7 +546,7 @@ func browserCLISelectorArg(action string, args []string) (string, error) {
 	return browserCLITarget(args[0]), nil
 }
 
-func browserCLIClick(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLIClick(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	if len(args) != 1 {
 		return errors.New("click requires one @ref or CSS selector")
 	}
@@ -583,7 +561,7 @@ func browserCLIClick(ctx context.Context, out io.Writer, driver *rodDriver, args
 	return nil
 }
 
-func browserCLIType(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLIType(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	rest, flags, err := splitBrowserCLIFlags(args, []string{"submit"}, nil)
 	if err != nil {
 		return err
@@ -600,7 +578,7 @@ func browserCLIType(ctx context.Context, out io.Writer, driver *rodDriver, args 
 	return nil
 }
 
-func browserCLIEval(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLIEval(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	if len(args) == 0 {
 		return errors.New("eval requires a JavaScript expression")
 	}
@@ -612,7 +590,7 @@ func browserCLIEval(ctx context.Context, out io.Writer, driver *rodDriver, args 
 	return nil
 }
 
-func browserCLIShot(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLIShot(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	rest, flags, err := splitBrowserCLIFlags(args,
 		[]string{"full", "mobile", "desktop"},
 		[]string{"selector", "wait", "viewport", "width", "height", "dpr"})
@@ -658,47 +636,10 @@ func browserCLIShot(ctx context.Context, out io.Writer, driver *rodDriver, args 
 
 // browserCLICapture writes the page to path and reports the pixel size, which
 // is the only way a caller can tell a phone capture from a desktop one.
-func browserCLICapture(ctx context.Context, driver *rodDriver, path string, fullPage bool, selector string) (int, int, error) {
-	page := driver.actionPage(ctx)
-	var (
-		raw []byte
-		err error
-	)
-	switch {
-	case selector != "":
-		element, findErr := page.Element(selector)
-		if findErr != nil {
-			return 0, 0, fmt.Errorf("find %q: %w", selector, findErr)
-		}
-		raw, err = element.Screenshot(proto.PageCaptureScreenshotFormatPng, 0)
-	case fullPage:
-		// A clip against the content size captures the whole page without
-		// resizing the viewport, so a mobile override survives the shot. rod's
-		// own full-page path rewrites the metrics and then clears them.
-		metrics, metricErr := proto.PageGetLayoutMetrics{}.Call(page)
-		if metricErr != nil {
-			return 0, 0, fmt.Errorf("measure page: %w", metricErr)
-		}
-		if metrics.CSSContentSize == nil {
-			return 0, 0, errors.New("page has no content size")
-		}
-		raw, err = page.Screenshot(false, &proto.PageCaptureScreenshot{
-			Format: proto.PageCaptureScreenshotFormatPng,
-			Clip: &proto.PageViewport{
-				X:      0,
-				Y:      0,
-				Width:  metrics.CSSContentSize.Width,
-				Height: metrics.CSSContentSize.Height,
-				Scale:  1,
-			},
-			FromSurface:           true,
-			CaptureBeyondViewport: true,
-		})
-	default:
-		raw, err = page.Screenshot(false, nil)
-	}
+func browserCLICapture(ctx context.Context, driver *cdpDriver, path string, fullPage bool, selector string) (int, int, error) {
+	raw, err := driver.capture(ctx, fullPage, selector)
 	if err != nil {
-		return 0, 0, fmt.Errorf("capture screenshot: %w", err)
+		return 0, 0, err
 	}
 	if len(raw) == 0 {
 		return 0, 0, fmt.Errorf("screenshot of %s produced no image", screenshotTarget(selector))
@@ -725,7 +666,7 @@ func humanBytes(size int64) string {
 }
 
 // browserCLISetViewport changes the emulated size of the page already open.
-func browserCLISetViewport(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLISetViewport(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	rest, flags, err := splitBrowserCLIFlags(args, []string{"mobile", "desktop"},
 		[]string{"viewport", "width", "height", "dpr"})
 	if err != nil {
@@ -752,7 +693,7 @@ func browserCLISetViewport(ctx context.Context, out io.Writer, driver *rodDriver
 // and viewport, applies a change to the live page and records it in the state
 // file. With no flags it re-applies the remembered size, which is what keeps a
 // later command in the same phone size as the one that set it.
-func browserCLIApplyViewportFlags(driver *rodDriver, flags browserCLIFlags) (browserCLIViewport, error) {
+func browserCLIApplyViewportFlags(driver *cdpDriver, flags browserCLIFlags) (browserCLIViewport, error) {
 	session, ok := loadBrowserCLISession()
 	if !ok {
 		return browserCLIViewport{}.resolved(), errors.New("browser state is missing")
@@ -762,7 +703,7 @@ func browserCLIApplyViewportFlags(driver *rodDriver, flags browserCLIFlags) (bro
 	if err != nil {
 		return current, err
 	}
-	if err := applyBrowserCLIViewport(driver.page, next); err != nil {
+	if err := applyBrowserCLIViewport(driver, next); err != nil {
 		return current, err
 	}
 	if changed {
@@ -860,7 +801,7 @@ func parseBrowserCLIDimension(name, raw string) (int, error) {
 // browserCLISnapshot renders the page the way a model reads it: a bounded text
 // body plus numbered controls, so a later command names an element by @N
 // instead of by a selector that a class rename breaks.
-func browserCLISnapshot(ctx context.Context, out io.Writer, driver *rodDriver, args []string) error {
+func browserCLISnapshot(ctx context.Context, out io.Writer, driver *cdpDriver, args []string) error {
 	rest, flags, err := splitBrowserCLIFlags(args, nil, []string{"max"})
 	if err != nil {
 		return err
@@ -952,7 +893,7 @@ func browserCLITarget(raw string) string {
 
 // browserCLIRefHint explains a stale ref by asking for a new snapshot, since the
 // page changed after the one that produced the number.
-func browserCLIRefHint(raw string, driver *rodDriver, err error) error {
+func browserCLIRefHint(raw string, driver *cdpDriver, err error) error {
 	if !strings.HasPrefix(strings.TrimSpace(raw), "@") {
 		return err
 	}

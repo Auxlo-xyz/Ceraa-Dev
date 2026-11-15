@@ -6,8 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/go-rod/rod/lib/launcher"
 )
 
 // existingBrowserBinary reports a browser this host already has, without
@@ -20,12 +18,7 @@ func existingBrowserBinary() (string, bool) {
 			return path, true
 		}
 	}
-	// The downloader names the exact binary per platform (chrome on Linux,
-	// Chromium.app/Contents/MacOS/Chromium on macOS), so ask it rather than
-	// guessing a layout that would miss the darwin build.
-	fetcher := launcher.NewBrowser()
-	fetcher.RootDir = browserDownloadDir()
-	if path, ok := executableExists(fetcher.BinPath()); ok {
+	if path, ok := downloadedBrowserPath(); ok {
 		return path, true
 	}
 	return "", false
