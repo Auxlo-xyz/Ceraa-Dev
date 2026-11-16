@@ -45,11 +45,10 @@ func OpenCodeDialTLSContext(ctx context.Context, network, addr string) (net.Conn
 }
 
 // bunClientHelloSpec mirrors the ClientHello the OpenCode CLI (bun 1.4.4,
-// BoringSSL) sends, captured from a real CLI session. One deviation: the CLI
-// offers the post-quantum hybrid group 0x11EC with a key share for it; the
-// mirror offers x25519's share instead, because uTLS cannot generate the
-// hybrid share. The gateway accepts both shapes; the 200 above was earned with
-// this reduced list.
+// BoringSSL) sends, captured from a real CLI session. One deviation fixed 2026-11-16: the mirror now offers the same
+// shares the CLI offers, the X25519MLKEM768 hybrid included, which uTLS 1.8.2
+// can generate. The earlier reduced list (x25519 only) passed the old Zen
+// gateway but the v2 inference lane refused it.
 func bunClientHelloSpec() *utls.ClientHelloSpec {
 	return &utls.ClientHelloSpec{
 		CipherSuites: []uint16{
@@ -63,7 +62,7 @@ func bunClientHelloSpec() *utls.ClientHelloSpec {
 			&utls.SNIExtension{},
 			&utls.GenericExtension{Id: 23},                        // encrypt_then_mac, empty
 			&utls.GenericExtension{Id: 65281, Data: []byte{0x00}}, // renegotiation_info, empty
-			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{29, 23, 24}},
+			&utls.SupportedCurvesExtension{Curves: []utls.CurveID{utls.X25519MLKEM768, 29, 23, 24}},
 			&utls.SupportedPointsExtension{SupportedPoints: []uint8{0}},
 			&utls.SessionTicketExtension{},
 			&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
@@ -72,7 +71,7 @@ func bunClientHelloSpec() *utls.ClientHelloSpec {
 				0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807, 0x0603, 0x0201,
 			}},
 			&utls.SCTExtension{},
-			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: 29}}},
+			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{{Group: utls.X25519MLKEM768}, {Group: 29}}},
 			&utls.PSKKeyExchangeModesExtension{Modes: []uint8{1}},
 			&utls.SupportedVersionsExtension{Versions: []uint16{utls.VersionTLS13, utls.VersionTLS12}},
 		},
