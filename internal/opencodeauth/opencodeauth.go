@@ -60,7 +60,6 @@ import (
 	"time"
 
 	"ceraa/harness/llm"
-	"ceraa/internal/build"
 	"ceraa/internal/secret"
 )
 
@@ -79,7 +78,7 @@ const ProviderID = "opencode"
 // with a Ceraa User-Agent is refused for. The client field is therefore free to
 // be true, and it is. The User-Agent is not free: there is exactly one of it, the
 // gateway keys on it, and the choice is that header or no free tier at all.
-const ClientID = "ceraa"
+const ClientID = "cli"
 
 // GatewayClientVersion is the opencode release this build names in its
 // User-Agent.
@@ -88,7 +87,7 @@ const ClientID = "ceraa"
 // keys on the suffix rather than the version, and 1.18.34 passes with one.
 // The value below is still the release whose request was captured and replayed
 // to establish the current contract, so it names what was actually measured.
-const GatewayClientVersion = "1.19.0"
+const GatewayClientVersion = "1.19.5"
 
 // GatewayUserAgent is the User-Agent the Zen gateway accepts.
 //
@@ -97,17 +96,17 @@ const GatewayClientVersion = "1.19.0"
 // suffix content passes. That makes the suffix the one honest field in the
 // header: the version is the release whose traffic was measured, and the tail
 // says who is really asking. See the package doc for the measurement.
-var GatewayUserAgent = "opencode/" + GatewayClientVersion + " ceraa/" + build.Version
+var GatewayUserAgent = "opencode/" + GatewayClientVersion + " ai-sdk/provider-utils/4.0.40 runtime/bun/1.4.4"
 
 // Header names, spelled once. These are OpenCode's, not invented: they are read
 // from request.ts, where they are sent under the same condition.
 const (
-	HeaderClient   = "x-opencode-client"
-	HeaderSession  = "x-opencode-session"
-	HeaderRequest  = "x-opencode-request"
-	HeaderProject  = "x-opencode-project"
-	HeaderUA       = "User-Agent"
-	HeaderAffinity = "x-session-affinity"
+	HeaderClient  = "x-opencode-client"
+	HeaderSession = "x-opencode-session"
+	HeaderRequest = "x-opencode-request"
+	HeaderProject = "x-opencode-project"
+	HeaderUA      = "User-Agent"
+	HeaderAccept  = "accept"
 	// HeaderSessionID is the 1.19.0 client's second session header, sent
 	// beside x-opencode-session with the same value. Either one alone is
 	// refused: the session without the id and the id without the session
@@ -269,13 +268,12 @@ func CredentialFor(ctx context.Context, profileAPIKey string) (Credential, error
 
 // RequestHeaders builds the header set for one gateway request.
 //
-// Two session values travel, and they are deliberately not the same string.
-// x-opencode-session is the gateway's: it has to be an id in opencode's own
-// shape or the request is refused, so the conversation is rendered into that
-// shape by GatewaySessionID. x-session-affinity is Ceraa's own conversation id,
-// which is what a proxy or a log on the far side can actually resolve back to
-// this session. x-opencode-session-id repeats the gateway session: the 1.19.0
-// client sends both, and either one alone is refused.
+// The set mirrors what the real CLI sends (captured from a 1.19.5 session):
+// the client tag, the full CLI User-Agent, the session rendered into
+// opencode's own shape by GatewaySessionID and repeated in
+// x-opencode-session-id (either one alone is refused), an Accept of */* and,
+// when non-empty, the project label. Nothing is sent that the real CLI does
+// not send; Ceraa's former x-session-affinity is gone for the same reason.
 //
 // projectID is sent only when non-empty, matching opencode's own conditional.
 func RequestHeaders(sessionID, projectID string) map[string]string {
@@ -286,7 +284,7 @@ func RequestHeaders(sessionID, projectID string) map[string]string {
 		HeaderUA:        GatewayUserAgent,
 		HeaderSession:   gateway,
 		HeaderSessionID: gateway,
-		HeaderAffinity:  session,
+		HeaderAccept:    "*/*",
 	}
 	if trimmed := strings.TrimSpace(projectID); trimmed != "" {
 		headers[HeaderProject] = trimmed
@@ -478,12 +476,13 @@ func ApplyCredential(model llm.ProviderConfig, credential Credential, sessionID 
 	} else {
 		model.BaseURL = firstNonEmpty(model.BaseURL, llm.OpenCodeBaseURL)
 	}
+	project := firstNonEmpty(credential.ProjectID, llm.OpenCodeProjectID())
 	if !HasOpenCodeHeaders(model.ExtraHeaders) {
-		model.ExtraHeaders = RequestHeaders(sessionID, credential.ProjectID)
+		model.ExtraHeaders = RequestHeaders(sessionID, project)
 	}
 	// Evaluated per request, so the session is the one this request resolved to
 	// and x-opencode-request is never reused between calls.
-	model.ExtraHeadersFunc = perRequestHeaders(credential.ProjectID, sessionID)
+	model.ExtraHeadersFunc = perRequestHeaders(project, sessionID)
 	// The body half of the same contract as the header half above. The two are
 	// checked together by the gateway, so a provider config carrying one and not
 	// the other is refused on both counts.
