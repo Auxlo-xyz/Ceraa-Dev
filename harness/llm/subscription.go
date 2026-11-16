@@ -23,7 +23,7 @@ const HermesSubscription = "hermes"
 // authenticated user back to the provider picker.
 func IsSubscription(subscription string) bool {
 	switch subscription {
-	case HermesSubscription, CodexSubscription, XAISubscription, MiniMaxSubscription, ClineSubscription, QoderSubscription, OpenCodeSubscription, DeepSeekSubscription, ClaudeSubscription, GeminiSubscription, WorkBuddySubscription:
+	case HermesSubscription, CodexSubscription, XAISubscription, MiniMaxSubscription, ClineSubscription, QwenSubscription, OpenCodeSubscription, DeepSeekSubscription, ClaudeSubscription, GeminiSubscription, WorkBuddySubscription:
 		return true
 	default:
 		return false
@@ -703,45 +703,6 @@ func ClaudeContextWindow(model string) int {
 	return 0
 }
 
-// QoderModels are the models Qoder's own CLI reports for an account, established by
-// running qodercli --list-models against a signed-in session rather than by
-// guessing from another provider's catalogue.
-//
-// Eighteen entries, from the routing aliases (Auto, Ultimate) through to the
-// third-party models, so this list is refreshed from the CLI rather than curated
-// by hand. An alias such as Auto is a real choice: it lets Qoder route the turn,
-// which is a different request from naming a model.
-var QoderModels = []string{
-	"Auto",
-	"Ultimate",
-	"Performance",
-	"Efficient",
-	"Sonus",
-	"Cantus",
-	"Qwen3.8-Max",
-	"Qwen3.8-Flash",
-	"Qwen3.7-Max",
-	"Qwen3.7-Plus",
-	"Kimi-K3",
-	"Kimi-K2.8-Preview",
-	"GLM-5.3",
-	"GLM-5.3-Flash",
-	"GLM-5.2",
-	"DeepSeek-V4-Pro",
-	"DeepSeek-Flash",
-	"MiniMax-M3",
-}
-
-// IsQoderModel reports whether a model id is one the subscription serves.
-func IsQoderModel(model string) bool {
-	for _, m := range QoderModels {
-		if m == model {
-			return true
-		}
-	}
-	return false
-}
-
 // IsMiniMaxModel reports whether a model id is one the subscription serves.
 func IsMiniMaxModel(model string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(model))
@@ -869,8 +830,8 @@ func BakedSubscriptionModels(subscription string) []string {
 			out = append(out, model.ID)
 		}
 		return out
-	case QoderSubscription:
-		return append([]string(nil), QoderModels...)
+	case QwenSubscription:
+		return append([]string(nil), QwenModels...)
 	case GeminiSubscription:
 		return append([]string(nil), GeminiCodeAssistModels...)
 	case WorkBuddySubscription:
@@ -917,8 +878,8 @@ func DefaultModelFor(subscription string) string {
 		return DefaultClineModel
 	case OpenCodeSubscription:
 		return DefaultOpenCodeModel
-	case QoderSubscription:
-		return DefaultQoderModel
+	case QwenSubscription:
+		return DefaultQwenModel
 	case GeminiSubscription:
 		return DefaultGeminiCodeAssistModel
 	case WorkBuddySubscription:

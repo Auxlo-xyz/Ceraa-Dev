@@ -309,6 +309,7 @@ var internalPrefixes = []string{
 	// reason writes are internal by default now.
 	"gemini_",
 	"qoder_",
+	"qwen_",
 	"workbuddy_",
 	"buddy_",
 	// Provider onboarding writes this name (internal/telegram/commands.go), and the

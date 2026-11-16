@@ -40,7 +40,7 @@ import (
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/prompt"
-	"ceraa/internal/qoderauth"
+	"ceraa/internal/qwenauth"
 	"ceraa/internal/secret"
 	"ceraa/internal/subagent"
 	"ceraa/internal/xaiauth"
@@ -635,30 +635,6 @@ func minimaxRegionFor(provider config.LLMProvider) minimaxauth.Region {
 	return minimaxauth.RegionGlobal
 }
 
-// qoderCredentialSource adapts the stored Qoder grant to the transport's
-// credential interface, including the refresh the transport attempts once on
-// an auth rejection.
-type qoderCredentialSource struct{}
-
-func (qoderCredentialSource) QoderUID(context.Context) (string, error) {
-	if uid := qoderauth.UID(); uid != "" {
-		return uid, nil
-	}
-	return "", fmt.Errorf("Qoder account has no stored user id: sign in again")
-}
-
-func (qoderCredentialSource) QoderToken(ctx context.Context) (string, error) {
-	return qoderauth.AccessToken(ctx)
-}
-
-func (qoderCredentialSource) QoderMachineID(context.Context) (string, error) {
-	return qoderauth.MachineID()
-}
-
-func (qoderCredentialSource) RefreshQoderToken(ctx context.Context) (string, error) {
-	return qoderauth.NewManager().RefreshToken(ctx)
-}
-
 // firstNonEmptyStr returns the first non-blank value.
 func firstNonEmptyStr(values ...string) string {
 	for _, value := range values {
@@ -791,16 +767,17 @@ func providerModelResolver(provider config.LLMProvider, sessionID string) func(c
 				return llm.WorkBuddyConversationHeaders()
 			}
 			return model, nil
-		case "qoder":
-			// The encrypted endpoint needs per-request signing, so the
-			// credential source travels with the config and the transport
-			// resolves identity (and refreshes it) per attempt.
-			if !qoderauth.Authenticated() {
-				return llm.ProviderConfig{}, fmt.Errorf("Qoder account is not signed in: sign in from the provider menu first")
+		case "qwen":
+			// The subscription endpoint is OpenAI-compatible and takes the
+			// OAuth access token as a plain bearer, so the resolver hands the
+			// transport a fresh token each attempt; an expired one refreshes
+			// inside AccessToken rather than at the transport.
+			token, err := qwenauth.AccessToken(ctx)
+			if err != nil {
+				return llm.ProviderConfig{}, fmt.Errorf("Qwen account is not signed in: sign in from the provider menu first")
 			}
-			model.BaseURL = firstNonEmptyStr(provider.URL, llm.QoderBaseURL)
-			model.QoderNative = true
-			model.QoderCredentials = qoderCredentialSource{}
+			model.BaseURL = firstNonEmptyStr(provider.URL, llm.QwenBaseURL)
+			model.APIKey = token
 			return model, nil
 		case "hermes":
 			store := hermesauth.NewStore()
