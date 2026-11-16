@@ -1381,12 +1381,14 @@ func subscriptionAuthMenu(label string, signedIn, active bool, entry string, key
 		})
 	case keyBased:
 		// The only keyBased provider also serves a keyless tier the origin
-		// knows, so the "nothing here yet" state is not a dead end: free tier
-		// activates as it is, and pasting a key trades the whitelist for the
-		// full catalog. Reaching onboarding from here is the same
-		// startOpenCodeOnboarding the other rows reach.
+		// knows, so the "nothing here yet" state is not a dead end: this row
+		// switches the provider on with no key at all (the keyless tier
+		// activates as it is), and pasting a key trades the whitelist for the
+		// full catalog. The row reads like every other provider's switch row.
+		// Reaching onboarding from here is the same startOpenCodeOnboarding
+		// the other rows reach.
 		rows = append(rows, []map[string]string{
-			row("Use free tier", entry),
+			row("Switch to "+label, entry),
 			row("Model", entry+":models"),
 			row(addKey, relogin),
 		})
