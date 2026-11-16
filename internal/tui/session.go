@@ -162,6 +162,7 @@ func (s *Session) build() error {
 	compactor.ContextLimit = provider.ContextLimit
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
 	compactor.ArchiveDir = s.cfg.SessionFile
+	compactor.GoalDir = s.cfg.SessionFile
 
 	resolveModel := func(ctx context.Context) (llm.ProviderConfig, error) {
 		return resolveProviderModel(ctx, provider)
