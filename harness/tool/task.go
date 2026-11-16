@@ -85,6 +85,22 @@ func DefaultRequestBudget() RequestBudget {
 	return RequestBudget{Soft: soft, YieldAt: int(float64(soft) * 1.5), HardAfter: 5}
 }
 
+// BudgetFor scales the graduated budget to the urgency a caller declares for
+// one delegation. The ladder keeps its shape: YieldAt stays one and a half
+// times Soft and HardAfter stays 5, so a high-urgency child gets more room to
+// work through the same warn, yield, abandon sequence, and a low-urgency one
+// is asked to wrap up sooner. An empty or unknown urgency is the default.
+func BudgetFor(urgency string) RequestBudget {
+	soft := 20
+	switch urgency {
+	case "low":
+		soft = 10
+	case "high":
+		soft = 40
+	}
+	return RequestBudget{Soft: soft, YieldAt: int(float64(soft) * 1.5), HardAfter: 5}
+}
+
 // TaskTool delegates work to a child agent.
 type TaskTool struct {
 	Factory SubagentFactory
@@ -164,6 +180,11 @@ func (t *TaskTool) Schema() map[string]any {
 				"type":        "string",
 				"description": "Resume a previous child instead of starting a new one, by the task_id a previous result returned.",
 			},
+			"urgency": map[string]any{
+				"type":        "string",
+				"enum":        []string{"low", "normal", "high"},
+				"description": "How urgent the delegation is. high gives the child a larger request budget before it must yield; low a smaller one. Defaults to normal.",
+			},
 		},
 		"required": []string{"subagent_type", "description", "prompt"},
 	}
@@ -191,6 +212,10 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 	if depth, _ := args["_depth"].(int); depth > 0 {
 		return operation.Spec{}, fmt.Errorf("a child cannot delegate further; do this work in the parent")
 	}
+	urgency, _ := args["urgency"].(string)
+	if urgency != "" && urgency != "low" && urgency != "normal" && urgency != "high" {
+		return operation.Spec{}, fmt.Errorf("urgency must be low, normal or high")
+	}
 	// Names and text only. The brief goes into SpecArgs, which is persisted, so
 	// this must never carry anything secret.
 	return operation.Spec{Type: "task", Args: map[string]any{
@@ -198,6 +223,7 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 		"description":   strings.TrimSpace(description),
 		"prompt":        strings.TrimSpace(prompt),
 		"task_id":       strings.TrimSpace(resume),
+		"urgency":       urgency,
 	}}, nil
 }
 
@@ -235,7 +261,8 @@ func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error)
 	description, _ := spec.Args["description"].(string)
 	brief, _ := spec.Args["prompt"].(string)
 	resume, _ := spec.Args["task_id"].(string)
-	budget := DefaultRequestBudget()
+	urgency, _ := spec.Args["urgency"].(string)
+	budget := BudgetFor(urgency)
 
 	var child Subagent
 	var id string

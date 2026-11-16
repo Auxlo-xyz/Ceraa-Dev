@@ -473,3 +473,33 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 func operationSpec(args map[string]any) operation.Spec {
 	return operation.Spec{Type: "task", Args: args}
 }
+
+func TestBudgetForScalesByUrgency(t *testing.T) {
+	low := BudgetFor("low")
+	normal := BudgetFor("")
+	high := BudgetFor("high")
+	if !(low.Soft < normal.Soft && normal.Soft < high.Soft) {
+		t.Fatalf("soft ladder broken: low=%d normal=%d high=%d", low.Soft, normal.Soft, high.Soft)
+	}
+	if normal != DefaultRequestBudget() {
+		t.Fatalf("empty urgency must be the default: %+v", normal)
+	}
+	if high.YieldAt != 60 || high.HardAfter != 5 {
+		t.Fatalf("high ladder shape changed: %+v", high)
+	}
+}
+
+func TestTaskTranslateCarriesUrgency(t *testing.T) {
+	spec, err := (&TaskTool{}).Translate(map[string]any{
+		"subagent_type": "explore", "description": "look", "prompt": "find it", "urgency": "high",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Args["urgency"] != "high" {
+		t.Fatalf("urgency lost: %+v", spec.Args)
+	}
+	if _, err := (&TaskTool{}).Translate(map[string]any{"subagent_type": "explore", "description": "l", "prompt": "p", "urgency": "urgent"}); err == nil {
+		t.Fatal("unknown urgency must be refused")
+	}
+}

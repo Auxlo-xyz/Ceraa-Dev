@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,11 @@ type Todo struct {
 	Content  string `json:"content"`
 	Status   string `json:"status"`
 	Priority string `json:"priority"`
+	// CriticalPath marks the items a run should clear first: the ones the rest
+	// of the plan waits on even when no item names them in BlockedBy.
+	CriticalPath   bool     `json:"critical_path,omitempty"`
+	BlockedBy      []string `json:"blocked_by,omitempty"`
+	TimeboxMinutes int      `json:"timebox_minutes,omitempty"`
 }
 
 const (
@@ -97,15 +103,18 @@ func ParseInvariants(value any) ([]string, error) {
 }
 
 type Goal struct {
-	Objective  string     `json:"objective"`
-	Todos      []Todo     `json:"todos,omitempty"`
-	Status     Status     `json:"status"`
-	Iterations int        `json:"iterations,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
-	Invariants []string   `json:"invariants,omitempty"`
-	Decisions  []Decision `json:"decisions,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	Objective         string        `json:"objective"`
+	Todos             []Todo        `json:"todos,omitempty"`
+	Status            Status        `json:"status"`
+	Iterations        int           `json:"iterations,omitempty"`
+	Reason            string        `json:"reason,omitempty"`
+	Invariants        []string      `json:"invariants,omitempty"`
+	Decisions         []Decision    `json:"decisions,omitempty"`
+	Deadline          *time.Time    `json:"deadline,omitempty"`
+	RunBudgetDuration time.Duration `json:"run_budget_duration,omitempty"`
+	TargetEndAt       *time.Time    `json:"target_end_at,omitempty"`
+	CreatedAt         time.Time     `json:"created_at"`
+	UpdatedAt         time.Time     `json:"updated_at"`
 }
 
 // Decision is one settled architecture choice the goal locks in: what was
@@ -221,14 +230,88 @@ func (s *Store) Clear(sessionID string) error {
 	return err
 }
 
+// statusRank orders a plan the way a run should work it: what is in flight
+// leads, then what is queued, then what is finished.
+func statusRank(status string) int {
+	switch status {
+	case TodoInProgress:
+		return 0
+	case TodoPending:
+		return 1
+	case TodoCompleted:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func priorityRank(priority string) int {
+	switch priority {
+	case "high":
+		return 0
+	case "medium":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// dependents counts the items waiting on one item: the plan's own read of its
+// critical path, from BlockedBy references to the item's content. Matching
+// runs both directions and case-insensitively, so a reference to "the cache
+// fix" still finds the item written as "ship the cache fix".
+func dependents(content string, todos []Todo) int {
+	needle := strings.ToLower(strings.TrimSpace(content))
+	if needle == "" {
+		return 0
+	}
+	count := 0
+	for _, other := range todos {
+		for _, blocker := range other.BlockedBy {
+			ref := strings.ToLower(strings.TrimSpace(blocker))
+			if len(ref) < 3 {
+				continue
+			}
+			if strings.Contains(ref, needle) || strings.Contains(needle, ref) {
+				count++
+				break
+			}
+		}
+	}
+	return count
+}
+
 // Render lays a plan out as readable lines, for a reply that carries the plan
 // itself. A bare count would leave the model unable to see what it set.
+//
+// The order is triage, not the order the plan was written in: what is in
+// flight leads, then what unblocks the most work, then critical-path items,
+// then free items ahead of blocked ones. Each line carries its lock facts, so
+// a reader can see why it sorts where it does.
 func Render(todos []Todo) string {
 	if len(todos) == 0 {
 		return "No items."
 	}
+	ordered := make([]Todo, len(todos))
+	copy(ordered, todos)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		if d := statusRank(a.Status) - statusRank(b.Status); d != 0 {
+			return d < 0
+		}
+		if d := dependents(b.Content, todos) - dependents(a.Content, todos); d != 0 {
+			return d < 0
+		}
+		if a.CriticalPath != b.CriticalPath {
+			return a.CriticalPath
+		}
+		if d := len(a.BlockedBy) - len(b.BlockedBy); d != 0 {
+			return d < 0
+		}
+		return priorityRank(a.Priority) < priorityRank(b.Priority)
+	})
 	var b strings.Builder
-	for _, t := range todos {
+	for _, t := range ordered {
 		mark := "  "
 		switch t.Status {
 		case TodoInProgress:
@@ -238,9 +321,62 @@ func Render(todos []Todo) string {
 		case TodoCancelled:
 			mark = "--"
 		}
-		fmt.Fprintf(&b, "%s [%s] %s (%s)\n", mark, t.Status, t.Content, t.Priority)
+		line := fmt.Sprintf("%s [%s] %s (%s)", mark, t.Status, t.Content, t.Priority)
+		if t.CriticalPath {
+			line += " [critical]"
+		}
+		if len(t.BlockedBy) > 0 {
+			line += " blocked by: " + strings.Join(t.BlockedBy, ", ")
+		}
+		if t.TimeboxMinutes > 0 {
+			line += fmt.Sprintf(" (timebox %dm)", t.TimeboxMinutes)
+		}
+		b.WriteString(line + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// RenderTriageHeader summarises the pacing facts around a goal: how long it
+// has been active, and what remains before its deadline, target end and run
+// budget are spent. A fact the goal does not carry is simply absent from the
+// line, and the line is empty when the goal has no creation time to measure
+// from.
+func RenderTriageHeader(g Goal) string {
+	if g.CreatedAt.IsZero() {
+		return ""
+	}
+	parts := []string{"active " + formatSpan(time.Since(g.CreatedAt))}
+	if g.Deadline != nil {
+		parts = append(parts, deadlinePhrase("deadline", *g.Deadline))
+	}
+	if g.TargetEndAt != nil {
+		parts = append(parts, deadlinePhrase("target end", *g.TargetEndAt))
+	}
+	if g.RunBudgetDuration > 0 {
+		parts = append(parts, "run budget "+formatSpan(g.RunBudgetDuration))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func deadlinePhrase(label string, at time.Time) string {
+	remaining := time.Until(at).Round(time.Minute)
+	if remaining >= 0 {
+		return fmt.Sprintf("%s in %s", label, formatSpan(remaining))
+	}
+	return fmt.Sprintf("%s passed %s ago", label, formatSpan(-remaining))
+}
+
+func formatSpan(d time.Duration) string {
+	d = d.Round(time.Minute)
+	if d < time.Minute {
+		return "<1m"
+	}
+	hours := int(d / time.Hour)
+	minutes := int(d/time.Minute) % 60
+	if hours > 0 {
+		return fmt.Sprintf("%dh%02dm", hours, minutes)
+	}
+	return fmt.Sprintf("%dm", minutes)
 }
 
 // RenderLocked formats the goal's locked architecture context as the block a
