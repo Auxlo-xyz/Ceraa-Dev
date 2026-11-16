@@ -26,3 +26,4 @@ testdata-fuzz/
 # next git add -A, which the auto-push rule runs after every fix.
 files/
 __pycache__/
+.audit/
