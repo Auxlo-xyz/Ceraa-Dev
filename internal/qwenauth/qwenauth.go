@@ -52,7 +52,7 @@ type Endpoints struct {
 
 // DefaultEndpoints are the production endpoints.
 func DefaultEndpoints() Endpoints {
-	return Endpoints{Base: "https://auth.qwen.ai"}
+	return Endpoints{Base: "https://chat.qwen.ai"}
 }
 
 func (e Endpoints) deviceCodeURL() string {
