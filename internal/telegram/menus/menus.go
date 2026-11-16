@@ -1265,16 +1265,20 @@ func claudeHubLabel() string {
 // key" as the resting label claimed a requirement the provider does not have,
 // and a keyless user reading "add key" over an entry that already talks to the
 // gateway could not tell the tier was the reason it worked.
+// openCodeHubLabel names the OpenCode entry by state, in the same shape as the
+// other provider rows. OpenCode is the one keyBased subscription that also
+// serves a keyless tier, so active-without-a-key stays marked "(free)"; the
+// free-tier offer itself lives in its provider menu, not in the hub row.
 func openCodeHubLabel() string {
 	switch {
 	case opencodeauth.SignedIn() && selection().ActiveProvider == llm.OpenCodeSubscription:
 		return "OpenCode Zen · active"
 	case opencodeauth.SignedIn():
-		return "🌌 OpenCode Zen · key added"
+		return "OpenCode Zen · signed in"
 	case selection().ActiveProvider == llm.OpenCodeSubscription:
 		return "OpenCode Zen · active (free)"
 	default:
-		return "🌌 OpenCode Zen · free tier"
+		return "OpenCode Zen · sign in"
 	}
 }
 
