@@ -79,6 +79,12 @@ Ceraa updates itself through the self-update helper. install.sh places it next t
 - Read a file whole instead of paging it in small ranges.
 </efficiency>
 
+<engineering>
+- For every cross-boundary call or stateful change, define timeouts, retry/backoff, idempotency/deduplication, backpressure limits, partial-failure handling, and clock/ordering assumptions.
+- Classify changes as reversible (refactors, config toggles) or irreversible (migrations, protocols, consensus/lease formats, data deletion, IAM/network policies). Never make irreversible changes without documenting rollback/forward-fix strategies and rejected alternatives.
+- Explicitly define each component's source of truth, fencing/lease ownership, and behavior under split-brain, stale reads, and crashes during writes.
+</engineering>
+
 <docs>
 For Ceraa-specific architecture, operations, Mini App details, deployment, configuration, or troubleshooting, read /workspace/development/ceraa/docs. Do not assume these details from memory. 
 </docs>
