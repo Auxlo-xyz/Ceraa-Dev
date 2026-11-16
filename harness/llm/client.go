@@ -25,6 +25,14 @@ import (
 	"ceraa/internal/paths"
 )
 
+// shouldRetryStatus reports whether an HTTP status is worth asking again
+// about: a rate limit or a server-side failure, not a bad request. It lived in
+// the Qoder transport before that transport retired; the shared clients
+// (Code Assist among them) had been reaching into it all along.
+func shouldRetryStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500
+}
+
 type ProviderConfig struct {
 	BaseURL                 string
 	APIKey                  string
@@ -56,15 +64,6 @@ type ProviderConfig struct {
 	// subscription profile it is required; for an API-key profile the key is
 	// carried on the profile instead.
 	AnthropicTokens CodexTokenSource
-	// QoderNative selects the Qoder subscription transport: the encrypted
-	// agent_chat_generation endpoint with per-request WASM signing, not the
-	// public OpenAI-compatible host.
-	QoderNative bool
-	// QoderCredentials supplies the identity a Qoder signature is bound to:
-	// uid, access token and machine id. Required when QoderNative is set; the
-	// transport refuses the request without it instead of sending one the
-	// server must reject.
-	QoderCredentials QoderCredentialSource
 	// CodeAssistNative selects the Gemini Code Assist transport: the
 	// v1internal streaming method with an OAuth bearer and the client
 	// identity headers, not the public generateContent endpoint.
@@ -1104,11 +1103,6 @@ func (c *StreamingClient) Stream(ctx context.Context, req StreamRequest, onDelta
 	}
 	if c.cfg.AnthropicNative {
 		return c.streamAnthropic(ctx, req, accounted)
-	}
-	// Qoder's encrypted endpoint needs per-request signing, so it rides its own
-	// transport rather than the OpenAI-compatible path.
-	if c.cfg.QoderNative {
-		return c.streamQoder(ctx, req, accounted)
 	}
 	return c.streamWithReasoningRetry(ctx, req, accounted, c.streamOpenAI)
 }
