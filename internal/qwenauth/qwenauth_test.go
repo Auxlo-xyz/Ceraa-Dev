@@ -2,13 +2,13 @@ package qwenauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,22 +31,30 @@ func isolatedStore(t *testing.T) {
 	}
 }
 
-// fakeQwen is a stand-in for the auth service: it mints a device code, answers
-// the poll on a script, and serves userinfo. Each handler records what the
-// client actually sent so the tests assert on the wire, not on our own code.
+// fakeIDToken wraps claims in a JWT-shaped token the identity decoder reads:
+// base64url header, payload, signature.
+func fakeIDToken(t *testing.T, claims string) string {
+	t.Helper()
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(claims))
+	return header + "." + payload + ".sig"
+}
+
+// fakeQwen is a stand-in for the auth service: it mints a device code and
+// answers the poll on a script. Each handler records what the client actually
+// sent so the tests assert on the wire, not on our own code.
 type fakeQwen struct {
 	t *testing.T
-	// deviceCalls, tokenCalls and userinfoCalls count hits.
-	deviceCalls, tokenCalls, userinfoCalls atomic.Int32
+	// deviceCalls and tokenCalls count hits.
+	deviceCalls, tokenCalls atomic.Int32
 	// tokenScript is the ordered queue of token-endpoint answers: either a
 	// status+body pair or the sentinel done Grant.
 	tokenScript []tokenAnswer
 	// lastPollForm and lastRefreshForm capture form bodies.
-	lastPollForm     url.Values
-	lastRefreshForm  url.Values
-	lastUserinfoAuth string
-	// userinfoPlan is what userinfo answers with.
-	userinfoBody string
+	lastPollForm    url.Values
+	lastRefreshForm url.Values
+	// idToken is the id_token the success grant carries; empty omits it.
+	idToken string
 	// refreshStatus is the status the refresh grant answers with; 0 means the
 	// script's normal success path.
 	refreshStatus int
@@ -61,7 +69,7 @@ const doneGrant = "\x00done"
 
 func (f *fakeQwen) serve(t *testing.T) *httptest.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/oauth/device/code", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/oauth2/device/code", func(w http.ResponseWriter, r *http.Request) {
 		f.deviceCalls.Add(1)
 		if r.Method != http.MethodPost {
 			f.t.Errorf("device/code method = %s, want POST", r.Method)
@@ -72,10 +80,16 @@ func (f *fakeQwen) serve(t *testing.T) *httptest.Server {
 		if got := r.FormValue("scope"); got != defaultScope {
 			f.t.Errorf("device/code scope = %q, want %q", got, defaultScope)
 		}
+		if got := r.FormValue("code_challenge_method"); got != "S256" {
+			f.t.Errorf("device/code code_challenge_method = %q, want S256", got)
+		}
+		if r.FormValue("code_challenge") == "" {
+			f.t.Error("device/code sent no code_challenge")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"device_code":"dev-1","user_code":"ABCD-1234","verification_uri":"https://chat.example/authorize","verification_uri_complete":"https://chat.example/authorize?user_code=ABCD-1234","expires_in":300,"interval":1}`))
 	})
-	mux.HandleFunc("/api/oauth/token", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
 		f.tokenCalls.Add(1)
 		if r.Method != http.MethodPost {
 			f.t.Errorf("token method = %s, want POST", r.Method)
@@ -88,8 +102,13 @@ func (f *fakeQwen) serve(t *testing.T) *httptest.Server {
 			f.tokenScript = f.tokenScript[1:]
 			if answer.body == doneGrant {
 				f.tokenScript = append(f.tokenScript, tokenAnswer{status: 0, body: doneGrant})
+				body := `{"access_token":"at-1","refresh_token":"rt-1","token_type":"Bearer","expires_in":3600,"scope":"openid"`
+				if f.idToken != "" {
+					body += `,"id_token":"` + f.idToken + `"`
+				}
+				body += "}"
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"access_token":"at-1","refresh_token":"rt-1","token_type":"Bearer","expires_in":3600,"scope":"openid"}`))
+				_, _ = w.Write([]byte(body))
 				return
 			}
 			w.WriteHeader(answer.status)
@@ -107,12 +126,6 @@ func (f *fakeQwen) serve(t *testing.T) *httptest.Server {
 			f.t.Errorf("token grant_type = %q", r.FormValue("grant_type"))
 		}
 	})
-	mux.HandleFunc("/api/oauth/userinfo", func(w http.ResponseWriter, r *http.Request) {
-		f.userinfoCalls.Add(1)
-		f.lastUserinfoAuth = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(f.userinfoBody))
-	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
@@ -126,7 +139,7 @@ func newTestManager(t *testing.T, server *httptest.Server) *Manager {
 // URL, which carries the user code so the user only has to open it.
 func TestStartMintsTheDeviceCodeAndTheCompleteApprovalURL(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{"sub":"u-1","name":"Trey","member_type":"pro"}`}
+	fake := &fakeQwen{t: t, idToken: fakeIDToken(t, `{"sub":"u-1","name":"Trey","member_type":"pro"}`)}
 	server := fake.serve(t)
 
 	mgr := newTestManager(t, server)
@@ -150,10 +163,10 @@ func TestStartMintsTheDeviceCodeAndTheCompleteApprovalURL(t *testing.T) {
 }
 
 // The poll waits through authorization_pending, then completes, stores the
-// tokens and pulls identity from userinfo.
+// tokens and stores the identity from the id token.
 func TestPollCompletesAfterApproval(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{"sub":"u-1","name":"Trey","email":"t@example.com","member_type":"pro"}`}
+	fake := &fakeQwen{t: t, idToken: fakeIDToken(t, `{"sub":"u-1","name":"Trey","email":"t@example.com","member_type":"pro"}`)}
 	fake.tokenScript = []tokenAnswer{
 		{status: 400, body: `{"error":"authorization_pending"}`},
 		{status: 0, body: doneGrant},
@@ -188,9 +201,6 @@ func TestPollCompletesAfterApproval(t *testing.T) {
 	if stored, _ := secret.Get("qwen_member_type"); stored != "pro" {
 		t.Errorf("member type = %q, want pro", stored)
 	}
-	if !strings.Contains(fake.lastUserinfoAuth, "at-1") {
-		t.Errorf("userinfo auth = %q, want the at-1 bearer", fake.lastUserinfoAuth)
-	}
 	if !Authenticated() {
 		t.Error("Authenticated = false after a completed login")
 	}
@@ -199,7 +209,7 @@ func TestPollCompletesAfterApproval(t *testing.T) {
 // A slow_down answer keeps the poll waiting rather than failing the login.
 func TestPollSurvivesSlowDown(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{}`}
+	fake := &fakeQwen{t: t}
 	fake.tokenScript = []tokenAnswer{
 		{status: 400, body: `{"error":"slow_down"}`},
 		{status: 0, body: doneGrant},
@@ -223,7 +233,7 @@ func TestPollSurvivesSlowDown(t *testing.T) {
 // A poll that never completes fails with the expired state, not a hang.
 func TestPollExpiresWhenUnapproved(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{}`}
+	fake := &fakeQwen{t: t}
 	fake.tokenScript = []tokenAnswer{
 		{status: 400, body: `{"error":"authorization_pending"}`},
 	}
@@ -251,7 +261,7 @@ func TestPollExpiresWhenUnapproved(t *testing.T) {
 // The device grant's poll body is exactly what the server expects.
 func TestPollSendsTheDeviceGrant(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{}`}
+	fake := &fakeQwen{t: t}
 	fake.tokenScript = []tokenAnswer{{status: 0, body: doneGrant}}
 	server := fake.serve(t)
 
@@ -279,7 +289,7 @@ func TestPollSendsTheDeviceGrant(t *testing.T) {
 // than sitting beside it.
 func TestRefreshRotatesTheTokenSet(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{}`}
+	fake := &fakeQwen{t: t}
 	server := fake.serve(t)
 
 	if err := secret.Set("qwen_refresh_token", "rt-old"); err != nil {
@@ -306,7 +316,7 @@ func TestRefreshRotatesTheTokenSet(t *testing.T) {
 // can never work again.
 func TestRefreshRejectionClearsTheCredential(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{}`, refreshStatus: 401}
+	fake := &fakeQwen{t: t, refreshStatus: 401}
 	server := fake.serve(t)
 
 	if err := secret.Set("qwen_access_token", "at-stale"); err != nil {
@@ -327,7 +337,7 @@ func TestRefreshRejectionClearsTheCredential(t *testing.T) {
 // AccessToken refreshes on expiry rather than returning the stale value.
 func TestAccessTokenRefreshesWhenExpired(t *testing.T) {
 	isolatedStore(t)
-	fake := &fakeQwen{t: t, userinfoBody: `{}`}
+	fake := &fakeQwen{t: t}
 	server := fake.serve(t)
 
 	if err := secret.Set("qwen_access_token", "at-old"); err != nil {
@@ -362,7 +372,7 @@ func TestNotAuthenticatedWithoutTokens(t *testing.T) {
 	}
 }
 
-// The userinfo body is JSON the identity struct actually reads; a mismatch
+// The id token payload is JSON the identity struct actually reads; a mismatch
 // between the field names and the server's would silently store nothing.
 func TestIdentityFieldsMatchTheServerShape(t *testing.T) {
 	var id identity
