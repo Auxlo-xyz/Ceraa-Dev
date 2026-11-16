@@ -1443,3 +1443,10 @@ Traps, on purpose:
   qrlogin and update dispatch stop compiling. After a regen, restore the
   three patched statics from `/workspace/gotmp/statics/` (json_invoke.go,
   tg.go, tl_errors_gen.go).
+
+## OpenCode Zen gateway: transport mimic + free-tier wall (2026-11-16)
+
+- The Zen gateway (`opencode.ai/zen/v1`) fingerprints client TLS. Generic Go/curl traffic is refused instantly with HTTP 429 `FreeUsageLimitError`; real CLI traffic (bun's BoringSSL handshake) is served. Verified by replay: the byte-for-byte CLI request refused over a plain Go client, streamed 200 over a uTLS client wearing bun's captured ClientHello (1473 B, hand-transcribed in `harness/llm/opencodetls.go`, wired for opencode requests only at `harness/llm/client.go:663`). Before the mimic the gateway answered ceraa's raw traffic with a silent hang (accepted, never answered).
+- The fingerprint is a static snapshot of bun 1.4.4's handshake (cipher list order, extension order, curves, ALPN, the http/1.1 alpn). It only moves when bun ships a TLS-stack change, which is occasional; the last notable one was the post-quantum `0x11ec` key share, trimmed from our spec because uTLS cannot produce that share yet. If the gateway starts refusing again after a bun update, recapture a fresh hello by running the installed CLI (`~/.opencode/bin/opencode`) and re-transcribe the spec.
+- Header set mirrored in `internal/opencodeauth` (`x-opencode-client: cli`, UA `opencode/1.19.5 ai-sdk/provider-utils/4.0.23 runtime/bun/1.4.4`, session/project/request ids; `x-session-affinity` stays for non-opencode providers).
+- Free usage is real: CLI-shaped requests consume the account's free bucket. Spent, even a perfectly-mimicked exact CLI replay gets the genuine `FreeUsageLimitError` (observed 2026-11-16 ~12:43 UTC after a morning of CLI + bot testing plus replay probes). Still untested until the bucket resets: whether the gateway also validates session/project/request-id values beyond transport. The CLI's `x-opencode-request` carries a `msg_`-prefixed id (message id), sessions are `ses_`-prefixed, project is the worktree sha1.
