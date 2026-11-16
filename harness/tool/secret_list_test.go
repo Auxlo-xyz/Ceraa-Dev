@@ -29,7 +29,7 @@ func TestListSecretsShowsNamesButNeverValues(t *testing.T) {
 
 	// A user secret, and the credentials Ceraa's own providers hold. The
 	// provider names are the ones that were exposed: no reserved prefix covered
-	// gemini, qoder or workbuddy, so list_secrets used to name them.
+	// gemini or workbuddy, so list_secrets used to name them.
 	const value = "ghp_supersecretvalue"
 	if err := secret.SetUser("GitHub_token", value); err != nil {
 		t.Fatalf("set user secret: %v", err)
@@ -37,7 +37,6 @@ func TestListSecretsShowsNamesButNeverValues(t *testing.T) {
 	for _, name := range []string{
 		"ceraa_minimax_api_key",
 		"gemini_access_token",
-		"qoder_refresh_token",
 		"workbuddy_access_token",
 		"buddy_access_token",
 	} {
@@ -70,7 +69,6 @@ func TestListSecretsShowsNamesButNeverValues(t *testing.T) {
 	for _, name := range []string{
 		"ceraa_minimax_api_key",
 		"gemini_access_token",
-		"qoder_refresh_token",
 		"workbuddy_access_token",
 		"buddy_access_token",
 	} {

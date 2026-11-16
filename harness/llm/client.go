@@ -27,7 +27,7 @@ import (
 
 // shouldRetryStatus reports whether an HTTP status is worth asking again
 // about: a rate limit or a server-side failure, not a bad request. It lived in
-// the Qoder transport before that transport retired; the shared clients
+// a provider transport retired long ago; the shared clients
 // (Code Assist among them) had been reaching into it all along.
 func shouldRetryStatus(status int) bool {
 	return status == http.StatusTooManyRequests || status >= 500
