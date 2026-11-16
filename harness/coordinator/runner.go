@@ -696,6 +696,8 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// turn passes through, including turns after compaction and goal continuations,
 	// so a cap placed at the call site would miss them.
 	soft, yieldAt, hardAt := r.budgetPoints()
+	pacing := newRunPacing(accounting, r.cfg.GoalDir)
+	thrash := newThrashTracker()
 	budgetWarned, budgetYielded := false, false
 	goalContinuations := 0
 	// toolCalls counts the calls that actually ran, not the turns that carried
@@ -810,17 +812,12 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if forceFinalResponse {
 			requestToolChoice = "none"
 		}
-		request := llm.StreamRequest{
-			Messages:        r.messages(sess, toolDefs),
-			Tools:           toolDefs,
-			Reason:          r.cfg.Reasoning,
-			MaxTokens:       r.cfg.MaxOutputTokens,
-			ToolChoice:      requestToolChoice,
-			PromptCacheKey:  sessionPromptCacheKey(modelConfig, r.cfg.SessionID),
-			SystemCacheSeam: r.systemCacheSeam(),
-			SessionID:       r.cfg.SessionID,
-		}
-		if len(sess.Messages) > 1 && !hasConversationTurn(request.Messages) {
+		baseMessages := r.messages(sess, toolDefs)
+		// The empty-history guard reads the request the run would have sent,
+		// before the ephemeral pacing footer is appended: the footer is a user
+		// turn by shape but carries no conversation, and must not make an
+		// otherwise empty request pass this check.
+		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
 			// only the system prompt. Sending that
 			// would be forwarded as an empty messages array and refused by the
@@ -830,6 +827,23 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// the owner can act on.
 			runErr := fmt.Errorf("context window exhausted: the system prompt and tool catalogue leave no room for a conversation turn; start a new chat or fold this one")
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, runErr)
+		}
+		// The pacing footer rides the very end of the request as its own
+		// ephemeral turn: appended after the cached prefix, never written to
+		// the session, so a moving clock costs nothing but its own suffix.
+		requestMessages := baseMessages
+		if footer := pacing.footer(soft); footer != "" {
+			requestMessages = append(requestMessages, llm.Item{Kind: "text", Role: llm.RoleUser, Text: footer})
+		}
+		request := llm.StreamRequest{
+			Messages:        requestMessages,
+			Tools:           toolDefs,
+			Reason:          r.cfg.Reasoning,
+			MaxTokens:       r.cfg.MaxOutputTokens,
+			ToolChoice:      requestToolChoice,
+			PromptCacheKey:  sessionPromptCacheKey(modelConfig, r.cfg.SessionID),
+			SystemCacheSeam: r.systemCacheSeam(),
+			SessionID:       r.cfg.SessionID,
 		}
 		breakdown := llm.EstimateTokenBreakdownFor(request.Messages, request.Tools, r.replaysReasoning())
 		countRequestBeforeUse(&runBreakdown, breakdown)
@@ -1202,7 +1216,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// than to the result itself: it is the count crossing the line
 				// that makes the task multi-step, and this is the result the
 				// model reads next.
-				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls)
+				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID))
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
@@ -2190,17 +2204,23 @@ func (r *Runner) noteFileMutation(sess *sessionstore.Session, result operation.R
 	if result.Status != operation.StatusCompleted {
 		return
 	}
+	if path := r.editedPath(sess, result.OpID); path != "" {
+		r.cfg.OnFileMutated(path)
+	}
+}
+
+// editedPath returns the file path a completed call mutated, or "" when the
+// call did not touch a file. The same lookup noteFileMutation makes; the
+// thrash tracker needs it too, to count repeated edits of one file.
+func (r *Runner) editedPath(sess *sessionstore.Session, opID string) string {
 	for _, op := range sess.Operations {
-		if op.ID != result.OpID || !fileMutatingSpecs[op.SpecType] {
+		if op.ID != opID || !fileMutatingSpecs[op.SpecType] {
 			continue
 		}
 		path, _ := op.SpecArgs["path"].(string)
-		if strings.TrimSpace(path) == "" {
-			return
-		}
-		r.cfg.OnFileMutated(path)
-		return
+		return strings.TrimSpace(path)
 	}
+	return ""
 }
 
 func (r *Runner) notifyToolDone(sess *sessionstore.Session, result operation.ResultEvent) {

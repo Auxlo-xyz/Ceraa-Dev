@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"ceraa/harness/goal"
 	"ceraa/harness/operation"
@@ -71,9 +72,12 @@ func (t *UpdateGoalTool) Schema() map[string]any {
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"content":  map[string]any{"type": "string"},
-						"status":   map[string]any{"type": "string", "enum": []string{goal.TodoPending, goal.TodoInProgress, goal.TodoCompleted, goal.TodoCancelled}},
-						"priority": map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
+						"content":         map[string]any{"type": "string"},
+						"status":          map[string]any{"type": "string", "enum": []string{goal.TodoPending, goal.TodoInProgress, goal.TodoCompleted, goal.TodoCancelled}},
+						"priority":        map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
+						"critical_path":   map[string]any{"type": "boolean", "description": "True when the rest of the plan waits on this item."},
+						"blocked_by":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Other plan items this one waits on."},
+						"timebox_minutes": map[string]any{"type": "integer", "minimum": 0, "description": "Minutes this item should take at most."},
 					},
 					"required": []string{"content", "status", "priority"},
 				},
@@ -96,6 +100,20 @@ func (t *UpdateGoalTool) Schema() map[string]any {
 					"required": []string{"choice"},
 				},
 			},
+			"deadline": map[string]any{
+				"type":        "string",
+				"format":      "date-time",
+				"description": "RFC3339 date-time the goal must land by. Empty clears it.",
+			},
+			"target_end_at": map[string]any{
+				"type":        "string",
+				"format":      "date-time",
+				"description": "RFC3339 date-time the run should stop working the goal. Empty clears it.",
+			},
+			"run_budget_duration": map[string]any{
+				"type":        "string",
+				"description": "Wall-clock budget for a run against this goal, like 15m. Empty clears it.",
+			},
 		},
 	}
 }
@@ -104,11 +122,14 @@ func (t *UpdateGoalTool) Translate(args map[string]any) (operation.Spec, error) 
 	todos, hasTodos := args["todos"]
 	invariants, hasInvariants := args["invariants"]
 	decisions, hasDecisions := args["decisions"]
+	_, hasDeadline := args["deadline"]
+	_, hasTargetEnd := args["target_end_at"]
+	_, hasRunBudget := args["run_budget_duration"]
 	// A plan-only update is the common call now that the plan lives here, so
 	// status cannot stay required. Requiring one field still rules out a call
 	// that would change nothing and answer with a silent success.
-	if status == "" && !hasTodos && !hasInvariants && !hasDecisions {
-		return operation.Spec{}, fmt.Errorf("status, todos, invariants or decisions is required")
+	if status == "" && !hasTodos && !hasInvariants && !hasDecisions && !hasDeadline && !hasTargetEnd && !hasRunBudget {
+		return operation.Spec{}, fmt.Errorf("status, todos, invariants, decisions, deadline, target_end_at or run_budget_duration is required")
 	}
 	spec := operation.Spec{Type: "update_goal", Args: map[string]any{"status": status, "reason": args["reason"]}}
 	if hasTodos {
@@ -119,6 +140,11 @@ func (t *UpdateGoalTool) Translate(args map[string]any) (operation.Spec, error) 
 	}
 	if hasDecisions {
 		spec.Args["decisions"] = decisions
+	}
+	for _, field := range []string{"deadline", "target_end_at", "run_budget_duration"} {
+		if raw, ok := args[field].(string); ok {
+			spec.Args[field] = raw
+		}
 	}
 	return spec, nil
 }
@@ -237,6 +263,29 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 			}
 			current.Decisions = decisions
 		}
+		if raw, ok := spec.Args["deadline"].(string); ok {
+			at, err := parseGoalTime("deadline", raw)
+			if err != nil {
+				return "", err
+			}
+			current.Deadline = at
+		}
+		if raw, ok := spec.Args["target_end_at"].(string); ok {
+			at, err := parseGoalTime("target_end_at", raw)
+			if err != nil {
+				return "", err
+			}
+			current.TargetEndAt = at
+		}
+		if raw, ok := spec.Args["run_budget_duration"].(string); ok {
+			if strings.TrimSpace(raw) == "" {
+				current.RunBudgetDuration = 0
+			} else if d, perr := time.ParseDuration(raw); perr == nil {
+				current.RunBudgetDuration = d
+			} else {
+				return "", fmt.Errorf("run_budget_duration: %w", perr)
+			}
+		}
 		saved, err := store.Save(goal.GlobalKey, current)
 		if err != nil {
 			return "", err
@@ -245,6 +294,20 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown goal action")
 	}
+}
+
+// parseGoalTime reads one of the goal's optional date-time fields. An empty
+// value clears the field; anything else must parse as RFC3339, because a
+// silently ignored deadline is worse than a refused update.
+func parseGoalTime(field, raw string) (*time.Time, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	at, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", field, err)
+	}
+	return &at, nil
 }
 
 func encodeGoal(value goal.Goal) string {
