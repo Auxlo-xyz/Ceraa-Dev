@@ -1492,97 +1492,7 @@ plain read outside the registration window, and the ordering that mattered is no
 covered by a deterministic test rather than by instrumentation. If it is wanted,
 it belongs on a quiet host, not alongside the thing it is meant to protect.
 
-## 24. A vendor's signed API is a reverse-engineering project wearing a library's clothes
-
-Adding Qoder as a subscription provider started as ordinary auth work and turned
-into the largest single investigation in this file. The auth half completed. The
-inference half is blocked, and the blocker is worth writing down precisely so
-nobody re-derives it.
-
-**What works.** The device-authorization flow is fully proven. Login is a browser
-approval at `https://qoder.com/device/selectAccounts` carrying a PKCE
-`S256` challenge, and the CLI polls `GET /api/v1/deviceToken/poll`. Pending is
-HTTP `404`, not `202` or a JSON body, which is the detail that makes a naive
-client think it failed. Success returns a string `token` in a JSON object. A
-refresh token is issued and stored. `GET /api/v1/userinfo` accepts the bearer and
-returns the account. The client id `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb` is the
-one a working approval presents; the other id in the bundle does not complete a
-login. This is all in `internal/qoderauth` and gated behind `CERAA_LIVE_QODER=1`
-so it never runs in CI.
-
-`CERAA_PROBE_HOME` overrides the test's credential store, so a token obtained for
-a probe survives the test process. Without it the store is a `t.TempDir()` that
-vanishes, and every probe needed a fresh browser approval. The default stays a
-temp dir: a real token must never land in the working tree by accident.
-
-**What does not work.** Inference needs a request signature, and a valid bearer is
-not sufficient. A direct `POST` to
-`/algo/api/v2/service/pro/sse/agent_chat_generation` with a good token, the right
-headers and a body the server parses returns:
-
-    200 text/event-stream
-    data: {"code":"101","message":"Signature invalid"}
-
-The `200` is the SSE channel opening. The `101` is the actual answer. A signature
-is computed per request and the key is compiled into a WebAssembly module.
-
-**The signature is not optional and not per-auth-method.** The request builder
-attaches `.withSignature("auth")` independently of which bearer kind is in play,
-and every `endpoint("inference")` and `endpoint("openapi")` call carries it:
-`models.list`, `webSearch.search`, `chatLike`, `inference.queue.*`,
-`inference.videos.*`, BYOK `check`. There is a second auth type, `.withSignature("sign")`,
-used by `getRegionEndpointsV3` and `codeStatistics.track`, and an unsigned
-`withRawBearerToken()` on `getRegionEndpointsV5`. So the signer is on
-essentially every real call, and swapping a device token for a PAT or a
-service-account key would not avoid it. The bearer kinds are handled separately in
-`applyBearer`; the signature is a different mechanism entirely.
-
-**Where the key lives.** The signer is `qoder_auth_wasm_bg.wasm`, a Rust/wbindgen
-module. Its exports name the roles: `QoderContext` (with
-`qodercontext_prepareRequest`), `ProfileEncryptor`, `credential_storage_encrypt`,
-`credential_storage_decrypt`, `build_httpdns_url`. It is called as
-`signer({endpoint, path, method, authType, body, headers})` and returns
-`{url, headers, body}`, so it rewrites the request rather than only adding a
-header. The signer receives **no key**: `authType` is `"auth"` or `"sign"` and
-nothing else. The key is therefore compiled into the module, which means it
-cannot be recovered black-box from request and response pairs. A black-box
-approach fails here in a way that is not obvious until you try it.
-
-**The same finding, elsewhere in the bundle, is a decoy.** A plain-JS
-`AuthManager.generateSignature` does exist and is exactly
-`HMAC-SHA256(hexDecode(key), message) -> hex`, next to an Aliyun HTTPDNS client
-with a 300000 ms signature expiry. It is the HTTPDNS signature, not the request
-auth. Reading it as the request signer is a dead end that reads as progress.
-
-**Why the module could not be extracted.** `qodercli` is a Bun standalone
-executable. The only raw `\0asm` magic in its 180 MB is the `photon` image
-library, which is not the signer. None of the 3864 zstd blobs is a wasm module
-either. The module is stored in Bun's asset format with a per-file encoding that
-was not decoded. Memory capture, which is the obvious alternative, fails because
-the decompressed module exists for a few milliseconds before compile and GC: a
-partial 10347-byte module was caught once, with its code section unwritten, and
-the complete one was never caught across roughly fifteen attempts over an idle
-TUI, a streaming request and a tight poll at the load moment.
-
-The honest position: extracting the module is a multi-day reverse-engineering
-project on its own, before any crypto work begins. It is the only remaining
-blocker for Qoder inference, and it has not been started properly.
-
-**The pragmatic alternative exists and was not taken.** Qoder fronts models that
-are available first-party with an ordinary API key: Qwen from DashScope, Kimi from
-Moonshot, GLM from z.ai, DeepSeek from its own API. Route A, shelling out to the
-official `qodercli`, also works today with no reverse engineering. Neither was
-adopted, because the owner asked for the direct integration. That is a decision
-to revisit, not a dead end, and it is recorded here so the next person does not
-mistake this section for "Qoder is impossible".
-
-**What was committed anyway.** The auth package, the seventeen-model list read
-from `qodercli --list-models` (which includes routing aliases such as `Auto`, not
-just model names), and the probe support. The provider is registered and
-resolvable; only the signed transport is missing. The 403 is the only thing
-between the current state and a working Qoder call.
-
-## 25. A CLI is a second front end, not a second agent
+## 24. A CLI is a second front end, not a second agent
 
 `ceraa` could take a prompt and print a reply. It could not hold a conversation,
 because `internal/agent.Run` built a runner, ran one turn and exited, and its
@@ -1627,7 +1537,7 @@ so `/help` fell through to the unknown-command branch and told the user to try
 printed `(current)`. Both are the kind of thing a code review misses and a
 typed command finds.
 
-## 26. The mascot is drawn in the foreground, and getting that wrong looked like incompetence
+## 25. The mascot is drawn in the foreground, and getting that wrong looked like incompetence
 
 The CLI banner needed the mascot from `mascot.PNG`. The first attempt was a
 generic rounded face with two dot eyes and a straight mouth, drawn by eye. It
@@ -1677,7 +1587,7 @@ because the host has no root for `apt`. That is what rendered and reviewed these
 drawings; four rounds of visual review caught a blank cell, merged eyes, the
 byte-count bug and a genuinely over-wide variant.
 
-## 27. A binary distribution is a file download, and packaging is a product surface
+## 26. A binary distribution is a file download, and packaging is a product surface
 
 The source repo is private. Someone wanted to try Ceraa anyway.
 
@@ -1726,7 +1636,7 @@ cost it again:
     GH_TOKEN=$(gh auth token --user emperormk01) \
       git -c credential.helper='!gh auth git-credential' push origin main
 
-## 28. A version that never moves is worse than no version
+## 27. A version that never moves is worse than no version
 
 `ceraa version` printed `0.1.0` for v0.1.1, and would have printed it for every
 release after. `internal/build.Version` was a `const`, and the release build
@@ -1755,7 +1665,7 @@ A wrong constant, a prompt that silently degrades, a signature that returns
 `200` with `101` inside it. Each of those has a test now that asserts the
 agreement rather than the presence of a value.
 
-## 29. A Mini App that could not open, and a hostname that would not stay put
+## 28. A Mini App that could not open, and a hostname that would not stay put
 
 The Mini App existed and worked in every test. It could not be opened, because
 Telegram hands it a credential the page was not looking in, and once that was
@@ -1956,7 +1866,7 @@ builds. Embedding the HTML would have satisfied one of those and broken the othe
 **Repairing the button from the chat.** Asking the user to re-run `/web` whenever
 the tunnel moved was simpler, and it is the failure this whole section is about.
 
-## 30. One message per thought, per tool call, and per answer fragment
+## 29. One message per thought, per tool call, and per answer fragment
 
 The renderer shipped one message per run. The thought rode in front of the answer
 inside it, every tool call was a line in a list inside that, and the list was
@@ -2044,7 +1954,7 @@ fix.
 message. One message per call is what the reader asked for and what the entry-index
 mapping gives.
 
-## 31. The correct credential, overridden by the wrong one
+## 30. The correct credential, overridden by the wrong one
 
 OpenCode answered `401 ... Invalid credential` on every Telegram request, while the
 same 67-character key succeeded in a direct request built by the same transport,

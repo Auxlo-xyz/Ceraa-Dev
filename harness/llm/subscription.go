@@ -23,7 +23,7 @@ const HermesSubscription = "hermes"
 // authenticated user back to the provider picker.
 func IsSubscription(subscription string) bool {
 	switch subscription {
-	case HermesSubscription, CodexSubscription, XAISubscription, MiniMaxSubscription, ClineSubscription, QwenSubscription, OpenCodeSubscription, DeepSeekSubscription, ClaudeSubscription, GeminiSubscription, WorkBuddySubscription:
+	case HermesSubscription, CodexSubscription, XAISubscription, MiniMaxSubscription, ClineSubscription, OpenCodeSubscription, DeepSeekSubscription, ClaudeSubscription, GeminiSubscription, WorkBuddySubscription:
 		return true
 	default:
 		return false
@@ -206,10 +206,6 @@ var OpenCodeModels = []string{
 	"kimi-k2.7-code",
 	"kimi-k2.6",
 	"kimi-k2.5",
-	"qwen3.8-flash",
-	"qwen3.6-plus",
-	"qwen3.5-plus",
-	"qwen3.8-max",
 	"jev-1.13",
 }
 
@@ -830,8 +826,6 @@ func BakedSubscriptionModels(subscription string) []string {
 			out = append(out, model.ID)
 		}
 		return out
-	case QwenSubscription:
-		return append([]string(nil), QwenModels...)
 	case GeminiSubscription:
 		return append([]string(nil), GeminiCodeAssistModels...)
 	case WorkBuddySubscription:
@@ -878,8 +872,6 @@ func DefaultModelFor(subscription string) string {
 		return DefaultClineModel
 	case OpenCodeSubscription:
 		return DefaultOpenCodeModel
-	case QwenSubscription:
-		return DefaultQwenModel
 	case GeminiSubscription:
 		return DefaultGeminiCodeAssistModel
 	case WorkBuddySubscription:

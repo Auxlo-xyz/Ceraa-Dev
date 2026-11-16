@@ -40,7 +40,6 @@ import (
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/prompt"
-	"ceraa/internal/qwenauth"
 	"ceraa/internal/secret"
 	"ceraa/internal/subagent"
 	"ceraa/internal/xaiauth"
@@ -766,18 +765,6 @@ func providerModelResolver(provider config.LLMProvider, sessionID string) func(c
 			model.ExtraHeadersFunc = func(string) map[string]string {
 				return llm.WorkBuddyConversationHeaders()
 			}
-			return model, nil
-		case "qwen":
-			// The subscription endpoint is OpenAI-compatible and takes the
-			// OAuth access token as a plain bearer, so the resolver hands the
-			// transport a fresh token each attempt; an expired one refreshes
-			// inside AccessToken rather than at the transport.
-			token, err := qwenauth.AccessToken(ctx)
-			if err != nil {
-				return llm.ProviderConfig{}, fmt.Errorf("Qwen account is not signed in: sign in from the provider menu first")
-			}
-			model.BaseURL = firstNonEmptyStr(provider.URL, llm.QwenBaseURL)
-			model.APIKey = token
 			return model, nil
 		case "hermes":
 			store := hermesauth.NewStore()

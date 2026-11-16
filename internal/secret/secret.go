@@ -304,12 +304,10 @@ func Get(name string) (string, error) {
 var internalPrefixes = []string{
 	"ceraa_",
 	// The OAuth providers whose credentials do not ride the ceraa_ namespace.
-	// Each of these was a live exposure until it was named here: gemini_,
-	// qoder_ and workbuddy_ were readable through list_secrets, which is the
+	// Each of these was a live exposure until it was named here: gemini_ and
+	// workbuddy_ were readable through list_secrets, which is the
 	// reason writes are internal by default now.
 	"gemini_",
-	"qoder_",
-	"qwen_",
 	"workbuddy_",
 	"buddy_",
 	// Provider onboarding writes this name (internal/telegram/commands.go), and the
