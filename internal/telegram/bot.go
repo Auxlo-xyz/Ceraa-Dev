@@ -28,7 +28,7 @@ import (
 	"ceraa/internal/paths"
 	"ceraa/internal/procfile"
 	"ceraa/internal/provision"
-	"ceraa/internal/qoderauth"
+	"ceraa/internal/qwenauth"
 	"ceraa/internal/secret"
 	"ceraa/internal/sessiondb"
 	"ceraa/internal/telegram/keyboard"
@@ -2780,110 +2780,110 @@ func activateDeepSeekProvider(token string, chatID int64) {
 	deepseekNotify(token, chatID, "✅ DeepSeek provider activated with model "+model+". Send a task to use it.", nil)
 }
 
-// selectQoderProvider is the Qoder entry point, mirroring the other
+// selectQwenProvider is the Qwen entry point, mirroring the other
 // subscription providers.
 //
 // A stored credential switches provider immediately; otherwise a device login
-// starts. Reaching Qoder from the provider menu asks to use it, so the flow is
+// starts. Reaching Qwen from the provider menu asks to use it, so the flow is
 // tracked with activate set and the background poll switches provider on its
 // own once the approval lands.
-func selectQoderProvider(token string, chatID int64) {
-	qoderEntryPoint(token, chatID)
+func selectQwenProvider(token string, chatID int64) {
+	qwenEntryPoint(token, chatID)
 }
 
-// qoderEntryPoint is the real entry point, indirected so a test can assert the
-// provider menu routes provider:qoder here without starting a device login
+// qwenEntryPoint is the real entry point, indirected so a test can assert the
+// provider menu routes provider:qwen here without starting a device login
 // against the live service.
-var qoderEntryPoint = func(token string, chatID int64) {
-	signedIn := qoderauth.Authenticated()
-	logger.Info("qoder entry: signed_in=" + strconv.FormatBool(signedIn) +
+var qwenEntryPoint = func(token string, chatID int64) {
+	signedIn := qwenauth.Authenticated()
+	logger.Info("qwen entry: signed_in=" + strconv.FormatBool(signedIn) +
 		" active_before=" + defaultState.provider())
 	if signedIn {
-		activateQoderProvider(token, chatID)
+		activateQwenProvider(token, chatID)
 		return
 	}
-	startQoderLogin(token, chatID)
+	startQwenLogin(token, chatID)
 }
 
-// startQoderLogin begins a device login, whether or not a credential exists.
-// Reachable from provider:qoder when signed out and from the explicit
+// startQwenLogin begins a device login, whether or not a credential exists.
+// Reachable from provider:qwen when signed out and from the explicit
 // "Sign in again" route, for the same reason the other providers split those
 // routes: silently re-activating on "sign in again" would make
 // re-authentication unreachable.
-func startQoderLogin(token string, chatID int64) {
+func startQwenLogin(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
-	mgr, flow, err := qoderBeginLogin()
+	mgr, flow, err := qwenBeginLogin()
 	if err != nil {
-		qoderNotify(token, chatID, "Failed to start Qoder login: "+err.Error(), nil)
+		qwenNotify(token, chatID, "Failed to start Qwen login: "+err.Error(), nil)
 		return
 	}
 	snapshot := flow.Snapshot()
-	trackQoderFlow(snapshot.FlowID, chatID, true, activeAtStart)
+	trackQwenFlow(snapshot.FlowID, chatID, true, activeAtStart)
 	// Resolved on the caller's goroutine before the poll starts. A test swaps
-	// qoderPollLogin and restores it on cleanup; reading the variable inside the
+	// qwenPollLogin and restores it on cleanup; reading the variable inside the
 	// goroutine raced that restore.
-	poll := qoderPollLogin
+	poll := qwenPollLogin
 	go func() {
 		if err := poll(mgr, flow); err != nil {
-			deliverQoderTerminal(token, snapshot.FlowID, false, err.Error())
+			deliverQwenTerminal(token, snapshot.FlowID, false, err.Error())
 			return
 		}
-		deliverQoderTerminal(token, snapshot.FlowID, true, "")
+		deliverQwenTerminal(token, snapshot.FlowID, true, "")
 	}()
-	qoderNotify(token, chatID,
-		"Sign in to Qoder to use it. Open the link, approve, and Ceraa will switch to Qoder on its own — no need to press Check. The approval expires in 5 minutes.\n\n"+
-			"🔐 Qoder Device Login\n\n1. Open: "+snapshot.AuthURL+"\n2. Approve in the browser, then it activates by itself",
+	qwenNotify(token, chatID,
+		"Sign in to Qwen to use it. Open the link, approve, and Ceraa will switch to Qwen on its own — no need to press Check. The approval expires in 5 minutes.\n\n"+
+			"🔐 Qwen Device Login\n\n1. Open: "+snapshot.AuthURL+"\n2. Approve in the browser, then it activates by itself",
 		map[string]any{"inline_keyboard": [][]map[string]string{
 			{{"text": "Open Authorization URL", "url": snapshot.AuthURL}},
 		}})
 }
 
-// qoderModelForAccount picks the model to activate.
+// qwenModelForAccount picks the model to activate.
 //
 // Reuses the active model only when it is one the subscription serves, so a
 // model left over from another provider cannot produce a profile the endpoint
 // rejects.
-func qoderModelForAccount() string {
+func qwenModelForAccount() string {
 	current, _ := defaultState.values()
-	if llm.IsSubscriptionModel(llm.QoderSubscription, current) {
+	if llm.IsSubscriptionModel(llm.QwenSubscription, current) {
 		return current
 	}
-	return llm.DefaultQoderModel
+	return llm.DefaultQwenModel
 }
 
-// activateQoderProvider saves the Qoder profile and makes it active.
+// activateQwenProvider saves the Qwen profile and makes it active.
 //
 // The model is always chosen, never inherited: a model left over from another
 // provider cannot produce a profile the endpoint rejects, and guardModel is
 // what enforces that rather than trust.
-func activateQoderProvider(token string, chatID int64) {
-	model, err := guardModel("qoder", qoderModelForAccount())
+func activateQwenProvider(token string, chatID int64) {
+	model, err := guardModel("qwen", qwenModelForAccount())
 	if err != nil {
-		logger.Warn("Qoder activate: " + err.Error())
-		qoderNotify(token, chatID, "Qoder activation failed: "+err.Error(), nil)
+		logger.Warn("Qwen activate: " + err.Error())
+		qwenNotify(token, chatID, "Qwen activation failed: "+err.Error(), nil)
 		return
 	}
 	// The profile URL is for display: the transport signs against the encrypted
 	// host regardless, which is the same host.
 	profile := config.ProviderProfile{
-		URL:             llm.QoderBaseURL,
+		URL:             llm.QwenBaseURL,
 		Model:           model,
 		MaxOutputTokens: 8192,
 		PromptCacheMode: "auto",
-		Subscription:    llm.QoderSubscription,
+		Subscription:    llm.QwenSubscription,
 	}
-	if err := defaultState.setProviderProfile("qoder", profile); err != nil {
-		logger.Warn("qoder activate: profile save failed: " + err.Error())
-		qoderNotify(token, chatID, "Qoder profile save failed: "+err.Error(), nil)
+	if err := defaultState.setProviderProfile("qwen", profile); err != nil {
+		logger.Warn("qwen activate: profile save failed: " + err.Error())
+		qwenNotify(token, chatID, "Qwen profile save failed: "+err.Error(), nil)
 		return
 	}
-	if err := defaultState.setProvider("qoder"); err != nil {
-		logger.Warn("qoder activate: provider set failed: " + err.Error())
-		qoderNotify(token, chatID, "Qoder provider activation failed: "+err.Error(), nil)
+	if err := defaultState.setProvider("qwen"); err != nil {
+		logger.Warn("qwen activate: provider set failed: " + err.Error())
+		qwenNotify(token, chatID, "Qwen provider activation failed: "+err.Error(), nil)
 		return
 	}
-	logger.Info("qoder activate: provider=" + defaultState.provider() + " model=" + model)
-	qoderNotify(token, chatID, "✅ Qoder provider activated with model "+model+". Send a task to use it.", nil)
+	logger.Info("qwen activate: provider=" + defaultState.provider() + " model=" + model)
+	qwenNotify(token, chatID, "✅ Qwen provider activated with model "+model+". Send a task to use it.", nil)
 }
 
 // selectGeminiProvider is the Gemini entry point, mirroring the other
@@ -3771,8 +3771,8 @@ func subscriptionMarkerFor(providerID string) string {
 		return llm.OpenCodeSubscription
 	case "deepseek":
 		return llm.DeepSeekSubscription
-	case "qoder":
-		return llm.QoderSubscription
+	case "qwen":
+		return llm.QwenSubscription
 	case "gemini":
 		return llm.GeminiSubscription
 	case "workbuddy":

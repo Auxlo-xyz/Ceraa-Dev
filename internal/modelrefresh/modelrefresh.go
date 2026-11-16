@@ -10,7 +10,7 @@
 // never offers less than what shipped with the binary.
 //
 // Only the providers with a real models endpoint register a fetcher. Codex,
-// Hermes, Qoder, Gemini and WorkBuddy serve no models list on the endpoints
+// Hermes, Qwen, Gemini and WorkBuddy serve no models list on the endpoints
 // their transports use, so their baked lists stay authoritative; when one of
 // them publishes a models path, adding it is one Fetcher entry.
 //
