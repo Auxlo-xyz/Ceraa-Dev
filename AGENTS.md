@@ -745,21 +745,6 @@ at finding and bad at validating, so they used non-AI code for the second half.
 
 ## Providers
 
-- Qwen OAuth (internal/qwenauth) talks to the real Qwen Code device flow on
-  `chat.qwen.ai`: device at /api/v1/oauth2/device/code, token at
-  /api/v1/oauth2/token, client id f0304373b74a44d2b584a3fb70ca9e56. Do not move
-  the base host without a live proof: `auth.qwen.ai` 502s with an HTML page, and
-  commit fddefd40 fixed the paths and client id but left the base host wrong
-  until f17e3a42 moved it to chat.qwen.ai, so a "fix endpoints" commit title is
-  not evidence the host was also fixed.
-- Qwen's edge (an Aliyun web shield) lets /device/code through and 405-blocks
-  /oauth2/token for non-browser clients on datacenter networks: the answer is an
-  HTML block page regardless of headers, TLS fingerprint, cookies, request body
-  or host (auth.qwen.ai and api.qwen.ai included). The poll treats that as a
-  transient refusal and retries a few cadence ticks before failing with a clean
-  message. A login that must complete from a blocked network needs a relay in
-  front of the token endpoint; testing the same login from a residential client
-  tells you which side the block is on.
 - Prefer a provider's native API over its OpenAI-compatibility shim. The shim
   carries provider-specific fields in places the OpenAI schema does not define,
   and every workaround for that is a guess about how a shim translates them.

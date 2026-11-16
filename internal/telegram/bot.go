@@ -28,7 +28,6 @@ import (
 	"ceraa/internal/paths"
 	"ceraa/internal/procfile"
 	"ceraa/internal/provision"
-	"ceraa/internal/qwenauth"
 	"ceraa/internal/secret"
 	"ceraa/internal/sessiondb"
 	"ceraa/internal/telegram/keyboard"
@@ -2780,112 +2779,6 @@ func activateDeepSeekProvider(token string, chatID int64) {
 	deepseekNotify(token, chatID, "✅ DeepSeek provider activated with model "+model+". Send a task to use it.", nil)
 }
 
-// selectQwenProvider is the Qwen entry point, mirroring the other
-// subscription providers.
-//
-// A stored credential switches provider immediately; otherwise a device login
-// starts. Reaching Qwen from the provider menu asks to use it, so the flow is
-// tracked with activate set and the background poll switches provider on its
-// own once the approval lands.
-func selectQwenProvider(token string, chatID int64) {
-	qwenEntryPoint(token, chatID)
-}
-
-// qwenEntryPoint is the real entry point, indirected so a test can assert the
-// provider menu routes provider:qwen here without starting a device login
-// against the live service.
-var qwenEntryPoint = func(token string, chatID int64) {
-	signedIn := qwenauth.Authenticated()
-	logger.Info("qwen entry: signed_in=" + strconv.FormatBool(signedIn) +
-		" active_before=" + defaultState.provider())
-	if signedIn {
-		activateQwenProvider(token, chatID)
-		return
-	}
-	startQwenLogin(token, chatID)
-}
-
-// startQwenLogin begins a device login, whether or not a credential exists.
-// Reachable from provider:qwen when signed out and from the explicit
-// "Sign in again" route, for the same reason the other providers split those
-// routes: silently re-activating on "sign in again" would make
-// re-authentication unreachable.
-func startQwenLogin(token string, chatID int64) {
-	activeAtStart := defaultState.provider()
-	mgr, flow, err := qwenBeginLogin()
-	if err != nil {
-		qwenNotify(token, chatID, "Failed to start Qwen login: "+err.Error(), nil)
-		return
-	}
-	snapshot := flow.Snapshot()
-	trackQwenFlow(snapshot.FlowID, chatID, true, activeAtStart)
-	// Resolved on the caller's goroutine before the poll starts. A test swaps
-	// qwenPollLogin and restores it on cleanup; reading the variable inside the
-	// goroutine raced that restore.
-	poll := qwenPollLogin
-	go func() {
-		if err := poll(mgr, flow); err != nil {
-			deliverQwenTerminal(token, snapshot.FlowID, false, err.Error())
-			return
-		}
-		deliverQwenTerminal(token, snapshot.FlowID, true, "")
-	}()
-	qwenNotify(token, chatID,
-		"Sign in to Qwen to use it. Open the link, approve, and Ceraa will switch to Qwen on its own — no need to press Check. The approval expires in 5 minutes.\n\n"+
-			"🔐 Qwen Device Login\n\n1. Open: "+snapshot.AuthURL+"\n2. Approve in the browser, then it activates by itself",
-		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Open Authorization URL", "url": snapshot.AuthURL}},
-		}})
-}
-
-// qwenModelForAccount picks the model to activate.
-//
-// Reuses the active model only when it is one the subscription serves, so a
-// model left over from another provider cannot produce a profile the endpoint
-// rejects.
-func qwenModelForAccount() string {
-	current, _ := defaultState.values()
-	if llm.IsSubscriptionModel(llm.QwenSubscription, current) {
-		return current
-	}
-	return llm.DefaultQwenModel
-}
-
-// activateQwenProvider saves the Qwen profile and makes it active.
-//
-// The model is always chosen, never inherited: a model left over from another
-// provider cannot produce a profile the endpoint rejects, and guardModel is
-// what enforces that rather than trust.
-func activateQwenProvider(token string, chatID int64) {
-	model, err := guardModel("qwen", qwenModelForAccount())
-	if err != nil {
-		logger.Warn("Qwen activate: " + err.Error())
-		qwenNotify(token, chatID, "Qwen activation failed: "+err.Error(), nil)
-		return
-	}
-	// The profile URL is for display: the transport signs against the encrypted
-	// host regardless, which is the same host.
-	profile := config.ProviderProfile{
-		URL:             llm.QwenBaseURL,
-		Model:           model,
-		MaxOutputTokens: 8192,
-		PromptCacheMode: "auto",
-		Subscription:    llm.QwenSubscription,
-	}
-	if err := defaultState.setProviderProfile("qwen", profile); err != nil {
-		logger.Warn("qwen activate: profile save failed: " + err.Error())
-		qwenNotify(token, chatID, "Qwen profile save failed: "+err.Error(), nil)
-		return
-	}
-	if err := defaultState.setProvider("qwen"); err != nil {
-		logger.Warn("qwen activate: provider set failed: " + err.Error())
-		qwenNotify(token, chatID, "Qwen provider activation failed: "+err.Error(), nil)
-		return
-	}
-	logger.Info("qwen activate: provider=" + defaultState.provider() + " model=" + model)
-	qwenNotify(token, chatID, "✅ Qwen provider activated with model "+model+". Send a task to use it.", nil)
-}
-
 // selectGeminiProvider is the Gemini entry point, mirroring the other
 // subscription providers.
 //
@@ -3771,8 +3664,6 @@ func subscriptionMarkerFor(providerID string) string {
 		return llm.OpenCodeSubscription
 	case "deepseek":
 		return llm.DeepSeekSubscription
-	case "qwen":
-		return llm.QwenSubscription
 	case "gemini":
 		return llm.GeminiSubscription
 	case "workbuddy":

@@ -24,7 +24,7 @@ import (
 var visionFamilies = []string{
 	"gemini", "gemma", "gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "o3", "o4",
 	"claude-3", "claude-4", "claude-sonnet", "claude-opus", "claude-haiku",
-	"llama-3.2-vision", "llama-4", "pixtral", "qwen-vl", "qwen2-vl",
+	"llama-3.2-vision", "llama-4", "pixtral",
 	"internvl", "mistral-small", "ministral", "phi-3", "phi-4",
 	"grok-2-vision", "grok-vision", "deepseek-vl", "nova-lite", "nova-pro",
 }
