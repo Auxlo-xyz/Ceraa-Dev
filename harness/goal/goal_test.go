@@ -1,6 +1,10 @@
 package goal
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestGoalStoreLifecycle(t *testing.T) {
 	store, err := New(t.TempDir())
@@ -55,8 +59,8 @@ func TestGoalCarriesAPlan(t *testing.T) {
 	if Render(nil) != "No items." {
 		t.Fatalf("empty render: %q", Render(nil))
 	}
-	want := "OK [completed] measure baseline (high)\n" +
-		">> [in_progress] ship the cache fix (medium)\n" +
+	want := ">> [in_progress] ship the cache fix (medium)\n" +
+		"OK [completed] measure baseline (high)\n" +
 		"-- [cancelled] drop the flaky probe (low)"
 	if got := Render(loaded.Todos); got != want {
 		t.Fatalf("render:\ngot  %q\nwant %q", got, want)
@@ -79,5 +83,45 @@ func TestRenderLocked(t *testing.T) {
 		"- Decision: vendored faze"
 	if got := value.RenderLocked(); got != want {
 		t.Fatalf("render:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+func TestRenderTriageSurfacesUnblockers(t *testing.T) {
+	todos := []Todo{
+		{Content: "write the release notes", Status: TodoPending, Priority: "low"},
+		{Content: "ship the cache fix", Status: TodoPending, Priority: "medium"},
+		{Content: "merge the branch", Status: TodoPending, Priority: "low", BlockedBy: []string{"ship the cache fix"}},
+	}
+	got := Render(todos)
+	lines := strings.Split(got, "\n")
+	if !strings.HasPrefix(lines[0], "   [pending] ship the cache fix") {
+		t.Fatalf("the item that unblocks the most work should lead:\n%s", got)
+	}
+	if !strings.Contains(got, "merge the branch (low) blocked by: ship the cache fix") {
+		t.Fatalf("blocked-by annotation missing:\n%s", got)
+	}
+}
+
+func TestRenderCarriesLockFacts(t *testing.T) {
+	todos := []Todo{{Content: "probe the api", Status: TodoPending, Priority: "high", CriticalPath: true, TimeboxMinutes: 45}}
+	want := "   [pending] probe the api (high) [critical] (timebox 45m)"
+	if got := Render(todos); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestRenderTriageHeader(t *testing.T) {
+	if got := RenderTriageHeader(Goal{}); got != "" {
+		t.Fatalf("zero goal: %q", got)
+	}
+	deadline := time.Now().Add(45 * time.Minute)
+	value := Goal{
+		CreatedAt:         time.Now().Add(-2*time.Hour - 13*time.Minute),
+		Deadline:          &deadline,
+		RunBudgetDuration: 15 * time.Minute,
+	}
+	got := RenderTriageHeader(value)
+	if !strings.HasPrefix(got, "active 2h13m; deadline in 45m; run budget 15m") {
+		t.Fatalf("header: %q", got)
 	}
 }
