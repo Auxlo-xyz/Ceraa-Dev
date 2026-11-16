@@ -117,6 +117,104 @@ func saveFaze(id string, data []byte, mtime time.Time) error {
 	return txn.Commit()
 }
 
+// SessionMeta is the summary a save records beside the session, so a list
+// surface can show it without decoding the conversation. It lives under the
+// smt\x00 namespace; before summaries existed that key held only the write
+// time, eight bytes big-endian, which Modified still accepts.
+type SessionMeta struct {
+	Title    string `json:"title"`
+	Messages int    `json:"messages"`
+	Runs     int    `json:"runs"`
+	MtimeNS  int64  `json:"mtime_ns"`
+}
+
+// summaryWriter is a backend that can store the summary beside the record in
+// one write. Backends without it keep the plain save.
+type summaryWriter interface {
+	SaveWithSummary(id string, data, summary []byte) error
+}
+
+// summaryLister is a backend that can return every stored summary without
+// loading the sessions themselves.
+type summaryLister interface {
+	ListSummaries() (map[string][]byte, error)
+}
+
+// SessionMetaRecord is one entry of the summary index: the session id, its
+// write time, and the summary when the backend holds one. A record that
+// predates the index carries no summary, and its caller loads the session.
+type SessionMetaRecord struct {
+	ID        string
+	UpdatedAt time.Time
+	Meta      *SessionMeta
+}
+
+// sessionMetaOf summarizes a session at save time, when the whole
+// conversation is in hand anyway.
+func sessionMetaOf(sess *Session) []byte {
+	meta := SessionMeta{
+		Title:    sess.DisplayTitle(),
+		Messages: len(sess.Messages),
+		Runs:     len(sess.Runs),
+		MtimeNS:  time.Now().UnixNano(),
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// SaveWithSummary writes the record and its summary in one transaction.
+func (fazeStorage) SaveWithSummary(id string, data, summary []byte) error {
+	if summary == nil {
+		return saveFaze(id, data, time.Now())
+	}
+	db, err := sessiondb.DB()
+	if err != nil {
+		return err
+	}
+	txn := db.NewTxn()
+	txn.Set(sessiondb.SessKey(id), data)
+	txn.Set(sessiondb.SessMetaKey(id), summary)
+	return txn.Commit()
+}
+
+// ListSummaries returns every stored summary record keyed by session id.
+func (fazeStorage) ListSummaries() (map[string][]byte, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return nil, err
+	}
+	start, end := sessiondb.SessMetaBounds()
+	ents, err := db.Scan(start, end)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(ents))
+	for _, e := range ents {
+		if e.IsTomb() {
+			continue
+		}
+		out[strings.TrimPrefix(string(e.Key), "smt\x00")] = e.Value
+	}
+	return out, nil
+}
+
+// metaTime reads the write time out of a session metadata record: the
+// eight-byte big-endian nanoseconds the store wrote before summaries existed,
+// or the summary JSON that carries it now.
+func metaTime(raw []byte, id string) (time.Time, error) {
+	if len(raw) == 8 {
+		return time.Unix(0, int64(binary.BigEndian.Uint64(raw))), nil
+	}
+	var meta SessionMeta
+	if err := json.Unmarshal(raw, &meta); err == nil && meta.MtimeNS != 0 {
+		return time.Unix(0, meta.MtimeNS), nil
+	}
+	return time.Time{}, fmt.Errorf("stat session %s: corrupt write time", id)
+}
+
 func (fazeStorage) Delete(id string) error {
 	db, err := sessiondb.DB()
 	if err != nil {
@@ -151,10 +249,7 @@ func (fazeStorage) Modified(id string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	if len(raw) != 8 {
-		return time.Time{}, fmt.Errorf("stat session %s: corrupt write time", id)
-	}
-	return time.Unix(0, int64(binary.BigEndian.Uint64(raw))), nil
+	return metaTime(raw, id)
 }
 
 func (fazeStorage) List() ([]string, error) {

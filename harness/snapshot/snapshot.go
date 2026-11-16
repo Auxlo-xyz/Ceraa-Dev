@@ -93,9 +93,25 @@ func (s *Store) Latest(path string) (*Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []*Entry
+	// Stat first and read newest file first, stopping at the first snapshot
+	// that names the path. Reading and decoding every snapshot to sort them
+	// pinned each file's full content for one lookup; a snapshot file is
+	// written once, so its mtime orders the same way its timestamp does.
+	type candidate struct {
+		path string
+		mod  time.Time
+	}
+	cands := make([]candidate, 0, len(matches))
 	for _, match := range matches {
-		data, err := os.ReadFile(match)
+		info, err := os.Stat(match)
+		if err != nil {
+			continue
+		}
+		cands = append(cands, candidate{path: match, mod: info.ModTime()})
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].mod.After(cands[j].mod) })
+	for _, cand := range cands {
+		data, err := os.ReadFile(cand.path)
 		if err != nil {
 			continue
 		}
@@ -105,15 +121,10 @@ func (s *Store) Latest(path string) (*Entry, error) {
 		}
 		entryAbs, err := filepath.Abs(entry.Path)
 		if err == nil && entryAbs == abs {
-			copy := entry
-			entries = append(entries, &copy)
+			return &entry, nil
 		}
 	}
-	if len(entries) == 0 {
-		return nil, fmt.Errorf("no snapshot found for %s", abs)
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Timestamp.After(entries[j].Timestamp) })
-	return entries[0], nil
+	return nil, fmt.Errorf("no snapshot found for %s", abs)
 }
 
 func (s *Store) RevertLatest(path string) (*Entry, error) {

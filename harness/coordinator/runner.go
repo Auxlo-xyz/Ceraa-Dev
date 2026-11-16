@@ -2857,7 +2857,7 @@ func (r *Runner) alreadySent(output string) bool {
 	const maxRemembered = 64
 	if len(r.trimmedOrder) >= maxRemembered {
 		delete(r.trimmedSeen, r.trimmedOrder[0])
-		r.trimmedOrder = r.trimmedOrder[1:]
+		r.trimmedOrder = append(r.trimmedOrder[:0], r.trimmedOrder[1:]...)
 	}
 	r.trimmedSeen[key] = struct{}{}
 	r.trimmedOrder = append(r.trimmedOrder, key)

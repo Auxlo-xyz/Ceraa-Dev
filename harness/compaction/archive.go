@@ -9,6 +9,7 @@ import (
 	"ceraa/harness/flock"
 	"ceraa/internal/sessiondb"
 
+	"bytes"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
 )
@@ -145,31 +146,48 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	}
 
 	docName := sessiondb.DocName("archive", c.ArchiveDir) + "/" + sessionID
-	archive := ArchiveFile{SessionID: sessionID}
-	// A corrupt or absent archive must not stop a new one being written.
-	if raw, ok, lerr := sessiondb.DocLoad(docName, archivePath(c.ArchiveDir, sessionID)); lerr == nil && ok {
-		if err := json.Unmarshal(raw, &archive); err != nil {
-			c.logf("archive: %s was unreadable and has been replaced: %v", sessionID, err)
-			archive = ArchiveFile{SessionID: sessionID}
+	path := archivePath(c.ArchiveDir, sessionID)
+	raw, loaded, lerr := sessiondb.DocLoad(docName, path)
+	var out []byte
+	if lerr == nil && loaded && json.Valid(raw) && bytes.HasSuffix(bytes.TrimRight(raw, " \t\r\n"), []byte("]}")) {
+		// Fast append. The stored archive is this marshaler's own output,
+		// so the new entry slots in before the closing bracket and the
+		// whole history is neither decoded nor re-encoded. Absent,
+		// corrupt, or hand-edited archives fall through to the full
+		// rewrite below.
+		base := bytes.TrimRight(raw, " \t\r\n")
+		out = make([]byte, 0, len(base)+len(encoded)+4)
+		out = append(out, base[:len(base)-2]...) // drop the closing "]}"
+		out = append(out, ',')
+		out = append(out, encoded...)
+		out = append(out, ']', '}')
+	} else {
+		archive := ArchiveFile{SessionID: sessionID}
+		// A corrupt or absent archive must not stop a new one being written.
+		if lerr == nil && loaded {
+			if err := json.Unmarshal(raw, &archive); err != nil {
+				c.logf("archive: %s was unreadable and has been replaced: %v", sessionID, err)
+				archive = ArchiveFile{SessionID: sessionID}
+			}
+			archive.SessionID = sessionID
 		}
-		archive.SessionID = sessionID
-	}
-	// No trimming. Every fold and every merge is kept, in order, for as long as
-	// the session file exists. This used to keep only the newest ArchiveKeep
-	// entries, which meant the third fold in a session silently destroyed the
-	// first one's only copy of the discarded messages.
-	archive.Entries = append(archive.Entries, entry)
-	out, err := json.Marshal(archive)
-	if err != nil {
-		c.logf("archive: could not encode the archive for session %s: %v", sessionID, err)
-		return
+		// No trimming. Every fold and every merge is kept, in order, for as long as
+		// the session file exists. This used to keep only the newest ArchiveKeep
+		// entries, which meant the third fold in a session silently destroyed the
+		// first one's only copy of the discarded messages.
+		archive.Entries = append(archive.Entries, entry)
+		var merr error
+		out, merr = json.Marshal(archive)
+		if merr != nil {
+			c.logf("archive: could not encode the archive for session %s: %v", sessionID, merr)
+			return
+		}
 	}
 	if err := sessiondb.DocPut(docName, out); err == nil {
 		return
 	}
 	// The database is not reachable from here: keep the on-disk sidecar as
 	// the fallback, under the file lock that made it safe before the move.
-	path := archivePath(c.ArchiveDir, sessionID)
 	lock, err := flock.Acquire(path + ".lock")
 	if err != nil {
 		c.logf("archive: could not lock %s: %v", path, err)

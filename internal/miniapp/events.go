@@ -58,7 +58,7 @@ func (l *eventLog) append(one event.Event) {
 	l.seq++
 	l.items = append(l.items, loggedEvent{Seq: l.seq, Event: one})
 	if len(l.items) > maxEventLog {
-		l.items = l.items[len(l.items)-maxEventLog:]
+		l.items = append(l.items[:0], l.items[len(l.items)-maxEventLog:]...)
 	}
 	wake := l.signal
 	l.signal = make(chan struct{})

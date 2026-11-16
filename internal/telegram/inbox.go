@@ -110,7 +110,7 @@ func (ib *Inbox) CheckAndRecord(updateID int) bool {
 			oldID := ib.order[i]
 			delete(ib.seen, oldID)
 		}
-		ib.order = ib.order[excess:]
+		ib.order = append(ib.order[:0], ib.order[excess:]...)
 	}
 
 	ib.saveLocked()
