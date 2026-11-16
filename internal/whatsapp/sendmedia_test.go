@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"io"
 	"errors"
 	"os"
 	"path/filepath"
@@ -42,6 +43,25 @@ func (f *fakeMediaClient) Upload(_ context.Context, plaintext []byte, appInfo wh
 		FileEncSHA256: []byte("enc"),
 		FileSHA256:    []byte("sha"),
 		FileLength:    uint64(len(plaintext)),
+	}, nil
+}
+
+func (f *fakeMediaClient) UploadReader(_ context.Context, plaintext io.Reader, _ io.ReadWriteSeeker, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	data, err := io.ReadAll(plaintext)
+	if err != nil {
+		return whatsmeow.UploadResponse{}, err
+	}
+	if f.uploadErr != nil {
+		return whatsmeow.UploadResponse{}, f.uploadErr
+	}
+	f.uploads = append(f.uploads, fakeUpload{data: data, kind: appInfo})
+	return whatsmeow.UploadResponse{
+		URL:           "https://mmg.whatsapp.net/fake",
+		DirectPath:    "/v/fake",
+		MediaKey:      []byte("key-32-bytes-0123456789abcdefghij"),
+		FileEncSHA256: []byte("enc"),
+		FileSHA256:    []byte("sha"),
+		FileLength:    uint64(len(data)),
 	}, nil
 }
 

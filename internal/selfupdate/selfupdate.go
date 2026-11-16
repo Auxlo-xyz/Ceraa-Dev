@@ -263,28 +263,55 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	if gzipped {
 		fetched = asset + ".gz"
 	}
-	binary, err := fetch(ctx, assetURL, maxBinaryBytes)
+	wantSum, err := checksumFor(sums, fetched)
 	if err != nil {
 		return result, err
 	}
-	if err := verify(sums, fetched, binary); err != nil {
+
+	// The asset streams straight into a temporary file with its digest computed
+	// on the way through, so a release download never sits whole in RAM. The
+	// checksum check keeps the same teeth: what landed must match the published
+	// digest before anything is staged.
+	assetFile, err := os.CreateTemp("", "ceraa-asset-*")
+	if err != nil {
+		return result, fmt.Errorf("create download file: %w", err)
+	}
+	assetPath := assetFile.Name()
+	defer func() { _ = assetFile.Close(); _ = os.Remove(assetPath) }()
+	_, gotSum, err := fetchToFile(ctx, assetURL, maxBinaryBytes, assetFile)
+	if err != nil {
 		return result, err
 	}
+	if err := verifyHex(fetched, wantSum, gotSum); err != nil {
+		return result, err
+	}
+
+	finalFile := assetFile
 	if gzipped {
-		raw, err := gunzip(binary, maxBinaryBytes)
+		wantRawSum, err := checksumFor(sums, asset)
 		if err != nil {
-			return result, fmt.Errorf("unpack %s: %w", fetched, err)
-		}
-		if err := verify(sums, asset, raw); err != nil {
 			return result, err
 		}
-		binary = raw
+		rawFile, err := os.CreateTemp("", "ceraa-unpacked-*")
+		if err != nil {
+			return result, fmt.Errorf("create unpack file: %w", err)
+		}
+		rawPath := rawFile.Name()
+		defer func() { _ = rawFile.Close(); _ = os.Remove(rawPath) }()
+		_, rawSum, gunzipErr := gunzipTo(assetFile, rawFile, maxBinaryBytes)
+		if gunzipErr != nil {
+			return result, fmt.Errorf("unpack %s: %w", fetched, gunzipErr)
+		}
+		if err := verifyHex(asset, wantRawSum, rawSum); err != nil {
+			return result, err
+		}
+		finalFile = rawFile
 	}
 
 	// The candidate is written beside the target and only renamed over it once
 	// everything else has succeeded, so a failure anywhere below leaves the
 	// installed binary untouched.
-	candidate, err := stage(target, binary, 0o755)
+	candidate, err := stageFrom(target, finalFile, 0o755)
 	if err != nil {
 		return result, err
 	}
@@ -349,6 +376,42 @@ func stage(path string, data []byte, mode os.FileMode) (string, error) {
 		}
 	}()
 	if _, err := tmp.Write(data); err != nil {
+		return "", fmt.Errorf("write %s: %w", name, err)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		return "", fmt.Errorf("chmod %s: %w", name, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	discard = false
+	return name, nil
+}
+
+// stageFrom stages an update from a file on disk the way stage stages from
+// bytes: written beside the target and renamed over it only by the caller,
+// once everything else has succeeded.
+func stageFrom(path string, src *os.File, mode os.FileMode) (string, error) {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".ceraa-update-*")
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return "", fmt.Errorf("cannot write to %s: %w. Self-update replaces files in place, so the directory holding them has to be writable; reinstall with install.sh instead", dir, err)
+		}
+		return "", fmt.Errorf("create a file in %s: %w", dir, err)
+	}
+	name := tmp.Name()
+	discard := true
+	defer func() {
+		if discard {
+			tmp.Close()
+			os.Remove(name)
+		}
+	}()
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("rewind %s: %w", src.Name(), err)
+	}
+	if _, err := io.Copy(tmp, src); err != nil {
 		return "", fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := tmp.Chmod(mode); err != nil {
@@ -472,6 +535,67 @@ func gunzip(data []byte, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("the unpacked binary is larger than the %d byte limit", limit)
 	}
 	return out, nil
+}
+
+// fetchToFile streams the asset at url into f without ever holding the whole
+// body in memory, hashing the bytes as they pass so the published checksum can
+// still be checked. The limit works the way fetch's does: one byte past it
+// fails rather than silently truncating.
+func fetchToFile(ctx context.Context, url string, limit int64, f *os.File) (int64, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("User-Agent", "ceraa/"+build.Version)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, "", fmt.Errorf("fetch %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, "", &statusError{url: url, status: resp.StatusCode}
+	}
+	h := sha256.New()
+	written, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return written, "", fmt.Errorf("read %s: %w", url, err)
+	}
+	if written > limit {
+		return written, "", fmt.Errorf("%s is larger than the %d byte limit", url, limit)
+	}
+	return written, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// gunzipTo streams a gzipped asset from src into dst, bounding the output at
+// limit so a malformed archive cannot fill the disk without end. The digest is
+// computed over the unpacked bytes, the same thing verify compared before.
+func gunzipTo(src *os.File, dst *os.File, limit int64) (int64, string, error) {
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return 0, "", err
+	}
+	zr, err := gzip.NewReader(src)
+	if err != nil {
+		return 0, "", err
+	}
+	defer zr.Close()
+	h := sha256.New()
+	written, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(zr, limit+1))
+	if err != nil {
+		return written, "", err
+	}
+	if written > limit {
+		return written, "", fmt.Errorf("the unpacked binary is larger than the %d byte limit", limit)
+	}
+	return written, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// verifyHex compares a computed digest against the published one with the same
+// verdict verify gives a byte slice.
+func verifyHex(name, want, got string) error {
+	if got != want {
+		return fmt.Errorf("checksum mismatch for %s\n  expected %s\n  got      %s\nThe download is corrupt or was tampered with, so nothing was replaced.", name, want, got)
+	}
+	return nil
 }
 
 // checksumFor finds the digest published for exactly this filename.
