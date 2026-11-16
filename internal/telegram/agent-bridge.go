@@ -82,6 +82,7 @@ var (
 	cacheWarmRecipe   coordinator.RunnerConfig
 	cacheWarmStore    *sessionstore.Store
 	cacheWarmRegistry *tool.Registry
+	cacheWarmGen      int
 )
 
 // recordCacheWarmRecipe keeps the config a keepalive needs, with the callbacks
@@ -92,6 +93,7 @@ func recordCacheWarmRecipe(rc coordinator.RunnerConfig, store *sessionstore.Stor
 	cacheWarmRecipe = rc
 	cacheWarmStore = store
 	cacheWarmRegistry = registry
+	cacheWarmGen++
 }
 
 // refreshAgentCache is the keepalive itself. It refuses when the recipe is
@@ -99,7 +101,21 @@ func recordCacheWarmRecipe(rc coordinator.RunnerConfig, store *sessionstore.Stor
 func refreshAgentCache(ctx context.Context, signature string) error {
 	cacheWarmMu.Lock()
 	rc, store, registry := cacheWarmRecipe, cacheWarmStore, cacheWarmRegistry
+	gen := cacheWarmGen
 	cacheWarmMu.Unlock()
+	// The recipe pins the session store and the tool registry it runs
+	// against. Once the keepalive has fired, nothing reads it again until a
+	// new run records one, so the generation check drops it here and a
+	// recipe recorded meanwhile survives.
+	defer func() {
+		cacheWarmMu.Lock()
+		defer cacheWarmMu.Unlock()
+		if cacheWarmGen == gen {
+			cacheWarmRecipe = coordinator.RunnerConfig{}
+			cacheWarmStore = nil
+			cacheWarmRegistry = nil
+		}
+	}()
 	if store == nil || registry == nil || rc.SessionID == "" {
 		return cachewarm.ErrStale
 	}

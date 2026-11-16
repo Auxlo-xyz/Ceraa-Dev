@@ -8,6 +8,7 @@
 //	                         from boltstore.go is a straight copy
 //	tg\x00<name>             Telegram state (the MTProto session blob)
 //	sess\x00<id>             saved conversations, one key per session id
+//	sec\x00<name>            encrypted secrets (internal/secret)
 //
 // The engine flocks its data directory to one process, which is the shape
 // bbolt already had for the WhatsApp store: the daemon is the writer, and a
@@ -120,6 +121,16 @@ func SessKey(id string) []byte {
 // SessBounds returns the scan range covering every saved conversation.
 func SessBounds() (start, end []byte) {
 	return []byte("sess\x00"), []byte("sess\x01")
+}
+
+// SecKey builds a secret key: sec\x00<name>.
+func SecKey(name string) []byte {
+	return append([]byte("sec\x00"), name...)
+}
+
+// SecBounds returns the scan range covering every stored secret.
+func SecBounds() (start, end []byte) {
+	return []byte("sec\x00"), []byte("sec\x01")
 }
 
 // SessMetaKey builds a conversation metadata key: smt\x00<id>. It lives in

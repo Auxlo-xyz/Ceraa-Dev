@@ -17,7 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"gitlab.com/emperormk01/faze"
+	"ceraa/internal/paths"
+	"ceraa/internal/sessiondb"
+	faze "gitlab.com/emperormk01/faze"
 )
 
 // Entry is a single encrypted secret.
@@ -32,8 +34,10 @@ type Entry struct {
 	Internal bool `json:"internal,omitempty"`
 }
 
-// store is the secret store. The entries live in an embedded faze database
-// (durable per write, its own transient-error unstick); the map is the read
+// store is the secret store. The entries live in a faze database (durable per
+// write, its own transient-error unstick) under the sec\x00 namespace of the
+// shared session database when the store is the production one, or in a
+// private database when it is pointed anywhere else; the map is the read
 // cache every lookup already goes through.
 type store struct {
 	db      *faze.DB
@@ -71,18 +75,28 @@ func Init(keyFile, secretFile string) error {
 		}
 	}
 
-	// The entries live in their own faze directory next to the key file.
-	// The session store's faze directory is a different one, so the two
-	// stores never share a lock or a WAL.
-	db, err := faze.Open(faze.Options{Dir: fazeDir(secretFile)})
+	// The production store folds into the shared session database, so the
+	// second engine this package used to open (its own WAL, caches, and
+	// compaction goroutines) is gone. A store pointed anywhere else — the
+	// tests — keeps its own database, which keeps one test's secrets out of
+	// another's.
+	shared := filepath.Dir(secretFile) == paths.DataDir()
+	var db *faze.DB
+	if shared {
+		db, err = sessiondb.DB()
+	} else {
+		db, err = faze.Open(faze.Options{Dir: fazeDir(secretFile)})
+	}
 	if err != nil {
 		return fmt.Errorf("secret store open: %w", err)
 	}
 
 	loaded := make(map[string]Entry)
-	ents, err := db.Scan(nil, nil)
+	ents, err := db.Scan(sessiondb.SecBounds())
 	if err != nil {
-		db.Close()
+		if !shared {
+			db.Close()
+		}
 		return fmt.Errorf("secret store scan: %w", err)
 	}
 	for _, e := range ents {
@@ -91,7 +105,46 @@ func Init(keyFile, secretFile string) error {
 		}
 		var entry Entry
 		if err := json.Unmarshal(e.Value, &entry); err == nil {
-			loaded[string(e.Key)] = entry
+			loaded[strings.TrimPrefix(string(e.Key), "sec\x00")] = entry
+		}
+	}
+
+	// One-time migration from the private database this store kept before
+	// the fold: every entry it holds lands in the shared store, and only
+	// when none of them failed does the directory move aside. A failed
+	// write leaves it in place for the next start to retry.
+	if shared {
+		if legacyDir := fazeDir(secretFile); func() bool {
+			info, serr := os.Stat(legacyDir)
+			return serr == nil && info.IsDir()
+		}() {
+			if old, oerr := faze.Open(faze.Options{Dir: legacyDir}); oerr == nil {
+				oents, serr := old.Scan(nil, nil)
+				old.Close()
+				if serr == nil {
+					failed := 0
+					for _, e := range oents {
+						if e.IsTomb() {
+							continue
+						}
+						name := string(e.Key)
+						if _, ok := loaded[name]; ok {
+							continue
+						}
+						if err := db.Put(sessiondb.SecKey(name), e.Value); err != nil {
+							failed++
+							continue
+						}
+						var entry Entry
+						if json.Unmarshal(e.Value, &entry) == nil {
+							loaded[name] = entry
+						}
+					}
+					if failed == 0 {
+						os.Rename(legacyDir, legacyDir+".pre-fold")
+					}
+				}
+			}
 		}
 	}
 
@@ -106,7 +159,7 @@ func Init(keyFile, secretFile string) error {
 		}
 		raw, err := json.Marshal(entry)
 		if err == nil {
-			err = db.Put([]byte(name), raw)
+			err = db.Put(sessiondb.SecKey(name), raw)
 		}
 		if err != nil {
 			unmigrated++
@@ -346,7 +399,7 @@ func Delete(name string) error {
 	if defaultStore == nil {
 		return fmt.Errorf("secret store not initialized")
 	}
-	if err := defaultStore.db.Delete([]byte(name)); err != nil {
+	if err := defaultStore.db.Delete(sessiondb.SecKey(name)); err != nil {
 		return fmt.Errorf("secret store delete: %w", err)
 	}
 	delete(defaultStore.entries, name)
@@ -370,7 +423,7 @@ func (s *store) persist(name string, entry Entry) error {
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	if err := s.db.Put([]byte(name), raw); err != nil {
+	if err := s.db.Put(sessiondb.SecKey(name), raw); err != nil {
 		return fmt.Errorf("secret store write: %w", err)
 	}
 	return nil

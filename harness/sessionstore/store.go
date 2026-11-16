@@ -19,6 +19,7 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
 	"ceraa/internal/logger"
+	"encoding/binary"
 )
 
 const schemaVersion = 3
@@ -448,11 +449,46 @@ func (s *Store) saveUnlocked(sess *Session) error {
 		}
 		sess.Messages[i].ReasoningDetails = llm.NormalizeReasoningDetails(sess.Messages[i].ReasoningDetails)
 	}
-	b, err := json.MarshalIndent(sess, "", "  ")
+	b, err := json.Marshal(sess)
 	if err != nil {
 		return fmt.Errorf("encode session %s: %w", sess.ID, err)
 	}
+	if sw, ok := s.st.(summaryWriter); ok {
+		if summary := sessionMetaOf(sess); summary != nil {
+			return sw.SaveWithSummary(sess.ID, b, summary)
+		}
+	}
 	return s.st.Save(sess.ID, b)
+}
+
+// Summaries reads the summary index: every session's id, write time, and the
+// summary recorded at its last save. A record that predates the index carries
+// no summary. A backend without an index returns an error, and the caller
+// falls back to loading sessions.
+func (s *Store) Summaries() ([]SessionMetaRecord, error) {
+	lister, ok := s.st.(summaryLister)
+	if !ok {
+		return nil, fmt.Errorf("session store: no summary index")
+	}
+	raws, err := lister.ListSummaries()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SessionMetaRecord, 0, len(raws))
+	for id, raw := range raws {
+		rec := SessionMetaRecord{ID: id}
+		if len(raw) == 8 {
+			rec.UpdatedAt = time.Unix(0, int64(binary.BigEndian.Uint64(raw)))
+		} else {
+			var meta SessionMeta
+			if json.Unmarshal(raw, &meta) == nil && meta.MtimeNS != 0 {
+				rec.UpdatedAt = time.Unix(0, meta.MtimeNS)
+				rec.Meta = &meta
+			}
+		}
+		out = append(out, rec)
+	}
+	return out, nil
 }
 
 func (s *Store) lock() error {
