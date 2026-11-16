@@ -2,20 +2,22 @@
 //
 // The flow is the standard RFC 8628 device grant as Qwen's auth service speaks
 // it, mapped from the Qwen Code client (packages/core/src/qwen): a device code
-// is minted at auth.qwen.ai, the user approves the matching user_code in the
-// browser, and the token endpoint is polled until the grant completes. Tokens
-// are refreshed with the stored refresh token and identity comes from the
-// userinfo endpoint, which is what the menu's plan display and Ceraa's account
-// view read.
+// is minted at chat.qwen.ai with PKCE, the user approves the matching user_code
+// in the browser, and the token endpoint is polled until the grant completes.
+// Tokens are refreshed with the stored refresh token and identity comes from
+// the id token the grant returns, which is what the menu's plan display and
+// Ceraa's account view read.
 //
-// There is no PKCE and no machine id in this flow; the device code itself is
-// the bearer-equivalent credential Qwen's own client treats as a secret, so it
-// lives only in memory and is never logged.
+// The device code itself is the bearer-equivalent credential Qwen's own client
+// treats as a secret, so it lives only in memory and is never logged.
 package qwenauth
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,15 +31,22 @@ import (
 	"ceraa/internal/secret"
 )
 
-const defaultClientID = "qwen-code-cli"
+// defaultClientID is the public client id the Qwen Code client registers with
+// the auth service; unknown clients are rejected at the device endpoint.
+const defaultClientID = "f0304373b74a44d2b584a3fb70ca9e56"
+
+// authUserAgent is the user agent the auth service accepts: a default
+// toolchain user agent drew an HTML 405 page from its edge in testing, a
+// browser agent cleared it.
+const authUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
 // defaultScope is the scope Qwen Code requests for a subscription account:
-// model invocation plus profile read, which is what userinfo needs.
-const defaultScope = "model:invoke profile:read"
+// profile reads plus model completion.
+const defaultScope = "openid profile email model.completion"
 
 // Endpoints for the auth service.
 type Endpoints struct {
-	// Base is the OAuth host, e.g. https://auth.qwen.ai.
+	// Base is the OAuth host, e.g. https://chat.qwen.ai.
 	Base string
 }
 
@@ -47,13 +56,10 @@ func DefaultEndpoints() Endpoints {
 }
 
 func (e Endpoints) deviceCodeURL() string {
-	return strings.TrimSuffix(e.Base, "/") + "/api/oauth/device/code"
+	return strings.TrimSuffix(e.Base, "/") + "/api/v1/oauth2/device/code"
 }
 func (e Endpoints) tokenURL() string {
-	return strings.TrimSuffix(e.Base, "/") + "/api/oauth/token"
-}
-func (e Endpoints) userinfoURL() string {
-	return strings.TrimSuffix(e.Base, "/") + "/api/oauth/userinfo"
+	return strings.TrimSuffix(e.Base, "/") + "/api/v1/oauth2/token"
 }
 
 // Error codes, matching the other auth packages' shape.
@@ -108,6 +114,7 @@ type tokenResponse struct {
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int    `json:"expires_in"`
 	Scope        string `json:"scope"`
+	IDToken      string `json:"id_token"`
 }
 
 func (t tokenResponse) accessToken() string { return strings.TrimSpace(t.AccessToken) }
@@ -118,8 +125,9 @@ type errorBody struct {
 	Description string `json:"error_description"`
 }
 
-// identity is the userinfo body. sub and name become the stored uid and
-// nickname; member_type is the plan the menu shows.
+// identity is the id token payload. sub and name become the stored uid and
+// nickname, email the stored email, and member_type is the plan the menu shows
+// when the claim is present.
 type identity struct {
 	Sub        string `json:"sub"`
 	Name       string `json:"name"`
@@ -159,6 +167,7 @@ type Flow struct {
 	status     string
 	message    string
 	deviceCode string
+	verifier   string
 	interval   time.Duration
 	expiresAt  time.Time
 
@@ -244,6 +253,18 @@ func NewManagerWithOptions(endpoints Endpoints, clientID string, client *http.Cl
 	}
 }
 
+// newCodeVerifier builds a PKCE pair the way Qwen Code sends it: a base64url
+// verifier and its SHA-256 challenge, the S256 method on the device request.
+func newCodeVerifier() (string, string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	verifier := base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(verifier))
+	return verifier, base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
 func sleepContext(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -259,9 +280,15 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 // Qoder flow this must touch the network: the device code the poll needs is
 // minted by the auth service, not built locally.
 func (m *Manager) Start() (*Flow, error) {
+	verifier, challenge, err := newCodeVerifier()
+	if err != nil {
+		return nil, newError(codeRequestFailed, "could not build the device request")
+	}
 	form := url.Values{}
 	form.Set("client_id", m.clientID)
 	form.Set("scope", m.scope)
+	form.Set("code_challenge", challenge)
+	form.Set("code_challenge_method", "S256")
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
 		m.endpoints.deviceCodeURL(), strings.NewReader(form.Encode()))
@@ -270,6 +297,7 @@ func (m *Manager) Start() (*Flow, error) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", authUserAgent)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -285,7 +313,7 @@ func (m *Manager) Start() (*Flow, error) {
 	}
 	var auth deviceAuthorization
 	if err := json.Unmarshal(raw, &auth); err != nil {
-		return nil, newError(codeRequestFailed, "the device response was not readable")
+		return nil, newError(codeRequestFailed, "the device response was not readable (status %d): %s", resp.StatusCode, firstLine(raw))
 	}
 	if strings.TrimSpace(auth.DeviceCode) == "" {
 		return nil, newError(codeRequestFailed, "the device response contained no device code")
@@ -318,6 +346,7 @@ func (m *Manager) Start() (*Flow, error) {
 		status:     "pending",
 		message:    "approve the login in the browser",
 		deviceCode: auth.DeviceCode,
+		verifier:   verifier,
 		interval:   interval,
 		expiresAt:  expiresAt,
 		done:       make(chan struct{}),
@@ -331,11 +360,11 @@ func (m *Manager) Start() (*Flow, error) {
 // Poll blocks until the login is approved, expires, or fails.
 func (m *Manager) Poll(ctx context.Context, flow *Flow) error {
 	flow.mu.Lock()
-	deviceCode, interval := flow.deviceCode, flow.interval
+	deviceCode, interval, verifier := flow.deviceCode, flow.interval, flow.verifier
 	flow.mu.Unlock()
 
 	for {
-		tokens, err := m.pollOnce(ctx, deviceCode)
+		tokens, err := m.pollOnce(ctx, deviceCode, verifier)
 		if err != nil {
 			flow.setStatus("failed", err.Error())
 			return err
@@ -345,10 +374,10 @@ func (m *Manager) Poll(ctx context.Context, flow *Flow) error {
 				flow.setStatus("failed", err.Error())
 				return err
 			}
-			// Identity follows the token, best effort: a userinfo failure
+			// Identity follows the id token, best effort: a decode failure
 			// does not fail the login; the missing name surfaces in the menu
 			// instead of bricking a good token here.
-			m.fetchIdentity(ctx, tokens.accessToken())
+			m.storeIdentity(tokens.IDToken)
 			flow.setStatus("completed", "signed in")
 			flow.finish()
 			return nil
@@ -368,11 +397,12 @@ func (m *Manager) Poll(ctx context.Context, flow *Flow) error {
 // "still pending"; a non-nil one is the grant. A slow_down answer is treated as
 // pending here and the caller's next sleep must widen the interval, which Poll
 // does when it sees the flag.
-func (m *Manager) pollOnce(ctx context.Context, deviceCode string) (*tokenResponse, error) {
+func (m *Manager) pollOnce(ctx context.Context, deviceCode, verifier string) (*tokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
 	form.Set("client_id", m.clientID)
 	form.Set("device_code", deviceCode)
+	form.Set("code_verifier", verifier)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		m.endpoints.tokenURL(), strings.NewReader(form.Encode()))
@@ -381,6 +411,7 @@ func (m *Manager) pollOnce(ctx context.Context, deviceCode string) (*tokenRespon
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", authUserAgent)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -439,22 +470,17 @@ func storeTokens(tokens tokenResponse, now time.Time) error {
 	return nil
 }
 
-// fetchIdentity pulls the account name and plan after a token is stored. The
-// menu reads both, and the credential is useless for display without them.
-func (m *Manager) fetchIdentity(ctx context.Context, token string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.endpoints.userinfoURL(), nil)
-	if err != nil {
+// storeIdentity decodes the id token the grant returned: sub, name and email
+// become the stored uid, nickname and email, and member_type is the plan the
+// menu shows when the claim is present. Best effort: a decode failure does not
+// fail the login, the missing name surfaces in the menu instead.
+func (m *Manager) storeIdentity(idToken string) {
+	parts := strings.Split(strings.TrimSpace(idToken), ".")
+	if len(parts) != 3 {
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	resp, err := m.client.Do(req)
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return
 	}
 	var id identity
@@ -499,6 +525,7 @@ func (m *Manager) RefreshToken(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", authUserAgent)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
