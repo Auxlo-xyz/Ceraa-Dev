@@ -185,6 +185,73 @@ func TestVerifyProviderShapesTheBodyForTheOpenCodeContract(t *testing.T) {
 	}
 }
 
+// The OpenCode key check goes to the gateway's own credential route and must
+// not depend on any model id: auth is the only gate there.
+func TestVerifyOpenCodeKeyUsesTheCredentialRoute(t *testing.T) {
+	var gotPath, gotMethod, gotAuth, gotSession string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod, gotAuth = r.URL.Path, r.Method, r.Header.Get("Authorization")
+		gotSession = r.Header.Get(opencodeauth.HeaderSession)
+		_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+	}))
+	defer server.Close()
+	headers := opencodeauth.RequestHeaders("verify", "")
+	if err := verifyOpenCodeKey(context.Background(), server.URL, "k", headers); err != nil {
+		t.Fatalf("verifyOpenCodeKey: %v", err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/models" {
+		t.Errorf("request was %s %s, want GET /models", gotMethod, gotPath)
+	}
+	if gotAuth != "Bearer k" {
+		t.Errorf("Authorization = %q, want Bearer k", gotAuth)
+	}
+	if gotSession == "" {
+		t.Error("the session header contract did not ride along")
+	}
+}
+
+// A refused key reads exactly like the live gateway's refusal, and the hint
+// tells the user what to do about it.
+func TestVerifyOpenCodeKeyReportsABadKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"type":"authentication_error","message":"Invalid credential"}}`))
+	}))
+	defer server.Close()
+	err := verifyOpenCodeKey(context.Background(), server.URL, "bad", opencodeauth.RequestHeaders("verify", ""))
+	if err == nil {
+		t.Fatal("a refused key must fail the check")
+	}
+	text := err.Error()
+	for _, want := range []string{"HTTP 401", "Invalid credential", "Copy it again"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error %q lacks %q", text, want)
+		}
+	}
+}
+
+func TestProviderModelsURL(t *testing.T) {
+	cases := map[string]string{
+		"https://opencode.ai/zen/v1":                  "https://opencode.ai/zen/v1/models",
+		"https://opencode.ai/zen/v1/":                 "https://opencode.ai/zen/v1/models",
+		"https://opencode.ai/zen/v1/chat/completions": "https://opencode.ai/zen/v1/models",
+		"https://x.example/api/models":                "https://x.example/api/models",
+	}
+	for in, want := range cases {
+		got, err := providerModelsURL(in)
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("%s -> %s, want %s", in, got, want)
+		}
+	}
+	if _, err := providerModelsURL(""); err == nil {
+		t.Error("an empty base URL must be refused")
+	}
+}
+
 // Every other provider still gets the plain non-streaming ping it had. A check
 // that streamed for everyone would turn a working provider into a failure
 // wherever the endpoint has no streaming to offer.
