@@ -67,7 +67,7 @@ func TestARollIsOneRequest(t *testing.T) {
 	}
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
-			if err := validateSummary(message.Compaction.Summary); err != nil {
+			if err := validateSummary(message.Compaction.Summary, ""); err != nil {
 				t.Errorf("the stored summary fails validation: %v", err)
 			}
 		}

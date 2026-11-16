@@ -57,7 +57,7 @@ type UpdateGoalTool struct{}
 
 func (t *UpdateGoalTool) Name() string { return "update_goal" }
 func (t *UpdateGoalTool) Description() string {
-	return "Update the persistent goal status, reason, or plan. Plan items live on the goal, so get_goal reads back what this writes."
+	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim."
 }
 func (t *UpdateGoalTool) Schema() map[string]any {
 	return map[string]any{
@@ -78,21 +78,47 @@ func (t *UpdateGoalTool) Schema() map[string]any {
 					"required": []string{"content", "status", "priority"},
 				},
 			},
+			"invariants": map[string]any{
+				"type":        "array",
+				"description": "Replaces the locked invariants: non-negotiable constraints the goal holds to.",
+				"items":       map[string]any{"type": "string", "minLength": 1},
+			},
+			"decisions": map[string]any{
+				"type":        "array",
+				"description": "Replaces the locked decisions: settled architecture choices with the alternative they beat.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"choice":   map[string]any{"type": "string", "minLength": 1},
+						"rejected": map[string]any{"type": "string"},
+						"why":      map[string]any{"type": "string"},
+					},
+					"required": []string{"choice"},
+				},
+			},
 		},
 	}
 }
 func (t *UpdateGoalTool) Translate(args map[string]any) (operation.Spec, error) {
 	status, _ := args["status"].(string)
 	todos, hasTodos := args["todos"]
+	invariants, hasInvariants := args["invariants"]
+	decisions, hasDecisions := args["decisions"]
 	// A plan-only update is the common call now that the plan lives here, so
 	// status cannot stay required. Requiring one field still rules out a call
 	// that would change nothing and answer with a silent success.
-	if status == "" && !hasTodos {
-		return operation.Spec{}, fmt.Errorf("status or todos is required")
+	if status == "" && !hasTodos && !hasInvariants && !hasDecisions {
+		return operation.Spec{}, fmt.Errorf("status, todos, invariants or decisions is required")
 	}
 	spec := operation.Spec{Type: "update_goal", Args: map[string]any{"status": status, "reason": args["reason"]}}
 	if hasTodos {
 		spec.Args["todos"] = todos
+	}
+	if hasInvariants {
+		spec.Args["invariants"] = invariants
+	}
+	if hasDecisions {
+		spec.Args["decisions"] = decisions
 	}
 	return spec, nil
 }
@@ -196,6 +222,20 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 				return "", fmt.Errorf("todos: %w", err)
 			}
 			current.Todos = todos
+		}
+		if raw, ok := spec.Args["invariants"]; ok {
+			invariants, err := goal.ParseInvariants(raw)
+			if err != nil {
+				return "", fmt.Errorf("invariants: %w", err)
+			}
+			current.Invariants = invariants
+		}
+		if raw, ok := spec.Args["decisions"]; ok {
+			decisions, err := goal.ParseDecisions(raw)
+			if err != nil {
+				return "", fmt.Errorf("decisions: %w", err)
+			}
+			current.Decisions = decisions
 		}
 		saved, err := store.Save(goal.GlobalKey, current)
 		if err != nil {

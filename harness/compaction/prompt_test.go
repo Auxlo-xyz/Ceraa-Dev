@@ -38,7 +38,7 @@ func TestTheRepairInstructionNamesTheHeadingThatWasMissing(t *testing.T) {
 	if failure == nil {
 		t.Fatal("the fixture is a valid summary, so this test proves nothing")
 	}
-	instruction := compactionInstruction(2, failure)
+	instruction := compactionInstruction(2, failure, "")
 	if !strings.Contains(instruction, `"Handoff"`) {
 		t.Errorf("the repair instruction does not name the missing heading: %q", instruction)
 	}
@@ -50,7 +50,7 @@ func TestTheRepairInstructionNamesTheHeadingThatWasMissing(t *testing.T) {
 // The first attempt must not claim anything was rejected. There was nothing
 // rejected, and a model told it had already failed writes defensively.
 func TestTheFirstAttemptCarriesNoRepairNote(t *testing.T) {
-	first := compactionInstruction(1, nil)
+	first := compactionInstruction(1, nil, "")
 	// Matched on the repair note's own opening, not on "rejected": the template
 	// legitimately uses that word to say what happens to a summary missing a
 	// heading, and grepping for it here would match the template, not the note.
@@ -62,7 +62,7 @@ func TestTheFirstAttemptCarriesNoRepairNote(t *testing.T) {
 // A failure the validator could not describe must still produce an instruction
 // that repairs something, rather than an empty sentence.
 func TestTheRepairInstructionFallsBackWhenThereIsNoReason(t *testing.T) {
-	instruction := compactionInstruction(2, nil)
+	instruction := compactionInstruction(2, nil, "")
 	if !strings.Contains(instruction, "not in the required format") {
 		t.Errorf("no reason given and no fallback either: %q", instruction)
 	}
@@ -80,7 +80,7 @@ func summaryMissing(heading string) error {
 		}
 		fmt.Fprintf(&b, "## %s\nSomething durable worth carrying forward in this section.\n\n", h)
 	}
-	return validateSummary(b.String())
+	return validateSummary(b.String(), "")
 }
 
 // The template's shape is a contract. A heading added anywhere but the middle
