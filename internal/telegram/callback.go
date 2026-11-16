@@ -529,8 +529,8 @@ func handleCallback(token string, q *callbackQuery) {
 				selectDeepSeekProvider(token, chatID)
 			case "claude":
 				selectClaudeProvider(token, chatID)
-			case "qoder":
-				selectQoderProvider(token, chatID)
+			case "qwen":
+				selectQwenProvider(token, chatID)
 			case "gemini":
 				selectGeminiProvider(token, chatID)
 			case "workbuddy":
@@ -565,8 +565,8 @@ func handleCallback(token string, q *callbackQuery) {
 				startClineLogin(token, chatID)
 			case "deepseek":
 				startDeepSeekLogin(token, chatID)
-			case "qoder":
-				startQoderLogin(token, chatID)
+			case "qwen":
+				startQwenLogin(token, chatID)
 			case "gemini":
 				startGeminiLogin(token, chatID)
 			case "workbuddy":
