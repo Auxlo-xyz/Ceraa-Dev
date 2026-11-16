@@ -108,6 +108,34 @@ func menuTriggerKey(chatID int64, messageID int) string {
 	return fmt.Sprintf("%d:%d", chatID, messageID)
 }
 
+// menuRememberCap bounds the two menu maps. Every menu ever sent used to stay
+// until restart, holding its text and keyboard for a tap that never came; the
+// oldest entries now make room. A key is recorded once even when the same menu
+// message re-renders, so an updated menu is not evicted by its own update.
+const menuRememberCap = 256
+
+var (
+	menuRememberMu    sync.Mutex
+	menuRememberOrder []string
+)
+
+func rememberMenuKey(key string) {
+	menuRememberMu.Lock()
+	defer menuRememberMu.Unlock()
+	for _, old := range menuRememberOrder {
+		if old == key {
+			return
+		}
+	}
+	menuRememberOrder = append(menuRememberOrder, key)
+	if len(menuRememberOrder) > menuRememberCap {
+		oldest := menuRememberOrder[0]
+		menuRememberOrder = append(menuRememberOrder[:0], menuRememberOrder[1:]...)
+		menuTriggerByMessage.Delete(oldest)
+		menuRootByMessage.Delete(oldest)
+	}
+}
+
 func setMenuTriggerPending(chatID int64, messageID int) {
 	if messageID > 0 {
 		menuTriggerPending.Store(chatID, messageID)
@@ -148,6 +176,7 @@ func sendNamedMenuMarkup(token string, chatID int64, name, text string, markup m
 	if trigger, ok := menuTriggerPending.LoadAndDelete(chatID); ok {
 		menuTriggerByMessage.Store(menuTriggerKey(chatID, messageID), trigger)
 	}
+	rememberMenuKey(menuTriggerKey(chatID, messageID))
 }
 
 func handleModelCommand(token string, chatID int64, text string) {

@@ -85,6 +85,12 @@ func foldIdleSession(cfg *config.Config, store *sessionstore.Store, sessionID st
 	if err != nil {
 		return
 	}
+	// The fold decision can only fire past the cache seam, and the seam is
+	// known before the session is read. A session idle short of it, or one
+	// with no known seam, is left alone without paying the full read.
+	if ttl <= 0 || now.Sub(lastActive) < time.Duration(float64(ttl)*compaction.IdleCompactFraction) {
+		return
+	}
 	sess, err := store.Load(sessionID)
 	if err != nil {
 		logger.Warn(fmt.Sprintf("idle compaction %s: %s", sessionID, err.Error()))
