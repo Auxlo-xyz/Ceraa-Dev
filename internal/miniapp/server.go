@@ -607,7 +607,50 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // handleSessions lists what is on disk, most recently used first.
+//
+// The summary index answers for sessions it holds; a record that predates the
+// index loads whole, and a store without an index falls back to loading every
+// session the old way.
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
+	records, err := s.cfg.Store.Summaries()
+	if err != nil {
+		s.handleSessionsByLoad(w, r)
+		return
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if !records[i].UpdatedAt.Equal(records[j].UpdatedAt) {
+			return records[i].UpdatedAt.After(records[j].UpdatedAt)
+		}
+		return records[i].ID > records[j].ID
+	})
+	if len(records) > maxSessions {
+		records = records[:maxSessions]
+	}
+	summaries := make([]sessionSummary, 0, len(records))
+	for _, rec := range records {
+		if rec.Meta != nil {
+			summaries = append(summaries, sessionSummary{
+				ID:        rec.ID,
+				Title:     rec.Meta.Title,
+				Messages:  rec.Meta.Messages,
+				Runs:      rec.Meta.Runs,
+				UpdatedAt: rec.UpdatedAt,
+			})
+			continue
+		}
+		sess, err := s.cfg.Store.Load(rec.ID)
+		if err != nil {
+			// A file another writer is mid-way through is not a reason to fail
+			// the whole list; it is one entry fewer.
+			continue
+		}
+		summaries = append(summaries, summarise(sess))
+	}
+	writeJSON(w, map[string]any{"sessions": summaries})
+}
+
+// handleSessionsByLoad is the pre-index list: every session loaded whole.
+func (s *Server) handleSessionsByLoad(w http.ResponseWriter, r *http.Request) {
 	ids, err := s.cfg.Store.List()
 	if err != nil {
 		http.Error(w, "session store unavailable", http.StatusInternalServerError)

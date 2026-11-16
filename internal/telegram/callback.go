@@ -142,10 +142,12 @@ func closeCallbackMenu(token string, chatID int64, menuMessageID int, currentTex
 			// could not be closed at all, and the second tap was refused by
 			// Telegram as "message is not modified".
 			menuRootByMessage.Store(menuTriggerKey(chatID, menuMessageID), menuRoot{name: root.name, text: body, markup: markup})
+			rememberMenuKey(menuTriggerKey(chatID, menuMessageID))
 			return
 		}
 		editCallback(token, chatID, menuMessageID, root.text, root.markup)
 		menuRootByMessage.Store(menuTriggerKey(chatID, menuMessageID), root)
+		rememberMenuKey(menuTriggerKey(chatID, menuMessageID))
 		return
 	}
 	triggerMessageID := menuTriggerForMessage(chatID, menuMessageID)

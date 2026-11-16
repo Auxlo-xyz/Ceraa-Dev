@@ -111,7 +111,7 @@ func (in *Inbox) Submit(ctx context.Context, sub Submission) error {
 		in.recent = append(in.recent, sub.ID)
 		if int32(len(in.recent)) > in.cap {
 			old := in.recent[0]
-			in.recent = in.recent[1:]
+			in.recent = append(in.recent[:0], in.recent[1:]...)
 			delete(in.seen, old)
 		}
 		in.mu.Unlock()
