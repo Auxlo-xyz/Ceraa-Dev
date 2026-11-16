@@ -798,6 +798,7 @@ func newCompactor(cfg *config.Config, providerID, sessionID string) *compaction.
 	compactor.ContextLimit = provider.ContextLimit
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
 	compactor.ArchiveDir = cfg.SessionFile
+	compactor.GoalDir = cfg.SessionFile
 	if percent := cfg.CompactAtPercent; percent != nil {
 		compactor.Settings.CompactAtPercent = *percent
 	}

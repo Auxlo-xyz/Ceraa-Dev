@@ -66,14 +66,56 @@ func ParseTodos(value any) ([]Todo, error) {
 	return todos, nil
 }
 
+// ParseDecisions decodes the decisions argument a tool carries, whatever JSON
+// shape it arrived in, mirroring ParseTodos. One decoder for both writers
+// keeps update_goal and anything else that writes decisions agreeing on what
+// a valid one is.
+func ParseDecisions(value any) ([]Decision, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var decisions []Decision
+	if err := json.Unmarshal(data, &decisions); err != nil {
+		return nil, err
+	}
+	return decisions, nil
+}
+
+// ParseInvariants decodes the invariants argument a tool carries, mirroring
+// ParseTodos.
+func ParseInvariants(value any) ([]string, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var invariants []string
+	if err := json.Unmarshal(data, &invariants); err != nil {
+		return nil, err
+	}
+	return invariants, nil
+}
+
 type Goal struct {
-	Objective  string    `json:"objective"`
-	Todos      []Todo    `json:"todos,omitempty"`
-	Status     Status    `json:"status"`
-	Iterations int       `json:"iterations,omitempty"`
-	Reason     string    `json:"reason,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	Objective  string     `json:"objective"`
+	Todos      []Todo     `json:"todos,omitempty"`
+	Status     Status     `json:"status"`
+	Iterations int        `json:"iterations,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	Invariants []string   `json:"invariants,omitempty"`
+	Decisions  []Decision `json:"decisions,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// Decision is one settled architecture choice the goal locks in: what was
+// chosen, what it beat, and why. The rejected alternative and the reason are
+// the parts a later summariser drops first, and the parts that stop the same
+// argument being re-run after a compaction boundary.
+type Decision struct {
+	Choice   string `json:"choice"`
+	Rejected string `json:"rejected,omitempty"`
+	Why      string `json:"why,omitempty"`
 }
 
 type Store struct {
@@ -199,4 +241,29 @@ func Render(todos []Todo) string {
 		fmt.Fprintf(&b, "%s [%s] %s (%s)\n", mark, t.Status, t.Content, t.Priority)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// RenderLocked formats the goal's locked architecture context as the block a
+// compaction summariser must carry across the fold verbatim. One line per
+// item: invariants first, then decisions with their rejected alternative and
+// reason when the goal recorded them. Empty when the goal locks nothing, so a
+// caller can treat the return value as presence itself.
+func (g Goal) RenderLocked() string {
+	var lines []string
+	for _, invariant := range g.Invariants {
+		if trimmed := strings.TrimSpace(invariant); trimmed != "" {
+			lines = append(lines, "- Invariant: "+trimmed)
+		}
+	}
+	for _, decision := range g.Decisions {
+		line := "- Decision: " + strings.TrimSpace(decision.Choice)
+		if rejected := strings.TrimSpace(decision.Rejected); rejected != "" {
+			line += " (rejected: " + rejected + ")"
+		}
+		if why := strings.TrimSpace(decision.Why); why != "" {
+			line += " (why: " + why + ")"
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }

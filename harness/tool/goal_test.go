@@ -327,3 +327,22 @@ func TestCreateGoalAdoptsAPlanWrittenBeforeAnyObjective(t *testing.T) {
 		t.Errorf("creating the goal wiped the plan written before it: %+v", got.Todos)
 	}
 }
+
+func TestUpdateGoalTranslateCarriesTheLock(t *testing.T) {
+	spec, err := (&UpdateGoalTool{}).Translate(map[string]any{
+		"invariants": []string{"no github"},
+		"decisions":  []map[string]any{{"choice": "ssh push", "rejected": "https token", "why": "rotation"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := spec.Args["invariants"]; !ok {
+		t.Fatal("invariants dropped in translate")
+	}
+	if _, ok := spec.Args["decisions"]; !ok {
+		t.Fatal("decisions dropped in translate")
+	}
+	if _, err := (&UpdateGoalTool{}).Translate(map[string]any{}); err == nil {
+		t.Fatal("an update that changes nothing must be refused")
+	}
+}

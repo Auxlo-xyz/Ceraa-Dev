@@ -38,7 +38,7 @@ func TestTemplateRequiresTheWorkStateSections(t *testing.T) {
 }
 
 func TestValidateSummaryAcceptsACompleteSummary(t *testing.T) {
-	if err := validateSummary(validTestSummary()); err != nil {
+	if err := validateSummary(validTestSummary(), ""); err != nil {
 		t.Errorf("a complete summary was rejected: %v", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestValidateSummaryRejectsABrokenOne(t *testing.T) {
 		{"one-line stub", func() string { return "Looks good, moving on." }},
 		{"nothing", func() string { return "   " }},
 	} {
-		if err := validateSummary(tc.make()); err == nil {
+		if err := validateSummary(tc.make(), ""); err == nil {
 			t.Errorf("%s: a broken summary passed validation", tc.name)
 		}
 	}
@@ -197,7 +197,7 @@ func TestInBandCompactionSummarisesOverTheLiveRequest(t *testing.T) {
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
 			found = true
-			if err := validateSummary(message.Compaction.Summary); err != nil {
+			if err := validateSummary(message.Compaction.Summary, ""); err != nil {
 				t.Errorf("the stored checkpoint fails validation: %v", err)
 			}
 		}

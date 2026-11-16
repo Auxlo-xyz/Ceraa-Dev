@@ -66,7 +66,7 @@ func TestAppendRecordedStaysInsideRelevantFiles(t *testing.T) {
 	}
 	// The appended lines sit inside a section body, so heading validation must
 	// still pass afterwards.
-	if err := validateSummary(out); err != nil {
+	if err := validateSummary(out, ""); err != nil {
 		t.Errorf("appended summary fails validation: %v", err)
 	}
 }
@@ -81,7 +81,7 @@ func TestAppendRecordedCapsAndElides(t *testing.T) {
 	if !strings.Contains(out, "more recorded files elided") {
 		t.Errorf("no elision line:\n%s", out)
 	}
-	if err := validateSummary(out); err != nil {
+	if err := validateSummary(out, ""); err != nil {
 		t.Errorf("appended summary fails validation: %v", err)
 	}
 }

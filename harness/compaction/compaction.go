@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/harness/goal"
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
@@ -510,6 +511,45 @@ Rules: keep every heading above verbatim and in that order, terse bullets, never
 // that costs a turn rather than a mistaken edit.
 const summaryBoundaryRules = `Reply with the summary and nothing else: do not call a tool, do not continue the work, do not invent a result.`
 
+// lockedHeading is the extra summary section a goal-locked compaction
+// requires, inserted between the template's Decisions heading and the one that
+// follows it.
+const lockedHeading = "Decisions & Invariants (with Rejected Alternatives)"
+
+// lockedContext loads the active goal's architecture lock for the summary
+// instruction: the goal's invariants and decisions with their rejected
+// alternatives, rendered one line per item. Empty when no goal directory is
+// wired, no goal exists, the goal is not active, or it locks nothing. A read
+// failure is logged when a log writer is set and otherwise swallowed: a fold
+// must proceed without the pin rather than fail because the goal store
+// hiccupped, and the next fold re-reads it.
+func (c *Compactor) lockedContext() string {
+	if c.GoalDir == "" {
+		return ""
+	}
+	store, err := goal.New(c.GoalDir)
+	if err != nil {
+		c.logf("compaction: goal lock unavailable: %v", err)
+		return ""
+	}
+	value, ok, err := store.Load(goal.GlobalKey)
+	if err != nil {
+		c.logf("compaction: goal lock unavailable: %v", err)
+		return ""
+	}
+	if !ok || value.Status != goal.StatusActive {
+		return ""
+	}
+	return value.RenderLocked()
+}
+
+// lockedClause is the appendix a goal-locked compaction adds to the summary
+// instruction. It both carries the lock into the summary and licenses the one
+// extra heading, which the template otherwise forbids adding.
+func lockedClause(locked string) string {
+	return "The active goal locks the architecture below. It is settled: never re-litigate, reverse, renegotiate or quietly drop any of it. Add one extra heading exactly as written, immediately after the \"## Decisions\" heading, and copy every line under it verbatim from the block. This heading is the one exception to the no-extra-headings rule.\n\n## " + lockedHeading + "\n\n" + locked
+}
+
 // compactionInstruction is the user turn an in-band compaction appends.
 //
 // There is nothing to embed: the conversation is the request, so the model has
@@ -525,12 +565,15 @@ const summaryBoundaryRules = `Reply with the summary and nothing else: do not ca
 // Passing it costs nothing and saves a guess: the validator already names the
 // heading, so the repair instruction can name it too, instead of asking the
 // model to work out which of nine it got wrong.
-func compactionInstruction(attempt int, prevErr error) string {
+func compactionInstruction(attempt int, prevErr error, locked string) string {
 	instruction := strings.Join([]string{
 		"Record what you need to remember from everything above. You will continue this same work with only this note and the recent tail; write it as yourself, to yourself. If the conversation holds a prior checkpoint, carry its unresolved items forward: anything omitted is permanently lost.",
 		summaryTemplate,
 		summaryBoundaryRules,
 	}, "\n\n")
+	if locked != "" {
+		instruction += "\n\n" + lockedClause(locked)
+	}
 	if attempt > 1 {
 		instruction += "\n\nYour previous reply was rejected and thrown away. " +
 			repairReason(prevErr) +
@@ -577,7 +620,7 @@ const minSummaryChars = 200
 // What it cannot check is truth: a summary that claims nothing is in flight
 // while a failing build sits in the transcript passes every check here. The
 // section exists to make that visible to the reader, not to prove it.
-func validateSummary(text string) error {
+func validateSummary(text string, locked string) error {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return fmt.Errorf("the summariser returned nothing")
@@ -585,9 +628,22 @@ func validateSummary(text string) error {
 	if length := len([]rune(trimmed)); length < minSummaryChars {
 		return fmt.Errorf("the summary is %d chars, want at least %d", length, minSummaryChars)
 	}
+	// The goal lock adds one required heading directly after Decisions, the
+	// same place the instruction tells the summariser to put it.
+	headings := requiredSummaryHeadings()
+	if locked != "" {
+		expanded := make([]string, 0, len(headings)+1)
+		for _, heading := range headings {
+			expanded = append(expanded, heading)
+			if heading == "Decisions" {
+				expanded = append(expanded, lockedHeading)
+			}
+		}
+		headings = expanded
+	}
 	lines := strings.Split(trimmed, "\n")
 	position := 0
-	for _, heading := range requiredSummaryHeadings() {
+	for _, heading := range headings {
 		index := indexOfSummaryHeading(lines, heading, position)
 		if index < 0 {
 			return fmt.Errorf("the summary is missing the %q section", heading)
@@ -633,6 +689,14 @@ type Compactor struct {
 	ResolveModel     func(context.Context) (llm.ProviderConfig, error)
 	LastPromptTokens int
 	OnUsage          func(llm.UsageInfo)
+
+	// GoalDir is the goal store directory the coordinator's goal tools write
+	// through (the sessions directory). When set, compaction pins the active
+	// goal's locked decisions and invariants into the summary it asks for and
+	// validates, so a settled architecture choice survives the fold instead of
+	// being re-litigated on the other side of it. Empty keeps compaction
+	// goal-free, which is every deployment that never sets it.
+	GoalDir string
 
 	// LastOutcome names why the most recent Compact returned false. Four separate
 	// returns were the same (false, nil), so a caller could not tell a cooldown
@@ -1406,7 +1470,8 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 	// checkpoint must never be faked from a conversation that cannot be sent.
 	// An overflowed session is recovered by deleting messages or starting over,
 	// not by summarising.
-	if c.contextLimit()-c.EstimatedContext(sess)-EstimateTokens(compactionInstruction(1, nil)) < summaryOutput {
+	locked := c.lockedContext()
+	if c.contextLimit()-c.EstimatedContext(sess)-EstimateTokens(compactionInstruction(1, nil, locked)) < summaryOutput {
 		return "", fmt.Errorf("the context cannot carry a summary")
 	}
 	// Standing checkpoints in the prefix this summarise replays. Past
@@ -1422,7 +1487,7 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 	}
 	var lastErr error
 	for attempt := 1; attempt <= summaryAttempts; attempt++ {
-		instruction := compactionInstruction(attempt, lastErr)
+		instruction := compactionInstruction(attempt, lastErr, locked)
 		if standingCheckpoints > MaxCheckpointChain {
 			instruction += "\n\n" + consolidationClause()
 		}
@@ -1443,7 +1508,7 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 			lastErr = fmt.Errorf("the model called a tool instead of summarising")
 			continue
 		}
-		if err := validateSummary(text); err != nil {
+		if err := validateSummary(text, locked); err != nil {
 			lastErr = err
 			continue
 		}

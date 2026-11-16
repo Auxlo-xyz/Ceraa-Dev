@@ -62,3 +62,22 @@ func TestGoalCarriesAPlan(t *testing.T) {
 		t.Fatalf("render:\ngot  %q\nwant %q", got, want)
 	}
 }
+
+func TestRenderLocked(t *testing.T) {
+	if got := (Goal{}).RenderLocked(); got != "" {
+		t.Fatalf("empty goal: %q", got)
+	}
+	value := Goal{
+		Invariants: []string{"no github anywhere in ceraa", "   "},
+		Decisions: []Decision{
+			{Choice: "ssh push to gitlab", Rejected: "https token rotation", Why: "rotation churn"},
+			{Choice: "vendored faze"},
+		},
+	}
+	want := "- Invariant: no github anywhere in ceraa\n" +
+		"- Decision: ssh push to gitlab (rejected: https token rotation) (why: rotation churn)\n" +
+		"- Decision: vendored faze"
+	if got := value.RenderLocked(); got != want {
+		t.Fatalf("render:\ngot  %q\nwant %q", got, want)
+	}
+}
