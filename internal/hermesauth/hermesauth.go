@@ -345,8 +345,6 @@ func normalizeProvider(providerID string) string {
 		return "openai-codex"
 	case "xai", "grok":
 		return "xai-oauth"
-	case "qwen":
-		return "qwen-oauth"
 	case "minimax":
 		return "minimax-oauth"
 	case "nous-portal":
@@ -371,8 +369,6 @@ func defaultBaseURL(providerID string) string {
 		return "https://chatgpt.com/backend-api/codex"
 	case "xai-oauth":
 		return "https://api.x.ai/v1"
-	case "qwen-oauth":
-		return "https://portal.qwen.ai/v1"
 	case "nous":
 		return "https://inference-api.nousresearch.com/v1"
 	case "minimax-oauth":

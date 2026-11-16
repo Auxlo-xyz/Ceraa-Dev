@@ -19,7 +19,6 @@ import (
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
-	"ceraa/internal/qwenauth"
 	"ceraa/internal/secret"
 	"ceraa/internal/whatsapp"
 	"ceraa/internal/xaiauth"
@@ -49,7 +48,7 @@ var All = []string{
 	"context", "compaction_level", "file_browser", "settings", "permission",
 	"snapshots", "message_history", "skills_catalog", "worktree",
 	"skill", "schedule", "secrets", "whatsapp",
-	"codex", "hermes", "xai", "minimax", "cline", "opencode", "deepseek", "claude", "qwen", "gemini", "workbuddy",
+	"codex", "hermes", "xai", "minimax", "cline", "opencode", "deepseek", "claude", "gemini", "workbuddy",
 }
 
 // runtimeState is the bot's own state, read from bridge-state.json.
@@ -215,18 +214,16 @@ func InlineForSession(name string, page int, sessionID string) map[string]any {
 		return subscriptionMenu("DeepSeek", deepseekauth.SignedIn(), selection().ActiveProvider == llm.DeepSeekSubscription, "provider:deepseek")
 	case "claude":
 		return subscriptionMenu("Claude", claudeauth.SignedIn(), selection().ActiveProvider == llm.ClaudeSubscription, "provider:claude")
-	case "qwen":
-		return subscriptionMenu("Qwen", qwenauth.Authenticated(), selection().ActiveProvider == llm.QwenSubscription, "provider:qwen")
 	case "gemini":
 		return subscriptionMenu("Gemini", geminiauth.SignedIn(), selection().ActiveProvider == llm.GeminiSubscription, "provider:gemini")
 	case "workbuddy":
 		return subscriptionMenu("WorkBuddy", buddyauth.NewWorkBuddyManager().Authenticated(), selection().ActiveProvider == llm.WorkBuddySubscription, "provider:workbuddy")
 	case "hermes:models", "xai:models", "minimax:models", "cline:models", "codex:models",
-		"opencode:models", "deepseek:models", "claude:models", "qwen:models",
+		"opencode:models", "deepseek:models", "claude:models",
 		"gemini:models", "workbuddy:models",
 		"provider:hermes:models", "provider:xai:models", "provider:minimax:models",
 		"provider:cline:models", "provider:codex:models", "provider:opencode:models",
-		"provider:deepseek:models", "provider:claude:models", "provider:qwen:models",
+		"provider:deepseek:models", "provider:claude:models",
 		"provider:gemini:models", "provider:workbuddy:models":
 		// Both spellings. The bare "<id>:models" is the menu name, and the prefixed
 		// form is the callback data subscriptionMenu emits. Only the menu name was
@@ -443,18 +440,6 @@ func ProviderMenu() map[string]any {
 		claudeLabel += " · sign in"
 	}
 	rows = append(rows, []map[string]string{{"text": claudeLabel, "callback_data": "provider:claude"}})
-	// Qwen is a row for the same reason: a subscription profile cannot
-	// appear as a profile row until it exists.
-	qwenLabel := "Qwen Account"
-	switch {
-	case active == llm.QwenSubscription:
-		qwenLabel = "✓ " + qwenLabel
-	case qwenauth.Authenticated():
-		qwenLabel += " · switch to it"
-	default:
-		qwenLabel += " · sign in"
-	}
-	rows = append(rows, []map[string]string{{"text": qwenLabel, "callback_data": "provider:qwen"}})
 	// Gemini is a row for the same reason: a subscription profile cannot
 	// appear as a profile row until it exists.
 	geminiLabel := "Gemini Account"
@@ -1144,7 +1129,7 @@ func Hub() map[string]any {
 		"secrets":  "Secrets",
 		"whatsapp": whatsAppHubLabel(),
 		"codex":    codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
-		"opencode": openCodeHubLabel(), "deepseek": deepseekHubLabel(), "claude": claudeHubLabel(), "qwen": qwenHubLabel(),
+		"opencode": openCodeHubLabel(), "deepseek": deepseekHubLabel(), "claude": claudeHubLabel(),
 		"gemini": geminiHubLabel(), "workbuddy": workbuddyHubLabel(),
 	}
 	rows := [][]map[string]string{}
@@ -1232,18 +1217,6 @@ func deepseekHubLabel() string {
 		return "DeepSeek · signed in"
 	default:
 		return "DeepSeek · sign in"
-	}
-}
-
-// qwenHubLabel names the Qwen entry by state.
-func qwenHubLabel() string {
-	switch {
-	case qwenauth.Authenticated() && selection().ActiveProvider == llm.QwenSubscription:
-		return "Qwen · active"
-	case qwenauth.Authenticated():
-		return "Qwen · signed in"
-	default:
-		return "Qwen · sign in"
 	}
 }
 
@@ -1520,8 +1493,6 @@ func subscriptionForProvider(providerID string) string {
 		return llm.DeepSeekSubscription
 	case "claude":
 		return llm.ClaudeSubscription
-	case "qwen":
-		return llm.QwenSubscription
 	case "gemini":
 		return llm.GeminiSubscription
 	case "workbuddy":
@@ -1549,8 +1520,6 @@ func subscriptionLabel(providerID string) string {
 		return "DeepSeek"
 	case "claude":
 		return "Claude"
-	case "qwen":
-		return "Qwen"
 	case "gemini":
 		return "Gemini"
 	case "workbuddy":

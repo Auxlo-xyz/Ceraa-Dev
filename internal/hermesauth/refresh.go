@@ -25,8 +25,6 @@ const (
 	codexClientID           = "app_EMoamEEZ73f0CkXaXp7hrann"
 	xaiDiscoveryURL         = "https://auth.x.ai/.well-known/openid-configuration"
 	xaiClientID             = "b1a00492-073a-47ea-816f-4c329264a828"
-	qwenTokenURL            = "https://chat.qwen.ai/api/v1/oauth2/token"
-	qwenClientID            = "f0304373b74a44d2b584a3fb70ca9e56"
 	minimaxClientID         = "78257093-7e40-4613-99e0-527b14b39113"
 )
 
@@ -89,10 +87,6 @@ func (s *Store) refreshCredential(ctx context.Context, credential Credential) (C
 			endpoint = discovered
 		}
 		clientID = firstNonEmpty(clientID, xaiClientID)
-		form.Set("client_id", clientID)
-	case "qwen-oauth":
-		endpoint = firstNonEmpty(endpoint, qwenTokenURL)
-		clientID = firstNonEmpty(clientID, qwenClientID)
 		form.Set("client_id", clientID)
 	case "minimax-oauth":
 		endpoint = firstNonEmpty(endpoint, firstNonEmpty(credential.PortalBaseURL, "https://api.minimax.io")+"/oauth/token")
