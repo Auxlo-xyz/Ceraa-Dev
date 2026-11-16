@@ -472,14 +472,27 @@ func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, 
 	if !ok {
 		return "", fmt.Errorf("unknown tool type: %s", spec.Type)
 	}
+	// Tool timing diagnostics: every call logs its wall time and outcome so a
+	// slow send, write or browse is visible in the runtime log. Logging only:
+	// the call itself is untouched, and a tool that has no runner still fails
+	// before any timing is taken.
+	start := time.Now()
+	var out string
+	var err error
 	if runner, ok := t.(operation.ContextRunner); ok {
-		return runner.RunContext(ctx, spec)
-	}
-	runner, ok := t.(tool.Runner)
-	if !ok {
+		out, err = runner.RunContext(ctx, spec)
+	} else if runner, ok := t.(tool.Runner); !ok {
 		return "", fmt.Errorf("tool %s does not support Run", spec.Type)
+	} else {
+		out, err = runner.Run(spec)
 	}
-	return runner.Run(spec)
+	elapsed := time.Since(start).Round(time.Millisecond)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ceraa: tool %s took %s error: %v\n", spec.Type, elapsed, err)
+	} else {
+		fmt.Fprintf(os.Stderr, "ceraa: tool %s took %s\n", spec.Type, elapsed)
+	}
+	return out, err
 }
 
 func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
