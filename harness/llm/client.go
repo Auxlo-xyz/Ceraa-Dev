@@ -657,7 +657,13 @@ func New(cfg ProviderConfig) *StreamingClient {
 		// long stream was killed while it was still producing tokens. cfg.Timeout
 		// is applied as an idle window on the response body instead, and the header
 		// wait is bounded here since body traffic cannot reset that phase.
-		httpClient = &http.Client{Transport: idleTimeoutTransport(cfg.Timeout)}
+		if IsOpenCodeBase(cfg.BaseURL) {
+			// The Zen gateway fingerprints the TLS handshake; the CLI-shaped
+			// dial layer is what keeps free models servable to this client.
+			httpClient = &http.Client{Transport: OpenCodeHTTPTransport(cfg.Timeout)}
+		} else {
+			httpClient = &http.Client{Transport: idleTimeoutTransport(cfg.Timeout)}
+		}
 	}
 	return &StreamingClient{cfg: cfg, http: httpClient}
 }

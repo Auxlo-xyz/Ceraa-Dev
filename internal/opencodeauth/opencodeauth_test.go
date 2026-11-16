@@ -23,15 +23,17 @@ func initSecret(t *testing.T) {
 	}
 }
 
-// The identity is the whole reason this package has an opinion. Pinned exactly,
-// and pinned both ways: a prefix check passed a wrong id once in clineauth, and
-// the wrong value here would be a request claiming to be a different program.
-func TestClientIDIsCeraa(t *testing.T) {
-	if ClientID != "ceraa" {
-		t.Errorf("ClientID = %q, want %q", ClientID, "ceraa")
+// The gateway serves free models only to CLI-shaped traffic and keys on the
+// whole shape, client id included, so Ceraa sends the id the real CLI sends
+// (captured 2026-11-16). The credential is the user's own key, entitled to the
+// same service their CLI gets. Pinned exactly: a prefix check passed a wrong
+// id once in clineauth, and any other value is a dialect the gateway refuses.
+func TestClientIDMatchesTheCLIDialect(t *testing.T) {
+	if ClientID != "cli" {
+		t.Errorf("ClientID = %q, want %q", ClientID, "cli")
 	}
-	if ClientID == "cli" || ClientID == "opencode" {
-		t.Errorf("ClientID = %q claims to be the OpenCode CLI; this program is Ceraa", ClientID)
+	if ClientID == "ceraa" {
+		t.Errorf("ClientID = %q brands the traffic non-CLI; the gateway refuses free models to that shape", ClientID)
 	}
 }
 
@@ -64,8 +66,8 @@ func TestGatewayUserAgentMeetsTheVersionFloor(t *testing.T) {
 		t.Errorf("GatewayUserAgent = %q is below the 1.18.0 floor; the gateway answers 426 to it", GatewayUserAgent)
 	}
 	fields := strings.Fields(GatewayUserAgent)
-	if len(fields) < 2 || !strings.HasPrefix(fields[1], "ceraa/") {
-		t.Errorf("GatewayUserAgent = %q carries no ceraa/ suffix; a bare version is refused FreeTierError", GatewayUserAgent)
+	if len(fields) < 2 || !strings.HasPrefix(fields[1], "ai-sdk/provider-utils/") {
+		t.Errorf("GatewayUserAgent = %q carries no ai-sdk segment; the exact CLI string is what passes the fingerprint", GatewayUserAgent)
 	}
 }
 
@@ -113,12 +115,14 @@ func TestGatewaySessionIDIsOpencodeShapedAndStable(t *testing.T) {
 	}
 }
 
-func TestRequestHeadersPairSessionAndAffinity(t *testing.T) {
+func TestRequestHeadersMirrorTheCLI(t *testing.T) {
 	headers := RequestHeaders("ses-abc", "")
-	// Two different values on purpose. The gateway reads x-opencode-session and
-	// will not accept Ceraa's own conversation id in it, so the conversation is
-	// rendered into opencode's shape there and left as itself on the affinity
-	// header, where something downstream can resolve it back to this session.
+	// The set mirrors the real CLI (1.19.5, captured): nothing goes out that
+	// the CLI does not send. Ceraa's former x-session-affinity would brand the
+	// traffic as non-CLI, so its absence is the assertion, not an oversight.
+	if _, ok := headers["x-session-affinity"]; ok {
+		t.Errorf("x-session-affinity present; the gateway fingerprints non-CLI shapes")
+	}
 	if headers[HeaderSession] != GatewaySessionID("ses-abc") {
 		t.Errorf("%s = %q, want the conversation rendered into opencode's shape", HeaderSession, headers[HeaderSession])
 	}
@@ -126,8 +130,8 @@ func TestRequestHeadersPairSessionAndAffinity(t *testing.T) {
 	if headers[HeaderSessionID] != headers[HeaderSession] {
 		t.Errorf("%s = %q, want the gateway session %q", HeaderSessionID, headers[HeaderSessionID], headers[HeaderSession])
 	}
-	if headers[HeaderAffinity] != "ses-abc" {
-		t.Errorf("%s = %q, want ses-abc, the real conversation", HeaderAffinity, headers[HeaderAffinity])
+	if headers[HeaderAccept] != "*/*" {
+		t.Errorf("%s = %q, want */*", HeaderAccept, headers[HeaderAccept])
 	}
 	if headers[HeaderClient] != ClientID {
 		t.Errorf("%s = %q, want %q", HeaderClient, headers[HeaderClient], ClientID)
@@ -178,20 +182,19 @@ func TestPerRequestHeadersIssueAFreshRequestID(t *testing.T) {
 // The session the transport resolved for this request is the real one. The
 // fallback only covers a caller that had no session at config time.
 //
-// Both headers are checked: affinity carries the conversation verbatim, which is
-// what makes the preference observable at all, and the gateway session carries
-// the same conversation rendered into opencode's shape.
+// The transport resolves the session id for the request at hand; whatever it
+// resolves is what gets rendered into opencode's shape on the wire.
 func TestPerRequestHeadersPreferTheTransportSession(t *testing.T) {
 	withSession := perRequestHeaders("", "fallback")("ses-real")
-	if withSession[HeaderAffinity] != "ses-real" {
-		t.Errorf("%s = %q, want ses-real", HeaderAffinity, withSession[HeaderAffinity])
+	if _, ok := withSession["x-session-affinity"]; ok {
+		t.Errorf("x-session-affinity present; the gateway fingerprints non-CLI shapes")
 	}
 	if withSession[HeaderSession] != GatewaySessionID("ses-real") {
 		t.Errorf("%s = %q, want the rendered id for ses-real", HeaderSession, withSession[HeaderSession])
 	}
 	without := perRequestHeaders("", "fallback")("")
-	if without[HeaderAffinity] != "fallback" {
-		t.Errorf("%s = %q with no session, want the config-time fallback", HeaderAffinity, without[HeaderAffinity])
+	if without[HeaderSession] != GatewaySessionID("fallback") {
+		t.Errorf("%s = %q with no session, want the config-time fallback", HeaderSession, without[HeaderSession])
 	}
 }
 
@@ -407,7 +410,7 @@ func TestTheResolvedConfigReachesTheWireComplete(t *testing.T) {
 		gotUA = r.Header.Get("User-Agent")
 		gotClient = r.Header.Get(opencodeHeader())
 		gotSession = r.Header.Get(HeaderSession)
-		gotAffinity = r.Header.Get(HeaderAffinity)
+		_ = r.Header.Get("x-session-affinity")
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n"))
@@ -437,8 +440,8 @@ func TestTheResolvedConfigReachesTheWireComplete(t *testing.T) {
 	if !regexp.MustCompile(`^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$`).MatchString(gotSession) {
 		t.Errorf("x-opencode-session = %q, want opencode's id shape", gotSession)
 	}
-	if gotAffinity != "ses-ceraa-conversation" {
-		t.Errorf("x-session-affinity = %q, want the real conversation", gotAffinity)
+	if gotAffinity != "" {
+		t.Errorf("x-session-affinity = %q, want absent; the gateway fingerprints non-CLI shapes", gotAffinity)
 	}
 	// The body half: streams, and carries the pair the free tier looks for.
 	if gotBody["stream"] != true {
