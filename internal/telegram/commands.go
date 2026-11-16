@@ -998,13 +998,19 @@ func handlePendingInput(token string, chatID int64, text string) bool {
 			// Prove the base URL, model, and key work together before storing
 			// them, so a bad combination is reported here rather than on the
 			// user's first real task.
-			verifyErr := verifyProvider(context.Background(), draft.URL, text, draft.Model)
+			var verifyErr error
 			if draft.ID == llm.OpenCodeSubscription {
-				// Zen expects a header contract on every request, so the check
-				// sends it too. Verifying with a bare Authorization header would
-				// be a different request from the one the transport makes.
-				verifyErr = verifyProviderWithHeaders(context.Background(), draft.URL, text, draft.Model,
+				// Zen judges the key on its own credential route: GET /models
+				// answers 200 for a working key and 401 "Invalid credential"
+				// for a bad one, with no model involved. A completion probe
+				// would tie the verdict to one model id, and the gateway
+				// refuses per model, so a good key could fail here. The
+				// header contract still rides along: it is what real
+				// traffic sends.
+				verifyErr = verifyOpenCodeKey(context.Background(), draft.URL, text,
 					opencodeauth.RequestHeaders("verify", ""))
+			} else {
+				verifyErr = verifyProvider(context.Background(), draft.URL, text, draft.Model)
 			}
 			if verifyErr != nil {
 				logger.Warn("provider onboarding verification failed for " + draft.ID + ": " + verifyErr.Error())

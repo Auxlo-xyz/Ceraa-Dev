@@ -93,6 +93,72 @@ func verifyProviderWithHeaders(ctx context.Context, baseURL, apiKey, model strin
 	return fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
 }
 
+// verifyOpenCodeKey proves an OpenCode Zen key against the gateway's own
+// credential route instead of a chat completion. Measured live 2026-11-16:
+// GET /zen/v1/models answers 200 with the catalog for a working key, and 401
+// {"error":{"type":"authentication_error","message":"Invalid credential"}}
+// for a bad one, with or without the session headers - auth is the only gate
+// on that route. It also answers 200 with no Authorization at all, so the 200
+// means something only when the key is actually sent.
+//
+// The chat-completion probe the other providers get would tie the verdict to
+// one model id, and the gateway refuses per model rather than per client: a
+// perfectly good key could fail onboarding because the probe model was gated
+// or retired. The key check checks the key; the model still has to prove
+// itself on the first real task, where the failure hint can name it.
+func verifyOpenCodeKey(ctx context.Context, baseURL, apiKey string, headers map[string]string) error {
+	if strings.TrimSpace(apiKey) == "" {
+		return fmt.Errorf("no key given")
+	}
+	endpoint, err := providerModelsURL(baseURL)
+	if err != nil {
+		return err
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("cannot reach %s: %v", endpoint, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	message := providerErrorText(body)
+	if hint := providerFailureHint(body); hint != "" {
+		message += "\n\n" + hint
+	}
+	return fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, message)
+}
+
+// providerModelsURL normalizes a configured base URL into the /models
+// endpoint, tolerating a trailing slash or a base that names the completions
+// path instead.
+func providerModelsURL(baseURL string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	switch {
+	case trimmed == "":
+		return "", fmt.Errorf("provider URL is empty")
+	case !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://"):
+		return "", fmt.Errorf("provider URL must start with http:// or https://")
+	case strings.HasSuffix(trimmed, "/chat/completions"):
+		trimmed = strings.TrimSuffix(trimmed, "/chat/completions")
+	}
+	if !strings.HasSuffix(trimmed, "/models") {
+		trimmed += "/models"
+	}
+	return trimmed, nil
+}
+
 // providerCompletionsURL normalizes a configured base URL into a completions
 // endpoint, tolerating a trailing slash or a base that already names the path.
 func providerCompletionsURL(baseURL string) (string, error) {
@@ -196,7 +262,7 @@ func providerFailureHint(body []byte) string {
 		return "Zen does not serve that model id. Pick one from Model rather than typing one."
 	case strings.Contains(text, "ModelDeprecated"), strings.Contains(text, "has been deprecated"):
 		return "That model id is retired upstream. Pick one from Model rather than typing one."
-	case strings.Contains(text, "Invalid API key"):
+	case strings.Contains(text, "Invalid API key"), strings.Contains(text, "Invalid credential"):
 		return "Zen did not accept that key. Copy it again from opencode.ai."
 	}
 	return ""
