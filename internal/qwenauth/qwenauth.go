@@ -363,12 +363,32 @@ func (m *Manager) Poll(ctx context.Context, flow *Flow) error {
 	deviceCode, interval, verifier := flow.deviceCode, flow.interval, flow.verifier
 	flow.mu.Unlock()
 
+	// The first check waits out the poll cadence like every later one: the
+	// login card only just went up, and an instant poll fails the flow before
+	// the user can reach the approval page.
+	var refusals int
 	for {
+		if err := m.sleep(ctx, interval); err != nil {
+			return err
+		}
+		if !m.now().Before(flow.expiresAt) {
+			flow.setStatus("expired", "the login was not approved in time")
+			return newError(codeExpired, "the login was not approved in time; start a new one")
+		}
+		flow.setStatus("pending", "waiting for approval in the browser")
 		tokens, err := m.pollOnce(ctx, deviceCode, verifier)
 		if err != nil {
+			// A refused or unreadable poll answer (a web shield block page, an
+			// edge hiccup, a dropped connection) is retried on the next cadence
+			// tick; only a real OAuth answer fails the flow outright.
+			if e, ok := err.(*Error); ok && e.Code == codeRequestFailed && refusals < 3 {
+				refusals++
+				continue
+			}
 			flow.setStatus("failed", err.Error())
 			return err
 		}
+		refusals = 0
 		if tokens != nil {
 			if err := storeTokens(*tokens, m.now()); err != nil {
 				flow.setStatus("failed", err.Error())
@@ -381,14 +401,6 @@ func (m *Manager) Poll(ctx context.Context, flow *Flow) error {
 			flow.setStatus("completed", "signed in")
 			flow.finish()
 			return nil
-		}
-		if !m.now().Before(flow.expiresAt) {
-			flow.setStatus("expired", "the login was not approved in time")
-			return newError(codeExpired, "the login was not approved in time; start a new one")
-		}
-		flow.setStatus("pending", "waiting for approval in the browser")
-		if err := m.sleep(ctx, interval); err != nil {
-			return err
 		}
 	}
 }
@@ -434,6 +446,10 @@ func (m *Manager) pollOnce(ctx context.Context, deviceCode, verifier string) (*t
 		return nil, newError(codeRequestFailed, "the poll was rejected: %s", firstLine(raw))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if strings.HasPrefix(strings.TrimSpace(firstLine(raw)), "<") {
+			return nil, newError(codeRequestFailed,
+				"the poll request failed with status %d and the login server answered with a block page instead of the API", resp.StatusCode)
+		}
 		return nil, newError(codeRequestFailed, "the poll request failed with status %d: %s", resp.StatusCode, firstLine(raw))
 	}
 	var tokens tokenResponse
