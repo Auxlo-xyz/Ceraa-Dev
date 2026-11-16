@@ -7,6 +7,7 @@ package whatsapp
 import (
 	"context"
 	"fmt"
+	"io"
 	"mime"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ const maxWhatsAppCaption = 1024
 // interface so the send path is testable without a logged-in device.
 type mediaClient interface {
 	Upload(ctx context.Context, plaintext []byte, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
+	UploadReader(ctx context.Context, plaintext io.Reader, tempFile io.ReadWriteSeeker, appInfo whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 	SendMessage(ctx context.Context, to types.JID, message *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 }
 
@@ -83,13 +85,12 @@ func (s *whatsappMediaSender) SendMedia(ctx context.Context, path, caption strin
 		return "", fmt.Errorf("%s is %dMB, above the %dMB WhatsApp send limit",
 			filepath.Base(path), info.Size()/(1024*1024), maxOutboundMediaBytes/(1024*1024))
 	}
-	plaintext, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", filepath.Base(path), err)
-	}
-
 	appInfo, mimeType := mediaTypeFor(path, kind)
-	resp, err := s.client.Upload(ctx, plaintext, appInfo)
+	// UploadReader streams the file through encryption into a scratch file and
+	// uploads from there, so a 32 MB video never sits whole in RAM on the way
+	// out. A nil scratch file has whatsmeow make and delete its own; the
+	// sender's copy on disk is never touched.
+	resp, err := s.client.UploadReader(ctx, file, nil, appInfo)
 	if err != nil {
 		return "", fmt.Errorf("upload to WhatsApp: %w", err)
 	}

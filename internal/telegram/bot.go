@@ -408,7 +408,7 @@ func postTelegramWithTrace(url string, body []byte, method string) (*http.Respon
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			raw, readErr := io.ReadAll(resp.Body)
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 			resp.Body.Close()
 			if readErr != nil {
 				return nil, fmt.Errorf("telegram HTTP %d: read response: %w", resp.StatusCode, readErr)
@@ -1057,7 +1057,7 @@ func Run() error {
 			}
 			continue
 		}
-		raw, readErr := io.ReadAll(resp.Body)
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 		resp.Body.Close()
 		if readErr != nil {
 			logger.Warn("Telegram getUpdates response read failed: " + readErr.Error())
@@ -1761,29 +1761,42 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 		}
 		return "", fmt.Errorf("download returned HTTP %d: %s", resp2.StatusCode, detail)
 	}
-	data, err := io.ReadAll(resp2.Body)
-	if err != nil {
-		return "", err
-	}
-	// A body cut short by a deadline or a dropped connection arrives complete
-	// enough to look like a file. Comparing against the size Telegram announced
-	// is the only thing that catches it before it is written and reported saved.
-	if len(data) == 0 {
-		return "", fmt.Errorf("download returned an empty body")
-	}
-	if out.Result.FileSize > 0 && int64(len(data)) != out.Result.FileSize {
-		return "", fmt.Errorf("download stopped at %s of %s", humanBytes(int64(len(data))), humanBytes(out.Result.FileSize))
-	}
 	// Save to the files directory, which survives reboots unlike /tmp. The name
 	// below is Telegram's, not the sender's: two uploads with the same remote
 	// name overwrite each other, and the save notice carries the original.
+	//
+	// The body streams straight into that file instead of landing in RAM first:
+	// a 20 MB document read through io.ReadAll sits in the heap until the next
+	// GC pass, while the streaming copy's peak stays at the copy buffer.
 	dir := paths.FilesDir()
 	if merr := os.MkdirAll(dir, 0o755); merr != nil {
 		logger.Warn("telegram: create files dir: " + merr.Error())
 	}
 	dst := filepath.Join(dir, filepath.Base(out.Result.FilePath))
-	if err := os.WriteFile(dst, data, 0o644); err != nil {
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
 		return "", err
+	}
+	written, copyErr := io.Copy(f, resp2.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return "", copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return "", closeErr
+	}
+	// A body cut short by a deadline or a dropped connection arrives complete
+	// enough to look like a file. Comparing against the size Telegram announced
+	// is the only thing that catches it before it is reported saved.
+	if written == 0 {
+		_ = os.Remove(dst)
+		return "", fmt.Errorf("download returned an empty body")
+	}
+	if out.Result.FileSize > 0 && written != out.Result.FileSize {
+		_ = os.Remove(dst)
+		return "", fmt.Errorf("download stopped at %s of %s", humanBytes(written), humanBytes(out.Result.FileSize))
 	}
 	return dst, nil
 }
