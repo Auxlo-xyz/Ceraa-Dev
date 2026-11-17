@@ -747,10 +747,13 @@ func providerModelResolver(provider config.LLMProvider, sessionID string) func(c
 			model.APIKey = token
 			model.ExtraHeaders = llm.WorkBuddyRequestHeaders(provider.Model, manager.UID())
 			// The gateway has required the X-Conversation-* trio on every
-			// chat since 2026-10-16 and answers 400/11128 without it, so it
-			// is minted per request rather than frozen into the static map.
-			model.ExtraHeadersFunc = func(string) map[string]string {
-				return llm.WorkBuddyConversationHeaders()
+			// chat since 2026-10-16 and answers 400/11128 without it. The
+			// conversation id is derived from the session the client names
+			// the request by, and the request and message ids are minted
+			// per request, so the func takes the session through rather
+			// than freezing anything into the static map.
+			model.ExtraHeadersFunc = func(sessionID string) map[string]string {
+				return llm.WorkBuddyConversationHeaders(sessionID)
 			}
 			return model, nil
 		case "hermes":
