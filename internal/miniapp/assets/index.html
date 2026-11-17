@@ -2355,9 +2355,9 @@
 
 
       // =======================================================================
-      // 7. SKILLS AND SCHEDULES
+      // 7. SCHEDULES
       // =======================================================================
-      const [skillProposals, setSkillProposals] = useState([]);
+      const [skills, setSkills] = useState([]);
 
       const [scheduledJobs, setScheduledJobs] = useState([]);
       const [addingJob, setAddingJob] = useState(false);
@@ -2390,14 +2390,6 @@
         }
       };
 
-      const decideSkill = async (id, decision) => {
-        try {
-          await Api.call("/api/skills/" + encodeURIComponent(id), "POST", { decision });
-          await refreshSkills();
-        } catch (err) {
-          setApiError("Skill decision failed: " + (err.message || err));
-        }
-      };
 
       // =======================================================================
       // 8. STATS
@@ -2603,10 +2595,11 @@ contextLimit: p.context_limit || 0,
 
 
 
+
       async function refreshSkills() {
         const body = await Api.call("/api/skills");
-        setSkillProposals(((body && body.proposals) || []).map((x) => ({
-          id: x.id, name: x.name, summary: x.summary || "", source: "", status: x.status
+        setSkills(((body && body.skills) || []).map((x) => ({
+          name: x.name || "", description: x.description || ""
         })));
       }
 
@@ -2667,7 +2660,7 @@ contextLimit: p.context_limit || 0,
         // a run is in flight: the run count, the active run and the queue depth
         // all change second to second.
         const statusTimer = setInterval(() => { refreshStatus().catch(() => {}); }, 20000);
-        // Everything else on a slow tick. Sessions, skills, schedules,
+        // Everything else on a slow tick. Sessions, schedules,
         // secrets and the tool inventory are written by Telegram, so a dashboard
         // left open showed a stale copy of all of them until it was reloaded.
         // Not in the fast tick because providers and catalog are network reads
@@ -4100,65 +4093,44 @@ contextLimit: p.context_limit || 0,
 
               </section>
 
-              {/* COLUMN 3: 7. SKILL PROPOSALS (ACCEPT / DISMISS) */}
+              {/* COLUMN 3: 7. SAVED SKILLS */}
               <section className="col col-right">
                 <div className="hero-band">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>SKILL PROPOSALS</div>
+                    <div className="t-mono" style={{ marginBottom: 8 }}>SAVED SKILLS</div>
                     <div className="t-hero tnum">
-                      <AnimatedNumber value={skillProposals.filter((s) => s.status === "pending").length} padStart={2} />
-                      <span className="hero-unit">PENDING</span>
+                      <AnimatedNumber value={skills.length} padStart={2} />
+                      <span className="hero-unit">SAVED</span>
                     </div>
                   </div>
                   <div>
-                    <div className="t-body">Extracted reusable workflows awaiting operator review</div>
+                    <div className="t-body">One folder per skill under /workspace/ceraa/skills</div>
                   </div>
                 </div>
 
                 <div className="sec-head">
-                  <h2 className="t-sec">Proposed Skills Queue</h2>
-                  <span className="t-mono">ACCEPT OR DISMISS</span>
+                  <h2 className="t-sec">Saved Skills</h2>
+                  <span className="t-mono">READ FROM DISK</span>
                 </div>
 
                 <div className="card-list">
-                  {skillProposals.map((sk) => (
-                    <div key={sk.id} className="card">
+                  {skills.length === 0 ? (
+                    <div className="t-body">No skills saved yet. Skills are folders with a SKILL.md inside.</div>
+                  ) : null}
+                  {skills.map((sk) => (
+                    <div key={sk.name} className="card">
                       <div className="card-top">
                         <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
                         </svg>
                         <span className="card-title">{sk.name}</span>
-                        {sk.status === "pending" ? (
-                          <span className="card-pill hot">PENDING</span>
-                        ) : sk.status === "approved" ? (
-                          <span className="card-pill">APPROVED</span>
-                        ) : (
-                          <span className="card-pill">REJECTED</span>
-                        )}
                       </div>
-                      {sk.summary ? <div className="card-desc">{sk.summary}</div> : null}
-                      {sk.status === "pending" ? (
-                        <div className="card-actions">
-                          <button
-                            type="button"
-                            className="card-btn primary"
-                            onClick={() => decideSkill(sk.id, "approve")}
-                          >
-                            Accept
-                          </button>
-                          <button
-                            type="button"
-                            className="card-btn danger"
-                            onClick={() => decideSkill(sk.id, "reject")}
-                          >
-                            Dismiss
-                          </button>
-                        </div>
-                      ) : null}
+                      {sk.description ? <div className="card-desc">{sk.description}</div> : null}
                     </div>
                   ))}
                 </div>
               </section>
+
             </main>
           )}
 

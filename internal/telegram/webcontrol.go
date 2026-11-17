@@ -18,7 +18,6 @@ import (
 	"ceraa/harness/permission"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/skills"
 	"ceraa/harness/snapshot"
 	"ceraa/harness/todo"
 	"ceraa/harness/tool"
@@ -65,9 +64,8 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.Tools = webTools
 	cfg.SetToolAllowed = webSetToolAllowed
 	cfg.Secrets = webSecretLengths
-	cfg.TriggerCompaction = webTriggerCompaction
 	cfg.Skills = webSkills
-	cfg.DecideSkill = webDecideSkill
+	cfg.TriggerCompaction = webTriggerCompaction
 	cfg.Schedules = webSchedules
 	cfg.AddSchedule = webAddSchedule
 	cfg.DeleteSchedule = webDeleteSchedule
@@ -95,7 +93,7 @@ func webMeta() map[string]any {
 			break
 		}
 	}
-	registry := tool.DefaultRegistryWithStores(nil)
+	registry := tool.DefaultRegistry()
 	inventory := registry.All()
 	toolIDs := make([]string, 0, len(inventory))
 	for _, t := range inventory {
@@ -460,8 +458,20 @@ func webSetRunParams(update map[string]any) error {
 	return config.Save(cfg)
 }
 
+func webSkills() ([]miniapp.SkillEntry, error) {
+	skills, err := config.ListSkills()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]miniapp.SkillEntry, 0, len(skills))
+	for _, sk := range skills {
+		entries = append(entries, miniapp.SkillEntry{Name: sk.Name, Description: sk.Description})
+	}
+	return entries, nil
+}
+
 func webTools() ([]string, []miniapp.ToolEntry, error) {
-	registry := tool.DefaultRegistryWithStores(nil)
+	registry := tool.DefaultRegistry()
 	known := make(map[string]bool)
 	inventory := []miniapp.ToolEntry{}
 	for _, t := range registry.All() {
@@ -490,7 +500,7 @@ func webSetToolAllowed(name string, allowed bool) error {
 	if name == "" {
 		return fmt.Errorf("tool name is empty")
 	}
-	registry := tool.DefaultRegistryWithStores(nil)
+	registry := tool.DefaultRegistry()
 	if _, ok := registry.Get(name); !ok {
 		return fmt.Errorf("no tool named %q", name)
 	}
@@ -532,7 +542,6 @@ type webLiveDeps struct {
 	modelConfig         llm.ProviderConfig
 	projectRoot         string
 	instructionProposer instruction.Proposer
-	skillContext        string
 	evaluationStore     *evaluation.Store
 }
 
@@ -550,7 +559,6 @@ func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
 		WorkDir:         d.projectRoot,
 
 		InstructionRules: internal.InstructionRules(d.projectRoot, d.instructionProposer),
-		SkillContext:     d.skillContext,
 		EvaluationStore:  d.evaluationStore,
 	}
 }
@@ -559,7 +567,7 @@ func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
 // Mini App's compaction button compacts in-band by default rather than cold.
 //
 // It assembles the same parts the bridge hands the runner: the system prompt,
-// the skill catalogue, the memory block and the same tool registry. Whatever
+// the memory block and the same tool registry. Whatever
 // drifts between the two is a place the button's prefix stops matching the
 // runs', which costs cache hits but never correctness. If the session has no
 // project any more the button cannot build one and reports it: a session whose
@@ -576,10 +584,6 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 	modelConfig.PromptCacheMode = providerConfig.PromptCacheMode
 	modelConfig.PromptCacheTTL = providerConfig.PromptCacheTTL
 	modelConfig.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(providerConfig.Model, providerConfig.URL)
-	skillStore, err := skills.New(cfg.SkillFile)
-	if err != nil {
-		return nil, err
-	}
 	evaluationStore, err := evaluation.New(cfg.EvaluationFile)
 	if err != nil {
 		return nil, err
@@ -590,12 +594,7 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 	// and the filesystem still decides what survives.
 	instructionProposer, _ := internal.ProposeScopes(modelConfig)
 
-	skillContext, _ := skillStore.CatalogContext(2000)
-	// No user text reaches this path, so the skill-feedback heuristic stays off
-	// and the proposal tool stays out of the catalogue, which is where it is on
-	// most runs. The tool set only has to be sendable, not bit-identical: where
-	// it differs the request costs a cache miss, never a wrong answer.
-	registry := telegramRegistry(cfg, "", skillStore)
+	registry := telegramRegistry(cfg, "")
 	builder := coordinator.LiveRequestFor(webLiveRunnerConfig(webLiveDeps{
 		sessionID:           sess.ID,
 		cfg:                 cfg,
@@ -603,7 +602,6 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 		modelConfig:         modelConfig,
 		projectRoot:         projectRoot,
 		instructionProposer: instructionProposer,
-		skillContext:        skillContext,
 		evaluationStore:     evaluationStore,
 	}), registry, store)
 	return builder, nil
@@ -671,57 +669,6 @@ func webTriggerCompaction(sessionID string) (map[string]any, error) {
 		"compacted":       compacted,
 		"tokens_estimate": tokens,
 	}, nil
-}
-
-func webSkills() ([]miniapp.SkillProposal, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
-	}
-	store, err := skills.New(cfg.SkillFile)
-	if err != nil {
-		return nil, err
-	}
-	proposals, err := store.ListProposals()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]miniapp.SkillProposal, 0, len(proposals))
-	for _, proposal := range proposals {
-		// The proposal carries full content and reviewer feedback; the card
-		// shows the first line of the content, which is the one line the
-		// proposer wrote to be read.
-		summary := strings.TrimSpace(proposal.Content)
-		if index := strings.Index(summary, "\n"); index >= 0 {
-			summary = strings.TrimSpace(summary[:index])
-		}
-		if runes := []rune(summary); len(runes) > 200 {
-			summary = string(runes[:197]) + "..."
-		}
-		out = append(out, miniapp.SkillProposal{
-			ID:      proposal.ID,
-			Name:    proposal.SkillName,
-			Summary: summary,
-			Status:  string(proposal.Status),
-		})
-	}
-	return out, nil
-}
-
-func webDecideSkill(id string, approve bool) error {
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	store, err := skills.New(cfg.SkillFile)
-	if err != nil {
-		return err
-	}
-	if approve {
-		_, err = store.Approve(id)
-		return err
-	}
-	return store.Reject(id)
 }
 
 func webSchedules() ([]miniapp.ScheduleJob, error) {

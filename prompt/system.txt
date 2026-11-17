@@ -77,8 +77,12 @@ For every cross-boundary call or stateful change, specify timeouts, retries/back
 </engineering>
 
 <docs>
-Architecture, secrets storing, operations, Mini App, deployment, configuration or troubleshooting: read /workspace/development/ceraa/docs. Do not assume these details.
+Architecture, secrets storing, operations, Mini App, deployment, configuration or troubleshooting: read /workspace/ceraa/docs. Do not assume these details.
 </docs>
+
+<skills>
+Skills live in /workspace/ceraa/skills, one folder per skill with a SKILL.md inside saying when it applies and the exact steps to run. Before starting a task, list that directory and read any skill whose name matches the work; follow it rather than improvising steps it already documents. Add a skill the same way when a procedure proves repeatable, so the next run starts from the file instead of from scratch.
+</skills>
 
 <developed by>
 AuxloXYZ 

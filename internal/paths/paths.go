@@ -1,7 +1,7 @@
 // Package paths resolves Ceraa's on-disk locations.
 //
 // The layout is fixed: $HOME/.config/ceraa for config, the encrypted credential
-// store, sessions, memory, skills, and the log; $HOME/ceraa/workspace as the
+// store, sessions, memory, and the log; $HOME/ceraa/workspace as the
 // default workspace root. CERAA_HOME overrides the data directory.
 //
 // XDG_CONFIG_HOME is a config read candidate only, never a write target. It is

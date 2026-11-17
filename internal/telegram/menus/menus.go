@@ -4,7 +4,6 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/skills"
 	"ceraa/harness/todo"
 	"ceraa/harness/tool"
 	"ceraa/internal/buddyauth"
@@ -46,7 +45,7 @@ import (
 var All = []string{
 	"status", "session", "provider", "model", "agent", "thinking", "project", "tools", "todos",
 	"context", "compaction_level", "file_browser", "settings", "permission",
-	"snapshots", "message_history", "skills_catalog", "worktree",
+	"snapshots", "message_history", "worktree",
 	"skill", "schedule", "secrets", "whatsapp",
 	"codex", "hermes", "xai", "minimax", "cline", "opencode", "deepseek", "claude", "gemini", "workbuddy",
 }
@@ -150,8 +149,6 @@ func InlineForChat(name string, page int, chatID int64, sessionID string) map[st
 
 	case "title_settings":
 		return titleSettingsMenu()
-	case "skill":
-		return skillMenu()
 	case "schedule":
 		return scheduleMenu()
 	default:
@@ -190,8 +187,10 @@ func InlineForSession(name string, page int, sessionID string) map[string]any {
 		return fileBrowserMenu(".")
 	case "project":
 		return projectMenu()
-	case "tools", "skills_catalog":
+	case "tools":
 		return toolsMenu()
+	case "skill":
+		return skillsMenu()
 	case "secrets":
 		return SecretsMenu(storedUserSecrets())
 	case "whatsapp":
@@ -245,8 +244,6 @@ func InlineForSession(name string, page int, sessionID string) map[string]any {
 	case "worktree":
 		return worktreeMenu()
 
-	case "skill":
-		return skillMenu()
 	case "schedule":
 		return scheduleMenu()
 	default:
@@ -889,28 +886,26 @@ func worktreeMenu() map[string]any {
 	}}
 }
 
-func skillMenu() map[string]any {
-	cfg, _ := config.Load()
-	store, err := skills.New(cfg.SkillFile)
+func skillsMenu() map[string]any {
+	skills, err := config.ListSkills()
 	if err != nil {
-		return simpleMenu("Skills", "Skill store unavailable")
+		return simpleMenu("Skills", "Skills unavailable: "+err.Error())
 	}
-	proposals, _ := store.ListProposals()
-	rows := make([][]map[string]string, 0, len(proposals)+2)
-	for _, proposal := range proposals {
-		if proposal.Status != skills.Pending {
-			continue
-		}
-		label := proposal.SkillName
-		if len(label) > 28 {
-			label = label[:28] + "..."
-		}
-		rows = append(rows, []map[string]string{
-			{"text": label, "callback_data": "skill:approve:" + proposal.ID},
-			{"text": "✗", "callback_data": "skill:reject:" + proposal.ID},
-		})
+	if len(skills) == 0 {
+		return simpleMenu("Skills", "No skills saved yet. Skills live in "+config.SkillsDir()+": one folder per skill with a SKILL.md inside.")
 	}
-	rows = append(rows, []map[string]string{{"text": "Refresh", "callback_data": "skill:view"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows := make([][]map[string]string, 0, len(skills)+1)
+	for _, sk := range skills {
+		label := sk.Name
+		if sk.Description != "" {
+			label += ": " + sk.Description
+		}
+		if len(label) > 60 {
+			label = label[:57] + "..."
+		}
+		rows = append(rows, []map[string]string{{"text": label, "callback_data": "skill:show:" + sk.Name}})
+	}
+	rows = append(rows, []map[string]string{{"text": "Refresh", "callback_data": "skill:view"}, {"text": "\u2715 Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -971,16 +966,14 @@ func Root() map[string]any {
 
 // hubHidden lists entries the hub does not show.
 //
-// "tools" and "skills_catalog" are two buttons for one menu — both resolve to
-// toolsMenu() — and the thing behind them is the agent's tool registry, not
-// something a person administers. Two identical buttons labelled "Tools" in the
-// same grid is worse than one that is absent: it reads as a mistake.
+// "tools" resolves to toolsMenu(), and the thing behind it is the agent's tool
+// registry, not something a person administers. A second button for the same
+// registry reads as a mistake rather than an extra entry.
 //
-// They stay in All and keep dispatching, so a hub keyboard sent before this
+// It stays in All and keeps dispatching, so a hub keyboard sent before this
 // change still opens a real menu instead of a dead button.
 var hubHidden = map[string]bool{
-	"tools":          true,
-	"skills_catalog": true,
+	"tools": true,
 }
 
 // SecretsMenu lists stored secrets and offers to add one.
@@ -1124,7 +1117,7 @@ func Hub() map[string]any {
 		"thinking": "Thinking", "project": "Project", "tools": "Tools", "todos": "Todos",
 		"context": "Context", "compaction_level": "Compact", "file_browser": "Files",
 		"settings": "Settings", "permission": "Permissions",
-		"message_history": "History", "snapshots": "Snapshots", "skills_catalog": "Tools",
+		"message_history": "History", "snapshots": "Snapshots",
 		"worktree": "Worktree", "skill": "Skills", "schedule": "Schedule",
 		"secrets":  "Secrets",
 		"whatsapp": whatsAppHubLabel(),

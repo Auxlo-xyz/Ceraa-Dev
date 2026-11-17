@@ -37,7 +37,6 @@ func Commands() []CommandSpec {
 		{"snapshots", "List file snapshots"},
 		{"revert", "Restore the latest snapshot"},
 		{"permission", "Open permission controls"},
-		{"skills_catalog", "Show available tool skills"},
 		{"file_browser", "Browse workspace files"},
 		{"abort", "Stop the current run (alias: /stop)"},
 		{"stop", "Stop the current run"},

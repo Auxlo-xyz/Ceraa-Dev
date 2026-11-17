@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"ceraa/harness/operation"
-	"ceraa/harness/skills"
 )
 
 // Tool is a capability with a schema and translator.
@@ -471,10 +470,6 @@ func occurrenceFromAny(value any) int {
 
 // DefaultRegistry returns a registry with all built-in tools.
 func DefaultRegistry() *Registry {
-	return DefaultRegistryWithStores(nil)
-}
-
-func DefaultRegistryWithStores(skillStore *skills.Store) *Registry {
 	r := NewRegistry()
 	r.Register(&BashTool{})
 	r.Register(&ReadTool{})
@@ -512,43 +507,15 @@ func DefaultRegistryWithStores(skillStore *skills.Store) *Registry {
 	}
 	r.Register(NewWebSearchTool(apiKey, provider))
 
-	if skillStore != nil {
-		r.Register(&SkillProposalTool{Store: skillStore})
-		// The catalogue names these skills; this is how the model reaches the
-		// one it needs. Registered together with the proposer because a store
-		// that can be written to and not read back is a dead end.
-		r.Register(&SkillUseTool{Store: skillStore})
-	}
-
 	return r
 }
 
-// DefaultRegistryForUser varies the registry by what the user just said.
-//
-// Only proposing is gated. The gate exists because proposing a skill is an offer
-// to rewrite how the agent behaves, and it should not appear because a message
-// happened to contain the word "feedback".
-//
-// Reading an approved skill is not gated, and cannot be. The catalogue is
-// rendered into the prompt unconditionally, so gating its reader on the user's
-// wording would leave the model told a skill exists and unable to ask for it,
-// which is worse than not listing it. So the store is threaded through every
-// branch and only the proposer is withdrawn.
-//
-// The agent has no memory tool. The store is written by the extractor after a
-// run and read back as the sidekick, so a live write from the agent would be a
-// second writer to a store one background job owns.
-func DefaultRegistryForUser(user string, skillStore *skills.Store) *Registry {
-	lower := strings.ToLower(user)
-	skillEnabled := strings.Contains(lower, "wrong") || strings.Contains(lower, "incorrect") || strings.Contains(lower, "not right") || strings.Contains(lower, "feedback") || strings.Contains(lower, "skill")
-	registry := DefaultRegistry()
-	if skillStore != nil {
-		registry = DefaultRegistryWithStores(skillStore)
-	}
-	if !skillEnabled {
-		registry.Remove(SkillProposalName)
-	}
-	return registry
+// DefaultRegistryForUser returns the per-user registry. It once gated the
+// skill proposer behind wording in the user's message; with the skill tools
+// removed it is a plain alias, kept so front-ends can keep threading a
+// per-user factory.
+func DefaultRegistryForUser(user string) *Registry {
+	return DefaultRegistry()
 }
 
 // ResolvePath returns the absolute path, following symlinks.

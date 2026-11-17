@@ -56,13 +56,11 @@ type SecretEntry struct {
 	Length string `json:"length"`
 }
 
-// SkillProposal is one proposed skill awaiting a decision.
-type SkillProposal struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Summary string `json:"summary"`
-	Source  string `json:"source,omitempty"`
-	Status  string `json:"status"`
+// SkillEntry is one saved skill: its folder name under the skills directory
+// and the first line of its SKILL.md.
+type SkillEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 // ScheduleJob is one cron job. The prompt is included because a schedule
@@ -337,49 +335,15 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "skills are not exposed on this surface", http.StatusServiceUnavailable)
 		return
 	}
-	proposals, err := s.cfg.Skills()
+	skills, err := s.cfg.Skills()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if proposals == nil {
-		proposals = []SkillProposal{}
+	if skills == nil {
+		skills = []SkillEntry{}
 	}
-	writeJSON(w, map[string]any{"proposals": proposals})
-}
-
-func (s *Server) handleDecideSkill(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.DecideSkill == nil {
-		http.Error(w, "skills cannot be decided on this surface", http.StatusServiceUnavailable)
-		return
-	}
-	id := strings.TrimSpace(r.PathValue("id"))
-	var body struct {
-		Decision string `json:"decision"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
-		return
-	}
-	var approve bool
-	switch strings.ToLower(strings.TrimSpace(body.Decision)) {
-	case "approve":
-		approve = true
-	case "reject":
-		approve = false
-	default:
-		http.Error(w, "decision must be approve or reject", http.StatusBadRequest)
-		return
-	}
-	if id == "" {
-		http.Error(w, "no proposal named", http.StatusBadRequest)
-		return
-	}
-	if err := s.cfg.DecideSkill(id, approve); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	s.handleSkills(w, r)
+	writeJSON(w, map[string]any{"skills": skills})
 }
 
 func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {

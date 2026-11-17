@@ -110,7 +110,7 @@ func loadBridgeStateFromFile(path string) *bridgeState {
 			if state.AlwaysAllow == nil {
 				state.AlwaysAllow = make(map[string]bool)
 			}
-			for _, t := range tool.DefaultRegistryWithStores(nil).All() {
+			for _, t := range tool.DefaultRegistry().All() {
 				state.AlwaysAllow[t.Name()] = true
 			}
 			state.path = path
