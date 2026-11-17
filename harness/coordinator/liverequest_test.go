@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -75,6 +76,40 @@ func TestLiveRequestForMatchesTheRunner(t *testing.T) {
 		if fromRunner.Tools[i].Name != fromHelper.Tools[i].Name {
 			t.Errorf("tool %d differs: %q vs %q", i, fromRunner.Tools[i].Name, fromHelper.Tools[i].Name)
 		}
+	}
+}
+
+// A side channel that keys its request on the static config lands in a
+// different provider-side bucket than the run it mirrors, and re-reads the
+// whole prefix. The key must come from the same resolved config a run uses,
+// which is what the keepalive replay and the in-band summary both ride on.
+func TestLiveRequestKeysOnTheResolvedProvider(t *testing.T) {
+	runner, sess := liveRequestTestRunner(t)
+	resolved := llm.FromProvider("https://gateway.example/api/v1", "k", "resolved-model")
+	runner.cfg.ResolveModel = func(context.Context) (llm.ProviderConfig, error) { return resolved, nil }
+
+	got := runner.LiveRequest(sess)
+	if want := sessionPromptCacheKey(resolved, "live"); got.PromptCacheKey != want {
+		t.Errorf("live request key = %q, want the resolved config's %q", got.PromptCacheKey, want)
+	}
+	if got.PromptCacheKey == sessionPromptCacheKey(runner.cfg.Model, "live") {
+		t.Error("the live request keyed on the static config")
+	}
+	if runner.promptCacheKey() != got.PromptCacheKey {
+		t.Error("the diagnostic accessor disagrees with the request it describes")
+	}
+}
+
+// A resolver that fails cannot stop a side channel: the key falls back to the
+// static config, the same way modelIdentity does.
+func TestLiveRequestFallsBackOnResolveFailure(t *testing.T) {
+	runner, sess := liveRequestTestRunner(t)
+	runner.cfg.ResolveModel = func(context.Context) (llm.ProviderConfig, error) {
+		return llm.ProviderConfig{}, errors.New("credential store locked")
+	}
+	got := runner.LiveRequest(sess)
+	if want := sessionPromptCacheKey(runner.cfg.Model, "live"); got.PromptCacheKey != want {
+		t.Errorf("live request key = %q, want the static fallback %q", got.PromptCacheKey, want)
 	}
 }
 

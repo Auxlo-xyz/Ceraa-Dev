@@ -1419,7 +1419,7 @@ func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	return llm.StreamRequest{
 		Messages:           r.messages(sess, tools),
 		Tools:              tools,
-		PromptCacheKey:     sessionPromptCacheKey(r.cfg.Model, r.cfg.SessionID),
+		PromptCacheKey:     sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID),
 		SystemCacheSeam:    r.systemCacheSeam(),
 		SessionID:          r.cfg.SessionID,
 		EphemeralTailCount: 0,
@@ -1645,11 +1645,29 @@ func (r *Runner) systemCacheSeam() int {
 	return stable
 }
 
+// resolvedCacheModel is the provider config the request path keys on: the
+// resolver consulted when the config carries one, the static config on
+// error or when there is none. A run resolves per attempt and refuses to
+// start on failure; a side channel (a keepalive replay, an in-band summary,
+// the Mini App's compaction button) cannot refuse, so it falls back to the
+// static config the same way modelIdentity does. What matters is that every
+// request for a session hashes the same endpoint and model the run hashed:
+// a key built from the static config puts the side channel's request in a
+// different provider-side bucket, and it re-reads the whole prefix.
+func (r *Runner) resolvedCacheModel() llm.ProviderConfig {
+	if r.cfg.ResolveModel != nil {
+		if resolved, err := r.cfg.ResolveModel(context.Background()); err == nil {
+			return resolved
+		}
+	}
+	return r.cfg.Model
+}
+
 // promptCacheKey is the per-run accessor used by tests and diagnostics. It
 // includes the session, because the request path does; a diagnostic that
 // disagreed with the wire would be worse than none.
 func (r *Runner) promptCacheKey() string {
-	return sessionPromptCacheKey(r.cfg.Model, r.cfg.SessionID)
+	return sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID)
 }
 
 // modelIdentity names the model and provider serving this run, resolved once and
@@ -3228,14 +3246,13 @@ func RefreshPromptCache(ctx context.Context, cfg RunnerConfig, reg *tool.Registr
 	if got := sessionSignature(sess); got != signature {
 		return fmt.Errorf("%w: conversation advanced to %s", cachewarm.ErrStale, got)
 	}
-	req := New(cfg, store, reg).LiveRequest(sess)
-	// One token is enough to touch every breakpoint in the request. The reply
-	// itself is discarded; what is bought is the write.
-	req.MaxTokens = 1
 	// A recipe replayed after a run carries the run's resolver, and the recipe
 	// for a stored-credential profile (cline, codex, hermes) must ride it: the
 	// static Model has no key for the gateway to accept, and the keepalive
-	// would answer 401 every interval.
+	// would answer 401 every interval. Resolving before the runner is built
+	// also pins the cache key: the request below must hash the endpoint and
+	// model the run hashed, or the refresh lands in another provider-side
+	// bucket and buys nothing.
 	model := cfg.Model
 	if cfg.ResolveModel != nil {
 		resolved, err := cfg.ResolveModel(ctx)
@@ -3244,6 +3261,11 @@ func RefreshPromptCache(ctx context.Context, cfg RunnerConfig, reg *tool.Registr
 		}
 		model = resolved
 	}
+	cfg.Model = model
+	req := New(cfg, store, reg).LiveRequest(sess)
+	// One token is enough to touch every breakpoint in the request. The reply
+	// itself is discarded; what is bought is the write.
+	req.MaxTokens = 1
 	usageSeen := false
 	if err := llm.New(model).Stream(ctx, req, func(delta llm.ProviderResponse) {
 		if delta.Usage != nil {
