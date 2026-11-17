@@ -2116,7 +2116,7 @@ func activateHermesProvider(token string, chatID int64, flowID string) {
 	// credential per run and uses credential.BaseURL, which the portal may point
 	// somewhere other than the default. Recording the default keeps /status and the
 	// provider menu honest without pretending to be the effective endpoint.
-	profile := config.ProviderProfile{URL: llm.HermesBaseURL, Model: model, MaxOutputTokens: 8192, PromptCacheMode: "auto", Subscription: llm.HermesSubscription, HermesProvider: "nous"}
+	profile := config.ProviderProfile{URL: llm.HermesBaseURL, Model: model, MaxOutputTokens: 8192, Subscription: llm.HermesSubscription, HermesProvider: "nous"}
 	if err := defaultState.setProviderProfile("hermes", profile); err != nil {
 		send(token, chatID, "Hermes profile save failed: "+err.Error())
 		return
@@ -2603,7 +2603,6 @@ func activateMinimaxProvider(token string, chatID int64, flowID string) {
 		URL:             llm.MiniMaxBaseURL,
 		Model:           model,
 		MaxOutputTokens: 8192,
-		PromptCacheMode: "auto",
 		Subscription:    llm.MiniMaxSubscription,
 	}
 	if err := defaultState.setProviderProfile("minimax", profile); err != nil {
@@ -2762,7 +2761,6 @@ func activateDeepSeekProvider(token string, chatID int64) {
 		URL:             llm.DeepSeekBaseURL,
 		Model:           model,
 		MaxOutputTokens: 8192,
-		PromptCacheMode: "auto",
 		Subscription:    llm.DeepSeekSubscription,
 	}
 	if err := defaultState.setProviderProfile("deepseek", profile); err != nil {
@@ -2862,7 +2860,6 @@ func activateGeminiProviderQuiet() (string, error) {
 		URL:             llm.CodeAssistBaseURL,
 		Model:           model,
 		MaxOutputTokens: 8192,
-		PromptCacheMode: "auto",
 		Subscription:    llm.GeminiSubscription,
 	}
 	if err := defaultState.setProviderProfile("gemini", profile); err != nil {
@@ -3109,7 +3106,6 @@ func activateBuddyProvider(token string, chatID int64, product buddyauth.Product
 		URL:             buddyAPIEndpoint(product),
 		Model:           model,
 		MaxOutputTokens: 8192,
-		PromptCacheMode: "auto",
 		Subscription:    subscriptionMarkerFor(product.ID),
 	}
 	if err := defaultState.setProviderProfile(product.ID, profile); err != nil {
@@ -3253,7 +3249,7 @@ func activateClaudeProvider(token string, chatID int64) {
 		URL:             llm.ClaudeBaseURL,
 		Model:           model,
 		MaxOutputTokens: 8192,
-		PromptCacheMode: "auto",
+		PromptCacheMode: "explicit",
 		Subscription:    llm.ClaudeSubscription,
 	}
 	if err := defaultState.setProviderProfile("claude", profile); err != nil {
@@ -3547,7 +3543,6 @@ func activateClineProvider(token string, chatID int64, flowID string) {
 		URL:             llm.ClineGatewayBase,
 		Model:           model,
 		MaxOutputTokens: 8192,
-		PromptCacheMode: "auto",
 		Subscription:    llm.ClineSubscription,
 	}
 	if err := defaultState.setProviderProfile("cline", profile); err != nil {
@@ -3621,7 +3616,6 @@ func selectSubscriptionModel(token string, chatID int64, providerID, model strin
 		profile.Subscription = marker
 	}
 	profile.MaxOutputTokens = 8192
-	profile.PromptCacheMode = "auto"
 	if err := defaultState.setProviderProfile(providerID, profile); err != nil {
 		send(token, chatID, "Model save failed: "+err.Error())
 		return

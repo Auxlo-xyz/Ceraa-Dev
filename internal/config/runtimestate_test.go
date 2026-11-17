@@ -169,3 +169,9 @@ func TestConfiguredReasoningIsNotOverridden(t *testing.T) {
 		t.Errorf("reasoning = %q, want the profile value low", got)
 	}
 }
+
+func TestDefaultConfigLeavesCacheModeUnset(t *testing.T) {
+	if got := DefaultConfig().LLM.PromptCacheMode; got != "" {
+		t.Fatalf("default prompt cache mode = %q, want unset", got)
+	}
+}
