@@ -1656,8 +1656,6 @@ func toolDisplayName(name string) string {
 		return "Find files"
 	case "grep":
 		return "Search files"
-	case "inspect":
-		return "🔍 Inspect"
 	default:
 		if name == "" {
 			return "Run tool"
@@ -1835,8 +1833,6 @@ func toolIcon(name string) string {
 		return "📂"
 	case "grep", "fts_search":
 		return "🔎"
-	case "inspect":
-		return "🔍"
 	case "task":
 		return "🎯"
 	case "question":
