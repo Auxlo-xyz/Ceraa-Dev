@@ -236,7 +236,7 @@ func FlattenBlocks(blocks []map[string]any) string {
 // everything up to and including it.
 //
 // ephemeralCount is how many trailing messages are per-request suffixes (a
-// pacing footer, a compaction instruction). The walk starts below them: a
+// compaction instruction). The walk starts below them: a
 // breakpoint on text that changes every turn caches that turn and is dead by
 // the next one. Zero means the newest message is itself the stable end, which
 // is what a keepalive replay sends.

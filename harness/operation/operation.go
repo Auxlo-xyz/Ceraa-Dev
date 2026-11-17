@@ -137,11 +137,18 @@ type ResultEvent struct {
 	// renderer formats. Zero for anything that did not change a file.
 	LinesAdded   int `json:"lines_added,omitempty"`
 	LinesRemoved int `json:"lines_removed,omitempty"`
+	// WallTime is how long the tool call took, measured where the runner
+	// executed it. Zero for a result that never reached a tool run (a cancel
+	// or a manager-level refusal), which also keeps results persisted before
+	// this field existed free of a stale line.
+	WallTime time.Duration `json:"wall_time,omitempty"`
 }
 
-// ToolRunner allows tools to be executed by the operation manager.
+// ToolRunner allows tools to be executed by the operation manager. RunTool
+// returns the tool's wall time alongside its output so every result event can
+// carry how long the call took.
 type ToolRunner interface {
-	RunTool(ctx context.Context, spec Spec) (string, error)
+	RunTool(ctx context.Context, spec Spec) (string, time.Duration, error)
 }
 
 type ContextRunner interface {
@@ -814,8 +821,9 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				// timeout argument was sent, and the requested value when one was.
 				tctx, tcancel := context.WithTimeout(ctx, SpecTimeout(op.Spec))
 				defer tcancel()
-				out, err := m.runner.RunTool(tctx, op.Spec)
+				out, took, err := m.runner.RunTool(tctx, op.Spec)
 				result.Output = out
+				result.WallTime = took
 				if err != nil {
 					result.Error = err.Error()
 					result.Status = StatusFailed
@@ -835,8 +843,9 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			if m.runner != nil {
 				tctx, tcancel := context.WithTimeout(ctx, SpecTimeout(op.Spec))
 				defer tcancel()
-				out, err := m.runner.RunTool(tctx, op.Spec)
+				out, took, err := m.runner.RunTool(tctx, op.Spec)
 				result.Output = out
+				result.WallTime = took
 				if err != nil {
 					result.Error = err.Error()
 					result.Status = StatusFailed

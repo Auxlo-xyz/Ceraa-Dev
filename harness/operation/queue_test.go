@@ -20,7 +20,7 @@ type laneRunner struct {
 	inFlight int
 }
 
-func (r *laneRunner) RunTool(ctx context.Context, spec Spec) (string, error) {
+func (r *laneRunner) RunTool(ctx context.Context, spec Spec) (string, time.Duration, error) {
 	r.mu.Lock()
 	r.order = append(r.order, spec.Args["name"].(string))
 	r.inFlight++
@@ -39,7 +39,7 @@ func (r *laneRunner) RunTool(ctx context.Context, spec Spec) (string, error) {
 	r.mu.Lock()
 	r.inFlight--
 	r.mu.Unlock()
-	return "ok", nil
+	return "ok", 0, nil
 }
 
 func newLaneRunner() *laneRunner {
