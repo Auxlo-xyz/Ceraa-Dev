@@ -212,9 +212,11 @@ type Refresh func(ctx context.Context, signature string) error
 
 // Warmer owns the timer and nothing else.
 //
-// One per daemon rather than one per run, because the thing being kept warm
-// outlives the run that wrote it. Arm replaces any pending refresh, so a
-// conversation that keeps being used never queues more than one.
+// One per session rather than one per run, because the thing being kept warm
+// outlives the run that wrote it. A Registry hands each session its own, so
+// concurrent conversations arm and disarm without touching each other's
+// timers. Arm replaces any pending refresh, so a conversation that keeps
+// being used never queues more than one.
 type Warmer struct {
 	mu      sync.Mutex
 	timer   *time.Timer
@@ -222,6 +224,17 @@ type Warmer struct {
 	sig     string
 	refresh Refresh
 	logf    func(format string, args ...any)
+	// The recurring schedule: ttl is the entry lifetime the re-arm spaces
+	// by, horizon the moment the session is officially parked and the
+	// chain stops. Both zero for a one-shot Arm.
+	ttl     time.Duration
+	horizon time.Time
+	// lastArm is when a timer was last set, so the registry can drop a
+	// warmer nothing has touched in an hour.
+	lastArm time.Time
+	// gen changes every time a timer is set or cancelled, so a refresh in
+	// flight knows whether the warmer was touched behind its back.
+	gen int
 }
 
 // New builds a Warmer. A nil logf is allowed and silences the package.
@@ -241,7 +254,27 @@ func (w *Warmer) log(format string, args ...any) {
 // case where the entry has already lapsed and the refresh is a write rather
 // than a read. That is still the right call: the alternative is paying the full
 // rewrite on the next turn with nothing in between.
+//
+// One-shot: it fires once and the warmer goes quiet.
 func (w *Warmer) Arm(signature string, delay time.Duration) {
+	w.arm(signature, delay, 0, time.Time{})
+}
+
+// ArmRecurring schedules a refresh the way Arm does, and after every
+// successful one re-arms on the same signature at RefreshFraction of ttl from
+// the refresh, until the conversation has been idle longer than MaxWarmAge
+// from lastTurn.
+//
+// The chain is what keeps a five-minute entry alive across a long think: one
+// refresh at 4.5 minutes is fresh for another 4.5, and the keepalives keep
+// landing until the hour is up, past which the session is parked and the next
+// turn re-bills anyway. A ttl of zero or less arms a one-shot, the same as
+// Arm.
+func (w *Warmer) ArmRecurring(signature string, delay, ttl time.Duration, lastTurn time.Time) {
+	w.arm(signature, delay, ttl, lastTurn)
+}
+
+func (w *Warmer) arm(signature string, delay, ttl time.Duration, lastTurn time.Time) {
 	if w == nil || w.refresh == nil {
 		return
 	}
@@ -250,11 +283,18 @@ func (w *Warmer) Arm(signature string, delay time.Duration) {
 	w.cancelLocked()
 	w.armed = true
 	w.sig = signature
+	w.ttl = ttl
+	if ttl > 0 && !lastTurn.IsZero() {
+		w.horizon = lastTurn.Add(MaxWarmAge)
+	} else {
+		w.horizon = time.Time{}
+	}
+	w.lastArm = time.Now()
 	if delay < 0 {
 		delay = 0
 	}
 	w.timer = time.AfterFunc(delay, func() { w.fire(signature) })
-	w.log("cachewarm armed signature=%s delay=%s", signature, delay)
+	w.log("cachewarm armed signature=%s delay=%s recurring=%v", signature, delay, ttl > 0)
 }
 
 // Disarm cancels any pending refresh. A run calls it before it sends anything,
@@ -289,6 +329,7 @@ func (w *Warmer) cancelLocked() {
 	}
 	w.armed = false
 	w.sig = ""
+	w.gen++
 }
 
 func (w *Warmer) fire(signature string) {
@@ -298,6 +339,8 @@ func (w *Warmer) fire(signature string) {
 		return
 	}
 	w.cancelLocked()
+	ttl, horizon := w.ttl, w.horizon
+	gen := w.gen
 	refresh := w.refresh
 	w.mu.Unlock()
 	// The session check lives inside the refresh, not here: this goroutine must
@@ -309,7 +352,83 @@ func (w *Warmer) fire(signature string) {
 		w.log("cachewarm skipped signature=%s reason=%v", signature, err)
 		return
 	}
-	w.log("cachewarm refreshed signature=%s", signature)
+	// Re-arm only if nothing touched the warmer while the refresh was in
+	// flight: an Arm has already scheduled the next refresh, and a Disarm
+	// means a real turn arrived, which is exactly what a keepalive must
+	// never land in front of.
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.gen != gen || ttl <= 0 || horizon.IsZero() || !time.Now().Before(horizon) {
+		w.log("cachewarm refreshed signature=%s", signature)
+		return
+	}
+	delay := time.Duration(float64(ttl) * RefreshFraction)
+	w.armed = true
+	w.sig = signature
+	w.lastArm = time.Now()
+	w.timer = time.AfterFunc(delay, func() { w.fire(signature) })
+	w.log("cachewarm re-armed signature=%s delay=%s", signature, delay)
+}
+
+// expired reports whether the registry can drop this warmer: nothing pending,
+// and no timer set for longer than a session could still be worth warming.
+func (w *Warmer) expired() bool {
+	if w == nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.armed && time.Since(w.lastArm) > MaxWarmAge
+}
+
+// Registry owns one Warmer per session.
+//
+// A daemon that serves several conversations cannot share one timer. Two
+// sessions interleaving on a single Warmer cancel each other: the second
+// conversation's run disarms the first's pending keepalive on its way past,
+// and the first's next idle gap re-bills its whole prefix. Each session gets
+// its own Warmer here, with its own refresh built from its id, so concurrent
+// Telegram, Mini App, WhatsApp and TUI chats keep their caches warm
+// independently.
+type Registry struct {
+	mu      sync.Mutex
+	warmers map[string]*Warmer
+	refresh func(sessionID string) Refresh
+	logf    func(format string, args ...any)
+}
+
+// NewRegistry builds a registry. The refresh factory is called once per
+// session, on first use; a nil factory makes every Warmer a no-op.
+func NewRegistry(refresh func(sessionID string) Refresh, logf func(format string, args ...any)) *Registry {
+	return &Registry{warmers: map[string]*Warmer{}, refresh: refresh, logf: logf}
+}
+
+// For returns the Warmer that keeps one session's cache alive, building it on
+// first use. The same session always gets the same Warmer, so a run's Disarm
+// reaches the timer its own last run armed. Warmers that have been quiet past
+// MaxWarmAge are dropped on the way through, so the map does not grow with
+// every session the daemon has ever served.
+func (rg *Registry) For(sessionID string) *Warmer {
+	if rg == nil || sessionID == "" {
+		return nil
+	}
+	rg.mu.Lock()
+	defer rg.mu.Unlock()
+	for id, w := range rg.warmers {
+		if id != sessionID && w.expired() {
+			delete(rg.warmers, id)
+		}
+	}
+	if w, ok := rg.warmers[sessionID]; ok {
+		return w
+	}
+	var refresh Refresh
+	if rg.refresh != nil {
+		refresh = rg.refresh(sessionID)
+	}
+	w := New(refresh, rg.logf)
+	rg.warmers[sessionID] = w
+	return w
 }
 
 // ErrStale is what a refresh returns when the conversation moved on since the
