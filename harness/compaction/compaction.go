@@ -1494,6 +1494,10 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 		request := c.LiveRequest(ctx, sess)
 		request.Messages = append(append(make([]llm.Item, 0, len(request.Messages)+1), request.Messages...),
 			llm.Item{Kind: "text", Role: llm.RoleUser, Text: instruction})
+		// The instruction is a per-attempt ephemeral suffix: it changes with
+		// the attempt number and the last error, so the conversation
+		// breakpoint must sit below it.
+		request.EphemeralTailCount = 1
 		request.ToolChoice = "none"
 		request.MaxTokens = summaryOutput
 		// A summary is not deliberation, and a reply produced under thinking
