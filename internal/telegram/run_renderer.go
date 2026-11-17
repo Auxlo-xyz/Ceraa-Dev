@@ -1594,6 +1594,13 @@ func toolArgsSummary(name string, args map[string]any) string {
 			key = "entry"
 		}
 	}
+	if name == "inspect" {
+		text := inspectArgsSummary(values)
+		if text == "" {
+			return ""
+		}
+		return " · " + truncateStatus(text, 96)
+	}
 	value, ok := values[key]
 	if !ok {
 		return ""
@@ -1603,6 +1610,26 @@ func toolArgsSummary(name string, args map[string]any) string {
 		return ""
 	}
 	return " · " + truncateStatus(text, 96)
+}
+
+// inspectArgsSummary renders the one line a tool event shows for an inspect
+// call: the search pattern when one was asked, otherwise the reads.
+func inspectArgsSummary(values map[string]any) string {
+	if search, ok := values["search"].(map[string]any); ok {
+		if pattern, ok := search["pattern"].(string); ok && pattern != "" {
+			return strings.Join(strings.Fields(redact.SecretsInText(pattern)), " ")
+		}
+	}
+	reads, ok := values["reads"].([]any)
+	if !ok || len(reads) == 0 {
+		return ""
+	}
+	first, _ := reads[0].(map[string]any)
+	p, _ := first["path"].(string)
+	if len(reads) == 1 {
+		return p
+	}
+	return fmt.Sprintf("%s + %d more reads", p, len(reads)-1)
 }
 
 // toolNameToken carries the tool name through the same string as the label.
