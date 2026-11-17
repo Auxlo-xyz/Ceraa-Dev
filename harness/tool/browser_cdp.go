@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,15 @@ type browserDriver interface {
 	Eval(ctx context.Context, script string) (string, error)
 	Info(ctx context.Context) (pageInfo, error)
 	Close() error
+}
+
+// browserFileMover is the file-transfer slice of a browser driver. It is a
+// separate interface so test drivers that never touch files keep compiling;
+// the upload and download actions are offered only when the driver implements
+// it.
+type browserFileMover interface {
+	Upload(ctx context.Context, selector string, files []string) error
+	Download(ctx context.Context, selector, url, dir string) (string, error)
 }
 
 type pageInfo struct {
@@ -98,11 +108,11 @@ func dialCDP(ctx context.Context, wsURL string) (*cdpConn, error) {
 	raw.SetReadLimit(64 << 20)
 	runCtx, cancel := context.WithCancel(context.Background())
 	c := &cdpConn{
-		conn:     raw,
-		ctx:      runCtx,
-		cancel:   cancel,
-		pending:  make(map[int64]chan cdpMessage),
-		subs:     make(map[string]map[chan cdpMessage]struct{}),
+		conn:    raw,
+		ctx:     runCtx,
+		cancel:  cancel,
+		pending: make(map[int64]chan cdpMessage),
+		subs:    make(map[string]map[chan cdpMessage]struct{}),
 	}
 	go c.readLoop()
 	return c, nil
@@ -278,8 +288,8 @@ func (s *cdpSession) call(ctx context.Context, method string, params, result any
 
 // cdpEvalResult is the shape Runtime.evaluate answers with.
 type cdpEvalResult struct {
-	Result cdpRemoteObject `json:"result"`
-	ExceptionDetails *cdpException `json:"exceptionDetails,omitempty"`
+	Result           cdpRemoteObject `json:"result"`
+	ExceptionDetails *cdpException   `json:"exceptionDetails,omitempty"`
 }
 
 type cdpRemoteObject struct {
@@ -450,9 +460,9 @@ func newCDPDriverFromConn(conn *cdpConn, ctx context.Context) (*cdpDriver, error
 					return
 				}
 				var ev struct {
-					Type string `json:"type"`
+					Type     string `json:"type"`
 					Response struct {
-						Status int    `json:"status"`
+						Status  int    `json:"status"`
 						FrameID string `json:"frameId"`
 					} `json:"response"`
 				}
@@ -512,6 +522,12 @@ func (d *cdpDriver) Navigate(ctx context.Context, rawURL string) (pageInfo, erro
 	if d.session == nil {
 		return pageInfo{}, errors.New("browser has no page")
 	}
+	return d.navigateLocked(ctx, rawURL)
+}
+
+// navigateLocked is Navigate without the locking, so a download that already
+// holds the driver can navigate to its URL.
+func (d *cdpDriver) navigateLocked(ctx context.Context, rawURL string) (pageInfo, error) {
 	// Subscribe before the navigation starts: a page that loads inside the
 	// navigate round trip must not have its load event already missed.
 	loadCh, unsub := d.conn.subscribe("Page.loadEventFired")
@@ -746,6 +762,12 @@ func (d *cdpDriver) Click(ctx context.Context, selector string) error {
 	if d.session == nil {
 		return errors.New("browser has no page")
 	}
+	return d.clickLocked(ctx, selector)
+}
+
+// clickLocked is Click without the locking, so a sequence that already holds
+// the driver (a download trigger) can click.
+func (d *cdpDriver) clickLocked(ctx context.Context, selector string) error {
 	box, err := d.elementBoxLocked(ctx, selector)
 	if err != nil {
 		return err
@@ -930,4 +952,127 @@ func killBrowserProcess(cmd *exec.Cmd, profileDir string) {
 	if profileDir != "" {
 		_ = os.RemoveAll(profileDir)
 	}
+}
+
+// Upload points a file input element at local files. The DOM domain is what
+// can attach files: no page script can set an input's files, so the call
+// resolves the element's node and hands the paths to the browser itself.
+func (d *cdpDriver) Upload(ctx context.Context, selector string, files []string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.session == nil {
+		return errors.New("browser has no page")
+	}
+	var doc struct {
+		Root struct {
+			NodeID int64 `json:"nodeId"`
+		} `json:"root"`
+	}
+	if err := d.session.call(ctx, "DOM.getDocument", map[string]any{}, &doc); err != nil {
+		return fmt.Errorf("upload %q: %w", selector, err)
+	}
+	var hit struct {
+		NodeID int64 `json:"nodeId"`
+	}
+	if err := d.session.call(ctx, "DOM.querySelector", map[string]any{"nodeId": doc.Root.NodeID, "selector": selector}, &hit); err != nil {
+		return fmt.Errorf("upload %q: %w", selector, err)
+	}
+	if hit.NodeID == 0 {
+		return fmt.Errorf("upload %q: no element matched", selector)
+	}
+	if err := d.session.call(ctx, "DOM.setFileInputFiles", map[string]any{"files": files, "nodeId": hit.NodeID}, nil); err != nil {
+		return fmt.Errorf("upload %q: %w", selector, err)
+	}
+	return nil
+}
+
+// Download triggers a file download and waits for it to land. With a selector
+// the download starts by clicking that element; with a URL it starts by
+// navigating there. The download path is pointed at dir through the browser's
+// download behavior, and the wait polls for a new file whose size has
+// stopped growing, so a half-written file is not reported as finished.
+func (d *cdpDriver) Download(ctx context.Context, selector, url, dir string) (string, error) {
+	d.mu.Lock()
+	if d.session == nil {
+		d.mu.Unlock()
+		return "", errors.New("browser has no page")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		d.mu.Unlock()
+		return "", err
+	}
+	before := map[string]bool{}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			before[e.Name()] = true
+		}
+	}
+	behavior := func(method string) error {
+		return d.session.call(ctx, method, map[string]any{"behavior": "allow", "downloadPath": dir, "eventsEnabled": true}, nil)
+	}
+	if err := behavior("Browser.setDownloadBehavior"); err != nil {
+		// Older builds only accept the page-scoped spelling.
+		if err2 := behavior("Page.setDownloadBehavior"); err2 != nil {
+			d.mu.Unlock()
+			return "", fmt.Errorf("enable downloads: %w", err)
+		}
+	}
+	var triggerErr error
+	if url != "" {
+		_, triggerErr = d.navigateLocked(ctx, url)
+	} else {
+		triggerErr = d.clickLocked(ctx, selector)
+	}
+	d.mu.Unlock()
+	if triggerErr != nil {
+		return "", triggerErr
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	lastPath := ""
+	lastSize := int64(-1)
+	stable := 0
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		newest, newestMod := "", time.Time{}
+		for _, e := range entries {
+			if before[e.Name()] {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if info.ModTime().After(newestMod) {
+				newest, newestMod = e.Name(), info.ModTime()
+			}
+		}
+		if newest == "" {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, newest))
+		if err != nil {
+			continue
+		}
+		if newest == lastPath && info.Size() == lastSize {
+			stable++
+			if stable >= 2 {
+				return filepath.Join(dir, newest), nil
+			}
+		} else {
+			stable = 0
+			lastPath, lastSize = newest, info.Size()
+		}
+	}
+	if lastPath != "" {
+		return filepath.Join(dir, lastPath), fmt.Errorf("download did not settle within 45s; the partial file is kept at %s", filepath.Join(dir, lastPath))
+	}
+	return "", errors.New("no file appeared within 45s")
 }
