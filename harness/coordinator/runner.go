@@ -705,6 +705,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	soft, yieldAt, hardAt := r.budgetPoints()
 	pacing := newRunPacing(accounting, r.cfg.GoalDir)
 	thrash := newThrashTracker()
+	// The skill recommender's slot for this run. A create_goal arms it; the
+	// next tool result carries whatever it matched. Nil until then, so the
+	// common path with no goal costs nothing.
+	var skillRec *skillRecSlot
 	budgetWarned, budgetYielded := false, false
 	goalContinuations := 0
 	// toolCalls counts the calls that actually ran, not the turns that carried
@@ -1223,7 +1227,24 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// than to the result itself: it is the count crossing the line
 				// that makes the task multi-step, and this is the result the
 				// model reads next.
-				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID), expensiveTurn(sess))
+				// The skill recommendation rides the same sum as the other
+				// notes: create_goal arms the matcher (a fresh slot per goal,
+				// latest wins) and pays no latency for it, and the next tool
+				// result - any tool but create_goal itself - carries the
+				// match, once, as a tail append on the model-facing text.
+				skillNote := ""
+				if toolByCall[result.OpID] == "create_goal" {
+					if result.Error == "" {
+						if objective := goalObjective(sess, result.OpID); objective != "" {
+							slot := newSkillRecSlot()
+							slot.spawn(objective)
+							skillRec = slot
+						}
+					}
+				} else if skillRec != nil {
+					skillNote = skillRec.take()
+				}
+				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
