@@ -514,6 +514,16 @@ func TestToolActivityPreservesCommandDetailOnCompletion(t *testing.T) {
 	}
 }
 
+func TestToolActivityRendersInspectLikeBash(t *testing.T) {
+	renderer := &runRenderer{messageID: 1}
+	renderer.tool("run-1", "🔄 "+toolNameToken("inspect")+"🔍 Inspect · rg main.go pattern")
+	renderer.tool("run-1", "✅ "+toolNameToken("inspect")+"🔍 Inspect completed")
+	want := "<b>inspect</b> rg main.go pattern"
+	if got := formatToolActivity(renderer.tools); got != want {
+		t.Fatalf("tool activity = %q, want %q", got, want)
+	}
+}
+
 func TestToolDisplayNamesAreHumanReadable(t *testing.T) {
 	if got := toolDisplayName("read"); got != "📚 Read file" {
 		t.Fatalf("read label = %q", got)
@@ -526,6 +536,9 @@ func TestToolDisplayNamesAreHumanReadable(t *testing.T) {
 	}
 	if got := toolDisplayName("bash"); got != ">_ Run command" {
 		t.Fatalf("bash label = %q", got)
+	}
+	if got := toolDisplayName("inspect"); got != "🔍 Inspect" {
+		t.Fatalf("inspect label = %q", got)
 	}
 }
 

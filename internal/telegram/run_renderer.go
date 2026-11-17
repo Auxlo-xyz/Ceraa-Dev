@@ -1656,6 +1656,8 @@ func toolDisplayName(name string) string {
 		return "Find files"
 	case "grep":
 		return "Search files"
+	case "inspect":
+		return "🔍 Inspect"
 	default:
 		if name == "" {
 			return "Run tool"
@@ -1797,8 +1799,9 @@ func boldWordTool(name string) bool {
 	// File mutation, every route into it.
 	case "write", "edit", "edit_line", "batch_edit_file", "apply_patch":
 		return true
-	// Search, every route into it.
-	case "grep", "glob":
+	// Search, every route into it. inspect is one too: it replaces the
+	// bash rg -> read -> read drill, so it goes looking the same way.
+	case "grep", "glob", "inspect":
 		return true
 	// Outbound: fetching, searching and sending.
 	case "webfetch", "websearch", "send_media":
@@ -1832,6 +1835,8 @@ func toolIcon(name string) string {
 		return "📂"
 	case "grep", "fts_search":
 		return "🔎"
+	case "inspect":
+		return "🔍"
 	case "task":
 		return "🎯"
 	case "question":
