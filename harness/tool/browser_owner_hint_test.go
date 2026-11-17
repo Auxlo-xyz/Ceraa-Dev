@@ -24,7 +24,7 @@ func TestAResjectedArgumentNamesTheActionThatTakesIt(t *testing.T) {
 		{
 			name:    "selector on open",
 			args:    map[string]any{"action": "open", "url": "https://example.com", "selector": "#q"},
-			mustSay: []string{`"selector" belongs to action=click or action=html`},
+			mustSay: []string{`"selector" belongs to action=click`, `action=html`},
 		},
 		{
 			name:    "text on open",

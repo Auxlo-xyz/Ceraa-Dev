@@ -537,6 +537,59 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			// some of the intended changes and none of the report.
 			p, _ := op.Spec.Args["path"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
+			// Multi-file form: one call, several files, each applied independently.
+			// A file whose edits do not resolve is reported and skipped, so the
+			// files that do apply still land; the call fails as a whole when
+			// anything failed, and the per-file lines name which.
+			if files := specBatchFiles(op.Spec.Args["files"]); len(files) > 0 {
+				var report []string
+				var added, removed int
+				anyFailed := false
+				for _, f := range files {
+					fp := operationPath(f.path, workDir)
+					original, readErr := os.ReadFile(fp)
+					if readErr != nil {
+						report = append(report, fmt.Sprintf("%s: %s", editFileLabel(fp), readErr.Error()))
+						anyFailed = true
+						continue
+					}
+					updated, failures, ok := applyEdits(string(original), editFileLabel(fp), f.edits)
+					if !ok {
+						report = append(report, batchFailureText(editFileLabel(fp), len(f.edits), failures))
+						anyFailed = true
+						continue
+					}
+					writeErr := withMutationLock(fp, func() error {
+						if d := filepath.Dir(fp); d != "" {
+							if err := os.MkdirAll(d, 0o755); err != nil {
+								return err
+							}
+						}
+						if snapStore, snapshotErr := newSnapshotStore(); snapshotErr == nil {
+							_, _ = snapStore.Capture(fp)
+						}
+						return os.WriteFile(fp, []byte(updated), 0o644)
+					})
+					if writeErr != nil {
+						report = append(report, fmt.Sprintf("%s: %s", editFileLabel(fp), writeErr.Error()))
+						anyFailed = true
+						continue
+					}
+					delta := countLineDelta(string(original), updated)
+					added += delta.added
+					removed += delta.removed
+					report = append(report, fmt.Sprintf("%s: applied %d edits", editFileLabel(fp), len(f.edits)))
+				}
+				result.Output = strings.Join(report, "\n")
+				result.LinesAdded, result.LinesRemoved = added, removed
+				if anyFailed {
+					result.Error = "some files in the batch failed; see the per-file lines"
+					result.Status = StatusFailed
+				} else {
+					result.Status = StatusCompleted
+				}
+				break
+			}
 			p = operationPath(p, workDir)
 			edits := specEdits(op.Spec.Args["edits"])
 			if len(edits) == 0 {
@@ -979,4 +1032,37 @@ func executeRangedRead(path string, offset, limit int, result *ResultEvent) {
 	}
 	result.Output = header + "\n" + window
 	result.Status = StatusCompleted
+}
+
+// specBatchFiles reads the multi-file form of batch_edit_file, tolerating both
+// the translated shape and the shape a JSON round trip produces.
+type batchFileEdits struct {
+	path  string
+	edits []map[string]any
+}
+
+func specBatchFiles(raw any) []batchFileEdits {
+	var entries []map[string]any
+	switch typed := raw.(type) {
+	case []map[string]any:
+		entries = typed
+	case []any:
+		entries = make([]map[string]any, 0, len(typed))
+		for _, entry := range typed {
+			if call, ok := entry.(map[string]any); ok {
+				entries = append(entries, call)
+			}
+		}
+	default:
+		return nil
+	}
+	out := make([]batchFileEdits, 0, len(entries))
+	for _, entry := range entries {
+		p, _ := entry["path"].(string)
+		if p == "" {
+			continue
+		}
+		out = append(out, batchFileEdits{path: p, edits: specEdits(entry["edits"])})
+	}
+	return out
 }

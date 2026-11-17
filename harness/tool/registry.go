@@ -2,6 +2,7 @@ package tool
 
 import (
 	"ceraa/internal/envs"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -332,51 +333,104 @@ type BatchEditFileTool struct{}
 
 func (b *BatchEditFileTool) Name() string { return "batch_edit_file" }
 func (b *BatchEditFileTool) Description() string {
-	return "Apply multiple exact region replacements to one file atomically. " +
-		"Nothing is written if any replacement fails."
+	return "Apply multiple exact region replacements atomically: one file via path+edits, or several via files. " +
+		"A failing edit leaves that file unwritten."
 }
 func (b *BatchEditFileTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"path": map[string]any{"type": "string"},
+			"files": map[string]any{
+				"type":        "array",
+				"description": "One {path, edits} per file; a failing file is skipped, the rest apply.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{"type": "string"},
+						"edits": map[string]any{"type": "array", "items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"old_text": map[string]any{"type": "string"},
+								"new_text": map[string]any{"type": "string"},
+							},
+						}},
+					},
+				},
+			},
 			"edits": map[string]any{
 				"type":        "array",
 				"description": "applied in order, all or nothing",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"old_text":   map[string]any{"type": "string", "description": "Exact region to replace"},
-						"new_text":   map[string]any{"type": "string", "description": "Replacement text"},
-						"occurrence": map[string]any{"type": "integer", "description": "1-based match index, optional"},
+						"old_text":   map[string]any{"type": "string"},
+						"new_text":   map[string]any{"type": "string"},
+						"occurrence": map[string]any{"type": "integer"},
 					},
 					"required": []string{"old_text", "new_text"},
 				},
 			},
 		},
-		"required": []string{"path", "edits"},
 	}
 }
 
 func (b *BatchEditFileTool) Translate(args map[string]any) (operation.Spec, error) {
+	rawFiles, hasFiles := args["files"]
+	if hasFiles && args["path"] != nil {
+		return operation.Spec{}, errors.New("files and path are mutually exclusive; pass files for a multi-file batch, or path with edits for one file")
+	}
+	if hasFiles {
+		entries, ok := rawFiles.([]any)
+		if !ok || len(entries) == 0 {
+			return operation.Spec{}, errors.New("files must be a non-empty array of {path, edits} objects")
+		}
+		files := make([]map[string]any, 0, len(entries))
+		for i, entry := range entries {
+			call, ok := entry.(map[string]any)
+			if !ok {
+				return operation.Spec{}, fmt.Errorf("files[%d] is not an object with path and edits", i)
+			}
+			p, _ := call["path"].(string)
+			if p == "" {
+				return operation.Spec{}, fmt.Errorf("files[%d] has no path", i)
+			}
+			edits, err := translateBatchEdits(call["edits"], fmt.Sprintf("files[%d]", i))
+			if err != nil {
+				return operation.Spec{}, err
+			}
+			files = append(files, map[string]any{"path": p, "edits": edits})
+		}
+		return operation.Spec{Type: "batch_edit_file", Args: map[string]any{"files": files}}, nil
+	}
 	path, _ := args["path"].(string)
 	if path == "" {
-		return operation.Spec{}, fmt.Errorf("path is required")
+		return operation.Spec{}, errors.New("path is required")
 	}
-	rawEdits, _ := args["edits"].([]any)
+	edits, err := translateBatchEdits(args["edits"], "edits")
+	if err != nil {
+		return operation.Spec{}, err
+	}
+	return operation.Spec{Type: "batch_edit_file", Args: map[string]any{"path": path, "edits": edits}}, nil
+}
+
+// translateBatchEdits normalises one file's edit list; the label names where a
+// malformed entry lives, which in a multi-file batch is not always "edits".
+func translateBatchEdits(raw any, label string) ([]map[string]any, error) {
+	rawEdits, _ := raw.([]any)
 	if len(rawEdits) == 0 {
-		return operation.Spec{}, fmt.Errorf("edits is required and must not be empty")
+		return nil, fmt.Errorf("%s is required and must not be empty", label)
 	}
 	edits := make([]map[string]any, 0, len(rawEdits))
 	for i, entry := range rawEdits {
 		pair, ok := entry.(map[string]any)
 		if !ok {
-			return operation.Spec{}, fmt.Errorf("edit %d is not an object with old_text and new_text", i)
+			return nil, fmt.Errorf("%s edit %d is not an object with old_text and new_text", label, i)
 		}
 		oldText, _ := pair["old_text"].(string)
 		newText, _ := pair["new_text"].(string)
 		if oldText == "" {
-			return operation.Spec{}, fmt.Errorf("edit %d has no old_text", i+1)
+			return nil, fmt.Errorf("%s edit %d has no old_text", label, i+1)
 		}
 		normalized := map[string]any{"old_text": oldText, "new_text": newText}
 		if n := occurrenceFromAny(pair["occurrence"]); n > 0 {
@@ -384,8 +438,9 @@ func (b *BatchEditFileTool) Translate(args map[string]any) (operation.Spec, erro
 		}
 		edits = append(edits, normalized)
 	}
-	return operation.Spec{Type: "batch_edit_file", Args: map[string]any{"path": path, "edits": edits}}, nil
+	return edits, nil
 }
+
 func (b *BatchEditFileTool) TranslateResult(op operation.Operation) string { return "edited" }
 func (b *BatchEditFileTool) Sequential() bool                              { return true }
 func (b *BatchEditFileTool) SequentialQueue() string                       { return "file" }
