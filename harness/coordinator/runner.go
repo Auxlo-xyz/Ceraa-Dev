@@ -3225,7 +3225,11 @@ func (r *Runner) armCacheWarm(sess *sessionstore.Session, cfg llm.ProviderConfig
 		logger.Info(fmt.Sprintf("cachewarm skipped reason=%s tokens=%d", decision.Reason, tokens))
 		return
 	}
-	warmer.Arm(sessionSignature(sess), decision.Delay)
+	// Recurring: one refresh at 90% of the TTL leaves the entry fresh for
+	// another 90%, and the chain keeps the prefix warm until the session has
+	// been idle an hour, past which it is parked and the next turn re-bills
+	// anyway.
+	warmer.ArmRecurring(sessionSignature(sess), decision.Delay, llm.PromptCacheTTLFor(cfg), time.Now())
 }
 
 // RefreshPromptCache replays a session's live request with a one-token output

@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"ceraa/harness/cachewarm"
 	"ceraa/harness/compaction"
 	"ceraa/harness/coordinator"
 	"ceraa/harness/evaluation"
@@ -65,6 +67,15 @@ type Session struct {
 	resolver   func() (llm.ProviderConfig, config.LLMProvider, error)
 	registry   func() (*tool.Registry, error)
 	controller SessionController
+
+	// The keepalive warmer and the recipe it replays. The warmer is built
+	// once; the recipe is recorded again on every provider rebuild, so the
+	// refresh always hashes the bytes the current provider would send.
+	warmMu     sync.Mutex
+	warmRecipe coordinator.RunnerConfig
+	warmReg    *tool.Registry
+	warmerOnce sync.Once
+	warmer     *cachewarm.Warmer
 }
 
 // SessionOptions configures a Session.
@@ -185,14 +196,26 @@ func (s *Session) build() error {
 
 	s.registry = func() (*tool.Registry, error) { return registry, nil }
 
-	s.runner = coordinator.New(s.runnerConfig(sessionRunnerDeps{
+	cfg := s.runnerConfig(sessionRunnerDeps{
 		provider:            provider,
 		modelConfig:         modelConfig,
 		resolveModel:        resolveModel,
 		compactor:           compactor,
 		evaluationStore:     evaluationStore,
 		instructionProposer: instructionProposer,
-	}), s.store, registry)
+	})
+	// The keepalive is wired like the chat surfaces: the recipe the refresh
+	// replays is recorded beside this session's warmer, callbacks stripped,
+	// and the warmer is the session's own. A provider rebuild replaces the
+	// recipe and disarms whatever the old one armed, so a stale keepalive
+	// can never replay a provider the session has moved off.
+	warmer := s.cacheWarmer()
+	recipe := cfg
+	recipe.Callbacks = coordinator.Callbacks{}
+	s.recordWarmRecipe(recipe, registry)
+	warmer.Disarm()
+	cfg.CacheWarmer = warmer
+	s.runner = coordinator.New(cfg, s.store, registry)
 	return nil
 }
 
@@ -240,6 +263,38 @@ func (s *Session) runnerConfig(d sessionRunnerDeps) coordinator.RunnerConfig {
 }
 
 // callbacks wires the coordinator to the renderer.
+
+// cacheWarmer returns this session's keepalive warmer, built once. The
+// refresh replays the recipe the most recent build recorded, so the keepalive
+// hashes the same bytes a turn sent; with no recipe recorded yet it refuses,
+// the same stale signal the daemon's keepalives carry.
+func (s *Session) cacheWarmer() *cachewarm.Warmer {
+	s.warmerOnce.Do(func() {
+		s.warmer = cachewarm.New(func(ctx context.Context, signature string) error {
+			recipe, registry := s.warmRecipeSnapshot()
+			if registry == nil || recipe.SessionID == "" {
+				return cachewarm.ErrStale
+			}
+			return coordinator.RefreshPromptCache(ctx, recipe, registry, s.store, signature)
+		}, nil)
+	})
+	return s.warmer
+}
+
+// recordWarmRecipe keeps the config a keepalive needs, with the callbacks
+// already stripped by the caller.
+func (s *Session) recordWarmRecipe(recipe coordinator.RunnerConfig, registry *tool.Registry) {
+	s.warmMu.Lock()
+	defer s.warmMu.Unlock()
+	s.warmRecipe = recipe
+	s.warmReg = registry
+}
+
+func (s *Session) warmRecipeSnapshot() (coordinator.RunnerConfig, *tool.Registry) {
+	s.warmMu.Lock()
+	defer s.warmMu.Unlock()
+	return s.warmRecipe, s.warmReg
+}
 
 // callbacks wires the coordinator to the renderer.
 //

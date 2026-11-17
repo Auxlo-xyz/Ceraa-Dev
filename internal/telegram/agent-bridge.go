@@ -52,35 +52,53 @@ func credentialDebugTag(value string) string {
 	return fmt.Sprintf("len=%d sha256=%s", len([]rune(value)), hex.EncodeToString(sum[:4]))
 }
 
-// cacheWarmer keeps the active session's prompt cache alive between messages.
+// cacheWarmers keeps one keepalive warmer per session, so a conversation's
+// cache stays alive between messages and a second conversation's run cannot
+// cancel the first's pending refresh.
 //
-// One for the daemon rather than one per run, because the thing being kept warm
+// One per session rather than one per run, because the thing being kept warm
 // outlives the run that wrote it: the runner is rebuilt for every turn, and the
 // cache entry it wrote dies with the provider's TTL rather than with the process
-// that made it.
-//
-// A Telegram conversation is the case this exists for. The owner reads, thinks,
-// and replies minutes later, and a five-minute entry is gone by then, so every
-// message re-bills the whole prompt at write price. The refresh is a real
-// request with a one-token output budget: a cache read and a token, against the
-// full rewrite the next turn would otherwise pay.
-var cacheWarmer = cachewarm.New(refreshAgentCache, func(format string, args ...any) {
+// that made it. A Telegram conversation is the case this exists for. The owner
+// reads, thinks, and replies minutes later, and a five-minute entry is gone by
+// then, so every message re-bills the whole prompt at write price. The refresh
+// is a real request with a one-token output budget: a cache read and a token,
+// against the full rewrite the next turn would otherwise pay. The WhatsApp and
+// Mini App surfaces record their own recipes into the same registry, so every
+// surface keeps its own prefix warm.
+var cacheWarmers = cachewarm.NewRegistry(sessionCacheWarmRefresh, func(format string, args ...any) {
 	logger.Info(fmt.Sprintf(format, args...))
 })
 
-// cacheWarmRecipe is the config one keepalive replays.
+// sessionCacheWarmRefresh builds the keepalive for one session: it replays the
+// recipe that session's last run recorded, never another session's.
+func sessionCacheWarmRefresh(sessionID string) cachewarm.Refresh {
+	return func(ctx context.Context, signature string) error {
+		return refreshAgentCache(sessionID, ctx, signature)
+	}
+}
+
+// cacheWarmRecipe is the config one keepalive replays, kept per session.
 //
 // Guarded, because the timer that consumes it fires on its own goroutine while
 // the next run may already be writing a new one. A stale recipe is safe rather
 // than dangerous: the signature check refuses it, which costs a keepalive and
-// nothing else. Two sessions interleaving therefore lose keepalives rather than
-// corrupting each other, which is the right trade for a single-user bot.
+// nothing else.
+//
+// The recipe survives the fire rather than being dropped after it: the
+// recurring re-arm re-reads the same recipe on every refresh, and it is only
+// ever replaced by the same session's next run recording a fresh one. Two
+// sessions interleaving cannot clobber each other any more, which is the point
+// of the map.
+type cacheWarmRecipe struct {
+	rc       coordinator.RunnerConfig
+	store    *sessionstore.Store
+	registry *tool.Registry
+}
+
 var (
-	cacheWarmMu       sync.Mutex
-	cacheWarmRecipe   coordinator.RunnerConfig
-	cacheWarmStore    *sessionstore.Store
-	cacheWarmRegistry *tool.Registry
-	cacheWarmGen      int
+	cacheWarmMu      sync.Mutex
+	cacheWarmRecipes = map[string]cacheWarmRecipe{}
 )
 
 // recordCacheWarmRecipe keeps the config a keepalive needs, with the callbacks
@@ -88,36 +106,19 @@ var (
 func recordCacheWarmRecipe(rc coordinator.RunnerConfig, store *sessionstore.Store, registry *tool.Registry) {
 	cacheWarmMu.Lock()
 	defer cacheWarmMu.Unlock()
-	cacheWarmRecipe = rc
-	cacheWarmStore = store
-	cacheWarmRegistry = registry
-	cacheWarmGen++
+	cacheWarmRecipes[rc.SessionID] = cacheWarmRecipe{rc: rc, store: store, registry: registry}
 }
 
 // refreshAgentCache is the keepalive itself. It refuses when the recipe is
 // missing or the conversation moved on, which is the whole safety property.
-func refreshAgentCache(ctx context.Context, signature string) error {
+func refreshAgentCache(sessionID string, ctx context.Context, signature string) error {
 	cacheWarmMu.Lock()
-	rc, store, registry := cacheWarmRecipe, cacheWarmStore, cacheWarmRegistry
-	gen := cacheWarmGen
+	recipe := cacheWarmRecipes[sessionID]
 	cacheWarmMu.Unlock()
-	// The recipe pins the session store and the tool registry it runs
-	// against. Once the keepalive has fired, nothing reads it again until a
-	// new run records one, so the generation check drops it here and a
-	// recipe recorded meanwhile survives.
-	defer func() {
-		cacheWarmMu.Lock()
-		defer cacheWarmMu.Unlock()
-		if cacheWarmGen == gen {
-			cacheWarmRecipe = coordinator.RunnerConfig{}
-			cacheWarmStore = nil
-			cacheWarmRegistry = nil
-		}
-	}()
-	if store == nil || registry == nil || rc.SessionID == "" {
+	if recipe.store == nil || recipe.registry == nil || recipe.rc.SessionID == "" {
 		return cachewarm.ErrStale
 	}
-	return coordinator.RefreshPromptCache(ctx, rc, registry, store, signature)
+	return coordinator.RefreshPromptCache(ctx, recipe.rc, recipe.registry, recipe.store, signature)
 }
 
 // agentRunDeps is everything one Telegram run's RunnerConfig is built from.
@@ -454,10 +455,10 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 			}
 		},
 	})
-	// The warmer is attached here rather than inside agentRunnerConfig: it is a
-	// daemon-level object, not a property of the config a test asserts on, and
-	// the recipe recorded beside it is the thing the keepalive actually replays.
-	runConfig.CacheWarmer = cacheWarmer
+	// The warmer is attached here rather than inside agentRunnerConfig: it is
+	// this session's warmer, not a property of the config a test asserts on,
+	// and the recipe recorded below is the thing the keepalive actually replays.
+	runConfig.CacheWarmer = cacheWarmers.For(sessionID)
 	runner := coordinator.New(runConfig, store, registry)
 	// A keepalive has no observer. The callbacks publish content and tool events
 	// to the bus, and a ghost turn that emitted them would look like a real one
