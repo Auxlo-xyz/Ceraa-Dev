@@ -206,10 +206,14 @@ func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 				onFinished(runID, status)
 			}
 		}
-		// No CacheWarmer: the keepalive recipe is daemon-level and the
-		// recorded one belongs to Telegram. Recording a WhatsApp recipe
-		// here would clobber it, so WhatsApp sessions run without a
-		// keepalive until they get their own.
+		// The keepalive is per session: this recipe is recorded under
+		// this session's id and replays on this session's warmer, so a
+		// WhatsApp chat keeps its cache warm without touching a Telegram
+		// chat's, and the other way round.
+		recipe := full
+		recipe.Callbacks = coordinator.Callbacks{}
+		recordCacheWarmRecipe(recipe, store, registry)
+		full.CacheWarmer = cacheWarmers.For(sessionID)
 		runner := coordinator.New(full, store, registry)
 		return runner.Run(ctx, userText)
 	}
