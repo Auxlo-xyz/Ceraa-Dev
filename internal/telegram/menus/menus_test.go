@@ -83,7 +83,7 @@ func TestTheHubDoesNotShowTheToolRegistry(t *testing.T) {
 	for _, row := range rows {
 		for _, button := range row {
 			switch button["callback_data"] {
-			case "menu:tools", "menu:skills_catalog":
+			case "menu:tools":
 				t.Errorf("the hub offers the tool registry: %s in %s", button["text"], raw)
 			}
 		}
@@ -93,15 +93,15 @@ func TestTheHubDoesNotShowTheToolRegistry(t *testing.T) {
 	for _, row := range rows {
 		shown += len(row)
 	}
-	if shown < len(All)-2 {
-		t.Errorf("the hub shows %d buttons for %d entries; hiding two removed more", shown, len(All))
+	if shown < len(All)-1 {
+		t.Errorf("the hub shows %d buttons for %d entries; hiding one removed more", shown, len(All))
 	}
 }
 
 // Hidden from the hub is not removed: a keyboard sent before this change still
 // resolves, rather than arriving as a dead button.
 func TestTheHiddenToolMenusStillDispatch(t *testing.T) {
-	for _, name := range []string{"tools", "skills_catalog"} {
+	for _, name := range []string{"tools"} {
 		keyboard := InlineForChat(name, 0, 1, "")
 		rows, ok := keyboard["inline_keyboard"].([][]map[string]string)
 		if !ok || len(rows) == 0 {

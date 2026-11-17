@@ -25,7 +25,6 @@ import (
 	"ceraa/harness/question"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/skills"
 	"ceraa/harness/tool"
 	"ceraa/internal"
 	"ceraa/internal/buddyauth"
@@ -136,7 +135,6 @@ type agentRunDeps struct {
 	planMode            bool
 	projectRoot         string
 	instructionProposer instruction.Proposer
-	skillContext        string
 	evaluationStore     *evaluation.Store
 	compactor           *compaction.Compactor
 	onContent           func(string)
@@ -175,7 +173,6 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		ModelCatalogRefresh: time.Duration(d.cfg.ModelCatalogRefreshHours) * time.Hour,
 
 		InstructionRules: internal.InstructionRules(d.projectRoot, d.instructionProposer),
-		SkillContext:     d.skillContext,
 		EvaluationStore:  d.evaluationStore,
 		Compactor:        d.compactor,
 		ForcedCompaction: func() bool { return consumeForcedCompaction(d.sessionID) },
@@ -343,17 +340,10 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	if err := parent.Err(); err != nil {
 		return err
 	}
-	if cfg.SkillFile == "" {
-		cfg.SkillFile = "skills"
-	}
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
 	}
 	store, err := sessionstore.New(cfg.SessionFile)
-	if err != nil {
-		return err
-	}
-	skillStore, err := skills.New(cfg.SkillFile)
 	if err != nil {
 		return err
 	}
@@ -389,14 +379,13 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	resolveModel := providerModelResolver(providerConfig, sessionID)
 	compactor.ResolveModel = resolveModel
 
-	skillContext, _ := skillStore.CatalogContext(2000)
 	reasoning := llm.ReasonLevel(effectiveReasoning(providerConfig, defaultState))
 	// Recorded because a provider may reject or ignore a level, and the only way
 	// to tell a rejected level from a model that chose not to think is to know
 	// what was asked for.
 	logger.Info(fmt.Sprintf("agent run: provider=%s model=%s reasoning=%q native_gemini=%v host=%s",
 		providerID, providerConfig.Model, string(reasoning), llm.UsesGeminiNative(providerConfig.Model, providerConfig.URL), providerConfig.URL))
-	registry := telegramRegistry(cfg, user, skillStore)
+	registry := telegramRegistry(cfg, user)
 	// Subagents are attached here, where a run knows its provider, its project and
 	// its stores. Without this the task tool is registered and answers every call
 	// with "no factory is attached", which is the same failure the browser tool had:
@@ -414,13 +403,11 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		ResolveModel:    resolveModel,
 		Reasoning:       reasoning,
 		ParentPrompt:    prompt.System,
-		SkillStore:      skillStore,
-		SkillContext:    skillContext,
 		EvaluationStore: evaluationStore,
 		Store:           store,
 		WallClock:       operation.TaskTimeout,
-		NewRegistry: func(user string, skillStore *skills.Store) *tool.Registry {
-			return telegramRegistry(cfg, user, skillStore)
+		NewRegistry: func(user string) *tool.Registry {
+			return telegramRegistry(cfg, user)
 		},
 	})
 	// Rule scoping is opt-in and off by default. Without credentials the
@@ -439,7 +426,6 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		planMode:            agentMode == "plan",
 		projectRoot:         projectRoot,
 		instructionProposer: instructionProposer,
-		skillContext:        skillContext,
 		evaluationStore:     evaluationStore,
 		compactor:           compactor,
 		onContent:           onContent,
@@ -512,8 +498,8 @@ func resolveMediaToken(cfg *config.Config) string {
 	return cfg.Telegram.BotToken
 }
 
-func telegramRegistry(cfg *config.Config, user string, skillStore *skills.Store) *tool.Registry {
-	registry := tool.DefaultRegistryForUser(user, skillStore)
+func telegramRegistry(cfg *config.Config, user string) *tool.Registry {
+	registry := tool.DefaultRegistryForUser(user)
 	token := resolveMediaToken(cfg)
 	chatID := cfg.Telegram.AllowedUserID
 	if chatID == 0 {

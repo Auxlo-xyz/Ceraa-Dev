@@ -125,7 +125,6 @@ func TestTheWorkspaceBlockFollowsEachSessionsOwnProject(t *testing.T) {
 func TestTheCacheSeamSplitsStableFromVolatile(t *testing.T) {
 	r := &Runner{cfg: RunnerConfig{
 		SystemPrompt: "you are a coding agent",
-		SkillContext: "a skill",
 		WorkDir:      "/srv/projects/beta",
 		Model:        llm.ProviderConfig{Model: "test-model", BaseURL: "host.example"},
 	}}
@@ -135,11 +134,7 @@ func TestTheCacheSeamSplitsStableFromVolatile(t *testing.T) {
 	}
 
 	cached, uncached := strings.Join(parts[:stable], "\n\n"), strings.Join(parts[stable:], "\n\n")
-	// The preamble is asserted alongside the catalogue on purpose. They are one
-	// part, so the instruction to read a skill and the list of skills it applies
-	// to cannot be cached apart: a prefix that carried the list but not the
-	// instruction would advertise tools the model has never been told about.
-	for _, want := range []string{"<workspace>", "skill_use", "a skill", "/srv/projects/beta"} {
+	for _, want := range []string{"<workspace>", "/srv/projects/beta"} {
 		if !strings.Contains(cached, want) {
 			t.Errorf("%s is not in the cached prefix", want)
 		}
@@ -160,7 +155,7 @@ func TestTheCacheSeamSplitsStableFromVolatile(t *testing.T) {
 // would point into the wrong section and cache a prefix that has since shifted.
 func TestAnAbsentBlockIsNotCountedInTheSeam(t *testing.T) {
 	full := &Runner{cfg: RunnerConfig{
-		SystemPrompt: "p", SkillContext: "s", WorkDir: "/w",
+		SystemPrompt: "p", WorkDir: "/w",
 		Model: llm.ProviderConfig{Model: "test-model", BaseURL: "host.example"},
 	}}
 	bare := &Runner{cfg: RunnerConfig{

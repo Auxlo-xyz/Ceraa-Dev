@@ -13,7 +13,7 @@ import (
 // a tool the model can see and use that cannot do anything. Assert the wiring
 // itself, not a whole run, so the check cannot fail for an unrelated reason.
 func TestCLIWiresASubagentFactoryIntoItsRegistry(t *testing.T) {
-	registry := tool.DefaultRegistryForUser("u", nil)
+	registry := tool.DefaultRegistryForUser("u")
 	task, ok := registry.Get("task")
 	if !ok {
 		t.Fatal("the task tool is not registered")
@@ -25,7 +25,7 @@ func TestCLIWiresASubagentFactoryIntoItsRegistry(t *testing.T) {
 	if wired.Factory != nil {
 		t.Fatal("a fresh registry already has a factory; the tool is meant to be inert until a run attaches one")
 	}
-	attachSubagents(registry, &config.Config{}, "u", config.LLMProvider{}, nil, nil, "", nil, nil)
+	attachSubagents(registry, &config.Config{}, "u", config.LLMProvider{}, nil, nil, nil)
 	if wired.Factory == nil {
 		t.Error("attachSubagents left the CLI's task tool without a factory, so every task call would fail")
 	}

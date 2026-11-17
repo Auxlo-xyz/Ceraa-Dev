@@ -17,7 +17,7 @@ import (
 // 19 calls before anyone noticed, because nothing checks that a registered tool is
 // reachable. So assert the wiring, not just the tool.
 func TestSubagentsAreAttachedToTheRegistry(t *testing.T) {
-	registry := tool.DefaultRegistryForUser("u", nil)
+	registry := tool.DefaultRegistryForUser("u")
 	task, ok := registry.Get("task")
 	if !ok {
 		t.Fatal("the task tool is not registered")
@@ -41,7 +41,7 @@ func TestSubagentsAreAttachedToTheRegistry(t *testing.T) {
 // A child must not be able to delegate. Translate refuses a nested call, and the
 // registry must also not offer the tool, so a crafted call has nothing to reach.
 func TestChildRegistryHasNoTaskTool(t *testing.T) {
-	registry := tool.DefaultRegistryForUser("u", nil)
+	registry := tool.DefaultRegistryForUser("u")
 	if _, ok := registry.Get("task"); !ok {
 		t.Fatal("precondition: the parent should have the task tool")
 	}
@@ -157,8 +157,7 @@ func TestChildConsultTheParentCredentialResolver(t *testing.T) {
 		ResolveModel: func(context.Context) (llm.ProviderConfig, error) {
 			return llm.ProviderConfig{}, errors.New("resolver-was-consulted")
 		},
-		ProviderCfg:  config.LLMProvider{URL: "http://127.0.0.1:1", Model: "m"},
-		SkillContext: "",
+		ProviderCfg: config.LLMProvider{URL: "http://127.0.0.1:1", Model: "m"},
 	}
 	sub, id, err := f.NewSubagent("general")
 	if err != nil {
