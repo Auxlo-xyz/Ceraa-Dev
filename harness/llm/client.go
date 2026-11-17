@@ -639,6 +639,14 @@ type StreamRequest struct {
 	// breakpoint; everything after is re-read. Zero means no seam, which leaves
 	// the whole prompt uncached rather than guessing.
 	SystemCacheSeam int
+	// EphemeralTailCount is how many trailing items of Messages are
+	// per-request suffixes a breakpoint must never sit on: the pacing
+	// footer a run appends, or the instruction an in-band summary appends.
+	// Both change every turn, so marking one caches text that is dead by the
+	// next request. A request that carries none sends zero, which is what
+	// lets a keepalive replay cover the whole conversation up to its final
+	// turn.
+	EphemeralTailCount int
 }
 
 type StreamingClient struct {
@@ -1042,7 +1050,7 @@ func addPromptCacheFields(body map[string]any, cfg ProviderConfig, req StreamReq
 // Only called in explicit mode. Auto mode is left alone: it is the default for
 // every provider, and turning a content string into a block array changes the
 // request shape for endpoints that may not accept it.
-func applyCacheBreakpoints(msgs []map[string]any, cfg ProviderConfig, systemSeam int) {
+func applyCacheBreakpoints(msgs []map[string]any, cfg ProviderConfig, systemSeam int, ephemeralTail int) {
 	if promptCacheMode(cfg) != "explicit" {
 		return
 	}
@@ -1061,7 +1069,7 @@ func applyCacheBreakpoints(msgs []map[string]any, cfg ProviderConfig, systemSeam
 			}
 		}
 	}
-	markLastStableMessage(msgs, ttl)
+	markLastStableMessage(msgs, ttl, ephemeralTail)
 }
 
 func toAnyBlocks(blocks []map[string]any) []any {
@@ -1240,7 +1248,7 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 	sessionID := addPromptCacheFields(body, c.cfg, req)
 	// After the messages are in the body, so the breakpoints can land on them.
 	if msgs, ok := body["messages"].([]map[string]any); ok {
-		applyCacheBreakpoints(msgs, c.cfg, req.SystemCacheSeam)
+		applyCacheBreakpoints(msgs, c.cfg, req.SystemCacheSeam, req.EphemeralTailCount)
 	}
 	extras := c.cfg.ExtraBody
 	if c.cfg.ExtraBodyFunc != nil {
@@ -1318,7 +1326,7 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		req.Messages = stripImageItems(req.Messages, imageOmittedNote(c.cfg.Model))
 		msgs = encodeMessagesWithCompatibility(req.Messages, c.cfg.GeminiThoughtSignatures, compatibility)
 		body["messages"] = msgs
-		applyCacheBreakpoints(msgs, c.cfg, req.SystemCacheSeam)
+		applyCacheBreakpoints(msgs, c.cfg, req.SystemCacheSeam, req.EphemeralTailCount)
 		reencoded, encodeErr := json.Marshal(body)
 		if encodeErr != nil {
 			return false

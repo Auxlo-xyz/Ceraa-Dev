@@ -235,6 +235,12 @@ func FlattenBlocks(blocks []map[string]any) string {
 // that is the prefix worth not paying for twice. Marking the last message caches
 // everything up to and including it.
 //
+// ephemeralCount is how many trailing messages are per-request suffixes (a
+// pacing footer, a compaction instruction). The walk starts below them: a
+// breakpoint on text that changes every turn caches that turn and is dead by
+// the next one. Zero means the newest message is itself the stable end, which
+// is what a keepalive replay sends.
+//
 // Two things were wrong here and only one of them is fixed.
 //
 // The `limit` counter has always been effectively one-per-call: it is
@@ -249,9 +255,9 @@ func FlattenBlocks(blocks []map[string]any) string {
 // entire cacheable span on exactly the tool-heavy requests that need it most.
 // Anthropic's documented multi-turn pattern is precisely a breakpoint on the
 // last tool_result. The comment claiming otherwise was wrong.
-func markLastStableMessage(msgs []map[string]any, ttl CacheTTL) {
+func markLastStableMessage(msgs []map[string]any, ttl CacheTTL, ephemeralCount int) {
 	limit := MaxCacheBreakpoints
-	for i := len(msgs) - 1; i >= 0 && limit > 0; i-- {
+	for i := len(msgs) - 1 - ephemeralCount; i >= 0 && limit > 0; i-- {
 		msg := msgs[i]
 		if !hasContent(msg) {
 			continue

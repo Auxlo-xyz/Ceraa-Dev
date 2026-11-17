@@ -23,7 +23,7 @@ func TestExplicitModeMarksContentBlocksNotTheEnvelope(t *testing.T) {
 		{"role": "user", "content": "hello"},
 	}
 	body["messages"] = msgs
-	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit"}, seam)
+	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit"}, seam, 0)
 
 	if _, present := body["cache_control"]; present {
 		t.Error("cache_control was written to the request envelope, where nothing reads it")
@@ -85,7 +85,7 @@ func TestTheLastStableMessageIsMarked(t *testing.T) {
 		{"role": "assistant", "content": "second"},
 		{"role": "user", "content": "third"},
 	}
-	markLastStableMessage(msgs, CacheTTL5m)
+	markLastStableMessage(msgs, CacheTTL5m, 0)
 	last := msgs[3]["content"].([]any)[0].(map[string]any)
 	if _, marked := last["cache_control"]; !marked {
 		t.Error("the final message carries no breakpoint, so the conversation is never cached")
@@ -95,11 +95,52 @@ func TestTheLastStableMessageIsMarked(t *testing.T) {
 	}
 }
 
+// A run's pacing footer rides the end of the request as its own user turn and
+// changes every run, so the conversation breakpoint must sit below it: the
+// newest stable message is what the breakpoint pins.
+func TestTheEphemeralTailIsNotMarked(t *testing.T) {
+	msgs := []map[string]any{
+		{"role": "system", "content": "sys"},
+		{"role": "user", "content": "first"},
+		{"role": "assistant", "content": "second"},
+		{"role": "user", "content": "third"},
+		{"role": "user", "content": "pacing footer: 2 tool calls, 4 turns, 12% budget"},
+	}
+	// applyCacheControl converts a string body into a block array only when it
+	// marks, so a message still carrying plain-string content is unmarked.
+	markedOn := func(msg map[string]any) bool {
+		content, ok := msg["content"].([]any)
+		if !ok || len(content) == 0 {
+			return false
+		}
+		_, ok = content[len(content)-1].(map[string]any)["cache_control"]
+		return ok
+	}
+
+	markLastStableMessage(msgs, CacheTTL5m, 1)
+	if markedOn(msgs[4]) {
+		t.Error("the ephemeral footer was marked, so every run re-caches it")
+	}
+	if !markedOn(msgs[3]) {
+		t.Error("the last stable message carries no breakpoint; the walk stopped short")
+	}
+	if markedOn(msgs[2]) {
+		t.Error("an older message was marked; one breakpoint already covers it")
+	}
+
+	// A count larger than the history leaves nothing to mark and must not
+	// panic or wrap around.
+	markLastStableMessage(msgs, CacheTTL5m, 99)
+	if markedOn(msgs[0]) {
+		t.Error("an oversized tail count walked past the start of the history")
+	}
+}
+
 // Auto mode is the default for every provider, and block arrays change the request
 // shape, so auto must leave the body byte-identical to what it always sent.
 func TestAutoModeLeavesTheBodyUntouched(t *testing.T) {
 	msgs := []map[string]any{{"role": "system", "content": "plain string"}}
-	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "auto"}, 4)
+	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "auto"}, 4, 0)
 	if _, ok := msgs[0]["content"].(string); !ok {
 		t.Errorf("auto mode reshaped the system content: %#v", msgs[0]["content"])
 	}

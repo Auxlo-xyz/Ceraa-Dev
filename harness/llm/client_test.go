@@ -103,7 +103,7 @@ func TestTheDefaultTTLIsNotSent(t *testing.T) {
 	seam = len(system) + 2
 	system += "\n\n<current-date>\nToday is 2026-09-27.\n</current-date>"
 	msgs := []map[string]any{{"role": "system", "content": system}}
-	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit"}, seam)
+	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit"}, seam, 0)
 
 	control := firstCacheControl(t, msgs)
 	if control["type"] != "ephemeral" {
@@ -120,7 +120,7 @@ func TestConfiguredTTLIsSentOnTheBlock(t *testing.T) {
 	system := strings.Repeat("stable token ", 800) + "\n\n<current-date>\nToday is 2026-09-27.\n</current-date>"
 	seam := len(strings.Repeat("stable token ", 800)) + 2
 	msgs := []map[string]any{{"role": "system", "content": system}}
-	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit", PromptCacheTTL: "1h"}, seam)
+	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit", PromptCacheTTL: "1h"}, seam, 0)
 
 	control := firstCacheControl(t, msgs)
 	if control["type"] != "ephemeral" || control["ttl"] != "1h" {
@@ -134,7 +134,7 @@ func TestAnUnsupportedTTLFallsBackInsteadOfBeingForwarded(t *testing.T) {
 	system := strings.Repeat("stable token ", 800) + "\n\n<current-date>\nToday is 2026-09-27.\n</current-date>"
 	seam := len(strings.Repeat("stable token ", 800)) + 2
 	msgs := []map[string]any{{"role": "system", "content": system}}
-	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit", PromptCacheTTL: "3h"}, seam)
+	applyCacheBreakpoints(msgs, ProviderConfig{PromptCacheMode: "explicit", PromptCacheTTL: "3h"}, seam, 0)
 
 	if control := firstCacheControl(t, msgs); control["ttl"] == "3h" {
 		t.Errorf("an unsupported ttl was forwarded to the API: %#v", control)
@@ -1072,13 +1072,13 @@ func TestResolvedCacheTTLCapabilityTable(t *testing.T) {
 func TestApplyCacheBreakpointsDefaultTTLFollowsTheTable(t *testing.T) {
 	system := strings.Repeat("stable token ", 800)
 	msgs := []map[string]any{{"role": "system", "content": system}}
-	applyCacheBreakpoints(msgs, ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheMode: "explicit"}, len(system))
+	applyCacheBreakpoints(msgs, ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheMode: "explicit"}, len(system), 0)
 	if control := firstCacheControl(t, msgs); control["ttl"] != string(CacheTTL1h) {
 		t.Fatalf("default ttl on proper = %#v, want 1h", control)
 	}
 
 	msgs2 := []map[string]any{{"role": "system", "content": system}}
-	applyCacheBreakpoints(msgs2, ProviderConfig{PromptCacheMode: "explicit"}, len(system))
+	applyCacheBreakpoints(msgs2, ProviderConfig{PromptCacheMode: "explicit"}, len(system), 0)
 	control := firstCacheControl(t, msgs2)
 	if _, has := control["ttl"]; has {
 		t.Fatalf("default ttl on an unverified endpoint = %#v, want the 5m floor (no ttl field)", control)
