@@ -640,12 +640,11 @@ type StreamRequest struct {
 	// the whole prompt uncached rather than guessing.
 	SystemCacheSeam int
 	// EphemeralTailCount is how many trailing items of Messages are
-	// per-request suffixes a breakpoint must never sit on: the pacing
-	// footer a run appends, or the instruction an in-band summary appends.
-	// Both change every turn, so marking one caches text that is dead by the
-	// next request. A request that carries none sends zero, which is what
-	// lets a keepalive replay cover the whole conversation up to its final
-	// turn.
+	// per-request suffixes a breakpoint must never sit on: the instruction
+	// an in-band summary appends is one. It changes every turn, so marking
+	// one caches text that is dead by the next request. A request that
+	// carries none sends zero, which is what lets a keepalive replay cover
+	// the whole conversation up to its final turn.
 	EphemeralTailCount int
 }
 

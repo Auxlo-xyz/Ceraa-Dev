@@ -466,10 +466,10 @@ func defaultToolOutputDir(goalDir string) string {
 	return filepath.Join(os.TempDir(), "ceraa-tool-outputs")
 }
 
-func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, error) {
+func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, time.Duration, error) {
 	t, ok := r.reg.Get(spec.Type)
 	if !ok {
-		return "", fmt.Errorf("unknown tool type: %s", spec.Type)
+		return "", 0, fmt.Errorf("unknown tool type: %s", spec.Type)
 	}
 	// Tool timing diagnostics: every call logs its wall time and outcome so a
 	// slow send, write or browse is visible in the runtime log. Logging only:
@@ -481,7 +481,7 @@ func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, 
 	if runner, ok := t.(operation.ContextRunner); ok {
 		out, err = runner.RunContext(ctx, spec)
 	} else if runner, ok := t.(tool.Runner); !ok {
-		return "", fmt.Errorf("tool %s does not support Run", spec.Type)
+		return "", 0, fmt.Errorf("tool %s does not support Run", spec.Type)
 	} else {
 		out, err = runner.Run(spec)
 	}
@@ -491,7 +491,7 @@ func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, 
 	} else {
 		fmt.Fprintf(os.Stderr, "ceraa: tool %s took %s\n", spec.Type, elapsed)
 	}
-	return out, err
+	return out, elapsed, err
 }
 
 func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
@@ -704,7 +704,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// turn passes through, including turns after compaction and goal continuations,
 	// so a cap placed at the call site would miss them.
 	soft, yieldAt, hardAt := r.budgetPoints()
-	pacing := newRunPacing(accounting, r.cfg.GoalDir)
 	thrash := newThrashTracker()
 	// The skill recommender's slot for this run. A create_goal arms it; the
 	// next tool result carries whatever it matched. Nil until then, so the
@@ -825,10 +824,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			requestToolChoice = "none"
 		}
 		baseMessages := r.messages(sess, toolDefs)
-		// The empty-history guard reads the request the run would have sent,
-		// before the ephemeral pacing footer is appended: the footer is a user
-		// turn by shape but carries no conversation, and must not make an
-		// otherwise empty request pass this check.
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
 			// only the system prompt. Sending that
@@ -840,15 +835,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			runErr := fmt.Errorf("context window exhausted: the system prompt and tool catalogue leave no room for a conversation turn; start a new chat or fold this one")
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, runErr)
 		}
-		// The pacing footer rides the very end of the request as its own
-		// ephemeral turn: appended after the cached prefix, never written to
-		// the session, so a moving clock costs nothing but its own suffix.
 		requestMessages := baseMessages
-		ephemeralTail := 0
-		if footer := pacing.footer(soft); footer != "" {
-			requestMessages = append(requestMessages, llm.Item{Kind: "text", Role: llm.RoleUser, Text: footer})
-			ephemeralTail = 1
-		}
 		request := llm.StreamRequest{
 			Messages:        requestMessages,
 			Tools:           toolDefs,
@@ -859,7 +846,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			SystemCacheSeam: r.systemCacheSeam(),
 			SessionID:       r.cfg.SessionID,
 
-			EphemeralTailCount: ephemeralTail,
+			EphemeralTailCount: 0,
 		}
 		breakdown := llm.EstimateTokenBreakdownFor(request.Messages, request.Tools, r.replaysReasoning())
 		countRequestBeforeUse(&runBreakdown, breakdown)
@@ -1423,10 +1410,11 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 // compactor.
 func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	tools := r.toolDefs()
-	// EphemeralTailCount stays 0: a live request appends no footer, so its
-	// newest message is the stable end of the conversation. The keepalive
-	// replay relies on that to refresh the cache through the final turn, and
-	// the compactor bumps the count itself when it appends its instruction.
+	// EphemeralTailCount stays 0: a live request appends no ephemeral turn,
+	// so its newest message is the stable end of the conversation. The
+	// keepalive replay relies on that to refresh the cache through the final
+	// turn, and the compactor bumps the count itself when it appends its
+	// instruction.
 	return llm.StreamRequest{
 		Messages:           r.messages(sess, tools),
 		Tools:              tools,
@@ -2498,11 +2486,31 @@ func (r *Runner) resultText(runID string, result operation.ResultEvent) string {
 	formatted := r.formatOutput(runID, result.OpID, result.SpecType, output)
 	if result.Error != "" {
 		if formatted != "" {
-			return formatted + "\nError: " + result.Error
+			formatted += "\nError: " + result.Error
+		} else {
+			formatted = "Error: " + result.Error
 		}
-		return "Error: " + result.Error
+	}
+	// Every tool result carries its own wall time by default: a result event
+	// that reached a tool run knows how long it took, and the model sees the
+	// number at the end of the text it would read anyway. Results that never
+	// reached a run (a cancel, a manager refusal) carry zero and stay silent.
+	if result.WallTime > 0 {
+		if formatted != "" {
+			formatted += "\n"
+		}
+		formatted += "(time: " + formatToolTime(result.WallTime) + ")"
 	}
 	return formatted
+}
+
+// formatToolTime renders a tool's wall time the way a result line reads:
+// 830ms below a second, then 1.23s, 2m5s.
+func formatToolTime(d time.Duration) string {
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	return d.Round(10 * time.Millisecond).String()
 }
 
 // instructionNote renders the AGENTS.md rules that bear on the operation that
