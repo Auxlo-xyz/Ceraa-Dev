@@ -169,6 +169,9 @@ type LocalManager struct {
 	// sequential calls came from goroutine scheduling, so a browser pipeline
 	// could run its click before its open.
 	queues map[string]chan queuedOperation
+	// readSeen remembers what each session has already read from a file so
+	// an unchanged re-read returns a one-line stub. Nil until first use.
+	readSeen *readSeenCache
 }
 
 // DefaultSequentialQueue is the lane a sequential tool runs on when it names
@@ -511,8 +514,25 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				result.Status = StatusCompleted
 				break
 			}
-			if ranged, ok := readLineRange(op.Spec.Args, p); ok {
+			// A file whose mtime and size are unchanged since the last read
+			// of the same range returns a one-line stub instead of the
+			// content again. Directories, images and documents are handled
+			// above and never reach this.
+			ranged, hasRange := readLineRange(op.Spec.Args, p)
+			rangeKey := readSeenWholeKey
+			if hasRange {
+				rangeKey = fmt.Sprintf("%d+%d", ranged.Offset, ranged.Limit)
+			}
+			if statErr == nil && m.seenReads().unchanged(op.StateKey, p, info, rangeKey) {
+				result.Output = readSeenStubText(p, ranged, hasRange)
+				result.Status = StatusCompleted
+				break
+			}
+			if hasRange {
 				executeRangedRead(p, ranged.Offset, ranged.Limit, &result)
+				if result.Status == StatusCompleted && statErr == nil {
+					m.seenReads().record(op.StateKey, p, info, rangeKey)
+				}
 				break
 			}
 			r, err := primitives.ReadFile(p)
@@ -522,6 +542,9 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				result.Status = StatusFailed
 			} else {
 				result.Status = StatusCompleted
+				if statErr == nil {
+					m.seenReads().record(op.StateKey, p, info, rangeKey)
+				}
 			}
 		case "batch_edit_file":
 			// All or nothing. Every change is checked against the same starting
