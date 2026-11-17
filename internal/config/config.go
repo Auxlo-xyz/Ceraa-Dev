@@ -213,7 +213,7 @@ func DefaultConfig() *Config {
 		// runner could never fall back to the model catalog's advertised window. Zero
 		// means "ask the catalog"; the resolver supplies a conservative default when
 		// the catalog is silent.
-		LLM:              LLMProvider{MaxOutputTokens: 8192, PromptCacheMode: "auto"},
+		LLM:              LLMProvider{MaxOutputTokens: 8192},
 		ProviderProfiles: map[string]ProviderProfile{},
 		// Absolute, derived from the config dir like the other store paths
 		// below. A relative default resolves against whatever cwd the daemon
