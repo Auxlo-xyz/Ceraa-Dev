@@ -13,12 +13,12 @@ type stubRunner struct {
 	fail error
 }
 
-func (s *stubRunner) RunTool(ctx context.Context, spec Spec) (string, error) {
+func (s *stubRunner) RunTool(ctx context.Context, spec Spec) (string, time.Duration, error) {
 	s.seen = append(s.seen, spec.Type)
 	if s.fail != nil {
-		return "", s.fail
+		return "", 0, s.fail
 	}
-	return "ran " + spec.Type, nil
+	return "ran " + spec.Type, 0, nil
 }
 
 // TestUnknownTypeIsDispatchedThroughRunner pins that an in-process tool is

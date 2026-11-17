@@ -95,16 +95,16 @@ func TestTheLastStableMessageIsMarked(t *testing.T) {
 	}
 }
 
-// A run's pacing footer rides the end of the request as its own user turn and
-// changes every run, so the conversation breakpoint must sit below it: the
-// newest stable message is what the breakpoint pins.
+// A volatile per-request suffix rides the end of the request as its own user
+// turn and changes every run, so the conversation breakpoint must sit below
+// it: the newest stable message is what the breakpoint pins.
 func TestTheEphemeralTailIsNotMarked(t *testing.T) {
 	msgs := []map[string]any{
 		{"role": "system", "content": "sys"},
 		{"role": "user", "content": "first"},
 		{"role": "assistant", "content": "second"},
 		{"role": "user", "content": "third"},
-		{"role": "user", "content": "pacing footer: 2 tool calls, 4 turns, 12% budget"},
+		{"role": "user", "content": "compaction instruction: 2 tool calls, 4 turns, 12% budget"},
 	}
 	// applyCacheControl converts a string body into a block array only when it
 	// marks, so a message still carrying plain-string content is unmarked.

@@ -14,7 +14,7 @@ type structuredBatchRunner struct {
 	active  int
 }
 
-func (r *structuredBatchRunner) RunTool(ctx context.Context, spec Spec) (string, error) {
+func (r *structuredBatchRunner) RunTool(ctx context.Context, spec Spec) (string, time.Duration, error) {
 	name, _ := spec.Args["name"].(string)
 	r.mu.Lock()
 	if r.started == nil {
@@ -33,9 +33,9 @@ func (r *structuredBatchRunner) RunTool(ctx context.Context, spec Spec) (string,
 	}()
 	select {
 	case <-time.After(30 * time.Millisecond):
-		return name, nil
+		return name, 0, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", 0, ctx.Err()
 	}
 }
 
