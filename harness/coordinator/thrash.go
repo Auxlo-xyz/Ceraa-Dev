@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"ceraa/harness/sessionstore"
 )
 
 // thrashLimit is how many consecutive failures with the same error signature
@@ -13,7 +15,7 @@ const thrashLimit = 3
 
 // editRepeatLimit is how many edits to one file a run tolerates without a
 // passing check between them.
-const editRepeatLimit = 4
+const editRepeatLimit = 3
 
 // thrashTracker is the semantic stall detector. stallWatch catches a provider
 // that stays silent; this catches a model that keeps talking and keeps failing
@@ -52,7 +54,7 @@ func sigFor(tool, errText string) string {
 
 // observe records one tool outcome and returns the note to attach to the
 // result the model reads next, or "" when nothing is wrong.
-func (t *thrashTracker) observe(tool, errText, editedPath string) string {
+func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool) string {
 	var notes []string
 	if editedPath != "" {
 		t.edits[editedPath]++
@@ -75,6 +77,9 @@ func (t *thrashTracker) observe(tool, errText, editedPath string) string {
 	if t.streak >= thrashLimit && t.nudgedSig != sig {
 		t.nudgedSig = sig
 		notes = append(notes, fmt.Sprintf(thrashNudge, t.streak, sig))
+	} else if expensive && t.streak >= expensiveThrashLimit && t.nudgedSig != sig {
+		t.nudgedSig = sig
+		notes = append(notes, fmt.Sprintf(expensiveThrashNudge, t.streak, sig))
 	}
 	return strings.Join(notes, "\n")
 }
@@ -89,4 +94,33 @@ const editRepeatNudge = "<pacing_breaker>\n" +
 	"%s has been edited %d times this run without a passing check between edits. " +
 	"Verify the file actually does what you need before touching it again, or " +
 	"reconsider the approach.\n" +
+	"</pacing_breaker>"
+
+// expensiveTurnTokens is the context size at which a turn counts as expensive
+// for the failure nudge: past it, every repeated failure costs
+// disproportionately more than the same retry on a fresh one.
+const expensiveTurnTokens = 40000
+
+// expensiveThrashLimit is the failure streak that nudges on an expensive
+// turn, one earlier than the general limit, because the same retry is far
+// more costly there.
+const expensiveThrashLimit = 2
+
+// expensiveTurn reports whether the run is carrying a large context, judged
+// from the last request the provider measured. With no measurement yet it is
+// not expensive: the nudge exists to protect a turn already carrying context,
+// not to fire on a guess.
+func expensiveTurn(sess *sessionstore.Session) bool {
+	for i := len(sess.Messages) - 1; i >= 0; i-- {
+		if u := sess.Messages[i].Usage; u.ContextTokens() > 0 {
+			return u.ContextTokens() > expensiveTurnTokens
+		}
+	}
+	return false
+}
+
+const expensiveThrashNudge = "<pacing_breaker>\n" +
+	"This is failure %d in a row with the same error (%s), and this turn is already carrying a large context. " +
+	"Stop repeating the approach: reassess the root cause, try a materially different route, or surface the " +
+	"blocker to the user in your next reply instead of iterating again.\n" +
 	"</pacing_breaker>"
