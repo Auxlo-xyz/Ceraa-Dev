@@ -438,6 +438,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			}
 			if err != nil {
 				result.Error = err.Error()
+				result.Output = shellFailureView(err.Error(), r.Content)
 				result.Status = StatusFailed
 			} else {
 				result.Status = StatusCompleted
@@ -455,6 +456,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			}
 			if err != nil {
 				result.Error = err.Error()
+				result.Output = shellFailureView(err.Error(), r.Content)
 				result.Status = StatusFailed
 			} else {
 				result.Status = StatusCompleted

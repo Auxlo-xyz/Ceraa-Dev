@@ -67,6 +67,115 @@ func (m editMatch) lineList(content string) string {
 	return strings.Join(lines, ", ")
 }
 
+// closestMatches reports the file regions nearest oldText, so a failed edit
+// names what is actually there instead of sending the model to read the file
+// to find out. Similarity is a character-bigram Dice score over
+// whitespace-collapsed text: cheap enough to run on every miss and stable
+// under the indentation and trailing-space shifts that usually cause one.
+// Whole regions are compared, not only single lines, because the misses that
+// cost a turn are multi-line blocks shifted by one changed word. The scan is
+// capped so a pathological file cannot turn one failed edit into an
+// unbounded one.
+func closestMatches(content, oldText string, max int) string {
+	needle := strings.Join(strings.Fields(oldText), " ")
+	if len(needle) > 200 {
+		needle = needle[:200]
+	}
+	if len(needle) < 4 {
+		return ""
+	}
+	needleGrams := bigramSet(needle)
+	if len(needleGrams) == 0 {
+		return ""
+	}
+	lines := strings.Split(content, "\n")
+	if len(lines) > 20000 {
+		lines = lines[:20000]
+	}
+	type candidate struct {
+		label   string
+		snippet string
+		score   float64
+	}
+	best := make([]candidate, 0, max)
+	insert := func(label, raw string, score float64) {
+		if score < 0.15 {
+			return
+		}
+		// best is sorted by score, highest first. A candidate that does not
+		// beat the worst one kept is dropped, not inserted: the first version
+		// of this loop walked a full list down to the front on any passing
+		// score and evicted the best entries with the worst.
+		pos := 0
+		for pos < len(best) && best[pos].score >= score {
+			pos++
+		}
+		if pos == max {
+			return
+		}
+		c := candidate{label: label, snippet: trimSnippet(raw, 100), score: score}
+		best = append(best, candidate{})
+		copy(best[pos+1:], best[pos:])
+		best[pos] = c
+		if len(best) > max {
+			best = best[:max]
+		}
+	}
+	for i, raw := range lines {
+		if hay := strings.Join(strings.Fields(raw), " "); hay != "" {
+			insert(fmt.Sprintf("line %d", i+1), raw, diceScore(needleGrams, bigramSet(hay)))
+		}
+		if i+2 < len(lines) {
+			window := strings.Join(strings.Fields(raw+" "+lines[i+1]+" "+lines[i+2]), " ")
+			if window != "" {
+				insert(fmt.Sprintf("lines %d-%d", i+1, i+3), raw, diceScore(needleGrams, bigramSet(window)))
+			}
+		}
+	}
+	if len(best) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(best))
+	for _, c := range best {
+		parts = append(parts, fmt.Sprintf("%s: %s", c.label, c.snippet))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// bigramSet returns the set of byte bigrams in s. An empty set means the text
+// is too short to compare usefully.
+func bigramSet(s string) map[string]struct{} {
+	grams := make(map[string]struct{}, len(s))
+	for i := 0; i+1 < len(s); i++ {
+		grams[s[i:i+2]] = struct{}{}
+	}
+	return grams
+}
+
+// diceScore is the Dice coefficient between two bigram sets: twice the shared
+// bigrams over the total, in 0..1.
+func diceScore(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	shared := 0
+	for g := range a {
+		if _, ok := b[g]; ok {
+			shared++
+		}
+	}
+	return 2 * float64(shared) / float64(len(a)+len(b))
+}
+
+// trimSnippet shortens a reported line so a hint stays a hint.
+func trimSnippet(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
+}
+
 // occurrenceArg is the 1-based occurrence the caller asked for. Zero means none
 // was asked for, which is the original contract: exactly one match, no choice.
 func occurrenceArg(args map[string]any) int {
@@ -90,8 +199,15 @@ func (m editMatch) resolve(content, file, oldText string, occurrence int) (int, 
 	switch {
 	case m.count == 0:
 		hint := whitespaceHint(content, oldText)
+		closest := closestMatches(content, oldText, 2)
 		if hint > 0 {
+			if closest != "" {
+				return 0, fmt.Sprintf("old_text not found in %s; it differs only in whitespace from line %d, so check the indentation or the trailing space. closest lines: %s", file, hint, closest)
+			}
 			return 0, fmt.Sprintf("old_text not found in %s; it differs only in whitespace from line %d, so check the indentation or the trailing space", file, hint)
+		}
+		if closest != "" {
+			return 0, fmt.Sprintf("old_text not found in %s; closest lines: %s", file, closest)
 		}
 		return 0, fmt.Sprintf("old_text not found in %s", file)
 	case occurrence == 0:

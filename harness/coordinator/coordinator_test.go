@@ -507,7 +507,7 @@ func TestFormatOutputStoresLargeResults(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	output := strings.Repeat("large output\n", 1000)
-	result := runner.formatOutput("run1", "call1", "bash", output)
+	result := runner.formatOutput("run1", "call1", "other", output)
 	if !strings.Contains(result, filepath.Join(dir, "run1", "call1.txt")) {
 		t.Fatalf("expected saved output path, got %q", result)
 	}
@@ -781,11 +781,11 @@ func TestARepeatedTrimIsNotResentInFull(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	output := strings.Repeat("a long line of file content\n", 1500) // 43,500 B
 
-	first := runner.formatOutput("run1",  "call1", "bash",  output)
+	first := runner.formatOutput("run1", "call1", "bash", output)
 	if !strings.Contains(first, "Tail:") {
 		t.Fatalf("first result should carry a tail, got %q", first)
 	}
-	second := runner.formatOutput("run1",  "call2", "bash",  output)
+	second := runner.formatOutput("run1", "call2", "bash", output)
 	if strings.Contains(second, "Tail:") {
 		t.Errorf("a repeat re-sent the tail: %d bytes", len(second))
 	}
@@ -811,8 +811,8 @@ func TestADifferentFileIsNotTreatedAsARepeat(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	base := strings.Repeat("shared prefix line\n", 1000)
-	runner.formatOutput("run1",  "call1", "bash",  base+"first file tail\n")
-	other := runner.formatOutput("run1",  "call2", "bash",  base+"a different file tail\n")
+	runner.formatOutput("run1", "call1", "bash", base+"first file tail\n")
+	other := runner.formatOutput("run1", "call2", "bash", base+"a different file tail\n")
 	if !strings.Contains(other, "Tail:") {
 		t.Errorf("distinct content was collapsed as a repeat: %q", other)
 	}
@@ -825,8 +825,8 @@ func TestAChangedFileIsNotTreatedAsARepeat(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	before := strings.Repeat("line before the edit\n", 1000)
 	after := strings.Repeat("line before the edit\n", 999) + "line after the edit\n"
-	runner.formatOutput("run1",  "call1", "bash",  before)
-	changed := runner.formatOutput("run1",  "call2", "bash",  after)
+	runner.formatOutput("run1", "call1", "bash", before)
+	changed := runner.formatOutput("run1", "call2", "bash", after)
 	if !strings.Contains(changed, "Tail:") {
 		t.Errorf("an edited file was collapsed as a repeat: %q", changed)
 	}
@@ -839,8 +839,8 @@ func TestASmallResultIsNeverCollapsed(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	small := "one short line\n"
-	first := runner.formatOutput("run1",  "call1", "bash",  small)
-	second := runner.formatOutput("run1",  "call2", "bash",  small)
+	first := runner.formatOutput("run1", "call1", "bash", small)
+	second := runner.formatOutput("run1", "call2", "bash", small)
 	if first != second {
 		t.Errorf("a small result was rewritten: %q vs %q", first, second)
 	}
@@ -886,7 +886,7 @@ func TestRepeatedReadsOfLongFilesCollapseToOneNoticeEach(t *testing.T) {
 	fullCost := map[string]int{}
 	for name, reads := range files {
 		for i := 0; i < reads; i++ {
-			formatted := runner.formatOutput("run1",  fmt.Sprintf("call-%s-%d", name, i), "bash",  bodies[name])
+			formatted := runner.formatOutput("run1", fmt.Sprintf("call-%s-%d", name, i), "bash", bodies[name])
 			after += len(formatted)
 			calls++
 			if strings.Contains(formatted, "Identical to a tool result earlier") {
@@ -927,7 +927,7 @@ func TestTheTailWindowIsNotShrunkToMakeRoomForAHead(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
 	output := strings.Repeat("tail content line here\n", 1500)
-	got := runner.formatOutput("run1",  "call1", "bash",  output)
+	got := runner.formatOutput("run1", "call1", "other", output)
 	if !strings.Contains(got, "Tail:") {
 		t.Fatalf("the tail label is gone:\n%s", head(t, got))
 	}
@@ -950,7 +950,7 @@ func TestTheTrimStaysUnderTheCap(t *testing.T) {
 		dir := t.TempDir()
 		runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: cap, ToolOutputDir: dir}}
 		output := strings.Repeat("a line of file content here\n", 3000)
-		got := runner.formatOutput("run1",  "call1", "bash",  output)
+		got := runner.formatOutput("run1", "call1", "bash", output)
 		if len(got) > cap {
 			t.Errorf("cap %d: result is %d bytes, over the cap", cap, len(got))
 		}
@@ -963,7 +963,7 @@ func TestTheTrimStaysUnderTheCap(t *testing.T) {
 func TestTheOffloadNoticeSaysTheFileIsUsable(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
-	got := runner.formatOutput("run1",  "call1", "bash",  strings.Repeat("body\n", 4000))
+	got := runner.formatOutput("run1", "call1", "bash", strings.Repeat("body\n", 4000))
 	if !strings.Contains(got, "greppable from bash") {
 		t.Errorf("the notice does not say the file can be searched:\n%s", head(t, got))
 	}
@@ -977,7 +977,7 @@ func TestTheTrimNeverSplitsARune(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	// Three-byte runes on every boundary, so any byte cut lands mid-sequence.
 	output := strings.Repeat("日本語テキスト\n", 2000)
-	got := runner.formatOutput("run1",  "call1", "bash",  output)
+	got := runner.formatOutput("run1", "call1", "bash", output)
 	if !utf8.ValidString(got) {
 		t.Error("the trimmed result is not valid UTF-8")
 	}
@@ -995,8 +995,8 @@ func TestTheRepeatNoticeStillPointsAtTheFile(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
 	output := strings.Repeat("body line\n", 3000)
-	runner.formatOutput("run1",  "call1", "bash",  output)
-	repeat := runner.formatOutput("run1",  "call2", "bash",  output)
+	runner.formatOutput("run1", "call1", "bash", output)
+	repeat := runner.formatOutput("run1", "call2", "bash", output)
 	if !strings.Contains(repeat, filepath.Join(dir, "run1", "call2.txt")) {
 		t.Errorf("the repeat names no file: %q", repeat)
 	}
