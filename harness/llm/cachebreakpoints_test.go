@@ -54,6 +54,28 @@ func TestASubMinimumBlockIsNotMarked(t *testing.T) {
 	}
 }
 
+// The stable prefix is never dropped. A stable head under the provider minimum
+// still travels as an unmarked block, so the volatile tail is never the sole
+// block and no downstream fallback can ever mark it.
+func TestASubMinimumStablePrefixIsNeverDropped(t *testing.T) {
+	stable := strings.Repeat("word ", 100) // well under the minimum
+	volatile := "\n\n<current-date>Today</current-date>"
+	system := stable + volatile
+
+	blocks := SystemBlocks(system, len(stable), CacheTTL5m)
+	if len(blocks) != 2 {
+		t.Fatalf("got %d blocks, want the stable head and the volatile tail: %v", len(blocks), blocks)
+	}
+	for i, block := range blocks {
+		if _, marked := block["cache_control"]; marked {
+			t.Errorf("block %d is marked; a sub-minimum head and its volatile tail travel unmarked: %v", i, block)
+		}
+	}
+	if got := FlattenBlocks(blocks); got != system {
+		t.Errorf("flattened text changed:\n got %q\nwant %q", got, system)
+	}
+}
+
 // The conversation is where the tokens are, so the breakpoint that matters is on
 // the last message of the history, not on the system prompt.
 func TestTheLastStableMessageIsMarked(t *testing.T) {

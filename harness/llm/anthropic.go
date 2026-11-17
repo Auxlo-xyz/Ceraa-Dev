@@ -471,18 +471,20 @@ func anthropicSystemBlocks(system string, seam int, cfg ProviderConfig) []map[st
 	// left unmarked. The Anthropic cache walks forward from a breakpoint, so a
 	// breakpoint on volatile text caches volatile text and everything after it.
 	//
-	// Fallback for the case SystemBlocks could not mark a separate stable block:
-	// an empty system, or a stable region under the provider minimum, in which
-	// case it returns a single block. Note that in the sub-minimum-with-a-tail
-	// shape that block is the VOLATILE text, because SystemBlocks only emits the
-	// stable block once it clears the minimum - so this caches volatile text
-	// rather than the system prompt. That is pre-existing behaviour in
-	// SystemBlocks, not introduced here, and it is still better than sending no
-	// breakpoint at all. Production's system.txt is well over the minimum, so the
-	// real request takes the marked-stable path and not this one.
-	if len(blocks) == 1 {
+	// Sole-block guard. SystemBlocks now emits the stable prefix even when it
+	// sits under the provider minimum, so a single block reaching here is
+	// either a volatile-only prompt (seam 0) or a whole-system prompt under
+	// the minimum. Marking the first caches text that changes every turn;
+	// marking the second spends a breakpoint the provider discards. The
+	// marker goes on only when the sole block is the stable prompt itself
+	// (no volatile tail, seam at or past the end) and it clears
+	// MinCacheableTokens - a shape SystemBlocks has already marked, which
+	// leaves this guard as defence in depth against a future split change.
+	if len(blocks) == 1 && seam >= len(system) {
 		if _, marked := blocks[0]["cache_control"]; !marked {
-			blocks[0]["cache_control"] = cacheControl(cacheTTLFor(cfg))
+			if text, _ := blocks[0]["text"].(string); text != "" && estimateTokens(text) >= MinCacheableTokens {
+				blocks[0]["cache_control"] = cacheControl(cacheTTLFor(cfg))
+			}
 		}
 	}
 	return blocks
