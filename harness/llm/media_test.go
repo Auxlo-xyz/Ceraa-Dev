@@ -191,3 +191,80 @@ func TestDataDirIsUnderCeraaHome(t *testing.T) {
 		t.Fatalf("media support file %q should live under %q", mediaSupportFile(), paths.DataDir())
 	}
 }
+
+// Freezing turns a live path into an immutable cache copy: the bytes are what
+// every later request sends, the name is content-addressed so identical
+// images share one file, and a gone or unreadable source is refused here so
+// the caller can record the missing marker.
+func TestFreezeImagePinsAResizedCopy(t *testing.T) {
+	source := writePNG(t, t.TempDir(), "shot.png", 40, 40)
+	cache := t.TempDir()
+	frozen, err := FreezeImage(source, cache)
+	if err != nil {
+		t.Fatalf("FreezeImage: %v", err)
+	}
+	if filepath.Dir(frozen) != cache {
+		t.Fatalf("frozen path %q is not under the media cache", frozen)
+	}
+	if _, err := os.Stat(frozen); err != nil {
+		t.Fatalf("the frozen copy is not on disk: %v", err)
+	}
+	again, err := FreezeImage(source, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != frozen {
+		t.Errorf("the same bytes landed at %q and %q; the cache is not content-addressed", again, frozen)
+	}
+	other := writePNG(t, t.TempDir(), "other.png", 90, 90)
+	if got, _ := FreezeImage(other, cache); got == frozen {
+		t.Error("different images shared one cache file")
+	}
+}
+
+func TestFreezeImageRefusesAMissingFile(t *testing.T) {
+	if _, err := FreezeImage(filepath.Join(t.TempDir(), "gone.png"), t.TempDir()); err == nil {
+		t.Error("freezing a file that does not exist succeeded")
+	}
+}
+
+func TestMissingImageMarkerRoundTrips(t *testing.T) {
+	marker := MissingImagePrefix + "shot.png"
+	if !IsMissingImage(marker) {
+		t.Error("the marker was not recognized")
+	}
+	if IsMissingImage("/tmp/shot.png") {
+		t.Error("a plain path read as missing")
+	}
+	if got := MissingImageNote(marker); got != "[image no longer available: shot.png]" {
+		t.Errorf("note = %q", got)
+	}
+	if got := MissingImageNote(MissingImagePrefix); got != "[image no longer available: unnamed image]" {
+		t.Errorf("a bare marker note = %q", got)
+	}
+}
+
+// A missing marker renders as a text note in every transport, so the history
+// keeps saying what was attached instead of the image block dropping out.
+func TestImageLoadersRenderTheMissingMarker(t *testing.T) {
+	marker := MissingImagePrefix + "shot.png"
+	blocks := anthropicImageBlocks([]string{marker})
+	if len(blocks) != 1 || blocks[0]["type"] != "text" {
+		t.Fatalf("anthropic loader = %v, want one text block", blocks)
+	}
+	if blocks[0]["text"] != MissingImageNote(marker) {
+		t.Errorf("anthropic note = %v", blocks[0]["text"])
+	}
+	parts := chatImageParts([]string{marker})
+	if len(parts) != 1 {
+		t.Fatalf("chat loader = %v, want one part", parts)
+	}
+	part, ok := parts[0].(map[string]any)
+	if !ok || part["type"] != "text" {
+		t.Fatalf("chat loader part = %v, want a text part", parts[0])
+	}
+	gemini := geminiInlineImageParts([]string{marker})
+	if len(gemini) != 1 || gemini[0].Text == "" || gemini[0].InlineData != nil {
+		t.Fatalf("gemini loader = %+v, want one text part", gemini)
+	}
+}

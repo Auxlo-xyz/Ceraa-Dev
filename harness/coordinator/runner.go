@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1352,6 +1353,7 @@ func (r *Runner) uniqueToolCallIDs(calls []llm.StreamedToolCall, sess *sessionst
 }
 
 func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm.Item {
+	r.freezeSessionImages(sess)
 	history := *sess
 	if len(history.Messages) > 0 && history.Messages[0].Role == llm.RoleSystem && history.Messages[0].Compaction == nil {
 		history.Messages = history.Messages[1:]
@@ -2310,8 +2312,8 @@ func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result 
 		sess.Operations[i].Output = r.resultText(runID, result)
 		sess.Operations[i].Error = result.Error
 		sess.Operations[i].ResultPresent = true
-		if len(result.Images) > 0 {
-			sess.Operations[i].Images = append([]string(nil), result.Images...)
+		if len(result.Images) > 0 && r.store != nil {
+			sess.Operations[i].Images = freezeImages(result.Images, r.mediaDir())
 		}
 		switch result.Status {
 		case operation.StatusCompleted:
@@ -2384,6 +2386,87 @@ func (r *Runner) imagesFor(sess *sessionstore.Session, id string) []string {
 		}
 	}
 	return nil
+}
+
+// freezeSessionImages migrates every image a session still stores as a raw
+// path into the media cache: sessions written before freezing existed, and
+// anything that reached storage without going through persistResult. It runs
+// once per path, while the request is being assembled; a path that no longer
+// loads stores the missing marker instead, so the history keeps saying what
+// was attached rather than the image block quietly dropping out mid-session
+// when a temp file disappears. Nothing is written unless something moved, and
+// a failed save retries on the next pass, because the raw path is still there
+// to migrate.
+func (r *Runner) freezeSessionImages(sess *sessionstore.Session) {
+	if r.store == nil {
+		// A runner built without a store cannot persist anything, so it
+		// cannot freeze either; it builds requests exactly as before.
+		return
+	}
+	mediaDir := r.mediaDir()
+	changed := false
+	for i := range sess.Operations {
+		next := freezeImages(sess.Operations[i].Images, mediaDir)
+		if !slices.Equal(next, sess.Operations[i].Images) {
+			sess.Operations[i].Images = next
+			changed = true
+		}
+	}
+	for i := range sess.Messages {
+		next := freezeImages(sess.Messages[i].ToolImages, mediaDir)
+		if !slices.Equal(next, sess.Messages[i].ToolImages) {
+			sess.Messages[i].ToolImages = next
+			changed = true
+		}
+	}
+	if changed {
+		_ = r.store.Save(sess)
+	}
+}
+
+// freezeImages returns the frozen form of each path: the media-cache copy for
+// a readable image, the missing marker for one that cannot be served, and
+// paths that are already frozen or marked pass through untouched.
+func freezeImages(paths []string, mediaDir string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if llm.IsMissingImage(path) || isFrozenMedia(path, mediaDir) {
+			out = append(out, path)
+			continue
+		}
+		out = append(out, freezeImage(path, mediaDir))
+	}
+	return out
+}
+
+// freezeImage pins one image into the media cache now, while the file the
+// tool just wrote is still on disk, and returns the path to store. The frozen
+// copy is byte-identical to what every later request sends, so the provider
+// cache keeps matching no matter what happens to the tool's output file
+// afterwards. A path that cannot be read - gone, unreadable, over the inline
+// limit - stores the missing marker: the persistent record that an image
+// attached here, which later turns render as a note instead of silently
+// dropping the block.
+func freezeImage(path, mediaDir string) string {
+	frozen, err := llm.FreezeImage(path, mediaDir)
+	if err != nil {
+		return llm.MissingImagePrefix + filepath.Base(path)
+	}
+	return frozen
+}
+
+// mediaDir is the content-addressed media cache, under the session store so
+// it lives and dies with the sessions it serves.
+func (r *Runner) mediaDir() string {
+	return filepath.Join(r.store.Dir(), "media")
+}
+
+// isFrozenMedia reports whether a path already points into the media cache.
+func isFrozenMedia(path, mediaDir string) bool {
+	return filepath.Dir(path) == mediaDir
 }
 
 func (r *Runner) statusFor(sess *sessionstore.Session, id string) sessionstore.OperationStatus {

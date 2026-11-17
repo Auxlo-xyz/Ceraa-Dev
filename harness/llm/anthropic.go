@@ -33,12 +33,18 @@ import (
 // deterministic, so the same image produces the same bytes on a later request
 // and still matches the cached prefix.
 //
-// A file that has since gone missing, or is not decodable, yields no block: the
-// result text already says what was attached, so the turn degrades to a
-// description rather than failing.
+// A missing marker renders as a text note: the runner recorded that the image
+// was once carried but can no longer be served, and the note stays in every
+// later request instead of the block silently appearing and disappearing. Any
+// other unreadable path yields no block: the result text already says what
+// was attached, so the turn degrades to a description rather than failing.
 func anthropicImageBlocks(paths []string) []map[string]any {
 	blocks := make([]map[string]any, 0, len(paths))
 	for _, path := range paths {
+		if IsMissingImage(path) {
+			blocks = append(blocks, map[string]any{"type": "text", "text": MissingImageNote(path)})
+			continue
+		}
 		attachment, err := LoadMediaAttachment(path)
 		if err != nil || attachment == nil {
 			continue
