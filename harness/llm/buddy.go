@@ -2,6 +2,7 @@ package llm
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 )
@@ -152,16 +153,40 @@ func WorkBuddyRequestHeaders(model, uid string) map[string]string {
 // Since 2026-10-16 the gateway answers a chat request that omits all three
 // headers with HTTP 400 / code 11128, the same envelope the identity checks
 // use, which is why this failure read as a body problem for so long. The
-// official desktop client sends the trio on every chat. A fresh UUID per
-// request is enough: the upstream keeps no history keyed by the id, so the
-// trio marks the channel rather than carrying conversation state, and fresh
-// ids keep concurrent runs off one shared conversation.
-func WorkBuddyConversationHeaders() map[string]string {
+// official desktop client sends the trio on every chat.
+//
+// X-Conversation-ID derives from the session id the caller names and is the
+// same for every request of that session, so one session reads back as one
+// conversation in WorkBuddy's usage detail instead of one per request, which
+// is what a fresh id per request did. The derivation is a domain-separated
+// SHA-256 of the session id cut to UUID shape and marked version 5, the same
+// approach the OpenCode gateway session id takes. With no session named,
+// nothing is made up: the id falls back to a fresh random UUID, the behavior
+// before this, so concurrent unnamed requests keep separate channels rather
+// than all hashing one constant conversation. X-Conversation-Request-ID and
+// X-Conversation-Message-ID stay fresh per request: they mark the request,
+// not the conversation.
+func WorkBuddyConversationHeaders(sessionID string) map[string]string {
+	conversation := workBuddyUUID()
+	if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
+		conversation = workBuddyConversationID(trimmed)
+	}
 	return map[string]string{
-		"X-Conversation-ID":         workBuddyUUID(),
+		"X-Conversation-ID":         conversation,
 		"X-Conversation-Request-ID": workBuddyUUID(),
 		"X-Conversation-Message-ID": workBuddyUUID(),
 	}
+}
+
+// workBuddyConversationID maps a session id to the stable UUID conversation
+// header carries for it. Same session in, same UUID out.
+func workBuddyConversationID(sessionID string) string {
+	sum := sha256.Sum256([]byte("ceraa-workbuddy-conversation\x00" + sessionID))
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[6] = (b[6] & 0x0f) | 0x50 // version 5: derived, not random
+	b[8] = (b[8] & 0x3f) | 0x80 // RFC 4122 variant
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // workBuddyUUID mints a v4 UUID. Fresh per request, same shape as the

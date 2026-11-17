@@ -101,12 +101,12 @@ func TestWorkBuddyRequestHeaders(t *testing.T) {
 }
 
 // The conversation trio is the 2026-10-16 precondition: a chat without it is
-// answered 400/11128 regardless of the body, so a single reused id would make
-// every request after the first look like a replay if the gateway ever starts
-// enforcing uniqueness (the official client mints fresh ones per request).
-func TestWorkBuddyConversationHeadersAreFreshPerRequest(t *testing.T) {
-	first := WorkBuddyConversationHeaders()
-	second := WorkBuddyConversationHeaders()
+// answered 400/11128 regardless of the body. The conversation id is stable
+// per session so one session reads back as one conversation upstream, while
+// the request and message ids mark individual requests and stay fresh.
+func TestWorkBuddyConversationHeaders(t *testing.T) {
+	first := WorkBuddyConversationHeaders("session-a")
+	second := WorkBuddyConversationHeaders("session-a")
 	if len(first) != 3 {
 		t.Fatalf("trio = %v, want exactly three headers", first)
 	}
@@ -115,8 +115,41 @@ func TestWorkBuddyConversationHeadersAreFreshPerRequest(t *testing.T) {
 		if len(value) != 36 {
 			t.Errorf("%s = %q, want a uuid", key, value)
 		}
-		if second[key] == value {
-			t.Errorf("%s reused across requests: %q", key, value)
+	}
+	if first["X-Conversation-ID"] != second["X-Conversation-ID"] {
+		t.Errorf("the same session drifted conversations: %q vs %q",
+			first["X-Conversation-ID"], second["X-Conversation-ID"])
+	}
+	for _, key := range []string{"X-Conversation-Request-ID", "X-Conversation-Message-ID"} {
+		if second[key] == first[key] {
+			t.Errorf("%s reused across requests: %q", key, first[key])
 		}
+	}
+	// A different session reads back as a different conversation, or two
+	// concurrent runs share one channel and their usage merges.
+	if got := WorkBuddyConversationHeaders("session-b")["X-Conversation-ID"]; got == first["X-Conversation-ID"] {
+		t.Errorf("two sessions share the conversation id %q", got)
+	}
+	// The derived id is marked version 5 (deterministic), not 4 (random).
+	if got := first["X-Conversation-ID"][14]; got != '5' {
+		t.Errorf("derived conversation id version nibble = %q, want 5", got)
+	}
+	// Whitespace in the caller's session id does not mint a second channel.
+	if got := WorkBuddyConversationHeaders(" session-a ")["X-Conversation-ID"]; got != first["X-Conversation-ID"] {
+		t.Errorf("a trimmed session minted a different conversation: %q", got)
+	}
+}
+
+// With no session named, nothing is made up: the conversation id falls back
+// to a fresh random UUID so unnamed requests keep separate channels instead
+// of all sharing one constant conversation.
+func TestWorkBuddyConversationHeadersWithoutASessionStayFresh(t *testing.T) {
+	first := WorkBuddyConversationHeaders("")
+	second := WorkBuddyConversationHeaders("   ")
+	if first["X-Conversation-ID"] == second["X-Conversation-ID"] {
+		t.Errorf("unnamed requests share the conversation id %q", first["X-Conversation-ID"])
+	}
+	if got := first["X-Conversation-ID"][14]; got != '4' {
+		t.Errorf("fallback conversation id version nibble = %q, want 4 (random)", got)
 	}
 }
