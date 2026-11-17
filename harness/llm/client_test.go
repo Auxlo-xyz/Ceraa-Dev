@@ -1042,3 +1042,54 @@ func TestPromptCacheModePromotesOpenRouterClaude(t *testing.T) {
 		}
 	}
 }
+
+func TestResolvedCacheTTLCapabilityTable(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  ProviderConfig
+		want CacheTTL
+	}{
+		{"anthropic native", ProviderConfig{AnthropicNative: true}, CacheTTL1h},
+		{"anthropic proper", ProviderConfig{BaseURL: "https://api.anthropic.com"}, CacheTTL1h},
+		{"openrouter claude", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-4"}, CacheTTL1h},
+		{"openrouter non-claude", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-5"}, CacheTTL5m},
+		{"gemini native", ProviderConfig{GeminiNative: true}, CacheTTL1h},
+		{"openai proper", ProviderConfig{BaseURL: "https://api.openai.com/v1"}, CacheTTL5m},
+		{"codex endpoint", ProviderConfig{BaseURL: "https://chatgpt.com/backend-api/codex"}, CacheTTL5m},
+		{"minimax compat layer", ProviderConfig{BaseURL: "https://minimax.io/anthropic"}, CacheTTL5m},
+		{"nothing configured", ProviderConfig{}, CacheTTL5m},
+		{"explicit ttl passes through on openai", ProviderConfig{BaseURL: "https://api.openai.com/v1", PromptCacheTTL: "1h"}, CacheTTL1h},
+		{"explicit 5m passes through on proper", ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheTTL: "5m"}, CacheTTL5m},
+		{"invalid ttl falls to the table default", ProviderConfig{BaseURL: "https://api.openai.com/v1", PromptCacheTTL: "2h"}, CacheTTL5m},
+	}
+	for _, tc := range cases {
+		if got := resolvedCacheTTL(tc.cfg); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestApplyCacheBreakpointsDefaultTTLFollowsTheTable(t *testing.T) {
+	system := strings.Repeat("stable token ", 800)
+	msgs := []map[string]any{{"role": "system", "content": system}}
+	applyCacheBreakpoints(msgs, ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheMode: "explicit"}, len(system))
+	if control := firstCacheControl(t, msgs); control["ttl"] != string(CacheTTL1h) {
+		t.Fatalf("default ttl on proper = %#v, want 1h", control)
+	}
+
+	msgs2 := []map[string]any{{"role": "system", "content": system}}
+	applyCacheBreakpoints(msgs2, ProviderConfig{PromptCacheMode: "explicit"}, len(system))
+	control := firstCacheControl(t, msgs2)
+	if _, has := control["ttl"]; has {
+		t.Fatalf("default ttl on an unverified endpoint = %#v, want the 5m floor (no ttl field)", control)
+	}
+}
+
+func TestPromptCacheTTLForFollowsTheTable(t *testing.T) {
+	if got := PromptCacheTTLFor(ProviderConfig{}); got != 5*time.Minute {
+		t.Fatalf("unverified endpoint keepalive = %v, want 5m", got)
+	}
+	if got := PromptCacheTTLFor(ProviderConfig{AnthropicNative: true}); got != time.Hour {
+		t.Fatalf("native keepalive = %v, want 1h", got)
+	}
+}

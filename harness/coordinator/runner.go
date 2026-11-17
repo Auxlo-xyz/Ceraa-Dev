@@ -680,7 +680,16 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			if n := len(runRequests); n > 0 {
 				warmTokens = runRequests[n-1].Breakdown.Total()
 			}
-			r.armCacheWarm(sess, pricingMetadata, warmTokens)
+			// The keepalive must see the endpoint the run actually used, not
+			// the static template: runtime flags like AnthropicNative decide
+			// which TTL the entry was written with.
+			warmCfg := r.cfg.Model
+			if r.cfg.ResolveModel != nil {
+				if resolved, resolveErr := r.cfg.ResolveModel(ctx); resolveErr == nil {
+					warmCfg = resolved
+				}
+			}
+			r.armCacheWarm(sess, warmCfg, pricingMetadata, warmTokens)
 		}
 		if runErr != nil && r.cb.OnError != nil {
 			r.cb.OnError(runErr)
@@ -3154,7 +3163,7 @@ func (r *Runner) disarmCacheWarm() {
 // still in hand, because that is the only moment the size of the prefix and the
 // price of the tokens are both known. A run that failed arms nothing: its
 // history may be half-written, and the next turn has to repair it anyway.
-func (r *Runner) armCacheWarm(sess *sessionstore.Session, meta llm.ModelMetadata, tokens int) {
+func (r *Runner) armCacheWarm(sess *sessionstore.Session, cfg llm.ProviderConfig, meta llm.ModelMetadata, tokens int) {
 	warmer := r.cfg.CacheWarmer
 	if warmer == nil {
 		return
@@ -3171,7 +3180,7 @@ func (r *Runner) armCacheWarm(sess *sessionstore.Session, meta llm.ModelMetadata
 		inputPerMTok, readPerMTok = cachewarm.UnknownEconomics.InputPerMTok, cachewarm.UnknownEconomics.CacheReadPerMTok
 		logger.Info("cachewarm using an assumed cache discount: no catalogue price for " + meta.ID)
 	}
-	decision := cachewarm.Decide(time.Now(), time.Now(), llm.PromptCacheTTLFor(r.cfg.Model), tokens,
+	decision := cachewarm.Decide(time.Now(), time.Now(), llm.PromptCacheTTLFor(cfg), tokens,
 		cachewarm.Economics{InputPerMTok: inputPerMTok, CacheReadPerMTok: readPerMTok})
 	if !decision.Warm {
 		logger.Info(fmt.Sprintf("cachewarm skipped reason=%s tokens=%d", decision.Reason, tokens))
