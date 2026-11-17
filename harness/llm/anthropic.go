@@ -499,18 +499,20 @@ func anthropicSystemBlocks(system string, seam int, cfg ProviderConfig) []map[st
 // including the message it sits on, so the newest usable one covers every
 // earlier position and only one slot is spent.
 //
-// The newest message is deliberately skipped. The runner appends a volatile
-// tail to the newest user message once per turn - the memory line - and a
-// breakpoint sitting on text that changes every turn caches that turn and is
-// dead by the next one. It is the same mistake the system-blocks seam exists to
-// prevent, made on a larger span of the request.
+// The walk starts below the request's declared ephemeral tail. The runner
+// appends a volatile turn once per run - the pacing footer - and says so via
+// StreamRequest.EphemeralTailCount, so a breakpoint sits on the newest stable
+// message instead of on text that changes every turn. It is the same mistake
+// the system-blocks seam exists to prevent, made on a larger span of the
+// request. A request with no ephemeral tail - the keepalive replay - declares
+// zero, and the walk then covers the conversation's final turn.
 //
 // Walking back rather than skipping by role is deliberate, for the same reason
 // markLastStableMessage does it: tool results are most of the input in an agent
 // loop, and a rule that skipped them would discard the cacheable span on
 // exactly the requests where it is largest.
-func markAnthropicLastStableMessage(messages []anthropicMessage, ttl CacheTTL) {
-	for i := len(messages) - 2; i >= 0; i-- {
+func markAnthropicLastStableMessage(messages []anthropicMessage, ttl CacheTTL, ephemeralCount int) {
+	for i := len(messages) - 1 - ephemeralCount; i >= 0; i-- {
 		content := messages[i].Content
 		if len(content) == 0 {
 			continue
@@ -651,7 +653,7 @@ func (c *StreamingClient) streamAnthropic(ctx context.Context, req StreamRequest
 		return fmt.Errorf("no messages to send to the messages API")
 	}
 	if anthropicCacheMode(c.cfg) == "explicit" {
-		markAnthropicLastStableMessage(messages, cacheTTLFor(c.cfg))
+		markAnthropicLastStableMessage(messages, cacheTTLFor(c.cfg), req.EphemeralTailCount)
 	}
 
 	maxTokens := req.MaxTokens

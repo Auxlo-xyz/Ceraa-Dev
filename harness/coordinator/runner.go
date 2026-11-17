@@ -843,8 +843,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// ephemeral turn: appended after the cached prefix, never written to
 		// the session, so a moving clock costs nothing but its own suffix.
 		requestMessages := baseMessages
+		ephemeralTail := 0
 		if footer := pacing.footer(soft); footer != "" {
 			requestMessages = append(requestMessages, llm.Item{Kind: "text", Role: llm.RoleUser, Text: footer})
+			ephemeralTail = 1
 		}
 		request := llm.StreamRequest{
 			Messages:        requestMessages,
@@ -855,6 +857,8 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			PromptCacheKey:  sessionPromptCacheKey(modelConfig, r.cfg.SessionID),
 			SystemCacheSeam: r.systemCacheSeam(),
 			SessionID:       r.cfg.SessionID,
+
+			EphemeralTailCount: ephemeralTail,
 		}
 		breakdown := llm.EstimateTokenBreakdownFor(request.Messages, request.Tools, r.replaysReasoning())
 		countRequestBeforeUse(&runBreakdown, breakdown)
@@ -1408,12 +1412,17 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 // compactor.
 func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	tools := r.toolDefs()
+	// EphemeralTailCount stays 0: a live request appends no footer, so its
+	// newest message is the stable end of the conversation. The keepalive
+	// replay relies on that to refresh the cache through the final turn, and
+	// the compactor bumps the count itself when it appends its instruction.
 	return llm.StreamRequest{
-		Messages:        r.messages(sess, tools),
-		Tools:           tools,
-		PromptCacheKey:  sessionPromptCacheKey(r.cfg.Model, r.cfg.SessionID),
-		SystemCacheSeam: r.systemCacheSeam(),
-		SessionID:       r.cfg.SessionID,
+		Messages:           r.messages(sess, tools),
+		Tools:              tools,
+		PromptCacheKey:     sessionPromptCacheKey(r.cfg.Model, r.cfg.SessionID),
+		SystemCacheSeam:    r.systemCacheSeam(),
+		SessionID:          r.cfg.SessionID,
+		EphemeralTailCount: 0,
 	}
 }
 

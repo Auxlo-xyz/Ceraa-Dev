@@ -166,7 +166,7 @@ func TestTheLastToolResultIsMarkedNotSkipped(t *testing.T) {
 		{"role": "assistant", "content": ""},
 		{"role": "tool", "content": "result of the last call"},
 	}
-	markLastStableMessage(msgs, CacheTTL5m)
+	markLastStableMessage(msgs, CacheTTL5m, 0)
 
 	// applyCacheControl rewrites a string content into a single-block array, so
 	// "marked" means the control is on that message's final content block, not
@@ -1849,7 +1849,7 @@ func TestMarkAnthropicLastStableMessageSkipsNewest(t *testing.T) {
 		// the next one.
 		{Role: "user", Content: []map[string]any{{"type": "text", "text": "volatile tail"}}},
 	}
-	markAnthropicLastStableMessage(messages, CacheTTL1h)
+	markAnthropicLastStableMessage(messages, CacheTTL1h, 1)
 	if _, marked := messages[2].Content[0]["cache_control"]; marked {
 		t.Fatal("the newest message was marked, so a volatile tail kills the entry")
 	}
@@ -1869,7 +1869,7 @@ func TestMarkAnthropicLastStableMessageSingleMessage(t *testing.T) {
 	messages := []anthropicMessage{
 		{Role: "user", Content: []map[string]any{{"type": "text", "text": "only"}}},
 	}
-	markAnthropicLastStableMessage(messages, CacheTTL5m)
+	markAnthropicLastStableMessage(messages, CacheTTL5m, 1)
 	if _, marked := messages[0].Content[0]["cache_control"]; marked {
 		t.Fatal("a lone message was marked; there is no stable prefix to protect")
 	}
@@ -1881,9 +1881,27 @@ func TestMarkAnthropicLastStableMessageWalksBackOverEmpty(t *testing.T) {
 		{Role: "user", Content: nil},
 		{Role: "user", Content: []map[string]any{{"type": "text", "text": "newest"}}},
 	}
-	markAnthropicLastStableMessage(messages, CacheTTL5m)
+	markAnthropicLastStableMessage(messages, CacheTTL5m, 1)
 	if _, marked := messages[0].Content[0]["cache_control"]; !marked {
 		t.Fatal("an empty newest message stopped the walk; nothing was marked")
+	}
+}
+
+// A keepalive replay carries no ephemeral tail, so with a count of zero the
+// walk must reach the conversation's final turn: the refreshed cache has to
+// cover everything the next real request will resend.
+func TestMarkAnthropicLastStableMessageCoversTheFinalTurn(t *testing.T) {
+	messages := []anthropicMessage{
+		{Role: "user", Content: []map[string]any{{"type": "text", "text": "one"}}},
+		{Role: "assistant", Content: []map[string]any{{"type": "text", "text": "two"}}},
+		{Role: "user", Content: []map[string]any{{"type": "text", "text": "newest"}}},
+	}
+	markAnthropicLastStableMessage(messages, CacheTTL5m, 0)
+	if _, marked := messages[2].Content[0]["cache_control"]; !marked {
+		t.Fatal("the final turn was skipped, so the keepalive leaves it out of the cache")
+	}
+	if _, marked := messages[0].Content[0]["cache_control"]; marked {
+		t.Fatal("an older message was marked; one breakpoint already covers it")
 	}
 }
 
