@@ -558,6 +558,13 @@ func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
 		MaxOutputTokens: d.providerConfig.MaxOutputTokens,
 		WorkDir:         d.projectRoot,
 
+		// The key the request hashes must match the run's, and the run
+		// resolves its provider per attempt: a stored-credential profile
+		// (cline, codex, hermes) carries no static endpoint. Without this
+		// the button hashed the static config and landed in a different
+		// provider-side bucket than the conversation it is about to fold.
+		ResolveModel: providerModelResolver(d.providerConfig, d.sessionID),
+
 		InstructionRules: internal.InstructionRules(d.projectRoot, d.instructionProposer),
 		EvaluationStore:  d.evaluationStore,
 	}
