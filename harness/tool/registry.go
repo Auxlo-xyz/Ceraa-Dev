@@ -494,6 +494,7 @@ func DefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.Register(&BashTool{})
 	r.Register(&ReadTool{})
+	r.Register(&InspectTool{})
 	r.Register(&WriteTool{})
 	r.Register(&EditTool{})
 	r.Register(&BatchEditFileTool{})
