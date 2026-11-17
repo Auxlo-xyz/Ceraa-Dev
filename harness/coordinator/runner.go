@@ -1216,7 +1216,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// than to the result itself: it is the count crossing the line
 				// that makes the task multi-step, and this is the result the
 				// model reads next.
-				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID))
+				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID), expensiveTurn(sess))
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
@@ -2548,6 +2548,17 @@ func (r *Runner) instructionTrigger(sess *sessionstore.Session, result operation
 	return InstructionTrigger(op.SpecType, op.SpecArgs, op.Tool, r.cfg.WorkDir, result.Status != operation.StatusCompleted)
 }
 
+// perToolResultBudget returns the tighter cap the noisy tools carry, 0 for
+// everything else. "bash" is the tool-side name and "shell" the
+// operation-side one, so both appear at this call site depending on the path.
+func perToolResultBudget(specType string) int {
+	switch specType {
+	case "bash", "shell", "browser":
+		return 4000
+	}
+	return 0
+}
+
 func (r *Runner) formatOutput(runID, operationID, specType, output string) string {
 	// Repeated content is collapsed before the cap is consulted, because the
 	// repeats that actually cost anything are not the trimmed ones.
@@ -2563,6 +2574,14 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string) strin
 		return notice
 	}
 	limit := r.cfg.MaxToolResultChars
+	// Bash and browser results are the noisiest surfaces: a build log or a
+	// page dump rarely needs more than its two ends, and the audit found the
+	// generic cap letting 42.9% of result chars through in the 8k-12k band.
+	// Both carry a tighter ceiling of their own; anything longer spools to a
+	// file below, the way any other oversized result does.
+	if b := perToolResultBudget(specType); b > 0 && (limit <= 0 || b < limit) {
+		limit = b
+	}
 	// A read earns a fatter budget than the generic cap. The whole point of
 	// the read tool is to land a file in one call: an audit of 6,176 real tool
 	// calls found 301 of 451 read calls chasing an offset the previous call's
