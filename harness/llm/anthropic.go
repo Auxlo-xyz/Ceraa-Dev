@@ -602,11 +602,20 @@ func cacheTTLFor(cfg ProviderConfig) CacheTTL {
 // in this package that is wrong rather than merely conservative, so it is
 // corrected here rather than left for every profile to discover.
 //
+// Profiles written by the builders before that correction carry "auto", so on
+// Anthropic proper an explicit "auto" is treated exactly like an unset field
+// and promoted the same way; anywhere else the value stands as written.
+//
 // Only Anthropic proper is corrected. MiniMax's /anthropic endpoint is a
 // compatibility layer, and a field it does not understand is a 400 rather than
-// a saving, so it keeps whatever the profile said - including nothing.
+// a saving, so it keeps whatever the profile said - including nothing, which
+// falls back to "auto" below.
 func anthropicCacheMode(cfg ProviderConfig) string {
-	if mode := strings.ToLower(strings.TrimSpace(cfg.PromptCacheMode)); mode != "" {
+	mode := strings.ToLower(strings.TrimSpace(cfg.PromptCacheMode))
+	if mode == "auto" && isAnthropicProper(cfg.BaseURL) {
+		mode = ""
+	}
+	if mode != "" {
 		return mode
 	}
 	if isAnthropicProper(cfg.BaseURL) {

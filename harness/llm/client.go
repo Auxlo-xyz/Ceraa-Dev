@@ -986,10 +986,29 @@ func clampPromptCacheKey(key string) string {
 
 func promptCacheMode(cfg ProviderConfig) string {
 	mode := strings.ToLower(strings.TrimSpace(cfg.PromptCacheMode))
+	if mode == "" || mode == "auto" {
+		// The builders no longer write "auto"; profiles saved by earlier
+		// releases still carry it. On OpenRouter an unset or legacy "auto"
+		// becomes explicit when the model can use breakpoints, because auto
+		// there only routes the session and caches nothing.
+		if isOpenRouterEndpoint(cfg.BaseURL) && modelSupportsExplicitBreakpoints(cfg.Model) {
+			return "explicit"
+		}
+	}
 	if mode == "" {
 		return "auto"
 	}
 	return mode
+}
+
+// modelSupportsExplicitBreakpoints reports whether the model's provider honors
+// cache_control breakpoints. Today that is the Claude family: Anthropic's
+// Messages API caches only what a breakpoint marks and OpenRouter forwards the
+// markers for its Anthropic listings, while DeepSeek and Gemini cache
+// implicitly and change nothing when sent one.
+func modelSupportsExplicitBreakpoints(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(m, "anthropic/") || strings.Contains(m, "claude")
 }
 
 func addPromptCacheFields(body map[string]any, cfg ProviderConfig, req StreamRequest) string {
