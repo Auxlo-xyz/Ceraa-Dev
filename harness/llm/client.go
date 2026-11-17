@@ -1046,13 +1046,14 @@ func applyCacheBreakpoints(msgs []map[string]any, cfg ProviderConfig, systemSeam
 	if promptCacheMode(cfg) != "explicit" {
 		return
 	}
-	ttl, err := ParseCacheTTL(cfg.PromptCacheTTL)
-	if err != nil {
-		// An unparseable TTL falls back to the default rather than sending
-		// something the provider will reject, and the misconfiguration is
-		// reported by the caller reading the run's cache notes.
-		ttl = CacheTTL5m
-	}
+	// The TTL resolves through the shared capability table: an unset value
+	// defaults to 1h where the endpoint honors one and degrades to the 5m
+	// floor where it does not, so the keepalive plans against the same number
+	// these markers are written with. An unparseable configured value falls
+	// back the same way rather than sending something the provider will
+	// reject, and the misconfiguration is reported by the caller reading the
+	// run's cache notes.
+	ttl := resolvedCacheTTL(cfg)
 	for i := range msgs {
 		if role, _ := msgs[i]["role"].(string); role == "system" || role == "developer" {
 			if text, ok := msgs[i]["content"].(string); ok {

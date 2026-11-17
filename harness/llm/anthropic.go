@@ -583,14 +583,11 @@ func anthropicToolChoice(choice string) any {
 // hour to stay warm - only to reply at all.
 //
 // An explicit PromptCacheTTL on the profile always wins. This is the default
-// for a profile that named none, not an override of one that did.
+// for a profile that named none, not an override of one that did. The default
+// comes from resolvedCacheTTL, the shared capability table, so the keepalive
+// plans against the same number these markers were written with.
 func cacheTTLFor(cfg ProviderConfig) CacheTTL {
-	if strings.TrimSpace(cfg.PromptCacheTTL) != "" {
-		if ttl, err := ParseCacheTTL(cfg.PromptCacheTTL); err == nil {
-			return ttl
-		}
-	}
-	return CacheTTL1h
+	return resolvedCacheTTL(cfg)
 }
 
 // anthropicCacheMode is promptCacheMode with the Messages default corrected.
