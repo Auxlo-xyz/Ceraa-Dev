@@ -505,8 +505,8 @@ func anthropicSystemBlocks(system string, seam int, cfg ProviderConfig) []map[st
 // including the message it sits on, so the newest usable one covers every
 // earlier position and only one slot is spent.
 //
-// The walk starts below the request's declared ephemeral tail. The runner
-// appends a volatile turn once per run - the pacing footer - and says so via
+// The walk starts below the request's declared ephemeral tail. The compactor
+// appends a volatile instruction turn and says so via
 // StreamRequest.EphemeralTailCount, so a breakpoint sits on the newest stable
 // message instead of on text that changes every turn. It is the same mistake
 // the system-blocks seam exists to prevent, made on a larger span of the

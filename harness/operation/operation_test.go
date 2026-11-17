@@ -129,19 +129,19 @@ func TestReplacementOperationKeepsCancellationOwnership(t *testing.T) {
 	started := make(chan int, 2)
 	releaseSecond := make(chan struct{})
 	var calls int
-	runner := toolRunnerFunc(func(ctx context.Context, spec Spec) (string, error) {
+	runner := toolRunnerFunc(func(ctx context.Context, spec Spec) (string, time.Duration, error) {
 		calls++
 		call := calls
 		started <- call
 		if call == 1 {
 			<-ctx.Done()
-			return "", ctx.Err()
+			return "", 0, ctx.Err()
 		}
 		select {
 		case <-releaseSecond:
-			return "done", nil
+			return "done", 0, nil
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", 0, ctx.Err()
 		}
 	})
 	mgr := New(runner)
@@ -175,9 +175,9 @@ func TestReplacementOperationKeepsCancellationOwnership(t *testing.T) {
 	close(releaseSecond)
 }
 
-type toolRunnerFunc func(context.Context, Spec) (string, error)
+type toolRunnerFunc func(context.Context, Spec) (string, time.Duration, error)
 
-func (f toolRunnerFunc) RunTool(ctx context.Context, spec Spec) (string, error) {
+func (f toolRunnerFunc) RunTool(ctx context.Context, spec Spec) (string, time.Duration, error) {
 	return f(ctx, spec)
 }
 func TestQuestionAnswer(t *testing.T) {
