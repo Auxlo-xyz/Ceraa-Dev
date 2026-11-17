@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -239,4 +240,74 @@ func humanBytes(n int) string {
 		return fmt.Sprintf("%.0fKB", float64(n)/1024)
 	}
 	return fmt.Sprintf("%dB", n)
+}
+
+// MissingImagePrefix marks an image a session once carried whose source file
+// can no longer be served. It replaces the raw path in the stored message or
+// operation, so the note renders the same way on every later turn instead of
+// the image block silently appearing and disappearing as the temp file it
+// pointed at comes and goes.
+const MissingImagePrefix = "missing-media://"
+
+// IsMissingImage reports whether a stored image path is the missing marker
+// rather than a file path.
+func IsMissingImage(path string) bool {
+	return strings.HasPrefix(path, MissingImagePrefix)
+}
+
+// MissingImageName returns the file name a missing marker carries.
+func MissingImageName(path string) string {
+	return strings.TrimPrefix(path, MissingImagePrefix)
+}
+
+// MissingImageNote is the model-facing text that replaces a missing image, so
+// the history keeps saying what was attached even though the bytes are gone.
+func MissingImageNote(path string) string {
+	name := MissingImageName(path)
+	if name == "" {
+		name = "unnamed image"
+	}
+	return "[image no longer available: " + name + "]"
+}
+
+// FreezeImage pins one image into mediaDir under a content-addressed name and
+// returns the frozen path. The bytes are what LoadMediaAttachment would
+// serve: decoded, resized, re-encoded, so the frozen copy is byte-identical
+// to what every later request sends and the provider cache keeps matching.
+// Same bytes in, same file name out: two sessions carrying the same
+// screenshot share one cache file, and a path that once lived in /tmp or on
+// a mutable workspace file stops being read on every turn. An error means the
+// image cannot be served at all - gone, unreadable, over the inline limit -
+// and the caller stores the missing marker instead.
+func FreezeImage(path, mediaDir string) (string, error) {
+	attachment, err := LoadMediaAttachment(path)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(attachment.Data)
+	frozen := filepath.Join(mediaDir, fmt.Sprintf("%x%s", sum, mediaExtension(attachment.MimeType)))
+	if _, err := os.Stat(frozen); err != nil {
+		if err := os.WriteFile(frozen, attachment.Data, 0o600); err != nil {
+			return "", err
+		}
+	}
+	return frozen, nil
+}
+
+// mediaExtension maps a mime type to the file extension the cache stores
+// under, defaulting to .jpg because that is what the resizer re-encodes to.
+func mediaExtension(mime string) string {
+	switch mime {
+	case "image/png":
+		return ".png"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	default:
+		return ".jpg"
+	}
 }

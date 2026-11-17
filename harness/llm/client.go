@@ -878,11 +878,16 @@ func injectReasoningEcho(msgs []map[string]any) {
 }
 
 // chatImageParts turns image paths into chat-completions image_url parts, loading
-// and resizing at send time. A file that has gone missing yields no part, so the
-// turn degrades to the result text rather than failing.
+// and resizing at send time. A missing marker renders as a text note the runner
+// recorded once the image stopped being servable; any other unreadable path
+// yields no part, so the turn degrades to the result text rather than failing.
 func chatImageParts(paths []string) []any {
 	parts := make([]any, 0, len(paths))
 	for _, path := range paths {
+		if IsMissingImage(path) {
+			parts = append(parts, map[string]any{"type": "text", "text": MissingImageNote(path)})
+			continue
+		}
 		attachment, err := LoadMediaAttachment(path)
 		if err != nil || attachment == nil {
 			continue

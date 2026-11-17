@@ -235,10 +235,16 @@ func encodeGeminiContents(items []Item) ([]geminiContent, *geminiContent) {
 
 // geminiInlineImageParts loads tool-result attachments at send time. They are
 // separate native parts next to the function response, and stay in the pending
-// user turn so multiple tool results remain grouped as one Gemini step.
+// user turn so multiple tool results remain grouped as one Gemini step. A
+// missing marker renders as a text note the runner recorded once the image
+// stopped being servable; any other unreadable path yields no part.
 func geminiInlineImageParts(paths []string) []geminiPart {
 	parts := make([]geminiPart, 0, len(paths))
 	for _, path := range paths {
+		if IsMissingImage(path) {
+			parts = append(parts, geminiPart{Text: MissingImageNote(path)})
+			continue
+		}
 		attachment, err := LoadMediaAttachment(path)
 		if err != nil || attachment == nil {
 			continue
