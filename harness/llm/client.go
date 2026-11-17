@@ -900,38 +900,42 @@ func chatImageParts(paths []string) []any {
 	return parts
 }
 
-// imageOmittedNote is the model-facing text that replaces a stripped image, so
+// ImageOmittedNote is the model-facing text that replaces a stripped image, so
 // the model stops re-requesting what this run cannot see.
-func imageOmittedNote(model string) string {
+func ImageOmittedNote(model string) string {
 	return "[image omitted: this run's model (" + model + ") cannot read images. " +
 		"Answer from the text around it, or tell the user you cannot see images this run.]"
 }
 
-// stripImageItems removes every image path from the history and notes the loss
-// once, on the first item that carried one. Tool results, user attachments and
+// StripImageItems removes every image path from the history and notes the loss
+// once, on the newest item that carried one. Tool results, user attachments and
 // screenshots all travel as Images paths, so this is the one place a text-only
 // model is protected: the request goes out without the bytes the provider has
 // said it will refuse.
-func stripImageItems(items []Item, note string) []Item {
+//
+// The note rides the newest image turn rather than the earliest one. Old turns
+// keep the text they were served with, the explanation sits where the model is
+// working, and the runner's attach-time strip (below, in the coordinator)
+// guarantees no newer image turn can appear behind a text-only model, so the
+// note's carrier is stable and the prefix never rewrites mid-session.
+func StripImageItems(items []Item, note string) []Item {
 	out := make([]Item, len(items))
 	copy(out, items)
-	changed := false
+	noteAt := -1
 	for i := range out {
 		if len(out[i].Images) == 0 {
 			continue
 		}
-		if !changed {
-			if out[i].Text == "" {
-				out[i].Text = note
-			} else {
-				out[i].Text += "\n" + note
-			}
-			changed = true
-		}
+		noteAt = i
 		out[i].Images = nil
 	}
-	if !changed {
+	if noteAt < 0 {
 		return items
+	}
+	if out[noteAt].Text == "" {
+		out[noteAt].Text = note
+	} else {
+		out[noteAt].Text += "\n" + note
 	}
 	return out
 }
@@ -1200,9 +1204,12 @@ func retryWithoutReasoning(err error, reason ReasonLevel) bool {
 func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, onDelta func(ProviderResponse)) error {
 	// The learned-refusal gate: a model the provider has already refused an
 	// image for is not offered one again. Stripping here is cheaper than
-	// another failed turn, and the note explains the gap to the model.
+	// another failed turn, and the note explains the gap to the model. The
+	// runner strips at attach time for the session's resolved model, so in the
+	// normal path this gate finds nothing to strip; it stays for a model
+	// string that resolved differently between the two.
 	if ok, _ := ModelSupportsMedia(c.cfg.Model); !ok {
-		req.Messages = stripImageItems(req.Messages, imageOmittedNote(c.cfg.Model))
+		req.Messages = StripImageItems(req.Messages, ImageOmittedNote(c.cfg.Model))
 	}
 	compatibility := compatibilityFor(c.cfg)
 	url := chatCompletionsURL(c.cfg.BaseURL)
@@ -1328,7 +1335,7 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		}
 		imageStripped = true
 		RecordMediaRefusal(c.cfg.Model, "provider refused an image: "+detail)
-		req.Messages = stripImageItems(req.Messages, imageOmittedNote(c.cfg.Model))
+		req.Messages = StripImageItems(req.Messages, ImageOmittedNote(c.cfg.Model))
 		msgs = encodeMessagesWithCompatibility(req.Messages, c.cfg.GeminiThoughtSignatures, compatibility)
 		body["messages"] = msgs
 		applyCacheBreakpoints(msgs, c.cfg, req.SystemCacheSeam, req.EphemeralTailCount)

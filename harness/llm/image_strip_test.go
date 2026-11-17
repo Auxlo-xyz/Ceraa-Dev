@@ -10,27 +10,53 @@ import (
 )
 
 func TestStripImageItems(t *testing.T) {
-	note := imageOmittedNote("beam")
+	note := ImageOmittedNote("beam")
 	items := []Item{
 		{Kind: "tool_call", CallID: "c1", Name: "read", Args: "{}"},
 		{Kind: "tool_result", Role: RoleTool, CallID: "c1", Text: "screenshot saved", Images: []string{"/tmp/a.png", "/tmp/b.png"}},
 		{Kind: "tool_result", Role: RoleTool, CallID: "c2", Text: "second", Images: []string{"/tmp/c.png"}},
 		{Kind: "text", Role: RoleUser, Text: "plain"},
 	}
-	got := stripImageItems(items, note)
-	if len(got[0].Images) != 0 || len(got[2].Images) != 0 || len(got[3].Images) != 0 {
+	got := StripImageItems(items, note)
+	if len(got[1].Images) != 0 || len(got[2].Images) != 0 {
 		t.Fatalf("images survived: %#v", got)
 	}
-	if !strings.Contains(got[1].Text, note) || strings.Contains(got[2].Text, note) {
+	if !strings.Contains(got[2].Text, note) || strings.Contains(got[1].Text, note) {
 		t.Fatalf("note placement wrong: %#v / %#v", got[1].Text, got[2].Text)
 	}
-	if got[1].Images != nil {
-		t.Fatalf("first item images not cleared")
+	if got[1].Text != "screenshot saved" {
+		t.Errorf("the earliest image turn was rewritten: %q", got[1].Text)
+	}
+	if got[2].Images != nil {
+		t.Fatalf("newest item images not cleared")
 	}
 	// Nothing to strip returns the slice untouched.
 	plain := []Item{{Kind: "text", Role: RoleUser, Text: "hello"}}
-	if out := stripImageItems(plain, note); len(out) != 1 || out[0].Text != "hello" {
+	if out := StripImageItems(plain, note); len(out) != 1 || out[0].Text != "hello" {
 		t.Fatalf("no-image slice was rewritten: %#v", out)
+	}
+}
+
+// The note rides the newest image turn and stays there on the next request, so
+// a text-only model's history is never rewritten turn after turn.
+func TestStripImageItemsStaysOnTheNewestTurn(t *testing.T) {
+	note := ImageOmittedNote("beam")
+	items := []Item{
+		{Kind: "tool_result", Role: RoleTool, CallID: "c1", Text: "old", Images: []string{"/tmp/a.png"}},
+		{Kind: "text", Role: RoleUser, Text: "plain"},
+		{Kind: "tool_result", Role: RoleTool, CallID: "c2", Text: "new", Images: []string{"/tmp/b.png"}},
+	}
+	once := StripImageItems(items, note)
+	if !strings.Contains(once[2].Text, note) || strings.Contains(once[0].Text, note) {
+		t.Fatalf("note not on the newest image turn: %#v", once)
+	}
+	items = append(items, Item{Kind: "text", Role: RoleUser, Text: "again"})
+	twice := StripImageItems(items, note)
+	if !strings.Contains(twice[2].Text, note) || strings.Contains(twice[0].Text, note) {
+		t.Fatalf("the note moved on the next request: %#v", twice)
+	}
+	if twice[0].Text != "old" {
+		t.Errorf("the oldest image turn was rewritten: %q", twice[0].Text)
 	}
 }
 
@@ -104,8 +130,8 @@ func TestLearnedRefusalStripsImagesAtRequestBuild(t *testing.T) {
 	if ok, _ := ModelSupportsMedia("beam"); ok {
 		t.Fatal("refusal should be on file")
 	}
-	got := stripImageItems(msgs, imageOmittedNote("beam"))
-	if len(got[0].Images) != 0 || !strings.Contains(got[0].Text, imageOmittedNote("beam")) {
+	got := StripImageItems(msgs, ImageOmittedNote("beam"))
+	if len(got[0].Images) != 0 || !strings.Contains(got[0].Text, ImageOmittedNote("beam")) {
 		t.Fatalf("gate strip wrong: %#v", got[0])
 	}
 }
