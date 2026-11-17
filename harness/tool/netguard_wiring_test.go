@@ -162,7 +162,7 @@ func TestTheOverrideReopensLoopbackForBothTools(t *testing.T) {
 // call. The guard is only real if the tool that carries it still runs.
 func TestTheGuardedToolsStillTranslateAndExecute(t *testing.T) {
 	t.Setenv(netguard.AllowPrivateEnv, "")
-	registry := DefaultRegistryWithStores(nil)
+	registry := DefaultRegistry()
 	for _, name := range []string{"webfetch"} {
 		if _, ok := registry.Get(name); !ok {
 			t.Errorf("%s is not registered", name)

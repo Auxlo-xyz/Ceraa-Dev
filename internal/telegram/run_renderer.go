@@ -1803,8 +1803,8 @@ func boldWordTool(name string) bool {
 	// Outbound: fetching, searching and sending.
 	case "webfetch", "websearch", "send_media":
 		return true
-	// Skills and the secret inventory: the agent reaching for its own capability.
-	case "skill_use", "skill_propose", "list_secrets":
+	// The secret inventory: the agent reaching for its own stored credentials.
+	case "list_secrets":
 		return true
 	// The archive search: going looking for what a summary replaced.
 	case "recall":
@@ -1855,10 +1855,6 @@ func toolIcon(name string) string {
 		return "🔑"
 	case "send_media":
 		return "📤"
-	case "skill_propose":
-		return "💡"
-	case "skill_use":
-		return "🛠️"
 	case "compaction":
 		return "⚡"
 	default:

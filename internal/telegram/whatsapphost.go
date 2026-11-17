@@ -31,7 +31,6 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/permission"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/skills"
 	"ceraa/harness/tool"
 	"ceraa/internal"
 	"ceraa/internal/config"
@@ -52,17 +51,10 @@ import (
 func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 	return func(ctx context.Context, rc coordinator.RunnerConfig, userText string) (coordinator.Result, error) {
 		sessionID := rc.SessionID
-		if cfg.SkillFile == "" {
-			cfg.SkillFile = "skills"
-		}
 		if cfg.EvaluationFile == "" {
 			cfg.EvaluationFile = "evaluations.json"
 		}
 		store, err := sessionstore.New(cfg.SessionFile)
-		if err != nil {
-			return coordinator.Result{}, err
-		}
-		skillStore, err := skills.New(cfg.SkillFile)
 		if err != nil {
 			return coordinator.Result{}, err
 		}
@@ -87,7 +79,6 @@ func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 		resolveModel := providerModelResolver(providerConfig, sessionID)
 		compactor.ResolveModel = resolveModel
 
-		skillContext, _ := skillStore.CatalogContext(2000)
 		reasoning := llm.ReasonLevel(effectiveReasoning(providerConfig, nil))
 		logger.Info(fmt.Sprintf("whatsapp run: provider=%s model=%s session=%s", providerID, providerConfig.Model, sessionID))
 		// DefaultRegistryForUser, not telegramRegistry: the Telegram
@@ -99,7 +90,7 @@ func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 		// send_media is then registered here, bound to this run's chat,
 		// which is the only change from Telegram's shape: the tool is
 		// the same, the destination is not.
-		registry := tool.DefaultRegistryForUser(userText, skillStore)
+		registry := tool.DefaultRegistryForUser(userText)
 		if sender := waMediaSender(rc.ChatID); sender != nil {
 			registry.Register(&tool.SendMediaTool{Sender: sender})
 		}
@@ -113,13 +104,11 @@ func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 			ResolveModel:    resolveModel,
 			Reasoning:       reasoning,
 			ParentPrompt:    prompt.System,
-			SkillStore:      skillStore,
-			SkillContext:    skillContext,
 			EvaluationStore: evaluationStore,
 			Store:           store,
 			WallClock:       operation.TaskTimeout,
-			NewRegistry: func(user string, skillStore *skills.Store) *tool.Registry {
-				registry := tool.DefaultRegistryForUser(user, skillStore)
+			NewRegistry: func(user string) *tool.Registry {
+				registry := tool.DefaultRegistryForUser(user)
 				// A child delivers to the same chat as its parent,
 				// so it gets the same bound sender. Omitting it
 				// would make send_media work for the parent and
@@ -158,7 +147,6 @@ func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 		full.ModelCatalogCache = cfg.ModelCatalogCache
 		full.ModelCatalogRefresh = time.Duration(cfg.ModelCatalogRefreshHours) * time.Hour
 		full.InstructionRules = internal.InstructionRules(projectRoot, instructionProposer)
-		full.SkillContext = skillContext
 		full.EvaluationStore = evaluationStore
 		full.Compactor = compactor
 		full.ForcedCompaction = func() bool { return consumeForcedCompaction(sessionID) }

@@ -16,7 +16,6 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/runtime"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/skills"
 
 	"ceraa/harness/tool"
 	"ceraa/internal"
@@ -63,19 +62,12 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	if err := secret.Init(filepath.Join(paths.DataDir(), "secret.key"), filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
 		return fmt.Errorf("secret store: %w", err)
 	}
-	if cfg.SkillFile == "" {
-		cfg.SkillFile = "skills"
-	}
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
 	}
 	store, err := sessionstore.New(cfg.SessionFile)
 	if err != nil {
 		return fmt.Errorf("session store: %w", err)
-	}
-	skillStore, err := skills.New(cfg.SkillFile)
-	if err != nil {
-		return fmt.Errorf("skill store: %w", err)
 	}
 	evaluationStore, err := evaluation.New(cfg.EvaluationFile)
 	if err != nil {
@@ -91,7 +83,6 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
 	compactor.ArchiveDir = cfg.SessionFile
 	compactor.GoalDir = cfg.SessionFile
-	skillContext, _ := skillStore.CatalogContext(2000)
 	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	modelConfig.PromptCacheMode = provider.PromptCacheMode
 	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
@@ -208,8 +199,8 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 		}
 	}
 	compactor.ResolveModel = resolveModel
-	registry := tool.DefaultRegistryForUser(user, skillStore)
-	attachSubagents(registry, cfg, user, provider, resolveModel, skillStore, skillContext, evaluationStore, store)
+	registry := tool.DefaultRegistryForUser(user)
+	attachSubagents(registry, cfg, user, provider, resolveModel, evaluationStore, store)
 	// The CLI has a provider too, so a media view works the same way there.
 	// Rule scoping is opt-in and off by default. Without credentials the
 	// deterministic pass alone runs, which scopes every rule that names a real
@@ -223,7 +214,6 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 		modelConfig:         modelConfig,
 		resolveModel:        resolveModel,
 		instructionProposer: instructionProposer,
-		skillContext:        skillContext,
 		evaluationStore:     evaluationStore,
 		compactor:           compactor,
 	}), store, registry).Coordinator
@@ -238,7 +228,6 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 // inline so the wiring can be asserted without driving a whole run.
 func attachSubagents(registry *tool.Registry, cfg *config.Config, user string, provider config.LLMProvider,
 	resolveModel func(context.Context) (llm.ProviderConfig, error),
-	skillStore *skills.Store, skillContext string,
 	evaluationStore *evaluation.Store, store *sessionstore.Store) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -252,8 +241,6 @@ func attachSubagents(registry *tool.Registry, cfg *config.Config, user string, p
 		ProviderCfg:     provider,
 		ResolveModel:    resolveModel,
 		ParentPrompt:    prompt.System,
-		SkillStore:      skillStore,
-		SkillContext:    skillContext,
 		EvaluationStore: evaluationStore,
 		Store:           store,
 		WallClock:       operation.TaskTimeout,
@@ -274,7 +261,6 @@ type agentRunDeps struct {
 	modelConfig         llm.ProviderConfig
 	resolveModel        func(context.Context) (llm.ProviderConfig, error)
 	instructionProposer instruction.Proposer
-	skillContext        string
 	evaluationStore     *evaluation.Store
 	compactor           *compaction.Compactor
 }
@@ -300,7 +286,6 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		// instruction store has to resolve against the same place or a project's
 		// AGENTS.md is read from somewhere the commands do not run.
 		InstructionRules: internal.InstructionRules(".", d.instructionProposer),
-		SkillContext:     d.skillContext,
 		EvaluationStore:  d.evaluationStore,
 		Reasoning:        llm.ReasonLevel(strings.TrimSpace(d.provider.Reasoning)),
 		ReasoningEfforts: d.provider.ReasoningEfforts,

@@ -16,7 +16,7 @@ import (
 // dead code path and a removed code path look identical to a grep. What has to
 // hold is the behaviour: an old message still sitting in a chat must do nothing,
 // and it must not claim to have done something.
-var removedCatalogCommands = []string{"/eval", "/command_catalog", "/mcp_catalog"}
+var removedCatalogCommands = []string{"/eval", "/command_catalog", "/mcp_catalog", "/skills_catalog"}
 
 // A stale eval:view tap must be inert. It used to re-send the whole baseline
 // report, so the failure mode to guard against is a reply that looks like a
@@ -38,7 +38,7 @@ func TestStaleEvalCallbackIsInert(t *testing.T) {
 // They resolve to a bare Close, which edits nothing and claims nothing.
 func TestStaleRemovedCatalogMenuCallbacksRenderNoMenu(t *testing.T) {
 	isolateState(t)
-	for _, name := range []string{"eval", "command_catalog", "mcp_catalog"} {
+	for _, name := range []string{"eval", "command_catalog", "mcp_catalog", "skills_catalog"} {
 		cap := beginCapture(t)
 		tap(t, "menu:"+name)
 
@@ -63,18 +63,17 @@ func TestRemovedCatalogsAreNotSentToTelegramAsCommands(t *testing.T) {
 		t.Fatalf("setMyCommands body: %v", err)
 	}
 	body := string(raw)
-	for _, name := range []string{"eval", "command_catalog", "mcp_catalog"} {
+	for _, name := range []string{"eval", "command_catalog", "mcp_catalog", "skills_catalog"} {
 		if strings.Contains(body, `"/`+name+`"`) || strings.Contains(body, `"/`+strings.ReplaceAll(name, "_", "-")+`"`) {
 			t.Errorf("%s is still published to Telegram as a command: %s", name, body)
 		}
 	}
 }
 
-// The shared catalog dispatcher is the other half of that. It survives, because
-// /skills_catalog still uses it, so its cases for the two removed catalogs had
-// to go individually rather than by deleting the function. A case left behind
-// would keep a typed /mcp_catalog working with no button anywhere pointing at it,
-// which is the hardest kind of leftover to notice.
+// The shared catalog dispatcher is the other half of that. Its cases for the
+// removed catalogs had to go individually rather than by deleting the function,
+// and a case left behind would keep a typed /mcp_catalog working with no button
+// anywhere pointing at it, which is the hardest kind of leftover to notice.
 //
 // /eval needs no equivalent test: handleEvalCommand was deleted outright, so the
 // compiler already proves nothing calls it. That is a stronger guarantee than any
@@ -94,24 +93,13 @@ func TestRemovedCatalogsNoLongerDispatch(t *testing.T) {
 	}
 }
 
-// /skills_catalog shares that dispatcher and must keep working, so removing the
-// other two cases is not a reason to break it.
-func TestSkillsCatalogStillDispatches(t *testing.T) {
-	isolateState(t)
-	cap := beginCapture(t)
-	handleCatalogCommand("test-token", 1, "/skills_catalog")
-	if strings.Contains(cap.text(), "Unknown catalog") {
-		t.Errorf("removing the sibling cases broke /skills_catalog: %q", cap.text())
-	}
-}
-
-// The whole set, asserted from one place: none of the three names may appear in
+// The whole set, asserted from one place: none of these names may appear in
 // the hub, in the advertised commands, or in anything the menus render. This is
 // the guard that fails if a future change re-adds one by accident, which is the
 // way these come back: a menu entry looks harmless on its own.
 func TestNoRemovedCatalogSurfacesAnywhere(t *testing.T) {
 	isolateState(t)
-	for _, name := range []string{"eval", "command_catalog", "mcp_catalog"} {
+	for _, name := range []string{"eval", "command_catalog", "mcp_catalog", "skills_catalog"} {
 		for _, offered := range menus.All {
 			if offered == name {
 				t.Errorf("%s is offered by the hub again", name)

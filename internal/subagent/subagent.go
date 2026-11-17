@@ -19,7 +19,6 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 
-	"ceraa/harness/skills"
 	"ceraa/harness/tool"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
@@ -73,8 +72,6 @@ type Factory struct {
 	ResolveModel    func(context.Context) (llm.ProviderConfig, error)
 	Reasoning       llm.ReasonLevel
 	ParentPrompt    string
-	SkillStore      *skills.Store
-	SkillContext    string
 	EvaluationStore *evaluation.Store
 	Store           *sessionstore.Store
 	// OnChildUsage rolls a child's spend into the parent's, so a cheap fan-out and
@@ -87,7 +84,7 @@ type Factory struct {
 	// NewRegistry builds the child's tool set the way its front-end builds one, so
 	// a child gets the same tools as its parent. A nil seam falls back to the
 	// default registry rather than failing: a child with no tools is a wasted run.
-	NewRegistry func(user string, skillStore *skills.Store) *tool.Registry
+	NewRegistry func(user string) *tool.Registry
 
 	mu       sync.Mutex
 	children map[string]*childRun
@@ -189,7 +186,7 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 	if newRegistry == nil {
 		newRegistry = tool.DefaultRegistryForUser
 	}
-	registry := newRegistry(f.User, f.SkillStore)
+	registry := newRegistry(f.User)
 	// Two guards against nesting, not one: Translate refuses a nested call, and the
 	// tool is not in the child's registry at all. A guard that only exists in one
 	// place is a guard that a crafted call walks around.
@@ -212,7 +209,6 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 		ModelCatalogCache:   f.Cfg.ModelCatalogCache,
 		ModelCatalogRefresh: time.Duration(f.Cfg.ModelCatalogRefreshHours) * time.Hour,
 
-		SkillContext:    f.SkillContext,
 		EvaluationStore: f.EvaluationStore,
 		// The budget is the point of the child, and it is enforced in the loop rather
 		// than here, because here is the only place that sees the turns a child takes
@@ -276,7 +272,7 @@ func isBudgetStop(err error) bool {
 }
 
 // childSystemPrompt is the parent's prompt plus this child's role. The parent's is
-// kept so the child inherits the workspace, skills and tool rules it would have had
+// kept so the child inherits the workspace and tool rules it would have had
 // in the main session; dropping it would produce a child that behaves differently
 // from the agent that spawned it.
 func childSystemPrompt(parent, kind string) string {

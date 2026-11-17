@@ -18,7 +18,6 @@ import (
 	"ceraa/harness/permission"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/skills"
 	"ceraa/harness/tool"
 	"ceraa/internal"
 	"ceraa/internal/buddyauth"
@@ -102,9 +101,6 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	if err := secret.Init(filepath.Join(paths.DataDir(), "secret.key"), filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
 		return nil, fmt.Errorf("secret store: %w", err)
 	}
-	if cfg.SkillFile == "" {
-		cfg.SkillFile = "skills"
-	}
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
 	}
@@ -172,17 +168,12 @@ func (s *Session) build() error {
 		return modelConfig, provider, nil
 	}
 
-	skillStore, err := skills.New(s.cfg.SkillFile)
-	if err != nil {
-		return fmt.Errorf("skill store: %w", err)
-	}
 	evaluationStore, err := newEvaluationStore(s.cfg)
 	if err != nil {
 		return err
 	}
-	skillContext, _ := skillStore.CatalogContext(2000)
 
-	registry := tool.DefaultRegistryForUser("cli", skillStore)
+	registry := tool.DefaultRegistryForUser("cli")
 	// Kept so the banner can count what a turn would actually be offered. The
 	// field existed and was never assigned, so the count came back empty and the
 	// row was left out.
@@ -201,7 +192,6 @@ func (s *Session) build() error {
 		compactor:           compactor,
 		evaluationStore:     evaluationStore,
 		instructionProposer: instructionProposer,
-		skillContext:        skillContext,
 	}), s.store, registry)
 	return nil
 }
@@ -218,7 +208,6 @@ type sessionRunnerDeps struct {
 	compactor           *compaction.Compactor
 	evaluationStore     *evaluation.Store
 	instructionProposer instruction.Proposer
-	skillContext        string
 }
 
 // runnerConfig builds the RunnerConfig for a turn.
@@ -239,7 +228,6 @@ func (s *Session) runnerConfig(d sessionRunnerDeps) coordinator.RunnerConfig {
 		ModelCatalogCache:   s.cfg.ModelCatalogCache,
 		ModelCatalogRefresh: time.Duration(s.cfg.ModelCatalogRefreshHours) * time.Hour,
 		InstructionRules:    internal.InstructionRules(s.workDir, d.instructionProposer),
-		SkillContext:        d.skillContext,
 		EvaluationStore:     d.evaluationStore,
 		Reasoning:           llm.ReasonLevel(s.Effort()),
 		ReasoningEfforts:    d.provider.ReasoningEfforts,

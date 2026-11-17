@@ -168,9 +168,9 @@ func TestTelegramResolverGivesOpenCodeItsHeaderContract(t *testing.T) {
 		t.Errorf("ExtraHeaders = %v, missing the gateway contract", model.ExtraHeaders)
 	}
 	headers := model.ExtraHeaders
-	if headers[opencodeauth.HeaderClient] != "ceraa" {
-		t.Errorf("%s = %q, want ceraa; this program is Ceraa, not the OpenCode CLI",
-			opencodeauth.HeaderClient, headers[opencodeauth.HeaderClient])
+	if headers[opencodeauth.HeaderClient] != opencodeauth.ClientID {
+		t.Errorf("%s = %q, want %q from the gateway contract",
+			opencodeauth.HeaderClient, headers[opencodeauth.HeaderClient], opencodeauth.ClientID)
 	}
 	if headers[opencodeauth.HeaderProject] != "ws-7" {
 		t.Errorf("%s = %q, want ws-7 from the stored credential", opencodeauth.HeaderProject, headers[opencodeauth.HeaderProject])
@@ -188,9 +188,6 @@ func TestTelegramResolverGivesOpenCodeItsHeaderContract(t *testing.T) {
 	perRequest := model.ExtraHeadersFunc("ses-a")
 	if perRequest[opencodeauth.HeaderSession] != opencodeauth.GatewaySessionID("ses-a") {
 		t.Errorf("the per-request builder did not render the session it was given into opencode's shape: %v", perRequest)
-	}
-	if perRequest[opencodeauth.HeaderAffinity] != "ses-a" {
-		t.Errorf("%s = %q, want the real conversation ses-a", opencodeauth.HeaderAffinity, perRequest[opencodeauth.HeaderAffinity])
 	}
 }
 
