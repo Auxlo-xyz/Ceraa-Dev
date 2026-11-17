@@ -521,6 +521,14 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			} else {
 				result.Status = StatusCompleted
 			}
+		case "inspect":
+			// One call that searches code and reads files together, standing in
+			// for a bash grep/rg followed by a chain of reads. Every round trip
+			// saved here is a request the agent does not spend re-deriving what
+			// the search already told it.
+			inspectWorkDir, _ := op.Spec.Args["workdir"].(string)
+			result.Output = runInspect(op.Spec.Args, inspectWorkDir)
+			result.Status = StatusCompleted
 		case "batch_edit_file":
 			// All or nothing. Every change is checked against the same starting
 			// content first, so a set that half-matches cannot leave a file with

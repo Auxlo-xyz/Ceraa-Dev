@@ -19,6 +19,7 @@ package tool
 // somebody else's server.
 var readOnly = map[string]bool{
 	"read":      true,
+	"inspect":   true,
 	"webfetch":  true,
 	"websearch": true,
 
