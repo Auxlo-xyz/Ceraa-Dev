@@ -38,15 +38,18 @@ import (
 // inherited that would pay for all of it on its first turn at the cold cache rate,
 // for a subtask that usually needs three files. The brief is the whole input.
 //
-// It gets **no task tool**. Nesting is refused in the tool's Translate and the
-// tool is also removed from the child's registry, so a crafted call cannot reach
-// it either. Two independent guards, because unbounded fan-out is the failure
-// this whole feature invites.
+// Its tool list and stable system block stay **byte-identical to the parent's**,
+// so parent and child can share one cached prefix where the provider allows it:
+// a tools array that differs by even one entry, or a system prompt with the
+// child's role appended, puts the child's requests in a different provider-side
+// cache bucket from the conversation that spawned them, and the shared head is
+// re-billed at full price. Nesting is refused in the task tool's Translate,
+// where a crafted call actually executes.
 //
 // It gets a **request budget**, graduated rather than hard, so a confused child
 // cannot spend indefinitely and still returns what it found.
 
-// rolePrompt is prepended to the child's system prompt. It is a prompt, not
+// rolePrompt opens the child's first brief. It is a prompt, not
 // a tool description, so usage guidance belongs here rather than in a schema.
 var rolePrompt = map[string]string{
 	"explore": "You are a read-only explorer working for another agent. Find things out and " +
@@ -182,21 +185,19 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 		defer cancel()
 	}
 
-	newRegistry := f.NewRegistry
-	if newRegistry == nil {
-		newRegistry = tool.DefaultRegistryForUser
-	}
-	registry := newRegistry(f.User)
-	// Two guards against nesting, not one: Translate refuses a nested call, and the
-	// tool is not in the child's registry at all. A guard that only exists in one
-	// place is a guard that a crafted call walks around.
-	registry.Remove("task")
+	// The child's tool list is built the way the parent built its own, and
+	// nothing is taken out of it. Removing the task tool here would fork the
+	// tools array from the parent's and put the child's requests in a
+	// different provider-side cache bucket from the conversation that
+	// spawned them; nesting is refused in the task tool's Translate instead,
+	// which is the guard a crafted call actually hits.
+	registry := f.childRegistry()
 
 	runner := coordinator.New(coordinator.RunnerConfig{
 		SessionID:           c.id,
 		Reasoning:           f.Reasoning,
-		SystemPrompt:        childSystemPrompt(f.ParentPrompt, c.kind),
-		Model:               llm.FromProvider(f.ProviderCfg.URL, f.ProviderCfg.APIKey, f.ProviderCfg.Model),
+		SystemPrompt:        f.ParentPrompt,
+		Model:               childModelConfig(f.ProviderCfg),
 		ResolveModel:        f.ResolveModel,
 		ContextLimit:        f.ProviderCfg.ContextLimit,
 		MaxOutputTokens:     f.ProviderCfg.MaxOutputTokens,
@@ -237,7 +238,16 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 		},
 	}, f.Store, registry)
 
-	result, err := runner.Run(ctx, brief)
+	// The role prompt rides the child's first brief only: a resumed child
+	// already carries it in the conversation it is continuing, and repeating
+	// it would shift every later prefix. It lives in the brief rather than
+	// the system prompt so the child's stable system block stays
+	// byte-identical to the parent's.
+	first := true
+	if sess, err := f.Store.Load(c.id); err == nil && len(sess.Messages) > 0 {
+		first = false
+	}
+	result, err := runner.Run(ctx, childBrief(c.kind, brief, first))
 	if err != nil {
 		// A child that ran out of budget returns an error, and that is not a
 		// failure to report as one: the findings it had are worth more than the
@@ -271,16 +281,41 @@ func isBudgetStop(err error) bool {
 	return strings.Contains(msg, "abandoned after") || strings.Contains(msg, "budget")
 }
 
-// childSystemPrompt is the parent's prompt plus this child's role. The parent's is
-// kept so the child inherits the workspace and tool rules it would have had
-// in the main session; dropping it would produce a child that behaves differently
-// from the agent that spawned it.
-func childSystemPrompt(parent, kind string) string {
+// childModelConfig is the model config a child runs on: the parent's provider
+// with the cache settings carried over. A child whose request does not ask for
+// the same cache behaviour its parent asked for cannot share the parent's
+// cached prefix even where the provider supports it, and pays full input price
+// on its first turn for a prompt that is byte-identical to the parent's.
+func childModelConfig(provider config.LLMProvider) llm.ProviderConfig {
+	model := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
+	model.PromptCacheMode = provider.PromptCacheMode
+	model.PromptCacheTTL = provider.PromptCacheTTL
+	return model
+}
+
+// childRegistry builds the child's tool set the way its front-end builds the
+// parent's, and takes nothing out of it.
+func (f *Factory) childRegistry() *tool.Registry {
+	newRegistry := f.NewRegistry
+	if newRegistry == nil {
+		newRegistry = tool.DefaultRegistryForUser
+	}
+	return newRegistry(f.User)
+}
+
+// childBrief assembles the user text a child run starts from. The role prompt
+// rides the first brief only: a resumed child already carries it in the
+// conversation it is continuing, and repeating it would shift every later
+// prefix. The parent's brief itself is passed through untouched.
+func childBrief(kind, brief string, first bool) string {
+	if !first {
+		return brief
+	}
 	role := rolePrompt[kind]
 	if role == "" {
 		role = rolePrompt["general"]
 	}
-	return parent + "\n\n## Your role in this task\n\n" + role
+	return role + "\n\n" + brief
 }
 
 // Attach hands the registry a task tool wired to a factory built from
