@@ -1383,6 +1383,15 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 		ReasoningReplayed(r.replaysReasoning()).
 		BuildWithLimit(limit)
 	request.Messages = normalizeDispatcherMessages(request.Messages)
+	// The media pre-check: a model with a learned refusal on file is never
+	// offered images, at attach time rather than at send time. Dropping them
+	// here keeps the transports' gate a no-op in the normal path, and the note
+	// lands on the newest image-carrying turn, so a mid-session switch to a
+	// text-only model never rewrites the turns the history already served.
+	mediaModel := r.resolvedCacheModel().Model
+	if ok, _ := llm.ModelSupportsMedia(mediaModel); !ok {
+		request.Messages = llm.StripImageItems(request.Messages, llm.ImageOmittedNote(mediaModel))
+	}
 	// The once-per-run memory tail: the newest log state rides at the very end of
 	// the request, as its own user turn.
 	//
