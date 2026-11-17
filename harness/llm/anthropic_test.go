@@ -1853,3 +1853,23 @@ func TestMarkAnthropicLastStableMessageWalksBackOverEmpty(t *testing.T) {
 		t.Fatal("an empty newest message stopped the walk; nothing was marked")
 	}
 }
+
+func TestAnthropicCacheModePromotesAutoOnProper(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  ProviderConfig
+		want string
+	}{
+		{"unset on proper", ProviderConfig{BaseURL: "https://api.anthropic.com"}, "explicit"},
+		{"legacy auto on proper", ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheMode: "auto"}, "explicit"},
+		{"legacy auto on a compat layer", ProviderConfig{BaseURL: "https://minimax.io/anthropic", PromptCacheMode: "auto"}, "auto"},
+		{"unset on a compat layer", ProviderConfig{BaseURL: "https://minimax.io/anthropic"}, "auto"},
+		{"off stays off", ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheMode: "off"}, "off"},
+		{"explicit stays explicit", ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheMode: "explicit"}, "explicit"},
+	}
+	for _, tc := range cases {
+		if got := anthropicCacheMode(tc.cfg); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

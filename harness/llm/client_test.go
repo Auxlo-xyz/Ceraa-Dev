@@ -1022,3 +1022,23 @@ func TestMidStreamDropRecognizesTornConnections(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptCacheModePromotesOpenRouterClaude(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  ProviderConfig
+		want string
+	}{
+		{"openrouter claude unset", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-4"}, "explicit"},
+		{"openrouter claude legacy auto", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-4", PromptCacheMode: "auto"}, "explicit"},
+		{"openrouter non-claude stays auto", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-5", PromptCacheMode: "auto"}, "auto"},
+		{"openrouter claude off stays off", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-4", PromptCacheMode: "off"}, "off"},
+		{"non-openrouter claude stays auto", ProviderConfig{BaseURL: "https://api.deepseek.com", Model: "claude-sonnet-4", PromptCacheMode: "auto"}, "auto"},
+		{"openrouter without a model stays auto", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", PromptCacheMode: "auto"}, "auto"},
+	}
+	for _, tc := range cases {
+		if got := promptCacheMode(tc.cfg); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
