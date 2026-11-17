@@ -189,14 +189,17 @@ func SystemBlocks(system string, seam int, ttl CacheTTL) []map[string]any {
 	volatile := system[seam:]
 
 	var blocks []map[string]any
-	// A breakpoint under the provider minimum is discarded, so it is not worth
-	// sending and would only imply a cache that never happens.
-	if stable != "" && estimateTokens(stable) >= MinCacheableTokens {
-		blocks = append(blocks, map[string]any{
-			"type":          "text",
-			"text":          stable,
-			"cache_control": cacheControl(ttl),
-		})
+	// The stable prefix is never dropped. A breakpoint under the provider
+	// minimum is discarded, so a small stable head travels unmarked rather
+	// than omitted: dropping it used to leave the volatile tail as the sole
+	// block, which a len==1 fallback downstream then marked, caching the
+	// date and live memory the seam exists to keep out of the cache.
+	if stable != "" {
+		block := map[string]any{"type": "text", "text": stable}
+		if estimateTokens(stable) >= MinCacheableTokens {
+			block["cache_control"] = cacheControl(ttl)
+		}
+		blocks = append(blocks, block)
 	}
 	if volatile != "" {
 		blocks = append(blocks, map[string]any{"type": "text", "text": volatile})
