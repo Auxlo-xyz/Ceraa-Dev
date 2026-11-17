@@ -753,7 +753,7 @@ func TestEditToolDefinitionsStaySmall(t *testing.T) {
 	budgets := map[string]int{
 		// Set just above the current size, so this is a ratchet: it catches the
 		// next description that grows, and never fires on its own.
-		"batch_edit_file": 780,
+		"batch_edit_file": 820, // the multi-file files form, trimmed three times from 1316
 		"edit_line":       650,
 	}
 	for _, def := range runner.toolDefs() {
