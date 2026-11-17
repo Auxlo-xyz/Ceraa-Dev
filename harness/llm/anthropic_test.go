@@ -79,19 +79,23 @@ func TestMessagesRequestShape(t *testing.T) {
 
 // Explicit mode is the reason this transport exists: the breakpoints written
 // earlier had no transport able to carry them.
+//
+// The stable region clears MinCacheableTokens so the marked-stable path is the
+// one under test; a sub-minimum head travels unmarked by design (see
+// TestASubMinimumStablePrefixIsNeverDropped in cachebreakpoints_test.go).
 func TestExplicitCacheBreakpointsReachTheWire(t *testing.T) {
-	items := []Item{{Kind: "text", Role: RoleSystem, Text: "stable text\n\nvolatile tail"}}
-	seam := len("stable text\n\n")
+	stable := strings.Repeat("stable text. ", MinCacheableTokens/3)
+	items := []Item{{Kind: "text", Role: RoleSystem, Text: stable + "\n\nvolatile tail"}}
+	seam := len(stable) + 2
 	cfg := ProviderConfig{PromptCacheMode: "explicit", PromptCacheTTL: "1h"}
 
 	blocks := anthropicSystemBlocks(joinSystemText(items), seam, cfg)
 	if len(blocks) == 0 {
 		t.Fatal("no system blocks")
 	}
-	last := blocks[len(blocks)-1]
-	control, ok := last["cache_control"].(map[string]any)
+	control, ok := blocks[0]["cache_control"].(map[string]any)
 	if !ok {
-		t.Fatalf("the last system block carries no cache_control: %v", last)
+		t.Fatalf("the stable system block carries no cache_control: %v", blocks[0])
 	}
 	if control["type"] != "ephemeral" {
 		t.Errorf("cache_control type = %v, want ephemeral", control["type"])
@@ -99,17 +103,18 @@ func TestExplicitCacheBreakpointsReachTheWire(t *testing.T) {
 	if control["ttl"] != "1h" {
 		t.Errorf("cache_control ttl = %v, want 1h", control["ttl"])
 	}
+	if _, marked := blocks[len(blocks)-1]["cache_control"]; marked {
+		t.Errorf("the volatile tail is marked, so a date rollover re-bills the prefix: %v", blocks[len(blocks)-1])
+	}
 }
 
 // The configured TTL must survive all the way onto the stable block, and the
 // volatile tail must not be marked at all.
 //
-// TestExplicitCacheBreakpointsReachTheWire above cannot catch either failure: its
-// stable region is 12 bytes, far below MinCacheableTokens, so SystemBlocks drops
-// it and returns a single unmarked volatile block that the len==1 fallback then
-// marks. It exercises the degenerate path and passes identically whether or not
-// the TTL is threaded through. This one uses a stable region large enough to
-// actually be marked, which is the production shape.
+// Both wire tests use a stable region that clears MinCacheableTokens, so both
+// take the marked-stable path. A sub-minimum head now travels unmarked
+// alongside its volatile tail, and the sole-block guard in
+// anthropicSystemBlocks marks nothing there.
 //
 // The regression this pins: the stable block was marked with a hardcoded 5m
 // while the configured TTL was applied by a second, redundant mark on the
@@ -198,6 +203,34 @@ func TestTheLastToolResultIsMarkedNotSkipped(t *testing.T) {
 		t.Errorf("cache_control type = %v, want ephemeral", last["type"])
 	}
 }
+
+// The len==1 fallback must never mark volatile text. With the seam at 0 the
+// sole block is the volatile prompt itself; marking it would cache a date and
+// live memory that change every turn. A whole-system prompt under the minimum
+// is the other single-block shape, and it must stay unmarked too, since the
+// provider would discard the breakpoint.
+func TestTheSoleBlockFallbackNeverMarksVolatile(t *testing.T) {
+	cfg := ProviderConfig{PromptCacheMode: "explicit", PromptCacheTTL: "5m"}
+
+	volatile := strings.Repeat("live tail. ", MinCacheableTokens) // clears the minimum, still volatile
+	blocks := anthropicSystemBlocks(volatile, 0, cfg)
+	if len(blocks) != 1 {
+		t.Fatalf("got %d blocks, want the single volatile block: %v", len(blocks), blocks)
+	}
+	if _, marked := blocks[0]["cache_control"]; marked {
+		t.Errorf("a volatile-only prompt was marked: %v", blocks[0])
+	}
+
+	under := strings.Repeat("word ", 100) // whole system, under the minimum
+	blocks = anthropicSystemBlocks(under, len(under), cfg)
+	if len(blocks) != 1 {
+		t.Fatalf("got %d blocks, want the single under-minimum block: %v", len(blocks), blocks)
+	}
+	if _, marked := blocks[0]["cache_control"]; marked {
+		t.Errorf("a sub-minimum system prompt was marked: %v", blocks[0])
+	}
+}
+
 func TestAutoModeAddsNoCacheControl(t *testing.T) {
 	items := []Item{{Kind: "text", Role: RoleSystem, Text: "plain"}}
 	blocks := anthropicSystemBlocks(joinSystemText(items), 0, ProviderConfig{PromptCacheMode: "auto"})
