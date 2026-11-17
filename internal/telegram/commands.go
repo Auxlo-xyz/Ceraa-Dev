@@ -17,7 +17,6 @@ import (
 	"ceraa/harness/coordinator"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/skills"
 	"ceraa/harness/snapshot"
 	"ceraa/harness/todo"
 	"ceraa/harness/tool"
@@ -508,11 +507,27 @@ func handleCatalogCommand(token string, chatID int64, text string) {
 		return
 	}
 	switch strings.TrimPrefix(parts[0], "/") {
-	case "skills_catalog":
-		handleToolsCommand(token, chatID)
 	default:
 		send(token, chatID, "Unknown catalog")
 	}
+}
+
+func handleSkillsCommand(token string, chatID int64) {
+	skills, err := config.ListSkills()
+	if err != nil {
+		send(token, chatID, "Skills error: "+err.Error())
+		return
+	}
+	text := "Skills saved in " + config.SkillsDir()
+	if len(skills) == 0 {
+		send(token, chatID, text+": none yet. One folder per skill with a SKILL.md inside.")
+		return
+	}
+	lines := make([]string, 0, len(skills))
+	for i, sk := range skills {
+		lines = append(lines, fmt.Sprintf("%d. %s: %s", i+1, sk.Name, sk.Description))
+	}
+	sendMenuMarkup(token, chatID, text, menus.InlineForChat("skill", 0, chatID, currentSessionID(chatID)))
 }
 
 func handleSnapshotsCommand(token string, chatID int64) {
@@ -1122,73 +1137,6 @@ func handlePendingInput(token string, chatID int64, text string) bool {
 		return true
 	}
 	return false
-}
-
-func handleSkillCommand(token string, chatID int64, text string) {
-	cfg, err := config.Load()
-	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
-		return
-	}
-	store, err := skills.New(cfg.SkillFile)
-	if err != nil {
-		send(token, chatID, "Skill store error: "+err.Error())
-		return
-	}
-	parts := strings.Fields(text)
-	if len(parts) == 1 {
-		sendMenuMarkup(token, chatID, "🧩 Skill proposals", menus.InlineForChat("skill", 0, chatID, currentSessionID(chatID)))
-		return
-	}
-	if len(parts) >= 4 && parts[1] == "rollback" {
-		version, err := strconv.Atoi(parts[3])
-		if err != nil {
-			send(token, chatID, "Version must be a number")
-			return
-		}
-		skill, err := store.Rollback(parts[2], version)
-		if err != nil {
-			send(token, chatID, "Skill rollback failed: "+err.Error())
-			return
-		}
-		send(token, chatID, fmt.Sprintf("Skill %s restored to version %d as version %d", skill.Name, version, len(skill.Versions)))
-		return
-	}
-	if len(parts) >= 2 && (parts[1] == "approve" || parts[1] == "reject") {
-		if len(parts) < 3 {
-			send(token, chatID, "Usage: /skill approve|reject <proposal_id>")
-			return
-		}
-		if parts[1] == "approve" {
-			skill, err := store.Approve(parts[2])
-			if err != nil {
-				send(token, chatID, "Skill approval failed: "+err.Error())
-				return
-			}
-			send(token, chatID, fmt.Sprintf("Skill %s approved at version %d", skill.Name, len(skill.Versions)))
-		} else {
-			if err := store.Reject(parts[2]); err != nil {
-				send(token, chatID, "Skill rejection failed: "+err.Error())
-				return
-			}
-			send(token, chatID, "Skill proposal rejected")
-		}
-		return
-	}
-	proposals, err := store.ListProposals()
-	if err != nil {
-		send(token, chatID, "Skill store error: "+err.Error())
-		return
-	}
-	var lines []string
-	for i, proposal := range proposals {
-		lines = append(lines, fmt.Sprintf("%d. %s [%s] %s — %s", i+1, proposal.ID, proposal.Status, proposal.SkillName, proposal.Feedback))
-	}
-	if len(lines) == 0 {
-		send(token, chatID, "No skill proposals. The agent can create one with skill_propose after feedback.")
-		return
-	}
-	send(token, chatID, "Skill proposals:\n"+strings.Join(lines, "\n")+"\n\nApprove with /skill approve <proposal_id>")
 }
 
 func handleScheduleCommand(token string, chatID int64, text string) {

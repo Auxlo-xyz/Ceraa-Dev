@@ -49,7 +49,6 @@ type Config struct {
 	TitleAPIURL              string         `json:"title_api_url,omitempty"`
 	TitleModel               string         `json:"title_model,omitempty"`
 
-	SkillFile      string `json:"skill_file,omitempty"`
 	EvaluationFile string `json:"evaluation_file,omitempty"`
 	SchedulerFile  string `json:"scheduler_file,omitempty"`
 }
@@ -228,7 +227,6 @@ func DefaultConfig() *Config {
 		ModelCatalogRefreshHours: 24,
 		TitleAPIURL:              "https://generativelanguage.googleapis.com/v1beta",
 		TitleModel:               "gemini-3.5-flash-lite",
-		SkillFile:                filepath.Join(base, "skills"),
 		EvaluationFile:           filepath.Join(base, "evaluations.json"),
 		SchedulerFile:            filepath.Join(base, "scheduler.json"),
 	}
@@ -584,9 +582,6 @@ func applyEnv(cfg *Config) {
 		cfg.TitleModel = v
 	}
 
-	if v := env("SKILL_FILE"); v != "" {
-		cfg.SkillFile = v
-	}
 	if v := env("EVALUATION_FILE"); v != "" {
 		cfg.EvaluationFile = v
 	}

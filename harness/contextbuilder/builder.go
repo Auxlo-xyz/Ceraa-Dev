@@ -162,7 +162,7 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 		Text: b.prompt,
 	})
 
-	// pinned additions (e.g. skills XML, references)
+	// pinned additions (e.g. references)
 	req.Messages = append(req.Messages, b.pinned...)
 
 	// conversation history - handle compaction messages as synthetic checkpoints

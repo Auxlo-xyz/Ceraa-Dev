@@ -1,0 +1,484 @@
+{
+  "properties": {
+    "command": {
+      "type": "string"
+    },
+    "timeout": {
+      "description": "Timeout in seconds (default 900, max 3600).",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "edits": {
+      "description": "applied in order, all or nothing",
+      "items": {
+        "properties": {
+          "new_text": {
+            "description": "Replacement text",
+            "type": "string"
+          },
+          "occurrence": {
+            "description": "1-based match index, optional",
+            "type": "integer"
+          },
+          "old_text": {
+            "description": "Exact region to replace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_text",
+          "new_text"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "edits"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "objective": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "objective"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "new_text": {
+      "description": "Replacement text",
+      "type": "string"
+    },
+    "occurrence": {
+      "description": "1-based match index, optional",
+      "type": "integer"
+    },
+    "old_text": {
+      "description": "Exact region to replace",
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "old_text",
+    "new_text"
+  ],
+  "type": "object"
+}
+
+{
+  "type": "object"
+}
+
+{
+  "properties": {
+    "reads": {
+      "items": {
+        "properties": {
+          "limit": {
+            "description": "How many lines to return from offset.",
+            "type": "integer"
+          },
+          "offset": {
+            "description": "First line to return, counting from 1.",
+            "type": "integer"
+          },
+          "path": {
+            "description": "Absolute or relative path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "search": {
+      "properties": {
+        "context": {
+          "description": "Lines of context around each match, 0-3 (default 0).",
+          "type": "integer"
+        },
+        "glob": {
+          "description": "Only search file names matching this glob, e.g. *.go.",
+          "type": "string"
+        },
+        "ignore_case": {
+          "description": "Case-insensitive matching (default true).",
+          "type": "boolean"
+        },
+        "max_results": {
+          "description": "Stop after this many matching lines (default 50, max 200).",
+          "type": "integer"
+        },
+        "path": {
+          "description": "Directory or file to search, relative or absolute (default the working directory).",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "Regular expression to match. An invalid pattern is treated as literal text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object"
+}
+
+{
+  "type": "object"
+}
+
+{
+  "properties": {
+    "free_form": {
+      "description": "Let the user type any answer instead of choosing one of the options. The options, if any, are then offered as suggestions.",
+      "type": "boolean"
+    },
+    "header": {
+      "description": "Header for question",
+      "type": "string"
+    },
+    "options": {
+      "description": "Answer options (2-4) offered as buttons. Omit, or pass free_form, when the user should be able to answer in their own words. The user can always type their own answer instead via the Type-an-answer button, so options are suggestions, never the only allowed answers.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "question": {
+      "description": "Question to ask",
+      "type": "string"
+    }
+  },
+  "required": [
+    "question"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "limit": {
+      "description": "How many lines to return from offset.",
+      "type": "integer"
+    },
+    "offset": {
+      "description": "First line to return, counting from 1.",
+      "type": "integer"
+    },
+    "path": {
+      "description": "Absolute or relative path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "entry": {
+      "description": "Open one archived entry whole instead of searching. Search results name the number.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "regex": {
+      "description": "Case-insensitive pattern to search summaries and discarded messages.",
+      "type": "string"
+    },
+    "session": {
+      "description": "Another session's archive. Defaults to this run's session.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+
+{
+  "properties": {
+    "command": {
+      "type": "string"
+    },
+    "env_var": {
+      "description": "Environment variable name to inject it as",
+      "type": "string"
+    },
+    "secret": {
+      "description": "Name of the stored secret to inject",
+      "type": "string"
+    },
+    "timeout": {
+      "description": "Timeout in seconds (default 900, max 3600).",
+      "type": "integer"
+    },
+    "workdir": {
+      "description": "Directory to run in",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "secret",
+    "env_var"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "description": {
+      "description": "A short label for the task, three to five words.",
+      "type": "string"
+    },
+    "prompt": {
+      "description": "The brief for the child: the goal, the files or paths involved, and exactly what to report back. The child has no memory of this conversation, so be complete.",
+      "type": "string"
+    },
+    "subagent_type": {
+      "description": "Which child role to run. explore reads and searches, general takes a self-contained job, review critiques something already written.",
+      "enum": [
+        "explore",
+        "general",
+        "review"
+      ],
+      "type": "string"
+    },
+    "task_id": {
+      "description": "Resume a previous child instead of starting a new one, by the task_id a previous result returned.",
+      "type": "string"
+    },
+    "urgency": {
+      "description": "How urgent the delegation is. high gives the child a larger request budget before it must yield; low a smaller one. Defaults to normal.",
+      "enum": [
+        "low",
+        "normal",
+        "high"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "subagent_type",
+    "description",
+    "prompt"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "deadline": {
+      "description": "RFC3339 date-time the goal must land by. Empty clears it.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "decisions": {
+      "description": "Replaces the locked decisions: settled architecture choices with the alternative they beat.",
+      "items": {
+        "properties": {
+          "choice": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "rejected": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "choice"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "invariants": {
+      "description": "Replaces the locked invariants: non-negotiable constraints the goal holds to.",
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "run_budget_duration": {
+      "description": "Wall-clock budget for a run against this goal, like 15m. Empty clears it.",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "active",
+        "paused",
+        "completed",
+        "blocked"
+      ],
+      "type": "string"
+    },
+    "target_end_at": {
+      "description": "RFC3339 date-time the run should stop working the goal. Empty clears it.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "todos": {
+      "description": "Replaces the plan.",
+      "items": {
+        "properties": {
+          "blocked_by": {
+            "description": "Other plan items this one waits on.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "content": {
+            "type": "string"
+          },
+          "critical_path": {
+            "description": "True when the rest of the plan waits on this item.",
+            "type": "boolean"
+          },
+          "priority": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "timebox_minutes": {
+            "description": "Minutes this item should take at most.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content",
+          "status",
+          "priority"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}
+
+{
+  "properties": {
+    "format": {
+      "description": "Output format; defaults to markdown.",
+      "enum": [
+        "text",
+        "markdown",
+        "html"
+      ],
+      "type": "string"
+    },
+    "timeout": {
+      "description": "Optional timeout in seconds (maximum: 120)",
+      "type": "integer"
+    },
+    "url": {
+      "description": "The HTTP or HTTPS URL to fetch content from",
+      "type": "string"
+    }
+  },
+  "required": [
+    "url"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "contextMaxCharacters": {
+      "description": "Max context chars (default: 10000, max: 50000)",
+      "type": "integer"
+    },
+    "livecrawl": {
+      "description": "Live crawl mode: 'fallback' or 'preferred'",
+      "type": "string"
+    },
+    "numResults": {
+      "description": "Number of results (default: 8, max: 20)",
+      "type": "integer"
+    },
+    "query": {
+      "type": "string"
+    },
+    "type": {
+      "description": "Search type: 'auto', 'fast', or 'deep'",
+      "type": "string"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "type": "object"
+}
+
+{
+  "properties": {
+    "content": {
+      "description": "File contents",
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "content"
+  ],
+  "type": "object"
+}
+

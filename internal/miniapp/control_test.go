@@ -46,10 +46,6 @@ func controlFixture(t *testing.T) *Server {
 	cfg.TriggerCompaction = func(sessionID string) (map[string]any, error) {
 		return map[string]any{"session": sessionID, "compacted": true}, nil
 	}
-	cfg.Skills = func() ([]SkillProposal, error) {
-		return []SkillProposal{{ID: "s1", Name: "lint", Status: "pending"}}, nil
-	}
-	cfg.DecideSkill = func(id string, approve bool) error { return nil }
 	cfg.Schedules = func() ([]ScheduleJob, error) {
 		return []ScheduleJob{{ID: "j1", Cron: "0 * * * *", Task: "report"}}, nil
 	}
@@ -102,7 +98,6 @@ func TestControlReadsEverySurface(t *testing.T) {
 		"/api/providers": "providers",
 		"/api/runparams": "params",
 		"/api/tools":     "inventory",
-		"/api/skills":    "proposals",
 		"/api/schedules": "jobs",
 		"/api/stats":     "stats",
 		"/api/files":     "files",
@@ -137,8 +132,6 @@ func TestControlWritesRoundTrip(t *testing.T) {
 		{http.MethodPost, "/api/runparams", `{"params":{"reasoning":"low"}}`},
 		{http.MethodPost, "/api/tools", `{"name":"read","allowed":true}`},
 		{http.MethodPost, "/api/compaction", `{"session_id":"s"}`},
-		{http.MethodPost, "/api/skills/s1", `{"decision":"approve"}`},
-		{http.MethodPost, "/api/skills/s1", `{"decision":"bogus"}`},
 		{http.MethodPost, "/api/schedules", `{"cron":"0 * * * *","task":"report"}`},
 		{http.MethodDelete, "/api/schedules/j1", ``},
 		{http.MethodPost, "/api/catalog/refresh", ``},
@@ -169,7 +162,7 @@ func TestControlWithoutWiringReportsItself(t *testing.T) {
 	initData := initDataFor(t, testToken, testUser, 0)
 	for _, target := range []string{
 		"/api/meta", "/api/providers", "/api/runparams", "/api/tools",
-		"/api/skills", "/api/schedules", "/api/stats",
+		"/api/schedules", "/api/stats",
 		"/api/files", "/api/status", "/api/subscriptions", "/api/catalog",
 		"/api/snapshots", "/api/todos",
 	} {

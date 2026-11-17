@@ -14,7 +14,6 @@ import (
 
 	"ceraa/harness/permission"
 	"ceraa/harness/scheduler"
-	"ceraa/harness/skills"
 	"ceraa/harness/todo"
 	"ceraa/harness/tool"
 	"ceraa/internal/buddyauth"
@@ -286,38 +285,25 @@ func handleCallback(token string, q *callbackQuery) {
 	}
 
 	if data == "skill:view" {
-		editCallback(token, chatID, q.Message.MessageID, "🧩 Skill proposals", menus.InlineForChat("skill", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "\U0001F9E9 Saved skills", menus.InlineForChat("skill", 0, chatID, currentSessionID(chatID)))
 		return
 	}
-	if strings.HasPrefix(data, "skill:approve:") || strings.HasPrefix(data, "skill:reject:") {
-		cfg, err := config.Load()
-		if err != nil {
-			send(token, chatID, "Config error: "+err.Error())
+	if strings.HasPrefix(data, "skill:show:") {
+		name := strings.TrimPrefix(data, "skill:show:")
+		if name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
+			send(token, chatID, "Unknown skill")
 			return
 		}
-		store, err := skills.New(cfg.SkillFile)
+		body, err := os.ReadFile(filepath.Join(config.SkillsDir(), name, "SKILL.md"))
 		if err != nil {
-			send(token, chatID, "Skill store error: "+err.Error())
+			send(token, chatID, "Skill not found: "+name)
 			return
 		}
-		action := "approve"
-		id := strings.TrimPrefix(data, "skill:approve:")
-		if strings.HasPrefix(data, "skill:reject:") {
-			action = "reject"
-			id = strings.TrimPrefix(data, "skill:reject:")
+		text := string(body)
+		if len(text) > 3500 {
+			text = text[:3500] + "\n\n... (truncated)"
 		}
-		result := "approved"
-		if action == "approve" {
-			_, err = store.Approve(id)
-		} else {
-			result = "rejected"
-			err = store.Reject(id)
-		}
-		if err != nil {
-			send(token, chatID, "Skill update failed: "+err.Error())
-			return
-		}
-		editCallback(token, chatID, q.Message.MessageID, "Skill proposal "+result, menus.InlineForChat("skill", 0, chatID, currentSessionID(chatID)))
+		send(token, chatID, "\U0001F9E9 "+name+"\n\n"+text)
 		return
 	}
 	if data == "schedule:view" {
@@ -1198,8 +1184,6 @@ func executeCallbackCommand(token string, chatID int64, command string) {
 		handleRevertCommand(token, chatID, command)
 	case "/file_browser":
 		sendMenuMarkup(token, chatID, "📂 Workspace files", menus.InlineForChat("file_browser", 0, chatID, currentSessionID(chatID)))
-	case "/skills_catalog":
-		handleCatalogCommand(token, chatID, command)
 	case "/help":
 		handleFullHelp(token, chatID)
 	case "/new":

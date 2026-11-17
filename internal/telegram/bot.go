@@ -1302,7 +1302,7 @@ func Run() error {
 
 			case "/skill":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleSkillCommand(token, u.Message.Chat.ID, txt)
+				handleSkillsCommand(token, u.Message.Chat.ID)
 			case "/schedule":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleScheduleCommand(token, u.Message.Chat.ID, txt)
@@ -2015,15 +2015,9 @@ func handleHarnessCommands(token string, updateID int, chatID int64, txt string)
 		handleCompaction(token, chatID, txt)
 		return true
 	}
-	if txt == "/skills_catalog" {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleCatalogCommand(token, chatID, txt)
-		return true
-	}
-
 	if txt == "/skill" || strings.HasPrefix(txt, "/skill ") {
 		GetDefaultInbox().CheckAndRecord(updateID)
-		handleSkillCommand(token, chatID, txt)
+		handleSkillsCommand(token, chatID)
 		return true
 	}
 	if txt == "/schedule" || strings.HasPrefix(txt, "/schedule ") {

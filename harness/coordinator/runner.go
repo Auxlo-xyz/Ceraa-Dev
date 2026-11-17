@@ -27,7 +27,6 @@ import (
 	"ceraa/harness/question"
 	"ceraa/harness/sessionstore"
 
-	"ceraa/harness/skills"
 	"ceraa/harness/tool"
 	"ceraa/internal/agentnote"
 	"ceraa/internal/logger"
@@ -107,7 +106,6 @@ type RunnerConfig struct {
 	// picks the edit up, which is the same boundary the memory tail line uses
 	// and for the same reason.
 	InstructionRules func() instruction.Snapshot
-	SkillContext     string
 	EvaluationStore  *evaluation.Store
 	Inbox            *inbox.Inbox
 	OperationPool    *operation.LocalManager
@@ -1573,9 +1571,9 @@ func (r *Runner) systemPromptParts() ([]string, int) {
 	// It was the other way round, and the ordering reasoning in the comment above
 	// was about the wrong thing: placing a volatile fact late inside the cached
 	// prefix does cost less, but anything past the seam is not cached at all, so
-	// "late" there means "never". The workspace and the approved skills were
-	// therefore paying full price on every request while changing monthly and on
-	// approval respectively, sitting downstream of a date that changes daily.
+	// "late" there means "never". The workspace was therefore paying full price
+	// on every request while changing monthly, sitting downstream of a date
+	// that changes daily.
 	//
 	// Moving them ahead of the seam puts them in the cache. The cost is that
 	// switching project invalidates the prefix, which is a rare event against a
@@ -1586,13 +1584,6 @@ func (r *Runner) systemPromptParts() ([]string, int) {
 	}
 	if workspace := r.workspaceContext(); workspace != "" {
 		parts = append(parts, workspace)
-		stableCount++
-	}
-	if strings.TrimSpace(r.cfg.SkillContext) != "" {
-		// The preamble is part of the same stable part, not a separate one, so
-		// the instruction to read a skill and the list of skills it applies to
-		// cannot be cached apart from each other.
-		parts = append(parts, skills.CatalogPreamble+"\n\n"+strings.TrimSpace(r.cfg.SkillContext))
 		stableCount++
 	}
 	// The date changes daily, so it belongs past the seam, where a change costs
@@ -1608,8 +1599,8 @@ func (r *Runner) systemPromptParts() ([]string, int) {
 // and volatile text begins.
 //
 // The runner is the only place that knows the seam, because only it knows which
-// parts change: identity and the vendored prompt do not, while the date, approved
-// skills and live memory do. Getting this wrong in either direction is expensive
+// parts change: identity and the vendored prompt do not, while the date does.
+// Getting this wrong in either direction is expensive
 // rather than merely wrong, since the system prompt is under a thousand tokens and
 // a breakpoint on a volatile block re-reads the whole prefix after every edit.
 func (r *Runner) systemCacheSeam() int {

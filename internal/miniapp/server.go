@@ -139,9 +139,11 @@ type Config struct {
 	SetToolAllowed    func(name string, allowed bool) error
 	Secrets           func() ([]SecretEntry, error)
 
+	// Skills lists the saved skills for the Context tab. Injected like the
+	// others: the directory lives with the process, not the page server.
+	Skills func() ([]SkillEntry, error)
+
 	TriggerCompaction func(sessionID string) (map[string]any, error)
-	Skills            func() ([]SkillProposal, error)
-	DecideSkill       func(id string, approve bool) error
 	Schedules         func() ([]ScheduleJob, error)
 	AddSchedule       func(job map[string]any) (string, error)
 	DeleteSchedule    func(id string) error
@@ -225,6 +227,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("POST /api/settings", s.handleSettings)
 	mux.HandleFunc("GET /api/secrets", s.handleSecrets)
+	mux.HandleFunc("GET /api/skills", s.handleSkills)
 	mux.HandleFunc("PUT /api/secrets/{name}", s.handleSecretPut)
 	mux.HandleFunc("DELETE /api/secrets/{name}", s.handleSecretDelete)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
@@ -241,8 +244,6 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/tools", s.handleSetToolAllowed)
 
 	mux.HandleFunc("POST /api/compaction", s.handleCompaction)
-	mux.HandleFunc("GET /api/skills", s.handleSkills)
-	mux.HandleFunc("POST /api/skills/{id}", s.handleDecideSkill)
 	mux.HandleFunc("GET /api/schedules", s.handleSchedules)
 	mux.HandleFunc("POST /api/schedules", s.handleAddSchedule)
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleDeleteSchedule)

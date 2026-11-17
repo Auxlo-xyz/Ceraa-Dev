@@ -22,7 +22,7 @@ func TestEveryToolFamilyIsWhollyBoldOrWhollyNot(t *testing.T) {
 		{"shell", []string{"bash", "run_command_with_secret"}},
 		{"browser", []string{"browser"}},
 		{"outbound", []string{"webfetch", "websearch", "send_media"}},
-		{"skills and secrets", []string{"skill_use", "skill_propose", "list_secrets"}},
+		{"secrets", []string{"list_secrets"}},
 	}
 	for _, f := range families {
 		for _, name := range f.tools {
@@ -67,7 +67,6 @@ func TestEveryRegisteredToolHasAClass(t *testing.T) {
 		"run_command_with_secret", "list_secrets", "webfetch",
 		"browser", "task", "fts_search", "question", "todowrite",
 		"create_goal", "get_goal", "update_goal", "websearch",
-		"skill_propose", "skill_use", "send_media",
 		"glob", "grep", "apply_patch", "compaction",
 	}
 	for _, name := range registered {
