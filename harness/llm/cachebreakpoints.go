@@ -81,16 +81,73 @@ func (t CacheTTL) Duration() time.Duration {
 	return 5 * time.Minute
 }
 
+// resolvedCacheTTL is the single place a prompt-cache TTL is decided, so the
+// keepalive and every marker writer agree on one number.
+//
+// An explicitly configured PromptCacheTTL passes through unchanged on every
+// endpoint class; an unparseable one falls back to the table default rather
+// than being sent, because an endpoint rejects a TTL it does not recognise
+// and the request fails on a field the user never sees. With none configured
+// the capability table decides: where an explicit 1h cache is verified the
+// default is 1h, and where the endpoint genuinely cannot honor one the
+// default is the 5m floor rather than a silently claimed hour.
+func resolvedCacheTTL(cfg ProviderConfig) CacheTTL {
+	if strings.TrimSpace(cfg.PromptCacheTTL) != "" {
+		if ttl, err := ParseCacheTTL(cfg.PromptCacheTTL); err == nil {
+			return ttl
+		}
+	}
+	if honorsCacheTTL1h(cfg) {
+		return CacheTTL1h
+	}
+	return CacheTTL5m
+}
+
+// honorsCacheTTL1h is the capability table: which endpoints an explicit 1h
+// cache TTL is verified on.
+//
+//   - Anthropic native and Anthropic proper: the Messages API documents the
+//     1h TTL.
+//   - OpenRouter serving a model that supports explicit breakpoints: the
+//     gateway forwards cache_control, ttl included, for its Anthropic
+//     listings.
+//   - Gemini native: Google's context caching takes a TTL and keeps an entry
+//     for an hour by default.
+//
+// Everything else degrades to the 5m floor, documented here rather than
+// silently claimed: OpenAI's own cache (chat completions and the
+// Responses/Codex endpoints) is implicit and takes no TTL knob, MiniMax's
+// /anthropic layer is a compatibility surface where a field it does not
+// understand is a 400 rather than a saving, and gateways like DeepSeek cache
+// automatically with no lifetime control. An endpoint with no verified entry
+// falls through to the same floor: an unverifiable hour is worse than an
+// honest five minutes.
+func honorsCacheTTL1h(cfg ProviderConfig) bool {
+	switch {
+	case cfg.AnthropicNative:
+		return true
+	case isAnthropicProper(cfg.BaseURL):
+		return true
+	case isOpenRouterEndpoint(cfg.BaseURL) && modelSupportsExplicitBreakpoints(cfg.Model):
+		return true
+	case cfg.GeminiNative:
+		return true
+	default:
+		return false
+	}
+}
+
 // PromptCacheTTLFor is how long a cached prefix is expected to survive for a
 // provider. It is what the keepalive refreshes against, so it has to be the
 // same number the breakpoints were written with rather than a second opinion.
 //
-// The TTL is provider-shaped rather than purely configured: a Messages endpoint
-// whose profile named none gets an hour (see cacheTTLFor for why), and every
-// other provider gets the five-minute default. A profile that named one always
-// wins.
+// The TTL is provider-shaped rather than purely configured: an endpoint the
+// capability table has verified on a 1h cache gets an hour with none named
+// (see cacheTTLFor for why), and every other endpoint gets the five-minute
+// floor rather than a silently claimed hour. A profile that named one always
+// wins, on every endpoint class.
 func PromptCacheTTLFor(cfg ProviderConfig) time.Duration {
-	return cacheTTLFor(cfg).Duration()
+	return resolvedCacheTTL(cfg).Duration()
 }
 
 // MinCacheableTokens is the smallest block several providers will cache. A
