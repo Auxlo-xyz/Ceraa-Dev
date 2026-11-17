@@ -64,8 +64,8 @@ func (b *BrowserTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"open", "screenshot", "text", "html", "click", "type", "eval", "status", "close"},
-				"description": "The single browser action to perform. Exactly one action per call: to open a page and then act on it, make a separate call for each step. Sending arguments that belong to a different action is rejected.",
+				"enum":        []string{"open", "screenshot", "text", "html", "click", "type", "wait", "upload", "download", "eval", "status", "close"},
+				"description": "The browser action to perform. Exactly one of action or steps per call: a single action in action, or several actions in order in steps (stops at the first failure and returns only the final state). Sending arguments that belong to a different action is rejected.",
 			},
 			"url": map[string]any{"type": "string", "description": "Web address to open, http or https. Use with action=open."},
 			"path": map[string]any{
@@ -88,7 +88,17 @@ func (b *BrowserTool) Schema() map[string]any {
 				"description": "Milliseconds to wait after the action before returning, for pages that render late.",
 			},
 		},
-		"required": []string{"action"},
+		"steps": map[string]any{
+			"type":        "array",
+			"description": "Run several actions in order in one call, e.g. [{\"action\":\"open\",\"url\":...},{\"action\":\"type\",\"selector\":...}]. Stops at the first failure and returns only the final page state. Same shape and argument rules as top-level action calls; at most 12 steps; close and status cannot run inside steps.",
+			"items":       map[string]any{"type": "object"},
+		},
+		"files": map[string]any{
+			"type":        "array",
+			"description": "Local file paths to attach. action=upload only.",
+			"items":       map[string]any{"type": "string"},
+		},
+		"required": []string{},
 	}
 }
 
@@ -116,6 +126,9 @@ var browserArgSpec = map[string]browserArgRules{
 	"eval":       {required: []string{"script"}, optional: []string{"wait_ms"}},
 	"status":     {},
 	"close":      {},
+	"wait":       {required: []string{"wait_ms"}},
+	"upload":     {required: []string{"selector", "files"}, optional: []string{"wait_ms"}},
+	"download":   {optional: []string{"selector", "url", "path", "wait_ms"}},
 }
 
 // browserActionAlias maps an action name a model is likely to reach for onto the
@@ -127,6 +140,8 @@ var browserActionAlias = map[string]string{
 	"script": "eval",
 	// Likewise `js`, which is the other name a model reaches for.
 	"js": "eval",
+	// The DOM view a model reaches for after seeing a snapshot-based agent.
+	"snapshot": "text",
 }
 
 // browserArgOwners is the reverse of browserArgSpec: for each argument, the
@@ -207,11 +222,78 @@ func describeBrowserArgs(spec struct {
 	}
 }
 
+// Translate normalises a browser call into the operation spec. A call is
+// either one action or an ordered steps sequence, never both; steps share the
+// per-action argument rules, so each step is validated exactly like a
+// top-level call before anything launches.
 func (b *BrowserTool) Translate(args map[string]any) (operation.Spec, error) {
+	rawSteps, hasSteps := args["steps"]
+	if hasSteps && args["action"] != nil {
+		return operation.Spec{}, errors.New("steps and action are mutually exclusive; pass one or the other")
+	}
+	if hasSteps {
+		return translateBrowserSteps(rawSteps)
+	}
+	translated, err := translateBrowserCall(args)
+	if err != nil {
+		return operation.Spec{}, err
+	}
+	return operation.Spec{Type: "browser", Args: translated}, nil
+}
+
+// translateBrowserSteps validates and normalises a step sequence. Each step is
+// shaped like a full action call, so the same rules govern both forms and a
+// mistake in step four is reported against step four.
+func translateBrowserSteps(rawSteps any) (operation.Spec, error) {
+	steps, ok := rawSteps.([]any)
+	if !ok || len(steps) == 0 {
+		return operation.Spec{}, errors.New("steps must be a non-empty array of action objects")
+	}
+	if len(steps) > 12 {
+		return operation.Spec{}, fmt.Errorf("steps accepts at most 12 actions per call, got %d", len(steps))
+	}
+	normalized := make([]map[string]any, 0, len(steps))
+	for i, entry := range steps {
+		call, ok := entry.(map[string]any)
+		if !ok {
+			return operation.Spec{}, fmt.Errorf("step %d is not an object", i+1)
+		}
+		stepArgs, err := translateBrowserCall(call)
+		if err != nil {
+			return operation.Spec{}, fmt.Errorf("step %d: %w", i+1, err)
+		}
+		if stepArgs["action"] == "close" || stepArgs["action"] == "status" {
+			return operation.Spec{}, fmt.Errorf("step %d: close and status cannot run inside a step sequence", i+1)
+		}
+		normalized = append(normalized, stepArgs)
+	}
+	return operation.Spec{Type: "browser", Args: map[string]any{"steps": normalized}}, nil
+}
+
+// specBrowserSteps reads the steps of a browser call, tolerating both the
+// translated shape and the shape a JSON round trip produces.
+func specBrowserSteps(raw any) []map[string]any {
+	switch typed := raw.(type) {
+	case []map[string]any:
+		return typed
+	case []any:
+		out := make([]map[string]any, 0, len(typed))
+		for _, entry := range typed {
+			if call, ok := entry.(map[string]any); ok {
+				out = append(out, call)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func translateBrowserCall(args map[string]any) (map[string]any, error) {
 	action, _ := args["action"].(string)
 	action = strings.ToLower(strings.TrimSpace(action))
 	if action == "" {
-		return operation.Spec{}, errors.New("action is required")
+		return nil, errors.New("action is required")
 	}
 	// "eval" is the only action whose name differs from the argument it takes, and
 	// that mismatch was the single most common way this tool was called wrong: a
@@ -225,7 +307,7 @@ func (b *BrowserTool) Translate(args map[string]any) (operation.Spec, error) {
 	}
 	spec, known := browserArgSpec[action]
 	if !known {
-		return operation.Spec{}, fmt.Errorf("unknown browser action %q; use one of open, screenshot, text, html, click, type, eval, status, close", action)
+		return nil, fmt.Errorf("unknown browser action %q; use one of open, screenshot, text, html, click, type, wait, upload, download, eval, status, close", action)
 	}
 	// The action selector itself is always allowed; everything else must be one
 	// this action can actually use.
@@ -235,8 +317,8 @@ func (b *BrowserTool) Translate(args map[string]any) (operation.Spec, error) {
 	}
 	for key := range args {
 		if !allowed[key] {
-			return operation.Spec{}, fmt.Errorf(
-				"browser action %q does not accept %q; %s.%s Each call performs exactly one action, so a sequence needs separate calls.",
+			return nil, fmt.Errorf(
+				"browser action %q does not accept %q; %s.%s Each call performs one action; a sequence belongs in steps.",
 				action, key, describeBrowserArgs(spec), browserArgOwnerHint(key))
 		}
 	}
@@ -247,13 +329,13 @@ func (b *BrowserTool) Translate(args map[string]any) (operation.Spec, error) {
 			continue
 		}
 		if err := validateBrowserArg(action, key, value); err != nil {
-			return operation.Spec{}, err
+			return nil, err
 		}
 		translated[key] = value
 	}
 	for _, key := range spec.required {
 		if _, ok := translated[key]; !ok {
-			return operation.Spec{}, fmt.Errorf("browser action %q requires %q", action, key)
+			return nil, fmt.Errorf("browser action %q requires %q", action, key)
 		}
 	}
 	// open needs a target, and accepts either a web address or a local file. A
@@ -263,10 +345,19 @@ func (b *BrowserTool) Translate(args map[string]any) (operation.Spec, error) {
 		_, hasURL := translated["url"]
 		_, hasPath := translated["path"]
 		if hasURL == hasPath {
-			return operation.Spec{}, errors.New("browser action \"open\" requires exactly one of \"url\" or \"path\"")
+			return nil, errors.New("browser action \"open\" requires exactly one of \"url\" or \"path\"")
 		}
 	}
-	return operation.Spec{Type: "browser", Args: translated}, nil
+	// download has the same either/or shape: a click target on the current
+	// page, or an address to fetch directly.
+	if action == "download" {
+		_, hasSelector := translated["selector"]
+		_, hasURL := translated["url"]
+		if hasSelector == hasURL {
+			return nil, errors.New("browser action \"download\" requires exactly one of \"selector\" or \"url\"")
+		}
+	}
+	return translated, nil
 }
 
 // validateBrowserArg rejects arguments of the wrong shape. Validating here means
@@ -281,6 +372,11 @@ func validateBrowserArg(action, key string, value any) error {
 		number, ok := value.(float64)
 		if !ok || number < 0 || number > 60_000 {
 			return fmt.Errorf("wait_ms must be between 0 and 60000")
+		}
+	case "files":
+		list, ok := value.([]any)
+		if !ok || len(list) == 0 {
+			return fmt.Errorf("files must be a non-empty array of file paths")
 		}
 	case "url", "path", "selector", "text", "script":
 		text, ok := value.(string)
@@ -381,6 +477,9 @@ func (b *BrowserTool) RunContext(ctx context.Context, spec operation.Spec) (stri
 		// Status must not launch a browser just to report that none exists.
 		return b.manager.Status()
 	}
+	if steps := specBrowserSteps(spec.Args["steps"]); len(steps) > 0 {
+		return b.runSteps(ctx, steps)
+	}
 	driver, err := b.manager.Driver(ctx)
 	if err != nil {
 		return "", err
@@ -393,6 +492,35 @@ func (b *BrowserTool) RunContext(ctx context.Context, spec operation.Spec) (stri
 		output = output[:browserMaxOutput] + "\n… truncated"
 	}
 	return output, nil
+}
+
+// runSteps performs a whole sequence in one call: each step runs in order on
+// the same page, the first failure stops the sequence, and only the final
+// state is returned. A five-step form fill then costs one round trip instead
+// of five, and the intermediate outputs it would have printed were the
+// model's own actions, not state it still needs.
+func (b *BrowserTool) runSteps(ctx context.Context, steps []map[string]any) (string, error) {
+	driver, err := b.manager.Driver(ctx)
+	if err != nil {
+		return "", err
+	}
+	for i, step := range steps {
+		if _, err := performBrowserAction(ctx, driver, step); err != nil {
+			action, _ := step["action"].(string)
+			return "", fmt.Errorf("step %d (%s) failed: %w", i+1, action, err)
+		}
+	}
+	var out string
+	if info, err := driver.Info(ctx); err == nil {
+		out = formatPageInfo(info)
+	}
+	if text, err := driver.Text(ctx, ""); err == nil && text != "" {
+		if len(text) > 3000 {
+			text = text[:3000] + "\n... text truncated; action=text reads the rest"
+		}
+		out += "\n" + text
+	}
+	return out, nil
 }
 
 // performBrowserAction dispatches one validated action against the driver.
@@ -477,6 +605,52 @@ func performBrowserAction(ctx context.Context, driver browserDriver, args map[st
 			return "", err
 		}
 		return result, nil
+	case "wait":
+		if waitMS <= 0 {
+			return "", errors.New("action=wait requires wait_ms")
+		}
+		select {
+		case <-time.After(time.Duration(waitMS) * time.Millisecond):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		return fmt.Sprintf("waited %dms", waitMS), nil
+	case "upload":
+		files, err := browserFileArgs(args)
+		if err != nil {
+			return "", err
+		}
+		mover, ok := driver.(browserFileMover)
+		if !ok {
+			return "", errors.New("this browser driver does not support file upload")
+		}
+		if err := mover.Upload(ctx, stringArg("selector"), files); err != nil {
+			return "", err
+		}
+		settle()
+		return fmt.Sprintf("uploaded %d file(s) into %s", len(files), stringArg("selector")), nil
+	case "download":
+		mover, ok := driver.(browserFileMover)
+		if !ok {
+			return "", errors.New("this browser driver does not support file download")
+		}
+		dir := stringArg("path")
+		if dir == "" {
+			dir = defaultDownloadDir()
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", fmt.Errorf("create download directory: %w", err)
+		}
+		settle()
+		saved, err := mover.Download(ctx, stringArg("selector"), stringArg("url"), dir)
+		if err != nil {
+			return "", err
+		}
+		line := fmt.Sprintf("downloaded %s", saved)
+		if info, statErr := os.Stat(saved); statErr == nil {
+			line += fmt.Sprintf(" (%d bytes)", info.Size())
+		}
+		return line, nil
 	}
 	return "", fmt.Errorf("unsupported browser action %q", action)
 }
@@ -500,6 +674,12 @@ func formatPageInfo(info pageInfo) string {
 func defaultScreenshotPath() string {
 	name := fmt.Sprintf("shot-%s.png", time.Now().UTC().Format("20060102-150405"))
 	return filepath.Join(paths.DataDir(), "browser-shots", name)
+}
+
+// defaultDownloadDir is where a download lands when no path is given: next to
+// the screenshots, under the Ceraa data directory.
+func defaultDownloadDir() string {
+	return filepath.Join(paths.DataDir(), "browser-downloads")
 }
 
 func ensureParentDir(path string) error {
@@ -700,4 +880,31 @@ func localFileURL(path string) (string, error) {
 		return "", err
 	}
 	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(absolute)}).String(), nil
+}
+
+// browserFileArgs reads and checks the file list an upload carries: non-empty,
+// all strings, and every path an existing file, so a typo'd path is refused
+// before a browser is driven at all.
+func browserFileArgs(args map[string]any) ([]string, error) {
+	raw, _ := args["files"].([]any)
+	files := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		f, ok := entry.(string)
+		if !ok {
+			return nil, errors.New("files must be an array of file paths")
+		}
+		if strings.ContainsRune(f, 0) {
+			return nil, errors.New("file paths must not contain a null byte")
+		}
+		files = append(files, f)
+	}
+	if len(files) == 0 {
+		return nil, errors.New("files must name at least one existing file")
+	}
+	for _, f := range files {
+		if _, err := os.Stat(f); err != nil {
+			return nil, fmt.Errorf("file %q: %w", f, err)
+		}
+	}
+	return files, nil
 }
