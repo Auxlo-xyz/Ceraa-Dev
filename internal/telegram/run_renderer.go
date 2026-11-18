@@ -1833,7 +1833,7 @@ func toolIcon(name string) string {
 		return "📂"
 	case "grep", "fts_search":
 		return "🔎"
-	case "task":
+	case "subagent":
 		return "🎯"
 	case "question":
 		return "❓"

@@ -65,7 +65,7 @@ func TestEveryRegisteredToolHasAClass(t *testing.T) {
 	registered := []string{
 		"bash", "read", "write", "edit", "edit_line", "batch_edit_file",
 		"run_command_with_secret", "list_secrets", "webfetch",
-		"browser", "task", "fts_search", "question", "todowrite",
+		"browser", "subagent", "fts_search", "question", "todowrite",
 		"create_goal", "get_goal", "update_goal", "websearch",
 		"glob", "grep", "apply_patch", "compaction",
 	}

@@ -396,7 +396,7 @@ func TestMissingAllowListSeedsEveryRegistryTool(t *testing.T) {
 	if len(state.AlwaysAllow) == 0 {
 		t.Fatal("allow list was not seeded on a state that never named it")
 	}
-	for _, name := range []string{"bash", "read", "write", "task", "webfetch"} {
+	for _, name := range []string{"bash", "read", "write", "subagent", "webfetch"} {
 		if !state.AlwaysAllow[name] {
 			t.Errorf("tool %q not seeded as allowed", name)
 		}
