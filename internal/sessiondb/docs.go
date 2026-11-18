@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +35,10 @@ var docsDisabled atomic.Bool
 
 // DisableDocs turns the document store off for this process. Tests call it.
 func DisableDocs() { docsDisabled.Store(true) }
+
+// EnableDocs reverses DisableDocs, for tests that deliberately exercise the
+// faze path.
+func EnableDocs() { docsDisabled.Store(false) }
 
 // DocName namespaces a document under base, keyed by the store's own
 // identity (its legacy file path or directory), so two stores pointed at
@@ -187,4 +192,33 @@ func fileModTime(path string) time.Time {
 		return info.ModTime()
 	}
 	return time.Now()
+}
+
+// DocList returns the ids of the documents stored under base with the given
+// identity. It scans the document namespace and filters by prefix, which
+// stays cheap because the namespace holds one key per runtime document.
+func DocList(base, identity string) ([]string, error) {
+	if docsDisabled.Load() {
+		return nil, ErrDocsDisabled
+	}
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	prefix := DocName(base, identity) + "/"
+	start := docKey("")
+	end := append([]byte(nil), start...)
+	end[len(end)-1]++
+	keys, err := db.Keys(start, end)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, key := range keys {
+		name := string(bytes.TrimPrefix(key, docKey("")))
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			ids = append(ids, rest)
+		}
+	}
+	return ids, nil
 }
