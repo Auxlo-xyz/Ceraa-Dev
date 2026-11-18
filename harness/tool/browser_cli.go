@@ -34,7 +34,6 @@ import (
 	"syscall"
 	"time"
 
-
 	"ceraa/internal/paths"
 )
 
@@ -620,6 +619,7 @@ func browserCLIShot(ctx context.Context, out io.Writer, driver *cdpDriver, args 
 		return err
 	}
 	sleepMillis(wait)
+	captureStart := time.Now()
 	width, height, err := browserCLICapture(ctx, driver, path, flags.has("full"), browserCLITarget(flags.value("selector")))
 	if err != nil {
 		return err
@@ -629,8 +629,8 @@ func browserCLIShot(ctx context.Context, out io.Writer, driver *cdpDriver, args 
 	if statErr == nil {
 		size = info.Size()
 	}
-	fmt.Fprintf(out, "screenshot saved to %s (%dx%d px, %s, viewport %s)\n",
-		path, width, height, humanBytes(size), viewport)
+	fmt.Fprintf(out, "screenshot saved to %s (%dx%d px, %s, viewport %s, took %s)\n",
+		path, width, height, humanBytes(size), viewport, time.Since(captureStart).Round(time.Millisecond))
 	return nil
 }
 
@@ -827,6 +827,7 @@ func browserCLISnapshot(ctx context.Context, out io.Writer, driver *cdpDriver, a
     const style = getComputedStyle(el);
     if (rect.width === 0 || rect.height === 0) continue;
     if (style.display === 'none' || style.visibility === 'hidden') continue;
+    if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
     n += 1;
     el.setAttribute('data-ceraa-ref', String(n));
     const label = (el.innerText || el.value || el.getAttribute('aria-label') ||
