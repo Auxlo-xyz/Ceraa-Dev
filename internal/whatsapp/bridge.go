@@ -615,6 +615,30 @@ func (b *Bridge) send(ctx context.Context, chatJID, text string) error {
 	return nil
 }
 
+// ocellusInvocation reports whether a shell tool's command is an ocellus
+// browser call. The browser lives in the standalone ocellus CLI and is driven
+// through bash, so a command like "ocellus open https://example.com" renders
+// as the invocation itself ("ocellus open" bold, the rest plain) rather than
+// as a generic shell command.
+func ocellusInvocation(tool, command string) (label, rest string, ok bool) {
+	if tool != "bash" && tool != "run_command_with_secret" {
+		return "", "", false
+	}
+	fields := strings.Fields(command)
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "ocellus") || !ocellusActions[strings.ToLower(fields[1])] {
+		return "", "", false
+	}
+	return "ocellus " + strings.ToLower(fields[1]), strings.Join(fields[2:], " "), true
+}
+
+// ocellusActions is the action surface of the ocellus CLI; only these second
+// words mark a shell command as an ocellus call.
+var ocellusActions = map[string]bool{
+	"open": true, "snapshot": true, "text": true, "html": true, "click": true,
+	"type": true, "eval": true, "shot": true, "viewport": true,
+	"status": true, "close": true, "version": true,
+}
+
 // toolLine renders one tool call as a WhatsApp line: the tool name in bold and
 // the one argument that identifies the call in monospace. Monospace is not
 // decoration - a path such as my_file_test.go carries two underscores, which
@@ -624,6 +648,15 @@ func toolLine(name string, args map[string]any) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return ""
+	}
+	// ocellus rides the shell tool, so a browser call renders as the
+	// invocation itself: "ocellus open" bold, the rest plain text.
+	if label, rest, ok := ocellusInvocation(name, toolTarget(name, args)); ok {
+		line := "*" + label + "*"
+		if rest != "" {
+			line += " " + rest
+		}
+		return line
 	}
 	// Telegram spells a tool name with spaces, and WhatsApp needs it more
 	// urgently than a cosmetic match: `_` is italic there, so a raw
