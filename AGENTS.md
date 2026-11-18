@@ -340,51 +340,8 @@ one, because it reports success while doing nothing.
   verifying, uploading to a draft, is safe to redo. Confirm the draft's contents
   before setting `draft=false`, and treat a published release as done.
 
-## Browser
+## Deploy
 
-- **The browser is a shell command, not a schema.** `ceraa browser <action>`
-  drives one detached headless Chromium, and the model reaches it through
-  `bash`. The eight `browser_*` entries cost 3,051 bytes of the cached
-  catalogue (35 tools at 28,410 bytes before, 27 at 25,359 after) and taught one
-  action per round trip; a command carries a whole flow in one call.
-- Actions: `open <url>` or `open --file <path>`, `snapshot`, `text [selector]`,
-  `html [selector]`, `click <@ref|selector>`, `type <@ref|selector> <text>
-  [--submit]`, `eval <js>`, `shot [path] [--full]`, `viewport [<WxH>]`,
-  `status`, `close`.
-- **Viewport flags are what make a phone capture one command.** `open <url>
-  --viewport 390x844 --mobile --dpr 2 --wait 2000` then `shot --full` renders
-  the mobile layout (390 CSS px, touch on, 780x1688 pixels). `--mobile` also
-  turns on touch emulation; `--desktop` resets the ratio to 1 unless `--dpr` is
-  given. The size is stored in the session, so a later `shot` keeps it.
-  Without these flags the model had to leave the CLI and drive Chromium by
-  hand: on Oct 22 2026 a single mobile screenshot cost 7 round trips, one
-  `--help`, one `rg` over the runtime directory, and a raw `LD_LIBRARY_PATH`
-  Chromium launch, because no flag existed.
-- **Full-page capture clips, it does not resize.** `shot --full` asks for the
-  content size and captures a clip with `captureBeyondViewport`, so the
-  emulated viewport survives the shot. rod's `Page.Screenshot(true, nil)`
-  rewrites the device metrics and then clears them, which would silently throw
-  away the phone size.
-- `shot` prints the pixel size, the byte size and the viewport, because that is
-  the only way to tell a phone capture from a desktop one. Send the file with
-  `send_media <path>`.
-- **State is a detached process, not process memory.** Every command is a fresh
-  process, so the browser is launched with `--remote-debugging-port` and recorded
-  in `<data>/browser/session.json`; the next command attaches to that port. The
-  page, cookies and scroll position persist, and a 30 minute idle timeout retires
-  a forgotten browser. `/json/version` is the liveness check, so a record left by
-  a crash is replaced rather than trusted.
-- **A snapshot numbers the controls, not the DOM.** `snapshot` tags visible
-  interactive elements with `data-ceraa-ref="N"` and prints `@N`, so `click @3`
-  survives a class rename. A ref belongs to one snapshot: after a navigation the
-  next `snapshot` renumbers it.
-- **The guards did not move.** `open` still runs `validateBrowserURL`, so `file:`
-  and `javascript:` are refused and `netguard` blocks this host's own network.
-  The local-file door is `--file`, resolved through `ResolvePath`. A refusal
-  prints the reason and exits non-zero.
-- The nine browser tools stay registered hidden, because sessions recorded before
-  the change still call them by name. Hidden means executable, so replay works
-  and neither shape is offered twice.
 - The prompt pins the binary as `/workspace/ceraa/runtime/bin/ceraa`: the runtime
   directory is not on the daemon's PATH and `/usr/local/bin` is not writable on
   this host.
@@ -400,10 +357,6 @@ one, because it reports success while doing nothing.
   replacement with a new pid, which is what happened at 09:39 on Oct 22 2026
   immediately after a `cp` over the running binary: the exec could not start the
   freshly truncated file. Deploy with `mv`, then restart, and the exec succeeds.
-- Covered by `harness/tool/browser_cli_test.go` for flag parsing, refs, the
-  usage list and the refusals, and by the live sequence `open`, `snapshot`,
-  `type @N`, `click @N`, `text <selector>`, `shot`, `close`.
-
 ## Search
 
 - **There is no index and no search tool.** `fts_search` and the whole
@@ -456,7 +409,7 @@ one, because it reports success while doing nothing.
 - **webfetch cannot see hydrated content.** React/Vue tables are empty in the
   HTML it receives (Immunefi's 158 programme rows are all client-rendered), so
   the table header is all you get. When the data is built in the browser, use
-  `ceraa browser open <url>` and `ceraa browser text`, not a bigger timeout.
+  `ocellus open <url>` and `ocellus text`, not a bigger timeout.
   The prompt says this; keep it to one clause, it is not worth a paragraph.
 
 ## Adding a tool

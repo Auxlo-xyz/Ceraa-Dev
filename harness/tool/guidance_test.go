@@ -59,12 +59,6 @@ func TestDescriptionsKeepBehaviourFacts(t *testing.T) {
 	reg := DefaultRegistryForUser("x")
 	for _, tool := range reg.All() {
 		switch tool.Name() {
-		case "browser":
-			// Which arguments belong to which action is the whole defence against
-			// the 0/14 misuse, and it lives only here.
-			if !strings.Contains(tool.Description(), "rejected") {
-				t.Error("browser description lost the rule that a mismatched argument is rejected")
-			}
 		case "question":
 			if !strings.Contains(tool.Description(), "buttons") {
 				t.Error("question description lost the fact that options become buttons")
