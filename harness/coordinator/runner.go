@@ -193,6 +193,11 @@ type Runner struct {
 	evaluation *evaluation.Store
 	cb         Callbacks
 
+	// memory scores each incoming user message against the compacted
+	// summaries and builds the related-memory block above it. Pointer so
+	// composite-literal constructions stay valid; nil is handled in Run.
+	memory *memoryMatcher
+
 	// identityOnce guards identity, which is resolved from the provider on first
 	// use and then held for the life of the run.
 	identityOnce sync.Once
@@ -560,7 +565,22 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + note.Body})
 	}
 	if user != "" {
-		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: user})
+		content := user
+		if !strings.HasPrefix(user, memoryNotePrefix) {
+			if r.memory == nil {
+				r.memory = newMemoryMatcher()
+			}
+			// The related-memory note rides inside the user message rather
+			// than beside it as an ephemeral turn: persisted content replays
+			// byte-identical on every later request, while an ephemeral turn
+			// above the newest user message would vanish from the projection
+			// on the next run and die the provider's cached prefix from that
+			// point on. Same trap the once-per-run memory tail documents.
+			if block := r.memory.blockFor(r.store.Dir(), user); block != "" {
+				content = block + "\n\n" + user
+			}
+		}
+		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: content})
 	}
 	runID := fmt.Sprintf("run_%d", time.Now().UnixNano())
 	now := time.Now()
