@@ -54,13 +54,35 @@ func ReadArchive(dir, sessionID string) (ArchiveFile, bool, error) {
 // The archive was written redacted, so reading it is no more exposing than
 // reading the session it summarises. What it is not is current: an entry is a
 // photograph of a conversation as it was, and the repo may have moved since.
+// archiveGuide names the sessions that do have archives when this one has
+// none of its own. A fresh session searching its own history dead-ends on
+// "nothing archived" unless it is told the archives exist elsewhere and how
+// to reach them, which is the difference between one failed call and a
+// corrected retry.
+func archiveGuide(dir, sessionID string) string {
+	ids, err := sessiondb.DocList("archive", dir)
+	if err != nil {
+		return ""
+	}
+	var others []string
+	for _, id := range ids {
+		if id != sessionID {
+			others = append(others, id)
+		}
+	}
+	if len(others) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" No archive here, but these sessions have one: %s. Pass session:\"all\" to search them all, or session:\"<id>\" to search or open one.", strings.Join(others, ", "))
+}
+
 func SearchArchive(dir, sessionID, pattern string) (string, error) {
 	archive, exists, err := ReadArchive(dir, sessionID)
 	if err != nil {
 		return "", err
 	}
 	if !exists || len(archive.Entries) == 0 {
-		return "No compactions archived for this session.", nil
+		return "No compactions archived for this session." + archiveGuide(dir, sessionID), nil
 	}
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
 	if err != nil {
@@ -122,7 +144,7 @@ func OpenArchive(dir, sessionID string, entry int) (string, error) {
 		return "", err
 	}
 	if !exists || len(archive.Entries) == 0 {
-		return "No compactions archived for this session.", nil
+		return "No compactions archived for this session." + archiveGuide(dir, sessionID), nil
 	}
 	if entry < 0 || entry >= len(archive.Entries) {
 		return "", fmt.Errorf("no entry %d: the archive holds %d", entry, len(archive.Entries))
