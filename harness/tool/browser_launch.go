@@ -63,7 +63,9 @@ func browserLaunchEnv() []string {
 	libs := browserLibraryPath()
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, entry := range os.Environ() {
-		if strings.HasPrefix(entry, "LD_LIBRARY_PATH=") {
+		if strings.HasPrefix(entry, "LD_LIBRARY_PATH=") || strings.HasPrefix(entry, "GODEBUG=") {
+			// GODEBUG too: a bot running under gctrace diagnostics must not
+			// pass that into browser helpers or any go child this layer spawns.
 			continue
 		}
 		env = append(env, entry)
