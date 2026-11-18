@@ -11,7 +11,7 @@ import (
 	"ceraa/harness/operation"
 )
 
-// The task tool delegates work to a child agent.
+// The subagent tool delegates work to a child agent.
 //
 // Three decisions here are cost decisions, and each was made against a
 // measurement rather than a preference.
@@ -107,7 +107,7 @@ type TaskTool struct {
 	// MaxConcurrent is the hard ceiling on live children.
 	MaxConcurrent int
 	// MaxDepth is how deep delegation may nest. Only 0 (no children) and 1 (one
-	// level) are meaningful here; the child has no task tool at all, so depth
+	// level) are meaningful here; the child has no subagent tool at all, so depth
 	// cannot exceed 1 in practice and this is a second line of defence.
 	MaxDepth int
 	// WallClock bounds one child regardless of what it is doing. Backgrounding
@@ -142,11 +142,11 @@ func (t *TaskTool) ensure() {
 	}
 }
 
-// NewTaskTool returns a task tool with no factory attached, so the registry can
+// NewTaskTool returns a subagent tool with no factory attached, so the registry can
 // hold it while the application decides whether subagents are available.
 func NewTaskTool() *TaskTool { return &TaskTool{MaxConcurrent: 5, MaxDepth: 1} }
 
-func (t *TaskTool) Name() string { return "task" }
+func (t *TaskTool) Name() string { return "subagent" }
 
 // Description states what the tool is. When to use it, how to brief a child, and
 // what to do with the result all live in the prompt's toolrules section, per
