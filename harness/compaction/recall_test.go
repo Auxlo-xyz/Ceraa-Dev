@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ceraa/harness/sessionstore"
 )
@@ -137,5 +138,64 @@ func TestOpenArchiveSaysWhenTheHeadWasDropped(t *testing.T) {
 	}
 	if !strings.Contains(out, "dropped for size") {
 		t.Errorf("a dropped head is not marked: %q", out)
+	}
+}
+
+func writeAllArchive(t *testing.T, dir, id string, entries ...ArchiveEntry) {
+	t.Helper()
+	raw, err := json.Marshal(ArchiveFile{SessionID: id, Entries: entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+archiveSuffix), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListArchivesNamesEveryStoredSession(t *testing.T) {
+	dir := t.TempDir()
+	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Summary: "old", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Summary: "new", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
+	out, err := ListArchives(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "tg-old: 1 entries") {
+		t.Errorf("the entry count is missing: %q", out)
+	}
+	if strings.Index(out, "tg-new") > strings.Index(out, "tg-old") {
+		t.Errorf("the newest session is not listed first: %q", out)
+	}
+}
+
+func TestListArchivesEmptyAndMissing(t *testing.T) {
+	empty := t.TempDir()
+	for _, dir := range []string{empty, filepath.Join(empty, "missing")} {
+		out, err := ListArchives(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out != "No compaction archives stored." {
+			t.Errorf("an empty archive set reports the wrong line: %q", out)
+		}
+	}
+}
+
+func TestSearchAllArchivesNamesItsSessions(t *testing.T) {
+	dir := t.TempDir()
+	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Summary: "## Objective\nFix the index.", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Summary: "## Errors & Fixes\nthe index is a map", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
+	out, err := SearchAllArchives(dir, "index")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "tg-old entry 0") || !strings.Contains(out, "tg-new entry 0") {
+		t.Errorf("the hits do not name their sessions: %q", out)
+	}
+	if strings.Index(out, "tg-new") > strings.Index(out, "tg-old") {
+		t.Errorf("the newest session is not searched first: %q", out)
+	}
+	if out2, err := SearchAllArchives(dir, "nowhere-at-all"); err != nil || out2 != "No match in any archived session." {
+		t.Errorf("a miss reports the wrong line: %q, %v", out2, err)
 	}
 }
