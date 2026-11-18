@@ -70,8 +70,6 @@ func primaryToolArg(tool string) (string, bool) {
 		return "path", true
 	case "webfetch":
 		return "url", false
-	case "browser":
-		return "action", false
 	// glob, ls and grep are no longer registered, but stored sessions still
 	// contain calls to them, and this renders history as well as live prompts.
 	case "glob", "ls":

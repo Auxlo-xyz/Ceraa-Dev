@@ -2712,7 +2712,7 @@ func (r *Runner) instructionTrigger(sess *sessionstore.Session, result operation
 // operation-side one, so both appear at this call site depending on the path.
 func perToolResultBudget(specType string) int {
 	switch specType {
-	case "bash", "shell", "browser":
+	case "bash", "shell":
 		return 4000
 	}
 	return 0
