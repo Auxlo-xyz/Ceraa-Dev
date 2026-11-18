@@ -1725,12 +1725,52 @@ func parseToolActivity(value string) (toolActivity, bool) {
 // Nothing is dropped. The old six-line window existed because the lines were
 // bullets sharing one paragraph, and a window over a list that grows for twenty
 // minutes reads as the run forgetting what it did.
+// ocellusInvocation reports whether a shell tool's command is an ocellus
+// browser call. The browser lives in the standalone ocellus CLI and is driven
+// through bash, so a command like "ocellus open https://example.com" renders
+// as the invocation itself ("ocellus open" bold, the rest plain) rather than
+// as a generic shell command.
+func ocellusInvocation(tool, command string) (label, rest string, ok bool) {
+	if tool != "bash" && tool != "run_command_with_secret" {
+		return "", "", false
+	}
+	fields := strings.Fields(command)
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "ocellus") || !ocellusActions[strings.ToLower(fields[1])] {
+		return "", "", false
+	}
+	return "ocellus " + strings.ToLower(fields[1]), strings.Join(fields[2:], " "), true
+}
+
+// ocellusActions is the action surface of the ocellus CLI; only these second
+// words mark a shell command as an ocellus call.
+var ocellusActions = map[string]bool{
+	"open": true, "snapshot": true, "text": true, "html": true, "click": true,
+	"type": true, "eval": true, "shot": true, "viewport": true,
+	"status": true, "close": true, "version": true,
+}
+
 func formatToolActivity(tools []toolActivity) string {
 	lines := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		name := tool.name
 		if name == "" {
 			name = tool.label
+		}
+		// ocellus rides the shell tool, so a browser call renders as the
+		// invocation itself: "ocellus open" bold, the rest plain text.
+		if label, rest, ok := ocellusInvocation(name, tool.detail); ok {
+			line := "<b>" + label + "</b>"
+			if rest != "" {
+				line += " " + rest
+			}
+			if tool.counts != "" {
+				line += " " + tool.counts
+			}
+			if tool.elapsed != "" {
+				line += " · 🕐 " + tool.elapsed
+			}
+			lines = append(lines, line)
+			continue
 		}
 		// Underscores read as code, not language: send_media renders as send
 		// media. The icon and the bolding key off the raw name, so only the
