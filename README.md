@@ -12,7 +12,7 @@ From a release binary (recommended):
 curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
 ```
 
-This picks your platform, verifies the checksum, and installs `ceraa`. Then:
+This picks your platform, verifies the checksum, and installs `ceraa` alongside its two companion CLIs, `ocellus` for browsing and `anomis` for the security set. Then:
 
 ```bash
 ceraa setup     # Telegram bot token, then provider/model in Telegram onboarding
