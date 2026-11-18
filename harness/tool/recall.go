@@ -51,13 +51,18 @@ func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, erro
 	if strings.TrimSpace(regex) == "" && entry == nil && strings.TrimSpace(session) != "all" {
 		return operation.Spec{}, fmt.Errorf("pass regex to search or entry to open")
 	}
-	if entry != nil && strings.TrimSpace(session) == "all" {
-		return operation.Spec{}, fmt.Errorf("entry needs one session: pass a session id or search with regex")
+	// entry + session "all" only works as a search: opening entry N needs one
+	// archive to count entries in, but a regex names what to look for across
+	// all of them, so the pattern wins and the entry number rides along
+	// harmlessly instead of refusing the call the model just made.
+	if entry != nil && strings.TrimSpace(session) == "all" && strings.TrimSpace(regex) == "" {
+		return operation.Spec{}, fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all archives with regex")
 	}
 	specArgs := map[string]any{"session": session}
 	if entry != nil {
 		specArgs["entry"] = *entry
-	} else {
+	}
+	if strings.TrimSpace(regex) != "" {
 		specArgs["regex"] = regex
 	}
 	return operation.Spec{Type: "recall", Args: specArgs}, nil
@@ -73,14 +78,14 @@ func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
 		session = "default"
 	}
 	if session == "all" {
-		if raw, ok := spec.Args["entry"]; ok && raw != nil {
-			return "", fmt.Errorf("entry needs one session: pass a session id or search with regex")
-		}
 		regex, _ := spec.Args["regex"].(string)
-		if strings.TrimSpace(regex) == "" {
-			return compaction.ListArchives(dir)
+		if strings.TrimSpace(regex) != "" {
+			return compaction.SearchAllArchives(dir, regex)
 		}
-		return compaction.SearchAllArchives(dir, regex)
+		if raw, ok := spec.Args["entry"]; ok && raw != nil {
+			return "", fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all archives with regex")
+		}
+		return compaction.ListArchives(dir)
 	}
 	if raw, ok := spec.Args["entry"]; ok && raw != nil {
 		var entry int
