@@ -147,7 +147,6 @@ Environment variables override `ceraa.json` and `~/.config/ceraa/config.json`.
 | `CERAA_MODEL_CATALOG_REFRESH_HOURS` | `24` | Maximum catalog age before refresh |
 | `read` | tool | Reads a file or lists a directory, and attaches an image file to the model natively, using the active provider's own multimodal support: the image itself, not a transcription of it. Works on any vision-capable model; a model that rejects media is recorded in `~/.config/ceraa/media-support.json` and not asked again. |
 | `send_media` | tool | Sends a file the agent produced to the user on Telegram. Telegram only, since it needs a destination. Holds no token or chat id: the model names a file and the configured account decides where it goes. |
-| `browser` | tool | Drives a real headless Chromium via go-rod: `open`, `screenshot`, `text`, `html`, `click`, `type`, `eval`, `status`, `close`. Chromium is downloaded once into `~/.config/ceraa/browser`. Not gated by approval prompts. |
 | `llm.reasoning` | *(provider default)* | Thinking level: `off`, `minimal`, `low`, `medium`, `high`, `max`. Clamped to what the model supports. Gemini 3 uses `thinkingLevel`; Gemini 2.5 uses `thinkingBudget` |
 | `CERAA_TITLE_API_URL` | `https://generativelanguage.googleapis.com/v1beta` | Gemini native endpoint used for automatic session titles |
 | `CERAA_TITLE_API_KEY` | none | Gemini key for session titles; `GEMINI_API_KEY` is also accepted |
@@ -551,7 +550,7 @@ The runner persists the system/setup prefix, conversation, assistant tool calls,
 
 ## Tool behavior
 
-The default registry includes shell, read, write, view image, browser, web fetch, web search, question, todo, and goal tools. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
+The default registry includes shell, read, write, view image, web fetch, web search, question, todo, and goal tools. The built-in browser was removed; browsing lives in the standalone ocellus CLI. Glob, grep and ls were removed because shell already covers them, and the catalog tools went unused; removing them cut the tool schema from about 1,400 tokens to 1,225 per request. Skill-proposal tools are exposed only when the request contains a relevant intent, keeping the normal request schema small.
 
 Large tool results are written to a file and replaced in the model context with a short path/size/tail summary. Web-search context limits are enforced. Snapshot, todo, permission, and operation state remain durable across restarts.
 
