@@ -171,6 +171,63 @@ case "$selfup" in
     ;;
 esac
 
+# Companions. Browsing lives in the standalone ocellus CLI (the inbuilt
+# browser was removed) and the security set lives in the anomis CLI, so a
+# ceraa install pulls both alongside. Each comes from its own latest release,
+# checksum-verified the same way; a leg that cannot resolve (no release yet,
+# no build for this platform) warns and leaves the ceraa install standing.
+companion() { # name repo note
+  name="$1"
+  repo="$2"
+  note="$3"
+  if [ "$os/$arch" != "linux/amd64" ]; then
+    info "skipping $name: it ships linux/amd64 builds only (this platform is $os/$arch)"
+    return 0
+  fi
+  api_repo="$(printf '%s' "$repo" | sed 's|/|%2F|g')"
+  cver="$(curl -fsSL "https://gitlab.com/api/v4/projects/$api_repo/releases" | grep -o '"tag_name":"[^"]*"' | sed 's/"tag_name":"\(.*\)"/\1/' | awk '
+    {
+      v = $0; sub(/^v/, "", v)
+      split(v, a, ".")
+      k = (a[1] + 0) * 1000000 + (a[2] + 0) * 1000 + (a[3] + 0)
+      if (k > bestk) { bestk = k; best = "v" v }
+    }
+    END { print best }')" || {
+    info "skipping $name: could not read its release list from gitlab"
+    return 0
+  }
+  if [ -z "$cver" ]; then
+    info "skipping $name: no release published yet"
+    return 0
+  fi
+  # The dist branches name their files with the version: ocellus-0.1.1-linux-amd64.
+  cas="$name-${cver#v}-$os-$arch"
+  curl -fsSL -o "$tmp/$cas" "https://gitlab.com/$repo/-/raw/dist-$cver/$cas" || {
+    info "skipping $name: could not download $cas from its dist-$cver branch"
+    return 0
+  }
+  curl -fsSL -o "$tmp/$cas.sum" "https://gitlab.com/$repo/-/raw/dist-$cver/SHA256SUMS" || {
+    info "skipping $name: could not download its SHA256SUMS"
+    return 0
+  }
+  cwant="$(awk -v f="$cas" '$2==f{print $1}' "$tmp/$cas.sum")"
+  cgot="$(sha256sum "$tmp/$cas" | awk '{print $1}')"
+  if [ "$cwant" != "$cgot" ]; then
+    info "skipping $name: checksum mismatch, do not trust the download"
+    return 0
+  fi
+  chmod 0755 "$tmp/$cas"
+  if ! mv "$tmp/$cas" "$INSTALL_DIR/$name"; then
+    info "skipping $name: could not write $INSTALL_DIR/$name"
+    return 0
+  fi
+  info "installed $INSTALL_DIR/$name ($cver)"
+  info "$note"
+}
+
+companion ocellus "emperormk01/ocellus" "first \`ocellus open\` downloads its own chrome build (~615 MB) to ~/.config/ocellus/browser"
+companion anomis "emperormk01/anomis" "anomis keeps its state under ~/.config/anomis"
+
 # The prompt is compiled into the binary and cannot be overridden at runtime.
 
 case ":$PATH:" in
