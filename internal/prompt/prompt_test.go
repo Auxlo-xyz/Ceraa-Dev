@@ -44,7 +44,7 @@ func TestLoadIgnoresStaleDiskPrompt(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(previous) })
 
 	got := load()
-	if got == "stale prompt" || !strings.Contains(got, "You are Ceraa") {
+	if got == "stale prompt" || !strings.Contains(got, "Your fixed name is Ceraa") {
 		t.Errorf("load() used the stale disk prompt: %q", got)
 	}
 }
@@ -53,7 +53,7 @@ func TestSystemIsNotTheFallback(t *testing.T) {
 	if System == degraded {
 		t.Fatal("System uses the minimal fallback despite the embedded prompt")
 	}
-	if !strings.Contains(System, "You are Ceraa") {
+	if !strings.Contains(System, "Your fixed name is Ceraa") {
 		t.Errorf("System does not look like the embedded prompt: %.80q", System)
 	}
 }
