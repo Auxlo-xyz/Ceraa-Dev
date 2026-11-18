@@ -153,3 +153,52 @@ func TestWebFetchUsesTheTitleWhenThereIsNoHeading(t *testing.T) {
 		t.Errorf("title was not used as the heading: %q", got)
 	}
 }
+
+// TestWebFetchRendersMislabeledHTML pins the body-over-header rule: a page
+// served under a wrong or missing content-type once passed through
+// unconverted at 177 kb of raw markup, so an HTML-looking body renders even
+// when the header does not call it html. A genuinely non-html body under the
+// same header must still pass through untouched.
+func TestWebFetchRendersMislabeledHTML(t *testing.T) {
+	body := "<!DOCTYPE html><html><head><title>t</title></head><body><h1>Hello</h1><p>World</p></body></html>"
+	out, err := convert(body, "https://example.com/", "text/plain", "markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "<!DOCTYPE") || strings.Contains(out, "<h1>") {
+		t.Fatalf("an html-looking body must render whatever the header says: %q", out)
+	}
+	if !strings.Contains(out, "Hello") || !strings.Contains(out, "World") {
+		t.Fatalf("text should survive rendering: %q", out)
+	}
+
+	plain := "just some plain text, no markup"
+	out, err = convert(plain, "https://example.com/", "text/plain", "markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != plain {
+		t.Fatalf("a non-html body passes through unchanged: %q", out)
+	}
+}
+
+// TestWebFetchCacheStubsRepeat pins the page cache: a url this session has
+// fetched returns a stub naming the refresh escape, another session sees
+// nothing, and another url misses.
+func TestWebFetchCacheStubsRepeat(t *testing.T) {
+	w := &WebFetchTool{}
+	if _, ok := fetchCacheLookup(w.currentScope(), "https://example.com/"); ok {
+		t.Fatal("empty cache must miss")
+	}
+	fetchCacheStore(w.currentScope(), "https://example.com/", "page body")
+	stub, ok := fetchCacheLookup(w.currentScope(), "https://example.com/")
+	if !ok || !strings.Contains(stub, "cached") || !strings.Contains(stub, "refresh") {
+		t.Fatalf("a repeat within the ttl should stub: %q ok=%v", stub, ok)
+	}
+	if _, ok := fetchCacheLookup("another-session", "https://example.com/"); ok {
+		t.Fatal("another session must not see this session's stub")
+	}
+	if _, ok := fetchCacheLookup(w.currentScope(), "https://other.com/"); ok {
+		t.Fatal("another url must miss")
+	}
+}
