@@ -31,8 +31,9 @@ func readDedupOp(path string, stateKey string, args map[string]any) Operation {
 }
 
 // TestReadUnchangedFileDeduplicates pins the whole loop: first read serves
-// content, a repeat of the same range serves a stub, a new range reads, and
-// a changed file reads in full again.
+// content, a repeat of the same range serves a stub, a range inside an
+// already-served full read is subsumed, and a changed file reads in full
+// again.
 func TestReadUnchangedFileDeduplicates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "note.txt")
 	if err := os.WriteFile(path, []byte("alpha\nbeta\ngamma\n"), 0o644); err != nil {
@@ -57,8 +58,11 @@ func TestReadUnchangedFileDeduplicates(t *testing.T) {
 	}
 
 	third := readDedupResult(t, manager, readDedupOp(path, "s1", map[string]any{"offset": 2, "limit": 1}))
-	if third.Status != StatusCompleted || !strings.Contains(third.Output, "beta") {
-		t.Fatalf("a new range still reads: %v %q", third.Status, third.Output)
+	if third.Status != StatusCompleted || !strings.Contains(third.Output, "unchanged") || strings.Contains(third.Output, "beta") {
+		t.Fatalf("a range inside an already-served full read is subsumed: %v %q", third.Status, third.Output)
+	}
+	if !strings.Contains(third.Output, "full read") {
+		t.Fatalf("a subsumed range should say the whole file was served: %q", third.Output)
 	}
 
 	fourth := readDedupResult(t, manager, readDedupOp(path, "s1", map[string]any{"offset": 2, "limit": 1}))
@@ -89,5 +93,32 @@ func TestReadDedupIsPerSession(t *testing.T) {
 	other := readDedupResult(t, manager, readDedupOp(path, "session-b", nil))
 	if other.Status != StatusCompleted || !strings.Contains(other.Output, "one") || strings.Contains(other.Output, "unchanged") {
 		t.Fatalf("another session reads content, not a stub: %v %q", other.Status, other.Output)
+	}
+}
+
+// TestReadDedupServesRangeBeforeFullRead keeps the other half of subsumption
+// honest: a range of a file nothing has served yet still reads content, and
+// the full read that follows still reads, so subsumption only ever trims
+// repeats, never first looks.
+func TestReadDedupServesRangeBeforeFullRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(path, []byte("alpha\nbeta\ngamma\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manager := &LocalManager{results: make(chan ResultEvent, 4), cancels: map[string]cancelEntry{}}
+
+	first := readDedupResult(t, manager, readDedupOp(path, "s1", map[string]any{"offset": 2, "limit": 1}))
+	if first.Status != StatusCompleted || !strings.Contains(first.Output, "beta") {
+		t.Fatalf("a range of an unserved file reads: %v %q", first.Status, first.Output)
+	}
+
+	second := readDedupResult(t, manager, readDedupOp(path, "s1", nil))
+	if second.Status != StatusCompleted || !strings.Contains(second.Output, "alpha") {
+		t.Fatalf("a full read after a partial one still reads: %v %q", second.Status, second.Output)
+	}
+
+	third := readDedupResult(t, manager, readDedupOp(path, "s1", map[string]any{"offset": 1, "limit": 1}))
+	if third.Status != StatusCompleted || !strings.Contains(third.Output, "unchanged") || strings.Contains(third.Output, "alpha") {
+		t.Fatalf("a range after a full read is subsumed: %v %q", third.Status, third.Output)
 	}
 }
