@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"ceraa/harness/netguard"
@@ -125,11 +126,32 @@ func fetchFxTwitter(ctx context.Context, client *http.Client, pageURL string) st
 }
 
 // WebFetchTool fetches content from HTTP/HTTPS URLs and returns text or markdown.
-type WebFetchTool struct{}
+type WebFetchTool struct {
+	// scope is the session this instance last served; it keys the page cache
+	// so one session's repeat fetch can never claim another session's fetch.
+	// Guarded, because the runner sets it while calls may be in flight.
+	mu    sync.Mutex
+	scope string
+}
+
+// SetSessionScope tells the tool which session its calls belong to. Tools are
+// constructed without one and the runner knows it, so the runner hands it
+// over on the way to its first dispatch.
+func (w *WebFetchTool) SetSessionScope(sessionID string) {
+	w.mu.Lock()
+	w.scope = sessionID
+	w.mu.Unlock()
+}
+
+func (w *WebFetchTool) currentScope() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.scope
+}
 
 func (w *WebFetchTool) Name() string { return "webfetch" }
 func (w *WebFetchTool) Description() string {
-	return "Fetch content from an HTTP or HTTPS URL and return it as text or markdown. Markdown is the default."
+	return "Fetch content from an HTTP or HTTPS URL and return it as text or markdown. Markdown is the default. A URL fetched recently in this session returns a short cached note unless refresh is set."
 }
 
 func (w *WebFetchTool) Schema() map[string]any {
@@ -139,6 +161,7 @@ func (w *WebFetchTool) Schema() map[string]any {
 			"url":     map[string]any{"type": "string", "description": "The HTTP or HTTPS URL to fetch content from"},
 			"format":  map[string]any{"type": "string", "enum": []string{"text", "markdown", "html"}, "description": "Output format; defaults to markdown."},
 			"timeout": map[string]any{"type": "integer", "description": fmt.Sprintf("Optional timeout in seconds (maximum: %d)", maxTimeoutSecs)},
+			"refresh": map[string]any{"type": "boolean", "description": "Set true to bypass the session page cache and fetch a fresh copy"},
 		},
 		"required": []string{"url"},
 	}
@@ -157,10 +180,15 @@ func (w *WebFetchTool) Translate(args map[string]any) (operation.Spec, error) {
 	if t, ok := args["timeout"].(float64); ok && t > 0 && t <= maxTimeoutSecs {
 		timeout = int(t)
 	}
+	refresh := false
+	if r, ok := args["refresh"].(bool); ok {
+		refresh = r
+	}
 	return operation.Spec{Type: "webfetch", Args: map[string]any{
 		"url":     url,
 		"format":  format,
 		"timeout": timeout,
+		"refresh": refresh,
 	}}, nil
 }
 
@@ -176,9 +204,20 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 	url, _ := spec.Args["url"].(string)
 	format, _ := spec.Args["format"].(string)
 	timeout, _ := spec.Args["timeout"].(int)
+	refresh, _ := spec.Args["refresh"].(bool)
 
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		return "", fmt.Errorf("URL must use http:// or https://")
+	}
+	// A page fetched recently in this session returns a note instead of the
+	// page again. One measured session fetched the same page four times across
+	// runs, each fetch paying full bytes for text the model already had; the
+	// cache key carries the session, so the note is only ever about a fetch
+	// this session's model actually made, and refresh bypasses it outright.
+	if !refresh && url != "" {
+		if stub, ok := fetchCacheLookup(w.currentScope(), url); ok {
+			return stub, nil
+		}
 	}
 	// Refused here so the model gets a message naming the address rather than a
 	// connection error. netguard.Transport enforces it again at connect time,
@@ -259,7 +298,75 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 	if fx := fetchFxTwitter(ctx, client, url); fx != "" {
 		out += "\n\n---\n\n" + fx
 	}
+	fetchCacheStore(w.currentScope(), url, out)
 	return out, nil
+}
+
+const (
+	// fetchCacheTTL bounds how long a served page stands in for a refetch.
+	// The stub carries the copy's age, so a model that needs fresher content
+	// knows the cached note is about old bytes and can pass refresh.
+	fetchCacheTTL = 30 * time.Minute
+	// fetchCacheMaxURLs caps the urls one session's cache remembers. Overflow
+	// drops the whole map rather than half-keeping it: losing dedup for a
+	// while is cheap, serving a stale page would not be.
+	fetchCacheMaxURLs = 512
+)
+
+type fetchCacheEntry struct {
+	output    string
+	fetchedAt time.Time
+}
+
+// fetchCache is package-level because tool registries are rebuilt more often
+// than sessions change: a fresh registry per run would drop a tool-attached
+// cache exactly between the runs whose repeat fetches it exists to absorb.
+var fetchCache = struct {
+	sync.Mutex
+	byScope map[string]map[string]fetchCacheEntry
+}{byScope: make(map[string]map[string]fetchCacheEntry)}
+
+func fetchCacheLookup(scope, pageURL string) (string, bool) {
+	fetchCache.Lock()
+	defer fetchCache.Unlock()
+	entry, ok := fetchCache.byScope[scope][pageURL]
+	if !ok || time.Since(entry.fetchedAt) > fetchCacheTTL {
+		return "", false
+	}
+	age := time.Since(entry.fetchedAt).Round(time.Second)
+	return fmt.Sprintf("cached: %s was fetched %s ago in this session (%d chars); no refetch. Pass \"refresh\": true to fetch a fresh copy.", pageURL, age, len(entry.output)), true
+}
+
+func fetchCacheStore(scope, pageURL, output string) {
+	if output == "" {
+		return
+	}
+	fetchCache.Lock()
+	defer fetchCache.Unlock()
+	byURL := fetchCache.byScope[scope]
+	if byURL == nil {
+		if len(fetchCache.byScope) >= fetchCacheMaxURLs {
+			fetchCache.byScope = make(map[string]map[string]fetchCacheEntry)
+		}
+		byURL = make(map[string]fetchCacheEntry)
+		fetchCache.byScope[scope] = byURL
+	}
+	if len(byURL) >= fetchCacheMaxURLs {
+		byURL = make(map[string]fetchCacheEntry)
+		fetchCache.byScope[scope] = byURL
+	}
+	byURL[pageURL] = fetchCacheEntry{output: output, fetchedAt: time.Now()}
+}
+
+// looksLikeHTML reports whether a body is HTML whatever its content-type
+// header says. Servers that omit or mislabel the header are common enough,
+// and one mislabeled page once passed through unconverted at 177 kb of raw
+// markup into a session's context. The body outranks the header: converting
+// an HTML-looking body can only shrink it.
+func looksLikeHTML(content string) bool {
+	trimmed := strings.TrimLeft(content, "\ufeff \t\r\n")
+	lower := strings.ToLower(trimmed)
+	return strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html")
 }
 
 func getMime(ct string) string {
@@ -288,7 +395,7 @@ func isTextualMime(mime string) bool {
 // code, and text means the same flow with the syntax removed.
 func convert(content, pageURL, contentType, format string) (string, error) {
 	mime := getMime(contentType)
-	if !strings.Contains(mime, "text/html") && !strings.Contains(mime, "xhtml") {
+	if !strings.Contains(mime, "text/html") && !strings.Contains(mime, "xhtml") && !looksLikeHTML(content) {
 		return content, nil
 	}
 	switch format {

@@ -53,13 +53,31 @@ func newReadSeenCache() *readSeenCache {
 // unchanged reports whether stateKey has already been served rangeKey of path
 // and the file still carries the same mtime and size as when it was served.
 func (c *readSeenCache) unchanged(stateKey, path string, info os.FileInfo, rangeKey string) bool {
+	_, hit := c.stubFor(stateKey, path, info, rangeKey, readRange{}, false)
+	return hit
+}
+
+// stubFor reports whether this read is already served and, when it is, the
+// one-line stub to return.
+//
+// A whole-file read subsumes every later range of the same unchanged file: a
+// model asking for lines 1-120 of a file it read whole still has those lines,
+// and a real session paid a second full read for exactly that, reading lib.mjs
+// whole in one run then re-reading 1-120 in the next. whole shapes the
+// wording, because "your previous read of that range" would be false when the
+// earlier read covered the whole file.
+func (c *readSeenCache) stubFor(stateKey, path string, info os.FileInfo, rangeKey string, ranged readRange, hasRange bool) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.entries[stateKey][path]
 	if entry == nil || !entry.modTime.Equal(info.ModTime()) || entry.size != info.Size() {
-		return false
+		return "", false
 	}
-	return entry.served[rangeKey]
+	whole := entry.served[readSeenWholeKey]
+	if !whole && !entry.served[rangeKey] {
+		return "", false
+	}
+	return readSeenStubText(path, ranged, hasRange, whole), true
 }
 
 // record notes that rangeKey of path was served, replacing any memory of an
@@ -84,10 +102,11 @@ func (c *readSeenCache) record(stateKey, path string, info os.FileInfo, rangeKey
 	entry.served[rangeKey] = true
 }
 
-// readSeenStubText is the one line a deduplicated read returns.
-func readSeenStubText(path string, ranged readRange, hasRange bool) string {
+// readSeenStubText is the one line a deduplicated read returns. wholeServed
+// says the earlier read covered the whole file, which subsumes any range.
+func readSeenStubText(path string, ranged readRange, hasRange, wholeServed bool) string {
 	base := filepath.Base(path)
-	if hasRange {
+	if hasRange && !wholeServed {
 		until := fmt.Sprintf("limit %d", ranged.Limit)
 		if ranged.Limit == 0 {
 			until = "to the end"
