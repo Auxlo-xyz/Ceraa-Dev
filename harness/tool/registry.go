@@ -553,12 +553,27 @@ func ResolvePathFrom(base, p string) (string, error) {
 	return filepath.Join(root, p), nil
 }
 
+// sanitizedEnv drops GODEBUG from the inherited environment: a bot running
+// under GODEBUG=gctrace=1 must not pass that into child shells, where every
+// Go binary they launch then prints gc traces into tool output.
+func sanitizedEnv() []string {
+	env := os.Environ()
+	kept := env[:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "GODEBUG=") {
+			kept = append(kept, kv)
+		}
+	}
+	return kept
+}
+
 // RunBash executes a command for fallback cases.
 func RunBash(command, workDir string, timeoutSec int) (string, error) {
 	if timeoutSec <= 0 {
 		timeoutSec = 60
 	}
 	cmd := exec.Command("bash", "-c", command)
+	cmd.Env = sanitizedEnv()
 	if workDir != "" {
 		cmd.Dir = workDir
 	}

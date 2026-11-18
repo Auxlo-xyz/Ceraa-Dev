@@ -530,10 +530,12 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			if hasRange {
 				rangeKey = fmt.Sprintf("%d+%d", ranged.Offset, ranged.Limit)
 			}
-			if statErr == nil && m.seenReads().unchanged(op.StateKey, p, info, rangeKey) {
-				result.Output = readSeenStubText(p, ranged, hasRange)
-				result.Status = StatusCompleted
-				break
+			if statErr == nil {
+				if stub, hit := m.seenReads().stubFor(op.StateKey, p, info, rangeKey, ranged, hasRange); hit {
+					result.Output = stub
+					result.Status = StatusCompleted
+					break
+				}
 			}
 			if hasRange {
 				executeRangedRead(p, ranged.Offset, ranged.Limit, &result)

@@ -389,6 +389,17 @@ func New(cfg RunnerConfig, store *sessionstore.Store, reg *tool.Registry) *Runne
 		opMgr = operation.NewWithBuffer(&toolRunner{reg: reg}, 4096)
 	}
 	opMgr.SetConcurrencyLimit(cfg.MaxConcurrentTools)
+	// The webfetch page cache keys by session, so the tool needs to know which
+	// session its calls serve. The registry can be rebuilt per run, which is
+	// why the cache itself is package-level: a per-run rebuild would drop an
+	// instance cache between exactly the runs whose repeat fetches it absorbs.
+	if reg != nil {
+		if wt, ok := reg.Get("webfetch"); ok {
+			if setter, ok := wt.(interface{ SetSessionScope(string) }); ok {
+				setter.SetSessionScope(cfg.SessionID)
+			}
+		}
+	}
 	catalog := llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, cfg.ModelCatalogRefresh)
 	r := &Runner{cfg: cfg, store: store, reg: reg, opMgr: opMgr, catalog: catalog, evaluation: cfg.EvaluationStore, cb: cfg.Callbacks}
 	// The instruction source is built here, once, at the one place that knows a
@@ -2753,7 +2764,7 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string) strin
 	path := filepath.Join(dir, runID, r.safeResultName(operationID)+".txt")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
 		if err := os.WriteFile(path, []byte(output), 0o600); err == nil {
-			trimmed := r.boundedView(output, limit, offloadNotice(path, len(output)))
+			trimmed := r.boundedView(output, limit, r.offloadNoticeWithPaging(path, output, limit))
 			recordToolOutput(len(output), len(trimmed))
 			return trimmed
 		}
@@ -2965,6 +2976,21 @@ func offloadNotice(path string, size int) string {
 	return fmt.Sprintf(
 		"Large tool output saved to %s (%d bytes). It is greppable from bash, and you can read any part of it from that path; re-reading the source will only return this notice again.",
 		path, size)
+}
+
+// offloadNoticeWithPaging extends the offload notice with the one pointer a
+// trimmed result needs to continue cheaply: the line the head ends on, so a
+// model that wants the cut middle asks the read tool for exactly that offset
+// instead of re-reading the file from the top. A real session re-read its own
+// truncated output through the read tool, paying a second full round trip for
+// bytes the notice could have pointed at.
+func (r *Runner) offloadNoticeWithPaging(path, output string, limit int) string {
+	notice := offloadNotice(path, len(output))
+	headLines := countLines(headWindow(output, limit))
+	if headLines > 0 {
+		notice += fmt.Sprintf(" The head below ends at line %d; to see the cut middle, ask the read tool for %s from offset %d.", headLines, path, headLines+1)
+	}
+	return notice
 }
 
 func tailWindow(output string, limit int) string {
