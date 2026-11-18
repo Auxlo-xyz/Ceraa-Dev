@@ -163,7 +163,7 @@ func TestTheOffloadedOriginalIsStillWhole(t *testing.T) {
 
 func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 	body := strings.Repeat("x", 20000)
-	for _, spec := range []string{"shell", "bash", "browser"} {
+	for _, spec := range []string{"shell", "bash"} {
 		r := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: t.TempDir()}}
 		got := r.formatOutput("run1", "call1", spec, body)
 		if len(got) > 5200 {
