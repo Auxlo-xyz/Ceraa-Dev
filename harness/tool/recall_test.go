@@ -96,3 +96,41 @@ func TestRecallArchiveRunFallsBackToTheCallingSession(t *testing.T) {
 		t.Errorf("the injected session was not used: %q", out)
 	}
 }
+
+func TestRecallArchiveAllSessionsListAndSearch(t *testing.T) {
+	tool := &RecallArchiveTool{}
+	if _, err := tool.Translate(map[string]any{"session": "all"}); err != nil {
+		t.Errorf("the all-session list mode was refused: %v", err)
+	}
+	if _, err := tool.Translate(map[string]any{"session": "all", "entry": 0}); err == nil {
+		t.Error("an entry across all sessions was accepted")
+	}
+	dir := t.TempDir()
+	writeTestArchive(t, dir, "tg-1")
+	writeTestArchive(t, dir, "tg-2")
+	spec, err := tool.Translate(map[string]any{"session": "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Args["archive_dir"] = dir
+	spec.Args["session_id"] = "tg-1"
+	out, err := tool.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "tg-1") || !strings.Contains(out, "tg-2") {
+		t.Errorf("the list is missing sessions: %q", out)
+	}
+	spec, err = tool.Translate(map[string]any{"session": "all", "regex": "index"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Args["archive_dir"] = dir
+	out, err = tool.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "tg-1 entry 0") {
+		t.Errorf("the all-sessions search does not name sessions: %q", out)
+	}
+}

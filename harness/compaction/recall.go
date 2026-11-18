@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -182,4 +183,125 @@ func truncateRecallLine(line string) string {
 		return trimmed[:i] + "..."
 	}
 	return trimmed[:max] + "..."
+}
+
+// archiveSuffix separates a session id from its archive sidecar file name.
+const archiveSuffix = ".compacted.json"
+
+// archiveDay renders an entry's day, with a fallback for an entry written
+// without a timestamp.
+func archiveDay(at time.Time) string {
+	if at.IsZero() {
+		return "unknown date"
+	}
+	return at.Format(time.DateOnly)
+}
+
+// archivedSessions loads every archive in dir that holds entries, newest
+// activity first. A missing or unreadable directory is an empty list, not an
+// error, so a fresh install lists nothing rather than failing recall.
+func archivedSessions(dir string) []ArchiveFile {
+	listing, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	type dated struct {
+		archive ArchiveFile
+		at      time.Time
+	}
+	var found []dated
+	for _, item := range listing {
+		name := item.Name()
+		if item.IsDir() || !strings.HasSuffix(name, archiveSuffix) {
+			continue
+		}
+		id := strings.TrimSuffix(name, archiveSuffix)
+		archive, exists, err := ReadArchive(dir, id)
+		if err != nil || !exists || len(archive.Entries) == 0 {
+			continue
+		}
+		found = append(found, dated{archive: archive, at: archive.Entries[len(archive.Entries)-1].At})
+	}
+	sort.Slice(found, func(i, j int) bool {
+		if !found[i].at.Equal(found[j].at) {
+			return found[i].at.After(found[j].at)
+		}
+		return found[i].archive.SessionID < found[j].archive.SessionID
+	})
+	out := make([]ArchiveFile, 0, len(found))
+	for _, d := range found {
+		out = append(out, d.archive)
+	}
+	return out
+}
+
+// ListArchives names every session with a stored compaction archive, newest
+// activity first. Session ids are otherwise invisible to the agent, so this
+// is the way it finds which archives recall can open.
+func ListArchives(dir string) (string, error) {
+	var b strings.Builder
+	for _, archive := range archivedSessions(dir) {
+		fmt.Fprintf(&b, "%s: %d entries, %s to %s\n",
+			archive.SessionID, len(archive.Entries),
+			archiveDay(archive.Entries[0].At), archiveDay(archive.Entries[len(archive.Entries)-1].At))
+	}
+	if b.Len() == 0 {
+		return "No compaction archives stored.", nil
+	}
+	return strings.TrimSpace(b.String()), nil
+}
+
+// SearchAllArchives searches every archived session, newest session first.
+// Each hit names its session so OpenArchive can be aimed at it with the
+// session argument. The hit cap is shared across sessions, so a wall of hits
+// in one old session cannot starve the rest.
+func SearchAllArchives(dir, pattern string) (string, error) {
+	expr, err := regexp.Compile("(?i:" + pattern + ")")
+	if err != nil {
+		return "", fmt.Errorf("bad pattern %q: %v", pattern, err)
+	}
+	var b strings.Builder
+	hits := 0
+	full := false
+	for _, archive := range archivedSessions(dir) {
+		if full {
+			break
+		}
+		for e := len(archive.Entries) - 1; e >= 0 && !full; e-- {
+			entry := archive.Entries[e]
+			day := archiveDay(entry.At)
+			for _, line := range strings.Split(entry.Summary, "\n") {
+				if !expr.MatchString(line) {
+					continue
+				}
+				fmt.Fprintf(&b, "%s entry %d (summary, seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
+				hits++
+				if hits >= recallHits {
+					full = true
+				}
+			}
+			for _, m := range entry.Discarded {
+				if full {
+					break
+				}
+				for _, line := range recallMessageLines(m) {
+					if !expr.MatchString(line) {
+						continue
+					}
+					fmt.Fprintf(&b, "%s entry %d (seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
+					hits++
+					if hits >= recallHits {
+						full = true
+					}
+				}
+			}
+		}
+	}
+	if hits == 0 {
+		return "No match in any archived session.", nil
+	}
+	if full {
+		b.WriteString("Newest 20 hits shown; narrow the pattern for the rest.")
+	}
+	return strings.TrimSpace(b.String()), nil
 }
