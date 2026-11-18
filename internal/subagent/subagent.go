@@ -318,21 +318,21 @@ func childBrief(kind, brief string, first bool) string {
 	return role + "\n\n" + brief
 }
 
-// Attach hands the registry a task tool wired to a factory built from
+// Attach hands the registry a subagent tool wired to a factory built from
 // this run's provider, project and stores.
 //
 // Attached rather than constructed in the registry because the tool layer cannot
 // import the coordinator, and because a child that used a different provider or
 // project from its parent would be a surprise rather than a delegation.
 func Attach(registry *tool.Registry, factory *Factory) {
-	task, ok := registry.Get("task")
+	task, ok := registry.Get("subagent")
 	if !ok {
-		logger.Warn("subagents unavailable: the task tool is not registered")
+		logger.Warn("subagents unavailable: the subagent tool is not registered")
 		return
 	}
 	wired, ok := task.(*tool.TaskTool)
 	if !ok {
-		logger.Warn("subagents unavailable: the task tool has an unexpected type")
+		logger.Warn("subagents unavailable: the subagent tool has an unexpected type")
 		return
 	}
 	wired.Factory = factory

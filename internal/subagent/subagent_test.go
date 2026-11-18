@@ -18,20 +18,20 @@ import (
 // reachable. So assert the wiring, not just the tool.
 func TestSubagentsAreAttachedToTheRegistry(t *testing.T) {
 	registry := tool.DefaultRegistryForUser("u")
-	task, ok := registry.Get("task")
+	task, ok := registry.Get("subagent")
 	if !ok {
-		t.Fatal("the task tool is not registered")
+		t.Fatal("the subagent tool is not registered")
 	}
 	wired, ok := task.(*tool.TaskTool)
 	if !ok {
-		t.Fatalf("the task tool is %T, want *tool.TaskTool", task)
+		t.Fatalf("the subagent tool is %T, want *tool.TaskTool", task)
 	}
 	if wired.Factory != nil {
 		t.Fatal("a fresh registry already has a subagent factory; the tool is meant to be inert until a run attaches one")
 	}
 	Attach(registry, &Factory{})
 	if wired.Factory == nil {
-		t.Error("Attach left the task tool without a factory, so every call would fail")
+		t.Error("Attach left the subagent tool without a factory, so every call would fail")
 	}
 	if wired.MaxConcurrent != 5 {
 		t.Errorf("concurrency ceiling is %d, want 5", wired.MaxConcurrent)
@@ -44,12 +44,12 @@ func TestSubagentsAreAttachedToTheRegistry(t *testing.T) {
 // different provider-side cache bucket. Nesting is refused in the task tool's
 // Translate instead, which is the guard a crafted call actually hits.
 func TestChildRegistryMatchesTheParents(t *testing.T) {
-	if _, ok := tool.DefaultRegistryForUser("u").Get("task"); !ok {
-		t.Fatal("precondition: the parent should have the task tool")
+	if _, ok := tool.DefaultRegistryForUser("u").Get("subagent"); !ok {
+		t.Fatal("precondition: the parent should have the subagent tool")
 	}
 	child := (&Factory{User: "u"}).childRegistry()
-	if _, ok := child.Get("task"); !ok {
-		t.Error("the child's registry lost the task tool, so its tool list no longer matches the parent's")
+	if _, ok := child.Get("subagent"); !ok {
+		t.Error("the child's registry lost the subagent tool, so its tool list no longer matches the parent's")
 	}
 	// Everything else has to survive too, or a child is crippled.
 	for _, want := range []string{"bash", "read", "write", "edit_line"} {
