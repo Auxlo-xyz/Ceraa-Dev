@@ -9,7 +9,6 @@ import (
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
-	"ceraa/harness/tool"
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/claudeauth"
 	"ceraa/internal/clineauth"
@@ -911,22 +910,13 @@ func Run() error {
 			return fmt.Errorf("claim daemon slot: %w", err)
 		}
 		defer procfile.Remove(pidPath)
-		defer func() {
-			// Close before the pid file is removed, so a stop that sees the file
-			// still gone knows the browser teardown already happened.
-			if closed := tool.CloseLiveBrowsers(); closed > 0 {
-				logger.Info(fmt.Sprintf("Closed %d live browser(s) on shutdown", closed))
-			}
-		}()
 		logger.Info(fmt.Sprintf("Recorded daemon pid %d (pgid %d)", rec.PID, rec.PGID))
 	}
 
 	// The Mini App surface is opt-in at boot: this is what opens the port
 	// without anyone typing /web, and what puts it on the internet. It is
-	// started here rather than earlier so the close defer below lands after the
-	// browser teardown defer above: defers run last in, first out, and a port
-	// that still accepts while the tools are being closed is a port reporting a
-	// half-dead process.
+	// started here rather than later, so a port that still accepts while the
+	// daemon is shutting down is a port reporting a half-dead process.
 	//
 	// Construction lives behind one closure rather than at the call site, for
 	// two reasons. There must be exactly one surface, so two paths opening it

@@ -483,8 +483,8 @@ func DefaultRegistry() *Registry {
 	r.Register(&WebFetchTool{})
 	// The retired tool faces are dropped from the registry outright. The
 	// security and recon set moved to the Anomis CLI (default
-	// /workspace/Ceraa/anomis), the browser is reached through `ceraa browser`
-	// from the shell, and todowrite's plan argument moved into update_goal.
+	// /workspace/Ceraa/anomis), the browser moved to the standalone ocellus CLI,
+	// and todowrite's plan argument moved into update_goal.
 	// A recorded session that still calls one of those names fails fast with
 	// "unknown tool" instead of resolving against a dead shape.
 	// Registered without a factory and attached later by whoever knows how to build a
