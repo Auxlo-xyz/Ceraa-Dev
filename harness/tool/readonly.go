@@ -14,9 +14,7 @@ package tool
 //
 // The list is pinned by a test. Adding a tool means deciding, deliberately,
 // whether repeating it after an unknown outcome is safe.
-//
-// browser is deliberately absent: it can click and type, which changes state on
-// somebody else's server.
+
 var readOnly = map[string]bool{
 	"read":      true,
 	"webfetch":  true,
