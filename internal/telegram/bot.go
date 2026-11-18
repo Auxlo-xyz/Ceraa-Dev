@@ -803,6 +803,10 @@ func Run() error {
 	// search broken here" is usually in it. A deliberate startup step, reported
 	// once, rather than a side effect of a package init nobody can see.
 	provision.Report(os.Stderr)
+	// The companions the prompt drives over bash, same contract: one line
+	// each, and a NOT available line that says what stopped working rather
+	// than leaving the model to discover it mid-session.
+	provision.ReportCompanions(os.Stderr)
 
 	// Initialize logger -> maps to soraacode observability/logging.ts initializeLogger
 	if _, err := logger.Initialize(""); err != nil {
