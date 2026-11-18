@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"ceraa/harness/sessionstore"
+
+	"ceraa/internal/sessiondb"
 )
 
 // recallHits caps one search: a pattern that matches the whole log is a denial
@@ -21,19 +23,22 @@ const recallHits = 20
 const recallOpenChars = 12000
 
 // ReadArchive loads a session's retained compactions, oldest first. It reports
-// whether the sidecar exists at all, so a caller can tell "nothing was ever
-// archived" from "the archive failed to decode".
+// whether an archive exists at all, so a caller can tell "nothing was ever
+// archived" from "the archive failed to decode". Archives live in the faze
+// document store, keyed beside the compactor's own writes; a legacy JSON
+// sidecar on disk is only an import source.
 func ReadArchive(dir, sessionID string) (ArchiveFile, bool, error) {
 	var archive ArchiveFile
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
 		return archive, false, nil
 	}
-	raw, err := os.ReadFile(archivePath(dir, sessionID))
+	docName := sessiondb.DocName("archive", dir) + "/" + sessionID
+	raw, loaded, err := sessiondb.DocLoad(docName, archivePath(dir, sessionID))
 	if err != nil {
-		if os.IsNotExist(err) {
-			return archive, false, nil
-		}
 		return archive, false, err
+	}
+	if !loaded {
+		return archive, false, nil
 	}
 	if err := json.Unmarshal(raw, &archive); err != nil {
 		return archive, false, err
@@ -201,21 +206,31 @@ func archiveDay(at time.Time) string {
 // activity first. A missing or unreadable directory is an empty list, not an
 // error, so a fresh install lists nothing rather than failing recall.
 func archivedSessions(dir string) []ArchiveFile {
-	listing, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
+	// The faze store is the home; legacy sidecars on disk are merged in so a
+	// not-yet-imported file is still listable.
+	ids := map[string]struct{}{}
+	if listed, err := sessiondb.DocList("archive", dir); err == nil {
+		for _, id := range listed {
+			if strings.TrimSpace(id) != "" {
+				ids[id] = struct{}{}
+			}
+		}
+	}
+	if listing, err := os.ReadDir(dir); err == nil {
+		for _, item := range listing {
+			name := item.Name()
+			if item.IsDir() || !strings.HasSuffix(name, archiveSuffix) {
+				continue
+			}
+			ids[strings.TrimSuffix(name, archiveSuffix)] = struct{}{}
+		}
 	}
 	type dated struct {
 		archive ArchiveFile
 		at      time.Time
 	}
 	var found []dated
-	for _, item := range listing {
-		name := item.Name()
-		if item.IsDir() || !strings.HasSuffix(name, archiveSuffix) {
-			continue
-		}
-		id := strings.TrimSuffix(name, archiveSuffix)
+	for id := range ids {
 		archive, exists, err := ReadArchive(dir, id)
 		if err != nil || !exists || len(archive.Entries) == 0 {
 			continue
