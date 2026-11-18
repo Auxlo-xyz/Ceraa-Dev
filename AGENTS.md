@@ -357,6 +357,8 @@ one, because it reports success while doing nothing.
   replacement with a new pid, which is what happened at 09:39 on Oct 22 2026
   immediately after a `cp` over the running binary: the exec could not start the
   freshly truncated file. Deploy with `mv`, then restart, and the exec succeeds.
+- **The build embeds the gzipped prompt, not the source text.** `prompt/embed.go` is `//go:embed system.txt.gz`: editing `prompt/system.txt` alone ships the old prompt (the first v1.2.9 build did). Regenerate with `gzip -9 -n -c prompt/system.txt > prompt/system.txt.gz` whenever the txt changes, commit both, and verify by scanning the built binary's gzip blobs for the new text.
+
 ## Search
 
 - **There is no index and no search tool.** `fts_search` and the whole
