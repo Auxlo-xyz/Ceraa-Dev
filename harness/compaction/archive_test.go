@@ -1,22 +1,56 @@
 package compaction
 
 import (
-	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
+
+	"ceraa/internal/sessiondb"
 )
+
+var archiveIDCounter atomic.Int64
+
+func uniqueArchiveID() string {
+	return fmt.Sprintf("tg-archive-%d", archiveIDCounter.Add(1))
+}
 
 func archiveCompactor(t *testing.T) (*Compactor, string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
-	return c, dir, "tg-archive-test"
+	return c, dir, uniqueArchiveID()
+}
+
+var (
+	fazeStoreOnce sync.Once
+	fazeStoreDir  string
+)
+
+// useFazeDocs points the document store at one shared temporary faze database
+// for the duration of a test, then restores the package-wide docs-off state.
+// The database stays open for the whole test binary once opened, so every
+// test shares one directory and keys its data under a unique session id.
+func useFazeDocs(t *testing.T) {
+	t.Helper()
+	fazeStoreOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "ceraa-faze-archive-test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fazeStoreDir = dir
+	})
+	t.Setenv("CERAA_FAZE_DIR", fazeStoreDir)
+	sessiondb.EnableDocs()
+	t.Cleanup(sessiondb.DisableDocs)
 }
 
 func headMessages() []sessionstore.Message {
@@ -33,16 +67,16 @@ func headMessages() []sessionstore.Message {
 }
 
 func TestArchiveKeepsTheDiscardedHead(t *testing.T) {
+	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
 	c.writeArchive(id, ArchiveEntry{Seq: 125, Summary: "## Objective\nfix the index", Discarded: headMessages()})
 
-	raw, err := os.ReadFile(filepath.Join(dir, id+".compacted.json"))
+	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
-		t.Fatalf("no archive written: %v", err)
+		t.Fatalf("the archive did not read back: %v", err)
 	}
-	var got ArchiveFile
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatalf("archive is not valid json: %v", err)
+	if !exists {
+		t.Fatal("no archive written")
 	}
 	if len(got.Entries) != 1 {
 		t.Fatalf("entries = %d, want 1", len(got.Entries))
@@ -77,14 +111,29 @@ func TestArchiveRedactsStoredSecretValues(t *testing.T) {
 	redact.RegisterLiteral("sk-live-ARCHIVESECRET123456")
 	t.Cleanup(redact.ResetLiterals)
 
+	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
 	c.writeArchive(id, ArchiveEntry{Seq: 1, Summary: "summary", Discarded: headMessages()})
 
-	raw, err := os.ReadFile(filepath.Join(dir, id+".compacted.json"))
+	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "sk-live-ARCHIVESECRET123456") {
+	if !exists || len(got.Entries) != 1 {
+		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
+	}
+	var blob strings.Builder
+	entry := got.Entries[0]
+	blob.WriteString(entry.Summary)
+	for _, message := range entry.Discarded {
+		blob.WriteString(message.Content)
+		for _, call := range message.ToolCalls {
+			blob.WriteString(call.Args)
+		}
+		blob.WriteString(message.ToolResult)
+	}
+	raw := blob.String()
+	if strings.Contains(raw, "sk-live-ARCHIVESECRET123456") {
 		t.Error("the archive holds a stored credential value in plaintext")
 	}
 	// Redaction must not destroy what an audit needs.
@@ -103,18 +152,18 @@ func TestArchiveRedactsStoredSecretValues(t *testing.T) {
 // copy of the messages it had discarded - the copy exists nowhere else, because
 // the live transcript no longer holds them either.
 func TestArchiveRetainsEveryEntry(t *testing.T) {
+	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
 	const folds = 7
 	for seq := 1; seq <= folds; seq++ {
 		c.writeArchive(id, ArchiveEntry{Seq: seq, Summary: "summary", Discarded: headMessages()})
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, id+".compacted.json"))
+	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got ArchiveFile
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
+	if !exists {
+		t.Fatal("no archive written")
 	}
 	if len(got.Entries) != folds {
 		t.Fatalf("entries = %d, want %d; an old fold's discarded messages were deleted", len(got.Entries), folds)
@@ -133,22 +182,22 @@ func TestArchiveRetainsEveryEntry(t *testing.T) {
 // A missing or corrupt sidecar must not stop a new one being written: the
 // compaction has already succeeded by this point.
 func TestArchiveSurvivesACorruptSidecar(t *testing.T) {
+	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
 	path := filepath.Join(dir, id+".compacted.json")
 	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c.writeArchive(id, ArchiveEntry{Seq: 7, Summary: "summary", Discarded: headMessages()})
-	raw, err := os.ReadFile(path)
+	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatalf("a corrupt sidecar stopped the write: %v", err)
 	}
-	var got ArchiveFile
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatalf("the rewritten sidecar is not valid json: %v", err)
+	if !exists || len(got.Entries) != 1 {
+		t.Errorf("the archive did not come back whole: exists=%v entries=%d", exists, len(got.Entries))
 	}
-	if len(got.Entries) != 1 {
-		t.Errorf("entries = %d, want 1", len(got.Entries))
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("the corrupt sidecar survived the import; the store leaves no JSON behind")
 	}
 }
 
@@ -196,21 +245,18 @@ func TestAFoldEntryCarriesTheTurnCost(t *testing.T) {
 
 	stats := archiveStats(sess, 355)
 	stats.MessagesAfter = 147
+	useFazeDocs(t)
 	c.writeArchive(id, ArchiveEntry{
 		Kind: ArchiveFold, Seq: 355, Summary: "summary",
 		Discarded: headMessages(), Stats: stats,
 	})
 
-	var got ArchiveFile
-	raw, err := os.ReadFile(filepath.Join(dir, id+".compacted.json"))
+	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Entries) != 1 {
-		t.Fatalf("entries = %d, want 1", len(got.Entries))
+	if !exists || len(got.Entries) != 1 {
+		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
 	}
 	e := got.Entries[0]
 	if e.Kind != ArchiveFold {
@@ -243,6 +289,7 @@ func TestAFoldEntryCarriesTheTurnCost(t *testing.T) {
 // A tier merge deletes no messages. What it deletes is the set of summaries it
 // folded into one, and that is the only thing the entry has to carry.
 func TestAMergeEntryKeepsTheAbsorbedSummaries(t *testing.T) {
+	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
 	absorbed := []string{"## Objective\nship the parser", "## State\ntests green"}
 	c.writeArchive(id, ArchiveEntry{
@@ -250,13 +297,12 @@ func TestAMergeEntryKeepsTheAbsorbedSummaries(t *testing.T) {
 		Absorbed: absorbed, Stats: archiveStats(nil, 10),
 	})
 
-	var got ArchiveFile
-	raw, err := os.ReadFile(filepath.Join(dir, id+".compacted.json"))
+	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
+	if !exists || len(got.Entries) != 1 {
+		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
 	}
 	e := got.Entries[0]
 	if e.Kind != ArchiveMerge {
@@ -274,14 +320,63 @@ func TestAMergeEntryKeepsTheAbsorbedSummaries(t *testing.T) {
 // or every merge entry would claim to have discarded nothing that reads as
 // something.
 func TestAMergeEntryHasNoEmptyDiscardedList(t *testing.T) {
+	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
 	c.writeArchive(id, ArchiveEntry{Kind: ArchiveMerge, Seq: 1, Summary: "merged", Absorbed: []string{"one"}})
-	raw, err := os.ReadFile(filepath.Join(dir, id+".compacted.json"))
+	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"discarded"`) {
-		t.Errorf("a merge entry wrote an absent field as an empty list: %s", raw)
+	if !exists || len(got.Entries) != 1 {
+		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
+	}
+	if got.Entries[0].Discarded != nil {
+		t.Error("a merge entry wrote an absent field as an empty list")
+	}
+}
+
+// The archive has one home: the faze document store. No JSON sidecar is
+// written beside the session, so there is no second copy to drift or leak.
+func TestArchiveStoresInFazeNotJson(t *testing.T) {
+	useFazeDocs(t)
+	c, dir, id := archiveCompactor(t)
+	c.writeArchive(id, ArchiveEntry{Seq: 1, Summary: "summary", Discarded: headMessages()})
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range entries {
+		if strings.HasSuffix(item.Name(), ".compacted.json") {
+			t.Errorf("the archive wrote a JSON sidecar after all: %s", item.Name())
+		}
+	}
+	got, exists, err := ReadArchive(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists || len(got.Entries) != 1 {
+		t.Fatalf("the archive is not readable back from faze: exists=%v entries=%d", exists, len(got.Entries))
+	}
+}
+
+// The all-sessions recall reads the faze store, not just legacy sidecars.
+func TestListArchivesReadsFaze(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	older := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
+	c.writeArchive("tg-old", ArchiveEntry{Seq: 1, Summary: "old", At: older, Discarded: headMessages()})
+	c.writeArchive("tg-new", ArchiveEntry{Seq: 2, Summary: "new", At: newer, Discarded: headMessages()})
+	out, err := ListArchives(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "tg-old") || !strings.Contains(out, "tg-new") {
+		t.Fatalf("the listing is missing sessions: %q", out)
+	}
+	if strings.Index(out, "tg-new") > strings.Index(out, "tg-old") {
+		t.Errorf("the newest session is not listed first: %q", out)
 	}
 }
 

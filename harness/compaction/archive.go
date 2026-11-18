@@ -2,11 +2,9 @@ package compaction
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"time"
 
-	"ceraa/harness/flock"
 	"ceraa/internal/sessiondb"
 
 	"bytes"
@@ -183,19 +181,12 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 			return
 		}
 	}
-	if err := sessiondb.DocPut(docName, out); err == nil {
-		return
-	}
-	// The database is not reachable from here: keep the on-disk sidecar as
-	// the fallback, under the file lock that made it safe before the move.
-	lock, err := flock.Acquire(path + ".lock")
-	if err != nil {
-		c.logf("archive: could not lock %s: %v", path, err)
-		return
-	}
-	defer lock.Release()
-	if err := writeFileAtomic(path, out); err != nil {
-		c.logf("archive: could not write %s, so %s %d is not on disk: %v", path, entry.Kind, entry.Seq, err)
+	// The faze document store is the only home: no JSON sidecar is written,
+	// so there is no second copy to drift or leak. Best effort by design, the
+	// fold having already succeeded, and a lost diagnostic says so instead of
+	// leaving a hole nobody will notice.
+	if err := sessiondb.DocPut(docName, out); err != nil {
+		c.logf("archive: could not store %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 	}
 }
 
@@ -259,36 +250,4 @@ func redactArchiveMessages(messages []sessionstore.Message) []sessionstore.Messa
 		out = append(out, copied)
 	}
 	return out
-}
-
-// writeFileAtomic writes via a temporary file and a rename, so a crash mid-write
-// leaves the previous sidecar intact rather than a half-written one.
-//
-// It returns its error rather than discarding it. This is the only thing standing
-// between a fold and the one copy of the messages it discarded, so a caller that
-// cannot see a failure here will report a retained history that is not on disk.
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
 }
