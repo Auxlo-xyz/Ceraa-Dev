@@ -99,10 +99,10 @@ func TestThePromptNamesRangedReadRatherThanSed(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "read accepts offset and limit") {
+	if !strings.Contains(text, "read (with offset and limit)") {
 		t.Error("the prompt does not tell the model that read can return part of a file")
 	}
-	if !strings.Contains(text, "instead of sed -n") {
+	if !strings.Contains(text, "sed to read or edit") {
 		t.Error("the prompt does not steer the model away from the sed workaround")
 	}
 	// A search line that does not exclude the noise directories fills results with
