@@ -677,8 +677,6 @@ func toolArgKey(name string) string {
 		return "url"
 	case "websearch":
 		return "query"
-	case "browser":
-		return "action"
 	}
 	return "value"
 }

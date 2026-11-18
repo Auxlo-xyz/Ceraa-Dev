@@ -1813,13 +1813,13 @@ func formatToolActivity(tools []toolActivity) string {
 // asking the user a question, and the goal, todo and compaction bookkeeping are
 // not that, and they keep their marks.
 func statusMarkedTool(name string) bool {
-	return name == "browser" || strings.HasPrefix(name, "browser_") || name == "send_media" || name == "list_secrets" || name == "run_command_with_secret" || name == "recall"
+	return name == "send_media" || name == "list_secrets" || name == "run_command_with_secret" || name == "recall"
 }
 
 func boldWordTool(name string) bool {
 	switch name {
-	// Shell and the tools that drive a browser.
-	case "bash", "browser", "run_command_with_secret":
+	// Shell and the secret-carrying runner.
+	case "bash", "run_command_with_secret":
 		return true
 	// File mutation, every route into it.
 	case "write", "edit", "edit_line", "batch_edit_file", "apply_patch":
@@ -1869,8 +1869,6 @@ func toolIcon(name string) string {
 	case "webfetch":
 		return "🔍"
 
-	case "browser":
-		return "🧭"
 	case "websearch":
 		return "🔍"
 	case "create_goal", "get_goal":

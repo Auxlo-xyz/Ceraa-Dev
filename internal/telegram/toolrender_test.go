@@ -20,7 +20,6 @@ func TestEveryToolFamilyIsWhollyBoldOrWhollyNot(t *testing.T) {
 		{"file mutation", []string{"write", "edit", "edit_line", "batch_edit_file", "apply_patch"}},
 		{"search", []string{"grep", "glob"}},
 		{"shell", []string{"bash", "run_command_with_secret"}},
-		{"browser", []string{"browser"}},
 		{"outbound", []string{"webfetch", "websearch", "send_media"}},
 		{"secrets", []string{"list_secrets"}},
 	}
@@ -65,7 +64,7 @@ func TestEveryRegisteredToolHasAClass(t *testing.T) {
 	registered := []string{
 		"bash", "read", "write", "edit", "edit_line", "batch_edit_file",
 		"run_command_with_secret", "list_secrets", "webfetch",
-		"browser", "subagent", "fts_search", "question", "todowrite",
+		"subagent", "fts_search", "question", "todowrite",
 		"create_goal", "get_goal", "update_goal", "websearch",
 		"glob", "grep", "apply_patch", "compaction",
 	}
@@ -90,9 +89,9 @@ func TestTheToolNameStillTravelsInTheEventString(t *testing.T) {
 	var _ tool.Tool // the registry type, so this test tracks the real package
 }
 
-func TestBrowserMediaSecretsAndCommandsShowTheirCompletionStatus(t *testing.T) {
+func TestMediaSecretsAndCommandsShowTheirCompletionStatus(t *testing.T) {
 	for _, name := range []string{
-		"browser", "browser_open", "browser_open_file", "browser_click", "browser_close", "send_media", "list_secrets", "run_command_with_secret",
+		"send_media", "list_secrets", "run_command_with_secret",
 	} {
 		for _, outcome := range []struct {
 			prefix string
