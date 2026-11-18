@@ -23,7 +23,7 @@ func (t *RecallArchiveTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"regex":   map[string]any{"type": "string", "description": "Case-insensitive pattern to search summaries and discarded messages."},
 			"entry":   map[string]any{"type": "integer", "minimum": 0, "description": "Open one archived entry whole instead of searching. Search results name the number."},
-			"session": map[string]any{"type": "string", "description": "Another session's archive. Defaults to this run's session."},
+			"session": map[string]any{"type": "string", "description": "Another session's archive, or \"all\" to list every archived session, or search them all with regex. Defaults to this run's session."},
 		},
 	}
 }
@@ -48,8 +48,11 @@ func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, erro
 		entry = &n
 	}
 	session, _ := args["session"].(string)
-	if strings.TrimSpace(regex) == "" && entry == nil {
+	if strings.TrimSpace(regex) == "" && entry == nil && strings.TrimSpace(session) != "all" {
 		return operation.Spec{}, fmt.Errorf("pass regex to search or entry to open")
+	}
+	if entry != nil && strings.TrimSpace(session) == "all" {
+		return operation.Spec{}, fmt.Errorf("entry needs one session: pass a session id or search with regex")
 	}
 	specArgs := map[string]any{"session": session}
 	if entry != nil {
@@ -68,6 +71,16 @@ func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
 	}
 	if strings.TrimSpace(session) == "" {
 		session = "default"
+	}
+	if session == "all" {
+		if raw, ok := spec.Args["entry"]; ok && raw != nil {
+			return "", fmt.Errorf("entry needs one session: pass a session id or search with regex")
+		}
+		regex, _ := spec.Args["regex"].(string)
+		if strings.TrimSpace(regex) == "" {
+			return compaction.ListArchives(dir)
+		}
+		return compaction.SearchAllArchives(dir, regex)
 	}
 	if raw, ok := spec.Args["entry"]; ok && raw != nil {
 		var entry int
