@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"ceraa/harness/coordinator"
+	"ceraa/harness/inbox"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/logger"
@@ -90,6 +91,9 @@ type Bridge struct {
 	// the next prompt in that chat is told about them instead of a run
 	// answering a file it has never heard of. Guarded by mu.
 	pending map[string][]waNote
+	// pendingPrompts holds steered prompts a finished run never read, so
+	// the chat's next run carries them instead of the message vanishing.
+	pendingPrompts map[string][]string
 }
 
 // Manager owns a Bridge and its lifecycle. A failed run ends the message,
@@ -108,7 +112,7 @@ func NewManager(t Transport, cfg Config, run RunFunc, filesDir string) *Manager 
 	if filesDir == "" {
 		filesDir = paths.FilesDir()
 	}
-	return &Manager{bridge: &Bridge{transport: t, cfg: cfg, run: run, filesDir: filesDir, active: map[string]struct{}{}, pending: map[string][]waNote{}}}
+	return &Manager{bridge: &Bridge{transport: t, cfg: cfg, run: run, filesDir: filesDir, active: map[string]struct{}{}, pending: map[string][]waNote{}, pendingPrompts: map[string][]string{}}}
 }
 
 // Start connects and serves inbound messages until ctx ends or Stop runs.
@@ -278,6 +282,14 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 			// front of the next run instead of dropping it with this one.
 			b.rememberMedia(msg.ChatJID, attached)
 		}
+		// A message typed into a live run rides into that run: the runner
+		// picks it up at the next tool boundary, so no busy notice is sent.
+		// When no run is left to receive it - the run finished between the
+		// busy check and now - the old behavior holds and the busy notice
+		// goes out.
+		if inbox.Steer(sessionID, prompt) {
+			return
+		}
 		if serr := b.send(ctx, msg.ChatJID, waBusyReply); serr != nil {
 			logger.Warn(fmt.Sprintf("whatsapp send failed tag=%s: %v", chatTag(msg.ChatJID), serr))
 		}
@@ -287,6 +299,11 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 	b.mu.Unlock()
 	// Held notes from earlier media-only messages join this one, oldest
 	// first, and are cleared: the run that follows is told about them.
+	// Held prompts too: steerings that landed after the previous run's last
+	// tool boundary join this prompt, one line each.
+	if held := b.takePrompts(msg.ChatJID); len(held) > 0 {
+		prompt = strings.Join(held, "\n") + "\n" + prompt
+	}
 	prompt = waUploadContext(b.takeMedia(msg.ChatJID), attached) + prompt
 	defer func() {
 		b.mu.Lock()
@@ -387,6 +404,11 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 				stream.Reset()
 				streamMu.Unlock()
 			},
+			OnSteerPrompt: func(text string) {
+				// The steered prompt is announced the way a tool step is, so
+				// the sender sees it land inside the running answer.
+				emitTool("steer", map[string]any{"text": text})
+			},
 			OnToolStart: func(_ string, name string, args map[string]any) {
 				emitTool(name, args)
 			},
@@ -406,7 +428,21 @@ func (b *Bridge) handle(ctx context.Context, msg InboundMessage) {
 			},
 		},
 	}
+	// The run's inbox carries mid-run prompts: the busy path submits into it
+	// while the run is live, and the runner reads it at every tool boundary.
+	runInbox, inboxErr := inbox.New(ctx, nil, 0)
+	if inboxErr == nil {
+		rc.Inbox = runInbox
+		inbox.RegisterActive(sessionID, runInbox)
+	}
 	res, err := b.run(ctx, rc, prompt)
+	inbox.ClearActive(sessionID)
+	// Steerings that arrived after the run's last tool boundary were never
+	// read. They are held for the next run rather than vanishing; the next
+	// prompt in this chat joins them at its front.
+	for _, text := range inbox.DrainSteers(runInbox) {
+		b.rememberPrompt(msg.ChatJID, text)
+	}
 	if err != nil {
 		logger.Warn(fmt.Sprintf("whatsapp run error tag=%s err=%.120s", tag, err))
 		toolSummary()
@@ -547,12 +583,42 @@ func (b *Bridge) rememberMedia(chat string, notes []waNote) {
 	defer b.mu.Unlock()
 	if b.pending == nil {
 		b.pending = map[string][]waNote{}
+		b.pendingPrompts = map[string][]string{}
 	}
 	kept := append(append([]waNote{}, b.pending[chat]...), notes...)
 	if len(kept) > maxPendingWAMedia {
 		kept = kept[len(kept)-maxPendingWAMedia:]
 	}
 	b.pending[chat] = kept
+}
+
+// rememberPrompt holds a steered prompt that a finished run never read, so
+// the chat's next run carries it instead of the message vanishing. Bounded
+// like the media holds: a chat that only types must not grow an unbounded
+// list, so the oldest prompts fall off.
+func (b *Bridge) rememberPrompt(chat, text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pendingPrompts == nil {
+		b.pendingPrompts = map[string][]string{}
+	}
+	kept := append(b.pendingPrompts[chat], text)
+	if len(kept) > maxPendingWAMedia {
+		kept = kept[len(kept)-maxPendingWAMedia:]
+	}
+	b.pendingPrompts[chat] = kept
+}
+
+// takePrompts returns and clears the held prompts for a chat.
+func (b *Bridge) takePrompts(chat string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	prompts := b.pendingPrompts[chat]
+	delete(b.pendingPrompts, chat)
+	return prompts
 }
 
 // takeMedia returns and clears the notes held for a chat. It runs only once
