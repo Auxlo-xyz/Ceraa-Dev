@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,12 @@ const (
 	KindExternal Kind = "external"
 	KindControl  Kind = "control"
 	KindCrash    Kind = "crash"
+	// KindSteer is a user prompt submitted into a run that is already live.
+	// The runner reads it at the next tool boundary - after a tool result,
+	// before the next call - and appends it to the conversation as a real
+	// user message, so the model folds it into what it does next instead of
+	// the surface queueing it behind the run.
+	KindSteer Kind = "steer"
 )
 
 // ControlMode is the verb inside a control event.
@@ -86,7 +93,10 @@ func New(ctx context.Context, seenIDs []RequestID, capacity int32) (*Inbox, erro
 		ctx:     ctx,
 		cancel:  cancel,
 		enqueue: make(chan Submission),
-		out:     make(chan Submission),
+		// out is buffered, so a submission relayed at the moment a run
+		// finishes is not lost when the runner has stopped consuming: it
+		// waits in the buffer until the owner drains it.
+		out: make(chan Submission, 32),
 		seen:    make(map[RequestID]struct{}, len(seenIDs)),
 		cap:     capacity,
 	}
@@ -127,8 +137,19 @@ func (in *Inbox) Submit(ctx context.Context, sub Submission) error {
 }
 
 func (in *Inbox) validate(sub Submission) error {
-	if sub.Kind != KindExternal && sub.Kind != KindControl && sub.Kind != KindCrash {
+	if sub.Kind != KindExternal && sub.Kind != KindControl && sub.Kind != KindCrash && sub.Kind != KindSteer {
 		return fmt.Errorf("input kind=%q unsupported", sub.Kind)
+	}
+	if sub.Kind == KindSteer {
+		var payload struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(sub.Payload, &payload); err != nil {
+			return fmt.Errorf("decode steer: %w", err)
+		}
+		if strings.TrimSpace(payload.Text) == "" {
+			return fmt.Errorf("steer text is empty")
+		}
 	}
 	if sub.Kind == KindControl {
 		var env struct {

@@ -146,12 +146,26 @@ func InlineForChat(name string, page int, chatID int64, sessionID string) map[st
 		return ModelMenu(0)
 	case "model_catalog":
 		return ModelCatalogForChat(chatID, "")
-
 	case "title_settings":
 		return titleSettingsMenu()
 	case "schedule":
 		return scheduleMenu()
 	default:
+		// The tiered catalog names the menus emit - menu:model_catalog:<tier>:<page>
+		// - resolve here, the same shape the callback router parses, so a screen
+		// naming a tier renders the tier's list rather than falling through to a
+		// bare Close.
+		if spec, ok := strings.CutPrefix(name, "model_catalog:"); ok {
+			tier := spec
+			pageNum := 0
+			if head, rest, found := strings.Cut(spec, ":"); found {
+				tier = head
+				if n, err := strconv.Atoi(rest); err == nil {
+					pageNum = n
+				}
+			}
+			return ModelCatalogPaged(chatID, "", tier, pageNum)
+		}
 		return InlineForSession(name, page, sessionID)
 	}
 }
@@ -469,6 +483,54 @@ func ProviderMenu() map[string]any {
 
 // ModelMenu shows the model that is answering and the settings that shape how it is
 // called, so the two can be judged together instead of inferred.
+// genericCatalogEntries builds the model list the shared remote catalog
+// offers for the active provider when that provider has no list of its own:
+// the catalog, filtered for the host's namespace prefix when it needs one.
+// This is the same source ModelCatalogPaged falls back to, so the counts the
+// Model menu shows and the list the tier screens render agree.
+// CatalogSource is the seam tests pin, so a menu's shape does not depend on
+// the shared catalog being reachable: when set, it replaces the catalog read
+// in genericCatalogEntries. Nil in production.
+var CatalogSource func() []llm.ModelMetadata
+
+func genericCatalogEntries() []llm.ModelMetadata {
+	if CatalogSource != nil {
+		return CatalogSource()
+	}
+	cfg, err := config.Load()
+	if err != nil || cfg == nil {
+		return nil
+	}
+	state := selection()
+	active := state.ActiveProvider
+	if active == "" {
+		active = "default"
+	}
+	profileURL := ""
+	if profile, ok := state.Profiles[active]; ok {
+		profileURL = profile.URL
+	}
+	if profileURL == "" {
+		profileURL = cfg.LLM.URL
+	}
+	catalog := llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, time.Duration(cfg.ModelCatalogRefreshHours)*time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	models, _ := catalog.List(ctx)
+	prefix := ""
+	if strings.Contains(profileURL, "poolside") {
+		prefix = "poolside/"
+	}
+	filtered := make([]llm.ModelMetadata, 0, len(models))
+	for _, model := range models {
+		if prefix != "" && !strings.HasPrefix(strings.ToLower(model.ID), prefix) {
+			continue
+		}
+		filtered = append(filtered, model)
+	}
+	return filtered
+}
+
 func ModelMenu(chatID int64) map[string]any {
 	entries, active := ProviderEntries()
 	var profile config.ProviderProfile
@@ -502,6 +564,24 @@ func ModelMenu(chatID int64) map[string]any {
 			})
 		} else {
 			rows = append(rows, []map[string]string{{"text": fmt.Sprintf("All models (%d)", len(own)), "callback_data": "menu:model_catalog:all:0"}})
+		}
+	} else if generic := genericCatalogEntries(); len(generic) > 0 {
+		// A provider with no list of its own gets the same arrangement from
+		// the shared catalog: free and premium tiers when the catalog marks
+		// any ids free, one entry point otherwise.
+		freeCount := 0
+		for _, entry := range generic {
+			if freeModelID(entry.ID) {
+				freeCount++
+			}
+		}
+		if freeCount > 0 {
+			rows = append(rows, []map[string]string{
+				{"text": fmt.Sprintf("Free models (%d)", freeCount), "callback_data": "menu:model_catalog:free:0"},
+				{"text": fmt.Sprintf("Premium models (%d)", len(generic)-freeCount), "callback_data": "menu:model_catalog:premium:0"},
+			})
+		} else {
+			rows = append(rows, []map[string]string{{"text": fmt.Sprintf("All models (%d)", len(generic)), "callback_data": "menu:model_catalog:all:0"}})
 		}
 	} else {
 		rows = append(rows, []map[string]string{{"text": "Choose model", "callback_data": "menu:model_catalog"}})
@@ -578,7 +658,17 @@ const modelPageSize = 8
 // gateways mark free variants with a ":free" suffix; everything else is
 // premium.
 func freeModelID(id string) bool {
-	return strings.HasSuffix(strings.ToLower(id), ":free")
+	lower := strings.ToLower(strings.TrimSpace(id))
+	if strings.HasSuffix(lower, ":free") || strings.HasSuffix(lower, "-free") {
+		return true
+	}
+	// A whole namespace can be the free tier: Cline's gateway lists its free
+	// models under "cline-free/...", and the "-free" on the namespace, not the
+	// id, is what marks them.
+	if namespace, _, ok := strings.Cut(lower, "/"); ok && strings.HasSuffix(namespace, "-free") {
+		return true
+	}
+	return false
 }
 
 // pageSlice clamps a page window over n items of the given size. It returns
@@ -725,21 +815,7 @@ func ModelCatalogPaged(chatID int64, query, tier string, page int) map[string]an
 	if own := subscriptionCatalogEntries(active); len(own) > 0 {
 		filtered = own
 	} else {
-		catalog := llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, time.Duration(cfg.ModelCatalogRefreshHours)*time.Hour)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		models, _ := catalog.List(ctx)
-		prefix := ""
-		if strings.Contains(profileURL, "poolside") {
-			prefix = "poolside/"
-		}
-		filtered = make([]llm.ModelMetadata, 0, len(models))
-		for _, model := range models {
-			if prefix != "" && !strings.HasPrefix(strings.ToLower(model.ID), prefix) {
-				continue
-			}
-			filtered = append(filtered, model)
-		}
+		filtered = genericCatalogEntries()
 	}
 	// The search query filters both paths; the subscription list used to
 	// ignore it, which made Search a no-op on subscription providers.
@@ -1720,10 +1796,14 @@ func CodexMenu(authenticated bool, active string) map[string]any {
 	case !isActive:
 		rows = append(rows, []map[string]string{
 			{"text": "Switch to Codex", "callback_data": "codex:activate"},
+			{"text": "Model", "callback_data": "provider:codex:models"},
 			{"text": "Sign in again", "callback_data": "codex:login"},
 		})
 	default:
-		rows = append(rows, []map[string]string{{"text": "Sign in again", "callback_data": "codex:login"}})
+		rows = append(rows, []map[string]string{
+			{"text": "Model", "callback_data": "provider:codex:models"},
+			{"text": "Sign in again", "callback_data": "codex:login"},
+		})
 	}
 	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:hub"}})
 	return map[string]any{"inline_keyboard": rows}

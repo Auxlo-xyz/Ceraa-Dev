@@ -175,6 +175,10 @@ type Callbacks struct {
 	// owners without moving lifecycle ownership out of the coordinator.
 	OnRunStarted  func(string)
 	OnRunFinished func(string, sessionstore.RunStatus)
+	// OnSteerPrompt fires when a prompt submitted into the live run has been
+	// appended to the conversation at a tool boundary. The text is the full
+	// prompt; surfaces render a summary line of their own shape.
+	OnSteerPrompt func(string)
 }
 
 type Result struct {
@@ -802,7 +806,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if err := r.store.Save(sess); err != nil {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 		}
-		if err := r.handleInbox(ctx); err != nil {
+		if err := r.handleInbox(ctx, sess); err != nil {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunInterrupted, err)
 		}
 		if r.cfg.Compactor != nil {
@@ -1315,15 +1319,45 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	}
 }
 
-func (r *Runner) handleInbox(ctx context.Context) error {
+// handleInbox drains every event waiting in the run's inbox.
+//
+// A steer event is the user talking into a live run: the text becomes a real
+// user message appended after the tool results this step just saved, so the
+// next request carries it and the model folds it into what it does next. That
+// is the boundary the surfaces inject at - after a result, before the next
+// call - and not a queue the run finishes before it reads. Every pending
+// event is taken, so a burst of steers lands as separate turns in one pass.
+func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) error {
 	if r.cfg.Inbox == nil {
 		return nil
 	}
-	select {
-	case sub := <-r.cfg.Inbox.Output():
-		return handleInboxEvent(sub, nil, nil, &r.cfg, r.cb)
-	default:
-		return nil
+	for {
+		select {
+		case sub := <-r.cfg.Inbox.Output():
+			if sub.Kind == inbox.KindSteer {
+				var payload struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(sub.Payload, &payload)
+				text := strings.TrimSpace(payload.Text)
+				if text == "" {
+					continue
+				}
+				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: text})
+				if err := r.store.Save(sess); err != nil {
+					return err
+				}
+				if r.cb.OnSteerPrompt != nil {
+					r.cb.OnSteerPrompt(text)
+				}
+				continue
+			}
+			if err := handleInboxEvent(sub, nil, nil, &r.cfg, r.cb); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
 	}
 }
 

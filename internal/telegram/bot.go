@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"ceraa/harness/event"
+	"ceraa/harness/inbox"
 	"ceraa/harness/llm"
 	"ceraa/harness/permission"
 	"ceraa/harness/question"
@@ -1658,15 +1659,36 @@ func clearPromptQueue(chatID int64) {
 func enqueuePrompt(token string, chatID int64, prompt string, updateID int) {
 	promptQueue.mu.Lock()
 	if promptQueue.busy[chatID] {
-		promptQueue.queue[chatID] = append(promptQueue.queue[chatID], prompt)
-		n := len(promptQueue.queue[chatID])
 		promptQueue.mu.Unlock()
-		send(token, chatID, fmt.Sprintf("Queued prompt #%d (busy, will run next)", n))
+		// A prompt typed while a run is live rides into that run: the runner
+		// picks it up at the next tool boundary and the injected line shows
+		// in the live run's own output, so no queue notice is sent. When no
+		// run is holding this chat any more - it finished between the busy
+		// check and now - the prompt queues for the next one, silently.
+		if steerPrompt(chatID, prompt) {
+			return
+		}
+		promptQueue.mu.Lock()
+		promptQueue.queue[chatID] = append(promptQueue.queue[chatID], prompt)
+		promptQueue.mu.Unlock()
 		return
 	}
 	promptQueue.busy[chatID] = true
 	promptQueue.mu.Unlock()
 	go handlePrompt(token, chatID, prompt, updateID)
+}
+
+// steerPrompt submits a prompt into the chat's live run, if there is one.
+func steerPrompt(chatID int64, prompt string) bool {
+	value, ok := activeRuns.Load(chatID)
+	if !ok {
+		return false
+	}
+	run, ok := value.(*activeRun)
+	if !ok || run == nil || run.sessionID == "" {
+		return false
+	}
+	return inbox.Steer(run.sessionID, prompt)
 }
 
 func getInitialOffset(token string) int {
