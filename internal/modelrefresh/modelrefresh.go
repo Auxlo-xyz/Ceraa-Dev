@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"ceraa/harness/llm"
+	"ceraa/internal/build"
 	"ceraa/internal/claudeauth"
 	"ceraa/internal/clineauth"
 	"ceraa/internal/deepseekauth"
@@ -191,12 +192,16 @@ func openCodeFetcher(client *http.Client) Fetcher {
 
 func hermesFetcher(client *http.Client) Fetcher {
 	// The Nous inference endpoint serves its models list publicly (no auth
-	// required), so this one fetches signed out, like cline's.
+	// required), so this one fetches signed out, like cline's. Its edge does
+	// block the default Go user agent (HTTP 403, proven 2026-11-19), so the
+	// fetch carries a ceraa UA.
 	return Fetcher{
 		Subscription: llm.HermesSubscription,
 		Label:        "hermes",
 		Fetch: func(ctx context.Context) ([]string, error) {
-			return openAIModelIDs(ctx, client, llm.HermesBaseURL+"/models", nil)
+			return openAIModelIDs(ctx, client, llm.HermesBaseURL+"/models", map[string]string{
+				"User-Agent": "ceraa/" + build.Version,
+			})
 		},
 	}
 }
