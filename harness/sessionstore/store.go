@@ -22,7 +22,11 @@ import (
 	"encoding/binary"
 )
 
-const schemaVersion = 3
+// schemaVersion marks the record format. Version 4 moves the messages out of
+// the record into the message log (msglog.go) and carries the MsgLog and
+// MsgSeq markers; version 3 records load unchanged and migrate on their next
+// save.
+const schemaVersion = 4
 
 type OperationStatus string
 
@@ -252,6 +256,21 @@ type Session struct {
 	// fold or a chain roll is supposed to change the front of the history, and
 	// warning about it would bury the warning that matters.
 	PrefixSignatureEpoch int `json:"prefix_signature_epoch,omitempty"`
+
+	// MsgLog marks the record's transcript as living in the message log
+	// (msglog.go): the record itself carries no messages, and each one sits
+	// under its own key, sess-msg\x00<id>\x00<seq>, so a save appends the
+	// turn instead of rewriting the whole transcript. A record without the
+	// marker still carries its messages the old way, and migrates on its next
+	// save. The marker is also the rollback line: a binary that predates it
+	// loads such a record as a session with no messages, because the field
+	// means nothing to it.
+	MsgLog bool `json:"msg_log,omitempty"`
+	// MsgSeq counts the message records the log holds for this session: the
+	// sequence of the last record plus one. Saves keep it in step with the
+	// log inside one transaction, so a load can trust it as the expected
+	// record count.
+	MsgSeq int `json:"msg_seq,omitempty"`
 }
 
 func (s *Session) DisplayTitle() string {
@@ -326,7 +345,7 @@ func New(dir string) (*Store, error) {
 	// A process other than the daemon reaches the records through the
 	// daemon's socket when it answers; the daemon itself, and any process
 	// with no daemon running, opens the database directly.
-	var st storage = fazeStorage{}
+	var st storage = newFazeStorage()
 	if sock, serr := socketPath(); serr == nil {
 		if ss, ok := dialSessionSocket(sock); ok {
 			st = ss
@@ -334,7 +353,7 @@ func New(dir string) (*Store, error) {
 	}
 	// Only the process holding the faze database imports session files left
 	// on disk; a socket client reaches the daemon's already-imported store.
-	if _, direct := st.(fazeStorage); direct {
+	if _, direct := st.(*fazeStorage); direct {
 		importSessionFiles(dir, st)
 	}
 	return &Store{dir: dir, st: st}, nil
