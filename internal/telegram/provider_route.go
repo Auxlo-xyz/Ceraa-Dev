@@ -72,17 +72,27 @@ func routeProviderCallback(data string) (providerID string, kind providerRouteKi
 	}
 	switch {
 	case tail == "models" || strings.HasPrefix(tail, "models:"):
-		// The model list is paged at eight rows, so its navigation buttons
-		// carry the page they move to; a bare "models" is page 0.
-		page := 0
-		if rest, ok := strings.CutPrefix(tail, "models:"); ok {
-			n, err := strconv.Atoi(rest)
-			if err != nil || n < 0 {
-				n = 0
+		// The model list is paged at eight rows and split into free and
+		// premium tiers, so its navigation buttons carry "<tier>:<page>"; a
+		// bare "models" is page 0 of all.
+		tier, page := "all", 0
+		if rest, ok := strings.CutPrefix(tail, "models:"); ok && rest != "" {
+			first, pageRest, hasPage := strings.Cut(rest, ":")
+			switch first {
+			case "free", "premium":
+				tier = first
+				if hasPage {
+					if n, err := strconv.Atoi(pageRest); err == nil && n >= 0 {
+						page = n
+					}
+				}
+			default:
+				if n, err := strconv.Atoi(first); err == nil && n >= 0 {
+					page = n
+				}
 			}
-			page = n
 		}
-		return providerID, providerRouteModels, strconv.Itoa(page)
+		return providerID, providerRouteModels, tier+":"+strconv.Itoa(page)
 	case tail == "relogin":
 		if !isSwitchable(providerID) {
 			return "", providerRouteNone, ""
