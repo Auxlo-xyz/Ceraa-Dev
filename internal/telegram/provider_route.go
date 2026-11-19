@@ -1,6 +1,9 @@
 package telegram
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // Routing for the provider:<id>... callback family, in one place.
 //
@@ -68,8 +71,18 @@ func routeProviderCallback(data string) (providerID string, kind providerRouteKi
 		return providerID, providerRouteActivate, ""
 	}
 	switch {
-	case tail == "models":
-		return providerID, providerRouteModels, ""
+	case tail == "models" || strings.HasPrefix(tail, "models:"):
+		// The model list is paged at eight rows, so its navigation buttons
+		// carry the page they move to; a bare "models" is page 0.
+		page := 0
+		if rest, ok := strings.CutPrefix(tail, "models:"); ok {
+			n, err := strconv.Atoi(rest)
+			if err != nil || n < 0 {
+				n = 0
+			}
+			page = n
+		}
+		return providerID, providerRouteModels, strconv.Itoa(page)
 	case tail == "relogin":
 		if !isSwitchable(providerID) {
 			return "", providerRouteNone, ""
