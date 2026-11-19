@@ -41,6 +41,10 @@ type providerDraft struct {
 }
 
 var pendingModelSearch sync.Map
+
+// pendingModelQuery remembers the model-catalog search text per chat so the
+// pager's Previous and Next buttons can re-filter the same search.
+var pendingModelQuery sync.Map
 var pendingProvider sync.Map
 var pendingSchedule sync.Map
 var pendingWhatsAppPhone sync.Map
@@ -953,7 +957,8 @@ func handlePendingInput(token string, chatID int64, text string) bool {
 		return true
 	}
 	if _, ok := pendingModelSearch.LoadAndDelete(chatID); ok {
-		sendMenuMarkup(token, chatID, "🔎 Model search", menus.ModelCatalogForChat(chatID, text))
+		pendingModelQuery.Store(chatID, text)
+		sendMenuMarkup(token, chatID, "🔎 Model search", menus.ModelCatalogPaged(chatID, text, "s", 0))
 		return true
 	}
 	if value, ok := pendingProvider.Load(chatID); ok {

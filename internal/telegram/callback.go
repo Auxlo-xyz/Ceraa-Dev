@@ -404,6 +404,29 @@ func handleCallback(token string, q *callbackQuery) {
 	}
 	if strings.HasPrefix(data, "menu:") {
 		name := strings.TrimPrefix(data, "menu:")
+		// The model catalog pager re-enters with a tier and page segment:
+		// menu:model_catalog:<tier>:<page>. The search tier keeps its query
+		// in the pending map so the buttons stay short.
+		if spec, ok := strings.CutPrefix(name, "model_catalog:"); ok {
+			tier, pageStr, _ := strings.Cut(spec, ":")
+			page, _ := strconv.Atoi(pageStr)
+			if page < 0 {
+				page = 0
+			}
+			query := ""
+			if tier == "s" {
+				if value, ok := pendingModelQuery.Load(chatID); ok {
+					query, _ = value.(string)
+				}
+			}
+			menu := menus.ModelCatalogPaged(chatID, query, tier, page)
+			body := "📋 model_catalog"
+			if text, ok := menu["text"].(string); ok && text != "" {
+				body = text
+			}
+			editCallback(token, chatID, q.Message.MessageID, body, menu)
+			return
+		}
 		// A menu that reports something has to say it. The generic handler used to
 		// send the menu's own name as the whole body, so tapping Status produced the
 		// word "status" above a row of buttons while /status printed a full report
@@ -521,6 +544,7 @@ func handleCallback(token string, q *callbackQuery) {
 				selectBuddyProvider(token, chatID, buddyauth.WorkBuddyProduct())
 			}
 		case providerRouteModels:
+			page, _ := strconv.Atoi(value)
 			label := menus.SubscriptionLabel(providerID)
 			note := ""
 			if active := defaultState.provider(); active != providerID {
@@ -531,7 +555,7 @@ func handleCallback(token string, q *callbackQuery) {
 			}
 			editHTML(token, chatID, q.Message.MessageID,
 				"🧠 <b>"+html.EscapeString(label)+" models</b>"+note,
-				menus.SubscriptionModelMenu(providerID))
+				menus.SubscriptionModelMenuPage(providerID, page))
 		case providerRoutePickModel:
 			selectSubscriptionModel(token, chatID, providerID, value)
 		case providerRouteRelogin:
