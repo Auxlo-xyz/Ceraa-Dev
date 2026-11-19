@@ -1,0 +1,227 @@
+package sessionstore
+
+import (
+	"encoding/json"
+	"testing"
+
+	"ceraa/harness/llm"
+	"ceraa/internal/sessiondb"
+)
+
+// msglog_test.go exercises the message log directly: the count of records
+// under sess-msg is the observable the design is about, so the tests read it
+// rather than inferring from load alone.
+
+func msglogSave(t *testing.T, store *fazeStorage, id string, msgs []Message) {
+	t.Helper()
+	sess := &Session{ID: id, Version: schemaVersion, Messages: msgs}
+	raw, err := json.Marshal(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(id, raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func msglogLoad(t *testing.T, store *fazeStorage, id string) *Session {
+	t.Helper()
+	raw, err := store.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess Session
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		t.Fatal(err)
+	}
+	return &sess
+}
+
+func msglogCount(t *testing.T, id string) int {
+	t.Helper()
+	db, err := sessiondb.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := msgLogBounds(id)
+	ents, err := db.Scan(start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range ents {
+		if !e.IsTomb() {
+			n++
+		}
+	}
+	return n
+}
+
+func msglogMsgs(n int) []Message {
+	out := make([]Message, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, Message{Role: llm.RoleUser, Content: "message " + string(rune('a'+i))})
+	}
+	return out
+}
+
+// TestMsgLogAppendOnly is the behaviour the log exists for: a save that
+// appends a turn writes only the new messages, and a save that changes
+// nothing writes none.
+func TestMsgLogAppendOnly(t *testing.T) {
+	store := newFazeStorage()
+	const id = "msglog-append"
+	msglogSave(t, store, id, msglogMsgs(2))
+	if got := msglogLoad(t, store, id); len(got.Messages) != 2 {
+		t.Fatalf("first save should load 2 messages, got %d", len(got.Messages))
+	}
+	msglogSave(t, store, id, msglogMsgs(4))
+	if got := msglogLoad(t, store, id); len(got.Messages) != 4 {
+		t.Fatalf("append should load 4 messages, got %d", len(got.Messages))
+	}
+	if n := msglogCount(t, id); n != 4 {
+		t.Fatalf("log should hold exactly 4 records, got %d", n)
+	}
+	// A no-change save rewrites the record's other fields without touching
+	// the log.
+	msglogSave(t, store, id, msglogMsgs(4))
+	if got := msglogLoad(t, store, id); len(got.Messages) != 4 {
+		t.Fatalf("no-change save should load 4 messages, got %d", len(got.Messages))
+	}
+	if n := msglogCount(t, id); n != 4 {
+		t.Fatalf("no-change save must not add records, got %d", n)
+	}
+}
+
+// TestMsgLogLegacyMigration: a record written before the log carries its
+// messages inside itself; its first save moves all of them into the log and
+// the record stops carrying any.
+func TestMsgLogLegacyMigration(t *testing.T) {
+	store := newFazeStorage()
+	const id = "msglog-legacy"
+	// A legacy record: messages inside, no marker.
+	raw, err := json.Marshal(&Session{ID: id, Version: 3, Messages: msglogMsgs(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(id, raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := msglogLoad(t, store, id); len(got.Messages) != 3 {
+		t.Fatalf("legacy record should load 3 messages, got %d", len(got.Messages))
+	}
+	// The save that migrates also carries the new turn.
+	msglogSave(t, store, id, msglogMsgs(4))
+	if got := msglogLoad(t, store, id); len(got.Messages) != 4 {
+		t.Fatalf("migrated session should load 4 messages, got %d", len(got.Messages))
+	}
+	if n := msglogCount(t, id); n != 4 {
+		t.Fatalf("migration should put every message in the log, got %d records", n)
+	}
+}
+
+// TestMsgLogFold: a fold replaces the front of the history with a summary,
+// so the diff starts at zero: the old log records are tombstoned and the
+// post-fold transcript is what the log holds.
+func TestMsgLogFold(t *testing.T) {
+	store := newFazeStorage()
+	const id = "msglog-fold"
+	msglogSave(t, store, id, msglogMsgs(4))
+	folded := []Message{
+		{Role: llm.RoleUser, Content: "summary of everything before"},
+		{Role: llm.RoleUser, Content: "message d"},
+	}
+	msglogSave(t, store, id, folded)
+	if got := msglogLoad(t, store, id); len(got.Messages) != 2 {
+		t.Fatalf("folded session should load 2 messages, got %d", len(got.Messages))
+	}
+	if n := msglogCount(t, id); n != 2 {
+		t.Fatalf("fold should leave 2 log records, got %d", n)
+	}
+}
+
+// TestMsgLogTailReplace: a message near the tail changed in place, and the
+// save rewrites only from the first difference.
+func TestMsgLogTailReplace(t *testing.T) {
+	store := newFazeStorage()
+	const id = "msglog-tail"
+	msglogSave(t, store, id, msglogMsgs(4))
+	edited := msglogMsgs(4)
+	edited[3].Content = "message d, edited"
+	msglogSave(t, store, id, edited)
+	got := msglogLoad(t, store, id)
+	if got.Messages[3].Content != "message d, edited" {
+		t.Fatalf("edited message did not persist: %q", got.Messages[3].Content)
+	}
+	if n := msglogCount(t, id); n != 4 {
+		t.Fatalf("tail replace should leave 4 records, got %d", n)
+	}
+}
+
+// TestMsgLogDeleteCleans: deleting a session takes its message records with
+// it, or the log would leak one session's transcript into the store forever.
+func TestMsgLogDeleteCleans(t *testing.T) {
+	store := newFazeStorage()
+	const id = "msglog-delete"
+	msglogSave(t, store, id, msglogMsgs(3))
+	if err := store.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if n := msglogCount(t, id); n != 0 {
+		t.Fatalf("delete should clear the log, got %d records", n)
+	}
+}
+
+// TestMsgLogZstdRoundTrip: compressed payloads decode to what went in, and
+// raw payloads pass through untouched.
+func TestMsgLogZstdRoundTrip(t *testing.T) {
+	raw := []byte(`{"role":"user","content":"hello"}`)
+	got, err := zstdDecode(zstdEncode(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(raw) {
+		t.Fatalf("round trip mismatch: %q", got)
+	}
+	passthrough, err := zstdDecode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(passthrough) != string(raw) {
+		t.Fatalf("raw payload should pass through: %q", passthrough)
+	}
+}
+
+// TestMsgLogSummaryBesideRecord: the summary index keeps working on top of
+// the log, and Modified reads the summary's write time.
+func TestMsgLogSummaryBesideRecord(t *testing.T) {
+	store := newFazeStorage()
+	const id = "msglog-summary"
+	sess := &Session{ID: id, Version: schemaVersion, Messages: msglogMsgs(2), Title: "summary check"}
+	data, err := json.Marshal(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := sessionMetaOf(sess)
+	if err := store.SaveWithSummary(id, data, summary); err != nil {
+		t.Fatal(err)
+	}
+	summaries, err := store.ListSummaries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := summaries[id]
+	if !ok {
+		t.Fatalf("summary missing from index: %v", summaries)
+	}
+	var meta SessionMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Messages != 2 || meta.Title != "summary check" {
+		t.Fatalf("summary carried wrong counts: %+v", meta)
+	}
+	if _, err := store.Modified(id); err != nil {
+		t.Fatalf("Modified on a summarized session: %v", err)
+	}
+}

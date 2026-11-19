@@ -45,7 +45,7 @@ func writeSessionFile(t *testing.T, dir, id string) {
 }
 
 func TestFazeStorageRoundTrip(t *testing.T) {
-	store := fazeStorage{}
+	store := newFazeStorage()
 	raw := sessionBytes(t, "faze-rt-1", "round trip")
 	if err := store.Save("faze-rt-1", raw); err != nil {
 		t.Fatal(err)
@@ -106,8 +106,8 @@ func TestFazeImportCarriesFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cli-import-1.compacted.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	importSessionFiles(dir, fazeStorage{})
-	store := fazeStorage{}
+	importSessionFiles(dir, newFazeStorage())
+	store := newFazeStorage()
 	got, err := store.Load("cli-import-1")
 	if err != nil {
 		t.Fatalf("imported session should load: %v", err)
@@ -133,7 +133,7 @@ func TestFazeImportCarriesFiles(t *testing.T) {
 		t.Fatalf("sidecar must stay untouched: %v", err)
 	}
 	// A second pass over the same dir imports nothing and stays clean.
-	importSessionFiles(dir, fazeStorage{})
+	importSessionFiles(dir, newFazeStorage())
 	if _, err := os.Stat(filepath.Join(dir, "cli-import-1.json.pre-faze")); err != nil {
 		t.Fatalf("parked file should stay parked: %v", err)
 	}
@@ -146,8 +146,8 @@ func TestFazeImportKeepsMtime(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(dir, "cli-import-2.json"), old, old); err != nil {
 		t.Fatal(err)
 	}
-	importSessionFiles(dir, fazeStorage{})
-	mt, err := fazeStorage{}.Modified("cli-import-2")
+	importSessionFiles(dir, newFazeStorage())
+	mt, err := newFazeStorage().Modified("cli-import-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestSocketRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errCh := make(chan error, 1)
-	go func() { errCh <- serveOn(ctx, sock, fazeStorage{}) }()
+	go func() { errCh <- serveOn(ctx, sock, newFazeStorage()) }()
 	// Wait for the listener.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -231,7 +231,7 @@ func TestSocketRoundTrip(t *testing.T) {
 // can never clobber fresher history.
 func TestFazeImportFreshness(t *testing.T) {
 	fdir := t.TempDir()
-	var st storage = fazeStorage{}
+	var st storage = newFazeStorage()
 
 	past := time.Now().Add(-2 * time.Hour)
 	ms, canMtime := st.(mtimeSetter)

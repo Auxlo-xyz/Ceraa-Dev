@@ -51,7 +51,7 @@ func Serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return serveOn(ctx, sock, fazeStorage{})
+	return serveOn(ctx, sock, newFazeStorage())
 }
 
 func serveOn(ctx context.Context, sock string, st storage) error {

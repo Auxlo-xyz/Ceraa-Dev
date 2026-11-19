@@ -6,21 +6,21 @@ package sessionstore
 // documents that used to sit beside it as files (the dedup journal,
 // instruction caches, goals, archives) live in faze; their legacy files
 // survive only as one-time import sources.
+//
+// The faze backend itself lives in msglog.go: the record carries everything
+// but the messages, and each message sits under its own key in the message
+// log, so a save appends a turn instead of rewriting the transcript.
 
 import (
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"ceraa/internal/logger"
-	"ceraa/internal/sessiondb"
-	faze "gitlab.com/emperormk01/faze"
 )
 
 // storage is the record-level backend a Store is built over.
@@ -79,44 +79,6 @@ func (f fileStorage) List() ([]string, error) {
 	return ids, nil
 }
 
-// fazeStorage keeps the record in the shared faze session database under
-// sess\x00<id>, with the write time beside it under smt\x00<id>. The
-// filesystem's stat has no equivalent in faze, so every write records the
-// time the idle sweeper reads back through LastModified.
-type fazeStorage struct{}
-
-func (fazeStorage) Load(id string) ([]byte, error) {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return nil, err
-	}
-	raw, err := db.Get(sessiondb.SessKey(id))
-	if errors.Is(err, faze.ErrNotFound) {
-		return nil, os.ErrNotExist
-	}
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte(nil), raw...), nil
-}
-
-func (fazeStorage) Save(id string, data []byte) error {
-	return saveFaze(id, data, time.Now())
-}
-
-func saveFaze(id string, data []byte, mtime time.Time) error {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return err
-	}
-	meta := make([]byte, 8)
-	binary.BigEndian.PutUint64(meta, uint64(mtime.UnixNano()))
-	txn := db.NewTxn()
-	txn.Set(sessiondb.SessKey(id), data)
-	txn.Set(sessiondb.SessMetaKey(id), meta)
-	return txn.Commit()
-}
-
 // SessionMeta is the summary a save records beside the session, so a list
 // surface can show it without decoding the conversation. It lives under the
 // smt\x00 namespace; before summaries existed that key held only the write
@@ -165,42 +127,6 @@ func sessionMetaOf(sess *Session) []byte {
 	return raw
 }
 
-// SaveWithSummary writes the record and its summary in one transaction.
-func (fazeStorage) SaveWithSummary(id string, data, summary []byte) error {
-	if summary == nil {
-		return saveFaze(id, data, time.Now())
-	}
-	db, err := sessiondb.DB()
-	if err != nil {
-		return err
-	}
-	txn := db.NewTxn()
-	txn.Set(sessiondb.SessKey(id), data)
-	txn.Set(sessiondb.SessMetaKey(id), summary)
-	return txn.Commit()
-}
-
-// ListSummaries returns every stored summary record keyed by session id.
-func (fazeStorage) ListSummaries() (map[string][]byte, error) {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return nil, err
-	}
-	start, end := sessiondb.SessMetaBounds()
-	ents, err := db.Scan(start, end)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string][]byte, len(ents))
-	for _, e := range ents {
-		if e.IsTomb() {
-			continue
-		}
-		out[strings.TrimPrefix(string(e.Key), "smt\x00")] = e.Value
-	}
-	return out, nil
-}
-
 // metaTime reads the write time out of a session metadata record: the
 // eight-byte big-endian nanoseconds the store wrote before summaries existed,
 // or the summary JSON that carries it now.
@@ -215,74 +141,11 @@ func metaTime(raw []byte, id string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("stat session %s: corrupt write time", id)
 }
 
-func (fazeStorage) Delete(id string) error {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return err
-	}
-	for _, key := range [][]byte{sessiondb.SessKey(id), sessiondb.SessMetaKey(id)} {
-		if err := db.Delete(key); err != nil && !errors.Is(err, faze.ErrNotFound) {
-			return err
-		}
-	}
-	return nil
-}
-
-func (fazeStorage) Exists(id string) bool {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return false
-	}
-	_, err = db.Get(sessiondb.SessKey(id))
-	return err == nil
-}
-
-func (fazeStorage) Modified(id string) (time.Time, error) {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return time.Time{}, err
-	}
-	raw, err := db.Get(sessiondb.SessMetaKey(id))
-	if errors.Is(err, faze.ErrNotFound) {
-		return time.Time{}, fmt.Errorf("stat session %s: %w", id, os.ErrNotExist)
-	}
-	if err != nil {
-		return time.Time{}, err
-	}
-	return metaTime(raw, id)
-}
-
-func (fazeStorage) List() ([]string, error) {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return nil, err
-	}
-	start, end := sessiondb.SessBounds()
-	entries, err := db.Scan(start, end)
-	if err != nil {
-		return nil, err
-	}
-	prefix := []byte("sess\x00")
-	ids := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if len(entry.Key) < len(prefix) {
-			continue
-		}
-		ids = append(ids, string(entry.Key[len(prefix):]))
-	}
-	sort.Strings(ids)
-	return ids, nil
-}
-
 // mtimeSetter is faze's ability to record the write time a record carried in
 // from the filesystem, so an imported session keeps its original activity
 // date for the idle sweeper.
 type mtimeSetter interface {
 	saveWithMtime(id string, data []byte, mtime time.Time) error
-}
-
-func (fazeStorage) saveWithMtime(id string, data []byte, mtime time.Time) error {
-	return saveFaze(id, data, mtime)
 }
 
 // isSidecarID reports whether id is the record part of a sidecar file name
