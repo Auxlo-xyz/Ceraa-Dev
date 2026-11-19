@@ -100,11 +100,11 @@ type update struct {
 
 var telegramAPIBase = "https://api.telegram.org/bot"
 var telegramFileBase = "https://api.telegram.org/file/bot"
-var telegramClient = &http.Client{Timeout: 10 * time.Second}
+var telegramClient = &http.Client{Timeout: 60 * time.Second}
 var telegramPollClient = &http.Client{Timeout: 45 * time.Second}
 
 // telegramFileClient is separate from telegramClient on purpose. The shared
-// client gives the whole request ten seconds, and a19 MB attachment needs
+// client gives the whole request sixty seconds, and a19 MB attachment needs
 // longer than that on an ordinary link: the deadline fires inside io.ReadAll,
 // the partial body is returned with the error, and the old code wrote that
 // body to disk and called the file saved.
