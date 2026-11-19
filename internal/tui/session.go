@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/harness/inbox"
 	"ceraa/harness/cachewarm"
 	"ceraa/harness/compaction"
 	"ceraa/harness/coordinator"
@@ -61,6 +62,11 @@ type Session struct {
 	// readLine reads one line, used by the REPL loop and by the permission
 	// prompt so both go through one path.
 	readLine func(string) (string, error)
+
+	// turnInbox is the session's front door for mid-run prompts: the REPL
+	// reads lines while a turn runs and submits into here, and the runner
+	// reads it at every tool boundary.
+	turnInbox *inbox.Inbox
 
 	// resolver is kept so a slash command can rebuild the runner against a
 	// different provider without reloading the whole config.
@@ -215,6 +221,16 @@ func (s *Session) build() error {
 	s.recordWarmRecipe(recipe, registry)
 	warmer.Disarm()
 	cfg.CacheWarmer = warmer
+	// The turn inbox is created once and survives provider rebuilds, so
+	// steering keeps working whichever provider the session is on.
+	if s.turnInbox == nil {
+		in, err := inbox.New(context.Background(), nil, 0)
+		if err != nil {
+			return err
+		}
+		s.turnInbox = in
+	}
+	cfg.Inbox = s.turnInbox
 	s.runner = coordinator.New(cfg, s.store, registry)
 	return nil
 }
@@ -416,6 +432,10 @@ func (s *Session) askPermission(callID, name, summary string) {
 func (s *Session) Run(ctx context.Context, userText string) error {
 	s.render.TurnStart()
 	defer func() { s.render.TurnEnd(nil) }()
+	// The turn registers its inbox while it runs, so lines typed into it
+	// reach it at the next tool boundary rather than queueing.
+	inbox.RegisterActive(s.session, s.turnInbox)
+	defer inbox.ClearActive(s.session)
 	_, err := s.runner.Run(ctx, userText)
 	return err
 }
@@ -424,9 +444,18 @@ func (s *Session) Run(ctx context.Context, userText string) error {
 // failure is visible on the terminal rather than only in the exit status.
 func (s *Session) RunContext(ctx context.Context, userText string) error {
 	s.render.TurnStart()
+	inbox.RegisterActive(s.session, s.turnInbox)
+	defer inbox.ClearActive(s.session)
 	_, err := s.runner.Run(ctx, userText)
 	s.render.TurnEnd(err)
 	return err
+}
+
+// Steer submits a prompt into the turn that is running, if there is one. It
+// reports whether the line was delivered; false means no turn is live and the
+// REPL keeps the line for the next prompt.
+func (s *Session) Steer(text string) bool {
+	return inbox.Steer(s.session, text)
 }
 
 // Status returns the persisted status through the optional read-only controller.

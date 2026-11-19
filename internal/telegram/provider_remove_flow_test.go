@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"ceraa/harness/llm"
 	"ceraa/internal/config"
 	"ceraa/internal/telegram/menus"
 )
@@ -176,9 +177,22 @@ func TestProviderAndModelAreSeparateMenus(t *testing.T) {
 		t.Error("the provider menu still offers model selection, so the split is not done")
 	}
 
+	// A custom provider has no list of its own, so the model menu offers the
+	// shared catalog arranged into tiers, the same shape subscription
+	// providers get. The catalog read is pinned here so the shape does not
+	// depend on the network.
+	restoreCatalog := menus.CatalogSource
+	menus.CatalogSource = func() []llm.ModelMetadata {
+		return []llm.ModelMetadata{{ID: "alpha/beam:free"}, {ID: "alpha/beam"}}
+	}
+	defer func() { menus.CatalogSource = restoreCatalog }()
+
 	model := callbacksIn(t, menus.ModelMenuForTest())
-	if !hasCallback(model, "menu:model_catalog") {
-		t.Error("the model menu does not offer model selection")
+	if !hasCallback(model, "menu:model_catalog:free:0") || !hasCallback(model, "menu:model_catalog:premium:0") {
+		t.Error("the model menu does not offer the catalog's free and premium tiers")
+	}
+	if hasCallback(model, "menu:model_catalog") {
+		t.Error("the model menu offers the unarranged catalog although the catalog has models")
 	}
 	// And it names the model actually answering, with its details.
 	labels := labelsIn(t, menus.ModelMenuForTest())

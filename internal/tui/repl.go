@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -26,8 +27,11 @@ type Loop struct {
 	version string
 	// cancel is the current turn's cancel, held so Ctrl-C interrupts the run
 	// rather than the loop. A second Ctrl-C is left to the default handler and
-	// kills the process, which is the escape hatch for a wedged run.
-	cancel context.CancelFunc
+	// kills the process, which is the escape hatch for a wedged run. It is
+	// guarded by cancelMu, because the turn runs on its own goroutine and
+	// clears the field when it lands.
+	cancel   context.CancelFunc
+	cancelMu sync.Mutex
 	// lastSession remembers the id the context line last showed, so a new session
 	// is visibly a new session.
 	lastSession string
@@ -39,12 +43,16 @@ func NewLoop(session *Session, in io.Reader, out io.Writer, pal Palette, version
 }
 
 // Run drives the loop until EOF, /exit or an interrupt.
+//
+// Input is read on its own goroutine, so a line typed while a turn is running
+// reaches the loop as it arrives rather than waiting in the terminal buffer
+// for the turn to end. A line that arrives into a live turn rides into that
+// turn (the runner reads it at the next tool boundary); one that arrives when
+// the turn can no longer take it is parked and becomes the next turn.
 func (l *Loop) Run(ctx context.Context) error {
 	fmt.Fprint(l.out, l.pal.Banner(l.startup(), l.render.width()))
 	l.hint()
 	l.tip()
-	sc := bufio.NewScanner(l.in)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	// Ctrl-C cancels the run rather than the loop, so a long turn can be stopped
 	// without losing the conversation.
 	sig := make(chan os.Signal, 1)
@@ -59,46 +67,143 @@ func (l *Loop) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	// The reader runs beside the loop, so typing is never blocked by a turn.
+	// A closed channel is EOF.
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(l.in)
+		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	// running is whether a turn is live; done receives its error. parked
+	// holds lines typed into a turn that could not take them.
+	running := false
+	done := make(chan error, 1)
+	var parked []string
+	report := func(err error) {
+		if err == nil {
+			return
+		}
+		// A cancelled run is the operator's own doing, so it is reported
+		// plainly rather than as a failure.
+		if isCanceled(err) {
+			l.render.line(l.pal.Dim("  interrupted"))
+			return
+		}
+		l.render.Error(err)
+	}
+	// A prompt is printed while no turn is running. While one runs the
+	// prompt stays away: the turn's own output is on screen, and a line
+	// typed anyway steers it.
 	for {
-		l.prompt()
-		if !sc.Scan() {
-			// EOF: a piped prompt is the common non-interactive case, so the last
-			// line read before the pipe closed is treated as the question rather
-			// than being discarded.
-			line := strings.TrimSpace(sc.Text())
-			if line != "" {
-				l.dispatch(ctx, line)
-			}
-			l.farewell()
-			return nil
+		if !running {
+			l.prompt()
 		}
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		handled, done := l.slash(ctx, line)
-		if done {
-			l.farewell()
-			return nil
-		}
-		if handled {
-			continue
-		}
-		// A slash line the loop does not own is a typo, and saying so is better
-		// than sending it to the model as a request.
-		if strings.HasPrefix(line, "/") {
-			l.render.line(l.pal.Dim("  unknown command " + line + " - try /help"))
-			continue
-		}
-		l.dispatch(ctx, line)
 		select {
 		case <-interrupts:
-		default:
+			if running {
+				l.interruptTurn()
+			}
+		case err := <-done:
+			running = false
+			report(err)
+			// Parked lines run one at a time: the first becomes the next
+			// turn, the rest wait behind it.
+			if len(parked) > 0 {
+				next := parked[0]
+				parked = parked[1:]
+				running = true
+				l.startTurn(ctx, next, done)
+			}
+		case line, ok := <-lines:
+			if !ok {
+				// EOF: a piped prompt is the common non-interactive case, and
+				// every line it carried has already been dispatched. A turn
+				// still running finishes before the loop leaves.
+				if running {
+					report(<-done)
+				}
+				l.farewell()
+				return nil
+			}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if running {
+				// Slash commands reconfigure the session, which a live turn
+				// is in the middle of, so they park and run when it ends.
+				// Plain lines steer: they join the running turn at its next
+				// tool boundary, and park only when the turn can no longer
+				// take one.
+				if strings.HasPrefix(line, "/") {
+					parked = append(parked, line)
+					continue
+				}
+				if l.session.Steer(line) {
+					l.render.line(l.pal.Dim("  sent into the running task"))
+					continue
+				}
+				parked = append(parked, line)
+				continue
+			}
+			handled, exit := l.slash(ctx, line)
+			if exit {
+				l.farewell()
+				return nil
+			}
+			if handled {
+				continue
+			}
+			// A slash line the loop does not own is a typo, and saying so is better
+			// than sending it to the model as a request.
+			if strings.HasPrefix(line, "/") {
+				l.render.line(l.pal.Dim("  unknown command " + line + " - try /help"))
+				continue
+			}
+			running = true
+			l.startTurn(ctx, line, done)
 		}
 	}
 }
 
-// startup collects what the session knows about itself for the banner.
+// startTurn runs one turn on its own goroutine and reports the error on done
+// when it lands. The cancel it holds is the one Ctrl-C fires, and the loop
+// keeps reading input while the turn's output streams.
+func (l *Loop) startTurn(ctx context.Context, line string, done chan<- error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	l.cancelMu.Lock()
+	l.cancel = cancel
+	l.cancelMu.Unlock()
+	go func() {
+		defer cancel()
+		err := l.session.RunContext(runCtx, line)
+		l.cancelMu.Lock()
+		l.cancel = nil
+		l.cancelMu.Unlock()
+		done <- err
+	}()
+}
+
+// interruptTurn cancels the live turn. A second Ctrl-C is left to the default
+// handler by the signal fanout, which is the escape hatch for a wedged run.
+func (l *Loop) interruptTurn() {
+	l.cancelMu.Lock()
+	cancel := l.cancel
+	l.cancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// dispatch runs one turn, holding a cancel that Ctrl-C can fire.
+func isCanceled(err error) bool {
+	return err != nil && (err == context.Canceled || strings.Contains(err.Error(), "context canceled"))
+}
+
 func (l *Loop) startup() Startup {
 	provider, model := l.session.Model()
 	return Startup{
@@ -184,29 +289,6 @@ func (l *Loop) prompt() {
 func (l *Loop) hint() {
 	l.render.line(l.pal.hintBar(l.pal.width()))
 	l.render.line("")
-}
-
-// dispatch runs one turn, holding a cancel that Ctrl-C can fire.
-func (l *Loop) dispatch(ctx context.Context, line string) {
-	runCtx, cancel := context.WithCancel(ctx)
-	l.cancel = cancel
-	defer func() {
-		cancel()
-		l.cancel = nil
-	}()
-	if err := l.session.RunContext(runCtx, line); err != nil {
-		// A cancelled run is the operator's own doing, so it is reported plainly
-		// rather than as a failure.
-		if isCanceled(err) {
-			l.render.line(l.pal.Dim("  interrupted"))
-			return
-		}
-		l.render.Error(err)
-	}
-}
-
-func isCanceled(err error) bool {
-	return err != nil && (err == context.Canceled || strings.Contains(err.Error(), "context canceled"))
 }
 
 // farewell prints the exit line.
