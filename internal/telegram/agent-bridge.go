@@ -17,6 +17,7 @@ import (
 	"ceraa/harness/coordinator"
 	"ceraa/harness/evaluation"
 	"ceraa/harness/event"
+	"ceraa/harness/inbox"
 	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/operation"
@@ -222,6 +223,15 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 					d.onStreamRestart()
 				}
 			},
+			OnSteerPrompt: func(text string) {
+				// The bus carries the full text for surfaces that render
+				// structured events; the chat line stays a summary, because a
+				// pasted paragraph would flood the thread it was injected into.
+				event.Default.Publish(event.Event{Type: event.TypeSteer, SessionID: d.sessionID, Data: map[string]any{"text": text}})
+				if d.onTool != nil {
+					d.onTool("steer", "\U0001F4E8 "+steerLabel(text))
+				}
+			},
 			OnToolStart: func(callID, name string, args map[string]any) {
 				event.Default.Publish(event.Event{Type: event.TypeToolStart, SessionID: d.sessionID, Data: map[string]any{"call_id": callID, "tool": name, "args": args}})
 				if d.onTool != nil {
@@ -323,6 +333,18 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			},
 		},
 	}
+}
+
+// steerLabel renders a steered prompt as the short line the chat sees. The
+// full text goes into the conversation itself; the first line, trimmed, is
+// what confirms it landed.
+func steerLabel(text string) string {
+	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0])
+	runes := []rune(line)
+	if len(runes) > 96 {
+		return string(runes[:96]) + "\u2026"
+	}
+	return line
 }
 
 func runAgentContext(parent context.Context, sessionID string, user string, onContent func(string), onReasoning func(string), onTool func(string, string), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
@@ -459,6 +481,17 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	// this session's warmer, not a property of the config a test asserts on,
 	// and the recipe recorded below is the thing the keepalive actually replays.
 	runConfig.CacheWarmer = cacheWarmers.For(sessionID)
+	// The run's inbox is its front door for mid-run prompts: the surfaces
+	// submit into it while the run is live, and the runner reads it at every
+	// tool boundary, so a message typed into a running task rides into that
+	// task instead of queueing behind it. The registry makes it findable by
+	// session for exactly the life of the run.
+	runInbox, inboxErr := inbox.New(parent, nil, 0)
+	if inboxErr != nil {
+		return inboxErr
+	}
+	runConfig.Inbox = runInbox
+	inbox.RegisterActive(sessionID, runInbox)
 	runner := coordinator.New(runConfig, store, registry)
 	// A keepalive has no observer. The callbacks publish content and tool events
 	// to the bus, and a ghost turn that emitted them would look like a real one
@@ -471,6 +504,17 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	recipe.Callbacks = coordinator.Callbacks{}
 	recordCacheWarmRecipe(recipe, store, registry)
 	_, err = runner.Run(parent, userText)
+	inbox.ClearActive(sessionID)
+	// Steerings that arrived after the run's last tool boundary were never
+	// read. They queue for the next run rather than vanishing; the chat's
+	// own drain at the end of handlePrompt picks them up.
+	for _, text := range inbox.DrainSteers(runInbox) {
+		if chatID, ok := telegramRunOwner(parent); ok {
+			promptQueue.mu.Lock()
+			promptQueue.queue[chatID] = append(promptQueue.queue[chatID], text)
+			promptQueue.mu.Unlock()
+		}
+	}
 	if err != nil {
 		event.Default.Publish(event.Event{Type: event.TypeError, SessionID: sessionID, Data: map[string]any{"message": err.Error()}})
 	}

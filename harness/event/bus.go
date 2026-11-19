@@ -22,6 +22,7 @@ const (
 	TypeCompact         Type = "compact"
 	TypeSubagent        Type = "subagent"
 	TypeCompactProgress Type = "compact_progress"
+	TypeSteer           Type = "steer"
 )
 
 // Event is a harness event streamed to bridge, mirrors soraacode event-subscription-service
