@@ -130,3 +130,24 @@ func TestClearRestoresBaked(t *testing.T) {
 		t.Fatalf("clear should restore the baked list, got %d ids want %d", len(got), len(want))
 	}
 }
+
+// TestDefaultFetchersIncludeHermes pins the table shape: hermes rides with the
+// others and fetches signed out, because its models route is public.
+func TestDefaultFetchersIncludeHermes(t *testing.T) {
+	found := false
+	for _, fetcher := range DefaultFetchers(http.DefaultClient) {
+		if fetcher.Subscription != llm.HermesSubscription {
+			continue
+		}
+		found = true
+		if fetcher.Label != "hermes" {
+			t.Errorf("label = %q, want hermes", fetcher.Label)
+		}
+		if fetcher.SignedIn != nil {
+			t.Error("SignedIn set, but the hermes models route is public and needs no sign-in")
+		}
+	}
+	if !found {
+		t.Fatal("hermes fetcher missing from DefaultFetchers")
+	}
+}
