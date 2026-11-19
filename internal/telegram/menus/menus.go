@@ -611,9 +611,9 @@ func pageSlice(n, page, size int) (start, end, effective, pageCount int) {
 // visible but goes no-op, so the row keeps its shape on every page.
 func pagerNav(page, pageCount int, navFmt func(page int) string) []map[string]string {
 	nav := []map[string]string{
-		{"text": "◀ Prev", "callback_data": "noop"},
+		{"text": "Prev", "callback_data": "noop"},
 		{"text": fmt.Sprintf("Page %d/%d", page+1, pageCount), "callback_data": "noop"},
-		{"text": "Next ▶", "callback_data": "noop"},
+		{"text": "Next", "callback_data": "noop"},
 	}
 	if page > 0 {
 		nav[0]["callback_data"] = navFmt(page - 1)
@@ -642,7 +642,7 @@ func modelTierName(tier string) string {
 // still selects the model it names. The returned map carries a "text"
 // heading beside the keyboard.
 func modelCatalogKeyboard(entries []llm.ModelMetadata, tier string, page int) map[string]any {
-	heading := "🧠 Model catalog — " + modelTierName(tier)
+	heading := "Model catalog — " + modelTierName(tier)
 	if tier == "s" {
 		heading = "🔎 Model search"
 	}
@@ -1572,7 +1572,7 @@ func SubscriptionLabel(providerID string) string { return subscriptionLabel(prov
 // list of a provider they are not currently on, which is the normal way to decide
 // before switching.
 func SubscriptionModelMenu(providerID string) map[string]any {
-	return subscriptionModelMenu(providerID, 0)
+	return subscriptionModelMenu(providerID, "", 0)
 }
 
 // SubscriptionModelMenuPage is SubscriptionModelMenu at a chosen page of
@@ -1580,10 +1580,32 @@ func SubscriptionModelMenu(providerID string) map[string]any {
 // pager's navigation buttons re-enter it through the provider route with a
 // page.
 func SubscriptionModelMenuPage(providerID string, page int) map[string]any {
-	return subscriptionModelMenu(providerID, page)
+	return subscriptionModelMenu(providerID, "", page)
 }
 
-func subscriptionModelMenu(providerID string, page int) map[string]any {
+// SubscriptionModelMenuTier is SubscriptionModelMenuPage filtered to a tier:
+// free (":free" ids) or premium. Exported for the same reason as the pager:
+// the tier buttons and their navigation re-enter through the provider route.
+func SubscriptionModelMenuTier(providerID string, tier string, page int) map[string]any {
+	return subscriptionModelMenu(providerID, tier, page)
+}
+
+// tierFilter narrows a provider's model ids to one tier, or returns the list
+// unchanged for any other tier key.
+func tierFilter(models []string, tier string) []string {
+	if tier != "free" && tier != "premium" {
+		return models
+	}
+	out := make([]string, 0, len(models))
+	for _, model := range models {
+		if (tier == "free") == freeModelID(model) {
+			out = append(out, model)
+		}
+	}
+	return out
+}
+
+func subscriptionModelMenu(providerID string, tier string, page int) map[string]any {
 	subscription := subscriptionForProvider(providerID)
 	models := subscriptionModelChoices(subscription)
 	if len(models) == 0 {
@@ -1592,18 +1614,42 @@ func subscriptionModelMenu(providerID string, page int) map[string]any {
 		}}
 	}
 	active := selection().ActiveProvider
-	start, end, page, pageCount := pageSlice(len(models), page, modelPageSize)
-	rows := make([][]map[string]string, 0, modelPageSize+2)
-	for _, model := range models[start:end] {
+	tiered := tier == "free" || tier == "premium"
+	view := tierFilter(models, tier)
+	rows := make([][]map[string]string, 0, modelPageSize+4)
+	// The tier sorter sits above the unfiltered list: free ids carry the
+	// ":free" suffix, everything else is premium. A tier with no members
+	// keeps the buttons off instead of offering empty pages.
+	freeCount := 0
+	for _, model := range models {
+		if freeModelID(model) {
+			freeCount++
+		}
+	}
+	if !tiered && freeCount > 0 {
+		rows = append(rows, []map[string]string{
+			{"text": fmt.Sprintf("Free models (%d)", freeCount), "callback_data": "provider:" + providerID + ":models:free:0"},
+			{"text": fmt.Sprintf("Premium models (%d)", len(models)-freeCount), "callback_data": "provider:" + providerID + ":models:premium:0"},
+		})
+	}
+	start, end, page, pageCount := pageSlice(len(view), page, modelPageSize)
+	for _, model := range view[start:end] {
 		text := model
 		if active == subscription && currentModel() == model {
 			text = "✓ " + model
 		}
 		rows = append(rows, []map[string]string{{"text": text, "callback_data": "provider:" + providerID + ":model:" + model}})
 	}
+	tierKey := tier
+	if tierKey == "" {
+		tierKey = "all"
+	}
 	rows = append(rows, pagerNav(page, pageCount, func(next int) string {
-		return "provider:" + providerID + ":models:" + strconv.Itoa(next)
+		return fmt.Sprintf("provider:%s:models:%s:%d", providerID, tierKey, next)
 	}))
+	if tiered {
+		rows = append(rows, []map[string]string{{"text": fmt.Sprintf("All models (%d)", len(models)), "callback_data": "provider:" + providerID + ":models:0"}})
+	}
 	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:" + providerID}})
 	return map[string]any{"inline_keyboard": rows}
 }

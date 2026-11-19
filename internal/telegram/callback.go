@@ -544,7 +544,8 @@ func handleCallback(token string, q *callbackQuery) {
 				selectBuddyProvider(token, chatID, buddyauth.WorkBuddyProduct())
 			}
 		case providerRouteModels:
-			page, _ := strconv.Atoi(value)
+			tier, pageStr, _ := strings.Cut(value, ":")
+			page, _ := strconv.Atoi(pageStr)
 			label := menus.SubscriptionLabel(providerID)
 			note := ""
 			if active := defaultState.provider(); active != providerID {
@@ -554,8 +555,8 @@ func handleCallback(token string, q *callbackQuery) {
 					"Pick a " + html.EscapeString(label) + " model, then switch to it from Provider."
 			}
 			editHTML(token, chatID, q.Message.MessageID,
-				"🧠 <b>"+html.EscapeString(label)+" models</b>"+note,
-				menus.SubscriptionModelMenuPage(providerID, page))
+				"<b>"+html.EscapeString(label)+" models</b>"+note,
+				menus.SubscriptionModelMenuTier(providerID, tier, page))
 		case providerRoutePickModel:
 			selectSubscriptionModel(token, chatID, providerID, value)
 		case providerRouteRelogin:
