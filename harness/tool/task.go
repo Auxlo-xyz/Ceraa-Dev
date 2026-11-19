@@ -218,7 +218,9 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 	}
 	// Names and text only. The brief goes into SpecArgs, which is persisted, so
 	// this must never carry anything secret.
-	return operation.Spec{Type: "task", Args: map[string]any{
+	// The spec type must match the tool's registry name: dispatch resolves the
+	// spec with reg.Get(spec.Type), and the tool is registered as "subagent".
+	return operation.Spec{Type: "subagent", Args: map[string]any{
 		"subagent_type": kind,
 		"description":   strings.TrimSpace(description),
 		"prompt":        strings.TrimSpace(prompt),
