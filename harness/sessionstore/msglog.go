@@ -1,0 +1,595 @@
+package sessionstore
+
+// msglog.go is the faze half of the storage layer, rebuilt around one
+// observation from the field: a long session's record is almost entirely its
+// messages array (the main chat measured 13.7 MB with 12.7 MB of messages),
+// and the record is rewritten whole on every save. Faze keeps every old value
+// until compaction collapses it, so the store carried hundreds of
+// near-identical copies of the same conversation, which was the bulk of the
+// write churn on a busy day.
+//
+// The fix is two layers:
+//
+//   - The messages leave the record. Each one sits under its own key,
+//     sess-msg\x00<id>\x00<seq>, as its own zstd-compressed JSON record. A
+//     save that only appends a turn writes those one or two records and
+//     rewrites neither the transcript nor the other messages.
+//   - The record itself is compressed with zstd. What is left in it
+//     (operations, runs, run events, titles) still rewrites every save, but
+//     at a fraction of the bytes.
+//
+// On load the two are stitched back together: the record, then the log in
+// sequence order. Callers see exactly the record they always saw; the split
+// lives entirely below the storage interface.
+//
+// The save path diffs the incoming transcript against the one this process
+// last read or wrote (kept in memory per session). Everything before the
+// first differing message is untouched; the diff rewrites the log from that
+// point on. A fold, which replaces the front of the history with a summary,
+// diffs at index zero and rewrites the log whole, which is correct: the
+// post-fold transcript is small, and folds are rare. A session that still
+// stores messages inside its record (every session written before this
+// change) migrates on its next save: the log receives the whole transcript
+// once, and every save after that is append-only.
+//
+// One consequence worth stating plainly: an older binary that loads a
+// record in the new format sees a session with no messages, because the
+// marker fields mean nothing to it. The transcript itself is intact in the
+// log, so re-upgrading restores the full view, but a session saved by an old
+// binary in between would drop its marker and strand the log records. Do not
+// roll a deployment back past this change with live sessions on the store.
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"ceraa/internal/logger"
+	"ceraa/internal/sessiondb"
+	faze "gitlab.com/emperormk01/faze"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+// zstdMagic is the frame magic every zstd stream starts with. It doubles as
+// the format marker: a payload that begins with it is decompressed, anything
+// else is read as the raw JSON it always was. No record written before
+// compression needs a migration for this reason.
+var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
+
+var (
+	zstdEncOnce sync.Once
+	zstdEnc     *zstd.Encoder
+	zstdDecOnce sync.Once
+	zstdDec     *zstd.Decoder
+)
+
+// zstdEncode compresses b. A payload too small to benefit is left alone:
+// the frame header would cost more than it saves, and the decoder sniffs
+// either form.
+func zstdEncode(b []byte) []byte {
+	zstdEncOnce.Do(func() {
+		enc, err := zstd.NewWriter(nil,
+			zstd.WithEncoderConcurrency(1),
+			zstd.WithEncoderLevel(zstd.SpeedDefault))
+		if err != nil {
+			logger.Get().Warn("sessionstore: zstd encoder unavailable, storing raw: " + err.Error())
+			return
+		}
+		zstdEnc = enc
+	})
+	if zstdEnc == nil || len(b) < 64 {
+		return b
+	}
+	return zstdEnc.EncodeAll(b, nil)
+}
+
+// zstdDecode reverses zstdEncode, passing raw payloads through untouched.
+func zstdDecode(b []byte) ([]byte, error) {
+	if !bytes.HasPrefix(b, zstdMagic) {
+		return b, nil
+	}
+	zstdDecOnce.Do(func() {
+		dec, err := zstd.NewReader(nil,
+			zstd.WithDecoderConcurrency(2))
+		if err != nil {
+			logger.Get().Warn("sessionstore: zstd decoder unavailable: " + err.Error())
+			return
+		}
+		zstdDec = dec
+	})
+	if zstdDec == nil {
+		return nil, fmt.Errorf("zstd payload but no decoder")
+	}
+	out, err := zstdDec.DecodeAll(b, nil)
+	if err != nil {
+		return nil, fmt.Errorf("decode zstd payload: %w", err)
+	}
+	return out, nil
+}
+
+// msgLogPrefix is the key namespace the message log lives under. It sorts
+// outside the sess\x00 list range (sess-msg vs sess\x00: the dash outranks
+// the NUL), so a session listing never sees a message record, and inside it
+// the session id keeps one session's messages contiguous.
+const msgLogPrefix = "sess-msg\x00"
+
+// msgLogKey builds one message record's key: sess-msg\x00<id>\x00<seq>, the
+// sequence eight bytes big-endian so lexicographic key order is sequence
+// order.
+func msgLogKey(id string, seq int) []byte {
+	key := make([]byte, 0, len(msgLogPrefix)+len(id)+9)
+	key = append(key, msgLogPrefix...)
+	key = append(key, id...)
+	key = append(key, 0x00)
+	var seqBytes [8]byte
+	binary.BigEndian.PutUint64(seqBytes[:], uint64(seq))
+	return append(key, seqBytes[:]...)
+}
+
+// msgLogBounds returns the scan range covering one session's message log,
+// and nothing else: a longer id sharing this prefix sorts past the end.
+func msgLogBounds(id string) (start, end []byte) {
+	start = append([]byte(msgLogPrefix), id...)
+	start = append(start, 0x00)
+	end = append(append([]byte(nil), start[:len(start)-1]...), 0x01)
+	return start, end
+}
+
+// fazeStorage keeps session records in the shared faze session database,
+// with each message beside its record in the message log. The zero value is
+// ready to use; the cache fills on first use.
+//
+// The cache holds the transcript this process last read or wrote for each
+// session, so a save can diff against what the store actually holds instead
+// of re-reading it. A second instance in the same process would hold its own
+// cache and simply re-read on its first save of a session; the daemon's
+// direct store and its socket server are the two instances in production,
+// and the socket path is rare enough that the extra read costs nothing.
+type fazeStorage struct {
+	mu    sync.Mutex
+	cache map[string]logState
+}
+
+// logState is one cached transcript: the messages in order, and whether the
+// stored form is the message log. A false inLog means the record still
+// carries its messages the old way, and its next save migrates them.
+type logState struct {
+	msgs  []Message
+	inLog bool
+}
+
+func newFazeStorage() *fazeStorage {
+	return &fazeStorage{cache: make(map[string]logState)}
+}
+
+// cacheKey namespaces the cache by database directory as well as session id,
+// so a test binary that points several stores at several directories never
+// lets one directory's transcript answer for another's.
+func (s *fazeStorage) cacheKey(id string) string {
+	return sessiondb.Dir() + "\x00" + id
+}
+
+// storedState reads the transcript as the store currently holds it: the
+// record, then the log when the record says the messages live there. It is
+// the cache-miss path, and it never writes.
+func (s *fazeStorage) storedState(id string) (logState, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return logState{}, err
+	}
+	raw, err := db.Get(sessiondb.SessKey(id))
+	if errors.Is(err, faze.ErrNotFound) {
+		return logState{}, nil
+	}
+	if err != nil {
+		return logState{}, err
+	}
+	plain, err := zstdDecode(raw)
+	if err != nil {
+		return logState{}, fmt.Errorf("decompress session %s: %w", id, err)
+	}
+	var sess Session
+	if err := json.Unmarshal(plain, &sess); err != nil {
+		return logState{}, fmt.Errorf("decode session %s: %w", id, err)
+	}
+	if !sess.MsgLog {
+		return logState{msgs: append([]Message(nil), sess.Messages...), inLog: false}, nil
+	}
+	msgs, err := s.readLog(db, id, sess.MsgSeq)
+	if err != nil {
+		return logState{}, err
+	}
+	msgs = append(append([]Message(nil), sess.Messages...), msgs...)
+	return logState{msgs: msgs, inLog: true}, nil
+}
+
+// readLog scans one session's message records in sequence order. seq is the
+// count the record believes the log holds; a shortfall means a record went
+// missing outside a save, which is logged and worked around rather than
+// failing the load, because the transcript that is there is still the truth
+// the session can act on.
+func (s *fazeStorage) readLog(db *faze.DB, id string, seq int) ([]Message, error) {
+	if seq <= 0 {
+		return nil, nil
+	}
+	start, end := msgLogBounds(id)
+	ents, err := db.Scan(start, end)
+	if err != nil {
+		return nil, fmt.Errorf("scan message log for %s: %w", id, err)
+	}
+	sort.Slice(ents, func(i, j int) bool {
+		return bytes.Compare(ents[i].Key, ents[j].Key) < 0
+	})
+	msgs := make([]Message, 0, seq)
+	for _, e := range ents {
+		if e.IsTomb() {
+			continue
+		}
+		plain, err := zstdDecode(e.Value)
+		if err != nil {
+			return nil, fmt.Errorf("decompress message record for %s: %w", id, err)
+		}
+		var m Message
+		if err := json.Unmarshal(plain, &m); err != nil {
+			return nil, fmt.Errorf("decode message record for %s: %w", id, err)
+		}
+		msgs = append(msgs, m)
+	}
+	if len(msgs) != seq {
+		logger.Get().Warn(fmt.Sprintf("sessionstore: message log for %s holds %d records, record says %d", id, len(msgs), seq))
+	}
+	return msgs, nil
+}
+
+// Load returns the record bytes as the caller has always seen them: the full
+// session, transcript included. The stored form is smaller; this stitches it
+// back together, and leaves the cache holding the transcript so the next
+// save can diff against it.
+func (s *fazeStorage) Load(id string) ([]byte, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := db.Get(sessiondb.SessKey(id))
+	if errors.Is(err, faze.ErrNotFound) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, err
+	}
+	plain, err := zstdDecode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decompress session %s: %w", id, err)
+	}
+	var sess Session
+	if err := json.Unmarshal(plain, &sess); err != nil {
+		return nil, fmt.Errorf("decode session %s: %w", id, err)
+	}
+	var msgs []Message
+	inLog := sess.MsgLog
+	if inLog {
+		logMsgs, err := s.readLog(db, id, sess.MsgSeq)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
+	} else {
+		msgs = append([]Message(nil), sess.Messages...)
+	}
+	s.mu.Lock()
+	if s.cache == nil {
+		s.cache = make(map[string]logState)
+	}
+	s.cache[s.cacheKey(id)] = logState{msgs: append([]Message(nil), msgs...), inLog: inLog}
+	s.mu.Unlock()
+	if inLog {
+		// The caller's Session unmarshals the returned bytes, so hand it the
+		// full transcript with the markers it arrived with: the markers
+		// describe the stored form, and the next save judges the diff from
+		// this process's cache, not from them.
+		sess.Messages = msgs
+		out, err := json.Marshal(&sess)
+		if err != nil {
+			return nil, fmt.Errorf("encode session %s: %w", id, err)
+		}
+		return out, nil
+	}
+	return plain, nil
+}
+
+// messagesEqual compares two message slices element by element. It runs on
+// every save of a long session, so it is plain field comparison rather than
+// a re-marshal: comparing the bytes of a 941-message transcript costs a few
+// milliseconds of memcmp, which is noise next to the megabytes it saves.
+func messagesEqual(a, b []Message) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !messageEqual(&a[i], &b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func messageEqual(a, b *Message) bool {
+	if a.Role != b.Role ||
+		a.Content != b.Content ||
+		a.ToolCallID != b.ToolCallID ||
+		a.ToolName != b.ToolName ||
+		a.ToolResult != b.ToolResult ||
+		a.ToolResultPresent != b.ToolResultPresent ||
+		a.ResultStatus != b.ResultStatus ||
+		a.Reasoning != b.Reasoning ||
+		a.Compaction != nil != (b.Compaction != nil) {
+		return false
+	}
+	if string(a.ReasoningDetails) != string(b.ReasoningDetails) {
+		return false
+	}
+	if len(a.ToolImages) != len(b.ToolImages) {
+		return false
+	}
+	for i := range a.ToolImages {
+		if a.ToolImages[i] != b.ToolImages[i] {
+			return false
+		}
+	}
+	if (a.ToolCall == nil) != (b.ToolCall == nil) {
+		return false
+	}
+	if a.ToolCall != nil && *a.ToolCall != *b.ToolCall {
+		return false
+	}
+	if !toolCallsEqual(a.ToolCalls, b.ToolCalls) {
+		return false
+	}
+	if a.Usage != b.Usage || a.Compaction != b.Compaction && !compactionEqual(a.Compaction, b.Compaction) {
+		return false
+	}
+	return true
+}
+
+func toolCallsEqual(a, b []ToolCallRef) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func compactionEqual(a, b *CompactionInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Summary != b.Summary || a.Recent != b.Recent || a.Seq != b.Seq ||
+		a.Tier != b.Tier || a.Generation != b.Generation || a.Survived != b.Survived ||
+		len(a.Delivered) != len(b.Delivered) {
+		return false
+	}
+	for i := range a.Delivered {
+		if a.Delivered[i] != b.Delivered[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// firstDiff returns the first index where the two transcripts disagree, or
+// the shorter length when one is a prefix of the other. Everything before it
+// is identical, so a save never needs to touch it.
+func firstDiff(next, stored []Message) int {
+	n := len(next)
+	if len(stored) < n {
+		n = len(stored)
+	}
+	for i := 0; i < n; i++ {
+		if !messageEqual(&next[i], &stored[i]) {
+			return i
+		}
+	}
+	return n
+}
+
+// saveCore is every write path: the caller's marshaled record goes in, the
+// messages come out of it into the log, and whatever metadata rides along
+// (a summary, an imported write time, or the save time) lands beside the
+// record in the same transaction, so a crash mid-save leaves either the old
+// session or the new one, never half of each.
+//
+// The diff is against the cached transcript, or a fresh read of the store
+// when this process has not seen the session yet. Migrating a record that
+// still carries its messages forces the diff point to zero: those messages
+// live in the record being replaced, so every one of them has to reach the
+// log before the record lets go of them.
+func (s *fazeStorage) saveCore(id string, data, smt []byte) error {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return err
+	}
+	var sess Session
+	if err := json.Unmarshal(data, &sess); err != nil {
+		return fmt.Errorf("decode session %s: %w", id, err)
+	}
+	next := sess.Messages
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cache == nil {
+		s.cache = make(map[string]logState)
+	}
+	key := s.cacheKey(id)
+	stored, ok := s.cache[key]
+	if !ok {
+		stored, err = s.storedState(id)
+		if err != nil {
+			return err
+		}
+	}
+
+	cut := firstDiff(next, stored.msgs)
+	if !stored.inLog {
+		// The transcript still lives in the record: the log is empty and
+		// every message has to move into it.
+		cut = 0
+	}
+	txn := db.NewTxn()
+	if stored.inLog {
+		for i := cut; i < len(stored.msgs); i++ {
+			txn.Delete(msgLogKey(id, i))
+		}
+	}
+	for i := cut; i < len(next); i++ {
+		raw, err := json.Marshal(&next[i])
+		if err != nil {
+			return fmt.Errorf("encode message %d of %s: %w", i, id, err)
+		}
+		txn.Set(msgLogKey(id, i), zstdEncode(raw))
+	}
+	// The record keeps everything except the transcript: the markers tell the
+	// loader the messages are in the log, and how many of them to expect.
+	count := len(next)
+	sess.Messages = nil
+	sess.MsgLog = true
+	sess.MsgSeq = count
+	record, err := json.Marshal(&sess)
+	if err != nil {
+		return fmt.Errorf("encode session %s: %w", id, err)
+	}
+	txn.Set(sessiondb.SessKey(id), zstdEncode(record))
+	if smt == nil {
+		smt = mtimeBytes(time.Now())
+	}
+	txn.Set(sessiondb.SessMetaKey(id), smt)
+	if err := txn.Commit(); err != nil {
+		return err
+	}
+	s.cache[key] = logState{msgs: append([]Message(nil), next...), inLog: true}
+	return nil
+}
+
+// mtimeBytes packs a write time the way the pre-summary records carried
+// theirs, so an imported session keeps its original activity date.
+func mtimeBytes(mtime time.Time) []byte {
+	meta := make([]byte, 8)
+	binary.BigEndian.PutUint64(meta, uint64(mtime.UnixNano()))
+	return meta
+}
+
+// Save writes the record and records the save time beside it.
+func (s *fazeStorage) Save(id string, data []byte) error {
+	return s.saveCore(id, data, nil)
+}
+
+// SaveWithSummary writes the record and its summary in one transaction.
+func (s *fazeStorage) SaveWithSummary(id string, data, summary []byte) error {
+	if summary == nil {
+		return s.saveCore(id, data, nil)
+	}
+	return s.saveCore(id, data, summary)
+}
+
+// saveWithMtime carries a write time in from the filesystem on import.
+func (s *fazeStorage) saveWithMtime(id string, data []byte, mtime time.Time) error {
+	return s.saveCore(id, data, mtimeBytes(mtime))
+}
+
+// Delete removes the record, its metadata, and every message record it owns.
+func (s *fazeStorage) Delete(id string) error {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return err
+	}
+	txn := db.NewTxn()
+	txn.Delete(sessiondb.SessKey(id))
+	txn.Delete(sessiondb.SessMetaKey(id))
+	start, end := msgLogBounds(id)
+	txn.DeleteRange(start, end)
+	if err := txn.Commit(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.cache, s.cacheKey(id))
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fazeStorage) Exists(id string) bool {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return false
+	}
+	_, err = db.Get(sessiondb.SessKey(id))
+	return err == nil
+}
+
+func (s *fazeStorage) Modified(id string) (time.Time, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return time.Time{}, err
+	}
+	raw, err := db.Get(sessiondb.SessMetaKey(id))
+	if errors.Is(err, faze.ErrNotFound) {
+		return time.Time{}, fmt.Errorf("stat session %s: %w", id, os.ErrNotExist)
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return metaTime(raw, id)
+}
+
+func (s *fazeStorage) List() ([]string, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return nil, err
+	}
+	start, end := sessiondb.SessBounds()
+	entries, err := db.Scan(start, end)
+	if err != nil {
+		return nil, err
+	}
+	prefix := []byte("sess\x00")
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if len(entry.Key) < len(prefix) {
+			continue
+		}
+		ids = append(ids, string(entry.Key[len(prefix):]))
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// ListSummaries returns every stored summary record keyed by session id.
+func (s *fazeStorage) ListSummaries() (map[string][]byte, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return nil, err
+	}
+	start, end := sessiondb.SessMetaBounds()
+	ents, err := db.Scan(start, end)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(ents))
+	for _, e := range ents {
+		if e.IsTomb() {
+			continue
+		}
+		out[strings.TrimPrefix(string(e.Key), "smt\x00")] = e.Value
+	}
+	return out, nil
+}
