@@ -10,9 +10,9 @@
 // never offers less than what shipped with the binary.
 //
 // Only the providers with a real models endpoint register a fetcher. Codex,
-// Hermes, Gemini and WorkBuddy serve no models list on the endpoints
-// their transports use, so their baked lists stay authoritative; when one of
-// them publishes a models path, adding it is one Fetcher entry.
+// Gemini and WorkBuddy serve no models list on the endpoints their transports
+// use, so their baked lists stay authoritative; when one of them publishes a
+// models path, adding it is one Fetcher entry.
 //
 // The loop is quiet: one line per provider per pass on stdout, the same shape
 // the bot's other watchers log.
@@ -71,6 +71,7 @@ func DefaultFetchers(client *http.Client) []Fetcher {
 		miniMaxFetcher(client),
 		clineFetcher(client),
 		openCodeFetcher(client),
+		hermesFetcher(client),
 	}
 }
 
@@ -184,6 +185,18 @@ func openCodeFetcher(client *http.Client) Fetcher {
 			return openAIModelIDs(ctx, client, llm.OpenCodeBaseURL+"/models", map[string]string{
 				"Authorization": "Bearer " + credential.APIKey,
 			})
+		},
+	}
+}
+
+func hermesFetcher(client *http.Client) Fetcher {
+	// The Nous inference endpoint serves its models list publicly (no auth
+	// required), so this one fetches signed out, like cline's.
+	return Fetcher{
+		Subscription: llm.HermesSubscription,
+		Label:        "hermes",
+		Fetch: func(ctx context.Context) ([]string, error) {
+			return openAIModelIDs(ctx, client, llm.HermesBaseURL+"/models", nil)
 		},
 	}
 }
