@@ -61,8 +61,9 @@ func TestRouteProviderCallbackShapes(t *testing.T) {
 		value    string
 	}{
 		{"provider:xai", "xai", providerRouteActivate, ""},
-		{"provider:xai:models", "xai", providerRouteModels, "0"},
-		{"provider:xai:models:2", "xai", providerRouteModels, "2"},
+		{"provider:xai:models", "xai", providerRouteModels, "all:0"},
+		{"provider:xai:models:free:1", "xai", providerRouteModels, "free:1"},
+		{"provider:xai:models:2", "xai", providerRouteModels, "all:2"},
 		{"provider:xai:model:grok-4.7", "xai", providerRoutePickModel, "grok-4.7"},
 		{"provider:xai:relogin", "xai", providerRouteRelogin, ""},
 		// Not subscription providers, or not this family at all.
@@ -71,7 +72,7 @@ func TestRouteProviderCallbackShapes(t *testing.T) {
 		{"provider:model_manual", "", providerRouteNone, ""},
 		// Codex has a model list but its own activate and login callbacks, so
 		// "provider:codex" and "provider:codex:relogin" are deliberately not routes.
-		{"provider:codex:models", "codex", providerRouteModels, "0"},
+		{"provider:codex:models", "codex", providerRouteModels, "all:0"},
 		{"provider:codex:model:" + llm.DefaultModelFor(llm.CodexSubscription), "codex", providerRoutePickModel, llm.DefaultModelFor(llm.CodexSubscription)},
 		{"provider:codex", "", providerRouteNone, ""},
 		{"provider:codex:relogin", "", providerRouteNone, ""},
