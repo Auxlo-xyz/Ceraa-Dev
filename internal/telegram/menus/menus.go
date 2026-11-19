@@ -484,7 +484,28 @@ func ModelMenu(chatID int64) map[string]any {
 		rows = append(rows, []map[string]string{{"text": profile.Model, "callback_data": "noop"}})
 	}
 	rows = append(rows, []map[string]string{{"text": detailsText(active, found, profile), "callback_data": "noop"}})
-	rows = append(rows, []map[string]string{{"text": "Choose model", "callback_data": "menu:model_catalog"}})
+	// A subscription provider's own list splits into free (the ":free"
+	// suffix) and premium tiers, each opening the paged catalog directly. A
+	// provider with no free ids gets one entry point; one with no list keeps
+	// the generic catalog, which still knows how to search and take manual ids.
+	if own := subscriptionCatalogEntries(active); len(own) > 0 {
+		freeCount := 0
+		for _, entry := range own {
+			if freeModelID(entry.ID) {
+				freeCount++
+			}
+		}
+		if freeCount > 0 {
+			rows = append(rows, []map[string]string{
+				{"text": fmt.Sprintf("Free models (%d)", freeCount), "callback_data": "menu:model_catalog:free:0"},
+				{"text": fmt.Sprintf("Premium models (%d)", len(own)-freeCount), "callback_data": "menu:model_catalog:premium:0"},
+			})
+		} else {
+			rows = append(rows, []map[string]string{{"text": fmt.Sprintf("All models (%d)", len(own)), "callback_data": "menu:model_catalog:all:0"}})
+		}
+	} else {
+		rows = append(rows, []map[string]string{{"text": "Choose model", "callback_data": "menu:model_catalog"}})
+	}
 	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:hub"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -549,7 +570,136 @@ func humanTokens(n int) string {
 
 var modelChoices []llm.ModelMetadata
 
+// modelPageSize caps one page of a model picker at eight rows, with
+// Previous and Next underneath.
+const modelPageSize = 8
+
+// freeModelID reports whether a catalog id is a free-tier model. Hermes-style
+// gateways mark free variants with a ":free" suffix; everything else is
+// premium.
+func freeModelID(id string) bool {
+	return strings.HasSuffix(strings.ToLower(id), ":free")
+}
+
+// pageSlice clamps a page window over n items of the given size. It returns
+// the [start,end) bounds, the effective page (clamped into range) and the
+// total page count.
+func pageSlice(n, page, size int) (start, end, effective, pageCount int) {
+	if page < 0 {
+		page = 0
+	}
+	pageCount = (n + size - 1) / size
+	if pageCount < 1 {
+		pageCount = 1
+	}
+	if page > pageCount-1 {
+		page = pageCount - 1
+	}
+	start = page * size
+	if start > n {
+		start = n
+	}
+	end = start + size
+	if end > n {
+		end = n
+	}
+	return start, end, page, pageCount
+}
+
+// pagerNav renders the Previous / page counter / Next row for a list whose
+// navigation callbacks are built by navFmt. At either end the button stays
+// visible but goes no-op, so the row keeps its shape on every page.
+func pagerNav(page, pageCount int, navFmt func(page int) string) []map[string]string {
+	nav := []map[string]string{
+		{"text": "◀ Prev", "callback_data": "noop"},
+		{"text": fmt.Sprintf("Page %d/%d", page+1, pageCount), "callback_data": "noop"},
+		{"text": "Next ▶", "callback_data": "noop"},
+	}
+	if page > 0 {
+		nav[0]["callback_data"] = navFmt(page - 1)
+	}
+	if page < pageCount-1 {
+		nav[2]["callback_data"] = navFmt(page + 1)
+	}
+	return nav
+}
+
+// modelTierName names a catalog tier for the heading.
+func modelTierName(tier string) string {
+	switch tier {
+	case "free":
+		return "free models"
+	case "premium":
+		return "premium models"
+	default:
+		return "all models"
+	}
+}
+
+// modelCatalogKeyboard renders one page of the catalog keyboard over an
+// already-built, already-sorted list. tier filters free ids, premium ids, or
+// all; the buttons carry absolute indexes into the list so a stale screen
+// still selects the model it names. The returned map carries a "text"
+// heading beside the keyboard.
+func modelCatalogKeyboard(entries []llm.ModelMetadata, tier string, page int) map[string]any {
+	heading := "🧠 Model catalog — " + modelTierName(tier)
+	if tier == "s" {
+		heading = "🔎 Model search"
+	}
+	idxs := make([]int, 0, len(entries))
+	for i, model := range entries {
+		switch tier {
+		case "free":
+			if !freeModelID(model.ID) {
+				continue
+			}
+		case "premium":
+			if freeModelID(model.ID) {
+				continue
+			}
+		}
+		idxs = append(idxs, i)
+	}
+	start, end, page, pageCount := pageSlice(len(idxs), page, modelPageSize)
+	if len(idxs) == 0 {
+		if tier == "s" {
+			heading = "🔎 Model search — no matches"
+		}
+		return map[string]any{"text": heading, "inline_keyboard": [][]map[string]string{
+			{{"text": "🔍 Search models", "callback_data": "model_catalog_search"}, {"text": "⌨ Enter model ID", "callback_data": "provider:model_manual"}},
+			{{"text": "Back", "callback_data": "menu:model"}, {"text": "✕ Close", "callback_data": "close"}},
+		}}
+	}
+	rows := make([][]map[string]string, 0, modelPageSize+3)
+	for _, idx := range idxs[start:end] {
+		model := entries[idx]
+		label := model.Name
+		if strings.TrimSpace(label) == "" {
+			label = model.ID
+		}
+		if len(label) > 44 {
+			label = label[:44] + "..."
+		}
+		rows = append(rows, []map[string]string{{"text": label, "callback_data": fmt.Sprintf("model:%d", idx)}})
+	}
+	rows = append(rows, pagerNav(page, pageCount, func(next int) string {
+		return fmt.Sprintf("menu:model_catalog:%s:%d", tier, next)
+	}))
+	rows = append(rows, []map[string]string{{"text": "🔍 Search models", "callback_data": "model_catalog_search"}, {"text": "⌨ Enter model ID", "callback_data": "provider:model_manual"}})
+	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:model"}, {"text": "✕ Close", "callback_data": "close"}})
+	heading += fmt.Sprintf(" · page %d of %d", page+1, pageCount)
+	return map[string]any{"text": heading, "inline_keyboard": rows}
+}
+
 func ModelCatalogForChat(chatID int64, query string) map[string]any {
+	return ModelCatalogPaged(chatID, query, "all", 0)
+}
+
+// ModelCatalogPaged renders one page of the model catalog, tier-filtered.
+// tier is "free" (":free" ids), "premium" (everything else), or "all"/"s".
+// Exported because the pager's navigation callbacks re-enter it with the
+// tier and page they move to.
+func ModelCatalogPaged(chatID int64, query, tier string, page int) map[string]any {
 	cfg, _ := config.Load()
 	state := selection()
 	active := state.ActiveProvider
@@ -563,14 +713,6 @@ func ModelCatalogForChat(chatID int64, query string) map[string]any {
 	if profileURL == "" && cfg != nil {
 		profileURL = cfg.LLM.URL
 	}
-	catalog := llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, time.Duration(cfg.ModelCatalogRefreshHours)*time.Hour)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	models, _ := catalog.List(ctx)
-	prefix := ""
-	if strings.Contains(profileURL, "poolside") {
-		prefix = "poolside/"
-	}
 	// A subscription provider is served its own gateway, and the remote catalog is
 	// a list of namespaced ids for OpenAI-compatible hosts that it does not
 	// serve. Asking it for one of those models produces a request the endpoint
@@ -579,42 +721,41 @@ func ModelCatalogForChat(chatID int64, query string) map[string]any {
 	// anyway, so the empty check is the one that decides. An earlier version had
 	// both, and a mutation flipping the guard changed nothing, which is what made
 	// it untestable code rather than a condition.
+	var filtered []llm.ModelMetadata
 	if own := subscriptionCatalogEntries(active); len(own) > 0 {
-		modelChoices = own
-		return subscriptionModelCatalog(own, active)
+		filtered = own
+	} else {
+		catalog := llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, time.Duration(cfg.ModelCatalogRefreshHours)*time.Hour)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		models, _ := catalog.List(ctx)
+		prefix := ""
+		if strings.Contains(profileURL, "poolside") {
+			prefix = "poolside/"
+		}
+		filtered = make([]llm.ModelMetadata, 0, len(models))
+		for _, model := range models {
+			if prefix != "" && !strings.HasPrefix(strings.ToLower(model.ID), prefix) {
+				continue
+			}
+			filtered = append(filtered, model)
+		}
 	}
-	filtered := make([]llm.ModelMetadata, 0, len(models))
-	for _, model := range models {
-		if prefix != "" && !strings.HasPrefix(strings.ToLower(model.ID), prefix) {
-			continue
+	// The search query filters both paths; the subscription list used to
+	// ignore it, which made Search a no-op on subscription providers.
+	if query != "" {
+		q := strings.ToLower(query)
+		matched := make([]llm.ModelMetadata, 0, len(filtered))
+		for _, model := range filtered {
+			if strings.Contains(strings.ToLower(model.ID+" "+model.Name), q) {
+				matched = append(matched, model)
+			}
 		}
-		if query != "" && !strings.Contains(strings.ToLower(model.ID+" "+model.Name), strings.ToLower(query)) {
-			continue
-		}
-		filtered = append(filtered, model)
+		filtered = matched
 	}
 	sort.Slice(filtered, func(i, j int) bool { return filtered[i].ID < filtered[j].ID })
 	modelChoices = filtered
-	rows := make([][]map[string]string, 0, 12)
-	for i, model := range filtered {
-		if i >= 10 {
-			break
-		}
-		label := model.ID
-		if len(label) > 44 {
-			label = label[:44] + "..."
-		}
-		rows = append(rows, []map[string]string{{"text": label, "callback_data": fmt.Sprintf("model:%d", i)}})
-	}
-	if len(rows) == 0 {
-		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Search models", "callback_data": "model_catalog_search"}, {"text": "Enter model ID", "callback_data": "provider:model_manual"}},
-			{{"text": "Provider / Model", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}},
-		}}
-	}
-	rows = append(rows, []map[string]string{{"text": "Search models", "callback_data": "model_catalog_search"}, {"text": "Enter model ID", "callback_data": "provider:model_manual"}})
-	rows = append(rows, []map[string]string{{"text": "Provider / Model", "callback_data": "menu:provider"}, {"text": "✕ Close", "callback_data": "close"}})
-	return map[string]any{"inline_keyboard": rows}
+	return modelCatalogKeyboard(filtered, tier, page)
 }
 
 func ModelChoice(index int) (llm.ModelMetadata, bool) {
@@ -1418,21 +1559,6 @@ func subscriptionCatalogEntries(providerID string) []llm.ModelMetadata {
 	return entries
 }
 
-// subscriptionModelCatalog renders the provider/model catalog for an active
-// subscription provider, routed through the same model:N callbacks as the generic
-// catalog so the choice is applied the same way.
-func subscriptionModelCatalog(entries []llm.ModelMetadata, providerID string) map[string]any {
-	rows := make([][]map[string]string, 0, len(entries))
-	for i, model := range entries {
-		rows = append(rows, []map[string]string{{"text": model.Name, "callback_data": "model:" + strconv.Itoa(i)}})
-	}
-	rows = append(rows, []map[string]string{
-		{"text": "Back", "callback_data": "menu:model"},
-		{"text": "✕ Close", "callback_data": "close"},
-	})
-	return map[string]any{"inline_keyboard": rows}
-}
-
 // subscriptionModelMenu lists the models a subscription provider is known to
 // serve, so the model can be chosen rather than left at a hardcoded default.
 // SubscriptionLabel is the display name for a subscription provider id.
@@ -1446,10 +1572,18 @@ func SubscriptionLabel(providerID string) string { return subscriptionLabel(prov
 // list of a provider they are not currently on, which is the normal way to decide
 // before switching.
 func SubscriptionModelMenu(providerID string) map[string]any {
-	return subscriptionModelMenu(providerID)
+	return subscriptionModelMenu(providerID, 0)
 }
 
-func subscriptionModelMenu(providerID string) map[string]any {
+// SubscriptionModelMenuPage is SubscriptionModelMenu at a chosen page of
+// eight models, with Previous and Next underneath. Exported because the
+// pager's navigation buttons re-enter it through the provider route with a
+// page.
+func SubscriptionModelMenuPage(providerID string, page int) map[string]any {
+	return subscriptionModelMenu(providerID, page)
+}
+
+func subscriptionModelMenu(providerID string, page int) map[string]any {
 	subscription := subscriptionForProvider(providerID)
 	models := subscriptionModelChoices(subscription)
 	if len(models) == 0 {
@@ -1457,19 +1591,20 @@ func subscriptionModelMenu(providerID string) map[string]any {
 			{{"text": "Back", "callback_data": "menu:" + providerID}},
 		}}
 	}
-	label := subscriptionLabel(providerID)
 	active := selection().ActiveProvider
-	rows := make([][]map[string]string, 0, len(models)/2+2)
-	for i, model := range models {
+	start, end, page, pageCount := pageSlice(len(models), page, modelPageSize)
+	rows := make([][]map[string]string, 0, modelPageSize+2)
+	for _, model := range models[start:end] {
 		text := model
 		if active == subscription && currentModel() == model {
 			text = "✓ " + model
 		}
-		_ = i
 		rows = append(rows, []map[string]string{{"text": text, "callback_data": "provider:" + providerID + ":model:" + model}})
 	}
+	rows = append(rows, pagerNav(page, pageCount, func(next int) string {
+		return "provider:" + providerID + ":models:" + strconv.Itoa(next)
+	}))
 	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:" + providerID}})
-	_ = label
 	return map[string]any{"inline_keyboard": rows}
 }
 

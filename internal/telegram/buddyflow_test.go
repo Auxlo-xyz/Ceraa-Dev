@@ -121,14 +121,38 @@ func TestBuddyLoginFailureNotifies(t *testing.T) {
 }
 
 // The model list is scoped to the region: intl ids on workbuddy, each
-// routed back through its own provider.
+// routed back through its own provider. The list is paged at eight rows, so
+// the ids are collected across every page rather than read off page 0.
 func TestBuddyModelMenusAreScopedPerRegion(t *testing.T) {
-	workbuddy := strings.Join(flattenButtons(menus.SubscriptionModelMenu("workbuddy")), "\n")
-	if !strings.Contains(workbuddy, "default-model") || !strings.Contains(workbuddy, "glm-5.3-flash") {
-		t.Errorf("the workbuddy list misses intl ids:\n%s", workbuddy)
+	seen := map[string]bool{}
+	for page := 0; page < 8; page++ {
+		newOnes := 0
+		for _, button := range flattenButtons(menus.SubscriptionModelMenuPage("workbuddy", page)) {
+			idx := strings.Index(button, "provider:workbuddy:model:")
+			if idx < 0 {
+				continue
+			}
+			if !seen[button[idx:]] {
+				seen[button[idx:]] = true
+				newOnes++
+			}
+		}
+		if newOnes == 0 {
+			break
+		}
 	}
-	if !strings.Contains(workbuddy, "provider:workbuddy:model:") {
-		t.Errorf("model buttons do not route back through their provider")
+	if !seen["provider:workbuddy:model:default-model"] || !seen["provider:workbuddy:model:glm-5.3-flash"] {
+		t.Errorf("the workbuddy list misses intl ids: %v", seen)
+	}
+	// The pager caps a page at eight model rows.
+	onPage := 0
+	for _, button := range flattenButtons(menus.SubscriptionModelMenuPage("workbuddy", 0)) {
+		if strings.HasPrefix(button, "provider:workbuddy:model:") {
+			onPage++
+		}
+	}
+	if onPage > 8 {
+		t.Errorf("page 0 shows %d model rows, want at most 8", onPage)
 	}
 }
 
