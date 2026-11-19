@@ -17,7 +17,7 @@ import (
 const (
 	DefaultBuffer       = 20000
 	DefaultKeepTokens   = 8000
-	SummaryOutputTokens = 8392
+	SummaryOutputTokens = 8192
 	// SummaryRollOutputTokens lifts the summary budget when the fold's own
 	// request dissolves a standing checkpoint chain: the reply must cover the
 	// fold range AND the content of every checkpoint it is about to remove,
