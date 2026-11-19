@@ -143,9 +143,26 @@ func EstimatedContext(sess *sessionstore.Session) int {
 // carry it. The provider-reported path is unaffected either way, because it reads
 // what the provider counted. Only the local fallback estimates change.
 func EstimatedContextFor(sess *sessionstore.Session, replayReasoning bool) int {
+	// The newest checkpoint redraws the epoch: usage recorded before it counts
+	// content the checkpoint no longer carries. A fold fires on idle with no new
+	// turn, so the record's last assistant turn can sit entirely behind the
+	// checkpoint while its ContextTokens still describe the pre-fold request,
+	// and both the trigger and the status card then chase a window that no
+	// longer exists (a video session read ~190,965 for hours after folds had
+	// cut the carried context to ~40k). Only a turn that ran after the newest
+	// checkpoint speaks for the projection.
+	newest := -1
+	for i, message := range sess.Messages {
+		if message.Compaction != nil {
+			newest = i
+		}
+	}
 	lastUsage := 0
 	lastAssistant := -1
 	for i, message := range sess.Messages {
+		if i <= newest {
+			continue
+		}
 		if message.Role != llm.RoleAssistant {
 			continue
 		}
