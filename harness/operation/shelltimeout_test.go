@@ -49,7 +49,7 @@ func TestSpecTimeout(t *testing.T) {
 		{"secret shell without an argument uses the shell default", Spec{Type: "run_command_with_secret"}, defaultShellTimeout},
 		{"secret shell honors the argument", Spec{Type: "run_command_with_secret", Args: map[string]any{"timeout": 5}}, 5 * time.Second},
 		{"secret shell clamps the argument", Spec{Type: "run_command_with_secret", Args: map[string]any{"timeout": 86400}}, maxShellTimeout},
-		{"task uses its child wall clock", Spec{Type: "task"}, TaskTimeout},
+		{"subagent uses its child wall clock", Spec{Type: "subagent"}, TaskTimeout},
 		{"question waits for a human", Spec{Type: "question"}, questionTimeout},
 
 		{"wire tool honors the argument", Spec{Type: "webfetch", Args: map[string]any{"timeout": 90}}, 90 * time.Second},
