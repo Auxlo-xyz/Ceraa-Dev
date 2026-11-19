@@ -275,7 +275,7 @@ func SpecTimeout(spec Spec) time.Duration {
 			return clampShellTimeout(requested)
 		}
 		return defaultShellTimeout
-	case "task":
+	case "subagent":
 		return TaskTimeout
 	case "question":
 		return questionTimeout
