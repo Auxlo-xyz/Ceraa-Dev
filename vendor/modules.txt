@@ -85,15 +85,6 @@ github.com/spf13/pflag
 # github.com/vektah/gqlparser/v2 v2.5.27
 ## explicit; go 1.22
 github.com/vektah/gqlparser/v2/ast
-# gitlab.com/emperormk01/faze v1.2.0
-## explicit; go 1.23.4
-gitlab.com/emperormk01/faze
-gitlab.com/emperormk01/faze/internal/core
-gitlab.com/emperormk01/faze/internal/encrypt
-gitlab.com/emperormk01/faze/internal/memtable
-gitlab.com/emperormk01/faze/internal/sst
-gitlab.com/emperormk01/faze/internal/vlog
-gitlab.com/emperormk01/faze/internal/wal
 # go.mau.fi/libsignal v0.2.2
 ## explicit; go 1.25.0
 go.mau.fi/libsignal/cipher

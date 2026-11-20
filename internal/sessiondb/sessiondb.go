@@ -24,7 +24,7 @@ import (
 	"sync"
 
 	"ceraa/internal/paths"
-	faze "gitlab.com/emperormk01/faze"
+	faze "ceraa/internal/fazeffi"
 )
 
 // Dir resolves the session database directory: CERAA_FAZE_DIR when set,
