@@ -91,7 +91,11 @@ func applyUpdate(out io.Writer, ctx context.Context, tag, from string) error {
 	}
 	fmt.Fprintf(out, "Updated %s: %s -> %s\n", result.Binary, from, strings.TrimPrefix(result.Tag, "v"))
 	fmt.Fprintf(out, "Verified %q\n", result.Probed)
-	// The downloaded binary contains the prompt and needs no sidecar refresh.
+	if result.Note != "" {
+		fmt.Fprintln(out, result.Note)
+	}
+	// The prompt is compiled in; the faze cdylib sidecar rides the update when
+	// the release's dist branch publishes one (result.Note).
 	if pid, ok := runningServicePID(); ok {
 		fmt.Fprintln(out, runningServiceNotice(pid, result.Tag))
 	}
