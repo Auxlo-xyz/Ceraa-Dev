@@ -19,7 +19,7 @@ import (
 
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
-	faze "gitlab.com/emperormk01/faze"
+	faze "ceraa/internal/fazeffi"
 )
 
 // Entry is a single encrypted secret.

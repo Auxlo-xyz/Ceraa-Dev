@@ -53,7 +53,7 @@ import (
 
 	"ceraa/internal/logger"
 	"ceraa/internal/sessiondb"
-	faze "gitlab.com/emperormk01/faze"
+	faze "ceraa/internal/fazeffi"
 
 	"github.com/klauspost/compress/zstd"
 )
