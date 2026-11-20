@@ -779,6 +779,10 @@ func Run() error {
 	if err := os.MkdirAll(cfg.WorkspaceRootPath(), 0o755); err != nil {
 		return fmt.Errorf("create workspace root: %w", err)
 	}
+	// The faze cdylib has to be beside the binary before this open: the
+	// dlopen happens inside the first Open, so a box that only ever got the
+	// ceraa binary heals itself here instead of failing at startup.
+	provision.EnsureFazeLibrary()
 	// The daemon owns the shared faze session database for the whole run, and
 	// serves session reads and writes to sibling processes (the CLI) on the
 	// local socket. Opening the database here takes that claim at boot instead

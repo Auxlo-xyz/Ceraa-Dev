@@ -79,6 +79,21 @@ const (
 	maxSumsBytes   = 1 << 20
 )
 
+// The faze cdylib is a sidecar the binary dlopens from its own directory at
+// startup, so an update that swaps the binary brings the library along. It
+// lives on the release's dist branch as raw files rather than release assets,
+// which is why the plain project path (not the percent-encoded API form)
+// names it. A dist branch without the library is a static-era release whose
+// binary runs without it.
+var distBranchBase = "https://gitlab.com/auxloxyz/ceraa"
+
+const (
+	libAssetName = "libfaze_cdylib.so"
+	// maxLibBytes bounds the library fetch. The cdylib has run about 1 MB;
+	// the same unbounded-read argument as the other caps applies.
+	maxLibBytes = 16 << 20
+)
+
 // Status is what a check found.
 type Status struct {
 	Current   string
@@ -104,6 +119,11 @@ type Result struct {
 	Binary   string
 	Probed   string
 	Replaced bool
+	// Note carries what the faze cdylib leg did when it did anything: the
+	// library landed beside the binary, or the binary was replaced and its
+	// swap failed. Empty when there was nothing to bring, which is every
+	// static-era release.
+	Note string
 }
 
 // Latest returns the newest release tag, for example "v0.5.0".
@@ -193,6 +213,32 @@ func fetchRelease(ctx context.Context, tag string) (string, map[string]string, e
 		}
 	}
 	return strings.TrimSpace(body.TagName), links, nil
+}
+
+// fetchFazeLibrary stages the faze cdylib beside the target binary when the
+// release's dist branch publishes one, verified against that branch's own
+// SHA256SUMS. An empty path means there was nothing to bring: a static-era
+// release has no library on its dist branch and its binary runs without one.
+func fetchFazeLibrary(ctx context.Context, tag, target string) (string, error) {
+	sums, err := fetch(ctx, distBranchBase+"/-/raw/dist-"+tag+"/dist/SHA256SUMS", maxSumsBytes)
+	if err != nil {
+		var se *statusError
+		if errors.As(err, &se) && se.status == http.StatusNotFound {
+			return "", nil
+		}
+		return "", err
+	}
+	if !bytes.Contains(sums, []byte(libAssetName)) {
+		return "", nil
+	}
+	data, err := fetch(ctx, distBranchBase+"/-/raw/dist-"+tag+"/dist/"+libAssetName, maxLibBytes)
+	if err != nil {
+		return "", err
+	}
+	if err := verify(sums, libAssetName, data); err != nil {
+		return "", err
+	}
+	return stage(target, data, 0o644)
 }
 
 // Apply fetches tag (the newest release when empty), verifies it, checks that
@@ -332,13 +378,31 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	}
 	result.Probed = reported
 
-	// The prompt is compiled into the candidate binary, so updating a binary is
-	// atomic and cannot leave a mismatched sidecar behind.
+	// The faze cdylib rides the update when the release's dist branch
+	// publishes one, staged and verified before anything is replaced.
+	soStaged, err := fetchFazeLibrary(ctx, tag, target)
+	if err != nil {
+		return result, fmt.Errorf("the faze cdylib leg failed; nothing was replaced: %w", err)
+	}
+
+	// The prompt is compiled into the candidate binary, so updating a binary
+	// cannot leave a mismatched prompt behind. The faze cdylib is the one
+	// sidecar, and the leg above brought it along.
 	if err := os.Rename(candidate, target); err != nil {
 		return result, fmt.Errorf("replace %s: %w", target, err)
 	}
 	committed = true
 	result.Replaced = true
+
+	if soStaged != "" {
+		soPath := filepath.Join(filepath.Dir(target), libAssetName)
+		if err := os.Rename(soStaged, soPath); err != nil {
+			_ = os.Remove(soStaged)
+			result.Note = "the binary was replaced but the faze cdylib swap failed: " + err.Error()
+			return result, nil
+		}
+		result.Note = "faze cdylib updated beside the binary"
+	}
 	return result, nil
 }
 
