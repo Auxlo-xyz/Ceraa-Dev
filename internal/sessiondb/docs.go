@@ -23,7 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	faze "gitlab.com/emperormk01/faze"
+	faze "ceraa/internal/fazeffi"
 )
 
 // ErrDocsDisabled is returned by the document helpers when the document store
