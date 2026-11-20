@@ -264,6 +264,11 @@ func stubRelease(t *testing.T, tag string, files map[string][]byte) *httptest.Se
 	mux.HandleFunc("/download/"+tag+"/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
 		w.Write(files["SHA256SUMS"])
 	})
+	// The faze cdylib leg defaults to nothing published: a test opts in by
+	// pointing distBranchBase at its own server.
+	mux.HandleFunc("/-/raw/dist/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
 	srv := httptest.NewServer(mux)
 
 	oldLatest, oldTag, oldDownload := apiLatestURL, apiTagURL, releaseDownload
@@ -294,6 +299,11 @@ func stubReleaseNoLinks(t *testing.T, tag string, files map[string][]byte) {
 	})
 	mux.HandleFunc("/download/"+tag+"/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
 		w.Write(files["SHA256SUMS"])
+	})
+	// The faze cdylib leg defaults to nothing published: a test opts in by
+	// pointing distBranchBase at its own server.
+	mux.HandleFunc("/-/raw/dist/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
 	})
 	srv := httptest.NewServer(mux)
 
@@ -607,5 +617,121 @@ func TestApplyRejectsAGzippedAssetWhoseInnerBytesDoNotMatch(t *testing.T) {
 	}
 	if string(got) == string(updated) {
 		t.Fatal("the running binary was replaced despite the failed checksum")
+	}
+}
+
+// stubDistBranch stands in for the release's dist branch, where the faze
+// cdylib lives as raw files.
+func stubDistBranch(t *testing.T, tag string, sums, lib []byte, status int) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/-/raw/dist-"+tag+"/dist/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		w.Write(sums)
+	})
+	mux.HandleFunc("/-/raw/dist-"+tag+"/dist/"+libAssetName, func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		w.Write(lib)
+	})
+	srv := httptest.NewServer(mux)
+	old := distBranchBase
+	distBranchBase = srv.URL
+	t.Cleanup(func() { distBranchBase = old; srv.Close() })
+}
+
+// A release whose dist branch publishes the cdylib: the update brings the
+// library along beside the binary, verified against the branch's own sums.
+func TestApplyBringsTheFazeCdylibAlong(t *testing.T) {
+	dir, _ := stubTarget(t)
+	asset, _ := assetName()
+	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+	stubRelease(t, "v0.5.0", map[string][]byte{
+		asset:        updated,
+		"SHA256SUMS": []byte(releaseLine(asset, updated)),
+	})
+
+	lib := []byte("fake cdylib bytes")
+	stubDistBranch(t, "v0.5.0", []byte(releaseLine(libAssetName, lib)), lib, http.StatusOK)
+
+	result, err := Apply(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if !result.Replaced || result.Note == "" {
+		t.Fatalf("Replaced=%v Note=%q, want replaced with the cdylib noted", result.Replaced, result.Note)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, libAssetName))
+	if err != nil {
+		t.Fatalf("the cdylib did not land beside the binary: %v", err)
+	}
+	if string(got) != string(lib) {
+		t.Error("the cdylib bytes do not match the dist branch")
+	}
+	info, err := os.Stat(filepath.Join(dir, libAssetName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, want 0644", info.Mode())
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(dir, ".ceraa-update-*"))
+	if len(leftovers) > 0 {
+		t.Errorf("staged files were left behind: %v", leftovers)
+	}
+}
+
+// A static-era release has no library on its dist branch and its binary runs
+// without one: the leg skips and the update reads exactly as it did before.
+func TestApplySkipsTheCdylibOnAStaticEraRelease(t *testing.T) {
+	dir, _ := stubTarget(t)
+	asset, _ := assetName()
+	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+	stubRelease(t, "v0.5.0", map[string][]byte{
+		asset:        updated,
+		"SHA256SUMS": []byte(releaseLine(asset, updated)),
+	})
+
+	result, err := Apply(context.Background(), "")
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if !result.Replaced || result.Note != "" {
+		t.Fatalf("Replaced=%v Note=%q, want replaced with an empty note", result.Replaced, result.Note)
+	}
+	if _, err := os.Stat(filepath.Join(dir, libAssetName)); !os.IsNotExist(err) {
+		t.Error("a cdylib was written for a release that ships none")
+	}
+}
+
+// The cdylib is a checksum-gated part of the install like the binary: bytes
+// that do not match the branch's published digest cost the whole update.
+func TestApplyRefusesToUpdateWhenTheCdylibFailsVerification(t *testing.T) {
+	_, target := stubTarget(t)
+	before, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, _ := assetName()
+	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+	stubRelease(t, "v0.5.0", map[string][]byte{
+		asset:        updated,
+		"SHA256SUMS": []byte(releaseLine(asset, updated)),
+	})
+
+	lib := []byte("tampered cdylib bytes")
+	stubDistBranch(t, "v0.5.0", []byte(releaseLine(libAssetName, lib)), []byte("not the digest"), http.StatusOK)
+
+	if _, err := Apply(context.Background(), ""); err == nil {
+		t.Fatal("Apply accepted a cdylib that fails verification")
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != string(before) {
+		t.Error("the install was touched by a failed cdylib leg")
 	}
 }

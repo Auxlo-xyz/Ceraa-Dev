@@ -171,6 +171,38 @@ case "$selfup" in
     ;;
 esac
 
+# The faze store lives in a Rust cdylib that must sit next to the binary:
+# ceraa dlopens libfaze_cdylib.so from its own directory at startup. Same
+# dist branch as the binary, same checksum discipline; a leg that cannot
+# resolve warns and leaves the ceraa install standing (a static-era binary
+# runs without the library).
+if [ "$os/$arch" = "linux/amd64" ]; then
+  solib=libfaze_cdylib.so
+  if curl -fsSL -o "$tmp/$solib" "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-$VERSION/dist/$solib"; then
+    if curl -fsSL -o "$tmp/$solib.sum" "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-$VERSION/dist/SHA256SUMS"; then
+      sowant="$(awk -v f="$solib" '$2==f{print $1}' "$tmp/$solib.sum")"
+      sogot="$(sha256sum "$tmp/$solib" | awk '{print $1}')"
+      if [ "$sowant" = "$sogot" ] && [ -n "$sowant" ]; then
+        if mv "$tmp/$solib" "$INSTALL_DIR/$solib"; then
+          info "installed $INSTALL_DIR/$solib"
+        else
+          info "could not write $INSTALL_DIR/$solib: ceraa will not start if its binary needs it"
+        fi
+      else
+        rm -f "$tmp/$solib"
+        info "skipping $solib: checksum missing or mismatch, do not trust the download"
+      fi
+    else
+      rm -f "$tmp/$solib"
+      info "skipping $solib: could not download the dist branch SHA256SUMS"
+    fi
+  else
+    info "skipping $solib: could not download it from the dist-$VERSION branch"
+  fi
+else
+  info "skipping libfaze_cdylib.so: it ships a linux/amd64 build only (this platform is $os/$arch)"
+fi
+
 # Companions. Browsing lives in the standalone ocellus CLI (the inbuilt
 # browser was removed) and the security set lives in the anomis CLI, so a
 # ceraa install pulls both alongside. Each comes from its own latest release,

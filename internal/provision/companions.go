@@ -46,6 +46,8 @@ type companion struct {
 	wantSHA256  string
 	wantSize    int64
 	versionNeed string // substring a healthy binary prints under `version`
+	library     bool   // a shared library healed beside the binary, not a CLI resolved on PATH
+	file        string // on-disk name when it differs from the reported name (empty: name)
 }
 
 var companions = []companion{
@@ -67,6 +69,22 @@ var companions = []companion{
 		wantSize:    8990880,
 		versionNeed: "anomis v" + anomisVersion,
 	},
+	// The faze store lives in a Rust cdylib the binary dlopens at startup
+	// (internal/fazeffi). It is a library, not a CLI: none of the PATH
+	// resolution applies, and it only has to sit next to ceraa, which is the
+	// first place the loader looks. Pinned to the ceraa dist branch whose
+	// binary it was built to match; the version and digest move together with
+	// the next build that ships a changed library.
+	{
+		name:       "faze-cdylib",
+		file:       "libfaze_cdylib.so",
+		library:    true,
+		version:    "1.3.2",
+		repo:       "https://gitlab.com/auxloxyz/ceraa",
+		asset:      "dist/libfaze_cdylib.so",
+		wantSHA256: "faa153cbc9fd376f0cc390e4e53719da8c2f20d8e5cef4427d024522421734de",
+		wantSize:   1045976,
+	},
 }
 
 // companionState holds the one download attempt each companion gets per
@@ -80,8 +98,9 @@ type companionState struct {
 }
 
 var companionStates = map[string]*companionState{
-	"ocellus": {},
-	"anomis":  {},
+	"ocellus":     {},
+	"anomis":      {},
+	"faze-cdylib": {},
 }
 
 // ReportCompanions makes the companions visible at startup, one line each,
@@ -97,6 +116,12 @@ func ReportCompanions(w io.Writer) {
 		}
 		if ok {
 			fmt.Fprintf(w, "ceraa: %s ready (%s)\n", c.name, note)
+			continue
+		}
+		if c.library {
+			fmt.Fprintf(w, "ceraa: %s NOT available: %s\n"+
+				"        faze storage fails until %s lands next to the binary.\n"+
+				"        install.sh normally fetches it; after it lands, restart ceraa.\n", c.name, note, c.onDiskName())
 			continue
 		}
 		fmt.Fprintf(w, "ceraa: %s NOT available: %s\n"+
@@ -119,6 +144,20 @@ func EnsureAnomis() bool {
 	return ok
 }
 
+// EnsureFazeLibrary heals the faze cdylib before the first faze open needs
+// it. Cheap when present: one digest over a megabyte. Bot startup calls it
+// before the session database opens, so a box that only ever got the ceraa
+// binary heals itself on this boot instead of failing at startup.
+func EnsureFazeLibrary() bool {
+	for _, c := range companions {
+		if c.library {
+			ok, _ := ensureCompanion(c)
+			return ok
+		}
+	}
+	return false
+}
+
 // ensureCompanion resolves one companion, in the order that is the design:
 //
 //  1. Whatever is already on PATH wins. Nothing here overrides a working tool.
@@ -138,6 +177,9 @@ func EnsureAnomis() bool {
 func ensureCompanion(c companion) (bool, string) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return false, fmt.Sprintf("no published %s build for %s/%s", c.name, runtime.GOOS, runtime.GOARCH)
+	}
+	if c.library {
+		return ensureLibrary(c)
 	}
 	if path, err := exec.LookPath(c.name); err == nil && works(path, c) {
 		return true, "found on PATH at " + path
@@ -159,7 +201,7 @@ func ensureCompanion(c companion) (bool, string) {
 	st := companionStates[c.name]
 	st.once.Do(func() {
 		url := c.repo + "/-/raw/dist-v" + c.version + "/" + c.asset
-		if err := downloadCompanion(url, local, c); err != nil {
+		if err := downloadCompanion(url, local, c, 0o755); err != nil {
 			// Not fatal and not noisy: the model sees "command not found"
 			// and the startup log carries the reason. Ceraa itself starts.
 			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
@@ -187,14 +229,77 @@ func works(path string, c companion) bool {
 	return err == nil && strings.Contains(string(out), c.versionNeed)
 }
 
-// nextToSelf is where ceraa's own install.sh lands the companions: in the same
-// directory as the ceraa binary itself.
-func nextToSelf(name string) (string, error) {
+// ensureLibrary heals the faze cdylib. It is a library, not a CLI: none of
+// the PATH resolution applies, and the file only has to sit next to the ceraa
+// binary, which is the first place fazeffi's dlopen looks. The digest is the
+// functional check: a library cannot be asked its version the way a CLI can,
+// and a truncated download would pass an existence check.
+func ensureLibrary(c companion) (bool, string) {
+	path, err := nextToSelf(c.onDiskName())
+	if err != nil {
+		return false, err.Error()
+	}
+	if fileDigestMatches(path, c) {
+		return true, ""
+	}
+	st := companionStates[c.name]
+	st.once.Do(func() {
+		url := c.repo + "/-/raw/dist-v" + c.version + "/" + c.asset
+		if err := downloadCompanion(url, path, c, 0o644); err != nil {
+			// Not fatal: ReportCompanions carries the reason, and ceraa
+			// without the library fails at its own open with the same story.
+			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
+			return
+		}
+		if !fileDigestMatches(path, c) {
+			_ = os.Remove(path)
+			st.note = "the downloaded file is not the pinned " + c.onDiskName()
+			return
+		}
+		st.note = "provisioned " + c.onDiskName() + " next to the binary"
+		st.ok = true
+	})
+	return st.ok, st.note
+}
+
+// onDiskName is the file name on disk: the companion's own name unless it
+// carries an explicit one.
+func (c companion) onDiskName() string {
+	if c.file != "" {
+		return c.file
+	}
+	return c.name
+}
+
+// fileDigestMatches hashes the file and compares it against the pinned size
+// and digest. A library cannot be probed the way a CLI can.
+func fileDigestMatches(path string, c companion) bool {
+	data, err := os.ReadFile(path)
+	if err != nil || int64(len(data)) != c.wantSize {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]) == c.wantSHA256
+}
+
+// selfDir is the directory holding the running ceraa binary. A var so a test
+// points the library heal at a scratch directory instead of the test binary's.
+var selfDir = func() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(self), name), nil
+	return filepath.Dir(self), nil
+}
+
+// nextToSelf is where ceraa's own install.sh lands the companions: in the same
+// directory as the ceraa binary itself.
+func nextToSelf(name string) (string, error) {
+	dir, err := selfDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, name), nil
 }
 
 // userBin is where the standalone repo installers put their CLIs, checked even
@@ -210,7 +315,7 @@ func userBin(name string) (string, error) {
 // downloadCompanion fetches the pinned asset, enforces the digest and size
 // before anything is executed, and lands it with an atomic rename so a
 // half-written file can never be the one on the path.
-func downloadCompanion(url, target string, c companion) error {
+func downloadCompanion(url, target string, c companion, mode os.FileMode) error {
 	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -237,7 +342,7 @@ func downloadCompanion(url, target string, c companion) error {
 		return fmt.Errorf("digest mismatch: got %s, want %s", got, c.wantSHA256)
 	}
 	tmp := target + ".download"
-	if err := os.WriteFile(tmp, body, 0o755); err != nil {
+	if err := os.WriteFile(tmp, body, mode); err != nil {
 		return err
 	}
 	return os.Rename(tmp, target)
