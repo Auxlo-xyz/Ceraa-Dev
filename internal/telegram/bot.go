@@ -43,9 +43,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -1023,6 +1025,28 @@ func Run() error {
 	// An update swaps the binary and leaves a receipt; the new image reports
 	// it, so nobody has to ask whether the swap worked.
 	go sendSelfupdateNotice(token, allowID)
+	// The poll loop can wedge inside an update handler while the process stays
+	// alive, and a pid-only watchdog then sees nothing wrong. Two guards: the
+	// loop beats a timestamp at the top of every iteration and prints a 60s
+	// tick so the boot script can see silence, and a monitor exits the process
+	// with a full goroutine dump once the beat goes stale, so the wedge scene
+	// lands in the log and the restart happens on its own.
+	var loopBeat atomic.Int64
+	loopBeat.Store(time.Now().UnixNano())
+	go func() {
+		for {
+			time.Sleep(15 * time.Second)
+			d := time.Since(time.Unix(0, loopBeat.Load()))
+			if d <= 3*time.Minute {
+				continue
+			}
+			buf := make([]byte, 1<<20)
+			n := runtime.Stack(buf, true)
+			fmt.Printf("telegram poll loop stuck %s; goroutine dump follows\n%s\n", d.Round(time.Second), buf[:n])
+			os.Exit(1)
+		}
+	}()
+	lastTick := time.Now()
 	// The poll loop is an unconditional for{} with no exit, so before a signal
 	// handler existed the deferred scheduler cancel and log flush above could
 	// never run and the process had to be killed outright. Every clean shutdown
@@ -1030,9 +1054,14 @@ func Run() error {
 	// interruptible, because the 30s long-poll timeout is the worst-case latency
 	// between a signal arriving and the loop noticing.
 	for {
+		loopBeat.Store(time.Now().UnixNano())
 		if shutdown.Err() != nil {
 			logger.Info("Shutdown requested; stopping Telegram polling")
 			return nil
+		}
+		if time.Since(lastTick) >= time.Minute {
+			lastTick = time.Now()
+			fmt.Printf("poll tick offset=%d\n", offset)
 		}
 		req, reqErr := getUpdatesRequest(shutdown,
 			api(fmt.Sprintf("getUpdates?timeout=30&offset=%d&allowed_updates=%s", offset, "%5B%22message%22%2C%22callback_query%22%5D"), token))
@@ -1634,7 +1663,18 @@ func handlePrompt(token string, chatID int64, prompt string, updateID int) {
 	case <-time.After(runCeiling()):
 		typing.Stop()
 		cancelRun()
-		<-doneCh
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Minute):
+			// The run goroutine ignored cancellation, most likely a tool
+			// child that outlives its context. Rather than park the chat
+			// forever, dump the stacks and exit so the boot script's
+			// watchdog restarts the process.
+			buf := make([]byte, 1<<20)
+			n := runtime.Stack(buf, true)
+			fmt.Printf("run goroutine ignored cancellation after %s; goroutine dump follows\n%s\n", runCeiling().String(), buf[:n])
+			os.Exit(1)
+		}
 		close(eventDone)
 		renderer.fail()
 		send(token, chatID, "Cancelled after "+runCeiling().String()+". Raise CERAA_RUN_TIMEOUT if this task legitimately runs longer.")
