@@ -18,7 +18,7 @@ import (
 
 "ceraa/internal/paths"
 sessiondb "ceraa/internal/sessiondb"
-faze "gitlab.com/emperormk01/faze"
+faze "ceraa/internal/fazeffi"
 )
 
 

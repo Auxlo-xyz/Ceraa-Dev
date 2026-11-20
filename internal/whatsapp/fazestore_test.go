@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	faze "gitlab.com/emperormk01/faze"
+	faze "ceraa/internal/fazeffi"
 
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
