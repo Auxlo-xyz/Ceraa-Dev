@@ -142,3 +142,31 @@ func TestSteerConcurrent(t *testing.T) {
 		t.Fatalf("got %d of 5 steers", len(seen))
 	}
 }
+
+// A run's context canceling at the exact moment the surface drains leftovers
+// used to turn the drain into an endless zero-submission pump: run() closes
+// out on exit, and a one-value receive on a closed channel is always ready,
+// so the drain appended zero Submissions at CPU speed until the array ate
+// the box (the 2026-11-21 06:04 balloon, ~500k zeros and a ~252 MB spike).
+// The drain must stop on a closed channel instead.
+func TestDrainStopsOnClosedOut(t *testing.T) {
+	in, err := New(context.Background(), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]string{"text": "hi"})
+	if err := in.Submit(context.Background(), Submission{ID: RequestID("t1"), Kind: KindSteer, Payload: payload, Received: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	in.Stop()
+	done := make(chan []Submission, 1)
+	go func() { done <- in.Drain() }()
+	select {
+	case got := <-done:
+		if len(got) > 33 {
+			t.Fatalf("drain returned %d submissions after close, want <= out buffer", len(got))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("drain spun on the closed out channel")
+	}
+}
