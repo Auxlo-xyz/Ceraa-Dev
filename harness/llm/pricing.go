@@ -371,7 +371,7 @@ func NewCatalogClient(url, cachePath string, refreshInterval time.Duration) *Cat
 		URL:             url,
 		CachePath:       cachePath,
 		RefreshInterval: refreshInterval,
-		HTTPClient:      &http.Client{Timeout: 30 * time.Second},
+		HTTPClient:      &http.Client{Timeout: 30 * time.Second, Transport: PooledTransport(false, 0)},
 		Now:             time.Now,
 	}
 }
