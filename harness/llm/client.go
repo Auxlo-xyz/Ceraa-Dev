@@ -667,9 +667,9 @@ func New(cfg ProviderConfig) *StreamingClient {
 		if IsOpenCodeBase(cfg.BaseURL) {
 			// The Zen gateway fingerprints the TLS handshake; the CLI-shaped
 			// dial layer is what keeps free models servable to this client.
-			httpClient = &http.Client{Transport: OpenCodeHTTPTransport(cfg.Timeout)}
+			httpClient = &http.Client{Transport: PooledTransport(true, cfg.Timeout)}
 		} else {
-			httpClient = &http.Client{Transport: idleTimeoutTransport(cfg.Timeout)}
+			httpClient = &http.Client{Transport: PooledTransport(false, cfg.Timeout)}
 		}
 	}
 	return &StreamingClient{cfg: cfg, http: httpClient}
