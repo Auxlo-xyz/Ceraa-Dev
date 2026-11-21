@@ -404,6 +404,22 @@ func handleCallback(token string, q *callbackQuery) {
 	}
 	if strings.HasPrefix(data, "menu:") {
 		name := strings.TrimPrefix(data, "menu:")
+		// The session switcher's pager re-enters with a page segment:
+		// menu:session:<page>. The switch itself stays on attach_session, so
+		// the nav row only ever re-renders the list.
+		if spec, ok := strings.CutPrefix(name, "session:"); ok {
+			page, _ := strconv.Atoi(spec)
+			if page < 0 {
+				page = 0
+			}
+			menu := menus.InlineForChat("session", page, chatID, currentSessionID(chatID))
+			body := "📋 sessions"
+			if text, ok := menu["text"].(string); ok && text != "" {
+				body = text
+			}
+			editCallback(token, chatID, q.Message.MessageID, body, menu)
+			return
+		}
 		// The model catalog pager re-enters with a tier and page segment:
 		// menu:model_catalog:<tier>:<page>. The search tier keeps its query
 		// in the pending map so the buttons stay short.

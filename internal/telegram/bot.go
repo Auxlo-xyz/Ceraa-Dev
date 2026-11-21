@@ -3771,6 +3771,16 @@ func buildMiniAppSurface(token string, allowID int64) (*miniapp.Server, error) {
 		},
 		Settings:    webSettings,
 		SetSettings: applyWebSettings,
+		// The third-page session switcher reaches the same chat binding the
+		// hub's session menu writes, so both surfaces agree about which
+		// transcript the next chat message opens.
+		ChatSession: func() (int64, string, error) {
+			chatID := defaultState.allowedUserID()
+			return chatID, currentSessionID(chatID), nil
+		},
+		SetChatSession: func(sessionID string) error {
+			return defaultState.setSession(defaultState.allowedUserID(), sessionID)
+		},
 	}
 	control, err := telegramControl(store)
 	if err != nil {
