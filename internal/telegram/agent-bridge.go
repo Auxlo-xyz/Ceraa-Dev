@@ -95,7 +95,16 @@ type cacheWarmRecipe struct {
 	rc       coordinator.RunnerConfig
 	store    *sessionstore.Store
 	registry *tool.Registry
+	at       time.Time
 }
+
+const (
+	// cacheWarmMaxAge bounds how long a keepalive recipe may sit unused; the
+	// session it warmed has almost certainly moved on by then.
+	cacheWarmMaxAge = time.Hour
+	// cacheWarmMaxEntries bounds how many recipes the map holds at once.
+	cacheWarmMaxEntries = 8
+)
 
 var (
 	cacheWarmMu      sync.Mutex
@@ -107,7 +116,22 @@ var (
 func recordCacheWarmRecipe(rc coordinator.RunnerConfig, store *sessionstore.Store, registry *tool.Registry) {
 	cacheWarmMu.Lock()
 	defer cacheWarmMu.Unlock()
-	cacheWarmRecipes[rc.SessionID] = cacheWarmRecipe{rc: rc, store: store, registry: registry}
+	now := time.Now()
+	for id, r := range cacheWarmRecipes {
+		if now.Sub(r.at) > cacheWarmMaxAge {
+			delete(cacheWarmRecipes, id)
+		}
+	}
+	for len(cacheWarmRecipes) >= cacheWarmMaxEntries {
+		oldestID, oldestAt := "", time.Time{}
+		for id, r := range cacheWarmRecipes {
+			if oldestAt.IsZero() || r.at.Before(oldestAt) {
+				oldestID, oldestAt = id, r.at
+			}
+		}
+		delete(cacheWarmRecipes, oldestID)
+	}
+	cacheWarmRecipes[rc.SessionID] = cacheWarmRecipe{rc: rc, store: store, registry: registry, at: now}
 }
 
 // refreshAgentCache is the keepalive itself. It refuses when the recipe is
@@ -366,7 +390,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
 	}
-	store, err := sessionstore.New(cfg.SessionFile)
+	store, err := sessionstore.Shared(cfg.SessionFile)
 	if err != nil {
 		return err
 	}

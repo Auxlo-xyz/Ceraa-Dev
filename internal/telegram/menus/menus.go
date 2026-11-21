@@ -119,7 +119,7 @@ func configuredStore() (*sessionstore.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sessionstore.New(cfg.SessionFile)
+	return sessionstore.Shared(cfg.SessionFile)
 }
 
 func InlinePath(path string) map[string]any {
