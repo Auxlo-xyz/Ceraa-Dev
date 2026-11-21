@@ -2,14 +2,23 @@ package sessionstore
 
 // socket.go lets a process that cannot open the faze database reach the one
 // the daemon holds. The daemon serves the storage interface on a local unix
-// socket; a CLI dials it, and only when nothing answers does it open the
-// database directly.
+// socket; a CLI locked out of the database dials it, and only when nothing
+// answers does it open the database directly.
+//
+// The wire carries a 4-byte big-endian header length, the JSON header, then
+// the raw payload when the header declares one. Record bytes ride raw rather
+// than base64 inside JSON: a 13 MB record otherwise costs its size again as
+// a base64 string plus a second allocation decoding it, on both ends, on
+// every call.
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -22,25 +31,35 @@ import (
 // SocketName is the file name of the session socket under the data dir.
 const SocketName = "session.sock"
 
+// maxHeader and maxPayload bound what a frame may claim, so a garbage length
+// cannot drive a giant allocation. Real headers are tiny; a record payload is
+// legitimately tens of megabytes.
+const (
+	maxHeader  = 1 << 20
+	maxPayload = 1 << 29
+)
+
 func socketPath() (string, error) {
 	return filepath.Join(paths.DataDir(), SocketName), nil
 }
 
-// sockRequest is one operation over the session socket. Data carries the
-// session record on save and comes back on load.
+// sockRequest is one operation over the session socket. On save the record
+// bytes ride after the header; load returns them the same way. The Data the
+// callers hold goes through call's payload argument, never through this
+// struct's JSON.
 type sockRequest struct {
 	Op   string `json:"op"`
 	ID   string `json:"id,omitempty"`
-	Data []byte `json:"data,omitempty"`
+	DLen int    `json:"dlen,omitempty"`
 }
 
 type sockResponse struct {
 	OK    bool     `json:"ok"`
 	Error string   `json:"error,omitempty"`
-	Data  []byte   `json:"data,omitempty"`
 	Found bool     `json:"found,omitempty"`
 	MT    int64    `json:"mtime_nanos,omitempty"`
 	IDs   []string `json:"ids,omitempty"`
+	DLen  int      `json:"dlen,omitempty"`
 }
 
 // Serve answers session operations on the local unix socket until ctx ends.
@@ -86,142 +105,246 @@ func serveOn(ctx context.Context, sock string, st storage) error {
 
 func serveSessionConn(conn net.Conn, st storage) {
 	defer conn.Close()
-	dec := json.NewDecoder(conn)
-	enc := json.NewEncoder(conn)
+	r := bufio.NewReaderSize(conn, 64*1024)
+	w := bufio.NewWriter(conn)
 	for {
 		var req sockRequest
-		if err := dec.Decode(&req); err != nil {
+		data, err := readRequest(r, &req)
+		if err != nil {
 			return
 		}
-		if err := enc.Encode(answerSock(&req, st)); err != nil {
+		resp, out := answerSock(&req, data, st)
+		if err := writeResponse(w, &resp, out); err != nil {
+			return
+		}
+		if err := w.Flush(); err != nil {
 			return
 		}
 	}
 }
 
-func answerSock(req *sockRequest, st storage) sockResponse {
+func answerSock(req *sockRequest, data []byte, st storage) (sockResponse, []byte) {
 	switch req.Op {
 	case "load":
-		data, err := st.Load(req.ID)
+		rec, err := st.Load(req.ID)
 		if os.IsNotExist(err) {
-			return sockResponse{OK: true}
+			return sockResponse{OK: true}, nil
 		}
 		if err != nil {
-			return sockResponse{Error: err.Error()}
+			return sockResponse{Error: err.Error()}, nil
 		}
-		return sockResponse{OK: true, Data: data, Found: true}
+		return sockResponse{OK: true, Found: true, DLen: len(rec)}, rec
 	case "save":
-		if err := st.Save(req.ID, req.Data); err != nil {
-			return sockResponse{Error: err.Error()}
+		if err := st.Save(req.ID, data); err != nil {
+			return sockResponse{Error: err.Error()}, nil
 		}
-		return sockResponse{OK: true}
+		return sockResponse{OK: true}, nil
 	case "delete":
 		if err := st.Delete(req.ID); err != nil {
-			return sockResponse{Error: err.Error()}
+			return sockResponse{Error: err.Error()}, nil
 		}
-		return sockResponse{OK: true}
+		return sockResponse{OK: true}, nil
 	case "exists":
-		return sockResponse{OK: true, Found: st.Exists(req.ID)}
+		return sockResponse{OK: true, Found: st.Exists(req.ID)}, nil
 	case "modified":
 		mt, err := st.Modified(req.ID)
 		if err != nil {
-			return sockResponse{Error: err.Error()}
+			return sockResponse{Error: err.Error()}, nil
 		}
-		return sockResponse{OK: true, Found: true, MT: mt.UnixNano()}
+		return sockResponse{OK: true, Found: true, MT: mt.UnixNano()}, nil
 	case "list":
 		ids, err := st.List()
 		if err != nil {
-			return sockResponse{Error: err.Error()}
+			return sockResponse{Error: err.Error()}, nil
 		}
-		return sockResponse{OK: true, IDs: ids}
+		return sockResponse{OK: true, IDs: ids}, nil
 	}
-	return sockResponse{Error: "unknown op " + req.Op}
+	return sockResponse{Error: "unknown op " + req.Op}, nil
 }
 
-// socketStorage speaks the session socket protocol: one request, one
-// response, a fresh connection per call. A unix connect is cheap, and a
-// per-call connection leaves nothing half-open when the daemon goes away.
+// writeFrame writes one header JSON blob, then the payload when there is
+// one, each behind a 4-byte big-endian length.
+func writeFrame(w *bufio.Writer, header []byte, data []byte) error {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(header)))
+	if _, err := w.Write(lenBuf[:]); err != nil {
+		return err
+	}
+	if _, err := w.Write(header); err != nil {
+		return err
+	}
+	if len(data) > 0 {
+		// The payload length rides in the header's dlen, not a second
+		// prefix; readers trust the header and read dlen bytes raw.
+		if _, err := w.Write(data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeResponse(w *bufio.Writer, resp *sockResponse, data []byte) error {
+	resp.DLen = len(data)
+	hj, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	return writeFrame(w, hj, data)
+}
+
+func readRequest(r *bufio.Reader, req *sockRequest) ([]byte, error) {
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n > maxHeader {
+		return nil, fmt.Errorf("session socket: header too large: %d", n)
+	}
+	hj := make([]byte, n)
+	if _, err := io.ReadFull(r, hj); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(hj, req); err != nil {
+		return nil, err
+	}
+	return readPayload(r, req.DLen)
+}
+
+func readResponse(r *bufio.Reader, resp *sockResponse) ([]byte, error) {
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n > maxHeader {
+		return nil, fmt.Errorf("session socket: header too large: %d", n)
+	}
+	hj := make([]byte, n)
+	if _, err := io.ReadFull(r, hj); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(hj, resp); err != nil {
+		return nil, err
+	}
+	return readPayload(r, resp.DLen)
+}
+
+func readPayload(r *bufio.Reader, dlen int) ([]byte, error) {
+	if dlen == 0 {
+		return nil, nil
+	}
+	if dlen > maxPayload {
+		return nil, fmt.Errorf("session socket: payload too large: %d", dlen)
+	}
+	data := make([]byte, dlen)
+	if _, err := io.ReadFull(r, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// socketStorage speaks the session socket protocol: one framed request, one
+// framed response, a fresh connection per call. A unix connect is cheap, and
+// a per-call connection leaves nothing half-open when the daemon goes away.
 type socketStorage struct {
 	sock string
 }
 
-// dialSessionSocket returns a socket-backed storage when the daemon's socket
-// answers, and false when it does not, leaving the direct faze open as the
-// fallback.
+// dialSessionSocket returns a socket-backed storage when the daemon answers
+// the framed protocol, and false when it does not, leaving the direct faze
+// open as the fallback.
 func dialSessionSocket(sock string) (socketStorage, bool) {
 	conn, err := net.DialTimeout("unix", sock, 300*time.Millisecond)
 	if err != nil {
 		return socketStorage{}, false
 	}
+	defer conn.Close()
 	// Probe with a cheap op, so a socket file with nothing behind it does not
 	// pass as a server.
 	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		_ = conn.Close()
 		return socketStorage{}, false
 	}
-	if err := json.NewEncoder(conn).Encode(sockRequest{Op: "exists", ID: "probe"}); err != nil {
-		_ = conn.Close()
+	w := bufio.NewWriter(conn)
+	hj, err := json.Marshal(sockRequest{Op: "exists", ID: "probe"})
+	if err != nil {
 		return socketStorage{}, false
 	}
+	if err := writeFrame(w, hj, nil); err != nil {
+		return socketStorage{}, false
+	}
+	if err := w.Flush(); err != nil {
+		return socketStorage{}, false
+	}
+	r := bufio.NewReaderSize(conn, 64*1024)
 	var resp sockResponse
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil || !resp.OK {
-		_ = conn.Close()
+	if _, err := readResponse(r, &resp); err != nil || !resp.OK {
 		return socketStorage{}, false
 	}
-	_ = conn.Close()
 	return socketStorage{sock: sock}, true
 }
 
-func (s socketStorage) call(req sockRequest) (sockResponse, error) {
+func (s socketStorage) call(req *sockRequest, data []byte) (sockResponse, []byte, error) {
 	conn, err := net.DialTimeout("unix", s.sock, time.Second)
 	if err != nil {
-		return sockResponse{}, fmt.Errorf("connect session socket: %w", err)
+		return sockResponse{}, nil, fmt.Errorf("connect session socket: %w", err)
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
-		return sockResponse{}, err
+		return sockResponse{}, nil, err
 	}
-	if err := json.NewEncoder(conn).Encode(&req); err != nil {
-		return sockResponse{}, err
+	req.DLen = len(data)
+	hj, err := json.Marshal(req)
+	if err != nil {
+		return sockResponse{}, nil, err
 	}
+	w := bufio.NewWriter(conn)
+	if err := writeFrame(w, hj, data); err != nil {
+		return sockResponse{}, nil, err
+	}
+	if err := w.Flush(); err != nil {
+		return sockResponse{}, nil, err
+	}
+	r := bufio.NewReaderSize(conn, 64*1024)
 	var resp sockResponse
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		return sockResponse{}, err
+	out, err := readResponse(r, &resp)
+	if err != nil {
+		return sockResponse{}, nil, err
 	}
 	if resp.Error != "" {
-		return sockResponse{}, errors.New(resp.Error)
+		return sockResponse{}, nil, errors.New(resp.Error)
 	}
-	return resp, nil
+	return resp, out, nil
 }
 
 func (s socketStorage) Load(id string) ([]byte, error) {
-	resp, err := s.call(sockRequest{Op: "load", ID: id})
+	resp, out, err := s.call(&sockRequest{Op: "load", ID: id}, nil)
 	if err != nil {
 		return nil, err
 	}
 	if !resp.Found {
 		return nil, os.ErrNotExist
 	}
-	return resp.Data, nil
+	return out, nil
 }
 
 func (s socketStorage) Save(id string, data []byte) error {
-	_, err := s.call(sockRequest{Op: "save", ID: id, Data: data})
+	_, _, err := s.call(&sockRequest{Op: "save", ID: id}, data)
 	return err
 }
 
 func (s socketStorage) Delete(id string) error {
-	_, err := s.call(sockRequest{Op: "delete", ID: id})
+	_, _, err := s.call(&sockRequest{Op: "delete", ID: id}, nil)
 	return err
 }
 
 func (s socketStorage) Exists(id string) bool {
-	resp, err := s.call(sockRequest{Op: "exists", ID: id})
+	resp, _, err := s.call(&sockRequest{Op: "exists", ID: id}, nil)
 	return err == nil && resp.Found
 }
 
 func (s socketStorage) Modified(id string) (time.Time, error) {
-	resp, err := s.call(sockRequest{Op: "modified", ID: id})
+	resp, _, err := s.call(&sockRequest{Op: "modified", ID: id}, nil)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -229,7 +352,7 @@ func (s socketStorage) Modified(id string) (time.Time, error) {
 }
 
 func (s socketStorage) List() ([]string, error) {
-	resp, err := s.call(sockRequest{Op: "list"})
+	resp, _, err := s.call(&sockRequest{Op: "list"}, nil)
 	if err != nil {
 		return nil, err
 	}
