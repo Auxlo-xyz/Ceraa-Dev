@@ -1,6 +1,8 @@
 package telegram
 
 import (
+
+	"ceraa/internal/native"
 	"bytes"
 	"ceraa/harness/event"
 	"ceraa/harness/inbox"
@@ -1018,6 +1020,10 @@ func Run() error {
 	}
 
 	fmt.Printf("telegram polling start offset=%d\n", offset)
+	// The boot wave of native allocations (faze engine, migration decode
+	// buffers) rides glibc malloc, which never returns freed pages on its
+	// own; start the trimmer so the resident set follows the live set.
+	native.TrimLoop(60 * time.Second)
 	// A restart that nobody confirms looks identical to a crash from the
 	// chat side, so the new image says it is back. Async so a slow send can
 	// never hold the poll loop open.
