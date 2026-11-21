@@ -25,6 +25,19 @@ if [ -r "$HERE/env.sh" ]; then
 fi
 export TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 
+# GC guardrails: the box culls the fattest background process over its ~3 GiB
+# budget, so cap the Go heap well under that and hand freed pages straight
+# back to the OS (MADV_FREE keeps them counted in RSS). gctrace logs each GC
+# so the real live heap stays visible.
+export GOMEMLIMIT="${GOMEMLIMIT:-800MiB}"
+# Keep the heap near its live size instead of letting it drift to twice
+# the peak; the binary lowers its own GOGC only when the environment sets none.
+export GOGC="${GOGC:-40}"
+export GODEBUG="${GODEBUG:-madvdontneed=1,gctrace=1}"
+# glibc spawns a malloc arena per thread; the CGO/faze engine's threads were
+# holding ~15 MB of touched arena pages at idle. Two arenas bound that.
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+
 if [ $# -eq 0 ]; then
 	set -- start
 fi
