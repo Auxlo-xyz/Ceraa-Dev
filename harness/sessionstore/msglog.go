@@ -78,7 +78,13 @@ func zstdEncode(b []byte) []byte {
 	zstdEncOnce.Do(func() {
 		enc, err := zstd.NewWriter(nil,
 			zstd.WithEncoderConcurrency(1),
-			zstd.WithEncoderLevel(zstd.SpeedDefault))
+			zstd.WithEncoderLevel(zstd.SpeedFastest),
+			// Records here are KB-sized JSON messages, so a full 16 MB
+			// default history window is dead weight: it pins ~18 MB of
+			// encoder tables in live heap for the life of the process.
+			// A 64 KB window still covers any single record with room to
+			// spare and drops that whole block.
+			zstd.WithWindowSize(64<<10))
 		if err != nil {
 			logger.Get().Warn("sessionstore: zstd encoder unavailable, storing raw: " + err.Error())
 			return
