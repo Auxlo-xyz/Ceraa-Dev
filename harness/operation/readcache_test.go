@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,5 +121,32 @@ func TestReadDedupServesRangeBeforeFullRead(t *testing.T) {
 	third := readDedupResult(t, manager, readDedupOp(path, "s1", map[string]any{"offset": 1, "limit": 1}))
 	if third.Status != StatusCompleted || !strings.Contains(third.Output, "unchanged") || strings.Contains(third.Output, "alpha") {
 		t.Fatalf("a range after a full read is subsumed: %v %q", third.Status, third.Output)
+	}
+}
+
+// The cache caps how many sessions it tracks: a long-lived daemon meets many
+// state keys, and without a cap each kept its whole map forever. Sessions
+// evict whole, oldest first.
+func TestReadDedupCapsSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newReadSeenCache()
+	for i := 0; i < readSeenMaxSessions+6; i++ {
+		c.record(fmt.Sprintf("s%03d", i), path, info, readSeenWholeKey)
+	}
+	if len(c.entries) != readSeenMaxSessions {
+		t.Errorf("sessions = %d, want %d", len(c.entries), readSeenMaxSessions)
+	}
+	if _, ok := c.entries["s000"]; ok {
+		t.Error("the oldest session survived eviction")
+	}
+	if _, ok := c.entries["s006"]; !ok {
+		t.Error("a newest session was evicted")
 	}
 }

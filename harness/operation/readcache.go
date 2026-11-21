@@ -40,10 +40,18 @@ type readSeenEntry struct {
 	served  map[string]bool
 }
 
+// readSeenMaxSessions caps how many sessions the cache tracks at once. A
+// long-lived daemon meets many state keys over its life; without a cap every
+// one of them kept its full map forever. Sessions evict whole, oldest first,
+// in the same spirit as the per-session cap: losing dedup for a while is
+// cheap, serving a stale stub would not be.
+const readSeenMaxSessions = 64
+
 // readSeenCache remembers, per session, what has been read from each file.
 type readSeenCache struct {
 	mu      sync.Mutex
 	entries map[string]map[string]*readSeenEntry // state key -> path -> entry
+	order   []string                             // state keys in first-touch order
 }
 
 func newReadSeenCache() *readSeenCache {
@@ -87,8 +95,15 @@ func (c *readSeenCache) record(stateKey, path string, info os.FileInfo, rangeKey
 	defer c.mu.Unlock()
 	byPath := c.entries[stateKey]
 	if byPath == nil {
+		if _, seen := c.entries[stateKey]; !seen && len(c.order) >= readSeenMaxSessions {
+			delete(c.entries, c.order[0])
+			c.order = c.order[1:]
+		}
 		byPath = make(map[string]*readSeenEntry)
 		c.entries[stateKey] = byPath
+		if _, seen := c.entries[stateKey]; seen {
+			c.order = append(c.order, stateKey)
+		}
 	}
 	entry := byPath[path]
 	if entry == nil || !entry.modTime.Equal(info.ModTime()) || entry.size != info.Size() {
