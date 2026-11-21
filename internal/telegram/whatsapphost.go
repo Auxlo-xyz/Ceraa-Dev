@@ -54,7 +54,7 @@ func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 		if cfg.EvaluationFile == "" {
 			cfg.EvaluationFile = "evaluations.json"
 		}
-		store, err := sessionstore.New(cfg.SessionFile)
+		store, err := sessionstore.Shared(cfg.SessionFile)
 		if err != nil {
 			return coordinator.Result{}, err
 		}
