@@ -34,8 +34,9 @@ type Renderer struct {
 	streaming bool
 	// spinner is the repaint ticker, running only while a turn is active so an
 	// idle prompt costs nothing.
-	spinner   *time.Ticker
-	spinnerID int
+	spinner     *time.Ticker
+	spinnerStop chan struct{}
+	spinnerID   int
 	// ticks counts spinner frames.
 	ticks int
 
@@ -650,9 +651,16 @@ func (r *Renderer) startSpinner() {
 	r.ticks = 0
 	r.spinner = time.NewTicker(110 * time.Millisecond)
 	t := r.spinner
+	stop := make(chan struct{})
+	r.spinnerStop = stop
 	r.mu.Unlock()
 	go func() {
-		for range t.C {
+		for {
+			select {
+			case <-t.C:
+			case <-stop:
+				return
+			}
 			r.mu.Lock()
 			r.ticks++
 			tick := r.ticks
@@ -667,6 +675,10 @@ func (r *Renderer) stopSpinner() {
 	if r.spinner != nil {
 		r.spinner.Stop()
 		r.spinner = nil
+		if r.spinnerStop != nil {
+			close(r.spinnerStop)
+			r.spinnerStop = nil
+		}
 	}
 	r.mu.Unlock()
 }
