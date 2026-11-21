@@ -196,7 +196,7 @@ func InlineForSession(name string, page int, sessionID string) map[string]any {
 	case "thinking":
 		return thinkingMenu()
 	case "session":
-		return sessionMenu(sessionID)
+		return sessionMenu(sessionID, page)
 	case "file_browser":
 		return fileBrowserMenu(".")
 	case "project":
@@ -889,21 +889,44 @@ func thinkingMenu() map[string]any {
 	return map[string]any{"inline_keyboard": rows}
 }
 
-func sessionMenu(active string) map[string]any {
+// sessionPageSize bounds how many sessions one page of the switcher shows.
+// The same budget the model pager uses: eight results at a time, Prev and
+// Next between them, so a store with dozens of sessions still renders a
+// screen a thumb can read.
+const sessionPageSize = 8
+
+// sessionMenu is the switcher: every stored session is one tap from here, and
+// the tap rebinds the chat live. The binding lives in bridge state, which the
+// run path reads per message, so a switch takes effect on the next message
+// without a restart.
+//
+// Ordering: the active session leads the list, because the screen answers
+// "what else is there" and the conversation you are in is the one worth seeing
+// first. Everything else sorts by descending id; tg ids carry a nano
+// timestamp in their name, so a descending sort is newest first. Only the
+// records on the shown page are loaded, so paging through a store of large
+// old sessions reads eight of them, not all of them.
+func sessionMenu(active string, page int) map[string]any {
 	store, err := configuredStore()
 	if err != nil {
 		return simpleMenu("Sessions", "Session store unavailable")
 	}
 	ids, _ := store.List()
+	sort.Slice(ids, func(i, j int) bool {
+		if ids[i] == active {
+			return true
+		}
+		if ids[j] == active {
+			return false
+		}
+		return ids[i] > ids[j]
+	})
+	start, end, _, pageCount := pageSlice(len(ids), page, sessionPageSize)
 	var rows [][]map[string]string
-	shown := 0
-	for _, id := range ids {
+	for _, id := range ids[start:end] {
 		sess, err := store.Load(id)
 		if err != nil || sess.ID != id || id == "inbox" {
 			continue
-		}
-		if shown >= 10 {
-			break
 		}
 		label := fmt.Sprintf("%s · %d msgs", sess.DisplayTitle(), len(sess.Messages))
 		if id == active {
@@ -915,10 +938,12 @@ func sessionMenu(active string) map[string]any {
 			{"text": "Regenerate title", "callback_data": "session_regenerate:" + id},
 			{"text": "Delete", "callback_data": "session_delete:" + id},
 		})
-		shown++
 	}
 	if len(rows) == 0 {
 		return simpleMenu("Sessions", "No sessions yet")
+	}
+	if pageCount > 1 {
+		rows = append(rows, pagerNav(page, pageCount, func(p int) string { return fmt.Sprintf("menu:session:%d", p) }))
 	}
 	rows = append(rows, []map[string]string{{"text": "New session", "callback_data": "new_session"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
