@@ -6,12 +6,12 @@ package sessionstore
 
 import (
 	"bytes"
-	"encoding/json"
 	"context"
-	"strconv"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 )
