@@ -144,7 +144,11 @@ func Open(opts Options) (*DB, error) {
 	}
 	cdir := C.CString(opts.Dir)
 	defer C.free(unsafe.Pointer(cdir))
-	ns, mb := 0, 32
+	// The memtable is resident C memory the Go side never sees: 32 MB of it
+	// sits in RSS from boot even for a one-shot CLI call, and it was the
+	// single biggest anonymous block in the smaps audit. Records here are
+	// KB-sized, so 4 MB holds a healthy batch of writes.
+	ns, mb := 0, 4
 	if opts.NoSync {
 		ns = 1
 	}
