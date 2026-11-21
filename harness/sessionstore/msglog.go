@@ -51,9 +51,9 @@ import (
 	"sync"
 	"time"
 
+	faze "ceraa/internal/fazeffi"
 	"ceraa/internal/logger"
 	"ceraa/internal/sessiondb"
-	faze "ceraa/internal/fazeffi"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -556,18 +556,22 @@ func (s *fazeStorage) List() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Keys only. A scan here materialized every record in the session
+	// namespace (the event log decompresses the whole transcript of every
+	// session) just to read session ids off the keys, which spiked the heap
+	// into the gigabytes whenever a surface listed its sessions.
 	start, end := sessiondb.SessBounds()
-	entries, err := db.Scan(start, end)
+	keys, err := db.Keys(start, end)
 	if err != nil {
 		return nil, err
 	}
 	prefix := []byte("sess\x00")
-	ids := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if len(entry.Key) < len(prefix) {
+	ids := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if len(key) < len(prefix) {
 			continue
 		}
-		ids = append(ids, string(entry.Key[len(prefix):]))
+		ids = append(ids, string(key[len(prefix):]))
 	}
 	sort.Strings(ids)
 	return ids, nil
