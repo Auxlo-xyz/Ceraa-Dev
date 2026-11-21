@@ -84,6 +84,10 @@ type Message struct {
 	ToolCalls        []ToolCallRef   `json:"tool_calls,omitempty"`
 	Reasoning        string          `json:"reasoning,omitempty"`
 	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	// ReasoningNormalized marks the details as already coalesced, so saves and
+	// request builds skip the JSON round-trip over them. A session recorded
+	// before the flag loads with it unset and normalizes once on its next save.
+	ReasoningNormalized bool `json:"reasoning_normalized,omitempty"`
 	Usage            llm.UsageInfo   `json:"usage,omitempty"`
 	Compaction       *CompactionInfo `json:"compaction,omitempty"`
 }
@@ -238,6 +242,14 @@ type Session struct {
 	// omitempty so a session that has never rewritten writes the bytes it always
 	// wrote and loads unchanged with schemaVersion 3.
 	PrefixRewrites int `json:"prefix_rewrites,omitempty"`
+
+	// OperatorHostsCache memoizes the hosts the operator named, which the
+	// coordinator derives from the user turns. OperatorHostsUserCount is the
+	// number of user messages it was computed over; a different count (a
+	// steer, a fold) recomputes. Never persisted: the derivation is cheap and
+	// the cache is the caller's working state, not the record's.
+	OperatorHostsCache     string `json:"-"`
+	OperatorHostsUserCount int    `json:"-"`
 
 	// PrefixSignature is the shape of the last request this session sent: one
 	// entry per message, its kind and its length. It exists so the first request
@@ -492,7 +504,11 @@ func (s *Store) saveUnlocked(sess *Session) error {
 		if len(sess.Messages[i].ReasoningDetails) == 0 {
 			continue
 		}
+		if sess.Messages[i].ReasoningNormalized {
+			continue
+		}
 		sess.Messages[i].ReasoningDetails = llm.NormalizeReasoningDetails(sess.Messages[i].ReasoningDetails)
+		sess.Messages[i].ReasoningNormalized = len(sess.Messages[i].ReasoningDetails) > 0
 	}
 	if ds, ok := s.st.(directStore); ok {
 		var summary []byte

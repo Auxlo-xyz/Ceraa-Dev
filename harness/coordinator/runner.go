@@ -449,6 +449,18 @@ func operatorHosts(sess *sessionstore.Session) string {
 	if sess == nil {
 		return ""
 	}
+	// Memoized over the count of user messages: only a user turn adds a host,
+	// so appends of assistant or tool output never invalidate the cache, and
+	// a steer or a fold changes the count and recomputes.
+	count := 0
+	for i := range sess.Messages {
+		if sess.Messages[i].Role == llm.RoleUser {
+			count++
+		}
+	}
+	if count == sess.OperatorHostsUserCount {
+		return sess.OperatorHostsCache
+	}
 	var text strings.Builder
 	for _, message := range sess.Messages {
 		if message.Role != llm.RoleUser {
@@ -457,7 +469,10 @@ func operatorHosts(sess *sessionstore.Session) string {
 		text.WriteString(message.Content)
 		text.WriteString("\n")
 	}
-	return operator.Join(operator.Hosts(text.String()))
+	hosts := operator.Join(operator.Hosts(text.String()))
+	sess.OperatorHostsCache = hosts
+	sess.OperatorHostsUserCount = count
+	return hosts
 }
 
 // Operations returns the manager owned by the coordinator.

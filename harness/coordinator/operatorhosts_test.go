@@ -75,3 +75,18 @@ func splitHosts(list string) []string {
 	}
 	return out
 }
+
+func TestOperatorHostsRecomputesWhenUserTurnsArrive(t *testing.T) {
+	sess := &sessionstore.Session{}
+	if hosts := operatorHosts(sess); hosts != "" {
+		t.Fatalf("an empty session produced hosts: %q", hosts)
+	}
+	sess.Messages = append(sess.Messages, sessionstore.Message{
+		Role:    llm.RoleUser,
+		Content: "run recon on https://streamleapstudio.xyz/app",
+	})
+	hosts := operatorHosts(sess)
+	if !containsHost(hosts, "streamleapstudio.xyz") {
+		t.Fatalf("the memoized empty result survived a new user turn: %q", hosts)
+	}
+}
