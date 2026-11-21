@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +20,11 @@ import (
 // drains at every tool boundary) or left in the inbox for the caller to drain
 // as leftover prompts.
 var activeInboxes sync.Map
+
+// steerSubmits counts successful steer submissions. Pure diagnostics for the
+// run-end inbox flood: every 1000th lands on stdout with the session and a
+// text sample so the next balloon names its source.
+var steerSubmits int64
 
 // RegisterActive remembers the inbox of the run about to serve a session.
 func RegisterActive(sessionID string, in *Inbox) {
@@ -73,12 +79,19 @@ func Steer(sessionID, text string) bool {
 	// the caller, and the surface falls back to its own queueing.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return in.Submit(ctx, Submission{
+	if err := in.Submit(ctx, Submission{
 		ID:       RequestID(fmt.Sprintf("steer:%s:%d", sessionID, time.Now().UnixNano())),
 		Kind:     KindSteer,
 		Payload:  payload,
 		Received: time.Now(),
-	}) == nil
+	}); err != nil {
+		return false
+	}
+	n := atomic.AddInt64(&steerSubmits, 1)
+	if n%1000 == 0 {
+		fmt.Printf("inbox steer flood n=%d session=%s text=%.40q\n", n, sessionID, text)
+	}
+	return true
 }
 
 // DrainSteers returns the text of every steer submission still waiting in an
@@ -91,7 +104,9 @@ func DrainSteers(in *Inbox) []string {
 		return nil
 	}
 	texts := make([]string, 0, 4)
+	counts := map[Kind]int{}
 	for _, sub := range in.Drain() {
+		counts[sub.Kind]++
 		if sub.Kind != KindSteer {
 			continue
 		}
@@ -103,5 +118,6 @@ func DrainSteers(in *Inbox) []string {
 			texts = append(texts, text)
 		}
 	}
+	fmt.Printf("inbox drain steers=%d kinds=%v\n", len(texts), counts)
 	return texts
 }
