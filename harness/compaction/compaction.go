@@ -1397,6 +1397,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	newMessages = append(newMessages, recentMessages...)
 	newMessages = dropOrphanToolResults(newMessages)
 	sess.Messages = newMessages
+	pruneRunHistory(sess)
 	// A fold is the one rewrite an epoch pays for: everything from the checkpoint
 	// onward is re-billed at full price on the next request, which is why the
 	// pointerize boundary is tied to the checkpoint rather than to the turn.
@@ -1418,6 +1419,31 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	})
 	c.LastOutcome = FoldDone
 	return true, nil
+}
+
+// runHistoryKeep is how much run and operation history a fold keeps. Everything
+// older goes to the archive of record: folds write their turn there, status
+// surfaces read only recent runs, and old entries were being re-marshaled on
+// every save for nothing. Eight hundred kilobytes of operations and sixty-seven
+// kilobytes of runs rode along in every save of a long session.
+const (
+	runKeep = 25
+	opKeep  = 50
+)
+
+// pruneRunHistory keeps the most recent runs and operations. The newest run
+// must survive intact: status derivation and the archive's cost attribution
+// both read it.
+func pruneRunHistory(sess *sessionstore.Session) {
+	if sess == nil {
+		return
+	}
+	if len(sess.Runs) > runKeep {
+		sess.Runs = append([]sessionstore.Run(nil), sess.Runs[len(sess.Runs)-runKeep:]...)
+	}
+	if len(sess.Operations) > opKeep {
+		sess.Operations = append([]sessionstore.Operation(nil), sess.Operations[len(sess.Operations)-opKeep:]...)
+	}
 }
 
 // carry asks the owner which delivered ids this checkpoint keeps.

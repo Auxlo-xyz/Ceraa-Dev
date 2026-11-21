@@ -322,6 +322,36 @@ func TestFoldIDsUniqueAcrossInstances(t *testing.T) {
 // "tool_use_id found in tool_result blocks". The cut is computed from message
 // counts, so a parallel batch whose results straddle it loses its calls to the
 // summary and keeps its results on the wire.
+// A fold prunes run and operation history: the most recent stays (status and
+// cost attribution read it), the bulk that rode along in every save does not.
+func TestFoldPrunesRunHistory(t *testing.T) {
+	srv := newSummaryServer(t, validTestSummary())
+	defer srv.close()
+	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
+	c.Settings.Keep.Tokens = 8000
+	sess := foldTestSession(10)
+	for i := 0; i < 30; i++ {
+		sess.Runs = append(sess.Runs, sessionstore.Run{ID: fmt.Sprintf("run-%02d", i), Status: sessionstore.RunCompleted})
+	}
+	for i := 0; i < 60; i++ {
+		sess.Operations = append(sess.Operations, sessionstore.Operation{ID: fmt.Sprintf("op-%02d", i), Tool: "read", Status: sessionstore.StatusCompleted})
+	}
+	running := sessionstore.Run{ID: "run-running", Status: sessionstore.RunRunning}
+	sess.Runs = append(sess.Runs, running)
+	if _, err := c.Compact(context.Background(), sess); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if len(sess.Runs) != runKeep {
+		t.Errorf("runs = %d, want %d", len(sess.Runs), runKeep)
+	}
+	if len(sess.Operations) != opKeep {
+		t.Errorf("operations = %d, want %d", len(sess.Operations), opKeep)
+	}
+	if last := sess.Runs[len(sess.Runs)-1]; last.ID != "run-running" {
+		t.Errorf("newest run %q did not survive the prune", last.ID)
+	}
+}
+
 func TestFoldNeverLeavesOrphanToolResults(t *testing.T) {
 	srv := newSummaryServer(t, validTestSummary())
 	defer srv.close()
