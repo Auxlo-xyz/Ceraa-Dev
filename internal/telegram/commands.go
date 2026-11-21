@@ -64,7 +64,7 @@ func configuredStore() (*sessionstore.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sessionstore.New(cfg.SessionFile)
+	return sessionstore.Shared(cfg.SessionFile)
 }
 
 func currentSessionID(chatID int64) string {

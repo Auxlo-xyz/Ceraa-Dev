@@ -162,6 +162,60 @@ func msgLogBounds(id string) (start, end []byte) {
 type fazeStorage struct {
 	mu    sync.Mutex
 	cache map[string]logState
+	// order tracks cache keys least- to most-recently used, so a daemon that
+	// has touched many sessions over its life holds a bounded number of
+	// transcripts instead of one per session ever opened.
+	order []string
+}
+
+// cacheMaxEntries bounds the transcript cache. The cache exists so a save can
+// diff against what the store holds; a dropped session simply re-reads its
+// transcript on its next save, at the cost of one record read plus one log
+// scan.
+const cacheMaxEntries = 4
+
+// cachePutLocked stores a transcript and evicts the least recently used
+// entries past the cap. The caller holds s.mu.
+func (s *fazeStorage) cachePutLocked(key string, st logState) {
+	if s.cache == nil {
+		s.cache = make(map[string]logState)
+	}
+	if _, ok := s.cache[key]; !ok {
+		s.order = append(s.order, key)
+	}
+	s.cache[key] = st
+	for i, k := range s.order {
+		if k == key {
+			copy(s.order[i:], s.order[i+1:])
+			s.order[len(s.order)-1] = key
+			break
+		}
+	}
+	for len(s.order) > cacheMaxEntries {
+		oldest := s.order[0]
+		s.order = s.order[1:]
+		delete(s.cache, oldest)
+	}
+}
+
+// cachePut stores a transcript under s.mu.
+func (s *fazeStorage) cachePut(key string, st logState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cachePutLocked(key, st)
+}
+
+// cacheDrop forgets a session's transcript, if one is held.
+func (s *fazeStorage) cacheDrop(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.cache, key)
+	for i, k := range s.order {
+		if k == key {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			break
+		}
+	}
 }
 
 // logState is one cached transcript: the messages in order, and whether the
@@ -290,12 +344,7 @@ func (s *fazeStorage) Load(id string) ([]byte, error) {
 	} else {
 		msgs = append([]Message(nil), sess.Messages...)
 	}
-	s.mu.Lock()
-	if s.cache == nil {
-		s.cache = make(map[string]logState)
-	}
-	s.cache[s.cacheKey(id)] = logState{msgs: append([]Message(nil), msgs...), inLog: inLog}
-	s.mu.Unlock()
+	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog})
 	if inLog {
 		// The caller's Session unmarshals the returned bytes, so hand it the
 		// full transcript with the markers it arrived with: the markers
@@ -346,12 +395,7 @@ func (s *fazeStorage) loadSessionDirect(id string) (*Session, error) {
 	} else {
 		msgs = append([]Message(nil), sess.Messages...)
 	}
-	s.mu.Lock()
-	if s.cache == nil {
-		s.cache = make(map[string]logState)
-	}
-	s.cache[s.cacheKey(id)] = logState{msgs: append([]Message(nil), msgs...), inLog: inLog}
-	s.mu.Unlock()
+	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog})
 	sess.Messages = msgs
 	return &sess, nil
 }
@@ -538,7 +582,7 @@ func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
 	if err := txn.Commit(); err != nil {
 		return err
 	}
-	s.cache[key] = logState{msgs: append([]Message(nil), next...), inLog: true}
+	s.cachePutLocked(key, logState{msgs: append([]Message(nil), next...), inLog: true})
 	return nil
 }
 
@@ -588,9 +632,7 @@ func (s *fazeStorage) Delete(id string) error {
 	if err := txn.Commit(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	delete(s.cache, s.cacheKey(id))
-	s.mu.Unlock()
+	s.cacheDrop(s.cacheKey(id))
 	return nil
 }
 
