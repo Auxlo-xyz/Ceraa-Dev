@@ -372,8 +372,16 @@ func New(dir string) (*Store, error) {
 	}
 	// Only the process holding the faze database imports session files left
 	// on disk; a socket client reaches the daemon's already-imported store.
-	if _, direct := st.(*fazeStorage); direct {
+	if fs, direct := st.(*fazeStorage); direct {
 		importSessionFiles(dir, st)
+		// One pass at open converts the records that never re-save (cold
+		// sessions) to the message-log form; records already in that form are
+		// left alone, so this is cheap to repeat on every boot.
+		if n, merr := fs.MigrateSessionLogs(); merr != nil {
+			logger.Get().Warn(fmt.Sprintf("sessionstore: legacy record migration failed: %v", merr))
+		} else if n > 0 {
+			logger.Get().Info(fmt.Sprintf("sessionstore: migrated %d legacy session record(s) to the message log", n))
+		}
 	}
 	return &Store{dir: dir, st: st}, nil
 }
@@ -433,6 +441,16 @@ func (s *Store) Load(id string) (*Session, error) {
 type directStore interface {
 	loadSessionDirect(id string) (*Session, error)
 	saveSessionDirect(sess *Session, summary []byte) error
+}
+
+// MigrateSessionLogs converts legacy whole-transcript records to the message
+// log form. Backends without a message log have nothing to convert and
+// report zero.
+func (s *Store) MigrateSessionLogs() (int, error) {
+	if m, ok := s.st.(interface{ MigrateSessionLogs() (int, error) }); ok {
+		return m.MigrateSessionLogs()
+	}
+	return 0, nil
 }
 
 // applyDefaults fills the nil slices and stamps the schema version a fresh

@@ -336,11 +336,18 @@ func (s *fazeStorage) Load(id string) ([]byte, error) {
 	var msgs []Message
 	inLog := sess.MsgLog
 	if inLog {
-		logMsgs, err := s.readLog(db, id, sess.MsgSeq)
-		if err != nil {
-			return nil, err
+		if cached := s.cachedMessages(s.cacheKey(id), sess.MsgSeq); cached != nil {
+			// The cache holds what this store last read or wrote for the
+			// session; when its count matches the record's own marker it is
+			// the log, so the per-message decode pass is skipped.
+			msgs = cached
+		} else {
+			logMsgs, err := s.readLog(db, id, sess.MsgSeq)
+			if err != nil {
+				return nil, err
+			}
+			msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
 		}
-		msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
 	} else {
 		msgs = append([]Message(nil), sess.Messages...)
 	}
@@ -387,11 +394,18 @@ func (s *fazeStorage) loadSessionDirect(id string) (*Session, error) {
 	var msgs []Message
 	inLog := sess.MsgLog
 	if inLog {
-		logMsgs, err := s.readLog(db, id, sess.MsgSeq)
-		if err != nil {
-			return nil, err
+		if cached := s.cachedMessages(s.cacheKey(id), sess.MsgSeq); cached != nil {
+			// The cache holds what this store last read or wrote for the
+			// session; when its count matches the record's own marker it is
+			// the log, so the per-message decode pass is skipped.
+			msgs = cached
+		} else {
+			logMsgs, err := s.readLog(db, id, sess.MsgSeq)
+			if err != nil {
+				return nil, err
+			}
+			msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
 		}
-		msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
 	} else {
 		msgs = append([]Message(nil), sess.Messages...)
 	}
@@ -705,4 +719,99 @@ func (s *fazeStorage) ListSummaries() (map[string][]byte, error) {
 		out[strings.TrimPrefix(string(e.Key), "smt\x00")] = e.Value
 	}
 	return out, nil
+}
+
+// cachedMessages returns the transcript the store cache holds for a session
+// when it matches the record's own log markers, or nil when the caller must
+// read the log instead. The copy is shallow: strings are immutable and the
+// save path already treats decoded message internals as replace-not-edit,
+// the same assumption its diff baseline makes.
+func (s *fazeStorage) cachedMessages(key string, seq int) []Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cached, ok := s.cache[key]
+	if !ok || !cached.inLog || len(cached.msgs) != seq {
+		return nil
+	}
+	return append([]Message(nil), cached.msgs...)
+}
+
+// MigrateSessionLogs moves every record that still carries its whole
+// transcript into the message-log form: the messages become per-message log
+// records beside the session, and the record keeps only the metadata. A
+// record already in the log form is left alone, so the pass is idempotent
+// and cheap to repeat at boot. Cold sessions are rarely saved again; without
+// this pass their old transcripts sit whole in their records indefinitely,
+// paying the full-record decode on every read.
+func (s *fazeStorage) MigrateSessionLogs() (int, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return 0, err
+	}
+	start, end := sessiondb.SessBounds()
+	keys, err := db.Keys(start, end)
+	if err != nil {
+		return 0, fmt.Errorf("list sessions: %w", err)
+	}
+	prefix := []byte("sess\x00")
+	migrated := 0
+	for _, key := range keys {
+		if len(key) <= len(prefix) {
+			continue
+		}
+		id := string(key[len(prefix):])
+		raw, err := db.Get(sessiondb.SessKey(id))
+		if err != nil {
+			return migrated, fmt.Errorf("read session %s: %w", id, err)
+		}
+		plain, err := zstdDecode(raw)
+		if err != nil {
+			return migrated, fmt.Errorf("decompress session %s: %w", id, err)
+		}
+		var sess Session
+		if err := json.Unmarshal(plain, &sess); err != nil {
+			return migrated, fmt.Errorf("decode session %s: %w", id, err)
+		}
+		if sess.MsgLog || len(sess.Messages) == 0 {
+			continue
+		}
+		txn := db.NewTxn()
+		// Anything already sitting in the log past the transcript's length is
+		// residue from an interrupted write; the migrated log is authoritative
+		// exactly to the record's length, so the surplus goes.
+		logStart, logEnd := msgLogBounds(id)
+		if ents, serr := db.Scan(logStart, logEnd); serr == nil {
+			for _, e := range ents {
+				if e.IsTomb() || len(e.Key) < 8 {
+					continue
+				}
+				seq := binary.BigEndian.Uint64(e.Key[len(e.Key)-8:])
+				if int(seq) >= len(sess.Messages) {
+					txn.Delete(e.Key)
+				}
+			}
+		}
+		for i := range sess.Messages {
+			mraw, err := json.Marshal(&sess.Messages[i])
+			if err != nil {
+				return migrated, fmt.Errorf("encode message %d of %s: %w", i, id, err)
+			}
+			txn.Set(msgLogKey(id, i), zstdEncode(mraw))
+		}
+		hdr := sess
+		hdr.Messages = nil
+		hdr.MsgLog = true
+		hdr.MsgSeq = len(sess.Messages)
+		hraw, err := json.Marshal(&hdr)
+		if err != nil {
+			return migrated, fmt.Errorf("encode session %s: %w", id, err)
+		}
+		txn.Set(sessiondb.SessKey(id), zstdEncode(hraw))
+		if err := txn.Commit(); err != nil {
+			return migrated, fmt.Errorf("commit migration of %s: %w", id, err)
+		}
+		s.cacheDrop(s.cacheKey(id))
+		migrated++
+	}
+	return migrated, nil
 }
