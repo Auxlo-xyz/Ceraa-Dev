@@ -407,18 +407,18 @@ func (s *Store) Load(id string) (*Session, error) {
 	return s.loadUnlocked(id)
 }
 
-func (s *Store) loadUnlocked(id string) (*Session, error) {
-	b, err := s.st.Load(id)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &Session{ID: id, Version: schemaVersion}, nil
-		}
-		return nil, fmt.Errorf("load session %s: %w", id, err)
-	}
-	var sess Session
-	if err := json.Unmarshal(b, &sess); err != nil {
-		return nil, fmt.Errorf("decode session %s: %w", id, err)
-	}
+// directStore is a backend that can hand back a decoded session and take
+// one for saving without a JSON round-trip through []byte. Backends without
+// it keep the byte path, which behaves identically and just pays the two
+// extra encode/decode passes.
+type directStore interface {
+	loadSessionDirect(id string) (*Session, error)
+	saveSessionDirect(sess *Session, summary []byte) error
+}
+
+// applyDefaults fills the nil slices and stamps the schema version a fresh
+// or legacy record arrives without.
+func (s *Store) applyDefaults(sess *Session) {
 	if sess.Version == 0 {
 		sess.Version = schemaVersion
 	}
@@ -440,6 +440,32 @@ func (s *Store) loadUnlocked(id string) (*Session, error) {
 	if sess.ExternalActions == nil {
 		sess.ExternalActions = []ExternalAction{}
 	}
+}
+
+func (s *Store) loadUnlocked(id string) (*Session, error) {
+	if ds, ok := s.st.(directStore); ok {
+		sess, err := ds.loadSessionDirect(id)
+		if errors.Is(err, os.ErrNotExist) {
+			return &Session{ID: id, Version: schemaVersion}, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load session %s: %w", id, err)
+		}
+		s.applyDefaults(sess)
+		return sess, nil
+	}
+	b, err := s.st.Load(id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &Session{ID: id, Version: schemaVersion}, nil
+		}
+		return nil, fmt.Errorf("load session %s: %w", id, err)
+	}
+	var sess Session
+	if err := json.Unmarshal(b, &sess); err != nil {
+		return nil, fmt.Errorf("decode session %s: %w", id, err)
+	}
+	s.applyDefaults(&sess)
 	return &sess, nil
 }
 
@@ -467,6 +493,13 @@ func (s *Store) saveUnlocked(sess *Session) error {
 			continue
 		}
 		sess.Messages[i].ReasoningDetails = llm.NormalizeReasoningDetails(sess.Messages[i].ReasoningDetails)
+	}
+	if ds, ok := s.st.(directStore); ok {
+		var summary []byte
+		if _, ok := s.st.(summaryWriter); ok {
+			summary = sessionMetaOf(sess)
+		}
+		return ds.saveSessionDirect(sess, summary)
 	}
 	b, err := json.Marshal(sess)
 	if err != nil {
