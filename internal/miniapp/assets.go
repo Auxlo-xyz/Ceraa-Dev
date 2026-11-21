@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"ceraa/internal/gzembed"
 )
@@ -24,9 +25,18 @@ import (
 //go:embed assets/index.html.gz assets/mascot.svg.gz
 var embeddedGz embed.FS
 
-// embeddedAssets is the shipped page, decompressed once at startup so the
-// first request never waits on a lazy read.
-var embeddedAssets = mustAssets()
+// assets is the shipped page, decompressed on first use. Decompressing at
+// init() charged every start of the binary for a page the operator may never
+// open; the sync.Once moves that cost to the first web UI request.
+var (
+	assetsOnce sync.Once
+	assetsMap  map[string][]byte
+)
+
+func assets() map[string][]byte {
+	assetsOnce.Do(func() { assetsMap = mustAssets() })
+	return assetsMap
+}
 
 func mustAssets() map[string][]byte {
 	m := make(map[string][]byte, 2)
@@ -47,7 +57,7 @@ func embeddedAsset(name string) ([]byte, string, bool) {
 	default:
 		return nil, "", false
 	}
-	data, ok := embeddedAssets[name]
+	data, ok := assets()[name]
 	if !ok {
 		return nil, "", false
 	}
