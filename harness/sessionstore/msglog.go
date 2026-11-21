@@ -172,7 +172,7 @@ type fazeStorage struct {
 // diff against what the store holds; a dropped session simply re-reads its
 // transcript on its next save, at the cost of one record read plus one log
 // scan.
-const cacheMaxEntries = 4
+const cacheMaxEntries = 2
 
 // cachePutLocked stores a transcript and evicts the least recently used
 // entries past the cap. The caller holds s.mu.
