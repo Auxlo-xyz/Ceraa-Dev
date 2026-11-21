@@ -245,7 +245,14 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 			// merge kept one entry per streamed chunk, and every estimate of the
 			// request charges these bytes. Measuring the raw history inflated a
 			// 204k request to 1.1M and is what made the trim cut too deep.
-			item.ReasoningDetails = llm.NormalizeReasoningDetails(m.ReasoningDetails)
+			// The stored flag marks a message coalesced on write already, so
+			// only a message that never went through a save pays for the
+			// round-trip here.
+			if m.ReasoningNormalized {
+				item.ReasoningDetails = m.ReasoningDetails
+			} else {
+				item.ReasoningDetails = llm.NormalizeReasoningDetails(m.ReasoningDetails)
+			}
 		}
 		req.Messages = append(req.Messages, item)
 	}

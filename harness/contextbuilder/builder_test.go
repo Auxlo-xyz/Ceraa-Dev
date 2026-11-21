@@ -1,6 +1,7 @@
 package contextbuilder
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -492,5 +493,25 @@ func TestTrimFiresOnTheProviderCount(t *testing.T) {
 	last := req.Messages[len(req.Messages)-1]
 	if last.Role != llm.RoleAssistant || last.Text != "second answer" {
 		t.Fatalf("the newest exchange did not survive: %+v", last)
+	}
+}
+
+func TestBuildSkipsNormalizationWhenStored(t *testing.T) {
+	chunked := json.RawMessage(`[{"type":"reasoning.text","text":"abc","format":""},{"type":"reasoning.text","text":"def"}]`)
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, Content: "done.", Reasoning: "thinking", ReasoningDetails: chunked, ReasoningNormalized: true},
+	}}
+	messages := New(sess, "system").Build().Messages
+	found := false
+	for _, item := range messages {
+		if item.Role == llm.RoleAssistant && item.Reason == "thinking" {
+			found = true
+			if string(item.ReasoningDetails) != string(chunked) {
+				t.Fatalf("stored reasoning was re-normalized: %s", item.ReasoningDetails)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("assistant message missing: %+v", messages)
 	}
 }
