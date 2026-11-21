@@ -121,6 +121,16 @@ type Config struct {
 	// which of those keys exist.
 	Settings    func() map[string]any
 	SetSettings func(update map[string]any) error
+	// ChatSession reports which session the telegram chat opens next: the
+	// chat id and the session id bound to it. Nil answers 501 like the other
+	// injected concerns, so a page without the wiring says so instead of
+	// showing a switcher that silently does nothing.
+	ChatSession func() (int64, string, error)
+	// SetChatSession rebinds the chat to the named session, the same write the
+	// hub's session menu performs. The bridge keeps the map in memory and
+	// saves it through, so the chat's next message opens the new session with
+	// no restart.
+	SetChatSession func(sessionID string) error
 	// Control surface. One function per dashboard concern, all injected for
 	// the same reason as Settings: the stores live with the bot. Each has a
 	// handler in control.go, and a nil function answers 503 so a build
@@ -260,6 +270,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/sessions/{id}", s.handleSession)
 	mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
+	mux.HandleFunc("GET /api/chat/session", s.handleChatSession)
+	mux.HandleFunc("POST /api/chat/session", s.handleSetChatSession)
 	mux.HandleFunc(assetPattern, s.handleAsset)
 	s.mux = mux
 	return s
@@ -677,6 +689,51 @@ func (s *Server) handleSessionsByLoad(w http.ResponseWriter, r *http.Request) {
 		summaries = summaries[:maxSessions]
 	}
 	writeJSON(w, map[string]any{"sessions": summaries})
+}
+
+// handleChatSession reports which session the telegram chat opens next.
+func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.ChatSession == nil {
+		http.Error(w, "chat session switcher not wired", http.StatusNotImplemented)
+		return
+	}
+	chatID, sessionID, err := s.cfg.ChatSession()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"chat_id": chatID, "session_id": sessionID})
+}
+
+// handleSetChatSession rebinds the telegram chat to the named session. The
+// session must exist in the store: a typo should fail here rather than strand
+// the chat on an id nothing loads.
+func (s *Server) handleSetChatSession(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.SetChatSession == nil {
+		http.Error(w, "chat session switcher not wired", http.StatusNotImplemented)
+		return
+	}
+	var body struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(body.SessionID)
+	if id == "" {
+		http.Error(w, "session_id required", http.StatusBadRequest)
+		return
+	}
+	if !s.cfg.Store.Exists(id) {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if err := s.cfg.SetChatSession(id); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "session_id": id})
 }
 
 // handleSession returns one session's transcript beside its context and cost.
