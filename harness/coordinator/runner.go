@@ -1348,7 +1348,13 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 	}
 	for {
 		select {
-		case sub := <-r.cfg.Inbox.Output():
+		case sub, ok := <-r.cfg.Inbox.Output():
+			if !ok {
+				// out is closed (the inbox context is done): nothing more
+				// will ever arrive, and a one-value receive here would spin
+				// on zero submissions forever.
+				return nil
+			}
 			if sub.Kind == inbox.KindSteer {
 				var payload struct {
 					Text string `json:"text"`

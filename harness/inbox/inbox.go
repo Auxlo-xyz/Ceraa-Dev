@@ -188,13 +188,28 @@ func (in *Inbox) Output() <-chan Submission {
 	return in.out
 }
 
+// Drain takes every submission waiting in the inbox, oldest-ish first.
+//
+// The receives are two-value on purpose. run() closes out when the inbox's
+// context is done, and a closed channel is always ready in a select: a
+// one-value receive would hand back the zero Submission forever, and this
+// loop would append zeros at CPU speed until the array ate the box (the
+// 2026-11-21 06:04 balloon was exactly that, ~500k zero submissions and a
+// ~252 MB spike at run end). On a closed channel the drain stops and returns
+// what it has.
 func (in *Inbox) Drain() []Submission {
 	out := make([]Submission, 0, len(in.enqueue)+len(in.out))
 	for {
 		select {
-		case s := <-in.enqueue:
+		case s, ok := <-in.enqueue:
+			if !ok {
+				return out
+			}
 			out = append(out, s)
-		case s := <-in.out:
+		case s, ok := <-in.out:
+			if !ok {
+				return out
+			}
 			out = append(out, s)
 		default:
 			return out
