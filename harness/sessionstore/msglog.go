@@ -311,6 +311,51 @@ func (s *fazeStorage) Load(id string) ([]byte, error) {
 	return plain, nil
 }
 
+// loadSessionDirect returns the decoded session with its transcript stitched
+// back together, without the re-marshal/re-unmarshal round-trip the byte
+// path pays. The cache keeps the transcript so the next save can diff
+// against it.
+func (s *fazeStorage) loadSessionDirect(id string) (*Session, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := db.Get(sessiondb.SessKey(id))
+	if errors.Is(err, faze.ErrNotFound) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, err
+	}
+	plain, err := zstdDecode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decompress session %s: %w", id, err)
+	}
+	var sess Session
+	if err := json.Unmarshal(plain, &sess); err != nil {
+		return nil, fmt.Errorf("decode session %s: %w", id, err)
+	}
+	var msgs []Message
+	inLog := sess.MsgLog
+	if inLog {
+		logMsgs, err := s.readLog(db, id, sess.MsgSeq)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
+	} else {
+		msgs = append([]Message(nil), sess.Messages...)
+	}
+	s.mu.Lock()
+	if s.cache == nil {
+		s.cache = make(map[string]logState)
+	}
+	s.cache[s.cacheKey(id)] = logState{msgs: append([]Message(nil), msgs...), inLog: inLog}
+	s.mu.Unlock()
+	sess.Messages = msgs
+	return &sess, nil
+}
+
 // messagesEqual compares two message slices element by element. It runs on
 // every save of a long session, so it is plain field comparison rather than
 // a re-marshal: comparing the bytes of a 941-message transcript costs a few
@@ -422,13 +467,22 @@ func firstDiff(next, stored []Message) int {
 // live in the record being replaced, so every one of them has to reach the
 // log before the record lets go of them.
 func (s *fazeStorage) saveCore(id string, data, smt []byte) error {
-	db, err := sessiondb.DB()
-	if err != nil {
-		return err
-	}
 	var sess Session
 	if err := json.Unmarshal(data, &sess); err != nil {
 		return fmt.Errorf("decode session %s: %w", id, err)
+	}
+	return s.saveSessionCore(&sess, smt)
+}
+
+// saveSessionCore is the write path for a session the caller already holds
+// decoded: no full-session marshal/unmarshal round-trip on the way in. The
+// caller's session is never mutated; the stored record is a shallow copy
+// with the transcript stripped.
+func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
+	id := sess.ID
+	db, err := sessiondb.DB()
+	if err != nil {
+		return err
 	}
 	next := sess.Messages
 
@@ -468,10 +522,11 @@ func (s *fazeStorage) saveCore(id string, data, smt []byte) error {
 	// The record keeps everything except the transcript: the markers tell the
 	// loader the messages are in the log, and how many of them to expect.
 	count := len(next)
-	sess.Messages = nil
-	sess.MsgLog = true
-	sess.MsgSeq = count
-	record, err := json.Marshal(&sess)
+	hdr := *sess
+	hdr.Messages = nil
+	hdr.MsgLog = true
+	hdr.MsgSeq = count
+	record, err := json.Marshal(&hdr)
 	if err != nil {
 		return fmt.Errorf("encode session %s: %w", id, err)
 	}
@@ -506,6 +561,12 @@ func (s *fazeStorage) SaveWithSummary(id string, data, summary []byte) error {
 		return s.saveCore(id, data, nil)
 	}
 	return s.saveCore(id, data, summary)
+}
+
+// saveSessionDirect writes a session the caller already holds decoded. The
+// summary, when present, rides along in the same transaction.
+func (s *fazeStorage) saveSessionDirect(sess *Session, summary []byte) error {
+	return s.saveSessionCore(sess, summary)
 }
 
 // saveWithMtime carries a write time in from the filesystem on import.
