@@ -50,6 +50,11 @@ cd "$(dirname "$0")/.."
 # builds and the download path falls back to the Bot API cap.
 CERAA_ENV_FILE="${CERAA_ENV_FILE:-/workspace/ceraa/runtime/env.sh}"
 LDFLAGS="-s -w"
+# CERAA_VERSION stamps the working build (scripts/release.sh injects its tag
+# the same way; without it the binary reports the -dev default).
+if [ -n "${CERAA_VERSION:-}" ]; then
+  LDFLAGS="$LDFLAGS -X ceraa/internal/build.Version=$CERAA_VERSION"
+fi
 if [ -n "${CERAA_TG_API_ID:-}" ] && [ -n "${CERAA_TG_API_HASH:-}" ]; then
   LDFLAGS="$LDFLAGS -X ceraa/internal/telegram.bakedAPIID=$CERAA_TG_API_ID -X ceraa/internal/telegram.bakedAPIHash=$CERAA_TG_API_HASH"
 elif [ -f "$CERAA_ENV_FILE" ]; then
