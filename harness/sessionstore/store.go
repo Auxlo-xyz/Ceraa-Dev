@@ -19,6 +19,7 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
 	"ceraa/internal/logger"
+	"ceraa/internal/sessiondb"
 	"encoding/binary"
 )
 
@@ -87,9 +88,9 @@ type Message struct {
 	// ReasoningNormalized marks the details as already coalesced, so saves and
 	// request builds skip the JSON round-trip over them. A session recorded
 	// before the flag loads with it unset and normalizes once on its next save.
-	ReasoningNormalized bool `json:"reasoning_normalized,omitempty"`
-	Usage            llm.UsageInfo   `json:"usage,omitempty"`
-	Compaction       *CompactionInfo `json:"compaction,omitempty"`
+	ReasoningNormalized bool            `json:"reasoning_normalized,omitempty"`
+	Usage               llm.UsageInfo   `json:"usage,omitempty"`
+	Compaction          *CompactionInfo `json:"compaction,omitempty"`
 }
 
 type CompactionInfo struct {
@@ -354,13 +355,19 @@ func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	// A process other than the daemon reaches the records through the
-	// daemon's socket when it answers; the daemon itself, and any process
-	// with no daemon running, opens the database directly.
+	// The process that holds the faze database uses it directly. The daemon
+	// serves the socket but must never serve itself through it: a record
+	// sent over the socket costs a marshal, a base64 encode and two decodes
+	// to travel between goroutines of one process, and hundreds of those
+	// round-trips per run are what ballooned the daemon's heap. A process
+	// locked out of the database (another process holds the flock) falls
+	// back to the daemon's socket when it answers.
 	var st storage = newFazeStorage()
-	if sock, serr := socketPath(); serr == nil {
-		if ss, ok := dialSessionSocket(sock); ok {
-			st = ss
+	if _, dberr := sessiondb.DB(); dberr != nil {
+		if sock, serr := socketPath(); serr == nil {
+			if ss, ok := dialSessionSocket(sock); ok {
+				st = ss
+			}
 		}
 	}
 	// Only the process holding the faze database imports session files left
