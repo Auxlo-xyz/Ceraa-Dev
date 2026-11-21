@@ -56,26 +56,48 @@ func runSessions(out io.Writer, sessionID string) error {
 		return fmt.Errorf("open session control: %w", err)
 	}
 
-	ids := []string{sessionID}
-	if sessionID == "" {
-		ids, err = store.List()
-		if err != nil {
-			return fmt.Errorf("list sessions: %w", err)
+	if sessionID != "" {
+		status, statusErr := control.Status(context.Background(), sessioncontrol.StatusRequest{SessionID: sessioncontrol.SessionID(sessionID)})
+		if statusErr != nil {
+			return fmt.Errorf("inspect session %q: %w", sessionID, statusErr)
 		}
-		sort.Strings(ids)
+		printSessionStatus(out, status)
+		return nil
 	}
-	if len(ids) == 0 {
+
+	// The listing reads the summary index instead of loading every session in
+	// full: a full-session load per id is the difference between a fast peek
+	// and a store-wide read on large stores. Single-session status above still
+	// loads one session, where the detail is wanted.
+	summaries, err := store.Summaries()
+	if err != nil {
+		return fmt.Errorf("list sessions: %w", err)
+	}
+	if len(summaries) == 0 {
 		fmt.Fprintln(out, "No saved sessions.")
 		return nil
 	}
-	for _, id := range ids {
-		status, statusErr := control.Status(context.Background(), sessioncontrol.StatusRequest{SessionID: sessioncontrol.SessionID(id)})
-		if statusErr != nil {
-			return fmt.Errorf("inspect session %q: %w", id, statusErr)
-		}
-		printSessionStatus(out, status)
+	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
+	for _, rec := range summaries {
+		printSessionSummary(out, rec)
 	}
 	return nil
+}
+
+// printSessionSummary writes one session's index entry, the record the store
+// keeps beside the transcript. Run detail lives one load away: `ceraa
+// sessions <id>`.
+func printSessionSummary(out io.Writer, rec sessionstore.SessionMetaRecord) {
+	title := "Untitled session"
+	if rec.Meta != nil {
+		if t := singleLine(rec.Meta.Title); t != "" {
+			title = t
+		}
+	}
+	fmt.Fprintf(out, "Session: %s\nTitle: %s\nUpdated: %s\n", singleLine(rec.ID), title, rec.UpdatedAt.Local().Format("2006-01-02 15:04"))
+	if rec.Meta != nil {
+		fmt.Fprintf(out, "Messages: %d\nRuns: %d\n", rec.Meta.Messages, rec.Meta.Runs)
+	}
 }
 
 func printSessionStatus(out io.Writer, status sessioncontrol.SessionStatus) {

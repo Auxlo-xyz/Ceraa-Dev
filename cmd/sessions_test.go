@@ -57,7 +57,7 @@ func TestRunSessionsListsRunsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	for _, want := range []string{"Session: alpha", "Status: completed", "Title: Build report", "Run: run-1", "Steps: 3", "Requests: 2"} {
+	for _, want := range []string{"Session: alpha", "Title: Build report", "Messages: 0", "Runs: 1", "Updated: "} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
