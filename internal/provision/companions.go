@@ -82,8 +82,8 @@ var companions = []companion{
 		version:    "1.3.2",
 		repo:       "https://gitlab.com/auxloxyz/ceraa",
 		asset:      "dist/libfaze_cdylib.so",
-		wantSHA256: "faa153cbc9fd376f0cc390e4e53719da8c2f20d8e5cef4427d024522421734de",
-		wantSize:   1045976,
+		wantSHA256: "358c3ebf0951627160025ac29e971565a56b6b8847bf1009fe20fd4e06c5dded",
+		wantSize:   1293304,
 	},
 }
 
