@@ -2325,6 +2325,10 @@
       // Tools page; the rebind is live on the bridge, no restart involved.
       const [chatSession, setChatSession] = useState({ chat_id: null, session_id: null });
       const [switchingSession, setSwitchingSession] = useState(null);
+      // Eight sessions per page with Prev/Next, matching the hub menu's cap.
+      // The page clamps when the list shrinks so a delete can't strand an
+      // empty page.
+      const [chatSessionPage, setChatSessionPage] = useState(0);
       const loadChatSession = async () => {
         try {
           const res = await Api.call("/api/chat/session", "GET");
@@ -2353,6 +2357,8 @@
       }, [sessions, selectedSessionId, inspect, snapshots]);
       const maxSessionPage = Math.max(0, Math.ceil(sessions.length / 6) - 1);
       const shownSessionPage = Math.min(sessionPage, maxSessionPage);
+      const maxChatSessionPage = Math.max(0, Math.ceil(sessions.length / 8) - 1);
+      const shownChatSessionPage = Math.min(chatSessionPage, maxChatSessionPage);
 
       const [fileScope, setFileScope] = useState("files/");
       const [workspaceFiles, setWorkspaceFiles] = useState({ "files/": [], "workspace/": [] });
@@ -4172,7 +4178,7 @@ contextLimit: p.context_limit || 0,
                 </div>
                 <div className="card-desc">Which session your Telegram chat opens next. Tap a row to switch it, live.</div>
                 <div className="hairline-list">
-                  {sessions.slice(0, 12).map((s) => {
+                  {sessions.slice(shownChatSessionPage * 8, shownChatSessionPage * 8 + 8).map((s) => {
                     const active = chatSession.session_id === s.id;
                     return (
                       <div
@@ -4194,6 +4200,36 @@ contextLimit: p.context_limit || 0,
                     );
                   })}
                 </div>
+                {sessions.length > 8 && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "12px 0 0"
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      disabled={shownChatSessionPage <= 0}
+                      onClick={() => setChatSessionPage((p) => Math.max(0, p - 1))}
+                    >
+                      ← Prev
+                    </button>
+                    <span className="t-mono tnum">
+                      Page {shownChatSessionPage + 1} of {maxChatSessionPage + 1}
+                    </span>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      disabled={shownChatSessionPage >= maxChatSessionPage}
+                      onClick={() => setChatSessionPage((p) => p + 1)}
+                    >
+                      Next →
+                    </button>
+                  </div>
+                )}
                 </div>
                 <div className="card">
                 <div className="hero-band flush">
