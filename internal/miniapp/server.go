@@ -458,8 +458,8 @@ func (s *Server) StartTunnel() (string, error) {
 	return tunnel.Origin(), nil
 }
 
-// EnsureTunnel returns the public origin, opening a new one when the client that
-// was serving it has exited.
+// EnsureTunnel returns the public origin, opening a new one when the client
+// that was serving it has exited or the address it serves no longer answers.
 //
 // StartTunnel alone cannot do this, because it hands back the existing origin
 // whenever a tunnel is recorded — including one whose process died minutes ago,
@@ -470,17 +470,61 @@ func (s *Server) EnsureTunnel() (string, error) {
 	if s.tunnel != nil {
 		if !s.tunnel.Gone() {
 			origin := s.tunnel.Origin()
-			s.tunnelMu.Unlock()
-			return origin, nil
+			// An alive client can still front a dead address: the edge
+			// connection drops without the process noticing it is unserved.
+			// Probe before trusting the origin.
+			if err := probeOrigin(origin); err == nil {
+				s.tunnelMu.Unlock()
+				return origin, nil
+			} else {
+				logger.Info("Mini App tunnel address unreachable (" + err.Error() + "); opening another")
+			}
+		} else {
+			// The client is gone. Closing reclaims its context; done is
+			// already closed, so the wait cannot block.
+			logger.Info("Mini App tunnel client exited; opening another")
 		}
-		// The client is gone. Closing reclaims its context; done is already
-		// closed, so the wait cannot block.
-		logger.Info("Mini App tunnel client exited; opening another")
 		s.tunnel.Close()
 		s.tunnel = nil
 	}
 	s.tunnelMu.Unlock()
 	return s.StartTunnel()
+}
+
+// probeOrigin checks that a tunnel's public address still answers over the
+// internet.
+//
+// Gone only sees a client whose process has exited. A quick tunnel can die
+// the other way: the child keeps running while its edge connection drops,
+// leaving an origin that no longer resolves behind a process that looks
+// perfectly alive. Probing is the read that distinguishes the two, so a
+// caller that would otherwise republish a corpse asks here first.
+//
+// Conservative on purpose: transport errors and 5xx count as dead, anything
+// else, including the 4xx a healthy tunnel can answer when Cloudflare
+// challenges an unusual client, counts as alive. Two attempts ride out a
+// momentary blip so a live tunnel is not torn down behind a caller's back.
+func probeOrigin(origin string) error {
+	client := &http.Client{Timeout: 6 * time.Second}
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Second)
+		}
+		resp, probeErr := client.Get(origin)
+		if probeErr != nil {
+			err = probeErr
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode >= 500 {
+			err = fmt.Errorf("status %d", resp.StatusCode)
+			continue
+		}
+		return nil
+	}
+	return err
 }
 
 // TunnelGone reports whether a tunnel was opened and has since exited.
