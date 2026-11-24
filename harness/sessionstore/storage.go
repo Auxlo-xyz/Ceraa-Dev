@@ -34,51 +34,6 @@ type storage interface {
 	List() ([]string, error)
 }
 
-// fileStorage keeps the record in <dir>/<id>.json, atomically replaced.
-type fileStorage struct{ dir string }
-
-func (f fileStorage) path(id string) string { return filepath.Join(f.dir, id+".json") }
-
-func (f fileStorage) Load(id string) ([]byte, error) {
-	return os.ReadFile(f.path(id))
-}
-
-func (f fileStorage) Save(id string, data []byte) error {
-	return atomicWriteFile(f.path(id), data, 0o644)
-}
-
-func (f fileStorage) Delete(id string) error {
-	if err := os.Remove(f.path(id)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("delete session %s: %w", id, err)
-	}
-	return nil
-}
-
-func (f fileStorage) Exists(id string) bool {
-	info, err := os.Stat(f.path(id))
-	return err == nil && !info.IsDir()
-}
-
-func (f fileStorage) Modified(id string) (time.Time, error) {
-	info, err := os.Stat(f.path(id))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("stat session %s: %w", id, err)
-	}
-	return info.ModTime(), nil
-}
-
-func (f fileStorage) List() ([]string, error) {
-	matches, err := filepath.Glob(filepath.Join(f.dir, "*.json"))
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(matches))
-	for _, m := range matches {
-		ids = append(ids, filepath.Base(m[:len(m)-len(filepath.Ext(m))]))
-	}
-	return ids, nil
-}
-
 // SessionMeta is the summary a save records beside the session, so a list
 // surface can show it without decoding the conversation. It lives under the
 // smt\x00 namespace; before summaries existed that key held only the write
@@ -159,11 +114,6 @@ func isSidecarID(id string) bool {
 	return false
 }
 
-// importSessionFiles carries the session files left in dir into the faze
-// store. It runs on the first open of the faze backend and is idempotent:
-// each imported file is renamed to .pre-faze, which both keeps a backup and
-// takes it out of every later pass. inbox.json is the Telegram dedup
-// journal, not a session, and stays a file untouched.
 func importSessionFiles(dir string, st storage) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
