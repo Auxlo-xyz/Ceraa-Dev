@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
+	faze "ceraa/internal/fazeffi"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
-	faze "ceraa/internal/fazeffi"
 )
 
 // Entry is a single encrypted secret.
@@ -64,17 +64,6 @@ func Init(keyFile, secretFile string) error {
 		return fmt.Errorf("secret store key: %w", err)
 	}
 
-	// Legacy entries from the single-file store, if one is still present.
-	// They merge into the database below; where a name exists in both, the
-	// database copy wins.
-	legacy := make(map[string]Entry)
-	if data, err := os.ReadFile(secretFile); err == nil {
-		var persisted map[string]Entry
-		if err := json.Unmarshal(data, &persisted); err == nil {
-			legacy = persisted
-		}
-	}
-
 	// The production store folds into the shared session database, so the
 	// second engine this package used to open (its own WAL, caches, and
 	// compaction goroutines) is gone. A store pointed anywhere else — the
@@ -107,68 +96,6 @@ func Init(keyFile, secretFile string) error {
 		if err := json.Unmarshal(e.Value, &entry); err == nil {
 			loaded[strings.TrimPrefix(string(e.Key), "sec\x00")] = entry
 		}
-	}
-
-	// One-time migration from the private database this store kept before
-	// the fold: every entry it holds lands in the shared store, and only
-	// when none of them failed does the directory move aside. A failed
-	// write leaves it in place for the next start to retry.
-	if shared {
-		if legacyDir := fazeDir(secretFile); func() bool {
-			info, serr := os.Stat(legacyDir)
-			return serr == nil && info.IsDir()
-		}() {
-			if old, oerr := faze.Open(faze.Options{Dir: legacyDir}); oerr == nil {
-				oents, serr := old.Scan(nil, nil)
-				old.Close()
-				if serr == nil {
-					failed := 0
-					for _, e := range oents {
-						if e.IsTomb() {
-							continue
-						}
-						name := string(e.Key)
-						if _, ok := loaded[name]; ok {
-							continue
-						}
-						if err := db.Put(sessiondb.SecKey(name), e.Value); err != nil {
-							failed++
-							continue
-						}
-						var entry Entry
-						if json.Unmarshal(e.Value, &entry) == nil {
-							loaded[name] = entry
-						}
-					}
-					if failed == 0 {
-						os.Rename(legacyDir, legacyDir+".pre-fold")
-					}
-				}
-			}
-		}
-	}
-
-	// One-time migration: a legacy entry the database is missing is written
-	// in. Only when every legacy name landed does the file move aside; a
-	// failed write keeps it in place for the next start to retry, and the
-	// merged map serves reads meanwhile.
-	unmigrated := 0
-	for name, entry := range legacy {
-		if _, ok := loaded[name]; ok {
-			continue
-		}
-		raw, err := json.Marshal(entry)
-		if err == nil {
-			err = db.Put(sessiondb.SecKey(name), raw)
-		}
-		if err != nil {
-			unmigrated++
-			continue
-		}
-		loaded[name] = entry
-	}
-	if _, err := os.Stat(secretFile); err == nil && unmigrated == 0 {
-		os.Rename(secretFile, secretFile+".pre-faze-secrets")
 	}
 
 	mu.Lock()
