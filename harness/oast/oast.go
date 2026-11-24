@@ -471,17 +471,7 @@ func save(s *session) error {
 	if err != nil {
 		return err
 	}
-	if perr := sessiondb.DocPut(sessiondb.DocName("oast", baseDir), data); perr == nil {
-		return nil
-	}
-	if err := os.MkdirAll(baseDir, 0o700); err != nil {
-		return err
-	}
-	tmp := sessionPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, sessionPath())
+	return sessiondb.DocPut(sessiondb.DocName("oast", baseDir), data)
 }
 
 func encodePrivateKey(key *rsa.PrivateKey) string {

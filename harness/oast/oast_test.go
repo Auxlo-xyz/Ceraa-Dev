@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"ceraa/internal/sessiondb"
 	"time"
 )
 
@@ -171,6 +173,14 @@ func TestMintPayloadShape(t *testing.T) {
 func TestMintReusesSessionAndChangesPayload(t *testing.T) {
 	_, server := newFake(t)
 	isolate(t, server.URL)
+
+	// The session now persists in the faze document store, not beside the
+	// data dir, so this test runs against a real temporary database.
+	dir := t.TempDir()
+	t.Setenv("CERAA_FAZE_DIR", dir)
+	sessiondb.EnableDocs()
+	t.Cleanup(sessiondb.DisableDocs)
+	t.Cleanup(func() { _ = sessiondb.Close() })
 
 	first, err := Mint(context.Background())
 	if err != nil {

@@ -1,9 +1,6 @@
 package todo
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"ceraa/harness/goal"
@@ -47,48 +44,6 @@ func TestPlanIsCarriedByTheGoalRecord(t *testing.T) {
 	}
 	if len(loaded) != 1 || loaded[0].Content != "step one" {
 		t.Fatalf("load: %+v", loaded)
-	}
-}
-
-// Sessions written before the plan moved to the goal keep their plan, and the
-// sidecar is retired on adoption so exactly one plan can ever be read.
-func TestALegacyPlanIsAdoptedOntoTheGoal(t *testing.T) {
-	dir := t.TempDir()
-	legacyPath := filepath.Join(dir, "s2.todos.json")
-	legacy := []Todo{{Content: "from before the merge", Status: goal.TodoCompleted, Priority: "low"}}
-	data, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacyPath, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	store, err := New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := store.Load("s2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(loaded) != 1 || loaded[0].Content != "from before the merge" {
-		t.Fatalf("legacy plan not visible: %+v", loaded)
-	}
-
-	goals, err := goal.New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	current, exists, err := goals.Load("s2")
-	if err != nil || !exists {
-		t.Fatalf("adopted goal: exists=%t err=%v", exists, err)
-	}
-	if len(current.Todos) != 1 || current.Todos[0].Content != "from before the merge" {
-		t.Fatalf("legacy plan not adopted: %+v", current)
-	}
-	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
-		t.Fatalf("legacy sidecar still present, so two plans can be read: %v", err)
 	}
 }
 

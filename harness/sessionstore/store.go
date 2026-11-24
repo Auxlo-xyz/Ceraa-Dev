@@ -370,10 +370,9 @@ func New(dir string) (*Store, error) {
 			}
 		}
 	}
-	// Only the process holding the faze database imports session files left
-	// on disk; a socket client reaches the daemon's already-imported store.
+	// Only the process holding the faze database converts the cold legacy
+	// records; a socket client reaches the daemon's already-migrated store.
 	if fs, direct := st.(*fazeStorage); direct {
-		importSessionFiles(dir, st)
 		// One pass at open converts the records that never re-save (cold
 		// sessions) to the message-log form; records already in that form are
 		// left alone, so this is cheap to repeat on every boot.
