@@ -1456,6 +1456,11 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 		ReasoningReplayed(r.replaysReasoning()).
 		BuildWithLimit(limit)
 	request.Messages = normalizeDispatcherMessages(request.Messages)
+	// The body cap: a tool result over the request-text ceiling is stubbed for
+	// this request only. The record keeps the full output for compaction and
+	// recall; the request stays inside the provider's body limit. Inline media
+	// is budgeted the same way, inside each transport's encoder.
+	request.Messages = llm.CapOversizedOutputs(request.Messages)
 	// The media pre-check: a model with a learned refusal on file is never
 	// offered images, at attach time rather than at send time. Dropping them
 	// here keeps the transports' gate a no-op in the normal path, and the note

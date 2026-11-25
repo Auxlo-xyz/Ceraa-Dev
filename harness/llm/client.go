@@ -706,6 +706,7 @@ func encodeMessages(items []Item, geminiThoughtSignatures bool) []map[string]any
 
 func encodeMessagesWithCompatibility(items []Item, geminiThoughtSignatures bool, compatibility Compatibility) []map[string]any {
 	items = normalizeItemsForChat(items)
+	plan := PlanRequestMedia(items)
 	// Resolve tool-call names up front so a tool result can always name the call
 	// it answers, even when the stored message lost the name.
 	callNames := toolCallNames(items)
@@ -747,7 +748,7 @@ func encodeMessagesWithCompatibility(items []Item, geminiThoughtSignatures bool,
 				// An image a read attached becomes a multimodal tool result, in
 				// the chat shape. Done here rather than in the Messages encoder so
 				// reading a picture is not a property of one transport.
-				if parts := chatImageParts(item.Images); len(parts) > 0 {
+				if parts := chatImageParts(plan, item.Images); len(parts) > 0 {
 					msg["content"] = append([]any{map[string]any{"type": "text", "text": output}}, parts...)
 				} else {
 					msg["content"] = output
@@ -880,15 +881,19 @@ func injectReasoningEcho(msgs []map[string]any) {
 // and resizing at send time. A missing marker renders as a text note the runner
 // recorded once the image stopped being servable; any other unreadable path
 // yields no part, so the turn degrades to the result text rather than failing.
-func chatImageParts(paths []string) []any {
+func chatImageParts(plan MediaPlan, paths []string) []any {
 	parts := make([]any, 0, len(paths))
 	for _, path := range paths {
 		if IsMissingImage(path) {
 			parts = append(parts, map[string]any{"type": "text", "text": MissingImageNote(path)})
 			continue
 		}
-		attachment, err := LoadMediaAttachment(path)
-		if err != nil || attachment == nil {
+		if stub := plan.StubFor(path); stub != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": stub})
+			continue
+		}
+		attachment, ok := plan.AttachmentFor(path)
+		if !ok {
 			continue
 		}
 		parts = append(parts, map[string]any{
