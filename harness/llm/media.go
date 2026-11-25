@@ -96,6 +96,20 @@ func MimeTypeForFile(path string) (string, MediaType, bool) {
 	return mime, "", false
 }
 
+// MediaTooLargeError reports a file that cannot ride a request inline at
+// all: even after any resize the provider's per-attachment ceiling is past.
+// Carrying the size lets a caller stub the slot with a readable note instead
+// of dropping the image silently.
+type MediaTooLargeError struct {
+	Name  string
+	Size  int
+	Limit int
+}
+
+func (e *MediaTooLargeError) Error() string {
+	return fmt.Sprintf("%s is %d bytes, over the %d byte inline limit", e.Name, e.Size, e.Limit)
+}
+
 // LoadMediaAttachment reads a file and prepares it for an inline request.
 //
 // Images are downscaled and re-encoded as JPEG unless they are already small,
@@ -139,7 +153,7 @@ func LoadMediaAttachment(path string) (*MediaAttachment, error) {
 		attachment.Data = raw
 	}
 	if len(attachment.Data) > MaxMediaBytes {
-		return nil, fmt.Errorf("%s is %d bytes, over the %d byte inline limit", attachment.OriginalName, len(attachment.Data), MaxMediaBytes)
+		return nil, &MediaTooLargeError{Name: attachment.OriginalName, Size: len(attachment.Data), Limit: MaxMediaBytes}
 	}
 	return attachment, nil
 }

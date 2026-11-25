@@ -1282,7 +1282,7 @@ func TestTheSessionCarriesAPathNotTheImage(t *testing.T) {
 // A path that has since gone missing must not fail the turn: the result text
 // already says what was attached, so the model still gets an answer.
 func TestAMissingImageDegradesToText(t *testing.T) {
-	blocks := anthropicImageBlocks([]string{filepath.Join(t.TempDir(), "gone.png")})
+	blocks := anthropicImageBlocks(nil, []string{filepath.Join(t.TempDir(), "gone.png")})
 	if len(blocks) != 0 {
 		t.Errorf("got %d blocks for a missing file, want none", len(blocks))
 	}
@@ -1305,7 +1305,8 @@ func TestChatEncoderSendsAnImageToo(t *testing.T) {
 	if err := os.WriteFile(shot, testPNG(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	parts := chatImageParts([]string{shot})
+	plan := planRequestMedia([]Item{{Kind: "text", Images: []string{shot}}}, MaxRequestImageBytes)
+	parts := chatImageParts(plan, []string{shot})
 	if len(parts) != 1 {
 		t.Fatalf("got %d parts, want 1", len(parts))
 	}

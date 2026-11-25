@@ -156,6 +156,7 @@ func geminiStreamURL(baseURL, model string) string {
 // interleaving them with their calls is rejected, and every functionCall part
 // must be returned exactly as received.
 func encodeGeminiContents(items []Item) ([]geminiContent, *geminiContent) {
+	plan := PlanRequestMedia(items)
 	items = normalizeItemsForChat(items)
 	var systemText strings.Builder
 	var contents []geminiContent
@@ -191,7 +192,7 @@ func encodeGeminiContents(items []Item) ([]geminiContent, *geminiContent) {
 					Response: geminiResponsePayload(item.Output),
 					ID:       item.CallID,
 				}})
-				pending = append(pending, geminiInlineImageParts(item.Images)...)
+				pending = append(pending, geminiInlineImageParts(plan, item.Images)...)
 			case RoleAssistant:
 				if strings.TrimSpace(item.Text) == "" {
 					continue
@@ -238,15 +239,19 @@ func encodeGeminiContents(items []Item) ([]geminiContent, *geminiContent) {
 // user turn so multiple tool results remain grouped as one Gemini step. A
 // missing marker renders as a text note the runner recorded once the image
 // stopped being servable; any other unreadable path yields no part.
-func geminiInlineImageParts(paths []string) []geminiPart {
+func geminiInlineImageParts(plan MediaPlan, paths []string) []geminiPart {
 	parts := make([]geminiPart, 0, len(paths))
 	for _, path := range paths {
 		if IsMissingImage(path) {
 			parts = append(parts, geminiPart{Text: MissingImageNote(path)})
 			continue
 		}
-		attachment, err := LoadMediaAttachment(path)
-		if err != nil || attachment == nil {
+		if stub := plan.StubFor(path); stub != "" {
+			parts = append(parts, geminiPart{Text: stub})
+			continue
+		}
+		attachment, ok := plan.AttachmentFor(path)
+		if !ok {
 			continue
 		}
 		parts = append(parts, geminiPart{InlineData: &geminiInlineData{

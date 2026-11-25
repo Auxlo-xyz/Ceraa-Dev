@@ -38,15 +38,19 @@ import (
 // later request instead of the block silently appearing and disappearing. Any
 // other unreadable path yields no block: the result text already says what
 // was attached, so the turn degrades to a description rather than failing.
-func anthropicImageBlocks(paths []string) []map[string]any {
+func anthropicImageBlocks(plan MediaPlan, paths []string) []map[string]any {
 	blocks := make([]map[string]any, 0, len(paths))
 	for _, path := range paths {
 		if IsMissingImage(path) {
 			blocks = append(blocks, map[string]any{"type": "text", "text": MissingImageNote(path)})
 			continue
 		}
-		attachment, err := LoadMediaAttachment(path)
-		if err != nil || attachment == nil {
+		if stub := plan.StubFor(path); stub != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": stub})
+			continue
+		}
+		attachment, ok := plan.AttachmentFor(path)
+		if !ok {
 			continue
 		}
 		blocks = append(blocks, map[string]any{
@@ -228,6 +232,7 @@ func toolInputJSON(arguments string) json.RawMessage {
 // will not encode has to be sent anyway: see toolInputJSON.
 func encodeAnthropicMessages(items []Item) []anthropicMessage {
 	items = normalizeItemsForChat(items)
+	plan := PlanRequestMedia(items)
 	// One result per call id. History recorded across an interrupted run can hold
 	// two, and a duplicate tool_result for the same id is malformed.
 	canonical := canonicalToolResults(items)
@@ -280,7 +285,7 @@ func encodeAnthropicMessages(items []Item) []anthropicMessage {
 				// An image a read attached travels beside the result text, in the
 				// Messages shape. Without this the read returned the file's bytes
 				// as text and the model never saw the picture at all.
-				if blocks := anthropicImageBlocks(item.Images); len(blocks) > 0 {
+				if blocks := anthropicImageBlocks(plan, item.Images); len(blocks) > 0 {
 					mixed := []any{map[string]any{"type": "text", "text": content}}
 					for _, img := range blocks {
 						mixed = append(mixed, img)
