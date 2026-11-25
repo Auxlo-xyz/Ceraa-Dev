@@ -102,6 +102,7 @@ func codexInput(items []Item) ([]map[string]any, string) {
 	// was never answered. The Responses API rejects a dangling function_call, so
 	// an interrupted run would otherwise fail its next request outright.
 	items = normalizeItemsForChat(items)
+	plan := PlanRequestMedia(items)
 	canonicalResult := canonicalToolResults(items)
 	emittedResult := map[string]bool{}
 
@@ -130,7 +131,7 @@ func codexInput(items []Item) ([]map[string]any, string) {
 					output = "No output was produced."
 				}
 				result := any(output)
-				if parts := codexToolResultContent(output, item.Images); len(parts) > 0 {
+				if parts := codexToolResultContent(plan, output, item.Images); len(parts) > 0 {
 					result = parts
 				}
 				input = append(input, map[string]any{
@@ -170,15 +171,19 @@ func codexInput(items []Item) ([]map[string]any, string) {
 // it carries images. The endpoint accepts input_text and input_image parts in
 // function_call_output.output; keeping the text first preserves the canonical
 // tool result while attaching the original media bytes natively.
-func codexToolResultContent(output string, paths []string) []any {
+func codexToolResultContent(plan MediaPlan, output string, paths []string) []any {
 	parts := []any{map[string]any{"type": "input_text", "text": output}}
 	for _, path := range paths {
 		_, kind, ok := MimeTypeForFile(path)
 		if !ok || kind != MediaTypeImage {
 			continue
 		}
-		attachment, err := LoadMediaAttachment(path)
-		if err != nil || attachment == nil {
+		if stub := plan.StubFor(path); stub != "" {
+			parts = append(parts, map[string]any{"type": "input_text", "text": stub})
+			continue
+		}
+		attachment, ok := plan.AttachmentFor(path)
+		if !ok {
 			continue
 		}
 		parts = append(parts, map[string]any{
