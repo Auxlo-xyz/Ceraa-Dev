@@ -248,14 +248,14 @@ func TestMissingImageMarkerRoundTrips(t *testing.T) {
 // keeps saying what was attached instead of the image block dropping out.
 func TestImageLoadersRenderTheMissingMarker(t *testing.T) {
 	marker := MissingImagePrefix + "shot.png"
-	blocks := anthropicImageBlocks([]string{marker})
+	blocks := anthropicImageBlocks(nil, []string{marker})
 	if len(blocks) != 1 || blocks[0]["type"] != "text" {
 		t.Fatalf("anthropic loader = %v, want one text block", blocks)
 	}
 	if blocks[0]["text"] != MissingImageNote(marker) {
 		t.Errorf("anthropic note = %v", blocks[0]["text"])
 	}
-	parts := chatImageParts([]string{marker})
+	parts := chatImageParts(nil, []string{marker})
 	if len(parts) != 1 {
 		t.Fatalf("chat loader = %v, want one part", parts)
 	}
@@ -263,7 +263,7 @@ func TestImageLoadersRenderTheMissingMarker(t *testing.T) {
 	if !ok || part["type"] != "text" {
 		t.Fatalf("chat loader part = %v, want a text part", parts[0])
 	}
-	gemini := geminiInlineImageParts([]string{marker})
+	gemini := geminiInlineImageParts(nil, []string{marker})
 	if len(gemini) != 1 || gemini[0].Text == "" || gemini[0].InlineData != nil {
 		t.Fatalf("gemini loader = %+v, want one text part", gemini)
 	}
