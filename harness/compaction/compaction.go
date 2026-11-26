@@ -1015,17 +1015,17 @@ func (c *Compactor) mergeTier(ctx context.Context, sess *sessionstore.Session, f
 }
 
 // MaxCheckpointChain bounds how many checkpoints stand ahead of the live turns.
-// Past it the next fold consolidates the chain instead of stacking on it: the
-// summarise instruction is sent over a prefix carrying that many checkpoints and
-// so is told they are going away (consolidationClause), and the fold write drops
-// them from the head. The roll is therefore no longer a separate LLM call; it
-// rides the one summarise request and the one prefix rewrite the fold already
-// pays for.
+// When the chain reaches it, the next fold consolidates the chain instead of
+// stacking on it: the summarise instruction is sent over a prefix carrying that
+// many checkpoints and so is told they are going away (consolidationClause),
+// and the fold write drops them from the head. The roll is therefore no longer
+// a separate LLM call; it rides the one summarise request and the one prefix
+// rewrite the fold already pays for.
 const MaxCheckpointChain = 4
 
 // consolidationClause is appended to the compaction instruction when the
-// storage prefix it is sent over stands over more checkpoints than
-// MaxCheckpointChain. The standing checkpoints are removed from the session
+// storage prefix it is sent over stands at MaxCheckpointChain or over. The
+// standing checkpoints are removed from the session
 // when the summary this reply wins is written, so the summary has to
 // dissolve them instead of referring to them.
 func consolidationClause() string {
@@ -1216,7 +1216,8 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// Survival ticks first: every checkpoint still standing gains one, and
 	// five survivals promote it to old age and merge eligibility.
 	tickSurvivors(sess.Messages)
-	// Standing checkpoints ahead of the live turns. Past MaxCheckpointChain the
+	// Standing checkpoints ahead of the live turns. Once the chain reaches
+	// MaxCheckpointChain the
 	// fold this compaction writes consolidates the chain itself: its instruction
 	// says so (summariseInBand appends the consolidation clause whenever the
 	// prefix it replays stands over this many checkpoints) and the fold write
@@ -1231,7 +1232,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 			standing++
 		}
 	}
-	rollDue := standing > MaxCheckpointChain
+	rollDue := standing >= MaxCheckpointChain
 	// Tier distillation before the new fold: old blocks of one tier merge
 	// into a single block of the next, so ancient history shrinks instead of
 	// stacking one checkpoint per fold forever. It yields to the roll: with the
@@ -1315,14 +1316,14 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// A roll must dissolve the standing chain into this one summary, so it
 	// writes for more than a plain fold. summariseInBand decides the clause
 	// from the same session below, so the budget and the instruction stay in
-	// agreement: both fire when the prefix stands over MaxCheckpointChain.
+	// agreement: both fire when the prefix stands at MaxCheckpointChain or over.
 	rollStandings := 0
 	for _, message := range foldSession.Messages {
 		if message.Compaction != nil {
 			rollStandings++
 		}
 	}
-	if rollStandings > MaxCheckpointChain {
+	if rollStandings >= MaxCheckpointChain {
 		summaryOutput = SummaryRollOutputTokens
 	}
 	text, err := c.summarise(ctx, foldSession, summaryOutput)
@@ -1517,8 +1518,8 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 	if c.contextLimit()-c.EstimatedContext(sess)-EstimateTokens(compactionInstruction(1, nil, locked)) < summaryOutput {
 		return "", fmt.Errorf("the context cannot carry a summary")
 	}
-	// Standing checkpoints in the prefix this summarise replays. Past
-	// MaxCheckpointChain the fold that wins this summary also removes them, so
+	// Standing checkpoints in the prefix this summarise replays. At
+	// MaxCheckpointChain or over, the fold that wins this summary also removes them, so
 	// every attempt is instructed to consolidate rather than carry forward. The
 	// merge path's session is one plain user message with no checkpoint markers
 	// and so counts zero here, which leaves it unaffected.
@@ -1531,7 +1532,7 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 	var lastErr error
 	for attempt := 1; attempt <= summaryAttempts; attempt++ {
 		instruction := compactionInstruction(attempt, lastErr, locked)
-		if standingCheckpoints > MaxCheckpointChain {
+		if standingCheckpoints >= MaxCheckpointChain {
 			instruction += "\n\n" + consolidationClause()
 		}
 		request := c.LiveRequest(ctx, sess)
