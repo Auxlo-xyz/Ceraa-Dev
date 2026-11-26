@@ -12,13 +12,13 @@ import (
 	"ceraa/harness/sessionstore"
 )
 
-// Compaction deletes the messages it summarises. That is the point: the head is
-// replaced by a summary so the context fits. But it also means the only record of
-// what was actually said and done is the summary's own account of itself.
+// Compaction deletes the messages it folds. That is the point: the head is
+// replaced by a memory so the context fits. But it also means the only record of
+// what was actually said and done is the memory's own account of itself.
 //
-// That is unfalsifiable. There is no way to ask "did the summary keep the part
+// That is unfalsifiable. There is no way to ask "did the memory keep the part
 // that mattered", because the thing it would be compared against no longer exists.
-// Every judgement about summary quality is therefore an impression.
+// Every judgement about memory quality is therefore an impression.
 //
 // The archive keeps the discarded messages, structured rather than pre-digest, so
 // the question becomes answerable later without this having to guess which
@@ -39,14 +39,14 @@ const (
 	// transcript and this is the only copy.
 	ArchiveFold = "fold"
 	// ArchiveMerge is a tier merge: the messages did not change, but the
-	// summaries they produced were absorbed into one and are otherwise gone.
+	// memories they produced were absorbed into one and are otherwise gone.
 	ArchiveMerge = "merge"
 )
 
 // ArchiveStats is what the discarded turn cost, kept beside the messages it
 // cost.
 //
-// A summary says what happened; this says what the happening cost. Without it a
+// A memory says what happened; this says what the happening cost. Without it a
 // fold is only readable, not accountable: you cannot tell a compaction that
 // saved money from one that spent 200k tokens to save them, which is the
 // comparison that decides whether the threshold is set right.
@@ -76,16 +76,16 @@ type ArchiveStats struct {
 	MessagesAfter  int `json:"messages_after,omitempty"`
 }
 
-// ArchiveEntry is one compaction's discarded head, plus the summary it produced.
+// ArchiveEntry is one compaction's discarded head, plus the memory it produced.
 type ArchiveEntry struct {
 	Kind      string                 `json:"kind,omitempty"`
 	Seq       int                    `json:"seq"`
 	At        time.Time              `json:"at"`
-	Summary   string                 `json:"summary"`
+	Memory    string                 `json:"summary"`
 	Discarded []sessionstore.Message `json:"discarded,omitempty"`
-	// Absorbed is a merge's contribution: the summaries a tier merge folded
+	// Absorbed is a merge's contribution: the memories a tier merge folded
 	// into one. A fold leaves it empty because a fold discards messages rather
-	// than summaries.
+	// than memories.
 	Absorbed  []string     `json:"absorbed,omitempty"`
 	Truncated bool         `json:"truncated,omitempty"`
 	Stats     ArchiveStats `json:"stats,omitempty"`
@@ -110,7 +110,7 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	if c.ArchiveDir == "" || sessionID == "" {
 		return
 	}
-	if len(entry.Discarded) == 0 && len(entry.Absorbed) == 0 && entry.Summary == "" {
+	if len(entry.Discarded) == 0 && len(entry.Absorbed) == 0 && entry.Memory == "" {
 		return
 	}
 	if entry.Kind == "" {

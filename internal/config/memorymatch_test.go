@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-func memoryDoc(id string, seq int, summary string) MemoryDoc {
-	return MemoryDoc{SessionID: id, Seq: seq, At: time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC), Summary: summary}
+func memoryDoc(id string, seq int, memory string) MemoryDoc {
+	return MemoryDoc{SessionID: id, Seq: seq, At: time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC), Memory: memory}
 }
 
 func TestMemoryMatchRanksTheRightSummary(t *testing.T) {

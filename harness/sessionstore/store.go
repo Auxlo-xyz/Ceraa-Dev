@@ -94,9 +94,9 @@ type Message struct {
 }
 
 type CompactionInfo struct {
-	Summary string `json:"summary"`
-	Recent  string `json:"recent,omitempty"`
-	Seq     int    `json:"seq"`
+	Memory string `json:"summary"`
+	Recent string `json:"recent,omitempty"`
+	Seq    int    `json:"seq"`
 	// Tier and Generation drive tier distillation: new folds land at tier 1
 	// young, survivors promote to old, and old blocks of one tier merge into
 	// the next. Zero values read as tier 1 young, so checkpoints written
@@ -386,7 +386,7 @@ func New(dir string) (*Store, error) {
 }
 
 // Dir is where this store keeps its files, and the sidecars beside them: the
-// compaction archive lives next to the session it summarises, so a tool that
+// compaction archive lives next to the session it came from, so a tool that
 // reads the archive resolves it from here rather than being told a second
 // path that can drift from this one.
 func (s *Store) Dir() string {
@@ -439,7 +439,7 @@ func (s *Store) Load(id string) (*Session, error) {
 // extra encode/decode passes.
 type directStore interface {
 	loadSessionDirect(id string) (*Session, error)
-	saveSessionDirect(sess *Session, summary []byte) error
+	saveSessionDirect(sess *Session, memory []byte) error
 }
 
 // MigrateSessionLogs converts legacy whole-transcript records to the message
@@ -535,34 +535,34 @@ func (s *Store) saveUnlocked(sess *Session) error {
 		sess.Messages[i].ReasoningNormalized = len(sess.Messages[i].ReasoningDetails) > 0
 	}
 	if ds, ok := s.st.(directStore); ok {
-		var summary []byte
-		if _, ok := s.st.(summaryWriter); ok {
-			summary = sessionMetaOf(sess)
+		var memory []byte
+		if _, ok := s.st.(memoryWriter); ok {
+			memory = sessionMetaOf(sess)
 		}
-		return ds.saveSessionDirect(sess, summary)
+		return ds.saveSessionDirect(sess, memory)
 	}
 	b, err := json.Marshal(sess)
 	if err != nil {
 		return fmt.Errorf("encode session %s: %w", sess.ID, err)
 	}
-	if sw, ok := s.st.(summaryWriter); ok {
-		if summary := sessionMetaOf(sess); summary != nil {
-			return sw.SaveWithSummary(sess.ID, b, summary)
+	if sw, ok := s.st.(memoryWriter); ok {
+		if memory := sessionMetaOf(sess); memory != nil {
+			return sw.SaveWithMemory(sess.ID, b, memory)
 		}
 	}
 	return s.st.Save(sess.ID, b)
 }
 
-// Summaries reads the summary index: every session's id, write time, and the
-// summary recorded at its last save. A record that predates the index carries
-// no summary. A backend without an index returns an error, and the caller
+// Memories reads the memory index: every session's id, write time, and the
+// memory recorded at its last save. A record that predates the index carries
+// no memory. A backend without an index returns an error, and the caller
 // falls back to loading sessions.
-func (s *Store) Summaries() ([]SessionMetaRecord, error) {
-	lister, ok := s.st.(summaryLister)
+func (s *Store) Memories() ([]SessionMetaRecord, error) {
+	lister, ok := s.st.(memoryLister)
 	if !ok {
-		return nil, fmt.Errorf("session store: no summary index")
+		return nil, fmt.Errorf("session store: no memory index")
 	}
-	raws, err := lister.ListSummaries()
+	raws, err := lister.ListMemories()
 	if err != nil {
 		return nil, err
 	}

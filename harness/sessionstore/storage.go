@@ -34,9 +34,9 @@ type storage interface {
 	List() ([]string, error)
 }
 
-// SessionMeta is the summary a save records beside the session, so a list
+// SessionMeta is the memory a save records beside the session, so a list
 // surface can show it without decoding the conversation. It lives under the
-// smt\x00 namespace; before summaries existed that key held only the write
+// smt\x00 namespace; before memories existed that key held only the write
 // time, eight bytes big-endian, which Modified still accepts.
 type SessionMeta struct {
 	Title    string `json:"title"`
@@ -45,28 +45,28 @@ type SessionMeta struct {
 	MtimeNS  int64  `json:"mtime_ns"`
 }
 
-// summaryWriter is a backend that can store the summary beside the record in
+// memoryWriter is a backend that can store the memory beside the record in
 // one write. Backends without it keep the plain save.
-type summaryWriter interface {
-	SaveWithSummary(id string, data, summary []byte) error
+type memoryWriter interface {
+	SaveWithMemory(id string, data, memory []byte) error
 }
 
-// summaryLister is a backend that can return every stored summary without
+// memoryLister is a backend that can return every stored memory without
 // loading the sessions themselves.
-type summaryLister interface {
-	ListSummaries() (map[string][]byte, error)
+type memoryLister interface {
+	ListMemories() (map[string][]byte, error)
 }
 
-// SessionMetaRecord is one entry of the summary index: the session id, its
-// write time, and the summary when the backend holds one. A record that
-// predates the index carries no summary, and its caller loads the session.
+// SessionMetaRecord is one entry of the memory index: the session id, its
+// write time, and the memory when the backend holds one. A record that
+// predates the index carries no memory, and its caller loads the session.
 type SessionMetaRecord struct {
 	ID        string
 	UpdatedAt time.Time
 	Meta      *SessionMeta
 }
 
-// sessionMetaOf summarizes a session at save time, when the whole
+// sessionMetaOf folds a session at save time, when the whole
 // conversation is in hand anyway.
 func sessionMetaOf(sess *Session) []byte {
 	meta := SessionMeta{
@@ -83,8 +83,8 @@ func sessionMetaOf(sess *Session) []byte {
 }
 
 // metaTime reads the write time out of a session metadata record: the
-// eight-byte big-endian nanoseconds the store wrote before summaries existed,
-// or the summary JSON that carries it now.
+// eight-byte big-endian nanoseconds the store wrote before memories existed,
+// or the memory JSON that carries it now.
 func metaTime(raw []byte, id string) (time.Time, error) {
 	if len(raw) == 8 {
 		return time.Unix(0, int64(binary.BigEndian.Uint64(raw))), nil

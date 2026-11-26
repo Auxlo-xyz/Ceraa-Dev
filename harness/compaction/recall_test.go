@@ -18,8 +18,8 @@ func recallArchiveFixture(t *testing.T) string {
 		SessionID: "ses",
 		Entries: []ArchiveEntry{
 			{
-				Seq:     10,
-				Summary: "## Objective\nFix the index.\n## Errors & Fixes\nThe build failed with exit 3.",
+				Seq:    10,
+				Memory: "## Objective\nFix the index.\n## Errors & Fixes\nThe build failed with exit 3.",
 				Discarded: []sessionstore.Message{
 					{Role: "user", Content: "fix the index"},
 					{Role: "assistant", Content: "on it", ToolCalls: []sessionstore.ToolCallRef{{ID: "c1", Name: "read", Args: `{"path":"types.ts"}`}}},
@@ -27,8 +27,8 @@ func recallArchiveFixture(t *testing.T) string {
 				},
 			},
 			{
-				Seq:     20,
-				Summary: "## Objective\nShip it.\n## Errors & Fixes\nNone.",
+				Seq:    20,
+				Memory: "## Objective\nShip it.\n## Errors & Fixes\nNone.",
 				Discarded: []sessionstore.Message{
 					{Role: "user", Content: "ship it"},
 				},
@@ -55,7 +55,7 @@ func TestSearchArchiveFindsNewestFirst(t *testing.T) {
 		t.Errorf("the hit does not name its entry: %q", out)
 	}
 	if !strings.Contains(out, "Fix the index") {
-		t.Errorf("the summary hit is missing: %q", out)
+		t.Errorf("the memory hit is missing: %q", out)
 	}
 	if !strings.Contains(out, "the index is a map") {
 		t.Errorf("the discarded message hit is missing: %q", out)
@@ -123,7 +123,7 @@ func TestOpenArchiveSaysWhenTheHeadWasDropped(t *testing.T) {
 	dir := t.TempDir()
 	archive := ArchiveFile{
 		SessionID: "ses",
-		Entries:   []ArchiveEntry{{Seq: 5, Summary: "## Objective\nShort.", Truncated: true}},
+		Entries:   []ArchiveEntry{{Seq: 5, Memory: "## Objective\nShort.", Truncated: true}},
 	}
 	raw, err := json.Marshal(archive)
 	if err != nil {
@@ -154,8 +154,8 @@ func writeAllArchive(t *testing.T, dir, id string, entries ...ArchiveEntry) {
 
 func TestListArchivesNamesEveryStoredSession(t *testing.T) {
 	dir := t.TempDir()
-	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Summary: "old", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
-	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Summary: "new", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
+	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Memory: "old", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Memory: "new", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
 	out, err := ListArchives(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -183,8 +183,8 @@ func TestListArchivesEmptyAndMissing(t *testing.T) {
 
 func TestSearchAllArchivesNamesItsSessions(t *testing.T) {
 	dir := t.TempDir()
-	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Summary: "## Objective\nFix the index.", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
-	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Summary: "## Errors & Fixes\nthe index is a map", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
+	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Memory: "## Objective\nFix the index.", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Memory: "## Errors & Fixes\nthe index is a map", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
 	out, err := SearchAllArchives(dir, "index")
 	if err != nil {
 		t.Fatal(err)

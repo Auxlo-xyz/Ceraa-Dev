@@ -69,7 +69,7 @@ func headMessages() []sessionstore.Message {
 func TestArchiveKeepsTheDiscardedHead(t *testing.T) {
 	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 125, Summary: "## Objective\nfix the index", Discarded: headMessages()})
+	c.writeArchive(id, ArchiveEntry{Seq: 125, Memory: "## Objective\nfix the index", Discarded: headMessages()})
 
 	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
@@ -85,10 +85,10 @@ func TestArchiveKeepsTheDiscardedHead(t *testing.T) {
 	if entry.Seq != 125 {
 		t.Errorf("seq = %d, want 125", entry.Seq)
 	}
-	if !strings.Contains(entry.Summary, "fix the index") {
-		t.Errorf("the summary is not archived alongside the head: %q", entry.Summary)
+	if !strings.Contains(entry.Memory, "fix the index") {
+		t.Errorf("the memory is not archived alongside the head: %q", entry.Memory)
 	}
-	// The whole point: the discarded messages survive, structured, so the summary
+	// The whole point: the discarded messages survive, structured, so the memory
 	// can be checked against them later.
 	if len(entry.Discarded) != 4 {
 		t.Fatalf("discarded = %d messages, want 4", len(entry.Discarded))
@@ -113,7 +113,7 @@ func TestArchiveRedactsStoredSecretValues(t *testing.T) {
 
 	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 1, Summary: "summary", Discarded: headMessages()})
+	c.writeArchive(id, ArchiveEntry{Seq: 1, Memory: "memory", Discarded: headMessages()})
 
 	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
@@ -124,7 +124,7 @@ func TestArchiveRedactsStoredSecretValues(t *testing.T) {
 	}
 	var blob strings.Builder
 	entry := got.Entries[0]
-	blob.WriteString(entry.Summary)
+	blob.WriteString(entry.Memory)
 	for _, message := range entry.Discarded {
 		blob.WriteString(message.Content)
 		for _, call := range message.ToolCalls {
@@ -156,7 +156,7 @@ func TestArchiveRetainsEveryEntry(t *testing.T) {
 	c, dir, id := archiveCompactor(t)
 	const folds = 7
 	for seq := 1; seq <= folds; seq++ {
-		c.writeArchive(id, ArchiveEntry{Seq: seq, Summary: "summary", Discarded: headMessages()})
+		c.writeArchive(id, ArchiveEntry{Seq: seq, Memory: "memory", Discarded: headMessages()})
 	}
 	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
@@ -174,7 +174,7 @@ func TestArchiveRetainsEveryEntry(t *testing.T) {
 			t.Fatalf("entry %d has seq %d; order changed and the recall tool addresses entries by index", i, entry.Seq)
 		}
 		if len(entry.Discarded) == 0 {
-			t.Fatalf("entry %d kept its summary but lost the messages it discarded", i)
+			t.Fatalf("entry %d kept its memory but lost the messages it discarded", i)
 		}
 	}
 }
@@ -188,7 +188,7 @@ func TestArchiveSurvivesACorruptSidecar(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c.writeArchive(id, ArchiveEntry{Seq: 7, Summary: "summary", Discarded: headMessages()})
+	c.writeArchive(id, ArchiveEntry{Seq: 7, Memory: "memory", Discarded: headMessages()})
 	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatalf("a corrupt sidecar stopped the write: %v", err)
@@ -208,11 +208,11 @@ func TestArchiveIsOffWhenUnconfigured(t *testing.T) {
 	if c.ArchiveDir != "" {
 		t.Fatal("archiving should be off by default")
 	}
-	c.writeArchive("id", ArchiveEntry{Seq: 1, Summary: "summary", Discarded: headMessages()}) // must not panic or write
+	c.writeArchive("id", ArchiveEntry{Seq: 1, Memory: "memory", Discarded: headMessages()}) // must not panic or write
 }
 
 // The archive is a diagnostic, never an input. If anything read it back into a
-// request, the thing it is meant to protect (the summary) would be changeable by
+// request, the thing it is meant to protect (the memory) would be changeable by
 // a sidecar file. The only reader is the appender in archive.go, which carries
 // old entries forward to disk; the instruction below is the only
 // compaction-authored text that reaches a model.
@@ -225,7 +225,7 @@ func TestArchiveDoesNotReachThePrompt(t *testing.T) {
 	}
 }
 
-// A fold entry must carry what the turn cost. The summary says what happened;
+// A fold entry must carry what the turn cost. The memory says what happened;
 // the stats say what the happening cost. Without them a compaction is only
 // readable, not accountable - you cannot tell one that saved money from one
 // that spent 200k tokens to save them, which is the comparison that decides
@@ -247,7 +247,7 @@ func TestAFoldEntryCarriesTheTurnCost(t *testing.T) {
 	stats.MessagesAfter = 147
 	useFazeDocs(t)
 	c.writeArchive(id, ArchiveEntry{
-		Kind: ArchiveFold, Seq: 355, Summary: "summary",
+		Kind: ArchiveFold, Seq: 355, Memory: "memory",
 		Discarded: headMessages(), Stats: stats,
 	})
 
@@ -286,14 +286,14 @@ func TestAFoldEntryCarriesTheTurnCost(t *testing.T) {
 	}
 }
 
-// A tier merge deletes no messages. What it deletes is the set of summaries it
+// A tier merge deletes no messages. What it deletes is the set of memories it
 // folded into one, and that is the only thing the entry has to carry.
-func TestAMergeEntryKeepsTheAbsorbedSummaries(t *testing.T) {
+func TestAMergeEntryKeepsTheAbsorbedMemories(t *testing.T) {
 	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
 	absorbed := []string{"## Objective\nship the parser", "## State\ntests green"}
 	c.writeArchive(id, ArchiveEntry{
-		Kind: ArchiveMerge, Seq: 10, Summary: "merged",
+		Kind: ArchiveMerge, Seq: 10, Memory: "merged",
 		Absorbed: absorbed, Stats: archiveStats(nil, 10),
 	})
 
@@ -309,10 +309,10 @@ func TestAMergeEntryKeepsTheAbsorbedSummaries(t *testing.T) {
 		t.Errorf("kind = %q, want %q", e.Kind, ArchiveMerge)
 	}
 	if len(e.Absorbed) != 2 || e.Absorbed[0] != absorbed[0] || e.Absorbed[1] != absorbed[1] {
-		t.Errorf("absorbed summaries = %v, want %v", e.Absorbed, absorbed)
+		t.Errorf("absorbed memories = %v, want %v", e.Absorbed, absorbed)
 	}
 	if len(e.Discarded) != 0 {
-		t.Errorf("a merge discarded %d messages; a merge discards summaries, not messages", len(e.Discarded))
+		t.Errorf("a merge discarded %d messages; a merge discards memories, not messages", len(e.Discarded))
 	}
 }
 
@@ -322,7 +322,7 @@ func TestAMergeEntryKeepsTheAbsorbedSummaries(t *testing.T) {
 func TestAMergeEntryHasNoEmptyDiscardedList(t *testing.T) {
 	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Kind: ArchiveMerge, Seq: 1, Summary: "merged", Absorbed: []string{"one"}})
+	c.writeArchive(id, ArchiveEntry{Kind: ArchiveMerge, Seq: 1, Memory: "merged", Absorbed: []string{"one"}})
 	got, exists, err := ReadArchive(dir, id)
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +340,7 @@ func TestAMergeEntryHasNoEmptyDiscardedList(t *testing.T) {
 func TestArchiveStoresInFazeNotJson(t *testing.T) {
 	useFazeDocs(t)
 	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 1, Summary: "summary", Discarded: headMessages()})
+	c.writeArchive(id, ArchiveEntry{Seq: 1, Memory: "memory", Discarded: headMessages()})
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -366,8 +366,8 @@ func TestListArchivesReadsFaze(t *testing.T) {
 	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
 	older := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
-	c.writeArchive("tg-old", ArchiveEntry{Seq: 1, Summary: "old", At: older, Discarded: headMessages()})
-	c.writeArchive("tg-new", ArchiveEntry{Seq: 2, Summary: "new", At: newer, Discarded: headMessages()})
+	c.writeArchive("tg-old", ArchiveEntry{Seq: 1, Memory: "old", At: older, Discarded: headMessages()})
+	c.writeArchive("tg-new", ArchiveEntry{Seq: 2, Memory: "new", At: newer, Discarded: headMessages()})
 	out, err := ListArchives(dir)
 	if err != nil {
 		t.Fatal(err)
