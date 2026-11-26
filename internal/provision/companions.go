@@ -1,7 +1,10 @@
 package provision
 
-// The two companion CLIs Ceraa's prompt drives over bash: ocellus for browsing
-// (the inbuilt browser was retired) and anomis for the security and recon set.
+// The two companion CLIs: ocellus for browsing (the inbuilt browser was
+// retired) and anomis for the security and recon set. ocellus is driven over
+// bash; anomis is driven as a plugin addon - ceraa spawns `anomis serve` and
+// calls the tool set over mcp with typed arguments (harness/tool), with the
+// bash route kept as the fallback.
 // install.sh normally lands both next to ceraa (and the standalone repo
 // installers into ~/.local/bin). This provisioning exists for the box that
 // only ever got the ceraa binary, or whose install.sh companion legs were
@@ -10,9 +13,11 @@ package provision
 // dead end, so the binary heals it itself.
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,7 +37,7 @@ import (
 // pinned here so a swapped or truncated asset is caught before it is run.
 const (
 	ocellusVersion = "0.1.4"
-	anomisVersion  = "0.1.0"
+	anomisVersion  = "0.1.1"
 
 	companionBudget   = 90 * time.Second
 	maxCompanionBytes = 16 << 20
@@ -65,8 +70,8 @@ var companions = []companion{
 		version:     anomisVersion,
 		repo:        "https://gitlab.com/emperormk01/anomis",
 		asset:       "anomis-" + anomisVersion + "-linux-amd64",
-		wantSHA256:  "58f8816c070b53eeaffb4f4a5eb0e2baaf1717f0a9a93969d1a5dad2f26642a2",
-		wantSize:    8990880,
+		wantSHA256:  "dc40926b439ac74f0dca3755d905d24ee405069cf2a63bfb75e2903113ece949",
+		wantSize:    9015456,
 		versionNeed: "anomis v" + anomisVersion,
 	},
 	// The faze store lives in a Rust cdylib the binary dlopens at startup
@@ -110,6 +115,16 @@ var companionStates = map[string]*companionState{
 func ReportCompanions(w io.Writer) {
 	for _, c := range companions {
 		ok, note := ensureCompanion(c)
+		if c.name == "anomis" && ok {
+			served, tools, serveNote := ServeReady()
+			if served {
+				note = strings.TrimSpace(note + "; serve face up, " + fmt.Sprint(tools) + " tools")
+			} else {
+				note = strings.TrimSpace(note + "; serve face NOT answering: " + serveNote)
+			}
+			fmt.Fprintf(w, "ceraa: %s ready (%s)\n", c.name, note)
+			continue
+		}
 		if ok && note == "" {
 			fmt.Fprintf(w, "ceraa: %s ready\n", c.name)
 			continue
@@ -142,6 +157,71 @@ func EnsureOcellus() bool {
 func EnsureAnomis() bool {
 	ok, _ := ensureCompanion(companions[1])
 	return ok
+}
+
+// ServeReady checks that the anomis companion's machine face answers: it
+// spawns `anomis serve`, exchanges the one initialize the protocol requires,
+// asks for the tool list, and tears the child down. The tool registry does its
+// own handshake with a retry (harness/tool), so this is the startup report's
+// view, not the runtime path.
+func ServeReady() (bool, int, string) {
+	if !EnsureAnomis() {
+		return false, 0, "anomis is not installed"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "anomis", "serve")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return false, 0, err.Error()
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return false, 0, err.Error()
+	}
+	if err := cmd.Start(); err != nil {
+		return false, 0, err.Error()
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	go func() { _ = cmd.Wait() }() // reap the probe child
+
+	// initialize, notifications/initialized, then the tool list; the child is
+	// killed by the context when this function returns either way.
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ceraa","version":"1.0"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+	} {
+		if _, err := io.WriteString(stdin, line+"\n"); err != nil {
+			return false, 0, "could not reach the serve face: " + err.Error()
+		}
+	}
+	_ = stdin.Close()
+
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		var msg struct {
+			ID     *int `json:"id"`
+			Result struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+			continue // notifications and other non-responses
+		}
+		if msg.ID != nil && *msg.ID == 2 {
+			if len(msg.Result.Tools) == 0 {
+				return false, 0, "serve answered with an empty tool list"
+			}
+			return true, len(msg.Result.Tools), ""
+		}
+	}
+	if ctx.Err() != nil {
+		return false, 0, "serve face did not answer in time"
+	}
+	return false, 0, "serve face closed without a tool list"
 }
 
 // EnsureFazeLibrary heals the faze cdylib before the first faze open needs
