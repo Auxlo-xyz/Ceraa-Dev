@@ -69,7 +69,7 @@ func runSessions(out io.Writer, sessionID string) error {
 	// full: a full-session load per id is the difference between a fast peek
 	// and a store-wide read on large stores. Single-session status above still
 	// loads one session, where the detail is wanted.
-	summaries, err := store.Summaries()
+	summaries, err := store.Memories()
 	if err != nil {
 		return fmt.Errorf("list sessions: %w", err)
 	}

@@ -62,10 +62,10 @@ func countCheckpoints(sess *sessionstore.Session) int {
 	return n
 }
 
-// A fold summarizes the oldest slice only: the newest forty percent of messages
+// A fold replaces the oldest slice with a memory only: the newest forty percent of messages
 // stay verbatim, and the checkpoint lands where the folded range was.
 func TestFoldKeepsNewestFortyPercent(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
@@ -113,10 +113,10 @@ func TestFoldKeepsNewestFortyPercent(t *testing.T) {
 	}
 }
 
-// Two compactions extend the ledger instead of re summarizing: the second fold
+// Two compactions extend the ledger instead of re-folding: the second fold
 // starts after the first checkpoint and appends a second entry.
 func TestFoldLedgerGrowsAcrossTwoCompactions(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary(), validTestSummary())
+	srv := newMemoryServer(t, validTestMemory(), validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
@@ -166,7 +166,7 @@ func TestFoldLedgerGrowsAcrossTwoCompactions(t *testing.T) {
 // The first user message is pinned: a fold covering it keeps it verbatim
 // right after the checkpoint, while the rest of its range is replaced.
 func TestFirstUserMessagePinSurvivesFold(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
@@ -193,7 +193,7 @@ func TestFirstUserMessagePinSurvivesFold(t *testing.T) {
 // flips young to old, which is what makes a block merge eligible.
 func TestTickSurvivorsPromotesAtFive(t *testing.T) {
 	messages := []sessionstore.Message{
-		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Summary: "old work"}},
+		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "old work"}},
 	}
 	for i := 0; i < 4; i++ {
 		tickSurvivors(messages)
@@ -213,16 +213,16 @@ func TestTickSurvivorsPromotesAtFive(t *testing.T) {
 // Tier distillation merges old tier-1 checkpoints into one tier-2 block while
 // a compaction is already running, and the fresh fold still lands at tier 1.
 func TestTierMergeDistillsOldTierOnes(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary(), validTestSummary())
+	srv := newMemoryServer(t, validTestMemory(), validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
-	old := func(summary string) sessionstore.Message {
+	old := func(memory string) sessionstore.Message {
 		return sessionstore.Message{
 			Role:    llm.RoleSystem,
 			Content: "<conversation-checkpoint>",
 			Compaction: &sessionstore.CompactionInfo{
-				Summary: summary, Tier: 1, Generation: "old", Survived: 9,
+				Memory: memory, Tier: 1, Generation: "old", Survived: 9,
 			},
 		}
 	}
@@ -246,8 +246,8 @@ func TestTierMergeDistillsOldTierOnes(t *testing.T) {
 			continue
 		}
 		tiers = append(tiers, tierOf(message.Compaction))
-		if strings.Contains(message.Compaction.Summary, "ancient work") {
-			t.Errorf("consumed old summary still on the wire: %q", message.Compaction.Summary)
+		if strings.Contains(message.Compaction.Memory, "ancient work") {
+			t.Errorf("consumed old memory still on the wire: %q", message.Compaction.Memory)
 		}
 	}
 	if len(tiers) != 2 || tiers[0] != 2 || tiers[1] != 1 {
@@ -267,7 +267,7 @@ func TestNeedsCompactionGatedByGrowth(t *testing.T) {
 	sess := &sessionstore.Session{ID: "growth-test"}
 	sess.Messages = append(sess.Messages, sessionstore.Message{
 		Role: llm.RoleSystem, Content: "<conversation-checkpoint>",
-		Compaction: &sessionstore.CompactionInfo{Summary: "prior work"},
+		Compaction: &sessionstore.CompactionInfo{Memory: "prior work"},
 	})
 	sess.Messages = append(sess.Messages,
 		sessionstore.Message{Role: llm.RoleUser, Content: "one more thing"},
@@ -284,7 +284,7 @@ func TestNeedsCompactionRearmsAfterGrowth(t *testing.T) {
 	sess := &sessionstore.Session{ID: "growth-test"}
 	sess.Messages = append(sess.Messages, sessionstore.Message{
 		Role: llm.RoleSystem, Content: "<conversation-checkpoint>",
-		Compaction: &sessionstore.CompactionInfo{Summary: "prior work"},
+		Compaction: &sessionstore.CompactionInfo{Memory: "prior work"},
 	})
 	sess.Messages = append(sess.Messages,
 		sessionstore.Message{Role: llm.RoleUser, Content: strings.Repeat("new work paragraph. ", 4000)},
@@ -321,11 +321,11 @@ func TestFoldIDsUniqueAcrossInstances(t *testing.T) {
 // This is the shape that made the provider refuse the request outright:
 // "tool_use_id found in tool_result blocks". The cut is computed from message
 // counts, so a parallel batch whose results straddle it loses its calls to the
-// summary and keeps its results on the wire.
+// memory and keeps its results on the wire.
 // A fold prunes run and operation history: the most recent stays (status and
 // cost attribution read it), the bulk that rode along in every save does not.
 func TestFoldPrunesRunHistory(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
@@ -353,7 +353,7 @@ func TestFoldPrunesRunHistory(t *testing.T) {
 }
 
 func TestFoldNeverLeavesOrphanToolResults(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 100
@@ -395,7 +395,7 @@ func TestFoldNeverLeavesOrphanToolResults(t *testing.T) {
 // cut cannot: the bad pair is stored, not being cut. A session written by an
 // older build has to survive the next fold rather than stay refused forever.
 func TestDropOrphanToolResultsRepairsStoredDamage(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 100
@@ -425,12 +425,12 @@ func TestDropOrphanToolResultsRepairsStoredDamage(t *testing.T) {
 // turn and its results once an earlier fold cut through one. The sweep runs
 // there too, for the same reason.
 func TestMergeCheckpointsDropsOrphanToolResults(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "merge"}})
 	sess := &sessionstore.Session{ID: "merge-orphan", Messages: []sessionstore.Message{
-		{Role: llm.RoleSystem, Content: "system", Compaction: &sessionstore.CompactionInfo{Summary: "one"}},
-		{Role: llm.RoleSystem, Content: "system", Compaction: &sessionstore.CompactionInfo{Summary: "two"}},
+		{Role: llm.RoleSystem, Content: "system", Compaction: &sessionstore.CompactionInfo{Memory: "one"}},
+		{Role: llm.RoleSystem, Content: "system", Compaction: &sessionstore.CompactionInfo{Memory: "two"}},
 		{Role: llm.RoleTool, ToolCallID: "call-gone", ToolName: "read", ToolResult: "orphan"},
 		{Role: llm.RoleUser, Content: "continue"},
 	}}
@@ -459,7 +459,7 @@ func TestMergeCheckpointsWithNoIndicesIsNoOp(t *testing.T) {
 func TestGrowthGateIsMeasuredAgainstWhatTheTransportSends(t *testing.T) {
 	build := func() *sessionstore.Session {
 		return &sessionstore.Session{Messages: []sessionstore.Message{
-			{Compaction: &sessionstore.CompactionInfo{Summary: "earlier"}},
+			{Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
 			{Role: llm.RoleUser, Content: "question"},
 			{Role: llm.RoleAssistant, Content: "answer", Reasoning: strings.Repeat("r", 40000)},
 		}}
@@ -472,7 +472,7 @@ func TestGrowthGateIsMeasuredAgainstWhatTheTransportSends(t *testing.T) {
 	}
 	// Reasoning alone must not be able to open the gate.
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
-		{Compaction: &sessionstore.CompactionInfo{Summary: "earlier"}},
+		{Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
 		{Role: llm.RoleAssistant, Content: "short", Reasoning: strings.Repeat("r", 200000)},
 	}}
 	if growthSinceCheckpoint(sess, false) > MinFoldGrowthTokens {
@@ -518,7 +518,7 @@ func TestReplaysReasoningDefaultsToTrue(t *testing.T) {
 	}
 }
 
-// The in-band summariser refuses when the window cannot carry a summary. Counting
+// The in-band memory writer refuses when the window cannot carry a memory. Counting
 // reasoning it will never send makes it refuse on sessions that fit.
 func TestInBandRefusalIsMeasuredAgainstWhatTheTransportSends(t *testing.T) {
 	compactor := New(llm.ProviderConfig{BaseURL: "https://chatgpt.com/backend-api/codex"})

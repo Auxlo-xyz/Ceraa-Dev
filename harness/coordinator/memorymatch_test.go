@@ -12,7 +12,7 @@ func TestMemoryBlockDedupsAndAgesBackIn(t *testing.T) {
 	m := newMemoryMatcher()
 	m.matchFn = func(dir, query string) []config.MemoryMatch {
 		return []config.MemoryMatch{
-			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 3, At: time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC), Summary: "s"}, Score: 2, Topic: "streamleap cutover"},
+			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 3, At: time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC), Memory: "s"}, Score: 2, Topic: "streamleap cutover"},
 		}
 	}
 	first := m.blockFor("dir", "what about the cutover")
@@ -39,9 +39,9 @@ func TestMemoryBlockPluralAndCap(t *testing.T) {
 	m := newMemoryMatcher()
 	m.matchFn = func(dir, query string) []config.MemoryMatch {
 		return []config.MemoryMatch{
-			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 1, Summary: "one"}, Score: 3, Topic: "one"},
-			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 2, Summary: "two"}, Score: 2, Topic: "two"},
-			{Doc: config.MemoryDoc{SessionID: "tg-c", Seq: 3, Summary: "three"}, Score: 1, Topic: "three"},
+			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 1, Memory: "one"}, Score: 3, Topic: "one"},
+			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 2, Memory: "two"}, Score: 2, Topic: "two"},
+			{Doc: config.MemoryDoc{SessionID: "tg-c", Seq: 3, Memory: "three"}, Score: 1, Topic: "three"},
 		}
 	}
 	got := m.blockFor("dir", "anything")
