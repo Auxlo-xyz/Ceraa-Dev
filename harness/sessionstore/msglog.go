@@ -25,7 +25,7 @@ package sessionstore
 // The save path diffs the incoming transcript against the one this process
 // last read or wrote (kept in memory per session). Everything before the
 // first differing message is untouched; the diff rewrites the log from that
-// point on. A fold, which replaces the front of the history with a summary,
+// point on. A fold, which replaces the front of the history with a memory,
 // diffs at index zero and rewrites the log whole, which is correct: the
 // post-fold transcript is small, and folds are rare. A session that still
 // stores messages inside its record (every session written before this
@@ -484,7 +484,7 @@ func compactionEqual(a, b *CompactionInfo) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if a.Summary != b.Summary || a.Recent != b.Recent || a.Seq != b.Seq ||
+	if a.Memory != b.Memory || a.Recent != b.Recent || a.Seq != b.Seq ||
 		a.Tier != b.Tier || a.Generation != b.Generation || a.Survived != b.Survived ||
 		len(a.Delivered) != len(b.Delivered) {
 		return false
@@ -515,7 +515,7 @@ func firstDiff(next, stored []Message) int {
 
 // saveCore is every write path: the caller's marshaled record goes in, the
 // messages come out of it into the log, and whatever metadata rides along
-// (a summary, an imported write time, or the save time) lands beside the
+// (a memory, an imported write time, or the save time) lands beside the
 // record in the same transaction, so a crash mid-save leaves either the old
 // session or the new one, never half of each.
 //
@@ -600,7 +600,7 @@ func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
 	return nil
 }
 
-// mtimeBytes packs a write time the way the pre-summary records carried
+// mtimeBytes packs a write time the way the pre-memory records carried
 // theirs, so an imported session keeps its original activity date.
 func mtimeBytes(mtime time.Time) []byte {
 	meta := make([]byte, 8)
@@ -613,18 +613,18 @@ func (s *fazeStorage) Save(id string, data []byte) error {
 	return s.saveCore(id, data, nil)
 }
 
-// SaveWithSummary writes the record and its summary in one transaction.
-func (s *fazeStorage) SaveWithSummary(id string, data, summary []byte) error {
-	if summary == nil {
+// SaveWithMemory writes the record and its memory in one transaction.
+func (s *fazeStorage) SaveWithMemory(id string, data, memory []byte) error {
+	if memory == nil {
 		return s.saveCore(id, data, nil)
 	}
-	return s.saveCore(id, data, summary)
+	return s.saveCore(id, data, memory)
 }
 
 // saveSessionDirect writes a session the caller already holds decoded. The
-// summary, when present, rides along in the same transaction.
-func (s *fazeStorage) saveSessionDirect(sess *Session, summary []byte) error {
-	return s.saveSessionCore(sess, summary)
+// memory, when present, rides along in the same transaction.
+func (s *fazeStorage) saveSessionDirect(sess *Session, memory []byte) error {
+	return s.saveSessionCore(sess, memory)
 }
 
 // saveWithMtime carries a write time in from the filesystem on import.
@@ -700,8 +700,8 @@ func (s *fazeStorage) List() ([]string, error) {
 	return ids, nil
 }
 
-// ListSummaries returns every stored summary record keyed by session id.
-func (s *fazeStorage) ListSummaries() (map[string][]byte, error) {
+// ListMemories returns every stored memory record keyed by session id.
+func (s *fazeStorage) ListMemories() (map[string][]byte, error) {
 	db, err := sessiondb.DB()
 	if err != nil {
 		return nil, err

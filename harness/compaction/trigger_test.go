@@ -209,7 +209,7 @@ func TestCompactAtPercentOverrideMovesTheTrigger(t *testing.T) {
 }
 
 // The clamp exists because a trigger at or past the window cannot admit the
-// summary it was meant to make room for: summariseInBand refuses and the turn
+// memory it was meant to make room for: writeMemoryInBand refuses and the turn
 // dies on the very compaction meant to save it.
 func TestCompactAtPercentIsClamped(t *testing.T) {
 	c := compactorFor(200000, 8192)
@@ -222,39 +222,39 @@ func TestCompactAtPercentIsClamped(t *testing.T) {
 }
 
 // Whatever is configured, the trigger must leave enough room for the fold to
-// actually run. That is not a guess: summariseInBand refuses outright when
+// actually run. That is not a guess: writeMemoryInBand refuses outright when
 //
-//	contextLimit - EstimatedContext - instructionTokens < SummaryOutputTokens
+//	contextLimit - EstimatedContext - instructionTokens < MemoryOutputTokens
 //
 // and the refusal is the overflow path, whose error text has never once been
 // captured in the production log. So this asserts the exact condition the
-// summariser checks, at the fill level the trigger fires at.
+// memory writer checks, at the fill level the trigger fires at.
 func TestTriggerAlwaysLeavesRoomForTheFold(t *testing.T) {
-	need := EstimateTokens(compactionInstruction(1, nil, "")) + SummaryOutputTokens
-	if want := SummaryOutputTokens; need <= want {
-		t.Fatalf("the fold needs %d tokens, which does not exceed the summary alone (%d)", need, want)
+	need := EstimateTokens(compactionInstruction(1, nil, "")) + MemoryOutputTokens
+	if want := MemoryOutputTokens; need <= want {
+		t.Fatalf("the fold needs %d tokens, which does not exceed the memory alone (%d)", need, want)
 	}
 	for _, window := range []int{32000, 128000, 200000, 512000, 1000000} {
 		for _, percent := range []int{0, 55, 70, 85, 90, 95} {
 			c := compactorFor(window, 8192)
 			c.Settings.CompactAtPercent = percent
 			if room := window - c.compactAt(); room < need {
-				t.Errorf("window %d at %d%%: %d tokens of room, want at least %d for the instruction and the summary",
+				t.Errorf("window %d at %d%%: %d tokens of room, want at least %d for the instruction and the memory",
 					window, percent, room, need)
 			}
 		}
 	}
 }
 
-// The reserve is what holds the reply, and the summary fits inside it with room
+// The reserve is what holds the reply, and the memory fits inside it with room
 // to spare. This is why the trigger needs no extra slack beyond the reserve: at
 // the clamp the two coincide, and coincidence is only safe while the reserve is
-// comfortably larger than a summary.
-func TestReserveCoversASummaryWithRoomToSpare(t *testing.T) {
+// comfortably larger than a memory.
+func TestReserveCoversAMemoryWithRoomToSpare(t *testing.T) {
 	for _, window := range []int{32000, 128000, 200000, 512000, 1000000} {
 		c := compactorFor(window, 8192)
-		if reserve, need := c.reserve(), SummaryOutputTokens; reserve < 2*need {
-			t.Errorf("window %d: reserve %d is less than twice a summary (%d), so a fill at the clamp would have no slack",
+		if reserve, need := c.reserve(), MemoryOutputTokens; reserve < 2*need {
+			t.Errorf("window %d: reserve %d is less than twice a memory (%d), so a fill at the clamp would have no slack",
 				window, reserve, need)
 		}
 	}

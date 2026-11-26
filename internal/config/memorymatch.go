@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// The memory matcher. Compacted session summaries are scored the same way
+// The memory matcher. Compacted session memories are scored the same way
 // skills are, a deterministic lexical match with no embeddings, so an
 // incoming user message can be checked against everything the harness has
 // folded away at a cost measured in single-digit milliseconds. One entry is
-// one memory: the fold's summary text only, never the discarded chat, since
+// one memory: the fold's memory text only, never the discarded chat, since
 // the block the model sees names the memory and recall fetches the details.
 
 // MemoryDoc is one compacted entry offered to the matcher.
@@ -19,7 +19,7 @@ type MemoryDoc struct {
 	SessionID string    // archive (session) the entry came from
 	Seq       int       // entry sequence inside that archive
 	At        time.Time // when the fold happened
-	Summary   string
+	Memory   string
 }
 
 // MemoryMatch is one scored memory.
@@ -28,17 +28,17 @@ type MemoryMatch struct {
 	Score float64
 	// Topic is the memory's first meaningful line, trimmed to a block-line
 	// length, so the related-memory note can name what matched without
-	// pasting the summary in.
+	// pasting the memory in.
 	Topic string
 }
 
 const (
 	// Short-text BM25 constants, the same shape the skill matcher uses so a
-	// two-line summary is not penalized against a paragraph.
+	// two-line memory is not penalized against a paragraph.
 	memoryBM25K1 = 1.2
 	memoryBM25B  = 0.4
 
-	// A query bigram found intact in the summary multiplies its score: two
+	// A query bigram found intact in the memory multiplies its score: two
 	// adjacent words are intent, one shared word is noise.
 	memoryBigramBoost = 1.5
 
@@ -62,7 +62,7 @@ const (
 	memoryTopicMax = 72
 )
 
-// MemoryIndex is the built corpus: pre-tokenized summaries with their
+// MemoryIndex is the built corpus: pre-tokenized memories with their
 // document frequencies, so a session's per-message matches do no rework.
 // Build once, invalidate when the archives change, and every query after
 // that is a scan over one small field.
@@ -74,11 +74,11 @@ type MemoryIndex struct {
 	df      map[string]int
 }
 
-// BuildMemoryIndex tokenizes every summary once.
+// BuildMemoryIndex tokenizes every memory once.
 func BuildMemoryIndex(docs []MemoryDoc) *MemoryIndex {
 	ix := &MemoryIndex{docs: docs, df: map[string]int{}}
 	for _, doc := range docs {
-		toks := tokenizeSkillText(doc.Summary)
+		toks := tokenizeSkillText(doc.Memory)
 		ix.tokens = append(ix.tokens, toks)
 		ix.lengths = append(ix.lengths, float64(len(toks)))
 		ix.avgLen += float64(len(toks))
@@ -96,7 +96,7 @@ func BuildMemoryIndex(docs []MemoryDoc) *MemoryIndex {
 	return ix
 }
 
-// memoryEvidence carries what a summary matched with, kept beside the score
+// memoryEvidence carries what a memory matched with, kept beside the score
 // because the floor alone cannot separate signal from coincidence: the score
 // of one shared mid-frequency word scales with corpus size (idf grows with
 // N), so a surfaced memory always has to show more than that.
@@ -108,7 +108,7 @@ type memoryEvidence struct {
 // Match scores the query against the corpus and returns the fits, highest
 // first, capped at maxMemoryMatches and cut at the confidence floor. An
 // empty result means nothing fit well enough to surface. A match passes the
-// evidence gate when it shows a query bigram intact in the summary, or two
+// evidence gate when it shows a query bigram intact in the memory, or two
 // or more distinct terms anywhere in it: a single shared word is never a
 // memory coming back.
 func (ix *MemoryIndex) Match(query string) []MemoryMatch {
@@ -178,11 +178,11 @@ func (ix *MemoryIndex) Match(query string) []MemoryMatch {
 				}
 			}
 		}
-		score += memoryTrigramWeight * memoryTrigramOverlap(q, doc.Summary)
+		score += memoryTrigramWeight * memoryTrigramOverlap(q, doc.Memory)
 		if score < minMemoryMatchScore || (!ev.bigram && len(ev.terms) < 2) {
 			continue
 		}
-		matches = append(matches, MemoryMatch{Doc: doc, Score: score, Topic: memoryTopic(doc.Summary)})
+		matches = append(matches, MemoryMatch{Doc: doc, Score: score, Topic: memoryTopic(doc.Memory)})
 	}
 	sort.Slice(matches, func(i, j int) bool {
 		if matches[i].Score != matches[j].Score {
@@ -200,8 +200,8 @@ func (ix *MemoryIndex) Match(query string) []MemoryMatch {
 }
 
 // memoryTrigramOverlap is the share of the query's char trigrams that also
-// appear in the summary's text.
-func memoryTrigramOverlap(query []string, summary string) float64 {
+// appear in the memory's text.
+func memoryTrigramOverlap(query []string, memory string) float64 {
 	qgrams := map[string]bool{}
 	for _, tok := range query {
 		for _, g := range charTrigrams(tok) {
@@ -212,7 +212,7 @@ func memoryTrigramOverlap(query []string, summary string) float64 {
 		return 0
 	}
 	dgrams := map[string]bool{}
-	for _, tok := range tokenizeSkillText(summary) {
+	for _, tok := range tokenizeSkillText(memory) {
 		for _, g := range charTrigrams(tok) {
 			dgrams[g] = true
 		}
@@ -226,11 +226,11 @@ func memoryTrigramOverlap(query []string, summary string) float64 {
 	return float64(hit) / float64(len(qgrams))
 }
 
-// memoryTopic condenses a summary to its first meaningful line, the shape the
+// memoryTopic condenses a memory to its first meaningful line, the shape the
 // related-memory block quotes.
-func memoryTopic(summary string) string {
+func memoryTopic(memory string) string {
 	topic := ""
-	for _, line := range strings.Split(summary, "\n") {
+	for _, line := range strings.Split(memory, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -239,7 +239,7 @@ func memoryTopic(summary string) string {
 		break
 	}
 	if topic == "" {
-		topic = strings.TrimSpace(summary)
+		topic = strings.TrimSpace(memory)
 	}
 	topic = strings.Join(strings.Fields(topic), " ")
 	runes := []rune(topic)

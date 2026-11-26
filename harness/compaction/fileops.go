@@ -9,13 +9,13 @@ import (
 )
 
 // Recorded file operations, appended to the Relevant Files section of a
-// validated summary.
+// validated memory.
 //
-// The summariser writes that section from memory ("list files touched"), and
+// The memory writer writes that section from memory ("list files touched"), and
 // memory is exactly what a compaction just discarded. The operation log is the
 // durable answer to the same question, so the fold appends it as recorded
 // facts beneath the model's recollection. The heading stays model-written and
-// untouched: this appends inside the section, never renames it, and a summary
+// untouched: this appends inside the section, never renames it, and a memory
 // without the heading passes through unchanged.
 //
 // Only file tools with explicit paths are counted. Shell is deliberately
@@ -59,22 +59,22 @@ func RecordedFiles(ops []sessionstore.Operation) (reads, writes []string) {
 }
 
 // MaxRecordedFiles caps the appended list. Twenty lines of paths is grounding;
-// two hundred is a second transcript riding inside the summary.
+// two hundred is a second transcript riding inside the memory.
 const MaxRecordedFiles = 20
 
 // AppendRecorded adds the recorded file sets to the Relevant Files section of
-// a validated summary. It runs after validation and before persistence, so
-// every copy of the summary (checkpoint, archive, Learn) carries the same
+// a validated memory. It runs after validation and before persistence, so
+// every copy of the memory (checkpoint, archive, Learn) carries the same
 // facts. Empty sets leave the text byte-identical.
-func AppendRecorded(summary string, reads, writes []string) string {
+func AppendRecorded(memory string, reads, writes []string) string {
 	entries := mergeRecorded(reads, writes)
 	if len(entries) == 0 {
-		return summary
+		return memory
 	}
-	lines := strings.Split(summary, "\n")
-	heading := indexOfSummaryHeading(lines, "Relevant Files", 0)
+	lines := strings.Split(memory, "\n")
+	heading := indexOfMemoryHeading(lines, "Relevant Files", 0)
 	if heading < 0 {
-		return summary
+		return memory
 	}
 	end := len(lines)
 	for i := heading + 1; i < len(lines); i++ {

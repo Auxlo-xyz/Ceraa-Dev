@@ -14,18 +14,18 @@ import (
 	"ceraa/harness/sessionstore"
 )
 
-// validTestSummary carries every required heading. Built from the template's
+// validTestMemory carries every required heading. Built from the template's
 // own list rather than restated, so it tracks new sections on its own.
-func validTestSummary() string {
+func validTestMemory() string {
 	var b strings.Builder
-	for _, heading := range requiredSummaryHeadings() {
+	for _, heading := range requiredMemoryHeadings() {
 		fmt.Fprintf(&b, "## %s\nA body line for %s.\n", heading, heading)
 	}
 	return b.String()
 }
 
 func TestTemplateRequiresTheWorkStateSections(t *testing.T) {
-	required := requiredSummaryHeadings()
+	required := requiredMemoryHeadings()
 	want := []string{"Objective", "Progress", "In-flight & Blocked", "Errors & Fixes", "User's consistent remarks", "Relevant Files", "Decisions", "Next Steps", "Handoff", "Design Lessons Learnt"}
 	if len(required) != len(want) {
 		t.Fatalf("template has %d headings, want %d: %v", len(required), len(want), required)
@@ -37,14 +37,14 @@ func TestTemplateRequiresTheWorkStateSections(t *testing.T) {
 	}
 }
 
-func TestValidateSummaryAcceptsACompleteSummary(t *testing.T) {
-	if err := validateSummary(validTestSummary(), ""); err != nil {
-		t.Errorf("a complete summary was rejected: %v", err)
+func TestValidateMemoryAcceptsACompleteMemory(t *testing.T) {
+	if err := validateMemory(validTestMemory(), ""); err != nil {
+		t.Errorf("a complete memory was rejected: %v", err)
 	}
 }
 
-func TestValidateSummaryRejectsABrokenOne(t *testing.T) {
-	headings := requiredSummaryHeadings()
+func TestValidateMemoryRejectsABrokenOne(t *testing.T) {
+	headings := requiredMemoryHeadings()
 	for _, tc := range []struct {
 		name string
 		make func() string
@@ -76,23 +76,23 @@ func TestValidateSummaryRejectsABrokenOne(t *testing.T) {
 		{"one-line stub", func() string { return "Looks good, moving on." }},
 		{"nothing", func() string { return "   " }},
 	} {
-		if err := validateSummary(tc.make(), ""); err == nil {
-			t.Errorf("%s: a broken summary passed validation", tc.name)
+		if err := validateMemory(tc.make(), ""); err == nil {
+			t.Errorf("%s: a broken memory passed validation", tc.name)
 		}
 	}
 }
 
-// summaryServer serves SSE content replies and records every request body. A
+// memoryServer serves SSE content replies and records every request body. A
 // reply starting with "TOOL:" is sent as a tool call instead of text.
-type summaryServer struct {
+type memoryServer struct {
 	t       *testing.T
 	replies []string
 	bodies  []map[string]any
 	server  *httptest.Server
 }
 
-func newSummaryServer(t *testing.T, replies ...string) *summaryServer {
-	s := &summaryServer{t: t, replies: append([]string{}, replies...)}
+func newMemoryServer(t *testing.T, replies ...string) *memoryServer {
+	s := &memoryServer{t: t, replies: append([]string{}, replies...)}
 	s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -120,9 +120,9 @@ func newSummaryServer(t *testing.T, replies ...string) *summaryServer {
 	return s
 }
 
-func (s *summaryServer) close() { s.server.Close() }
+func (s *memoryServer) close() { s.server.Close() }
 
-func (s *summaryServer) lastBody(t *testing.T) map[string]any {
+func (s *memoryServer) lastBody(t *testing.T) map[string]any {
 	t.Helper()
 	if len(s.bodies) == 0 {
 		t.Fatal("no request reached the server")
@@ -159,8 +159,8 @@ func compactionTestSession() *sessionstore.Session {
 	}
 }
 
-func TestInBandCompactionSummarisesOverTheLiveRequest(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+func TestInBandCompactionWritesMemoryOverTheLiveRequest(t *testing.T) {
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	sess := compactionTestSession()
 	live := []llm.Item{
@@ -177,7 +177,7 @@ func TestInBandCompactionSummarisesOverTheLiveRequest(t *testing.T) {
 	}
 	body := srv.lastBody(t)
 	if _, hasTools := body["tools"]; !hasTools {
-		t.Error("the summary request carries no tools, so its cache prefix is cold")
+		t.Error("the memory request carries no tools, so its cache prefix is cold")
 	}
 	if body["tool_choice"] != "none" {
 		t.Errorf("tool_choice = %v, want none", body["tool_choice"])
@@ -197,7 +197,7 @@ func TestInBandCompactionSummarisesOverTheLiveRequest(t *testing.T) {
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
 			found = true
-			if err := validateSummary(message.Compaction.Summary, ""); err != nil {
+			if err := validateMemory(message.Compaction.Memory, ""); err != nil {
 				t.Errorf("the stored checkpoint fails validation: %v", err)
 			}
 		}
@@ -212,18 +212,18 @@ func TestInBandCompactionSummarisesOverTheLiveRequest(t *testing.T) {
 	}
 }
 
-// A summariser must not recite a session that never existed. The stored prefix
+// A memory writer must not recite a session that never existed. The stored prefix
 // through the fold boundary is exactly what the last accepted request rendered,
 // so replaying it shares the live request's positions and rides the provider's
 // cache; a stitched retrospective clone re-reads the same body at full price.
-func TestInBandSummariserReplaysTheStoredPrefix(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+func TestInBandMemoryWriterReplaysTheStoredPrefix(t *testing.T) {
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	sess := &sessionstore.Session{
 		ID: "tg-test",
 		Messages: []sessionstore.Message{
 			{Role: llm.RoleSystem, Content: "you are the agent", Usage: llm.UsageInfo{InputTokens: 100}},
-			{Role: llm.RoleUser, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Summary: "prior facts from the last fold", Seq: 4}, Usage: llm.UsageInfo{InputTokens: 50}},
+			{Role: llm.RoleUser, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "prior facts from the last fold", Seq: 4}, Usage: llm.UsageInfo{InputTokens: 50}},
 			{Role: llm.RoleUser, Content: "fix the index", Usage: llm.UsageInfo{InputTokens: 30}},
 			{Role: llm.RoleAssistant, Content: "on it", ToolCalls: []sessionstore.ToolCallRef{{ID: "c1", Name: "read", Args: `{"path":"/repo/types.ts"}`}}, Usage: llm.UsageInfo{InputTokens: 30}},
 			{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", ToolResult: strings.Repeat("a matching line\n", 200), Usage: llm.UsageInfo{InputTokens: 300}},
@@ -253,30 +253,30 @@ func TestInBandSummariserReplaysTheStoredPrefix(t *testing.T) {
 		t.Fatal("nothing was compacted")
 	}
 	if captured == nil {
-		t.Fatal("no summariser request reached LiveRequest")
+		t.Fatal("no memory request reached LiveRequest")
 	}
-	// The summariser session must be a contiguous prefix of the STORED session:
+	// The memory session must be a contiguous prefix of the STORED session:
 	// same room in the same order, checkpoints verbatim, no synthetic stitch in
 	// front, and no slice of the retained tail behind it.
 	if len(captured.Messages) >= len(original) {
-		t.Fatalf("summariser carries %d messages, want fewer than the retained tail allows (%d)", len(captured.Messages), len(original))
+		t.Fatalf("memory session carries %d messages, want fewer than the retained tail allows (%d)", len(captured.Messages), len(original))
 	}
 	for i, message := range captured.Messages {
 		if message.Content != original[i].Content || message.ToolResult != original[i].ToolResult || message.Role != original[i].Role || message.ToolCallID != original[i].ToolCallID {
-			t.Fatalf("summariser position %d is not the stored prefix: got %s %q, want %s %q", i, message.Role, message.Content, original[i].Role, original[i].Content)
+			t.Fatalf("memory position %d is not the stored prefix: got %s %q, want %s %q", i, message.Role, message.Content, original[i].Role, original[i].Content)
 		}
 		if message.Usage != (llm.UsageInfo{}) {
-			t.Errorf("summariser copy at %d kept live Usage %+v, want it zeroed so the fit estimate stays conservative", i, message.Usage)
+			t.Errorf("memory copy at %d kept live Usage %+v, want it zeroed so the fit estimate stays conservative", i, message.Usage)
 		}
 	}
 	foundCheckpoint := false
 	for _, message := range captured.Messages {
-		if message.Compaction != nil && message.Compaction.Summary == "prior facts from the last fold" {
+		if message.Compaction != nil && message.Compaction.Memory == "prior facts from the last fold" {
 			foundCheckpoint = true
 		}
 	}
 	if !foundCheckpoint {
-		t.Error("the standing checkpoint did not ride along in the summariser prefix, so its unresolved items are dropped")
+		t.Error("the standing checkpoint did not ride along in the memory prefix, so its unresolved items are dropped")
 	}
 	// The fold legitimately rewrites the transcript (the new checkpoint comes
 	// first and retained messages shift), but the standing head it kept must
@@ -286,26 +286,26 @@ func TestInBandSummariserReplaysTheStoredPrefix(t *testing.T) {
 	}
 }
 
-func TestInvalidSummariesAreRefusedWithNothingWritten(t *testing.T) {
-	srv := newSummaryServer(t, "Looks good, moving on.", "Still not a summary.")
+func TestInvalidMemoriesAreRefusedWithNothingWritten(t *testing.T) {
+	srv := newMemoryServer(t, "Looks good, moving on.", "Still not a memory.")
 	defer srv.close()
 	sess := compactionTestSession()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fix the index"}})
 	if _, err := c.Compact(context.Background(), sess); err == nil {
-		t.Fatal("two invalid summaries were accepted as a checkpoint")
+		t.Fatal("two invalid memories were accepted as a checkpoint")
 	}
-	if len(srv.bodies) != summaryAttempts {
-		t.Fatalf("want exactly %d attempts, got %d requests", summaryAttempts, len(srv.bodies))
+	if len(srv.bodies) != memoryAttempts {
+		t.Fatalf("want exactly %d attempts, got %d requests", memoryAttempts, len(srv.bodies))
 	}
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
-			t.Fatal("a failing summary was still written as the checkpoint")
+			t.Fatal("a failing memory was still written as the checkpoint")
 		}
 	}
 }
 
 func TestInBandCompactionRetriesAToolCallAndKeepsGoing(t *testing.T) {
-	srv := newSummaryServer(t, "TOOL:read", validTestSummary())
+	srv := newMemoryServer(t, "TOOL:read", validTestMemory())
 	defer srv.close()
 	sess := compactionTestSession()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fix the index"}})
@@ -320,17 +320,17 @@ func TestInBandCompactionRetriesAToolCallAndKeepsGoing(t *testing.T) {
 		t.Fatalf("want a failed attempt and a retry, got %d requests", len(srv.bodies))
 	}
 	for _, message := range sess.Messages {
-		if message.Compaction != nil && message.Compaction.Summary != validTestSummary() {
-			t.Errorf("the checkpoint is not the retried summary: %.80q", message.Compaction.Summary)
+		if message.Compaction != nil && message.Compaction.Memory != validTestMemory() {
+			t.Errorf("the checkpoint is not the retried memory: %.80q", message.Compaction.Memory)
 		}
 	}
 }
 
 func TestInBandCompactionIsRefusedWhenTheContextCannotCarryIt(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	// A history the live request already fills: the instruction and the
-	// summary's own output budget no longer fit beside it. There is no smaller
+	// memory's own output budget no longer fit beside it. There is no smaller
 	// request left to try, so the compaction fails honestly instead of faking a
 	// checkpoint from a conversation that cannot be sent. This is also the
 	// overflow trigger's shape.
@@ -347,13 +347,13 @@ func TestInBandCompactionIsRefusedWhenTheContextCannotCarryIt(t *testing.T) {
 	}
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
-			t.Fatal("a checkpoint was written without a summary behind it")
+			t.Fatal("a checkpoint was written without a memory behind it")
 		}
 	}
 }
 
 func TestCompactionWithoutALiveRequestIsAnError(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	sess := compactionTestSession()
 	c := &Compactor{
@@ -363,14 +363,14 @@ func TestCompactionWithoutALiveRequestIsAnError(t *testing.T) {
 	}
 	c.Settings.Keep.Tokens = 100
 	if _, err := c.Compact(context.Background(), sess); err == nil {
-		t.Fatal("a compaction with no request to summarise over succeeded")
+		t.Fatal("a compaction with no request to writeMemory over succeeded")
 	}
 	if len(srv.bodies) != 0 {
 		t.Fatal("a request went out with no live request behind it")
 	}
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
-			t.Fatal("a checkpoint was written without a summary behind it")
+			t.Fatal("a checkpoint was written without a memory behind it")
 		}
 	}
 }
@@ -379,7 +379,7 @@ func TestCompactionWithoutALiveRequestIsAnError(t *testing.T) {
 // turns after it: the budget blew on the giant unit and the tear fell between
 // whole turns. The rule is now structural, the last two exchanges, so the
 // outcome is the same here but deliberate: the two orphans genuinely are the
-// entire open past, and the giant turn is resolved work the summary carries.
+// entire open past, and the giant turn is resolved work the memory carries.
 func TestRecentKeepsTheLastTwoExchangesDeliberately(t *testing.T) {
 	messages := []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "first task"},

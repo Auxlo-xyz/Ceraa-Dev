@@ -17,12 +17,12 @@ import (
 // nothing errors - the agent simply never asks again. Every test here is a
 // claim that a fold cannot quietly lose an id.
 
-func checkpoint(summary string, ids ...string) sessionstore.Message {
+func checkpoint(memory string, ids ...string) sessionstore.Message {
 	return sessionstore.Message{
 		Role:    llm.RoleSystem,
 		Content: "<conversation-checkpoint>",
 		Compaction: &sessionstore.CompactionInfo{
-			Summary:    summary,
+			Memory:     memory,
 			Tier:       1,
 			Generation: "young",
 			Delivered:  ids,
@@ -30,8 +30,8 @@ func checkpoint(summary string, ids ...string) sessionstore.Message {
 	}
 }
 
-func oldCheckpoint(summary string, ids ...string) sessionstore.Message {
-	message := checkpoint(summary, ids...)
+func oldCheckpoint(memory string, ids ...string) sessionstore.Message {
+	message := checkpoint(memory, ids...)
 	message.Compaction.Generation = "old"
 	message.Compaction.Survived = 9
 	return message
@@ -53,9 +53,9 @@ func newestCheckpoint(t *testing.T, sess *sessionstore.Session) *sessionstore.Co
 func deliveredCompactor(t *testing.T, replies ...string) (*Compactor, func()) {
 	t.Helper()
 	if len(replies) == 0 {
-		replies = []string{validTestSummary()}
+		replies = []string{validTestMemory()}
 	}
-	srv := newSummaryServer(t, replies...)
+	srv := newMemoryServer(t, replies...)
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
 	return c, srv.close
@@ -86,8 +86,8 @@ func TestDeliveredIdsSurviveAFold(t *testing.T) {
 		t.Fatal("nothing was folded")
 	}
 	got := newestCheckpoint(t, sess)
-	if strings.Contains(got.Summary, "msg-01") {
-		t.Fatalf("the test did not fold: the checkpoint still carries raw messages: %.120q", got.Summary)
+	if strings.Contains(got.Memory, "msg-01") {
+		t.Fatalf("the test did not fold: the checkpoint still carries raw messages: %.120q", got.Memory)
 	}
 	want := []string{"id-api", "id-style"}
 	if len(got.Delivered) != len(want) {
@@ -201,8 +201,8 @@ func TestTierMergeCarriesDeliveredIdsOntoTheMergedBlock(t *testing.T) {
 			t.Errorf("merged delivered[%d] = %q, want %q (full %v)", i, got[i], id, got)
 		}
 	}
-	if strings.Contains(blocks[0].Compaction.Summary, "ancient work") {
-		t.Error("the consumed summaries did not feed the merge")
+	if strings.Contains(blocks[0].Compaction.Memory, "ancient work") {
+		t.Error("the consumed memories did not feed the merge")
 	}
 	if sess.Messages[1].Content != "recent task" {
 		t.Errorf("a message the merge did not consume moved: %+v", sess.Messages[1])
@@ -214,7 +214,7 @@ func TestTierMergeCarriesDeliveredIdsOntoTheMergedBlock(t *testing.T) {
 // compactions later" when mergeTier forgets them: the merged block is the only
 // copy, the fold forwards its empty set, and every later fold inherits empty.
 func TestDeliveredIdsSurviveAMergeAndTheFoldAfterIt(t *testing.T) {
-	c, closeServer := deliveredCompactor(t, validTestSummary(), validTestSummary())
+	c, closeServer := deliveredCompactor(t, validTestMemory(), validTestMemory())
 	defer closeServer()
 	c.Carry = func(_ *sessionstore.Session, previous []string) []string { return previous }
 	sess := &sessionstore.Session{ID: "merge-then-fold"}
@@ -291,7 +291,7 @@ func TestASessionWithNoDeliveredIdsIsUnaffected(t *testing.T) {
 // before this field decodes to an empty set and a fold over it does not fail.
 func TestAStoredCheckpointWithoutTheFieldStillCompacts(t *testing.T) {
 	stored := `{"id":"legacy","version":3,"messages":[` +
-		`{"role":"system","content":"<conversation-checkpoint>","compaction":{"summary":"prior work","seq":1,"tier":1,"generation":"young"}},` +
+		`{"role":"system","content":"<conversation-checkpoint>","compaction":{"memory":"prior work","seq":1,"tier":1,"generation":"young"}},` +
 		`{"role":"user","content":"keep going"},` +
 		`{"role":"user","content":"and again"},` +
 		`{"role":"user","content":"and again again"},` +

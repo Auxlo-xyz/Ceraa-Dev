@@ -6,24 +6,24 @@ import (
 	"testing"
 )
 
-// A fold was refused twice on 2026-10-12 with `the summary is missing the
-// "Handoff" section`, each time after paying for a ~210k-token summarisation.
+// A fold was refused twice on 2026-10-12 with `the memory is missing the
+// "Handoff" section`, each time after paying for a ~210k-token memory write.
 // These pin the prompt and the repair instruction that answer that.
 
 func TestTheTemplateSaysEveryHeadingIsRequired(t *testing.T) {
-	if !strings.Contains(summaryTemplate, "Every heading below is required") {
-		t.Error("the template does not state that the headings are required, so a summariser that drops one is not told it failed")
+	if !strings.Contains(memoryTemplate, "Every heading below is required") {
+		t.Error("the template does not state that the headings are required, so a memory writer that drops one is not told it failed")
 	}
-	if !strings.Contains(summaryTemplate, "rejected whole") {
-		t.Error("the template does not say what happens to a summary that misses a heading")
+	if !strings.Contains(memoryTemplate, "rejected whole") {
+		t.Error("the template does not say what happens to a memory that misses a heading")
 	}
 }
 
 // The preamble added to the template must not be read as a heading by
-// requiredSummaryHeadings, which scrapes "## " lines out of the template itself.
+// requiredMemoryHeadings, which scrapes "## " lines out of the template itself.
 // A sentence there would become a tenth required section that no model can fill.
 func TestTheTemplatePreambleAddsNoHeading(t *testing.T) {
-	for _, heading := range requiredSummaryHeadings() {
+	for _, heading := range requiredMemoryHeadings() {
 		if words := len(strings.Fields(heading)); words > 4 {
 			t.Errorf("required heading %q is %d words, which reads as prose scraped as a heading", heading, words)
 		}
@@ -34,9 +34,9 @@ func TestTheTemplatePreambleAddsNoHeading(t *testing.T) {
 // which of nine it got wrong is a second chance to get it wrong, and the
 // validator already knows.
 func TestTheRepairInstructionNamesTheHeadingThatWasMissing(t *testing.T) {
-	failure := summaryMissing("Handoff")
+	failure := memoryMissing("Handoff")
 	if failure == nil {
-		t.Fatal("the fixture is a valid summary, so this test proves nothing")
+		t.Fatal("the fixture is a valid memory, so this test proves nothing")
 	}
 	instruction := compactionInstruction(2, failure, "")
 	if !strings.Contains(instruction, `"Handoff"`) {
@@ -52,7 +52,7 @@ func TestTheRepairInstructionNamesTheHeadingThatWasMissing(t *testing.T) {
 func TestTheFirstAttemptCarriesNoRepairNote(t *testing.T) {
 	first := compactionInstruction(1, nil, "")
 	// Matched on the repair note's own opening, not on "rejected": the template
-	// legitimately uses that word to say what happens to a summary missing a
+	// legitimately uses that word to say what happens to a memory missing a
 	// heading, and grepping for it here would match the template, not the note.
 	if strings.Contains(first, "Your previous reply") {
 		t.Errorf("the first attempt is carrying a repair note: %q", first)
@@ -68,30 +68,30 @@ func TestTheRepairInstructionFallsBackWhenThereIsNoReason(t *testing.T) {
 	}
 }
 
-// summaryMissing builds a summary that satisfies every rule except one heading,
+// memoryMissing builds a memory that satisfies every rule except one heading,
 // so the error the repair instruction carries is the validator's own rather than
 // one written by hand. The section bodies are long enough to clear
-// minSummaryChars, so the heading is the only thing wrong with it.
-func summaryMissing(heading string) error {
+// minMemoryChars, so the heading is the only thing wrong with it.
+func memoryMissing(heading string) error {
 	var b strings.Builder
-	for _, h := range requiredSummaryHeadings() {
+	for _, h := range requiredMemoryHeadings() {
 		if strings.EqualFold(h, heading) {
 			continue
 		}
 		fmt.Fprintf(&b, "## %s\nSomething durable worth carrying forward in this section.\n\n", h)
 	}
-	return validateSummary(b.String(), "")
+	return validateMemory(b.String(), "")
 }
 
 // The template's shape is a contract. A heading added anywhere but the middle
 // moves the first or last, which is what this pins; a heading removed from the
 // middle leaves the edges alone and is caught by the exact-list test beside it.
 //
-// Adding a required heading does not invalidate summaries already on disk:
-// validateSummary runs only on the summariser's fresh reply, never on a stored
-// checkpoint, so an old nine-section summary keeps being read as one.
+// Adding a required heading does not invalidate memories already on disk:
+// validateMemory runs only on the memory writer's fresh reply, never on a stored
+// checkpoint, so an old nine-section memory keeps being read as one.
 func TestTheHeadingsAreUnchangedByHardening(t *testing.T) {
-	got := requiredSummaryHeadings()
+	got := requiredMemoryHeadings()
 	if len(got) != 10 {
 		t.Fatalf("the template now yields %d headings, want 10: %v", len(got), got)
 	}

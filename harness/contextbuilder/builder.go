@@ -105,8 +105,8 @@ func pointerizeEpochBoundary(messages []sessionstore.Message) int {
 // session's newest checkpoint with pointers to themselves.
 //
 // Past the boundary is the current epoch: those turns are too recent to have
-// been summarized, and their results render whole so the model still has what
-// it just read. Behind it the summary carries what the range taught, or a
+// already folded into memory, and their results render whole so the model still has what
+// it just read. Behind it the memory carries what the range taught, or a
 // re-read is one tool call away. Either way re-sending the bodies on every
 // request is paying rent on a house already owned.
 //
@@ -186,7 +186,7 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 			req.Messages = append(req.Messages, llm.Item{
 				Kind: "text",
 				Role: llm.RoleUser,
-				Text: fmt.Sprintf("<conversation-checkpoint>\n<summary>%s</summary>\n</conversation-checkpoint>", m.Compaction.Summary),
+				Text: fmt.Sprintf("<conversation-checkpoint>\n<memory>%s</memory>\n</conversation-checkpoint>", m.Compaction.Memory),
 			})
 			continue
 		}
@@ -327,7 +327,7 @@ func estimateStored(m sessionstore.Message, replayReasoning bool) int {
 		n += EstimateTokens(call.Args) + EstimateTokens(call.Name) + 10
 	}
 	if m.Compaction != nil {
-		n += EstimateTokens(m.Compaction.Summary) + EstimateTokens(m.Compaction.Recent)
+		n += EstimateTokens(m.Compaction.Memory) + EstimateTokens(m.Compaction.Recent)
 	}
 	return n + 10
 }
@@ -496,15 +496,15 @@ func EstimateMessagesFor(items []llm.Item, replayReasoning bool) int {
 	return total
 }
 
-// Compact summarizes a slice of messages into a single summary item,
+// Compact folds a slice of messages into a single memory item,
 // reducing context when near the token limit.
-func Compact(items []llm.Item, summary string) []llm.Item {
-	summaryItem := llm.Item{
+func Compact(items []llm.Item, memory string) []llm.Item {
+	memoryItem := llm.Item{
 		Kind: "text",
 		Role: llm.RoleSystem,
-		Text: fmt.Sprintf("Earlier conversation summary:\n%s", Truncate(summary, 1000)),
+		Text: fmt.Sprintf("Earlier conversation memory:\n%s", Truncate(memory, 1000)),
 	}
-	return append([]llm.Item{summaryItem}, items[len(items)-5:]...)
+	return append([]llm.Item{memoryItem}, items[len(items)-5:]...)
 }
 
 // FormatMessagesIntoPrompt joins message texts with role labels.

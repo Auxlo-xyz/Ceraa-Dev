@@ -10,10 +10,10 @@ import (
 )
 
 // The memory matcher's corpus loader. MatchMemories scores a query against
-// every archived entry's summary across all sessions. The built index is
+// every archived entry's memory across all sessions. The built index is
 // cached per sessions dir and invalidated on the archive documents' mtimes,
 // so a steady conversation pays only the query, sub-millisecond work, with
-// a rebuild, tens of milliseconds over a few megabytes of summaries, only
+// a rebuild, tens of milliseconds over a few megabytes of memories, only
 // when an archive actually changed.
 
 type memoryCacheEntry struct {
@@ -46,7 +46,7 @@ func memoryStamps(dir string) (map[string]time.Time, []string) {
 	return stamps, ids
 }
 
-// MatchMemories scores the query against every archived summary. Nil when
+// MatchMemories scores the query against every archived memory. Nil when
 // the session store keeps no archives (docs disabled, nothing compacted).
 func MatchMemories(dir, query string) []config.MemoryMatch {
 	stamps, ids := memoryStamps(dir)
@@ -72,14 +72,14 @@ func MatchMemories(dir, query string) []config.MemoryMatch {
 			continue
 		}
 		for _, entry := range af.Entries {
-			if strings.TrimSpace(entry.Summary) == "" {
+			if strings.TrimSpace(entry.Memory) == "" {
 				continue
 			}
 			docs = append(docs, config.MemoryDoc{
 				SessionID: id,
 				Seq:       entry.Seq,
 				At:        entry.At,
-				Summary:   entry.Summary,
+				Memory:    entry.Memory,
 			})
 		}
 	}
