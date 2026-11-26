@@ -1233,6 +1233,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			toolByCall[item.call.ID] = item.tool.Name()
 		}
 		timeout := time.NewTimer(toolTurnWait(prepared))
+	waitResults:
 		for len(pending) > 0 {
 			select {
 			case result := <-r.opMgr.Results():
@@ -1306,6 +1307,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunCanceled, ctx.Err())
 			case <-timeout.C:
+				// A timeout is not the end of the run. The calls are marked
+				// unknown, the batch ends, and the results the model reads on
+				// the next request carry the timeout error, so it decides
+				// whether to retry or move on. Ending the run here used to
+				// drop the conversation mid-task instead of notifying it.
 				r.opMgr.CancelAll()
 				for id := range pending {
 					results[id] = "Error: operation outcome is unknown after timeout"
@@ -1313,11 +1319,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 					}
 				}
-				r.appendResults(sess, calls, results)
-				if saveErr := r.store.Save(sess); saveErr != nil {
-					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
-				}
-				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, fmt.Errorf("tool execution timeout"))
+				break waitResults
 			}
 		}
 		if !timeout.Stop() {
