@@ -482,8 +482,9 @@ func DefaultRegistry() *Registry {
 
 	r.Register(&WebFetchTool{})
 	// The retired tool faces are dropped from the registry outright. The
-	// security and recon set moved to the Anomis CLI (default
-	// /workspace/Ceraa/anomis), the browser moved to the standalone ocellus CLI,
+	// security and recon set lives in the Anomis CLI and registers back here
+	// as plugin tools when the anomis serve companion is up (AnomisTools
+	// below), the browser moved to the standalone ocellus CLI,
 	// and todowrite's plan argument moved into update_goal.
 	// A recorded session that still calls one of those names fails fast with
 	// "unknown tool" instead of resolving against a dead shape.
@@ -506,6 +507,13 @@ func DefaultRegistry() *Registry {
 		apiKey = os.Getenv("OPENAI_API_KEY")
 	}
 	r.Register(NewWebSearchTool(apiKey, provider))
+
+	// The security and recon set as plugin tools: registered only when the
+	// anomis serve companion spawns and handshakes, so a box without it
+	// keeps the bash route and a box with it gets typed tool calls.
+	for _, t := range AnomisTools() {
+		r.Register(t)
+	}
 
 	return r
 }
