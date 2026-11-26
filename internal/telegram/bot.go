@@ -1187,6 +1187,25 @@ func Run() error {
 				// Download largest photo via getFile -> attach to harness
 				fileID := u.Message.Photo[len(u.Message.Photo)-1].FileID
 				if path, err := downloadTelegramFile(token, fileID, 0, ""); err == nil {
+					// A pending question takes the photo too. The typed-answer
+					// path above only reads u.Message.Text, which a photo message
+					// never carries, so an answer sent as a photo used to fall
+					// through to the prompt path and the run kept waiting on the
+					// question. The answer carries the caption and the saved path,
+					// so the resumed run can read the file it was asked about.
+					if requestID, waiting := defaultState.takeAnswer(u.Message.Chat.ID); waiting {
+						answer := strings.TrimSpace(u.Message.Caption)
+						if answer == "" {
+							answer = "The user sent a photo as the answer."
+						}
+						answer += "\n[photo attached: saved at " + path + ", read the file to see it]"
+						if question.Default.Answer(currentSessionID(u.Message.Chat.ID), requestID, answer) {
+							send(token, u.Message.Chat.ID, "\u2705 Answered with the photo")
+						} else {
+							send(token, u.Message.Chat.ID, "That question already expired.")
+						}
+						continue
+					}
 					defaultState.noteUpload(u.Message.Chat.ID, "photo", path, "")
 					// A photo is a prompt, not a file waiting for one. The caption
 					// is the instruction when there is one; without it the run is
