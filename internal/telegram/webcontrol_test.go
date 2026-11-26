@@ -345,7 +345,7 @@ func TestManualCompactionPersistsTheSummaryItPaidFor(t *testing.T) {
 	}
 	summaries := 0
 	for _, message := range sess.Messages {
-		if message.Compaction != nil && strings.Contains(message.Compaction.Summary, "CHECKPOINT SUMMARY") {
+		if message.Compaction != nil && strings.Contains(message.Compaction.Memory, "CHECKPOINT SUMMARY") {
 			summaries++
 		}
 	}
