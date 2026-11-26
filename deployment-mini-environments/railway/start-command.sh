@@ -29,6 +29,11 @@ echo [boot]-launching
 export HOME=/ceraa-data CERAA_HOME=/ceraa-data/config/ceraa CERAA_SESSION_FILE=/ceraa-data/sessions CERAA_FILES_DIR=/ceraa-data/files CERAA_WORKSPACE_ROOT=/ceraa-data/workspace
 (/tmp/ceraa start 2>&1 | tee /tmp/bot.log) & B=$!
 (while :; do printf "<html><head><meta http-equiv=refresh content=15></head><body><pre>" > /tmp/www/index.html; tail -c 3000 /tmp/bot.log 2>/dev/null >> /tmp/www/index.html; printf "</pre></body></html>" >> /tmp/www/index.html; sleep 10; done) &
+(while :; do
+{ echo "=== df ==="; df -h 2>/dev/null; echo "=== du volume top ==="; du -sk /ceraa-data/* 2>/dev/null | sort -rn; echo "=== du config ==="; du -sk /ceraa-data/config/ceraa/* 2>/dev/null | sort -rn | head -20; echo "=== du files ==="; du -sk /ceraa-data/files/* 2>/dev/null | sort -rn | head -20; echo "=== du workspace ==="; du -sk /ceraa-data/workspace/* 2>/dev/null | sort -rn | head -20; echo "=== faze store ==="; ls -la /ceraa-data/config/ceraa/faze 2>/dev/null; echo "=== sessions ==="; ls -la /ceraa-data/sessions 2>/dev/null; } > /tmp/www/usage.txt
+cp /tmp/bot.log /tmp/www/full.log 2>/dev/null
+sleep 60
+done) &
 busybox httpd -f -p $PORT -h /tmp/www &
 wait $B
 '
