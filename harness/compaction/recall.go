@@ -46,13 +46,13 @@ func ReadArchive(dir, sessionID string) (ArchiveFile, bool, error) {
 	return archive, true, nil
 }
 
-// SearchArchive finds pattern in a session's retained compactions: summaries
+// SearchArchive finds pattern in a session's retained compactions: memories
 // and discarded messages, newest entry first. Each hit names its entry number
 // for OpenArchive and carries the matching lines with their roles. Entries and
 // hits are both capped.
 //
 // The archive was written redacted, so reading it is no more exposing than
-// reading the session it summarises. What it is not is current: an entry is a
+// reading the session it came from. What it is not is current: an entry is a
 // photograph of a conversation as it was, and the repo may have moved since.
 // archiveGuide names the sessions that do have archives when this one has
 // none of its own. A fresh session searching its own history dead-ends on
@@ -93,11 +93,11 @@ func SearchArchive(dir, sessionID, pattern string) (string, error) {
 	full := false
 	for e := len(archive.Entries) - 1; e >= 0 && !full; e-- {
 		entry := archive.Entries[e]
-		for _, line := range strings.Split(entry.Summary, "\n") {
+		for _, line := range strings.Split(entry.Memory, "\n") {
 			if !expr.MatchString(line) {
 				continue
 			}
-			fmt.Fprintf(&b, "entry %d (summary, seq %d, %s): %s\n", e, entry.Seq, entry.At.Format(time.DateOnly), truncateRecallLine(line))
+			fmt.Fprintf(&b, "entry %d (memory, seq %d, %s): %s\n", e, entry.Seq, entry.At.Format(time.DateOnly), truncateRecallLine(line))
 			hits++
 			if hits >= recallHits {
 				full = true
@@ -133,7 +133,7 @@ func SearchArchive(dir, sessionID, pattern string) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-// OpenArchive renders one retained entry whole: its summary, then its
+// OpenArchive renders one retained entry whole: its memory, then its
 // discarded messages oldest first, capped. Entry numbers count from zero at
 // the oldest retained, and search results name the number to open. An entry
 // whose head was dropped for size says so instead of showing a partial head
@@ -151,9 +151,9 @@ func OpenArchive(dir, sessionID string, entry int) (string, error) {
 	}
 	e := archive.Entries[entry]
 	var b strings.Builder
-	fmt.Fprintf(&b, "entry %d (seq %d, %s):\n%s\n", entry, e.Seq, e.At.Format(time.DateOnly), e.Summary)
+	fmt.Fprintf(&b, "entry %d (seq %d, %s):\n%s\n", entry, e.Seq, e.At.Format(time.DateOnly), e.Memory)
 	if e.Truncated {
-		b.WriteString("[the discarded head was dropped for size; the summary above is the whole record]")
+		b.WriteString("[the discarded head was dropped for size; the memory above is the whole record]")
 		return b.String(), nil
 	}
 	for _, m := range e.Discarded {
@@ -307,11 +307,11 @@ func SearchAllArchives(dir, pattern string) (string, error) {
 		for e := len(archive.Entries) - 1; e >= 0 && !full; e-- {
 			entry := archive.Entries[e]
 			day := archiveDay(entry.At)
-			for _, line := range strings.Split(entry.Summary, "\n") {
+			for _, line := range strings.Split(entry.Memory, "\n") {
 				if !expr.MatchString(line) {
 					continue
 				}
-				fmt.Fprintf(&b, "%s entry %d (summary, seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
+				fmt.Fprintf(&b, "%s entry %d (memory, seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
 				hits++
 				if hits >= recallHits {
 					full = true

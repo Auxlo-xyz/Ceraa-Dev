@@ -15,15 +15,15 @@ import (
 
 // Constants from soraacode agent/core/src/session/compaction.ts
 const (
-	DefaultBuffer       = 20000
-	DefaultKeepTokens   = 8000
-	SummaryOutputTokens = 8192
-	// SummaryRollOutputTokens lifts the summary budget when the fold's own
+	DefaultBuffer      = 20000
+	DefaultKeepTokens  = 8000
+	MemoryOutputTokens = 8192
+	// MemoryRollOutputTokens lifts the memory budget when the fold's own
 	// request dissolves a standing checkpoint chain: the reply must cover the
 	// fold range AND the content of every checkpoint it is about to remove,
 	// and the first live roll failed validation after truncation at 4,096
 	// tokens cut the template's final section out of the reply.
-	SummaryRollOutputTokens = 8192
+	MemoryRollOutputTokens = 8192
 	// MaxTotalTokens is the fallback budget when no model-specific limit has been
 	// supplied. It is the shared conservative default, not a per-model figure: a
 	// real limit arrives from the catalog via the runner, and DefaultContextLimit
@@ -39,7 +39,7 @@ const (
 	ReserveContextTokens = 16000
 
 	// MaxCompactAtPercent caps the override below. A trigger that fires at or past
-	// the window cannot admit the summary it was meant to make room for, so a
+	// the window cannot admit the memory it was meant to make room for, so a
 	// configured value above this is clamped rather than obeyed.
 	MaxCompactAtPercent = 90
 
@@ -54,7 +54,7 @@ const (
 	// view, and that is the larger of the two.
 	//
 	// 85 leaves room for the fold to run: on a 200k window it fires at 170k, so
-	// 30k remains, and the summariser needs its instruction plus a 4k summary. The
+	// 30k remains, and the memory writer needs its instruction plus a 4k output. The
 	// old objection to a late trigger was that it starved the fold, and that is
 	// false at this figure. MaxCompactAtPercent is where it would become true.
 	CompactAtWindowPercent = 85
@@ -73,7 +73,7 @@ type Settings struct {
 	// guessed at in a source edit. Compacting later means fewer rewrites of the
 	// front of the history, and those rewrites are what kill the provider's cached
 	// prefix. Compacting later also means a bigger history when the fold runs,
-	// which is what the summariser's fit check measures. Both sides of that
+	// which is what the memory writer's fit check measures. Both sides of that
 	// tradeoff are only visible in production traffic, so the knob has to be
 	// reachable without a rebuild.
 	CompactAtPercent int `json:"compact_at_percent,omitempty"`
@@ -113,7 +113,7 @@ func estimateMessage(m sessionstore.Message, replayReasoning bool) int {
 		n += EstimateTokens(call.Args) + EstimateTokens(call.Name) + 10
 	}
 	if m.Compaction != nil {
-		n += EstimateTokens(m.Compaction.Summary) + EstimateTokens(m.Compaction.Recent)
+		n += EstimateTokens(m.Compaction.Memory) + EstimateTokens(m.Compaction.Recent)
 	}
 	return n + 10 // overhead
 }
@@ -238,7 +238,7 @@ func selectMessageUnits(messages []sessionstore.Message, keepTokens int, replayR
 
 	// Structure first: the open exchange and the one before it. A token budget
 	// can only say "this much"; it cannot say "this matters". Two exchanges
-	// back the transcript is either resolved, in which case the summary carries
+	// back the transcript is either resolved, in which case the memory carries
 	// it, or still open, in which case the handoff carries it.
 	first := len(units) - maxRecentExchanges
 	if first < 0 {
@@ -267,7 +267,7 @@ func tailTokens(units []messageUnit) int {
 const maxRecentExchanges = 2
 
 // FoldKeepRecentPercent is the share of the history that folding never touches.
-// The newest forty percent of messages stay verbatim, so a compaction summarizes
+// The newest forty percent of messages stay verbatim, so a compaction folds
 // only the oldest sixty percent. The structural tail from selectMessageUnits (the
 // open exchange and the one before it) is also kept, and the fold is the part of
 // the head that is older than both guards.
@@ -280,8 +280,8 @@ const maxFoldLedgerEntries = 8
 
 // FoldEntry records one bounded fold: which pre compact range it covered and when.
 // Future compactions start after the latest checkpoint, so they extend this ledger
-// rather than re summarizing a range it already covers. Merge means carrying the
-// prior summary forward through the live request, not re folding its messages.
+// rather than re-folding a range it already covers. Merge means carrying the
+// prior memory forward through the live request, not re folding its messages.
 type FoldEntry struct {
 	ID    string    `json:"id"`
 	Start int       `json:"start"`
@@ -296,7 +296,7 @@ type FoldEntry struct {
 // Tier distillation mirrors billion-context's acp-kernel: folds land at tier
 // 1, survivors promote to old, and old blocks of one tier merge into a single
 // block of the next. Ancient history keeps shrinking instead of stacking.
-// There is deliberately no age-based deletion: a merged summary still carries
+// There is deliberately no age-based deletion: a merged memory still carries
 // its span, while a deleted one carries nothing.
 //
 // One adaptation is forced: there, the model executes merges by calling
@@ -308,7 +308,7 @@ const TiersEnabled = true
 const Tier2Trigger = 1000
 const Tier3Trigger = 2000
 const TierPromotionThreshold = 5
-const MergeMaxSummaryLength = 20000
+const MergeMaxMemoryLength = 20000
 const MergeMinOldGenBlocks = 2
 
 func flattenMessages(units []messageUnit) []sessionstore.Message {
@@ -329,7 +329,7 @@ func (c *Compactor) FoldLedger() []FoldEntry {
 }
 
 // recordFold appends one ledger entry. Callers record only after a validated
-// summary has been written, so the ledger never names a range that was not
+// memory has been written, so the ledger never names a range that was not
 // folded.
 //
 // It returns nothing. It used to return the entry because the caller needed its
@@ -411,7 +411,7 @@ func firstUserIndex(messages []sessionstore.Message) int {
 // already excludes the structural tail, so the fold is the overlap: the part of
 // the head that is also older than the age guard. What is left over (the middle)
 // stays in place beside the recent tail. An empty fold means there is nothing
-// old enough to summarize, which is how the newest messages survive.
+// old enough to fold into a memory, which is how the newest messages survive.
 func splitFoldRange(head []sessionstore.Message, totalCandidates int) (fold, rest []sessionstore.Message) {
 	if len(head) == 0 || totalCandidates <= 0 {
 		return nil, head
@@ -452,7 +452,7 @@ func splitFoldRange(head []sessionstore.Message, totalCandidates int) (fold, res
 //
 // head[:n] is folded and head[n:] stays. The cut is unsafe when the first
 // message that stays is a tool result whose call was declared by a turn that
-// is being folded: the calls go into the summary and the results stay behind,
+// is being folded: the calls go into the memory and the results stay behind,
 // which is exactly the shape the Messages API rejects. The cut is pulled back
 // to the turn that declared the call, so the whole exchange stays together.
 //
@@ -487,7 +487,7 @@ func snapToExchangeEnd(head []sessionstore.Message, n int) int {
 	return n
 }
 
-// Summary template from soraacode.
+// Memory template from soraacode.
 //
 // In-flight & Blocked and Errors & Fixes are ours. The template had nowhere to
 // say that work was still running, paused or held up, or that something had
@@ -496,10 +496,10 @@ func snapToExchangeEnd(head []sessionstore.Message, n int) int {
 // that was finished from one that was abandoned half-way with a failing build.
 // opencode answers this with a Work State of Completed, Active and Blocked;
 // Hermes with Blocked and Errors & Fixes. Both shapes carry it here.
-const summaryTemplate = `Every heading below is required. Reproduce each one exactly as written, in this order, each on its own line. Do not renumber, rename, reword, merge, drop or reorder a heading, and do not add one that is not listed. A summary that misses a heading is rejected whole and the transcript is summarised again.
+const memoryTemplate = `Every heading below is required. Reproduce each one exactly as written, in this order, each on its own line. Do not renumber, rename, reword, merge, drop or reorder a heading, and do not add one that is not listed. A memory that misses a heading is rejected whole and the memory is written again.
 
 ## Objective
-Summarize the main goal and current task.
+Record the main goal and current task.
 ## Progress
 What has been completed so far (terse bullets).
 ## In-flight & Blocked
@@ -521,19 +521,19 @@ Patterns to preserve.
 
 Rules: keep every heading above verbatim and in that order, terse bullets, never mention compaction, no preamble. Keep by value: the user's words closest to verbatim, then lasting effects and failures, then findings, tool steps last. Copy names, numbers, ids, paths and errors exactly. Never make anything look further along than it was.`
 
-// summaryBoundaryRules is what stops a summariser from doing the work instead.
+// memoryBoundaryRules is what stops the model from doing the work instead.
 //
 // The instruction asks a model that has been working to stop working, and a
 // model with nothing in front of it but a transcript is the one case where
 // that costs a turn rather than a mistaken edit.
-const summaryBoundaryRules = `Reply with the summary and nothing else: do not call a tool, do not continue the work, do not invent a result.`
+const memoryBoundaryRules = `Reply with the memory and nothing else: do not call a tool, do not continue the work, do not invent a result.`
 
-// lockedHeading is the extra summary section a goal-locked compaction
+// lockedHeading is the extra memory section a goal-locked compaction
 // requires, inserted between the template's Decisions heading and the one that
 // follows it.
 const lockedHeading = "Decisions & Invariants (with Rejected Alternatives)"
 
-// lockedContext loads the active goal's architecture lock for the summary
+// lockedContext loads the active goal's architecture lock for the memory
 // instruction: the goal's invariants and decisions with their rejected
 // alternatives, rendered one line per item. Empty when no goal directory is
 // wired, no goal exists, the goal is not active, or it locks nothing. A read
@@ -560,8 +560,8 @@ func (c *Compactor) lockedContext() string {
 	return value.RenderLocked()
 }
 
-// lockedClause is the appendix a goal-locked compaction adds to the summary
-// instruction. It both carries the lock into the summary and licenses the one
+// lockedClause is the appendix a goal-locked compaction adds to the memory
+// instruction. It both carries the lock into the memory and licenses the one
 // extra heading, which the template otherwise forbids adding.
 func lockedClause(locked string) string {
 	return "The active goal locks the architecture below. It is settled: never re-litigate, reverse, renegotiate or quietly drop any of it. Add one extra heading exactly as written, immediately after the \"## Decisions\" heading, and copy every line under it verbatim from the block. This heading is the one exception to the no-extra-headings rule.\n\n## " + lockedHeading + "\n\n" + locked
@@ -576,7 +576,7 @@ func lockedClause(locked string) string {
 //
 // It is a user turn and never a session message. Appending it to the session,
 // the way the runner's final-answer nudge does, would leave a permanent
-// "summarise now" as the last thing the model reads on every subsequent
+// "write a memory now" as the last thing the model reads on every subsequent
 // request.
 // prevErr is why the previous reply was rejected, or nil on the first attempt.
 // Passing it costs nothing and saves a guess: the validator already names the
@@ -585,8 +585,8 @@ func lockedClause(locked string) string {
 func compactionInstruction(attempt int, prevErr error, locked string) string {
 	instruction := strings.Join([]string{
 		"Record what you need to remember from everything above. You will continue this same work with only this note and the recent tail; write it as yourself, to yourself. If the conversation holds a prior checkpoint, carry its unresolved items forward: anything omitted is permanently lost.",
-		summaryTemplate,
-		summaryBoundaryRules,
+		memoryTemplate,
+		memoryBoundaryRules,
 	}, "\n\n")
 	if locked != "" {
 		instruction += "\n\n" + lockedClause(locked)
@@ -594,7 +594,7 @@ func compactionInstruction(attempt int, prevErr error, locked string) string {
 	if attempt > 1 {
 		instruction += "\n\nYour previous reply was rejected and thrown away. " +
 			repairReason(prevErr) +
-			" Reply with only the summary, reproducing every heading above exactly as written and in that order."
+			" Reply with only the memory, reproducing every heading above exactly as written and in that order."
 	}
 	return instruction
 }
@@ -609,12 +609,12 @@ func repairReason(prevErr error) string {
 	return "The reason was: " + prevErr.Error() + ". "
 }
 
-// requiredSummaryHeadings reads the template's own headings rather than
+// requiredMemoryHeadings reads the template's own headings rather than
 // restating them, so a section added to the template becomes required on its
 // own. A second list is the kind that goes stale quietly.
-func requiredSummaryHeadings() []string {
+func requiredMemoryHeadings() []string {
 	var headings []string
-	for _, line := range strings.Split(summaryTemplate, "\n") {
+	for _, line := range strings.Split(memoryTemplate, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "## ") {
 			headings = append(headings, strings.TrimSpace(strings.TrimPrefix(trimmed, "## ")))
@@ -623,31 +623,31 @@ func requiredSummaryHeadings() []string {
 	return headings
 }
 
-// minSummaryChars is a floor, not a quality bar. It rejects the refusal and the
-// one-line stub, both of which are shorter than any summary that carries every
+// minMemoryChars is a floor, not a quality bar. It rejects the refusal and the
+// one-line stub, both of which are shorter than any memory that carries every
 // section at all.
-const minSummaryChars = 200
+const minMemoryChars = 200
 
-// validateSummary checks that a reply is a checkpoint.
+// validateMemory checks that a reply is a checkpoint.
 //
 // The rule it replaces was "not empty", so a refusal, or a single line, was
-// written as the summary of everything thrown away and the session continued on
+// written as the memory of everything thrown away and the session continued on
 // it. Every heading must appear, in the template's order, and carry a body.
 //
-// What it cannot check is truth: a summary that claims nothing is in flight
+// What it cannot check is truth: a memory that claims nothing is in flight
 // while a failing build sits in the transcript passes every check here. The
 // section exists to make that visible to the reader, not to prove it.
-func validateSummary(text string, locked string) error {
+func validateMemory(text string, locked string) error {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return fmt.Errorf("the summariser returned nothing")
+		return fmt.Errorf("the memory writer returned nothing")
 	}
-	if length := len([]rune(trimmed)); length < minSummaryChars {
-		return fmt.Errorf("the summary is %d chars, want at least %d", length, minSummaryChars)
+	if length := len([]rune(trimmed)); length < minMemoryChars {
+		return fmt.Errorf("the memory is %d chars, want at least %d", length, minMemoryChars)
 	}
 	// The goal lock adds one required heading directly after Decisions, the
-	// same place the instruction tells the summariser to put it.
-	headings := requiredSummaryHeadings()
+	// same place the instruction tells the model to put it.
+	headings := requiredMemoryHeadings()
 	if locked != "" {
 		expanded := make([]string, 0, len(headings)+1)
 		for _, heading := range headings {
@@ -661,22 +661,22 @@ func validateSummary(text string, locked string) error {
 	lines := strings.Split(trimmed, "\n")
 	position := 0
 	for _, heading := range headings {
-		index := indexOfSummaryHeading(lines, heading, position)
+		index := indexOfMemoryHeading(lines, heading, position)
 		if index < 0 {
-			return fmt.Errorf("the summary is missing the %q section", heading)
+			return fmt.Errorf("the memory is missing the %q section", heading)
 		}
-		if summarySectionBody(lines, index) == "" {
-			return fmt.Errorf("the summary has an empty %q section", heading)
+		if memorySectionBody(lines, index) == "" {
+			return fmt.Errorf("the memory has an empty %q section", heading)
 		}
 		position = index + 1
 	}
 	return nil
 }
 
-// indexOfSummaryHeading finds "## heading" at or after from. The order is part
-// of the check: a summary that answered the sections out of order is a reply
+// indexOfMemoryHeading finds "## heading" at or after from. The order is part
+// of the check: a memory that answered the sections out of order is a reply
 // that was not reading the template.
-func indexOfSummaryHeading(lines []string, heading string, from int) int {
+func indexOfMemoryHeading(lines []string, heading string, from int) int {
 	want := "## " + heading
 	for i := from; i < len(lines); i++ {
 		if strings.EqualFold(strings.TrimSpace(lines[i]), want) {
@@ -686,7 +686,7 @@ func indexOfSummaryHeading(lines []string, heading string, from int) int {
 	return -1
 }
 
-func summarySectionBody(lines []string, from int) string {
+func memorySectionBody(lines []string, from int) string {
 	var body strings.Builder
 	for i := from + 1; i < len(lines); i++ {
 		if strings.HasPrefix(strings.TrimSpace(lines[i]), "## ") {
@@ -697,7 +697,7 @@ func summarySectionBody(lines []string, from int) string {
 	return strings.TrimSpace(body.String())
 }
 
-// Compactor performs LLM-based summarization.
+// Compactor performs LLM-based memory writing.
 type Compactor struct {
 	LLM              llm.ProviderConfig
 	Settings         Settings
@@ -709,7 +709,7 @@ type Compactor struct {
 
 	// GoalDir is the goal store directory the coordinator's goal tools write
 	// through (the sessions directory). When set, compaction pins the active
-	// goal's locked decisions and invariants into the summary it asks for and
+	// goal's locked decisions and invariants into the memory it asks for and
 	// validates, so a settled architecture choice survives the fold instead of
 	// being re-litigated on the other side of it. Empty keeps compaction
 	// goal-free, which is every deployment that never sets it.
@@ -717,7 +717,7 @@ type Compactor struct {
 
 	// LastOutcome names why the most recent Compact returned false. Four separate
 	// returns were the same (false, nil), so a caller could not tell a cooldown
-	// from a fold that produced no summary, and the status handler had no branch
+	// from a fold that produced no memory, and the status handler had no branch
 	// for either and said nothing.
 	//
 	// A side channel on the compactor rather than a wider return type, because the
@@ -726,15 +726,15 @@ type Compactor struct {
 	LastOutcome FoldOutcome
 
 	// Logf receives one line per fold: the outcome, the error, the messages
-	// before and after, the summary length and the prompt tokens spent.
+	// before and after, the memory length and the prompt tokens spent.
 	//
 	// Optional, and nil means silent, so a caller with nowhere to log is
 	// unaffected. It exists because a fold that spends tens of thousands of input
-	// tokens and leaves no summary is otherwise indistinguishable from no fold at
+	// tokens and leaves no memory is otherwise indistinguishable from no fold at
 	// all, which is what a 28-second compaction leaving no trace turned out to be.
 	Logf func(format string, args ...any)
 
-	// replayReasoning is whether the transport that will carry a summary request
+	// replayReasoning is whether the transport that will carry a memory request
 	// sends stored reasoning back, and replayReasoningSet records that the owner
 	// has said. Unset means true, so a compactor nobody configured keeps
 	// measuring the whole conversation.
@@ -748,13 +748,13 @@ type Compactor struct {
 	ArchiveDir string
 	// Learn, if set, is asked to mine the discarded head for durable preferences
 	// immediately after the head is archived. It receives the raw discarded
-	// messages and the summary that was produced from them, never the compacted
-	// checkpoint, because the summary is not raw enough to mine.
+	// messages and the memory that was produced from them, never the compacted
+	// checkpoint, because the memory is not raw enough to mine.
 	//
 	// It is optional and runs off the hot path: compaction is the only trigger,
 	// so the cost per turn is zero. A hook that fails must not fail the turnover;
 	// the implementation logs and returns.
-	Learn func(ctx context.Context, sessionID string, discarded []sessionstore.Message, summary string)
+	Learn func(ctx context.Context, sessionID string, discarded []sessionstore.Message, memory string)
 
 	// Carry reports the sidekick/memory ids that should survive this checkpoint.
 	// Optional; nil carries nothing, which is correct for every caller with no sidekick.
@@ -774,7 +774,7 @@ type Compactor struct {
 	// LiveRequest, when set, returns the request the running agent would send
 	// for this session: the same system prompt, the same pinned context, the
 	// whole history and the tool catalogue. An in-band compaction appends its
-	// instruction to that and lets the agent summarise itself.
+	// instruction to that and lets the agent writeMemory itself.
 	//
 	// It wins on two things at once. The prefix is byte-identical to the turn
 	// that just ran, so the whole conversation is a cache read rather than a
@@ -785,7 +785,7 @@ type Compactor struct {
 	// guessing at it.
 	//
 	// Nil disables it, and every caller that has a runner sets it. The cold
-	// summariser remains for the overflow trigger, which runs with a history the
+	// memory writer remains for the overflow trigger, which runs with a history the
 	// provider would refuse, and for a cold prompt is smaller than the
 	// conversation it stands for.
 	LiveRequest func(context.Context, *sessionstore.Session) llm.StreamRequest
@@ -839,28 +839,28 @@ func growthSinceCheckpoint(sess *sessionstore.Session, replayReasoning bool) int
 	return total
 }
 
-// summaryAttempts is how many in-band summarisation requests one compaction
+// memoryAttempts is how many in-band memory write requests one compaction
 // makes before falling back. Two, because the first failure is usually format
 // rather than refusal and a re-ask is cheaper than the cold path, and because
 // the request is a cache read the model has just paid to have open.
-const summaryAttempts = 2
+const memoryAttempts = 2
 
-// summaryCooldown stops a summariser that keeps failing from being asked again
+// memoryCooldown stops a memory writer that keeps failing from being asked again
 // on every turn.
 //
-// Without it, a model that never produces a valid summary leaves the session
+// Without it, a model that never produces a valid memory leaves the session
 // over the trigger forever, so each subsequent turn pays for compaction again
 // and the only thing compaction buys it is the bill. The forced path - the
 // Mini App's button - never waits, because an operator pressing it is entitled
 // to the answer.
-var summaryCooldown = 5 * time.Minute
+var memoryCooldown = 5 * time.Minute
 
 // New creates a compactor with default settings.
 //
 // The transport's answer is read here rather than pushed in by each caller,
 // because every caller would have to remember and the failure is silent: a
 // compactor that measures reasoning the transport drops folds history early, and
-// early folds cost a summarisation request every time they fire.
+// early folds cost a memory request every time they fire.
 func New(cfg llm.ProviderConfig) *Compactor {
 	c := &Compactor{LLM: cfg, Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MaxOutputTokens: 20000}
 	c.ReplaysReasoning(!llm.UsesCodexNative(cfg.BaseURL))
@@ -896,10 +896,10 @@ func (c *Compactor) outputReserve() int {
 //
 // The percentage is Settings.CompactAtPercent when set, clamped to
 // MaxCompactAtPercent. The clamp is not a policy about how early to compact; it
-// is arithmetic. A trigger at or past the window leaves no room for the summary,
-// so summariseInBand refuses and the turn fails on the very compaction meant to
+// is arithmetic. A trigger at or past the window leaves no room for the memory,
+// so writeMemoryInBand refuses and the turn fails on the very compaction meant to
 // save it. At 90% of a 200k window, 20k of headroom remains, which is the
-// reserve and the summary together and nothing spare.
+// reserve and the memory together and nothing spare.
 func (c *Compactor) compactAtPercent() int {
 	percent := c.Settings.CompactAtPercent
 	if percent <= 0 {
@@ -982,20 +982,20 @@ func (c *Compactor) IsOverflow(sess *sessionstore.Session) bool {
 	return used >= usable
 }
 
-// CompactAfterOverflow performs summarization and rewrites session
+// CompactAfterOverflow writes memory and rewrites session
 //
 // The rewrite is a bounded fold, not a whole history rewrite. Only the oldest
-// portion of the candidate history is summarized: everything older than the
+// portion of the candidate history is folded into memory: everything older than the
 // newest forty percent by count, and never the structural tail that
 // selectMessageUnits keeps. The checkpoint replaces the folded range at its own
 // position, so the middle (too new to fold, too old to be the tail) and the
 // recent tail stay where they were. The fold ledger records each covered range,
 // and the next compaction starts after the latest checkpoint, so it extends the
-// ledger rather than re summarizing a folded range. Prior summaries are carried
+// ledger rather than writing a memory over a folded range. Prior memories are carried
 // forward because the fold scoped request includes them.
 // mergeTier distills old blocks of one tier into a single block of the next.
 // It fires on the count trigger (upstream default, effectively off) or on the
-// live floor MergeMinOldGenBlocks. The merged summary goes through the same
+// live floor MergeMinOldGenBlocks. The merged memory goes through the same
 // template and validation as a fold; a merge that fails is skipped without
 // touching the fold, the cooldown, or the session, because merging is hygiene
 // and must never endanger the compaction it rides on.
@@ -1016,56 +1016,56 @@ func (c *Compactor) mergeTier(ctx context.Context, sess *sessionstore.Session, f
 
 // MaxCheckpointChain bounds how many checkpoints stand ahead of the live turns.
 // When the chain reaches it, the next fold consolidates the chain instead of
-// stacking on it: the summarise instruction is sent over a prefix carrying that
+// stacking on it: the writeMemory instruction is sent over a prefix carrying that
 // many checkpoints and so is told they are going away (consolidationClause),
 // and the fold write drops them from the head. The roll is therefore no longer
-// a separate LLM call; it rides the one summarise request and the one prefix
+// a separate LLM call; it rides the one writeMemory request and the one prefix
 // rewrite the fold already pays for.
 const MaxCheckpointChain = 4
 
 // consolidationClause is appended to the compaction instruction when the
 // storage prefix it is sent over stands at MaxCheckpointChain or over. The
 // standing checkpoints are removed from the session
-// when the summary this reply wins is written, so the summary has to
+// when the memory this reply wins is written, so the memory has to
 // dissolve them instead of referring to them.
 func consolidationClause() string {
-	return "The transcript above carries every prior checkpoint inside it. When this reply is accepted, the session removes the standing checkpoints, so the summary below is the only surviving record of them. Fold their content into your sections fully instead of referring to them; anything a prior checkpoint recorded that this summary omits is permanently lost."
+	return "The transcript above carries every prior checkpoint inside it. When this reply is accepted, the session removes the standing checkpoints, so the memory below is the only surviving record of them. Fold their content into your sections fully instead of referring to them; anything a prior checkpoint recorded that this memory omits is permanently lost."
 }
 
 // mergeCheckpoints rewrites the checkpoints at indices into one, placed at the
 // position of the first. It is the body mergeTier shares.
 //
-// A merge that fails is a no-op: the summaries it would have carried are still
+// A merge that fails is a no-op: the memories it would have carried are still
 // standing, and nothing about the fold that follows depends on it having run.
 func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Session, indices []int, nextTier int) {
 	if len(indices) == 0 {
 		return
 	}
 	var parts []string
-	// The delivered ids come off the consumed blocks alongside their summaries,
+	// The delivered ids come off the consumed blocks alongside their memories,
 	// and this is the one place in the package where they can be dropped without
 	// anything noticing. A merge is a mechanical rewrite of N checkpoints into
 	// one; the fold that follows calls Carry over the union, but the fold is not
-	// guaranteed - it aborts on a summariser failure and on an empty fold range,
+	// guaranteed - it aborts on a memory-writer failure and on an empty fold range,
 	// and the merge has already rewritten the messages by then. So the union is
 	// written here and now: an id that is only on a block this merge consumed has
 	// no other copy in the session, and losing it is the silent version of the
 	// bug this field exists to prevent.
 	var delivered []string
 	for _, i := range indices {
-		parts = append(parts, sess.Messages[i].Compaction.Summary)
+		parts = append(parts, sess.Messages[i].Compaction.Memory)
 		delivered = appendUnique(delivered, sess.Messages[i].Compaction.Delivered...)
 	}
 	joined := strings.Join(parts, "\n\n---\n\n")
-	if len(joined) > MergeMaxSummaryLength {
-		joined = joined[len(joined)-MergeMaxSummaryLength:]
+	if len(joined) > MergeMaxMemoryLength {
+		joined = joined[len(joined)-MergeMaxMemoryLength:]
 	}
 	mergeSession := &sessionstore.Session{ID: sess.ID}
 	mergeSession.Messages = append(mergeSession.Messages, sessionstore.Message{
 		Role:    llm.RoleUser,
 		Content: joined,
 	})
-	text, err := c.summarise(ctx, mergeSession, c.summaryOutputTokens())
+	text, err := c.writeMemory(ctx, mergeSession, c.memoryOutputTokens())
 	if err != nil || text == "" {
 		return
 	}
@@ -1073,7 +1073,7 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 		Role:    llm.RoleSystem,
 		Content: "<conversation-checkpoint>",
 		Compaction: &sessionstore.CompactionInfo{
-			Summary:    text,
+			Memory:     text,
 			Seq:        len(sess.Messages),
 			Tier:       nextTier,
 			Generation: "young",
@@ -1106,19 +1106,19 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	sess.PrefixRewrites++
 	c.recordFold(first, first+1, nextTier)
 	// A merge leaves no hole in the transcript - the messages are all still
-	// there - but the summaries they produced are gone, folded into one. That is
+	// there - but the memories they produced are gone, folded into one. That is
 	// the only thing this rewrite discards, so it is what gets retained. It used
 	// to go to a fold file of its own, which was a second store holding a second
 	// copy of the same history in a shape nothing could read back.
 	absorbed := make([]string, 0, len(parts))
-	for _, summary := range parts {
-		absorbed = append(absorbed, redact.SecretsInText(summary))
+	for _, memory := range parts {
+		absorbed = append(absorbed, redact.SecretsInText(memory))
 	}
 	c.writeArchive(sess.ID, ArchiveEntry{
 		Kind:     ArchiveMerge,
 		Seq:      len(sess.Messages),
 		At:       time.Now().UTC(),
-		Summary:  text,
+		Memory:   text,
 		Absorbed: absorbed,
 		Stats:    archiveStats(sess, len(sess.Messages)),
 	})
@@ -1156,18 +1156,18 @@ func dropOrphanToolResults(messages []sessionstore.Message) []sessionstore.Messa
 
 // FoldOutcome names why Compact returned false. The bool alone could not carry
 // this: four stops returned the same (false, nil), so "nothing to fold" and
-// "cooldown after a failure" and "the summariser returned nothing" were one value.
+// "cooldown after a failure" and "the memory writer returned nothing" were one value.
 type FoldOutcome string
 
 const (
 	// FoldDone is the only outcome that means the history was rewritten.
 	FoldDone FoldOutcome = "folded"
-	// FoldCooldown is a previous summary failed and the cooldown has not elapsed.
+	// FoldCooldown is a previous memory failed and the cooldown has not elapsed.
 	FoldCooldown FoldOutcome = "cooldown_after_failure"
-	// FoldNothingToFold means the selection left no head to summarise.
+	// FoldNothingToFold means the selection left no head to writeMemory.
 	FoldNothingToFold FoldOutcome = "nothing_to_fold"
-	// FoldFailed means the summariser or the rewrite returned an error. An empty
-	// summary lands here too, because summarise validates its own output and
+	// FoldFailed means the memory writer or the rewrite returned an error. An empty
+	// memory lands here too, because writeMemory validates its own output and
 	// rejects empty text, so it arrives as an error rather than as an empty
 	// string.
 	FoldFailed FoldOutcome = "failed"
@@ -1180,7 +1180,7 @@ func (c *Compactor) logf(format string, args ...any) {
 	}
 }
 
-// Compact folds the head of the conversation into a summary, records why it
+// Compact folds the head of the conversation into a memory, records why it
 // returned false, and logs one line either way.
 //
 // The logging lives in this wrapper rather than at the exits so that a stop
@@ -1192,18 +1192,18 @@ func (c *Compactor) Compact(ctx context.Context, sess *sessionstore.Session) (bo
 	ok, err := c.compact(ctx, sess)
 	// Compaction hangs off a checkpoint Message, not off the Session, so the
 	// newest one is found by walking the transcript rather than off sess.
-	summary, summaries := 0, 0
+	memory, memories := 0, 0
 	for i := len(sess.Messages) - 1; i >= 0; i-- {
 		if sess.Messages[i].Compaction == nil {
 			continue
 		}
-		summaries++
-		if summary == 0 {
-			summary = len(sess.Messages[i].Compaction.Summary)
+		memories++
+		if memory == 0 {
+			memory = len(sess.Messages[i].Compaction.Memory)
 		}
 	}
-	c.logf("compaction: outcome=%s ok=%v err=%v messages=%d->%d summary_chars=%d checkpoints=%d prompt_tokens=%d",
-		c.LastOutcome, ok, err, before, len(sess.Messages), summary, summaries, c.LastPromptTokens)
+	c.logf("compaction: outcome=%s ok=%v err=%v messages=%d->%d memory_chars=%d checkpoints=%d prompt_tokens=%d",
+		c.LastOutcome, ok, err, before, len(sess.Messages), memory, memories, c.LastPromptTokens)
 	return ok, err
 }
 
@@ -1219,7 +1219,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// Standing checkpoints ahead of the live turns. Once the chain reaches
 	// MaxCheckpointChain the
 	// fold this compaction writes consolidates the chain itself: its instruction
-	// says so (summariseInBand appends the consolidation clause whenever the
+	// says so (writeMemoryInBand appends the consolidation clause whenever the
 	// prefix it replays stands over this many checkpoints) and the fold write
 	// below drops the standings from the head, so no separate merge request runs
 	// and the one rewrite the fold pays for covers the roll too. The roll takes
@@ -1246,12 +1246,12 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	if keepTokens == 0 {
 		keepTokens = DefaultKeepTokens
 	}
-	var previousSummary string
+	var previousMemory string
 	latestCompaction := -1
 	var systemMessage *sessionstore.Message
 	for i, message := range sess.Messages {
 		if message.Compaction != nil {
-			previousSummary = message.Compaction.Summary
+			previousMemory = message.Compaction.Memory
 			latestCompaction = i
 		}
 		if systemMessage == nil && message.Compaction == nil && message.Role == llm.RoleSystem {
@@ -1261,7 +1261,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	}
 	// What the standing checkpoints say the model has been told, read here while
 	// the tool results carrying those notes are still on the wire. The same walk
-	// that read previousSummary reads this, because a set kept anywhere else is
+	// that read previousMemory reads this, because a set kept anywhere else is
 	// a second answer to the same question that goes stale quietly.
 	previousDelivered := sess.CheckpointDelivered()
 	candidate := sess.Messages
@@ -1272,7 +1272,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	}
 	headMessages, recentMessages := selectMessageUnits(candidate, keepTokens, c.replaysReasoning())
 	c.LastOutcome = FoldNothingToFold
-	if len(headMessages) == 0 && previousSummary == "" {
+	if len(headMessages) == 0 && previousMemory == "" {
 		return false, nil
 	}
 	foldMessages, middleMessages := splitFoldRange(headMessages, len(candidate))
@@ -1297,24 +1297,24 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 			next++
 		}
 	}
-	// Summarize the fold by replaying the live request's own prefix. The stored
+	// Write the fold's memory by replaying the live request's own prefix. The stored
 	// head through end IS the prefix the last accepted request rendered, so the
-	// summariser shares its positions instead of reciting an imaginary session:
+	// memory writer shares its positions instead of reciting an imaginary session:
 	// the cache already covers system, schema and the standing checkpoints, and
-	// only the appended instruction reads fresh. The prior summary rides along
+	// only the appended instruction reads fresh. The prior memory rides along
 	// inside the head, so its unresolved items are still carried forward. The
 	// retained tail is dropped because scope beyond the fold must not be
-	// summarized, and copying without Usage keeps the zero fallback estimate
+	// folded, and copying without Usage keeps the zero fallback estimate
 	// instead of trusting live-run tokens already spent.
-	summaryOutput := c.summaryOutputTokens()
+	memoryOutput := c.memoryOutputTokens()
 	foldSession := &sessionstore.Session{ID: sess.ID}
 	for _, message := range sess.Messages[:end] {
 		copied := message
 		copied.Usage = llm.UsageInfo{}
 		foldSession.Messages = append(foldSession.Messages, copied)
 	}
-	// A roll must dissolve the standing chain into this one summary, so it
-	// writes for more than a plain fold. summariseInBand decides the clause
+	// A roll must dissolve the standing chain into this one memory, so it
+	// writes for more than a plain fold. writeMemoryInBand decides the clause
 	// from the same session below, so the budget and the instruction stay in
 	// agreement: both fire when the prefix stands at MaxCheckpointChain or over.
 	rollStandings := 0
@@ -1324,28 +1324,28 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		}
 	}
 	if rollStandings >= MaxCheckpointChain {
-		summaryOutput = SummaryRollOutputTokens
+		memoryOutput = MemoryRollOutputTokens
 	}
-	text, err := c.summarise(ctx, foldSession, summaryOutput)
+	text, err := c.writeMemory(ctx, foldSession, memoryOutput)
 	if err != nil {
-		c.noteSummaryFailure()
+		c.noteMemoryFailure()
 		c.LastOutcome = FoldFailed
 		return false, err
 	}
-	// validateSummary already rejects empty text inside summarise, so this is a
+	// validateMemory already rejects empty text inside writeMemory, so this is a
 	// guard rather than a live path. It stays because a fold must never report
 	// success having kept nothing, and it reports FoldFailed because that is
-	// what an empty summary means everywhere else.
+	// what an empty memory means everywhere else.
 	if text == "" {
 		c.LastOutcome = FoldFailed
 		return false, nil
 	}
 	// Recorded file operations ride the one rewrite this fold already pays
 	// for: appending them here costs no extra prefix shift, and every copy of
-	// the summary below carries the same facts.
+	// the memory below carries the same facts.
 	reads, writes := RecordedFiles(sess.Operations)
 	text = AppendRecorded(text, reads, writes)
-	// The summary is the only surviving account of this stretch, and without the
+	// The memory is the only surviving account of this stretch, and without the
 	// discarded messages there is no way to check that account later. It is
 	// written below, once the new transcript exists, so the entry can say what
 	// the fold turned the session into as well as what it removed.
@@ -1379,7 +1379,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		Role:    llm.RoleSystem,
 		Content: "<conversation-checkpoint>",
 		Compaction: &sessionstore.CompactionInfo{
-			Summary:    text,
+			Memory:     text,
 			Seq:        len(sess.Messages),
 			Tier:       1,
 			Generation: "young",
@@ -1387,7 +1387,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		},
 	})
 	// First-user-message pin: the session's opening user message survives the
-	// fold verbatim even when the folded range covers it. The summary above
+	// fold verbatim even when the folded range covers it. The memory above
 	// still describes the whole span including it; the raw stays right after
 	// the checkpoint so the wire keeps a user message no range can strip.
 	pinned := firstUserIndex(sess.Messages)
@@ -1405,7 +1405,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	sess.PrefixRewrites++
 	c.recordFold(start, end, 1)
 	// One store, one write, everything the fold produced: the discarded messages
-	// verbatim, the summary that replaced them, and what the turn cost. This
+	// verbatim, the memory that replaced them, and what the turn cost. This
 	// used to also write a fold file holding a lossy flattening of the same
 	// messages, so every fold stored its discarded head twice.
 	stats := archiveStats(sess, len(sess.Messages))
@@ -1414,7 +1414,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		Kind:      ArchiveFold,
 		Seq:       len(sess.Messages),
 		At:        time.Now().UTC(),
-		Summary:   text,
+		Memory:    text,
 		Discarded: foldMessages,
 		Stats:     stats,
 	})
@@ -1479,18 +1479,18 @@ func appendUnique(dst []string, ids ...string) []string {
 	return dst
 }
 
-// summarise produces a validated checkpoint from the agent's own request.
-// It is the only summariser: there is no fallback, because a fallback that
+// writeMemory produces a validated checkpoint from the agent's own request.
+// It is the only memory writer: there is no fallback, because a fallback that
 // re-serializes the conversation is a second answer to the same question that
 // quietly goes stale, and this product already paid for that lesson once.
-func (c *Compactor) summarise(ctx context.Context, sess *sessionstore.Session, summaryOutput int) (string, error) {
+func (c *Compactor) writeMemory(ctx context.Context, sess *sessionstore.Session, memoryOutput int) (string, error) {
 	if c.LiveRequest == nil {
-		return "", fmt.Errorf("compaction has no live request to summarise over")
+		return "", fmt.Errorf("compaction has no live request to writeMemory over")
 	}
-	return c.summariseInBand(ctx, sess, summaryOutput)
+	return c.writeMemoryInBand(ctx, sess, memoryOutput)
 }
 
-// summariseInBand asks the agent, on its own request, to summarise itself.
+// writeMemoryInBand asks the agent, on its own request, to writeMemory itself.
 //
 // The instruction is appended to the request the agent would have been sent and
 // to nothing else: it is never written to the session. Writing it there would
@@ -1498,28 +1498,28 @@ func (c *Compactor) summarise(ctx context.Context, sess *sessionstore.Session, s
 // turn.
 //
 // A reply that calls a tool fails the attempt rather than being reported as a
-// summary. Compaction runs outside the tool loop, so nothing here can execute
+// memory. Compaction runs outside the tool loop, so nothing here can execute
 // the call, and an answer of [tool_use] is the model refusing to stop work,
 // which is the one way this variant is expected to go wrong. The Messages API
 // has no tool_choice "none": a value that maps to nil leaves tools in the
 // request with no tool_choice, which every endpoint reads as "auto" and
 // therefore permits. On this transport a re-ask is the only enforcement
 // available.
-func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Session, summaryOutput int) (string, error) {
+func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Session, memoryOutput int) (string, error) {
 	// The instruction rides on a request the provider has just accepted, so the
 	// only thing that can push it over the window is the instruction and the
-	// summary's own output budget. When even that does not fit, usually on the
+	// memory's own output budget. When even that does not fit, usually on the
 	// overflow trigger where the history is already over the line, the
 	// compaction fails honestly: there is no smaller request left to try, and a
 	// checkpoint must never be faked from a conversation that cannot be sent.
 	// An overflowed session is recovered by deleting messages or starting over,
-	// not by summarising.
+	// not by writing a memory.
 	locked := c.lockedContext()
-	if c.contextLimit()-c.EstimatedContext(sess)-EstimateTokens(compactionInstruction(1, nil, locked)) < summaryOutput {
-		return "", fmt.Errorf("the context cannot carry a summary")
+	if c.contextLimit()-c.EstimatedContext(sess)-EstimateTokens(compactionInstruction(1, nil, locked)) < memoryOutput {
+		return "", fmt.Errorf("the context cannot carry a memory")
 	}
-	// Standing checkpoints in the prefix this summarise replays. At
-	// MaxCheckpointChain or over, the fold that wins this summary also removes them, so
+	// Standing checkpoints in the prefix this writeMemory replays. At
+	// MaxCheckpointChain or over, the fold that wins this memory also removes them, so
 	// every attempt is instructed to consolidate rather than carry forward. The
 	// merge path's session is one plain user message with no checkpoint markers
 	// and so counts zero here, which leaves it unaffected.
@@ -1530,7 +1530,7 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 		}
 	}
 	var lastErr error
-	for attempt := 1; attempt <= summaryAttempts; attempt++ {
+	for attempt := 1; attempt <= memoryAttempts; attempt++ {
 		instruction := compactionInstruction(attempt, lastErr, locked)
 		if standingCheckpoints >= MaxCheckpointChain {
 			instruction += "\n\n" + consolidationClause()
@@ -1543,20 +1543,20 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 		// breakpoint must sit below it.
 		request.EphemeralTailCount = 1
 		request.ToolChoice = "none"
-		request.MaxTokens = summaryOutput
-		// A summary is not deliberation, and a reply produced under thinking
+		request.MaxTokens = memoryOutput
+		// A memory is not deliberation, and a reply produced under thinking
 		// would have to carry its thinking blocks back on the next request.
 		request.Reason = ""
-		text, calledTool, usage, err := c.streamSummary(ctx, request)
+		text, calledTool, usage, err := c.streamMemory(ctx, request)
 		c.LastPromptTokens = usage.InputTokens + usage.CachedInputTokens + usage.CacheWriteTokens
 		if err != nil {
 			return "", err
 		}
 		if calledTool {
-			lastErr = fmt.Errorf("the model called a tool instead of summarising")
+			lastErr = fmt.Errorf("the model called a tool instead of writing the memory")
 			continue
 		}
-		if err := validateSummary(text, locked); err != nil {
+		if err := validateMemory(text, locked); err != nil {
 			lastErr = err
 			continue
 		}
@@ -1565,12 +1565,12 @@ func (c *Compactor) summariseInBand(ctx context.Context, sess *sessionstore.Sess
 	return "", lastErr
 }
 
-// streamSummary sends one summarisation request and returns its text.
+// streamMemory sends one memory write request and returns its text.
 //
 // A tool call in the reply is reported rather than executed. Nothing here can
 // carry out work on the model's behalf, which is the property that makes it
 // safe to send an agent a request asking it to stop working.
-func (c *Compactor) streamSummary(ctx context.Context, request llm.StreamRequest) (string, bool, llm.UsageInfo, error) {
+func (c *Compactor) streamMemory(ctx context.Context, request llm.StreamRequest) (string, bool, llm.UsageInfo, error) {
 	var reply strings.Builder
 	var usage llm.UsageInfo
 	var calledTool bool
@@ -1618,17 +1618,17 @@ func (c *Compactor) client(ctx context.Context) (*llm.StreamingClient, error) {
 	return llm.New(modelConfig), nil
 }
 
-func (c *Compactor) summaryOutputTokens() int {
-	if c.MaxOutputTokens > 0 && c.MaxOutputTokens < SummaryOutputTokens {
+func (c *Compactor) memoryOutputTokens() int {
+	if c.MaxOutputTokens > 0 && c.MaxOutputTokens < MemoryOutputTokens {
 		return c.MaxOutputTokens
 	}
-	return SummaryOutputTokens
+	return MemoryOutputTokens
 }
 
 // attemptAllowed reports whether a compaction may run now.
 //
 // The cooldown is on the whole compaction rather than on one path, so a session
-// that cannot be summarised by either summariser waits a fixed five minutes
+// that cannot be written by either memory pass waits a fixed five minutes
 // instead of paying for it on every turn.
 func (c *Compactor) attemptAllowed() bool {
 	c.failureMu.Lock()
@@ -1636,10 +1636,10 @@ func (c *Compactor) attemptAllowed() bool {
 	if c.lastFailure.IsZero() {
 		return true
 	}
-	return time.Since(c.lastFailure) >= summaryCooldown
+	return time.Since(c.lastFailure) >= memoryCooldown
 }
 
-func (c *Compactor) noteSummaryFailure() {
+func (c *Compactor) noteMemoryFailure() {
 	c.failureMu.Lock()
 	defer c.failureMu.Unlock()
 	c.lastFailure = time.Now()
@@ -1664,7 +1664,7 @@ func (c *Compactor) noteSummaryFailure() {
 // inline; the log writer is cheap and stays inline.
 //
 // A hook that fails must not fail the turnover: each of these logs and returns.
-// Order is memory extraction and then the memory-log summary, because the log
+// Order is memory extraction and then the memory-log memory, because the log
 // reads the same checkpoint and neither one's result feeds the other.
 func ChainLearn(first, second func(context.Context, string, []sessionstore.Message, string)) func(context.Context, string, []sessionstore.Message, string) {
 	if first == nil {
@@ -1673,8 +1673,8 @@ func ChainLearn(first, second func(context.Context, string, []sessionstore.Messa
 	if second == nil {
 		return first
 	}
-	return func(ctx context.Context, sessionID string, discarded []sessionstore.Message, summary string) {
-		first(ctx, sessionID, discarded, summary)
-		second(ctx, sessionID, discarded, summary)
+	return func(ctx context.Context, sessionID string, discarded []sessionstore.Message, memory string) {
+		first(ctx, sessionID, discarded, memory)
+		second(ctx, sessionID, discarded, memory)
 	}
 }

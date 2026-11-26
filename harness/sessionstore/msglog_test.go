@@ -120,7 +120,7 @@ func TestMsgLogLegacyMigration(t *testing.T) {
 	}
 }
 
-// TestMsgLogFold: a fold replaces the front of the history with a summary,
+// TestMsgLogFold: a fold replaces the front of the history with a memory,
 // so the diff starts at zero: the old log records are tombstoned and the
 // post-fold transcript is what the log holds.
 func TestMsgLogFold(t *testing.T) {
@@ -128,7 +128,7 @@ func TestMsgLogFold(t *testing.T) {
 	const id = "msglog-fold"
 	msglogSave(t, store, id, msglogMsgs(4))
 	folded := []Message{
-		{Role: llm.RoleUser, Content: "summary of everything before"},
+		{Role: llm.RoleUser, Content: "memory of everything before"},
 		{Role: llm.RoleUser, Content: "message d"},
 	}
 	msglogSave(t, store, id, folded)
@@ -192,36 +192,36 @@ func TestMsgLogZstdRoundTrip(t *testing.T) {
 	}
 }
 
-// TestMsgLogSummaryBesideRecord: the summary index keeps working on top of
-// the log, and Modified reads the summary's write time.
-func TestMsgLogSummaryBesideRecord(t *testing.T) {
+// TestMsgLogMemoryBesideRecord: the memory index keeps working on top of
+// the log, and Modified reads the memory's write time.
+func TestMsgLogMemoryBesideRecord(t *testing.T) {
 	store := newFazeStorage()
-	const id = "msglog-summary"
-	sess := &Session{ID: id, Version: schemaVersion, Messages: msglogMsgs(2), Title: "summary check"}
+	const id = "msglog-memory"
+	sess := &Session{ID: id, Version: schemaVersion, Messages: msglogMsgs(2), Title: "memory check"}
 	data, err := json.Marshal(sess)
 	if err != nil {
 		t.Fatal(err)
 	}
-	summary := sessionMetaOf(sess)
-	if err := store.SaveWithSummary(id, data, summary); err != nil {
+	memory := sessionMetaOf(sess)
+	if err := store.SaveWithMemory(id, data, memory); err != nil {
 		t.Fatal(err)
 	}
-	summaries, err := store.ListSummaries()
+	memories, err := store.ListMemories()
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, ok := summaries[id]
+	raw, ok := memories[id]
 	if !ok {
-		t.Fatalf("summary missing from index: %v", summaries)
+		t.Fatalf("memory missing from index: %v", memories)
 	}
 	var meta SessionMeta
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta.Messages != 2 || meta.Title != "summary check" {
-		t.Fatalf("summary carried wrong counts: %+v", meta)
+	if meta.Messages != 2 || meta.Title != "memory check" {
+		t.Fatalf("memory carried wrong counts: %+v", meta)
 	}
 	if _, err := store.Modified(id); err != nil {
-		t.Fatalf("Modified on a summarized session: %v", err)
+		t.Fatalf("Modified on a folded session: %v", err)
 	}
 }

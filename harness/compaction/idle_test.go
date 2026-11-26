@@ -6,7 +6,7 @@ import (
 )
 
 // A session idle a minute on an hour TTL must keep its entry: folding now
-// would spend a summarisation request to replace a cache that has not lapsed.
+// would spend a memory request to replace a cache that has not lapsed.
 func TestIdleCompactLeavesAFreshSessionAlone(t *testing.T) {
 	now := time.Now()
 	got := DecideIdleCompact(now, now.Add(-time.Minute), time.Hour, 60000, 60000)
@@ -16,8 +16,8 @@ func TestIdleCompactLeavesAFreshSessionAlone(t *testing.T) {
 }
 
 // The property the feature exists for: idle past 90% of the TTL, large, with
-// new content since any fold. The summariser's read is still a cache read, and
-// the returning turn reprocesses the summary instead of the conversation.
+// new content since any fold. The memory writer's read is still a cache read, and
+// the returning turn reprocesses the memory instead of the conversation.
 func TestIdleCompactFoldsAtTheCacheSeam(t *testing.T) {
 	now := time.Now()
 	got := DecideIdleCompact(now, now.Add(-55*time.Minute), time.Hour, 60000, 60000)
@@ -26,8 +26,8 @@ func TestIdleCompactFoldsAtTheCacheSeam(t *testing.T) {
 	}
 }
 
-// Folding a small session spends a summarisation request to save almost
-// nothing: the fold keeps eight thousand tokens plus a summary, so below the
+// Folding a small session spends a memory request to save almost
+// nothing: the fold keeps eight thousand tokens plus a memory, so below the
 // floor the before and after are nearly the same size.
 func TestIdleCompactRefusesASmallSession(t *testing.T) {
 	now := time.Now()

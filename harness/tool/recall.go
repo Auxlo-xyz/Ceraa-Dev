@@ -9,7 +9,7 @@ import (
 )
 
 // RecallArchiveTool searches the compaction archive: the pre-compaction
-// history a summary replaced. Summaries are lossy and this is the way back.
+// history a memory replaced. Memories are lossy and this is the way back.
 type RecallArchiveTool struct{}
 
 func (t *RecallArchiveTool) Name() string { return "recall" }
@@ -21,7 +21,7 @@ func (t *RecallArchiveTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"regex":   map[string]any{"type": "string", "description": "Case-insensitive pattern to search summaries and discarded messages."},
+			"regex":   map[string]any{"type": "string", "description": "Case-insensitive pattern to search memories and discarded messages."},
 			"entry":   map[string]any{"type": "integer", "minimum": 0, "description": "Open one archived entry whole instead of searching. Search results name the number."},
 			"session": map[string]any{"type": "string", "description": "Another session's archive, or \"all\" to list every archived session, or search them all with regex. Defaults to this run's session."},
 		},

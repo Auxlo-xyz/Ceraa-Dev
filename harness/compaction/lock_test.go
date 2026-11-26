@@ -25,27 +25,27 @@ func TestLockedInstructionCarriesTheLockVerbatim(t *testing.T) {
 	}
 }
 
-func TestValidateSummaryRequiresTheLockedHeadingWhenLocked(t *testing.T) {
-	summary := validTestSummary()
-	if err := validateSummary(summary, ""); err != nil {
-		t.Fatalf("plain summary rejected without a lock: %v", err)
+func TestValidateMemoryRequiresTheLockedHeadingWhenLocked(t *testing.T) {
+	memory := validTestMemory()
+	if err := validateMemory(memory, ""); err != nil {
+		t.Fatalf("plain memory rejected without a lock: %v", err)
 	}
-	if err := validateSummary(summary, "- Decision: x"); err == nil {
-		t.Fatal("locked compaction accepted a summary without the locked heading")
+	if err := validateMemory(memory, "- Decision: x"); err == nil {
+		t.Fatal("locked compaction accepted a memory without the locked heading")
 	}
 	// Insert the locked heading right after Decisions, where the instruction
-	// tells the summariser to put it.
-	headings := requiredSummaryHeadings()
-	with := summary
+	// tells the model to put it.
+	headings := requiredMemoryHeadings()
+	with := memory
 	for i, heading := range headings {
 		if heading == "Decisions" {
 			next := headings[i+1]
-			with = strings.Replace(summary, "## "+next, "## "+lockedHeading+"\n\n- Decision: x, rejected y\n\n## "+next, 1)
+			with = strings.Replace(memory, "## "+next, "## "+lockedHeading+"\n\n- Decision: x, rejected y\n\n## "+next, 1)
 			break
 		}
 	}
-	if err := validateSummary(with, "- Decision: x, rejected y"); err != nil {
-		t.Fatalf("locked summary rejected: %v", err)
+	if err := validateMemory(with, "- Decision: x, rejected y"); err != nil {
+		t.Fatalf("locked memory rejected: %v", err)
 	}
 }
 

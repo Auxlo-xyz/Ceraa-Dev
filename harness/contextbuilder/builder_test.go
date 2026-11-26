@@ -286,9 +286,9 @@ func TestStaleToolResultsRenderAsPointers(t *testing.T) {
 			{Role: llm.RoleAssistant, Content: "reading", ToolCalls: []sessionstore.ToolCallRef{{ID: "c1", Name: "read", Args: `{}`}}},
 			{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", ToolResult: spooled, ToolResultPresent: true},
 			// The fold that ends the epoch. Everything behind this point has
-			// been summarised, so its bodies are worth shipping as pointers;
+			// folded into memory, so its bodies are worth shipping as pointers;
 			// everything after it has not, and travels whole.
-			{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Summary: "the log was read"}},
+			{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "the log was read"}},
 			{Role: llm.RoleUser, Content: "and now this"},
 			{Role: llm.RoleAssistant, Content: "on it", ToolCalls: []sessionstore.ToolCallRef{{ID: "c2", Name: "bash", Args: `{}`}}},
 			{Role: llm.RoleTool, ToolCallID: "c2", ToolName: "bash", ToolResult: "fresh output", ToolResultPresent: true},
@@ -367,7 +367,7 @@ func TestPointerizeEpochBoundarySitsAfterNewestCheckpoint(t *testing.T) {
 	messages := []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "old"},
 		{Role: llm.RoleTool, ToolResult: behind},
-		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Summary: "s1"}},
+		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "s1"}},
 		{Role: llm.RoleUser, Content: "recent"},
 		{Role: llm.RoleTool, ToolResult: inside},
 	}
@@ -397,7 +397,7 @@ func TestPointerizeIsStableAcrossTurns(t *testing.T) {
 	messages := []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "old"},
 		{Role: llm.RoleTool, ToolResult: body},
-		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Summary: "s1"}},
+		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "s1"}},
 	}
 	first := pointerizeStaleResults(messages)
 	appended := append(append([]sessionstore.Message(nil), messages...),

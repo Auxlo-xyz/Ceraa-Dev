@@ -12,7 +12,7 @@ import (
 
 // The compactor used to log nothing at all, and four of its exits returned the
 // same (false, nil), so a fold that spent tens of thousands of input tokens and
-// left no summary was indistinguishable from no fold. That is how a 28-second
+// left no memory was indistinguishable from no fold. That is how a 28-second
 // compaction at 15:32 went unexamined. These cover the two instruments that
 // replace that silence: a named outcome, and one log line per fold.
 
@@ -53,8 +53,8 @@ func TestAFoldThatChangesNothingIsNamedAndLogged(t *testing.T) {
 
 func TestTheCooldownIsNamedRatherThanSilent(t *testing.T) {
 	c := New(llm.ProviderConfig{})
-	// A previous summary failed, so this attempt is refused before any work.
-	c.noteSummaryFailure()
+	// A previous memory failed, so this attempt is refused before any work.
+	c.noteMemoryFailure()
 	lines := captureFoldLog(c)
 
 	ok, err := c.Compact(context.Background(), compactionTestSession())
@@ -72,20 +72,20 @@ func TestTheCooldownIsNamedRatherThanSilent(t *testing.T) {
 	}
 }
 
-func TestAnEmptySummaryIsReportedAsAFailureWithItsReason(t *testing.T) {
-	srv := newSummaryServer(t, "")
+func TestAnEmptyMemoryIsReportedAsAFailureWithItsReason(t *testing.T) {
+	srv := newMemoryServer(t, "")
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "hi"}})
 	lines := captureFoldLog(c)
 
 	ok, err := c.Compact(context.Background(), compactionTestSession())
 	if err == nil {
-		t.Fatal("an empty summary was reported as success")
+		t.Fatal("an empty memory was reported as success")
 	}
 	if ok {
-		t.Error("an empty summary reported a fold")
+		t.Error("an empty memory reported a fold")
 	}
-	// summarise validates its own output, so empty text arrives as an error
+	// writeMemory validates its own output, so empty text arrives as an error
 	// rather than an empty string. That is the useful shape: the reason reaches
 	// the log bus instead of the fold vanishing, which is what happened to the
 	// compaction at 15:32.
@@ -101,7 +101,7 @@ func TestAnEmptySummaryIsReportedAsAFailureWithItsReason(t *testing.T) {
 }
 
 func TestASuccessfulFoldIsNamedAndItsCostReported(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{
 		{Kind: "text", Role: llm.RoleUser, Text: "fix the index"},
@@ -123,15 +123,15 @@ func TestASuccessfulFoldIsNamedAndItsCostReported(t *testing.T) {
 		t.Fatalf("logged %d lines, want exactly one: %v", len(*lines), *lines)
 	}
 	line := (*lines)[0]
-	for _, want := range []string{"outcome=folded", "summary_chars=", "prompt_tokens=", "messages="} {
+	for _, want := range []string{"outcome=folded", "memory_chars=", "prompt_tokens=", "messages="} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the log line is missing %q: %q", want, line)
 		}
 	}
-	// A fold that ran has spent tokens, so the line must show a summary was
+	// A fold that ran has spent tokens, so the line must show a memory was
 	// actually kept rather than reporting a fold that kept nothing.
-	if strings.Contains(line, "summary_chars=0 ") {
-		t.Errorf("a completed fold reported a zero-length summary: %q", line)
+	if strings.Contains(line, "memory_chars=0 ") {
+		t.Errorf("a completed fold reported a zero-length memory: %q", line)
 	}
 }
 

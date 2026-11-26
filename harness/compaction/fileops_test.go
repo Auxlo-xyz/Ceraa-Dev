@@ -50,8 +50,8 @@ func TestRecordedFilesExcludesShellAndFailures(t *testing.T) {
 }
 
 func TestAppendRecordedStaysInsideRelevantFiles(t *testing.T) {
-	summary := fullSummary("- model recalled x.go")
-	out := AppendRecorded(summary, []string{"a.go"}, []string{"a.go", "b.go"})
+	memory := fullMemory("- model recalled x.go")
+	out := AppendRecorded(memory, []string{"a.go"}, []string{"a.go", "b.go"})
 	if !strings.Contains(out, "- model recalled x.go") {
 		t.Error("the model-written recollection was disturbed")
 	}
@@ -66,8 +66,8 @@ func TestAppendRecordedStaysInsideRelevantFiles(t *testing.T) {
 	}
 	// The appended lines sit inside a section body, so heading validation must
 	// still pass afterwards.
-	if err := validateSummary(out, ""); err != nil {
-		t.Errorf("appended summary fails validation: %v", err)
+	if err := validateMemory(out, ""); err != nil {
+		t.Errorf("appended memory fails validation: %v", err)
 	}
 }
 
@@ -76,19 +76,19 @@ func TestAppendRecordedCapsAndElides(t *testing.T) {
 	for i := 0; i < MaxRecordedFiles+5; i++ {
 		reads = append(reads, string(rune('a'+i%26))+string(rune('0'+i%10))+".go")
 	}
-	summary := fullSummary("None yet.")
-	out := AppendRecorded(summary, reads, nil)
+	memory := fullMemory("None yet.")
+	out := AppendRecorded(memory, reads, nil)
 	if !strings.Contains(out, "more recorded files elided") {
 		t.Errorf("no elision line:\n%s", out)
 	}
-	if err := validateSummary(out, ""); err != nil {
-		t.Errorf("appended summary fails validation: %v", err)
+	if err := validateMemory(out, ""); err != nil {
+		t.Errorf("appended memory fails validation: %v", err)
 	}
 }
 
 func TestAppendRecordedLeavesEmptyAndHeadinglessAlone(t *testing.T) {
-	summary := fullSummary("- x.go")
-	if out := AppendRecorded(summary, nil, nil); out != summary {
+	memory := fullMemory("- x.go")
+	if out := AppendRecorded(memory, nil, nil); out != memory {
 		t.Error("empty sets changed the text")
 	}
 	other := "## Objective\nGoal.\n"
@@ -97,12 +97,12 @@ func TestAppendRecordedLeavesEmptyAndHeadinglessAlone(t *testing.T) {
 	}
 }
 
-// fullSummary builds a summary carrying every required heading in order, with
+// fullMemory builds a memory carrying every required heading in order, with
 // the given body under Relevant Files, so validation-focused tests start from
 // a text that passes before the append.
-func fullSummary(relevantBody string) string {
+func fullMemory(relevantBody string) string {
 	var b strings.Builder
-	for _, heading := range requiredSummaryHeadings() {
+	for _, heading := range requiredMemoryHeadings() {
 		b.WriteString("## " + heading + "\n")
 		if heading == "Relevant Files" {
 			b.WriteString(relevantBody + "\n")

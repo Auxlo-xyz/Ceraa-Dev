@@ -22,7 +22,7 @@ func rollSession(n int) *sessionstore.Session {
 		messages = append(messages, sessionstore.Message{
 			Role:       llm.RoleSystem,
 			Content:    "<conversation-checkpoint>",
-			Compaction: &sessionstore.CompactionInfo{Summary: fmt.Sprintf("checkpoint %d: facts from fold %d", i, i), Seq: i},
+			Compaction: &sessionstore.CompactionInfo{Memory: fmt.Sprintf("checkpoint %d: facts from fold %d", i, i), Seq: i},
 		})
 	}
 	messages = append(messages,
@@ -48,7 +48,7 @@ func standingCheckpointsIn(sess *sessionstore.Session) int {
 }
 
 func TestARollIsOneRequest(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	sess := rollSession(MaxCheckpointChain + 1)
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fix the index"}})
@@ -67,21 +67,21 @@ func TestARollIsOneRequest(t *testing.T) {
 	}
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
-			if err := validateSummary(message.Compaction.Summary, ""); err != nil {
-				t.Errorf("the stored summary fails validation: %v", err)
+			if err := validateMemory(message.Compaction.Memory, ""); err != nil {
+				t.Errorf("the stored memory fails validation: %v", err)
 			}
 		}
 	}
 }
 
 func TestARollFailureLeavesTheChainStanding(t *testing.T) {
-	srv := newSummaryServer(t, "Looks good, moving on.", "Looks good, moving on.")
+	srv := newMemoryServer(t, "Looks good, moving on.", "Looks good, moving on.")
 	defer srv.close()
 	sess := rollSession(MaxCheckpointChain + 1)
 	before := len(sess.Messages)
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fix the index"}})
 	if _, err := c.Compact(context.Background(), sess); err == nil {
-		t.Fatal("a roll over two rejected summaries succeeded")
+		t.Fatal("a roll over two rejected memories succeeded")
 	}
 	if standing := standingCheckpointsIn(sess); standing != MaxCheckpointChain+1 {
 		t.Fatalf("%d checkpoints remain, want all %d", standing, MaxCheckpointChain+1)
@@ -91,8 +91,8 @@ func TestARollFailureLeavesTheChainStanding(t *testing.T) {
 	}
 }
 
-// TestARollRequestsARollSizedOutput pins the summary budget: a request whose
-// reply dissolves the standing chain asks for SummaryRollOutputTokens, while a
+// TestARollRequestsARollSizedOutput pins the memory budget: a request whose
+// reply dissolves the standing chain asks for MemoryRollOutputTokens, while a
 // plain fold keeps the ordinary 4,096 ceiling. The first live roll truncated
 // at 4,096 and dropped the template's final section, so this agreed budget is
 // load-bearing.
@@ -100,7 +100,7 @@ func TestARollRequestsARollSizedOutput(t *testing.T) {
 	live := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fix the index"}}
 	maxTokens := func(standing int) float64 {
 		t.Helper()
-		srv := newSummaryServer(t, validTestSummary())
+		srv := newMemoryServer(t, validTestMemory())
 		defer srv.close()
 		sess := rollSession(standing)
 		c := inBandCompactor(srv.server, live)
@@ -114,11 +114,11 @@ func TestARollRequestsARollSizedOutput(t *testing.T) {
 		}
 		return requested
 	}
-	if got := maxTokens(MaxCheckpointChain); got != float64(SummaryRollOutputTokens) {
-		t.Errorf("a roll requested %.0f tokens, want %d", got, SummaryRollOutputTokens)
+	if got := maxTokens(MaxCheckpointChain); got != float64(MemoryRollOutputTokens) {
+		t.Errorf("a roll requested %.0f tokens, want %d", got, MemoryRollOutputTokens)
 	}
-	if got := maxTokens(MaxCheckpointChain - 1); got != float64(SummaryOutputTokens) {
-		t.Errorf("a plain fold requested %.0f tokens, want %d", got, SummaryOutputTokens)
+	if got := maxTokens(MaxCheckpointChain - 1); got != float64(MemoryOutputTokens) {
+		t.Errorf("a plain fold requested %.0f tokens, want %d", got, MemoryOutputTokens)
 	}
 }
 
@@ -126,7 +126,7 @@ func TestARollRequestsARollSizedOutput(t *testing.T) {
 // cap is consolidated by the fold's own request even when merge-eligible old
 // blocks are inside it, and no separate distillation request runs on top.
 func TestARollPreemptsTierMerges(t *testing.T) {
-	srv := newSummaryServer(t, validTestSummary())
+	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	sess := rollSession(MaxCheckpointChain + 1)
 	for i := 0; i < 3; i++ {
@@ -159,7 +159,7 @@ func TestConsolidationClauseIsRequestScoped(t *testing.T) {
 	live := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fix the index"}}
 	lastInstruction := func(standing int) string {
 		t.Helper()
-		srv := newSummaryServer(t, validTestSummary())
+		srv := newMemoryServer(t, validTestMemory())
 		defer srv.close()
 		sess := rollSession(standing)
 		c := inBandCompactor(srv.server, live)

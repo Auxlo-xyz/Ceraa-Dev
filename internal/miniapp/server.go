@@ -669,7 +669,7 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string)
 // index loads whole, and a store without an index falls back to loading every
 // session the old way.
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
-	records, err := s.cfg.Store.Summaries()
+	records, err := s.cfg.Store.Memories()
 	if err != nil {
 		s.handleSessionsByLoad(w, r)
 		return
