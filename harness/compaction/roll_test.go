@@ -114,10 +114,10 @@ func TestARollRequestsARollSizedOutput(t *testing.T) {
 		}
 		return requested
 	}
-	if got := maxTokens(MaxCheckpointChain + 1); got != float64(SummaryRollOutputTokens) {
+	if got := maxTokens(MaxCheckpointChain); got != float64(SummaryRollOutputTokens) {
 		t.Errorf("a roll requested %.0f tokens, want %d", got, SummaryRollOutputTokens)
 	}
-	if got := maxTokens(MaxCheckpointChain); got != float64(SummaryOutputTokens) {
+	if got := maxTokens(MaxCheckpointChain - 1); got != float64(SummaryOutputTokens) {
 		t.Errorf("a plain fold requested %.0f tokens, want %d", got, SummaryOutputTokens)
 	}
 }
@@ -176,10 +176,10 @@ func TestConsolidationClauseIsRequestScoped(t *testing.T) {
 		text, _ := last["content"].(string)
 		return text
 	}
-	if text := lastInstruction(MaxCheckpointChain); strings.Contains(text, clause) {
+	if text := lastInstruction(MaxCheckpointChain - 1); strings.Contains(text, clause) {
 		t.Errorf("the clause fired at a chain the cap still admits: %.120q", text)
 	}
-	if text := lastInstruction(MaxCheckpointChain + 1); !strings.Contains(text, clause) {
+	if text := lastInstruction(MaxCheckpointChain); !strings.Contains(text, clause) {
 		t.Error("the clause is missing from the instruction whose reply dissolves the chain")
 	}
 }
