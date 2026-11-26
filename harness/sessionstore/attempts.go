@@ -1,6 +1,7 @@
 package sessionstore
 
 import (
+	"encoding/json"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -20,7 +21,25 @@ type Attempt struct {
 	Evidence       []EvidenceRef  `json:"evidence,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
-	Summary        string         `json:"summary,omitempty"`
+	Summary        string         `json:"memory,omitempty"`
+}
+
+// UnmarshalJSON accepts the legacy "summary" key beside "memory": records
+// stored before the rename still load. Writes always carry the new key.
+func (a *Attempt) UnmarshalJSON(data []byte) error {
+	type plain Attempt
+	var raw struct {
+		plain
+		LegacySummary string `json:"summary"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*a = Attempt(raw.plain)
+	if a.Summary == "" {
+		a.Summary = raw.LegacySummary
+	}
+	return nil
 }
 
 type AttemptOutcome string

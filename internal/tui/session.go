@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"ceraa/harness/inbox"
 	"ceraa/harness/cachewarm"
 	"ceraa/harness/compaction"
 	"ceraa/harness/coordinator"
 	"ceraa/harness/evaluation"
+	"ceraa/harness/inbox"
 	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/operation"
@@ -175,6 +175,9 @@ func (s *Session) build() error {
 	compactor.ContextLimit = provider.ContextLimit
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
 	compactor.ArchiveDir = s.cfg.SessionFile
+	// Stored archives still using the old "summary" JSON key converge on
+	// "memory" here; best effort, and the decode side accepts the old key.
+	compaction.MigrateArchiveMemoryKeysAtBoot(s.cfg.SessionFile)
 	compactor.GoalDir = s.cfg.SessionFile
 
 	resolveModel := func(ctx context.Context) (llm.ProviderConfig, error) {

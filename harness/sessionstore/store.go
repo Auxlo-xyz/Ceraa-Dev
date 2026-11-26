@@ -93,8 +93,28 @@ type Message struct {
 	Compaction          *CompactionInfo `json:"compaction,omitempty"`
 }
 
+// UnmarshalJSON accepts the legacy "summary" key beside "memory": records
+// stored before the rename (and any blob the migration pass has not reached
+// yet) still load. Writes always carry the new key, so stored records
+// converge on it the next time the session saves.
+func (c *CompactionInfo) UnmarshalJSON(data []byte) error {
+	type plain CompactionInfo
+	var raw struct {
+		plain
+		LegacySummary string `json:"summary"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*c = CompactionInfo(raw.plain)
+	if c.Memory == "" {
+		c.Memory = raw.LegacySummary
+	}
+	return nil
+}
+
 type CompactionInfo struct {
-	Memory string `json:"summary"`
+	Memory string `json:"memory"`
 	Recent string `json:"recent,omitempty"`
 	Seq    int    `json:"seq"`
 	// Tier and Generation drive tier distillation: new folds land at tier 1
@@ -380,6 +400,15 @@ func New(dir string) (*Store, error) {
 			logger.Get().Warn(fmt.Sprintf("sessionstore: legacy record migration failed: %v", merr))
 		} else if n > 0 {
 			logger.Get().Info(fmt.Sprintf("sessionstore: migrated %d legacy session record(s) to the message log", n))
+		}
+		// The same shape, one namespace over: records still carrying the
+		// legacy "summary" key converge on "memory" at open, so the old
+		// spelling stops living on disk. Cheap to repeat; the decode side
+		// accepts the old key regardless, so a failure here loses nothing.
+		if n, kerr := fs.migrateMemoryKeys(); kerr != nil {
+			logger.Get().Warn(fmt.Sprintf("sessionstore: memory-key migration failed: %v", kerr))
+		} else if n > 0 {
+			logger.Get().Info(fmt.Sprintf("sessionstore: migrated %d stored record(s) from the summary key to memory", n))
 		}
 	}
 	return &Store{dir: dir, st: st}, nil

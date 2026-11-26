@@ -856,6 +856,9 @@ func newCompactor(cfg *config.Config, providerID, sessionID string) *compaction.
 	compactor.ContextLimit = provider.ContextLimit
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
 	compactor.ArchiveDir = cfg.SessionFile
+	// Stored archives still using the old "summary" JSON key converge on
+	// "memory" here; best effort, and the decode side accepts the old key.
+	compaction.MigrateArchiveMemoryKeysAtBoot(cfg.SessionFile)
 	compactor.GoalDir = cfg.SessionFile
 	if percent := cfg.CompactAtPercent; percent != nil {
 		compactor.Settings.CompactAtPercent = *percent

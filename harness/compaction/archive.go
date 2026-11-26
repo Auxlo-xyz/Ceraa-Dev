@@ -1,15 +1,18 @@
 package compaction
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"ceraa/internal/sessiondb"
-
-	"bytes"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/logger"
+	"ceraa/internal/sessiondb"
 )
 
 // Compaction deletes the messages it folds. That is the point: the head is
@@ -76,12 +79,31 @@ type ArchiveStats struct {
 	MessagesAfter  int `json:"messages_after,omitempty"`
 }
 
+// UnmarshalJSON accepts the legacy "summary" key beside "memory": archives
+// stored before the rename (and any document the migration pass has not
+// reached yet) still read. Writes always carry the new key.
+func (e *ArchiveEntry) UnmarshalJSON(data []byte) error {
+	type plain ArchiveEntry
+	var raw struct {
+		plain
+		LegacySummary string `json:"summary"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*e = ArchiveEntry(raw.plain)
+	if e.Memory == "" {
+		e.Memory = raw.LegacySummary
+	}
+	return nil
+}
+
 // ArchiveEntry is one compaction's discarded head, plus the memory it produced.
 type ArchiveEntry struct {
 	Kind      string                 `json:"kind,omitempty"`
 	Seq       int                    `json:"seq"`
 	At        time.Time              `json:"at"`
-	Memory    string                 `json:"summary"`
+	Memory    string                 `json:"memory"`
 	Discarded []sessionstore.Message `json:"discarded,omitempty"`
 	// Absorbed is a merge's contribution: the memories a tier merge folded
 	// into one. A fold leaves it empty because a fold discards messages rather
@@ -250,4 +272,75 @@ func redactArchiveMessages(messages []sessionstore.Message) []sessionstore.Messa
 		out = append(out, copied)
 	}
 	return out
+}
+
+// MigrateArchiveMemoryKeys rewrites stored archive documents that still carry
+// the legacy "summary" JSON key, plus any sidecar files a store predating the
+// faze document home still keeps beside the sessions. Byte-exact rewrites, no
+// decode, so nothing a document carries can drop out of it. Best effort by
+// design, and doubly safe: the decode side (ArchiveEntry.UnmarshalJSON)
+// accepts the old key forever, so a record this fails to rewrite loses
+// nothing. Returns how many records it rewrote.
+func MigrateArchiveMemoryKeys(archiveDir string) (int, error) {
+	if archiveDir == "" {
+		return 0, nil
+	}
+	n := 0
+	names, err := sessiondb.DocList("archive", archiveDir)
+	if err == nil {
+		base := sessiondb.DocName("archive", archiveDir)
+		for _, id := range names {
+			raw, ok, gerr := sessiondb.DocGet(base + "/" + id)
+			if gerr != nil || !ok {
+				continue
+			}
+			out, changed := sessionstore.RenameSummaryKey(raw)
+			if !changed {
+				continue
+			}
+			if perr := sessiondb.DocPut(base+"/"+id, out); perr != nil {
+				continue
+			}
+			n++
+		}
+	}
+	// Legacy sidecars beside the sessions, when the store still keeps them.
+	entries, rerr := os.ReadDir(archiveDir)
+	if rerr != nil {
+		return n, nil
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".compacted.json") {
+			continue
+		}
+		path := filepath.Join(archiveDir, e.Name())
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			continue
+		}
+		out, changed := sessionstore.RenameSummaryKey(raw)
+		if !changed {
+			continue
+		}
+		if werr := os.WriteFile(path, out, 0o600); werr != nil {
+			continue
+		}
+		n++
+	}
+	return n, nil
+}
+
+// MigrateArchiveMemoryKeysAtBoot runs the archive side of the key migration
+// where the boot path wires the archive directory, logging what it moved and
+// swallowing errors: the rewrite is best effort and the decode side accepts
+// the old key regardless, so it must never hold a boot hostage.
+func MigrateArchiveMemoryKeysAtBoot(archiveDir string) {
+	n, err := MigrateArchiveMemoryKeys(archiveDir)
+	if err != nil {
+		logger.Get().Warn("archive: memory-key migration failed: " + err.Error())
+		return
+	}
+	if n > 0 {
+		logger.Get().Info(fmt.Sprintf("archive: migrated %d stored archive(s) from the summary key to memory", n))
+	}
 }
