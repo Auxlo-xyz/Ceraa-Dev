@@ -468,6 +468,21 @@ func occurrenceFromAny(value any) int {
 	return 0
 }
 
+// registerPluginTools lands one mcp companion's tool set. A deferred tool
+// registers hidden: it still executes under its registry name (a recorded
+// session that called it keeps running), but Offered, the catalogue the
+// model reads, leaves it out. Only deferred tools hide; eager entries ride
+// in the catalogue as builtins always have.
+func registerPluginTools(r *Registry, tools []Tool) {
+	for _, t := range tools {
+		if d, ok := t.(interface{ Deferred() bool }); ok && d.Deferred() {
+			r.RegisterHidden(t)
+			continue
+		}
+		r.Register(t)
+	}
+}
+
 // DefaultRegistry returns a registry with all built-in tools.
 func DefaultRegistry() *Registry {
 	r := NewRegistry()
@@ -511,14 +526,18 @@ func DefaultRegistry() *Registry {
 	// The security and recon set as plugin tools: registered only when the
 	// anomis serve companion spawns and handshakes, so a box without it
 	// keeps the bash route and a box with it gets typed tool calls.
-	for _, t := range AnomisTools() {
-		r.Register(t)
-	}
+	registerPluginTools(r, AnomisTools())
 
 	// Third-party plugins from plugins.yaml: the same spawn-and-register
 	// loop pointed at operator-supplied servers, behind the trust gate,
 	// with their tools namespaced as name.tool.
-	for _, t := range PluginTools() {
+	registerPluginTools(r, PluginTools())
+
+	// The deferred-catalogue faces: the two stable tools the model drives
+	// deferred plugin tools through. Their schemas are tiny and constant, so
+	// the tools array they join never changes shape mid-session no matter
+	// what happens to the plugin roster behind them.
+	for _, t := range PluginFaceTools() {
 		r.Register(t)
 	}
 
