@@ -37,7 +37,7 @@ import (
 // pinned here so a swapped or truncated asset is caught before it is run.
 const (
 	ocellusVersion = "0.1.4"
-	anomisVersion  = "0.1.1"
+	anomisVersion  = "0.1.2"
 
 	companionBudget   = 90 * time.Second
 	maxCompanionBytes = 16 << 20
@@ -70,8 +70,8 @@ var companions = []companion{
 		version:     anomisVersion,
 		repo:        "https://gitlab.com/emperormk01/anomis",
 		asset:       "anomis-" + anomisVersion + "-linux-amd64",
-		wantSHA256:  "dc40926b439ac74f0dca3755d905d24ee405069cf2a63bfb75e2903113ece949",
-		wantSize:    9015456,
+		wantSHA256:  "06ff4079524b6ca42300f10d100133c024b01e8a5fea049765c1840c69c8437a",
+		wantSize:    9384096,
 		versionNeed: "anomis v" + anomisVersion,
 	},
 	// The faze store lives in a Rust cdylib the binary dlopens at startup
