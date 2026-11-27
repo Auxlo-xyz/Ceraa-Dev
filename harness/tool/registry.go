@@ -515,6 +515,13 @@ func DefaultRegistry() *Registry {
 		r.Register(t)
 	}
 
+	// Third-party plugins from plugins.yaml: the same spawn-and-register
+	// loop pointed at operator-supplied servers, behind the trust gate,
+	// with their tools namespaced as name.tool.
+	for _, t := range PluginTools() {
+		r.Register(t)
+	}
+
 	return r
 }
 
