@@ -26,7 +26,7 @@ func runAnomisHelper() {
 		_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		_ = out.Flush()
 	}
-	schema := map[string]any{"type": "object", "properties": map[string]any{}}
+	schema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
 	for in.Scan() {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
