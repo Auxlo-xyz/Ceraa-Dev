@@ -12,6 +12,7 @@ import (
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
+"ceraa/harness/tool"
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/claudeauth"
 	"ceraa/internal/clineauth"
@@ -816,6 +817,10 @@ func Run() error {
 	// each, and a NOT available line that says what stopped working rather
 	// than leaving the model to discover it mid-session.
 	provision.ReportCompanions(os.Stderr)
+	// Third-party plugins, same contract: one line each, and a pending
+	// line that names the approve command instead of leaving the operator
+	// to find the trust gate.
+	tool.ReportPlugins(os.Stderr)
 
 	// Initialize logger -> maps to soraacode observability/logging.ts initializeLogger
 	if _, err := logger.Initialize(""); err != nil {
