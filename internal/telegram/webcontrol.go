@@ -58,6 +58,7 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.DeleteProvider = webDeleteProvider
 	cfg.Subscriptions = webSubscriptions
 	cfg.Catalog = webCatalog
+	cfg.Plugins = webPlugins
 	cfg.RefreshCatalog = webRefreshCatalog
 	cfg.RunParams = webRunParams
 	cfg.SetRunParams = webSetRunParams
@@ -270,6 +271,28 @@ func webSubscriptions() ([]miniapp.SubscriptionEntry, error) {
 		{ID: "claude", Label: "Claude", SignedIn: claudeauth.SignedIn(), Active: active == llm.ClaudeSubscription},
 	}
 	return entries, nil
+}
+
+// webPlugins snapshots the plugin roster for the Tools board. Read-only and
+// cheap: the roster is already in memory, so the page pays no spawn.
+func webPlugins() []miniapp.PluginEntry {
+	roster := tool.PluginRoster()
+	out := make([]miniapp.PluginEntry, 0, len(roster))
+	for _, p := range roster {
+		out = append(out, miniapp.PluginEntry{
+			Name:     p.Name,
+			Auto:     p.Auto,
+			Enabled:  p.Enabled,
+			Ready:    p.Ready,
+			Note:     p.Note,
+			Source:   p.Source,
+			Version:  p.Version,
+			Digest:   p.Digest,
+			Tools:    p.Tools,
+			Deferred: p.Deferred,
+		})
+	}
+	return out
 }
 
 func webCatalog() (map[string]any, error) {

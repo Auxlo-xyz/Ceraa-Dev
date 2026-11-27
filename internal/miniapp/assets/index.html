@@ -2214,6 +2214,11 @@
       // =======================================================================
       const [alwaysAllow, setAlwaysAllow] = useState([]);
 
+      // MCP plugins: what is installed, which lane put it there. Read-only
+      // here on purpose; installs happen in chat, the page just shows the
+      // roster the way the Tools board already shows everything else.
+      const [plugins, setPlugins] = useState([]);
+
       const toggleAlwaysAllow = async (toolId) => {
         const allowed = !alwaysAllow.includes(toolId);
         try {
@@ -2555,6 +2560,15 @@ contextLimit: p.context_limit || 0,
         setParamsDirty(false);
       }
 
+      async function refreshPlugins() {
+        try {
+          const body = await Api.call("/api/plugins");
+          setPlugins((body && body.plugins) || []);
+        } catch (err) {
+          setPlugins([]);
+        }
+      }
+
       async function refreshSecrets() {
         const body = await Api.call("/api/secrets");
         setSecrets(((body && body.secrets) || []).map((x) => ({ name: x.name, length: x.length || "?" })));
@@ -2664,7 +2678,7 @@ contextLimit: p.context_limit || 0,
         const steps = [
           refreshMeta, refreshStatus, refreshProviders, refreshSubscriptions,
           refreshCatalog, refreshRunParams, refreshSecrets, refreshProjects,
-          refreshStats, refreshSkills, refreshSchedules,
+          refreshStats, refreshSkills, refreshSchedules, refreshPlugins,
           refreshSnapshots, loadChatSession
         ];
         const results = await Promise.allSettled(steps.map((fn) => fn()));
@@ -2698,6 +2712,7 @@ contextLimit: p.context_limit || 0,
           refreshSchedules().catch(() => {});
           refreshSecrets().catch(() => {});
           refreshProjects().catch(() => {});
+          refreshPlugins().catch(() => {});
           refreshMeta().catch(() => {});
         }, 60000);
         return () => {
@@ -3398,6 +3413,42 @@ contextLimit: p.context_limit || 0,
               )}
               {/* COLUMN 1: 9. STATUS AND CONTROL + QUICK RUN LEVERS */}
               <section className="col col-left">
+                <div className="card">
+                <div className="card-top">
+                  <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" />
+                    <path d="M12 12l8-4.5M12 12L4 7.5M12 12v9" />
+                  </svg>
+                  <span className="card-title">MCP plugins</span>
+                </div>
+                <div className="card-desc">mcp companions serving this bot. Config entries come from plugins.yaml; auto installs are the model's own, sandboxed and digest-pinned.</div>
+                <div className="hairline-list">
+                  {plugins.length === 0 && (
+                    <div className="h-row">
+                      <div className="t-body">No plugins installed.</div>
+                    </div>
+                  )}
+                  {plugins.map((p) => (
+                    <div key={p.name} className="h-row">
+                      <div className="h-left">
+                        <span className={`dot ${p.ready ? "" : "idle"}`} />
+                        <div>
+                          <div className="t-row">{p.name}{p.auto ? " · auto" : ""}</div>
+                          <div className="t-body">
+                            {p.ready
+                              ? `${(p.tools || []).length} tools` + (p.deferred ? " · deferred" : "")
+                              : (p.enabled ? (p.note || "waiting") : "disabled")}
+                            {p.source ? " · " + p.source : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="t-mono" style={p.ready ? { color: "var(--accent)" } : null}>
+                        {p.ready ? "LIVE" : (p.enabled ? "PENDING" : "OFF")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                </div>
                 <div className="card">
                 <div className="hero-band flush">
                   <div>

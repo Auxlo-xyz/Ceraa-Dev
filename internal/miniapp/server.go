@@ -147,7 +147,12 @@ type Config struct {
 	SetRunParams      func(update map[string]any) error
 	Tools             func() ([]string, []ToolEntry, error)
 	SetToolAllowed    func(name string, allowed bool) error
-	Secrets           func() ([]SecretEntry, error)
+	// Plugins reports the plugin roster for the Tools board: what is
+	// installed, which lane put it there (config or the model's own
+	// auto-install lane), and what each entry serves. Nil answers 503 like
+	// the other injected concerns.
+	Plugins func() []PluginEntry
+	Secrets func() ([]SecretEntry, error)
 
 	// Skills lists the saved skills for the Context tab. Injected like the
 	// others: the directory lives with the process, not the page server.
@@ -251,6 +256,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/runparams", s.handleRunParams)
 	mux.HandleFunc("POST /api/runparams", s.handleSetRunParams)
 	mux.HandleFunc("GET /api/tools", s.handleTools)
+	mux.HandleFunc("GET /api/plugins", s.handlePlugins)
 	mux.HandleFunc("POST /api/tools", s.handleSetToolAllowed)
 
 	mux.HandleFunc("POST /api/compaction", s.handleCompaction)

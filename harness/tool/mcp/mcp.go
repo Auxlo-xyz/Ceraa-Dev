@@ -53,6 +53,14 @@ type Client struct {
 	args []string
 	// Env is the child's environment; nil inherits this process's.
 	Env []string
+	// Dir is the child's working directory; empty inherits this process's.
+	Dir string
+	// Sandbox, when set, runs right after the child starts, while start is
+	// still in flight: the hook where a spawn profile caps the child's
+	// resources before it gets further. An error kills the child and fails
+	// the start, never a silent uncapped run. It survives restarts, because
+	// start is also the restart path.
+	Sandbox func(*exec.Cmd) error
 
 	mu      sync.Mutex
 	started bool
@@ -138,6 +146,14 @@ func (c *Client) Call(ctx context.Context, name string, args map[string]any) (st
 
 // Close shuts the child down: stdin closes, the child's read loop ends, and
 // the wait is bounded before a kill.
+// Dead reports whether the child is known to have exited. A closed client
+// is dead too; either way the next call respawns it.
+func (c *Client) Dead() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dead || !c.started
+}
+
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -155,6 +171,9 @@ func (c *Client) ensure(ctx context.Context) error {
 func (c *Client) start(ctx context.Context) error {
 	c.shutdown()
 	cmd := exec.Command(c.bin, c.args...)
+	if c.Dir != "" {
+		cmd.Dir = c.Dir
+	}
 	if c.Env != nil {
 		cmd.Env = c.Env
 	}
@@ -168,6 +187,13 @@ func (c *Client) start(ctx context.Context) error {
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("spawn %s: %w", c.bin, err)
+	}
+	if c.Sandbox != nil {
+		if err := c.Sandbox(cmd); err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return fmt.Errorf("sandbox: %w", err)
+		}
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
