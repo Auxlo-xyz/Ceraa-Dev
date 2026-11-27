@@ -46,14 +46,16 @@ import (
 // pluginEntry is one third-party plugin as the operator writes it in
 // plugins.yaml under the `plugins` key.
 type pluginEntry struct {
-	Name     string            `yaml:"name"`
-	Command  string            `yaml:"command"`
-	Args     []string          `yaml:"args"`
-	Version  string            `yaml:"version"`
-	SHA256   string            `yaml:"sha256"`
-	Env      map[string]string `yaml:"env"`
-	Enabled  *bool             `yaml:"enabled"`
-	Deferred *bool             `yaml:"deferred"`
+	Name      string            `yaml:"name"`
+	Command   string            `yaml:"command"`
+	Args      []string          `yaml:"args"`
+	Version   string            `yaml:"version"`
+	SHA256    string            `yaml:"sha256"`
+	Integrity string            `yaml:"integrity"`
+	Source    string            `yaml:"source"`
+	Env       map[string]string `yaml:"env"`
+	Enabled   *bool             `yaml:"enabled"`
+	Deferred  *bool             `yaml:"deferred"`
 }
 
 func (e pluginEntry) isEnabled() bool { return e.Enabled == nil || *e.Enabled }
@@ -240,6 +242,7 @@ func shortDigest(digest string) string {
 // to an entry.
 type pluginComp struct {
 	entry    pluginEntry
+	auto     bool
 	mu       sync.Mutex
 	client   *mcp.Client
 	tools    []Tool
@@ -254,13 +257,17 @@ type pluginComp struct {
 func (c *pluginComp) load(dir string) []Tool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.client != nil {
+	if c.client != nil && !c.client.Dead() {
 		return c.tools
 	}
 	if c.entry.isEnabled() && !c.failedAt.IsZero() && time.Since(c.failedAt) < pluginRetry {
 		return nil
 	}
-	client, err := pluginSpawn(dir, c.entry)()
+	spawn := pluginSpawn(dir, c.entry)
+	if c.auto {
+		spawn = pluginSpawnAuto(dir, c.entry)
+	}
+	client, err := spawn()
 	if err != nil {
 		c.note = err.Error()
 		if !errors.Is(err, errPluginUntrusted) {
@@ -306,7 +313,67 @@ var (
 	pluginsLoaded  bool
 	pluginsDataDir string
 	pluginsLoadErr error
+	pluginsAutoErr error
 )
+
+// PluginStatus is one plugin as the mini app's Tools board renders it.
+type PluginStatus struct {
+	Name     string   `json:"name"`
+	Auto     bool     `json:"auto"`
+	Enabled  bool     `json:"enabled"`
+	Ready    bool     `json:"ready"`
+	Note     string   `json:"note,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	Digest   string   `json:"digest,omitempty"`
+	Tools    []string `json:"tools,omitempty"`
+	Deferred bool     `json:"deferred"`
+}
+
+// PluginRoster snapshots the plugin roster for a dashboard: names, sources,
+// what is live and what each one serves. Read-only, no spawn, no gate.
+func PluginRoster() []PluginStatus {
+	pluginsMu.Lock()
+	defer pluginsMu.Unlock()
+	out := make([]PluginStatus, 0, len(pluginComps))
+	for _, c := range pluginComps {
+		st := PluginStatus{
+			Name:     c.entry.Name,
+			Auto:     c.auto,
+			Enabled:  c.entry.isEnabled(),
+			Note:     c.note,
+			Source:   c.entry.Source,
+			Version:  c.entry.Version,
+			Deferred: c.entry.isDeferred(),
+		}
+		switch {
+		case c.entry.SHA256 != "":
+			st.Digest = shortDigest(c.entry.SHA256)
+		case c.entry.Integrity != "":
+			st.Digest = "integrity recorded"
+		}
+		if c.client != nil {
+			st.Ready = true
+			for _, tl := range c.tools {
+				if mt, ok := tl.(*mcpTool); ok {
+					st.Tools = append(st.Tools, mt.call())
+				}
+			}
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// findCompLocked is the roster lookup; callers hold pluginsMu.
+func findCompLocked(name string) *pluginComp {
+	for _, c := range pluginComps {
+		if c.entry.Name == name {
+			return c
+		}
+	}
+	return nil
+}
 
 // PluginTools returns the tool set every entry in plugins.yaml contributes:
 // anomis keeps its bare names, a plugin's tools arrive as name.tool. Called
@@ -334,6 +401,38 @@ func PluginTools() []Tool {
 	if pluginsLoadErr != nil {
 		return nil
 	}
+	// The auto manifest re-reads on every build, the same contract as the
+	// trust gate: an install or a remove lands here without a restart.
+	if autos, err := loadAutoManifest(filepath.Join(pluginsDataDir, "plugins.auto.yaml")); err != nil {
+		pluginsAutoErr = err
+	} else {
+		pluginsAutoErr = nil
+		keep := map[string]bool{}
+		for _, ae := range autos {
+			keep[ae.Name] = true
+		}
+		roster := make([]*pluginComp, 0, len(pluginComps)+len(autos))
+		for _, c := range pluginComps {
+			if c.auto && !keep[c.entry.Name] {
+				if c.client != nil {
+					_ = c.client.Close()
+				}
+				continue
+			}
+			roster = append(roster, c)
+		}
+		pluginComps = roster
+		for _, ae := range autos {
+			if findCompLocked(ae.Name) != nil {
+				continue
+			}
+			comp := &pluginComp{entry: ae.toEntry(), auto: true}
+			if !ae.isEnabled() {
+				comp.note = "disabled (auto manifest)"
+			}
+			pluginComps = append(pluginComps, comp)
+		}
+	}
 	var out []Tool
 	for _, comp := range pluginComps {
 		if !comp.entry.isEnabled() {
@@ -355,10 +454,16 @@ func ReportPlugins(w io.Writer) {
 		fmt.Fprintf(w, "ceraa: plugins config broken: %v\n", pluginsLoadErr)
 		return
 	}
+	if pluginsAutoErr != nil {
+		fmt.Fprintf(w, "ceraa: plugins auto manifest broken: %v\n", pluginsAutoErr)
+	}
 	for _, comp := range pluginComps {
 		label := comp.entry.Name
 		if comp.entry.Version != "" {
 			label += "@" + comp.entry.Version
+		}
+		if comp.auto {
+			label += " (auto)"
 		}
 		if !comp.entry.isEnabled() {
 			fmt.Fprintf(w, "ceraa: plugin %s disabled (plugins.yaml)\n", label)
@@ -463,6 +568,25 @@ func PluginList() ([]string, error) {
 		}
 		lines = append(lines, fmt.Sprintf("%-16s %s %s pin=%s trust: %s", e.Name, enabled, e.Command, pin, state))
 	}
+	autos, err := loadAutoManifest(filepath.Join(dir, "plugins.auto.yaml"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, ae := range autos {
+		state := "sandboxed (auto lane)"
+		pin := "-"
+		switch {
+		case ae.SHA256 != "":
+			pin = shortDigest(ae.SHA256)
+		case ae.Integrity != "":
+			pin = "integrity recorded"
+		}
+		enabled := "enabled"
+		if !ae.isEnabled() {
+			enabled = "disabled"
+		}
+		lines = append(lines, fmt.Sprintf("%-16s %s %s %s pin=%s installed=%s [%s]", ae.Name, enabled, ae.Source, ae.Command, pin, ae.InstalledAt, state))
+	}
 	return lines, nil
 }
 
@@ -496,7 +620,17 @@ const (
 func PluginFaceTools() []Tool {
 	pluginsMu.Lock()
 	defer pluginsMu.Unlock()
-	if !pluginsLoaded || pluginsLoadErr != nil || len(pluginComps) == 0 {
+	if !pluginsLoaded || pluginsLoadErr != nil {
+		return nil
+	}
+	if autoLaneEnabled() {
+		// With the lane on the faces register even against an empty roster:
+		// plugin_install has to be reachable to make the first install, and
+		// search/call have to already sit in the catalogue when its tools
+		// land mid-session, because the tools array does not rebuild then.
+		return []Tool{&pluginSearchTool{}, &pluginCallTool{}, &pluginInstallTool{}}
+	}
+	if len(pluginComps) == 0 {
 		return nil
 	}
 	return []Tool{&pluginSearchTool{}, &pluginCallTool{}}
@@ -591,6 +725,9 @@ func pluginSearchView(query, plugin string) string {
 		return "plugins.yaml is broken: " + pluginsLoadErr.Error()
 	}
 	if len(pluginComps) == 0 {
+		if autoLaneEnabled() {
+			return "no plugins are configured; the operator adds them to plugins.yaml in the data dir, and a server you discover can install itself with plugin_install"
+		}
 		return "no plugins are configured; the operator adds them to plugins.yaml in the data dir"
 	}
 	q := strings.ToLower(strings.TrimSpace(query))

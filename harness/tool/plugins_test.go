@@ -22,6 +22,7 @@ func resetPluginState(t *testing.T) {
 	pluginComps = nil
 	pluginsLoaded = false
 	pluginsLoadErr = nil
+	pluginsAutoErr = nil
 	pluginsDataDir = ""
 }
 
@@ -513,7 +514,7 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	reg := NewRegistry()
 	registerPluginTools(reg, PluginTools())
 	faces := PluginFaceTools()
-	if len(faces) != 2 {
+	if len(faces) != 3 {
 		t.Fatalf("faces: %d", len(faces))
 	}
 	for _, tl := range faces {
@@ -523,7 +524,7 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	for _, tl := range reg.Offered() {
 		offered[tl.Name()] = true
 	}
-	if offered["plug.echo"] || !offered["plugin_call"] || !offered["plugin_search"] {
+	if offered["plug.echo"] || !offered["plugin_call"] || !offered["plugin_search"] || !offered[pluginInstallName] {
 		t.Fatalf("catalogue wrong: %v", offered)
 	}
 	face, ok := reg.Get("plugin_call")
