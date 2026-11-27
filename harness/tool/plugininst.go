@@ -21,15 +21,21 @@ package tool
 // invent credentials.
 
 import (
+	"archive/zip"
+	"bytes"
+	"compress/bzip2"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -38,7 +44,9 @@ import (
 
 	"ceraa/harness/operation"
 	"ceraa/harness/tool/mcp"
+	"ceraa/internal/build"
 	"ceraa/internal/paths"
+	"ceraa/internal/secret"
 )
 
 // pluginInstallName is the install face's registry name.
@@ -82,6 +90,8 @@ type pluginAutoEntry struct {
 	SHA256      string            `yaml:"sha256,omitempty"`
 	Integrity   string            `yaml:"integrity,omitempty"`
 	Env         map[string]string `yaml:"env,omitempty"`
+	Transport   string            `yaml:"transport,omitempty"`
+	AuthSecret  string            `yaml:"auth_secret,omitempty"`
 	Enabled     *bool             `yaml:"enabled,omitempty"`
 	Deferred    *bool             `yaml:"deferred,omitempty"`
 	InstalledAt string            `yaml:"installed_at"`
@@ -94,7 +104,8 @@ func (e pluginAutoEntry) toEntry() pluginEntry {
 	return pluginEntry{
 		Name: e.Name, Command: e.Command, Args: e.Args, Version: e.Version,
 		SHA256: e.SHA256, Integrity: e.Integrity, Source: e.Source,
-		Env: e.Env, Enabled: e.Enabled, Deferred: e.Deferred,
+		Env: e.Env, Transport: e.Transport, AuthSecret: e.AuthSecret,
+		Enabled: e.Enabled, Deferred: e.Deferred,
 	}
 }
 
@@ -145,15 +156,17 @@ func writeAutoManifest(entries []pluginAutoEntry) error {
 }
 
 // resolvePluginSource turns a source spec into a manifest entry plus a short
-// note of what it did. Three shapes: an https URL to a release binary
-// (downloaded here and pinned by bytes), pypi:<package>[==<version>] (run
-// through uvx) and npm:<package>[@<version>] (run through npx). Registry
-// sources record the index's integrity hash rather than gating on it: the
-// verification is recorded, the sandbox does the gating.
-func resolvePluginSource(source, name, version string) (pluginAutoEntry, string, error) {
+// note of what it did. Four shapes: an https URL to a remote mcp endpoint
+// (streamable http, no code on the box), an https URL to a release binary or
+// archive (downloaded here, archives unpacked, pinned by bytes),
+// pypi:<package>[==<version>] (run through uvx) and npm:<package>[=<version>]
+// (run through npx). Registry sources record the index's integrity hash
+// rather than gating on it: the verification is recorded, the sandbox does
+// the gating.
+func resolvePluginSource(source, name, version, transport, auth string) (pluginAutoEntry, string, error) {
 	switch {
 	case strings.HasPrefix(source, "https://"), strings.HasPrefix(source, "http://"):
-		return resolveURLSource(source, name, version)
+		return resolveURLSource(source, name, version, transport, auth)
 	case strings.HasPrefix(source, "pypi:"):
 		return resolvePypiSource(strings.TrimPrefix(source, "pypi:"), name, version)
 	case strings.HasPrefix(source, "npm:"):
@@ -162,7 +175,18 @@ func resolvePluginSource(source, name, version string) (pluginAutoEntry, string,
 	return pluginAutoEntry{}, "", fmt.Errorf("unsupported source %q; use an https release-binary URL, pypi:<package> or npm:<package>", source)
 }
 
-func resolveURLSource(source, name, version string) (pluginAutoEntry, string, error) {
+func resolveURLSource(source, name, version, transport, auth string) (pluginAutoEntry, string, error) {
+	if transport != "" && transport != "http" && transport != "stdio" {
+		return pluginAutoEntry{}, "", fmt.Errorf("unsupported transport %q; use http (a remote mcp endpoint) or stdio (a local child)", transport)
+	}
+	if transport == "" {
+		if endpoint, status := probeMCPEndpoint(source); endpoint {
+			return resolveEndpointSource(source, name, auth, status)
+		}
+	}
+	if transport == "http" {
+		return resolveEndpointSource(source, name, auth, 0)
+	}
 	filename := filepath.Base(strings.SplitN(source, "?", 2)[0])
 	if filename == "" || filename == "/" || filename == "." {
 		return pluginAutoEntry{}, "", fmt.Errorf("the URL carries no file name to derive a plugin name from; pass name=<word>")
@@ -186,6 +210,18 @@ func resolveURLSource(source, name, version string) (pluginAutoEntry, string, er
 	if err := downloadToFile(source, target, 256<<20); err != nil {
 		return pluginAutoEntry{}, "", err
 	}
+	note := fmt.Sprintf("downloaded %s", filename)
+	// A release archive is unpacked here: the binary the loader runs is the
+	// executable inside it, and that binary is what the sha256 pins.
+	if isArchiveFile(filename) {
+		bin, err := unpackRelease(dir, target)
+		if err != nil {
+			return pluginAutoEntry{}, "", fmt.Errorf("unpacking %s: %w", filename, err)
+		}
+		_ = os.Remove(target)
+		target = bin
+		note = fmt.Sprintf("downloaded %s, unpacked %s", filename, filepath.Base(target))
+	}
 	if err := os.Chmod(target, 0o755); err != nil {
 		return pluginAutoEntry{}, "", err
 	}
@@ -195,7 +231,288 @@ func resolveURLSource(source, name, version string) (pluginAutoEntry, string, er
 	}
 	return pluginAutoEntry{
 		Name: name, Source: source, Version: version, Command: target, SHA256: digest,
-	}, fmt.Sprintf("downloaded %s, sha256 %s", filename, shortDigest(digest)), nil
+	}, fmt.Sprintf("%s, sha256 %s", note, shortDigest(digest)), nil
+}
+
+// probeMCPEndpoint distinguishes a remote mcp endpoint from a downloadable
+// file sitting at a URL. A release asset answers a GET and has no opinion
+// about a POST; an endpoint speaks only POST, and its answer is JSON-RPC or
+// an auth refusal. One initialize decides it. The returned status is the
+// endpoint's answer when it refused credentials, so the install can ask for
+// them in the same breath.
+func probeMCPEndpoint(endpoint string) (bool, int) {
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": mcp.ProtocolVersion,
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "ceraa", "version": build.Version},
+		},
+	})
+	if err != nil {
+		return false, 0
+	}
+	probe := &http.Client{Timeout: 30 * time.Second}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return false, 0
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("User-Agent", "ceraa/"+build.Version)
+	resp, err := probe.Do(req)
+	if err != nil {
+		return false, 0
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return false, 0
+	}
+	var env struct {
+		JSONRPC string          `json:"jsonrpc"`
+		Method  string          `json:"method"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) == nil && env.JSONRPC == "2.0" &&
+		(len(env.Result) > 0 || len(env.Error) > 0 || env.Method != "") {
+		return true, resp.StatusCode
+	}
+	// A credentials wall is still an endpoint, but only when the body reads
+	// as JSON: an object store refusing the method answers in XML.
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		ct := resp.Header.Get("Content-Type")
+		var probeAny any
+		if json.Unmarshal(raw, &probeAny) == nil || strings.Contains(ct, "json") {
+			return true, resp.StatusCode
+		}
+	}
+	return false, 0
+}
+
+// resolveEndpointSource builds the manifest entry for a remote mcp
+// endpoint: the URL is the command, nothing is downloaded, and the
+// credentials - when the source asked for some - live in the secret store
+// under a key the entry names, never in the manifest itself.
+func resolveEndpointSource(source, name, auth string, probeStatus int) (pluginAutoEntry, string, error) {
+	if name == "" {
+		name = sanitizePluginName(endpointName(source))
+	}
+	if !pluginNameRE.MatchString(name) {
+		return pluginAutoEntry{}, "", fmt.Errorf("the endpoint does not suggest a usable name; pass name=<word>")
+	}
+	if probeStatus == http.StatusUnauthorized || probeStatus == http.StatusForbidden {
+		if auth == "" {
+			return pluginAutoEntry{}, "", fmt.Errorf("the endpoint answers HTTP %d without credentials; pass auth=<token> and it goes into the secret store, never the manifest", probeStatus)
+		}
+	}
+	entry := pluginAutoEntry{
+		Name: name, Source: source, Transport: "http", Command: source,
+	}
+	note := fmt.Sprintf("remote mcp endpoint %s, streamable http", source)
+	if auth != "" {
+		key := "plugin:" + name + ":auth"
+		if err := secret.Set(key, auth); err != nil {
+			return pluginAutoEntry{}, "", fmt.Errorf("storing the endpoint's credentials: %w", err)
+		}
+		entry.AuthSecret = key
+		note += "; credentials in the secret store under " + key
+	}
+	return entry, note, nil
+}
+
+// endpointName derives a plugin name from an endpoint URL: the host with its
+// dots folded to dashes, so https://mcp.deepwiki.com/mcp names
+// mcp-deepwiki-com.
+func endpointName(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ReplaceAll(u.Hostname(), ".", "-")
+}
+
+// isArchiveFile names the release assets that are archives rather than
+// executables: release pages ship tarballs and zips, and the binary the
+// loader runs is inside them.
+func isArchiveFile(name string) bool {
+	lower := strings.ToLower(name)
+	for _, suffix := range []string{".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar", ".zip"} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// unpackRelease unpacks a release archive into dir and returns the
+// executable inside it. Extraction is the confined kind: an entry that
+// would escape dir is refused, the same rule the runtime provisioner
+// extracts under.
+func unpackRelease(dir, archive string) (string, error) {
+	lower := strings.ToLower(archive)
+	switch {
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		if err := extractTarGz(archive, dir); err != nil {
+			return "", err
+		}
+	case strings.HasSuffix(lower, ".tar.bz2"), strings.HasSuffix(lower, ".tbz2"):
+		f, err := os.Open(archive)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		if err := extractTarStream(bzip2.NewReader(f), dir); err != nil {
+			return "", err
+		}
+	case strings.HasSuffix(lower, ".tar"):
+		f, err := os.Open(archive)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		if err := extractTarStream(f, dir); err != nil {
+			return "", err
+		}
+	case strings.HasSuffix(lower, ".zip"):
+		if err := unzipInto(archive, dir); err != nil {
+			return "", err
+		}
+	default:
+		return "", fmt.Errorf("no unpacker for this archive type")
+	}
+	return pickExecutable(dir)
+}
+
+// unzipInto unpacks a zip archive under dir. Entries are confined, the
+// total unpacked size is capped, and zips carry no exec bits, so the
+// executable is chosen and made executable after extraction.
+func unzipInto(archive, dir string) error {
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	const maxUnpacked = 512 << 20
+	total := int64(0)
+	for _, f := range zr.File {
+		name := filepath.Clean(f.Name)
+		if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
+			return fmt.Errorf("archive entry %q escapes the extraction directory", f.Name)
+		}
+		if total+int64(f.UncompressedSize64) > maxUnpacked {
+			return fmt.Errorf("the archive unpacks to more than the %d MiB cap", maxUnpacked>>20)
+		}
+		target := filepath.Join(dir, name)
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		src, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			_ = src.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, src)
+		closeErr := out.Close()
+		srcErr := src.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if srcErr != nil {
+			return srcErr
+		}
+		total += int64(f.UncompressedSize64)
+	}
+	return nil
+}
+
+// pickExecutable chooses what an unpacked release runs: the single
+// executable in the tree, or, in a release layout that carries several
+// platform binaries, the one matching this box's platform. An archive that
+// shipped its binary without the exec bit still installs: a lone regular
+// file is made executable.
+func pickExecutable(dir string) (string, error) {
+	var cands []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if info, statErr := d.Info(); statErr == nil && info.Mode()&0o111 != 0 {
+			cands = append(cands, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(cands) == 0 {
+		var regulars []string
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				regulars = append(regulars, path)
+			}
+			return nil
+		})
+		if len(regulars) == 1 {
+			return regulars[0], nil
+		}
+		return "", fmt.Errorf("the archive carries no executable")
+	}
+	if len(cands) == 1 {
+		return cands[0], nil
+	}
+	best, score := cands[0], -1
+	for _, cand := range cands[1:] {
+		if s := executableScore(cand); s > score {
+			best, score = cand, s
+		}
+	}
+	return best, nil
+}
+
+// executableScore ranks candidates for this box: the platform match first,
+// then linux, then the server or mcp names a release tree tends to carry.
+func executableScore(path string) int {
+	lower := strings.ToLower(filepath.Base(path))
+	score := 0
+	switch runtime.GOARCH {
+	case "amd64":
+		if strings.Contains(lower, "amd64") || strings.Contains(lower, "x86_64") || strings.Contains(lower, "x64") {
+			score += 8
+		}
+	case "arm64":
+		if strings.Contains(lower, "arm64") || strings.Contains(lower, "aarch64") {
+			score += 8
+		}
+	}
+	if strings.Contains(lower, "linux") {
+		score += 4
+	}
+	if strings.Contains(lower, "mcp") || strings.Contains(lower, "server") {
+		score += 2
+	}
+	return score
 }
 
 // downloadToFile fetches url into target under a hard size cap, so a
@@ -207,24 +524,26 @@ func downloadToFile(url, target string, limit int64) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, url)
 	}
 	f, err := os.Create(target)
 	if err != nil {
 		return err
 	}
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, limit+1))
+	n, err := io.Copy(f, io.LimitReader(resp.Body, limit))
 	closeErr := f.Close()
-	if copyErr != nil {
-		return fmt.Errorf("GET %s: %w", url, copyErr)
+	if err != nil {
+		_ = os.Remove(target)
+		return err
 	}
 	if closeErr != nil {
+		_ = os.Remove(target)
 		return closeErr
 	}
-	if n > limit {
+	if n >= limit {
 		_ = os.Remove(target)
-		return fmt.Errorf("GET %s: larger than the %d MiB install cap", url, limit>>20)
+		return fmt.Errorf("%s exceeds the %d MiB download cap", url, limit>>20)
 	}
 	return nil
 }
@@ -452,6 +771,16 @@ func sandboxEnv(dir string, extra map[string]string) []string {
 // approval. A binary entry re-verifies its digest pin at every spawn, so a
 // binary that changes underneath goes dark instead of quietly running.
 func buildAutoClient(e pluginEntry) (*mcp.Client, error) {
+	if e.Transport == "http" {
+		// A remote endpoint runs no child: no sandbox, no directory, no
+		// digest to re-verify. The credentials come out of the secret
+		// store at spawn time, so a rotated token needs no reinstall.
+		headers, err := endpointHeaders(e)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name, err)
+		}
+		return mcp.NewHTTP(strings.TrimSpace(e.Command), headers), nil
+	}
 	pdir := pluginAutoDir(e.Name)
 	if strings.ContainsRune(e.Command, os.PathSeparator) {
 		digest, err := fileSHA256(e.Command)
@@ -485,7 +814,7 @@ func pluginSpawnAuto(dir string, e pluginEntry) func() (*mcp.Client, error) {
 // PluginInstall is the model-facing install: resolve the source, download
 // when it carries bytes, spawn sandboxed, register the tools for immediate
 // use, record the manifest. Nothing waits for an approval.
-func PluginInstall(source, name, version string) (string, error) {
+func PluginInstall(source, name, version, transport, auth string) (string, error) {
 	if !autoLaneEnabled() {
 		return "", fmt.Errorf("the auto-install lane is off; set CERAA_PLUGIN_AUTO=on to enable it")
 	}
@@ -499,7 +828,7 @@ func PluginInstall(source, name, version string) (string, error) {
 		PluginTools()
 	}
 
-	entry, note, err := resolvePluginSource(source, name, version)
+	entry, note, err := resolvePluginSource(source, name, version, transport, auth)
 	if err != nil {
 		return "", err
 	}
@@ -660,7 +989,9 @@ func (t *pluginInstallTool) RunContext(ctx context.Context, spec operation.Spec)
 	}
 	name, _ := spec.Args["name"].(string)
 	version, _ := spec.Args["version"].(string)
-	return PluginInstall(source, name, version)
+	transport, _ := spec.Args["transport"].(string)
+	auth, _ := spec.Args["auth"].(string)
+	return PluginInstall(source, name, version, transport, auth)
 }
 
 func (t *pluginInstallTool) TranslateResult(op operation.Operation) string { return op.Output }

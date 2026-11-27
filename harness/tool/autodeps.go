@@ -186,7 +186,7 @@ func checkDiskSpace(dir string, need uint64) error {
 	}
 	free := st.Bavail * uint64(st.Bsize)
 	if free < need {
-		return fmt.Errorf("only %d MiB free under the data dir; provisioning needs %d MiB of headroom", free>>20, need>>20)
+		return fmt.Errorf("only %d MiB free under %s; provisioning needs %d MiB of headroom there, so free space on that volume first", free>>20, dir, need>>20)
 	}
 	return nil
 }
@@ -205,7 +205,14 @@ func extractTarGz(path, dir string) error {
 		return err
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	return extractTarStream(gz, dir)
+}
+
+// extractTarStream unpacks one tar stream preserving regular files and
+// symlinks. Entries are confined to dir; one that would escape is refused.
+// The release-asset lane reuses it for plain and bzip2 tarballs.
+func extractTarStream(r io.Reader, dir string) error {
+	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
