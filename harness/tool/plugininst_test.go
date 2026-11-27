@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"errors"
 	"context"
 	"fmt"
 	"net/http"
@@ -115,12 +116,36 @@ func TestResolveURLSource(t *testing.T) {
 func TestResolveRegistryNeedsRuntime(t *testing.T) {
 	dir := t.TempDir()
 	pluginStoreTest(t, dir)
-	t.Setenv("PATH", dir) // no uvx, no npx
-	if _, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", ""); err == nil || !strings.Contains(err.Error(), "uvx") {
+	setRuntimeEnv(t) // no uvx, no npx anywhere: PATH scrubbed, fresh HOME and data dir
+	// Provisioning is attempted for a missing runtime and its failure is
+	// what surfaces; the seams stand in for the pinned-release downloads
+	// and the registry lookups.
+	oldUv, oldNpx := provisionUv, provisionNode
+	oldPy, oldNpm := pypiLookup, npmLookup
+	provisionUv = func() (string, error) { return "", errors.New("uv provision: offline in tests") }
+	provisionNode = func() (string, error) { return "", errors.New("node provision: offline in tests") }
+	defer func() {
+		provisionUv, provisionNode = oldUv, oldNpx
+		pypiLookup, npmLookup = oldPy, oldNpm
+	}()
+	if _, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", ""); err == nil || !strings.Contains(err.Error(), "uv provision") {
 		t.Fatalf("pypi without uvx: %v", err)
 	}
-	if _, _, err := resolvePluginSource("npm:@scope/server", "", ""); err == nil || !strings.Contains(err.Error(), "npx") {
+	if _, _, err := resolvePluginSource("npm:@scope/server", "", ""); err == nil || !strings.Contains(err.Error(), "node provision") {
 		t.Fatalf("npm without npx: %v", err)
+	}
+	// A provisioned runtime satisfies the resolve: the entry carries the
+	// bare command and the seam's directory is what PATH now leads with.
+	provided := t.TempDir()
+	writeExecutable(t, filepath.Join(provided, "uvx"))
+	provisionUv = func() (string, error) { return provided, nil }
+	pypiLookup = func(pkg, version string) (string, string, error) { return "1.0.0", "sha256-abc", nil }
+	entry, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", "")
+	if err != nil {
+		t.Fatalf("pypi with provisioned uvx: %v", err)
+	}
+	if entry.Command != "uvx" || entry.Version != "1.0.0" {
+		t.Fatalf("entry: %+v", entry)
 	}
 	if _, _, err := resolvePluginSource("pypi:bad name;rm", "", ""); err == nil {
 		t.Fatal("bad package spec accepted")

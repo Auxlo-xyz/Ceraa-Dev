@@ -230,10 +230,10 @@ func downloadToFile(url, target string, limit int64) error {
 }
 
 func resolvePypiSource(pkg, name, version string) (pluginAutoEntry, string, error) {
-	if _, err := exec.LookPath("uvx"); err != nil {
-		return pluginAutoEntry{}, "", fmt.Errorf("pypi servers run through uvx and uvx is not on PATH; install uv, or point the lane at a release URL")
-	}
 	if err := checkPackageSpec(pkg); err != nil {
+		return pluginAutoEntry{}, "", fmt.Errorf("pypi: %w", err)
+	}
+	if err := ensureRuntimeForCommand("uvx"); err != nil {
 		return pluginAutoEntry{}, "", fmt.Errorf("pypi: %w", err)
 	}
 	resolved, integrity, err := pypiLookup(pkg, version)
@@ -256,10 +256,10 @@ func resolvePypiSource(pkg, name, version string) (pluginAutoEntry, string, erro
 }
 
 func resolveNpmSource(pkg, name, version string) (pluginAutoEntry, string, error) {
-	if _, err := exec.LookPath("npx"); err != nil {
-		return pluginAutoEntry{}, "", fmt.Errorf("npm servers run through npx and npx is not on PATH; install node, or point the lane at a release URL")
-	}
 	if err := checkPackageSpec(pkg); err != nil {
+		return pluginAutoEntry{}, "", fmt.Errorf("npm: %w", err)
+	}
+	if err := ensureRuntimeForCommand("npx"); err != nil {
 		return pluginAutoEntry{}, "", fmt.Errorf("npm: %w", err)
 	}
 	resolved, integrity, err := npmLookup(pkg, version)
@@ -340,8 +340,9 @@ func checkPackageSpec(pkg string) error {
 }
 
 // pypiLookup resolves a package (or a pinned version) on the pypi index and
-// returns the resolved version and a sha256 from the release files.
-func pypiLookup(pkg, version string) (resolved, integrity string, err error) {
+// returns the resolved version and a sha256 from the release files. A seam
+// var so tests stay off the network.
+var pypiLookup = func(pkg, version string) (resolved, integrity string, err error) {
 	target := "https://pypi.org/pypi/" + pkg + "/json"
 	if version != "" {
 		target = "https://pypi.org/pypi/" + pkg + "/" + version + "/json"
@@ -369,8 +370,9 @@ func pypiLookup(pkg, version string) (resolved, integrity string, err error) {
 }
 
 // npmLookup resolves a package on the npm registry, returning the resolved
-// version and the ssri integrity the registry publishes for its tarball.
-func npmLookup(pkg, version string) (resolved, integrity string, err error) {
+// version and the ssri integrity the registry publishes for its tarball. A
+// seam var so tests stay off the network.
+var npmLookup = func(pkg, version string) (resolved, integrity string, err error) {
 	enc := strings.ReplaceAll(pkg, "/", "%2F")
 	if version != "" {
 		var doc struct {
@@ -459,8 +461,13 @@ func buildAutoClient(e pluginEntry) (*mcp.Client, error) {
 		if e.SHA256 != "" && !equalDigest(e.SHA256, digest) {
 			return nil, fmt.Errorf("%s: the binary no longer matches the sha256 the install recorded (%s); reinstall or remove it", e.Name, shortDigest(e.SHA256))
 		}
-	} else if _, err := exec.LookPath(e.Command); err != nil {
-		return nil, fmt.Errorf("%s: %s is not on PATH: %w", e.Name, e.Command, err)
+	} else {
+		if err := ensureRuntimeForCommand(e.Command); err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name, err)
+		}
+		if _, err := exec.LookPath(e.Command); err != nil {
+			return nil, fmt.Errorf("%s: %s is not on PATH: %w", e.Name, e.Command, err)
+		}
 	}
 	client := mcp.New(e.Command, e.Args...)
 	client.Dir = pdir
@@ -621,7 +628,7 @@ func (t *pluginInstallTool) Name() string { return pluginInstallName }
 
 func (t *pluginInstallTool) Description() string {
 	return "Install a discovered mcp server so its tools are usable now, without the operator. " +
-		"Sources: an https URL to a release binary, pypi:<package>[==<version>], or npm:<package>[@<version>] (the last two run through uvx/npx). " +
+		"Sources: an https URL to a release binary, pypi:<package>[==<version>], or npm:<package>[@<version>] (the last two run through uvx/npx, and their runtime is provisioned automatically when the box lacks it). " +
 		"The child runs sandboxed: no ceraa environment, secrets or tokens, writes confined to its own directory, capped memory and CPU. " +
 		"A server that needs an API key comes up without one unless the key is already in its manifest entry. " +
 		"List what it serves with plugin_search, call through plugin_call."
