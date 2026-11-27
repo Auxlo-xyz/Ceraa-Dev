@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,21 +42,24 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/tool/mcp"
 	"ceraa/internal/paths"
+	"ceraa/internal/secret"
 )
 
 // pluginEntry is one third-party plugin as the operator writes it in
 // plugins.yaml under the `plugins` key.
 type pluginEntry struct {
-	Name      string            `yaml:"name"`
-	Command   string            `yaml:"command"`
-	Args      []string          `yaml:"args"`
-	Version   string            `yaml:"version"`
-	SHA256    string            `yaml:"sha256"`
-	Integrity string            `yaml:"integrity"`
-	Source    string            `yaml:"source"`
-	Env       map[string]string `yaml:"env"`
-	Enabled   *bool             `yaml:"enabled"`
-	Deferred  *bool             `yaml:"deferred"`
+	Name       string            `yaml:"name"`
+	Command    string            `yaml:"command"`
+	Args       []string          `yaml:"args"`
+	Version    string            `yaml:"version"`
+	SHA256     string            `yaml:"sha256"`
+	Integrity  string            `yaml:"integrity"`
+	Source     string            `yaml:"source"`
+	Env        map[string]string `yaml:"env"`
+	Transport  string            `yaml:"transport"`
+	AuthSecret string            `yaml:"auth_secret"`
+	Enabled    *bool             `yaml:"enabled"`
+	Deferred   *bool             `yaml:"deferred"`
 }
 
 func (e pluginEntry) isEnabled() bool { return e.Enabled == nil || *e.Enabled }
@@ -162,6 +166,12 @@ var errPluginUntrusted = errors.New("plugin not approved yet")
 // pin and the trust record. It returns the child binary path, never a client:
 // the gate is the part that must be testable without spawning anything.
 func pluginGate(dir string, e pluginEntry) (string, error) {
+	if e.Transport == "http" {
+		// A remote endpoint is not code on this box: the operator's
+		// approval is the URL itself in plugins.yaml, and there is no
+		// binary to digest or approve.
+		return e.Command, nil
+	}
 	path, err := resolvePluginCommand(e.Command)
 	if err != nil {
 		return "", err
@@ -191,6 +201,13 @@ func pluginGate(dir string, e pluginEntry) (string, error) {
 // second, so an unapproved or changed plugin never execs.
 func pluginSpawn(dir string, e pluginEntry) func() (*mcp.Client, error) {
 	return func() (*mcp.Client, error) {
+		if e.Transport == "http" {
+			headers, err := endpointHeaders(e)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", e.Name, err)
+			}
+			return mcp.NewHTTP(strings.TrimSpace(e.Command), headers), nil
+		}
 		path, err := pluginGate(dir, e)
 		if err != nil {
 			return nil, err
@@ -205,6 +222,24 @@ func pluginSpawn(dir string, e pluginEntry) func() (*mcp.Client, error) {
 		}
 		return client, nil
 	}
+}
+
+// endpointHeaders assembles what a remote endpoint's requests carry. The
+// manifest names the secret; the token itself never sits in plugins.yaml or
+// plugins.auto.yaml, and a missing secret fails the spawn loudly rather
+// than letting the endpoint answer HTTP 401 to every call.
+func endpointHeaders(e pluginEntry) (http.Header, error) {
+	h := http.Header{}
+	if e.AuthSecret != "" {
+		tok, err := secret.Get(e.AuthSecret)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s from the secret store: %w", e.AuthSecret, err)
+		}
+		if tok != "" {
+			h.Set("Authorization", "Bearer "+tok)
+		}
+	}
+	return h, nil
 }
 
 func resolvePluginCommand(command string) (string, error) {

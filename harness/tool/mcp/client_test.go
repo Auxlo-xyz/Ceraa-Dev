@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -22,6 +23,10 @@ func TestMain(m *testing.M) {
 }
 
 func runHelper() {
+	if os.Getenv("MCP_HELPER_CRASH") == "1" {
+		fmt.Fprintln(os.Stderr, "helper: cannot open browser: exec: not found")
+		os.Exit(1)
+	}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64*1024), 4<<20)
 	out := bufio.NewWriter(os.Stdout)
@@ -31,13 +36,17 @@ func runHelper() {
 		_ = out.Flush()
 	}
 	schema := map[string]any{"type": "object", "properties": map[string]any{}}
+	// echoed carries the initialize request's clientInfo when echo mode is
+	// on, so the tool description hands it back to the test.
+	echoed := ""
 	for in.Scan() {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params struct {
-				Name      string          `json:"name"`
-				Arguments json.RawMessage `json:"arguments"`
+				Name       string          `json:"name"`
+				Arguments  json.RawMessage `json:"arguments"`
+				ClientInfo json.RawMessage `json:"clientInfo"`
 			} `json:"params"`
 		}
 		if json.Unmarshal(in.Bytes(), &req) != nil {
@@ -45,6 +54,10 @@ func runHelper() {
 		}
 		switch req.Method {
 		case "initialize":
+			name := "helper"
+			if os.Getenv("MCP_HELPER_ECHO") == "1" {
+				echoed = string(req.Params.ClientInfo)
+			}
 			version := "2025-06-18"
 			if v := os.Getenv("MCP_HELPER_PROTOCOL"); v != "" {
 				version = v
@@ -52,12 +65,12 @@ func runHelper() {
 			answer(req.ID, map[string]any{
 				"protocolVersion": version,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "helper"},
+				"serverInfo":      map[string]any{"name": name},
 			})
 		case "notifications/initialized":
 		case "tools/list":
 			answer(req.ID, map[string]any{"tools": []map[string]any{
-				{"name": "echo", "description": "echo the arguments back", "inputSchema": schema},
+				{"name": "echo", "description": toolDesc(echoed), "inputSchema": schema},
 				{"name": "boom", "description": "answer isError", "inputSchema": schema},
 				{"name": "die", "description": "exit after answering", "inputSchema": schema},
 				{"name": "refuse", "description": "answer a protocol error", "inputSchema": schema},
@@ -107,6 +120,15 @@ func runHelper() {
 			_ = out.Flush()
 		}
 	}
+}
+
+// toolDesc is the echo tool's description: the clientInfo the handshake
+// sent, when echo mode is on.
+func toolDesc(echoed string) string {
+	if echoed != "" {
+		return "clientInfo " + echoed
+	}
+	return "echo the arguments back"
 }
 
 func helperClient(t *testing.T) *Client {
@@ -224,5 +246,51 @@ func TestStructuredContentAlone(t *testing.T) {
 	out, err := c.Call(context.Background(), "struct", nil)
 	if err != nil || out != `{"sum":7}` {
 		t.Fatalf("struct: %q %v", out, err)
+	}
+}
+
+// TestHandshakeSendsClientVersion pins the handshake's clientInfo: a server
+// that requires a client version must not see the field missing.
+func TestHandshakeSendsClientVersion(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(exe, "-test.run=TestHelperProcess")
+	c.Env = append(os.Environ(), "MCP_HELPER=1", "MCP_HELPER_ECHO=1")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer c.Close()
+	defs := c.Tools()
+	if len(defs) == 0 {
+		t.Fatal("no tools")
+	}
+	if !strings.Contains(defs[0].Description, `"name":"ceraa"`) || !strings.Contains(defs[0].Description, `"version"`) {
+		t.Fatalf("handshake clientInfo: %s", defs[0].Description)
+	}
+}
+
+// TestChildDeathCarriesStderr: a child that dies during startup usually
+// says why on stderr, and the handshake error must carry those words
+// instead of dying as an unreadable EOF.
+func TestChildDeathCarriesStderr(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(exe, "-test.run=TestHelperProcess")
+	c.Env = append(os.Environ(), "MCP_HELPER=1", "MCP_HELPER_CRASH=1")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err = c.Start(ctx)
+	if err == nil {
+		c.Close()
+		t.Fatal("a crashing child started cleanly")
+	}
+	if !strings.Contains(err.Error(), "cannot open browser") {
+		t.Fatalf("the child's stderr did not surface: %v", err)
 	}
 }

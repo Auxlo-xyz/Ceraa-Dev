@@ -1,17 +1,25 @@
 package tool
 
 import (
-	"errors"
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ceraa/harness/operation"
+	"ceraa/internal/secret"
 )
 
 // serveBytes is a stand-in origin: a release URL is just bytes over https in
@@ -83,7 +91,7 @@ func TestResolveURLSource(t *testing.T) {
 	pluginStoreTest(t, dir)
 	body := []byte("#!/bin/sh\necho hi\n")
 	srv := serveBytes(t, body, http.StatusOK)
-	entry, note, err := resolvePluginSource(srv.URL+"/mcp-thing-1.2.3", "", "1.2.3")
+	entry, note, err := resolvePluginSource(srv.URL+"/mcp-thing-1.2.3", "", "1.2.3", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,14 +109,14 @@ func TestResolveURLSource(t *testing.T) {
 		t.Fatalf("digest mismatch: %s vs %s", digest, entry.SHA256)
 	}
 	// An explicit name wins over the derived one.
-	named, _, err := resolvePluginSource(srv.URL+"/whatever", "custom-name", "")
+	named, _, err := resolvePluginSource(srv.URL+"/whatever", "custom-name", "", "", "")
 	if err != nil || named.Name != "custom-name" {
 		t.Fatalf("named: %+v %v", named, err)
 	}
 	// A bad status refuses with its code, per the house rule on status codes:
 	// the stand-in origin answers 404 on its own listener.
 	gone := serveBytes(t, nil, http.StatusNotFound)
-	if _, _, err := resolvePluginSource(gone.URL+"/gone", "", ""); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+	if _, _, err := resolvePluginSource(gone.URL+"/gone", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatalf("bad status: %v", err)
 	}
 }
@@ -128,10 +136,10 @@ func TestResolveRegistryNeedsRuntime(t *testing.T) {
 		provisionUv, provisionNode = oldUv, oldNpx
 		pypiLookup, npmLookup = oldPy, oldNpm
 	}()
-	if _, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", ""); err == nil || !strings.Contains(err.Error(), "uv provision") {
+	if _, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "uv provision") {
 		t.Fatalf("pypi without uvx: %v", err)
 	}
-	if _, _, err := resolvePluginSource("npm:@scope/server", "", ""); err == nil || !strings.Contains(err.Error(), "node provision") {
+	if _, _, err := resolvePluginSource("npm:@scope/server", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "node provision") {
 		t.Fatalf("npm without npx: %v", err)
 	}
 	// A provisioned runtime satisfies the resolve: the entry carries the
@@ -140,17 +148,17 @@ func TestResolveRegistryNeedsRuntime(t *testing.T) {
 	writeExecutable(t, filepath.Join(provided, "uvx"))
 	provisionUv = func() (string, error) { return provided, nil }
 	pypiLookup = func(pkg, version string) (string, string, error) { return "1.0.0", "sha256-abc", nil }
-	entry, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", "")
+	entry, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", "", "", "")
 	if err != nil {
 		t.Fatalf("pypi with provisioned uvx: %v", err)
 	}
 	if entry.Command != "uvx" || entry.Version != "1.0.0" {
 		t.Fatalf("entry: %+v", entry)
 	}
-	if _, _, err := resolvePluginSource("pypi:bad name;rm", "", ""); err == nil {
+	if _, _, err := resolvePluginSource("pypi:bad name;rm", "", "", "", ""); err == nil {
 		t.Fatal("bad package spec accepted")
 	}
-	if _, _, err := resolvePluginSource("ftp://nope", "", ""); err == nil {
+	if _, _, err := resolvePluginSource("ftp://nope", "", "", "", ""); err == nil {
 		t.Fatal("unsupported source accepted")
 	}
 }
@@ -193,7 +201,7 @@ func TestPluginInstallEndToEnd(t *testing.T) {
 	}
 	srv := serveBytes(t, raw, http.StatusOK)
 
-	entry, note, err := resolvePluginSource(srv.URL+"/helper", "", "")
+	entry, note, err := resolvePluginSource(srv.URL+"/helper", "", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +266,7 @@ func TestAutoDigestDriftDarkens(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := serveBytes(t, raw, http.StatusOK)
-	entry, _, err := resolvePluginSource(srv.URL+"/helper", "", "")
+	entry, _, err := resolvePluginSource(srv.URL+"/helper", "", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +305,7 @@ func TestAutoLaneOff(t *testing.T) {
 	dir := t.TempDir()
 	pluginStoreTest(t, dir)
 	t.Setenv("CERAA_PLUGIN_AUTO", "off")
-	if _, err := PluginInstall("https://example.test/bin", "", ""); err == nil || !strings.Contains(err.Error(), "lane is off") {
+	if _, err := PluginInstall("https://example.test/bin", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "lane is off") {
 		t.Fatalf("lane off: %v", err)
 	}
 	// The faces leave with the lane: no roster, no install face.
@@ -394,5 +402,256 @@ func TestPluginRemoveFace(t *testing.T) {
 	}
 	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: pluginRemoveName, Args: map[string]any{"name": "nope"}}); err == nil || !strings.Contains(err.Error(), "no auto-installed plugin named nope") {
 		t.Fatalf("unknown name: %v", err)
+	}
+}
+
+func TestResolveURLArchive(t *testing.T) {
+	dir := t.TempDir()
+	pluginStoreTest(t, dir)
+	// A tar.gz carrying one executable: the archive is what the URL ships,
+	// the binary inside is what the manifest runs.
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	payload := []byte("#!/bin/sh\necho mcp\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "github-mcp-server", Mode: 0o755, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv := serveBytes(t, buf.Bytes(), http.StatusOK)
+	entry, note, err := resolvePluginSource(srv.URL+"/github-mcp-server_Linux_x86_64.tar.gz", "github-mcp-server", "0.1.0", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Name != "github-mcp-server" || entry.Version != "0.1.0" {
+		t.Fatalf("entry: %+v", entry)
+	}
+	if entry.Command != filepath.Join(filepath.Dir(entry.Command), "github-mcp-server") {
+		t.Fatalf("command is not the unpacked binary: %s", entry.Command)
+	}
+	st, err := os.Stat(entry.Command)
+	if err != nil || st.Mode()&0o111 == 0 {
+		t.Fatalf("unpacked binary missing or not executable: %v", err)
+	}
+	digest, _ := fileSHA256(entry.Command)
+	if digest != entry.SHA256 {
+		t.Fatalf("digest mismatch: %s vs %s", digest, entry.SHA256)
+	}
+	if !strings.Contains(note, "unpacked") {
+		t.Fatalf("note: %q", note)
+	}
+	if _, err := os.Stat(entry.Command + ".tar.gz"); err == nil {
+		t.Fatal("the archive was left behind in the plugin dir")
+	}
+}
+
+func TestResolveURLEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	pluginStoreTest(t, dir)
+	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := endpointTestServer(t, "tok-1")
+	// A remote mcp endpoint resolves as transport http: the URL is the
+	// command, nothing is downloaded, and the credentials live in the
+	// secret store under the key the entry names.
+	entry, note, err := resolvePluginSource(srv.URL+"/mcp/", "", "", "", "tok-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Transport != "http" || entry.Command != srv.URL+"/mcp/" {
+		t.Fatalf("entry: %+v", entry)
+	}
+	if entry.Name != "mcp-127-0-0-1" {
+		t.Fatalf("name from host: %q", entry.Name)
+	}
+	if !strings.Contains(note, "streamable http") {
+		t.Fatalf("note: %q", note)
+	}
+	if entry.AuthSecret == "" {
+		t.Fatal("auth token went nowhere")
+	}
+	if tok, err := secret.Get(entry.AuthSecret); err != nil || tok != "tok-1" {
+		t.Fatalf("secret: %q %v", tok, err)
+	}
+	// Without credentials the resolve refuses in the same breath, naming
+	// the status code and the way out.
+	_, _, err = resolvePluginSource(srv.URL+"/mcp/", "", "", "", "")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 401") || !strings.Contains(err.Error(), "auth=") {
+		t.Fatalf("unauthenticated endpoint: %v", err)
+	}
+	// transport=stdio forces the binary lane even against an endpoint
+	// shape, which then fails as the download it would be.
+	if _, _, err := resolvePluginSource(srv.URL+"/mcp/", "", "", "stdio", ""); err == nil {
+		t.Fatal("forced stdio against an endpoint resolved as a child")
+	}
+}
+
+func TestResolveURLFileFallsThroughProbe(t *testing.T) {
+	dir := t.TempDir()
+	pluginStoreTest(t, dir)
+	// A plain file origin: the POST probe meets a plain 405, not
+	// JSON-RPC, so the binary lane still runs.
+	srv := serveBytes(t, []byte("binary-bytes"), http.StatusOK)
+	entry, _, err := resolvePluginSource(srv.URL+"/plain.bin", "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Transport != "" {
+		t.Fatalf("a file resolved as an endpoint: %+v", entry)
+	}
+	digest, _ := fileSHA256(entry.Command)
+	if digest != entry.SHA256 {
+		t.Fatalf("digest mismatch")
+	}
+}
+
+// endpointTestServer is a stand-in remote mcp endpoint: it speaks only POST,
+// answers JSON-RPC, grants a session id on initialize, and answers calls
+// over a server-sent event stream, the shape the real ones use. It records
+// the Authorization and MCP-Session-Id headers it saw, for the tests that
+// pin the credentials and session propagation.
+func endpointTestServer(t *testing.T, wantAuth string) (*httptest.Server, func() (string, string)) {
+	t.Helper()
+	var mu sync.Mutex
+	var sawAuth, sawSession string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = w.Write([]byte("405 method not allowed"))
+			return
+		}
+		mu.Lock()
+		sawAuth = r.Header.Get("Authorization")
+		sawSession = r.Header.Get("MCP-Session-Id")
+		mu.Unlock()
+		if wantAuth != "" && sawAuth != "Bearer "+wantAuth {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "bad credentials"})
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(raw, &req) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		result := func(v any) []byte {
+			b, _ := json.Marshal(v)
+			return b
+		}
+		respond := func(v any) {
+			_, _ = w.Write(result(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": v}))
+		}
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("MCP-Session-Id", "sess-1")
+			w.Header().Set("Content-Type", "application/json")
+			respond(map[string]any{
+				"protocolVersion": "2025-06-18",
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "endpoint", "version": "1.0"},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			w.Header().Set("Content-Type", "application/json")
+			respond(map[string]any{"tools": []map[string]any{
+				{"name": "echo", "description": "echo the arguments back", "inputSchema": map[string]any{"type": "object"}},
+			}})
+		case "tools/call":
+			// The answer travels as one SSE event; the stream then stays
+			// open for a moment, and the client must not wait for its end.
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			_, _ = w.Write([]byte("event: message\ndata: " + string(result(map[string]any{
+				"jsonrpc": "2.0", "id": json.RawMessage(req.ID),
+				"result": map[string]any{"content": []map[string]any{{"type": "text", "text": "endpoint hello"}}},
+			})) + "\n\n"))
+			flusher.Flush()
+			time.Sleep(200 * time.Millisecond)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(result(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}}))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	read := func() (string, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return sawAuth, sawSession
+	}
+	return srv, read
+}
+
+// TestAutoHTTPSpawn exercises the auto lane's client factory for a remote
+// endpoint: no child, no sandbox, and the secret store's token riding as
+// the Authorization header.
+func TestAutoHTTPSpawn(t *testing.T) {
+	dir := t.TempDir()
+	pluginStoreTest(t, dir)
+	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := endpointTestServer(t, "")
+	entry, _, err := resolvePluginSource(srv.URL+"/mcp/", "remote", "", "", "tok-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Transport != "http" {
+		t.Fatalf("entry: %+v", entry)
+	}
+	client, err := buildAutoClient(entry.toEntry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("endpoint handshake: %v", err)
+	}
+	defer client.Close()
+	defs := client.Tools()
+	if len(defs) != 1 || defs[0].Name != "echo" {
+		t.Fatalf("tools: %+v", defs)
+	}
+	out, err := client.Call(ctx, "echo", map[string]any{"a": 1})
+	if err != nil || !strings.Contains(out, "endpoint hello") {
+		t.Fatalf("call: %q %v", out, err)
+	}
+}
+
+// TestPluginGateSkipsHTTPEndpoint: a config-lane remote endpoint is not code
+// on the box, so the trust gate's binary digest does not apply and the URL
+// itself is what the operator approved.
+func TestPluginGateSkipsHTTPEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	pluginStoreTest(t, dir)
+	e := pluginEntry{Name: "remote", Command: "https://mcp.example.test/mcp", Transport: "http"}
+	path, err := pluginGate(dir, e)
+	if err != nil {
+		t.Fatalf("http entry gated as code: %v", err)
+	}
+	if path != e.Command {
+		t.Fatalf("gate returned %q", path)
+	}
+	client, err := pluginSpawn(dir, e)()
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	if client == nil {
+		t.Fatal("nil client")
 	}
 }

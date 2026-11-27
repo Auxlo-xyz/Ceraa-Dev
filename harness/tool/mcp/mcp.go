@@ -19,15 +19,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
+
+	"ceraa/internal/build"
 )
 
-// protocolVersion is what this client offers; the child answers with the
+// ProtocolVersion is what this client offers; the child answers with the
 // revision it speaks.
-const protocolVersion = "2025-06-18"
+const ProtocolVersion = "2025-06-18"
 
 // defaultCallTimeout bounds a call whose context carries no deadline. A scan
 // can run minutes; it should not run forever.
@@ -61,6 +64,20 @@ type Client struct {
 	// the start, never a silent uncapped run. It survives restarts, because
 	// start is also the restart path.
 	Sandbox func(*exec.Cmd) error
+
+	// A remote endpoint runs no child: when endpoint is set the client
+	// speaks the same four methods over streamable HTTP instead. hdr
+	// carries the per-endpoint headers the install lane recorded (the
+	// bearer token among them), session the id the endpoint granted on
+	// initialize.
+	endpoint string
+	hdr      http.Header
+	session  string
+	httpc    *http.Client
+	// stderr collects what a stdio child writes there, capped, so a child
+	// that dies at startup names its cause instead of failing as an
+	// unreadable EOF.
+	stderr *errCap
 
 	mu      sync.Mutex
 	started bool
@@ -237,6 +254,13 @@ func (c *Client) ensure(ctx context.Context) error {
 
 func (c *Client) start(ctx context.Context) error {
 	c.shutdown()
+	c.nextID = 1
+	if c.endpoint != "" {
+		c.started = true
+		c.dead = false
+		c.tools = nil
+		return c.handshake(ctx)
+	}
 	cmd := exec.Command(c.bin, c.args...)
 	if c.Dir != "" {
 		cmd.Dir = c.Dir
@@ -252,6 +276,8 @@ func (c *Client) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.stderr = newErrCap(16 << 10)
+	cmd.Stderr = c.stderr
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("spawn %s: %w", c.bin, err)
 	}
@@ -269,19 +295,22 @@ func (c *Client) start(ctx context.Context) error {
 	c.stdin = stdin
 	c.stdout = bufio.NewScanner(stdout)
 	c.stdout.Buffer(make([]byte, 64*1024), maxLineBytes)
-	c.tools = nil
-	c.nextID = 1
 	c.started = true
 	c.dead = false
+	return c.handshake(ctx)
+}
 
+// handshake completes initialize, notifications/initialized and tools/list
+// over whichever transport start set up, and caches the tool catalogue.
+func (c *Client) handshake(ctx context.Context) error {
 	raw, err := c.request(ctx, "initialize", map[string]any{
-		"protocolVersion": protocolVersion,
+		"protocolVersion": ProtocolVersion,
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "ceraa"},
+		"clientInfo":      map[string]any{"name": "ceraa", "version": build.Version},
 	})
 	if err != nil {
 		c.shutdown()
-		return fmt.Errorf("handshake: %w", err)
+		return fmt.Errorf("handshake: %w%s", err, c.stderrTail())
 	}
 	// The child answers with the revision it speaks, which may be older
 	// than the one offered. Every shape this client uses, tools/list and
@@ -295,12 +324,12 @@ func (c *Client) start(ctx context.Context) error {
 	c.protocol = hello.ProtocolVersion
 	if err := c.notify("notifications/initialized"); err != nil {
 		c.shutdown()
-		return fmt.Errorf("handshake: %w", err)
+		return fmt.Errorf("handshake: %w%s", err, c.stderrTail())
 	}
 	raw, err = c.request(ctx, "tools/list", nil)
 	if err != nil {
 		c.shutdown()
-		return fmt.Errorf("tool list: %w", err)
+		return fmt.Errorf("tool list: %w%s", err, c.stderrTail())
 	}
 	var list struct {
 		Tools []struct {
@@ -311,7 +340,7 @@ func (c *Client) start(ctx context.Context) error {
 	}
 	if err := json.Unmarshal(raw, &list); err != nil {
 		c.shutdown()
-		return fmt.Errorf("tool list: %w", err)
+		return fmt.Errorf("tool list: %w%s", err, c.stderrTail())
 	}
 	c.tools = make([]ToolDef, 0, len(list.Tools))
 	for _, t := range list.Tools {
@@ -320,11 +349,61 @@ func (c *Client) start(ctx context.Context) error {
 	return nil
 }
 
+// stderrTail is the child's last stderr words, for an error that should
+// carry them.
+func (c *Client) stderrTail() string {
+	if c.stderr == nil {
+		return ""
+	}
+	return c.stderr.tail()
+}
+
+// errCap is a capped stderr sink: a child that dies at startup usually says
+// why on stderr, and the handshake error should carry those words, not just
+// an EOF.
+type errCap struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	cap int
+}
+
+func newErrCap(limit int) *errCap { return &errCap{cap: limit} }
+
+func (e *errCap) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.buf.Len() >= e.cap {
+		return len(p), nil
+	}
+	n, _ := e.buf.Write(p)
+	if e.buf.Len() > e.cap {
+		e.buf.Truncate(e.cap)
+	}
+	return n, nil
+}
+
+// tail is the last of what was collected, for an error message.
+func (e *errCap) tail() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	text := strings.TrimSpace(e.buf.String())
+	if text == "" {
+		return ""
+	}
+	if len(text) > 1024 {
+		text = text[len(text)-1024:]
+	}
+	return " (child stderr: " + text + ")"
+}
+
 // request writes one request and waits for its response. The read runs in a
 // goroutine so a cancelled context unblocks: the child is killed and the
 // abandoned read drains on the closed pipe. The goroutine captures its own
 // pipe references and shares nothing, so a later start cannot race it.
 func (c *Client) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if c.endpoint != "" {
+		return c.httpRequest(ctx, method, params)
+	}
 	id := c.nextID
 	c.nextID++
 	stdin := c.stdin
@@ -399,6 +478,9 @@ func (c *Client) request(ctx context.Context, method string, params any) (json.R
 
 // notify writes a notification: no id, no answer expected.
 func (c *Client) notify(method string) error {
+	if c.endpoint != "" {
+		return c.httpNotify(method)
+	}
 	line, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
 	if err != nil {
 		return err
@@ -419,6 +501,12 @@ func (c *Client) kill() {
 
 // shutdown closes the child and its pipes. Called with the lock held.
 func (c *Client) shutdown() error {
+	if c.endpoint != "" {
+		c.started = false
+		c.dead = false
+		c.tools = nil
+		return nil
+	}
 	if c.cmd == nil {
 		return nil
 	}
