@@ -664,3 +664,45 @@ func (t *pluginInstallTool) RunContext(ctx context.Context, spec operation.Spec)
 }
 
 func (t *pluginInstallTool) TranslateResult(op operation.Operation) string { return op.Output }
+
+// pluginRemoveName is the remove face's registry name.
+const pluginRemoveName = "plugin_remove"
+
+// pluginRemoveTool is the lane's undo: it tears down one auto-installed
+// plugin, manifest entry and directory and running child. PluginRemove
+// refuses operator entries itself, so the face only ever moves what the
+// lane installed.
+type pluginRemoveTool struct{}
+
+func (t *pluginRemoveTool) Name() string { return pluginRemoveName }
+
+func (t *pluginRemoveTool) Description() string {
+	return "Remove an auto-installed plugin: manifest entry, directory and the running child. A plugin the operator declared in plugins.yaml is refused here. List what exists with plugin_search."
+}
+
+func (t *pluginRemoveTool) Schema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name": map[string]any{"type": "string", "description": "The plugin's name, as plugin_search lists it."},
+		},
+		"required": []string{"name"},
+	}
+}
+
+func (t *pluginRemoveTool) Translate(args map[string]any) (operation.Spec, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	return operation.Spec{Type: pluginRemoveName, Args: args}, nil
+}
+
+func (t *pluginRemoveTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
+	name, _ := spec.Args["name"].(string)
+	if strings.TrimSpace(name) == "" {
+		return "", fmt.Errorf("name is required")
+	}
+	return PluginRemove(name)
+}
+
+func (t *pluginRemoveTool) TranslateResult(op operation.Operation) string { return op.Output }
