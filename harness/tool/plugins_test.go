@@ -529,9 +529,9 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatal("plugin_call missing")
 	}
-	// The helper's echo schema is a bare object, so any named argument is
-	// refused here exactly as the direct call path would refuse it, and the
-	// empty call goes through.
+	// The helper's echo schema declares additionalProperties:false, so any
+	// named argument is refused here exactly as the direct call path would
+	// refuse it, and the empty call goes through.
 	if _, err := face.Translate(map[string]any{"plugin": "plug", "tool": "echo", "args": map[string]any{"text": "x"}}); err == nil || !strings.Contains(err.Error(), "plugin_search") {
 		t.Fatalf("schema violation not refused: %v", err)
 	}
