@@ -815,3 +815,21 @@ func (s *fazeStorage) MigrateSessionLogs() (int, error) {
 	}
 	return migrated, nil
 }
+
+// DocGet answers a document read for a socket client that cannot open the
+// faze database while this process holds it. The freshness rule is the one
+// DocLoad applies directly: the stored document wins unless the legacy file
+// is strictly newer, in which case the file is imported first.
+func (s *fazeStorage) DocGet(name, legacyPath string) ([]byte, bool, error) {
+	return sessiondb.DocLoad(name, legacyPath)
+}
+
+// DocPut stores a document for a socket client.
+func (s *fazeStorage) DocPut(name string, data []byte) error {
+	return sessiondb.DocPut(name, data)
+}
+
+// DocDelete removes a document for a socket client.
+func (s *fazeStorage) DocDelete(name string) error {
+	return sessiondb.DocDelete(name)
+}

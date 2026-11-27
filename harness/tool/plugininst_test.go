@@ -48,16 +48,16 @@ func TestSanitizePluginName(t *testing.T) {
 
 func TestAutoManifestRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "plugins.auto.yaml")
+	pluginStoreTest(t, dir)
 	off := false
 	entries := []pluginAutoEntry{
 		{Name: "fetcher", Source: "pypi:mcp-server-fetch", Version: "1.2.3", Command: "uvx", Args: []string{"mcp-server-fetch==1.2.3"}, Integrity: "sha256:abc", InstalledAt: "2026-11-27T00:00:00Z"},
 		{Name: "binfetch", Source: "https://example.test/bin", Command: "/x/bin", SHA256: "abcd", Enabled: &off, InstalledAt: "2026-11-27T00:00:00Z"},
 	}
-	if err := writeAutoManifest(path, entries); err != nil {
+	if err := writeAutoManifest(entries); err != nil {
 		t.Fatal(err)
 	}
-	got, err := loadAutoManifest(path)
+	got, err := loadAutoManifest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,23 +67,19 @@ func TestAutoManifestRoundTrip(t *testing.T) {
 	if got[0].toEntry().Name != "fetcher" {
 		t.Fatalf("toEntry: %+v", got[0].toEntry())
 	}
-	// A missing manifest is an empty roster, not an error.
-	if empty, err := loadAutoManifest(filepath.Join(dir, "absent.yaml")); err != nil || empty != nil {
-		t.Fatalf("missing manifest: %v, %v", empty, err)
-	}
 	// A duplicate name is refused.
 	dup := append(entries, entries[0])
-	if err := writeAutoManifest(path, dup); err != nil {
+	if err := writeAutoManifest(dup); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadAutoManifest(path); err == nil {
+	if _, err := loadAutoManifest(); err == nil {
 		t.Fatal("duplicate manifest entry accepted")
 	}
 }
 
 func TestResolveURLSource(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	body := []byte("#!/bin/sh\necho hi\n")
 	srv := serveBytes(t, body, http.StatusOK)
 	entry, note, err := resolvePluginSource(srv.URL+"/mcp-thing-1.2.3", "", "1.2.3")
@@ -118,7 +114,7 @@ func TestResolveURLSource(t *testing.T) {
 
 func TestResolveRegistryNeedsRuntime(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	t.Setenv("PATH", dir) // no uvx, no npx
 	if _, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", ""); err == nil || !strings.Contains(err.Error(), "uvx") {
 		t.Fatalf("pypi without uvx: %v", err)
@@ -161,7 +157,7 @@ func TestPluginInstallEndToEnd(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +192,7 @@ func TestPluginInstallEndToEnd(t *testing.T) {
 		}
 	}
 	// The manifest pins the digest; the roster adopts without duplicating.
-	manifest, err := loadAutoManifest(filepath.Join(dir, "plugins.auto.yaml"))
+	manifest, err := loadAutoManifest()
 	if err != nil || len(manifest) != 1 || manifest[0].SHA256 == "" {
 		t.Fatalf("manifest: %+v %v", manifest, err)
 	}
@@ -214,7 +210,7 @@ func TestPluginInstallEndToEnd(t *testing.T) {
 	if _, err := os.Stat(pluginAutoDir("helper")); !os.IsNotExist(err) {
 		t.Fatalf("install dir survived removal: %v", err)
 	}
-	if manifest2, err := loadAutoManifest(filepath.Join(dir, "plugins.auto.yaml")); err != nil || len(manifest2) != 0 {
+	if manifest2, err := loadAutoManifest(); err != nil || len(manifest2) != 0 {
 		t.Fatalf("manifest after remove: %+v %v", manifest2, err)
 	}
 	// The next build drops the removed comp.
@@ -227,7 +223,7 @@ func TestAutoDigestDriftDarkens(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -274,7 +270,7 @@ func TestAutoLaneOff(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	t.Setenv("CERAA_PLUGIN_AUTO", "off")
 	if _, err := PluginInstall("https://example.test/bin", "", ""); err == nil || !strings.Contains(err.Error(), "lane is off") {
 		t.Fatalf("lane off: %v", err)
@@ -291,7 +287,7 @@ func TestAutoLaneOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(filepath.Join(dir, "plugins.trust.yaml"), map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]pluginTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
@@ -313,7 +309,7 @@ func TestLaneOnFacesAlwaysThere(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	PluginTools()
 	var names []string
 	for _, f := range PluginFaceTools() {
@@ -330,7 +326,7 @@ func TestPluginRemoveRefusesConfigEntry(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	raw := "plugins:\n  - name: operator-owned\n    command: /bin/false\n"
 	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)

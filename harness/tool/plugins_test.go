@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"ceraa/internal/sessiondb"
 	"context"
 	"errors"
 	"os"
@@ -36,8 +37,6 @@ func writePluginFile(t *testing.T, dir, name, content string) string {
 }
 
 func TestPluginConfigParses(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "plugins.yaml")
 	raw := `
 plugins:
   - name: echo-plugin
@@ -53,10 +52,7 @@ plugins:
   - name: plain
     command: plain
 `
-	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := loadPlugins(path)
+	entries, err := parsePlugins([]byte(raw))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -82,7 +78,6 @@ plugins:
 }
 
 func TestPluginConfigRefuses(t *testing.T) {
-	dir := t.TempDir()
 	cases := map[string]string{
 		"bad name": `
 plugins:
@@ -102,16 +97,16 @@ plugins:
 `,
 	}
 	for label, raw := range cases {
-		path := filepath.Join(dir, "plugins.yaml")
-		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := loadPlugins(path); err == nil {
+		if _, err := parsePlugins([]byte(raw)); err == nil {
 			t.Fatalf("%s: expected a refusal", label)
 		}
 	}
-	// A missing file is an empty roster, not an error.
-	entries, err := loadPlugins(filepath.Join(dir, "absent.yaml"))
+	// A missing document is an empty roster, not an error: no store doc, no
+	// legacy file.
+	absent := t.TempDir()
+	t.Setenv("CERAA_HOME", absent)
+	t.Cleanup(func() { _ = sessiondb.Close() })
+	entries, err := loadPlugins()
 	if err != nil || entries != nil {
 		t.Fatalf("missing config: %v, %v", entries, err)
 	}
@@ -119,6 +114,7 @@ plugins:
 
 func TestPluginGateTrust(t *testing.T) {
 	dir := t.TempDir()
+	pluginStoreTest(t, dir)
 	bin := writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
 	entry := pluginEntry{Name: "echoer", Command: bin}
 
@@ -132,7 +128,7 @@ func TestPluginGateTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeTrust(filepath.Join(dir, "plugins.trust.yaml"), map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]pluginTrustEntry{
 		"echoer": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
@@ -160,7 +156,7 @@ func TestPluginGatePin(t *testing.T) {
 
 func TestPluginApproveRecords(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	bin := writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
 	raw := "plugins:\n  - name: echoer\n    command: " + bin + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
@@ -174,7 +170,7 @@ func TestPluginApproveRecords(t *testing.T) {
 	if digest != want {
 		t.Fatalf("digest: %s, want %s", digest, want)
 	}
-	approved, err := loadTrust(filepath.Join(dir, "plugins.trust.yaml"))
+	approved, err := loadTrust()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +185,7 @@ func TestPluginApproveRecords(t *testing.T) {
 
 func TestPluginListRenders(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	bin := writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
 	raw := "plugins:\n  - name: echoer\n    command: " + bin + "\n  - name: quiet\n    command: " + bin + "\n    enabled: false\n"
 	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
@@ -219,7 +215,7 @@ func TestPluginToolsEndToEnd(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +239,7 @@ plugins:
 
 	// First build: only the approved plugin loads; the gate holds the other.
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(filepath.Join(dir, "plugins.trust.yaml"), map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]pluginTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
@@ -305,7 +301,7 @@ func TestPluginReportLines(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +320,7 @@ plugins:
 		t.Fatal(err)
 	}
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(filepath.Join(dir, "plugins.trust.yaml"), map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]pluginTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
@@ -385,11 +381,13 @@ func contains(list []string, want string) bool {
 func TestPluginDeferredConfig(t *testing.T) {
 	dir := t.TempDir()
 	raw := "plugins:\n  - name: a\n    command: /bin/true\n  - name: b\n    command: /bin/true\n    deferred: false\n"
-	path := filepath.Join(dir, "plugins.yaml")
-	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := loadPlugins(path)
+	// The file is the legacy path here: present on disk, no stored document
+	// yet, so this exercises the one-shot import.
+	pluginStoreTest(t, dir)
+	entries, err := loadPlugins()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +494,7 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	resetPluginState(t)
 	defer resetPluginState(t)
 	dir := t.TempDir()
-	t.Setenv("CERAA_HOME", dir)
+	pluginStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -506,7 +504,7 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(filepath.Join(dir, "plugins.trust.yaml"), map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]pluginTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
