@@ -39,6 +39,22 @@ type ToolEntry struct {
 	Description string `json:"description"`
 }
 
+// PluginEntry is one installed mcp plugin as the Tools board renders it:
+// which lane put it there, whether its child is up, and what it serves.
+// Credentials and env values never ride along.
+type PluginEntry struct {
+	Name     string   `json:"name"`
+	Auto     bool     `json:"auto"`
+	Enabled  bool     `json:"enabled"`
+	Ready    bool     `json:"ready"`
+	Note     string   `json:"note,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	Digest   string   `json:"digest,omitempty"`
+	Tools    []string `json:"tools,omitempty"`
+	Deferred bool     `json:"deferred"`
+}
+
 // SubscriptionEntry is one subscription provider's sign-in state. There is
 // no account identifier: no cheap source names the account, so the page shows
 // signed-in state and which provider is active rather than a name it cannot
@@ -265,6 +281,20 @@ func (s *Server) handleSetRunParams(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.handleRunParams(w, r)
+}
+
+// handlePlugins serves the plugin roster for the Tools board. Read-only:
+// the roster names what runs, never what runs it with.
+func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Plugins == nil {
+		http.Error(w, "plugins are not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	plugins := s.cfg.Plugins()
+	if plugins == nil {
+		plugins = []PluginEntry{}
+	}
+	writeJSON(w, map[string]any{"plugins": plugins})
 }
 
 func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {

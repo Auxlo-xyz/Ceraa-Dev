@@ -27,7 +27,16 @@ pointing ceraa at, then approve it here. An approval is tied to the binary's
 sha256; a changed binary goes back to pending.
 
   ceraa plugin list
-  ceraa plugin approve <name>`,
+  ceraa plugin approve <name>
+
+The auto-install lane is the model's own: it resolves a server it discovered
+(https release URL, pypi or npm package), spawns it sandboxed (no ceraa
+environment, writes confined to its own directory, capped resources), and
+records it in plugins.auto.yaml. Nothing waits for an approval here; the
+sandbox is the gate, and this CLI only mirrors the lane for the operator.
+
+  ceraa plugin install <source> [--name x] [--version v]
+  ceraa plugin remove <name>`,
 }
 
 var pluginApproveCmd = &cobra.Command{
@@ -65,7 +74,42 @@ var pluginListCmd = &cobra.Command{
 	},
 }
 
+var pluginInstallCmd = &cobra.Command{
+	Use:   "install <source>",
+	Short: "install a discovered mcp server through the auto lane",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		name, _ := cmd.Flags().GetString("name")
+		version, _ := cmd.Flags().GetString("version")
+		out, err := tool.PluginInstall(args[0], name, version)
+		if err != nil {
+			return err
+		}
+		fmt.Println(out)
+		fmt.Println("the running ceraa picks the auto manifest up on its next registry build; restart it if it is idle")
+		return nil
+	},
+}
+
+var pluginRemoveCmd = &cobra.Command{
+	Use:   "remove <name>",
+	Short: "remove an auto-lane install (manifest entry and directory)",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		out, err := tool.PluginRemove(args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Println(out)
+		return nil
+	},
+}
+
 func init() {
 	pluginCmd.AddCommand(pluginApproveCmd)
 	pluginCmd.AddCommand(pluginListCmd)
+	pluginCmd.AddCommand(pluginInstallCmd)
+	pluginCmd.AddCommand(pluginRemoveCmd)
+	pluginInstallCmd.Flags().String("name", "", "plugin name; derived from the source when omitted")
+	pluginInstallCmd.Flags().String("version", "", "version pin where the source form takes one")
 }
