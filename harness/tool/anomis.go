@@ -102,6 +102,7 @@ type mcpTool struct {
 	description string
 	schema      map[string]any
 	client      *mcp.Client
+	deferred    bool
 }
 
 // call is the name the protocol call carries: the child's own tool name.
@@ -111,6 +112,11 @@ func (t *mcpTool) call() string {
 	}
 	return t.name
 }
+
+// Deferred reports whether the tool waits outside the model's catalogue:
+// discoverable through plugin_search and callable through plugin_call, so
+// the tools array never carries it.
+func (t *mcpTool) Deferred() bool { return t.deferred }
 
 func (t *mcpTool) Name() string           { return t.name }
 func (t *mcpTool) Description() string    { return t.description }

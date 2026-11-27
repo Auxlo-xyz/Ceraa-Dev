@@ -378,3 +378,193 @@ func contains(list []string, want string) bool {
 	}
 	return false
 }
+
+// ---------- the deferred catalogue ----------
+
+func TestPluginDeferredConfig(t *testing.T) {
+	dir := t.TempDir()
+	raw := "plugins:\n  - name: a\n    command: /bin/true\n  - name: b\n    command: /bin/true\n    deferred: false\n"
+	path := filepath.Join(dir, "plugins.yaml")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := loadPlugins(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entries[0].isDeferred() {
+		t.Fatal("default must be deferred")
+	}
+	if entries[1].isDeferred() {
+		t.Fatal("deferred: false must load eager")
+	}
+}
+
+func TestDeferredToolsStayOutOfCatalogue(t *testing.T) {
+	reg := NewRegistry()
+	deferred := &mcpTool{name: "plug.echo", callName: "echo", description: "echo", deferred: true}
+	eager := &mcpTool{name: "eager_probe", description: "probe"}
+	registerPluginTools(reg, []Tool{deferred, eager})
+	reg.Register(&pluginSearchTool{})
+	reg.Register(&pluginCallTool{})
+	offered := map[string]bool{}
+	for _, tl := range reg.Offered() {
+		offered[tl.Name()] = true
+	}
+	if offered["plug.echo"] {
+		t.Fatal("deferred tool leaked into the catalogue")
+	}
+	if !offered["eager_probe"] || !offered["plugin_call"] || !offered["plugin_search"] {
+		t.Fatalf("catalogue missing tools: %v", offered)
+	}
+	if _, ok := reg.Get("plug.echo"); !ok {
+		t.Fatal("deferred tool must still resolve for execution")
+	}
+}
+
+func setPluginComps(t *testing.T, comps ...*pluginComp) {
+	t.Helper()
+	resetPluginState(t)
+	pluginsMu.Lock()
+	pluginsLoaded = true
+	pluginsDataDir = t.TempDir()
+	pluginComps = comps
+	pluginsMu.Unlock()
+}
+
+func searchComp() *pluginComp {
+	return &pluginComp{
+		entry: pluginEntry{Name: "plug"},
+		note:  "2 tools",
+		tools: []Tool{
+			&mcpTool{name: "plug.echo", callName: "echo", description: "Echo the text back.", schema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}}},
+			&mcpTool{name: "plug.boom", callName: "boom", description: "Always fails.", schema: map[string]any{"type": "object"}},
+		},
+	}
+}
+
+func TestPluginSearchView(t *testing.T) {
+	setPluginComps(t, searchComp(), &pluginComp{entry: pluginEntry{Name: "idle"}, note: "not approved yet"})
+	overview := pluginSearchView("", "")
+	if !strings.Contains(overview, "plug (2 tools): echo, boom") || !strings.Contains(overview, "idle: no tools available right now (not approved yet)") {
+		t.Fatalf("overview: %q", overview)
+	}
+	if strings.Contains(overview, "\"type\"") {
+		t.Fatalf("overview must not carry schemas: %q", overview)
+	}
+	match := pluginSearchView("echo", "")
+	if !strings.Contains(match, "plug.echo") || !strings.Contains(match, `plugin_call(plugin="plug", tool="echo")`) || !strings.Contains(match, "\"text\"") {
+		t.Fatalf("match: %q", match)
+	}
+	if s := pluginSearchView("zzz", ""); !strings.Contains(s, "no plugin tool matches") {
+		t.Fatalf("no match: %q", s)
+	}
+	if s := pluginSearchView("", "nope"); !strings.Contains(s, "no plugin named nope") {
+		t.Fatalf("unknown plugin: %q", s)
+	}
+}
+
+func TestPluginCallTranslate(t *testing.T) {
+	setPluginComps(t, searchComp(), &pluginComp{entry: pluginEntry{Name: "idle"}, note: "not approved yet"})
+	spec, err := pluginCallTranslate("plug", "echo", map[string]any{"text": "hi"})
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	if spec.Type != "plug.echo" || spec.Args["text"] != "hi" {
+		t.Fatalf("spec: %+v", spec)
+	}
+	if _, err := pluginCallTranslate("nope", "echo", nil); err == nil || !strings.Contains(err.Error(), "no plugin named nope") {
+		t.Fatalf("unknown plugin: %v", err)
+	}
+	if _, err := pluginCallTranslate("idle", "echo", nil); err == nil || !strings.Contains(err.Error(), "no tools loaded right now") || !strings.Contains(err.Error(), "not approved yet") {
+		t.Fatalf("unloaded plugin: %v", err)
+	}
+	if _, err := pluginCallTranslate("plug", "nope", nil); err == nil || !strings.Contains(err.Error(), "echo, boom") {
+		t.Fatalf("missing tool: %v", err)
+	}
+	if _, err := pluginCallTranslate("plug", "echo", map[string]any{}); err == nil || !strings.Contains(err.Error(), "plugin_search") {
+		t.Fatalf("schema violation: %v", err)
+	}
+}
+
+// TestPluginFaceEndToEnd drives the dispatcher against the helper child:
+// deferred tools stay out of the catalogue, plugin_search reads the real
+// schemas into the conversation, and a plugin_call resolves to the hidden
+// tool and runs it, with a schema violation refused before the child spins.
+func TestPluginFaceEndToEnd(t *testing.T) {
+	resetPluginState(t)
+	defer resetPluginState(t)
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "\nplugins:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, _ := fileSHA256(exe)
+	if err := writeTrust(filepath.Join(dir, "plugins.trust.yaml"), map[string]pluginTrustEntry{
+		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	registerPluginTools(reg, PluginTools())
+	faces := PluginFaceTools()
+	if len(faces) != 2 {
+		t.Fatalf("faces: %d", len(faces))
+	}
+	for _, tl := range faces {
+		reg.Register(tl)
+	}
+	offered := map[string]bool{}
+	for _, tl := range reg.Offered() {
+		offered[tl.Name()] = true
+	}
+	if offered["plug.echo"] || !offered["plugin_call"] || !offered["plugin_search"] {
+		t.Fatalf("catalogue wrong: %v", offered)
+	}
+	face, ok := reg.Get("plugin_call")
+	if !ok {
+		t.Fatal("plugin_call missing")
+	}
+	// The helper's echo schema is a bare object, so any named argument is
+	// refused here exactly as the direct call path would refuse it, and the
+	// empty call goes through.
+	if _, err := face.Translate(map[string]any{"plugin": "plug", "tool": "echo", "args": map[string]any{"text": "x"}}); err == nil || !strings.Contains(err.Error(), "plugin_search") {
+		t.Fatalf("schema violation not refused: %v", err)
+	}
+	spec, err := face.Translate(map[string]any{"plugin": "plug", "tool": "echo"})
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	if spec.Type != "plug.echo" {
+		t.Fatalf("spec type: %q", spec.Type)
+	}
+	target, ok := reg.Get(spec.Type)
+	if !ok {
+		t.Fatal("target did not resolve")
+	}
+	runner, isRunner := target.(operation.ContextRunner)
+	if !isRunner {
+		t.Fatalf("target %T does not run", target)
+	}
+	out, err := runner.RunContext(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out, "{}") {
+		t.Fatalf("run output: %q", out)
+	}
+	search, _ := reg.Get("plugin_search")
+	searchRunner := search.(operation.ContextRunner)
+	view, err := searchRunner.RunContext(context.Background(), operation.Spec{Type: "plugin_search", Args: map[string]any{}})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if !strings.Contains(view, "echo, boom, die") {
+		t.Fatalf("search view: %q", view)
+	}
+}
