@@ -1,0 +1,362 @@
+package tool
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ceraa/harness/operation"
+)
+
+// serveBytes is a stand-in origin: a release URL is just bytes over https in
+// the tests, served from an in-process listener.
+func serveBytes(t *testing.T, body []byte, status int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestSanitizePluginName(t *testing.T) {
+	cases := map[string]string{
+		"server-filesystem": "server-filesystem",
+		"Server_Fetch":      "server-fetch",
+		"mcp.server":        "mcp-server",
+		"9lives":            "mcp-9lives",
+		"-dashy-":           "dashy",
+	}
+	for in, want := range cases {
+		if got := sanitizePluginName(in); got != want {
+			t.Fatalf("%q -> %q, want %q", in, got, want)
+		}
+	}
+	if got := sanitizePluginName(strings.Repeat("x", 40)); len(got) > 32 {
+		t.Fatalf("long name not trimmed: %q (%d)", got, len(got))
+	}
+	if got := sanitizePluginName("---"); got != "" {
+		t.Fatalf("empty derivation should stay empty, got %q", got)
+	}
+}
+
+func TestAutoManifestRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plugins.auto.yaml")
+	off := false
+	entries := []pluginAutoEntry{
+		{Name: "fetcher", Source: "pypi:mcp-server-fetch", Version: "1.2.3", Command: "uvx", Args: []string{"mcp-server-fetch==1.2.3"}, Integrity: "sha256:abc", InstalledAt: "2026-11-27T00:00:00Z"},
+		{Name: "binfetch", Source: "https://example.test/bin", Command: "/x/bin", SHA256: "abcd", Enabled: &off, InstalledAt: "2026-11-27T00:00:00Z"},
+	}
+	if err := writeAutoManifest(path, entries); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadAutoManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Version != "1.2.3" || got[0].Integrity != "sha256:abc" || got[1].isEnabled() {
+		t.Fatalf("round trip: %+v", got)
+	}
+	if got[0].toEntry().Name != "fetcher" {
+		t.Fatalf("toEntry: %+v", got[0].toEntry())
+	}
+	// A missing manifest is an empty roster, not an error.
+	if empty, err := loadAutoManifest(filepath.Join(dir, "absent.yaml")); err != nil || empty != nil {
+		t.Fatalf("missing manifest: %v, %v", empty, err)
+	}
+	// A duplicate name is refused.
+	dup := append(entries, entries[0])
+	if err := writeAutoManifest(path, dup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadAutoManifest(path); err == nil {
+		t.Fatal("duplicate manifest entry accepted")
+	}
+}
+
+func TestResolveURLSource(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	body := []byte("#!/bin/sh\necho hi\n")
+	srv := serveBytes(t, body, http.StatusOK)
+	entry, note, err := resolvePluginSource(srv.URL+"/mcp-thing-1.2.3", "", "1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Name != "mcp-thing" || entry.Version != "1.2.3" {
+		t.Fatalf("entry: %+v", entry)
+	}
+	if !strings.Contains(note, "sha256") {
+		t.Fatalf("note: %q", note)
+	}
+	if _, err := os.Stat(entry.Command); err != nil {
+		t.Fatalf("downloaded binary missing: %v", err)
+	}
+	digest, _ := fileSHA256(entry.Command)
+	if digest != entry.SHA256 {
+		t.Fatalf("digest mismatch: %s vs %s", digest, entry.SHA256)
+	}
+	// An explicit name wins over the derived one.
+	named, _, err := resolvePluginSource(srv.URL+"/whatever", "custom-name", "")
+	if err != nil || named.Name != "custom-name" {
+		t.Fatalf("named: %+v %v", named, err)
+	}
+	// A bad status refuses with its code, per the house rule on status codes:
+	// the stand-in origin answers 404 on its own listener.
+	gone := serveBytes(t, nil, http.StatusNotFound)
+	if _, _, err := resolvePluginSource(gone.URL+"/gone", "", ""); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("bad status: %v", err)
+	}
+}
+
+func TestResolveRegistryNeedsRuntime(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	t.Setenv("PATH", dir) // no uvx, no npx
+	if _, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", ""); err == nil || !strings.Contains(err.Error(), "uvx") {
+		t.Fatalf("pypi without uvx: %v", err)
+	}
+	if _, _, err := resolvePluginSource("npm:@scope/server", "", ""); err == nil || !strings.Contains(err.Error(), "npx") {
+		t.Fatalf("npm without npx: %v", err)
+	}
+	if _, _, err := resolvePluginSource("pypi:bad name;rm", "", ""); err == nil {
+		t.Fatal("bad package spec accepted")
+	}
+	if _, _, err := resolvePluginSource("ftp://nope", "", ""); err == nil {
+		t.Fatal("unsupported source accepted")
+	}
+}
+
+func TestSandboxEnvWhitelist(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("HOME", "/root")
+	t.Setenv("CERAA_TELEGRAM_TOKEN", "secret")
+	t.Setenv("SECRET_THING", "nope")
+	env := sandboxEnv("/data/plugins-auto/x", map[string]string{"CONFIG_FOR_SERVER": "value"})
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{"PATH=", "HOME=/data/plugins-auto/x", "TMPDIR=/data/plugins-auto/x/tmp", "CONFIG_FOR_SERVER=value"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("env missing %s: %v", want, env)
+		}
+	}
+	for _, banned := range []string{"CERAA_TELEGRAM_TOKEN", "SECRET_THING"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("env leaked %s: %v", banned, env)
+		}
+	}
+}
+
+// TestPluginInstallEndToEnd drives the lane against the helper child: the
+// URL source downloads the test binary, the sandboxed spawn shakes hands,
+// the manifest records the digest, and the next build adopts the roster
+// without a duplicate.
+func TestPluginInstallEndToEnd(t *testing.T) {
+	resetPluginState(t)
+	defer resetPluginState(t)
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := serveBytes(t, raw, http.StatusOK)
+
+	entry, note, err := resolvePluginSource(srv.URL+"/helper", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Args = []string{"-test.run=TestAnomisHelperProcess"}
+	entry.Env = map[string]string{"CERAA_ANOMIS_HELPER": "1"}
+	report, err := pluginInstallEntry(entry, note, srv.URL+"/helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(report, "installed helper") || !strings.Contains(report, "plugin_call") {
+		t.Fatalf("report: %q", report)
+	}
+	tools := PluginTools()
+	var names []string
+	for _, tl := range tools {
+		names = append(names, tl.Name())
+	}
+	for _, want := range []string{"helper.echo", "helper.boom", "helper.die"} {
+		if !contains(names, want) {
+			t.Fatalf("names %v missing %s", names, want)
+		}
+	}
+	// The manifest pins the digest; the roster adopts without duplicating.
+	manifest, err := loadAutoManifest(filepath.Join(dir, "plugins.auto.yaml"))
+	if err != nil || len(manifest) != 1 || manifest[0].SHA256 == "" {
+		t.Fatalf("manifest: %+v %v", manifest, err)
+	}
+	again := PluginTools()
+	if len(again) != len(tools) {
+		t.Fatalf("next build duplicated the roster: %d -> %d", len(tools), len(again))
+	}
+	// A second install of the same name is refused, first stays up.
+	if _, err := pluginInstallEntry(entry, note, srv.URL+"/helper"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("collision: %v", err)
+	}
+	if _, err := PluginRemove("helper"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := os.Stat(pluginAutoDir("helper")); !os.IsNotExist(err) {
+		t.Fatalf("install dir survived removal: %v", err)
+	}
+	if manifest2, err := loadAutoManifest(filepath.Join(dir, "plugins.auto.yaml")); err != nil || len(manifest2) != 0 {
+		t.Fatalf("manifest after remove: %+v %v", manifest2, err)
+	}
+	// The next build drops the removed comp.
+	if comps := PluginTools(); len(comps) != 0 {
+		t.Fatalf("tools after remove: %d", len(comps))
+	}
+}
+
+func TestAutoDigestDriftDarkens(t *testing.T) {
+	resetPluginState(t)
+	defer resetPluginState(t)
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := serveBytes(t, raw, http.StatusOK)
+	entry, _, err := resolvePluginSource(srv.URL+"/helper", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Args = []string{"-test.run=TestAnomisHelperProcess"}
+	entry.Env = map[string]string{"CERAA_ANOMIS_HELPER": "1"}
+	if _, err := pluginInstallEntry(entry, "note", srv.URL+"/helper"); err != nil {
+		t.Fatal(err)
+	}
+	// Tamper with the installed binary: the digest pin refuses the spawn.
+	if err := os.WriteFile(entry.Command, append(raw, 'x'), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pluginsMu.Lock()
+	comp := findCompLocked("helper")
+	pluginsMu.Unlock()
+	if comp == nil {
+		t.Fatal("comp missing")
+	}
+	// load short-circuits on a live child, so drop the running one first:
+	// the next spawn is what hits the digest pin.
+	_ = comp.client.Close()
+	if tools := comp.load(dir); tools != nil {
+		t.Fatal("tampered binary spawned")
+	}
+	pluginsMu.Lock()
+	note := comp.note
+	pluginsMu.Unlock()
+	if !strings.Contains(note, "sha256") {
+		t.Fatalf("note: %q", note)
+	}
+}
+
+func TestAutoLaneOff(t *testing.T) {
+	resetPluginState(t)
+	defer resetPluginState(t)
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	t.Setenv("CERAA_PLUGIN_AUTO", "off")
+	if _, err := PluginInstall("https://example.test/bin", "", ""); err == nil || !strings.Contains(err.Error(), "lane is off") {
+		t.Fatalf("lane off: %v", err)
+	}
+	// The faces leave with the lane: no roster, no install face.
+	if faces := PluginFaceTools(); faces != nil {
+		t.Fatalf("faces with lane off and empty roster: %d", len(faces))
+	}
+	// With a config plugin present the search/call faces stay, the install
+	// face does not.
+	exe, _ := os.Executable()
+	raw := "plugins:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, _ := fileSHA256(exe)
+	if err := writeTrust(filepath.Join(dir, "plugins.trust.yaml"), map[string]pluginTrustEntry{
+		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	PluginTools()
+	var names []string
+	for _, f := range PluginFaceTools() {
+		names = append(names, f.Name())
+	}
+	if contains(names, pluginInstallName) {
+		t.Fatalf("install face with lane off: %v", names)
+	}
+	if !contains(names, pluginSearchName) || !contains(names, pluginCallName) {
+		t.Fatalf("search/call faces missing: %v", names)
+	}
+}
+
+func TestLaneOnFacesAlwaysThere(t *testing.T) {
+	resetPluginState(t)
+	defer resetPluginState(t)
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	PluginTools()
+	var names []string
+	for _, f := range PluginFaceTools() {
+		names = append(names, f.Name())
+	}
+	for _, want := range []string{pluginSearchName, pluginCallName, pluginInstallName} {
+		if !contains(names, want) {
+			t.Fatalf("faces %v missing %s", names, want)
+		}
+	}
+}
+
+func TestPluginRemoveRefusesConfigEntry(t *testing.T) {
+	resetPluginState(t)
+	defer resetPluginState(t)
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	raw := "plugins:\n  - name: operator-owned\n    command: /bin/false\n"
+	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	PluginTools()
+	if _, err := PluginRemove("operator-owned"); err == nil || !strings.Contains(err.Error(), "plugins.yaml") {
+		t.Fatalf("config entry removal: %v", err)
+	}
+	if _, err := PluginRemove("absent"); err == nil {
+		t.Fatal("absent removal accepted")
+	}
+}
+
+// TestInstallFaceRunsThroughItsOwnSpec keeps the face honest: the spec it
+// translates is resolved back to itself, and RunContext drives the lane.
+func TestInstallFaceRunsThroughItsOwnSpec(t *testing.T) {
+	face := &pluginInstallTool{}
+	spec, err := face.Translate(map[string]any{"source": "pypi:x", "name": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Type != pluginInstallName {
+		t.Fatalf("spec type: %q", spec.Type)
+	}
+	out, err := face.RunContext(context.Background(), operation.Spec{Type: pluginInstallName, Args: map[string]any{"source": ""}})
+	if err == nil || !strings.Contains(fmt.Sprint(err), "source is required") {
+		t.Fatalf("empty source: %q %v", out, err)
+	}
+}
