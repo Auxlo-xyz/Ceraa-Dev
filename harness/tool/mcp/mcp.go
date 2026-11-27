@@ -71,6 +71,9 @@ type Client struct {
 	stdout  *bufio.Scanner
 	tools   []ToolDef
 	nextID  int
+	// protocol is the revision the child answered the handshake with. It
+	// may be older than the one offered; it is recorded, never rejected.
+	protocol string
 }
 
 // New builds a client for the given command. Nothing runs until Start or the
@@ -94,9 +97,76 @@ func (c *Client) Tools() []ToolDef {
 	return append([]ToolDef(nil), c.tools...)
 }
 
-// Call forwards one tools/call and returns the child's text. A result the
-// child marked as an error comes back as an error carrying that text; the
-// message is the model-facing content, so nothing is added to it.
+// contentBlock is one block of a tool result. The protocol allows text,
+// image, audio, resource links and embedded resources; a block the client
+// does not know is carried as its raw type and summarized like the rest.
+type contentBlock struct {
+	Type     string            `json:"type"`
+	Text     string            `json:"text"`
+	Data     string            `json:"data"`
+	MimeType string            `json:"mimeType"`
+	URI      string            `json:"uri"`
+	Name     string            `json:"name"`
+	Resource *embeddedResource `json:"resource"`
+}
+
+// embeddedResource is the resource carried inside a "resource" block.
+type embeddedResource struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType"`
+	Text     string `json:"text"`
+	Blob     string `json:"blob"`
+}
+
+// renderContent turns the child's content blocks into one model-facing
+// string. Text passes through; every other shape the protocol allows is
+// summarized in place rather than dropped, so a tool answering with a
+// picture or a linked resource still tells the model what came back.
+// Base64 payloads are never inlined: a model cannot read them and one
+// would swamp the transcript.
+func renderContent(blocks []contentBlock) string {
+	texts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		switch block.Type {
+		case "text", "":
+			if block.Text != "" {
+				texts = append(texts, block.Text)
+			}
+		case "image", "audio":
+			kind := block.Type
+			if block.MimeType != "" {
+				kind = block.MimeType
+			}
+			texts = append(texts, fmt.Sprintf("[%s: %s, %d base64 bytes omitted]", block.Type, kind, len(block.Data)))
+		case "resource_link":
+			label := block.Name
+			if label == "" {
+				label = block.URI
+			}
+			if block.URI != "" {
+				texts = append(texts, fmt.Sprintf("[resource link: %s %s]", label, block.URI))
+			}
+		case "resource":
+			if block.Resource == nil {
+				continue
+			}
+			if block.Resource.Text != "" {
+				texts = append(texts, block.Resource.Text)
+				continue
+			}
+			kind := block.Resource.MimeType
+			if kind == "" {
+				kind = "unknown type"
+			}
+			texts = append(texts, fmt.Sprintf("[embedded resource: %s, %s, %d base64 bytes omitted]", block.Resource.URI, kind, len(block.Resource.Blob)))
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// Call forwards one tools/call and returns the child's result as one
+// model-facing string. A result the child marked as an error comes back as
+// an error carrying that text; nothing is added to it.
 func (c *Client) Call(ctx context.Context, name string, args map[string]any) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -119,22 +189,19 @@ func (c *Client) Call(ctx context.Context, name string, args map[string]any) (st
 		return "", err
 	}
 	var res struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+		Content    []contentBlock  `json:"content"`
+		Structured json.RawMessage `json:"structuredContent"`
+		IsError    bool            `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return "", fmt.Errorf("%s: unreadable result: %w", name, err)
 	}
-	texts := make([]string, 0, len(res.Content))
-	for _, part := range res.Content {
-		if part.Type == "text" || part.Type == "" {
-			texts = append(texts, part.Text)
-		}
+	text := renderContent(res.Content)
+	// A server may answer with structured content alone and no text
+	// blocks; the structured payload is the model-facing answer then.
+	if text == "" && len(res.Structured) > 0 {
+		text = string(res.Structured)
 	}
-	text := strings.Join(texts, "\n")
 	if res.IsError {
 		if text == "" {
 			return "", fmt.Errorf("%s failed", name)
@@ -207,19 +274,30 @@ func (c *Client) start(ctx context.Context) error {
 	c.started = true
 	c.dead = false
 
-	if _, err := c.request(ctx, "initialize", map[string]any{
+	raw, err := c.request(ctx, "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "ceraa"},
-	}); err != nil {
+	})
+	if err != nil {
 		c.shutdown()
 		return fmt.Errorf("handshake: %w", err)
 	}
+	// The child answers with the revision it speaks, which may be older
+	// than the one offered. Every shape this client uses, tools/list and
+	// tools/call, is stable across those revisions, so the reply is
+	// recorded and never rejected: a healthy server still negotiating
+	// 2024-11-05 works.
+	var hello struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(raw, &hello)
+	c.protocol = hello.ProtocolVersion
 	if err := c.notify("notifications/initialized"); err != nil {
 		c.shutdown()
 		return fmt.Errorf("handshake: %w", err)
 	}
-	raw, err := c.request(ctx, "tools/list", nil)
+	raw, err = c.request(ctx, "tools/list", nil)
 	if err != nil {
 		c.shutdown()
 		return fmt.Errorf("tool list: %w", err)

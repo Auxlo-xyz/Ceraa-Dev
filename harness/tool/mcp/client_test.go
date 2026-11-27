@@ -45,8 +45,12 @@ func runHelper() {
 		}
 		switch req.Method {
 		case "initialize":
+			version := "2025-06-18"
+			if v := os.Getenv("MCP_HELPER_PROTOCOL"); v != "" {
+				version = v
+			}
 			answer(req.ID, map[string]any{
-				"protocolVersion": "2025-06-18",
+				"protocolVersion": version,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
 				"serverInfo":      map[string]any{"name": "helper"},
 			})
@@ -57,6 +61,9 @@ func runHelper() {
 				{"name": "boom", "description": "answer isError", "inputSchema": schema},
 				{"name": "die", "description": "exit after answering", "inputSchema": schema},
 				{"name": "refuse", "description": "answer a protocol error", "inputSchema": schema},
+				{"name": "noisy", "description": "emit noise before answering", "inputSchema": schema},
+				{"name": "media", "description": "answer with mixed content blocks", "inputSchema": schema},
+				{"name": "struct", "description": "answer with structured content alone", "inputSchema": schema},
 			}})
 		case "tools/call":
 			switch req.Params.Name {
@@ -68,6 +75,23 @@ func runHelper() {
 					"content": []map[string]any{{"type": "text", "text": "no engagement open"}},
 					"isError": true,
 				})
+			case "noisy":
+				// A logging notification and a stale response, both
+				// before the real answer: the client must read by id,
+				// never by order.
+				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/message", "params": map[string]any{"level": "info", "data": "warming up"}})
+				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": 999, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "stale"}}}})
+				_ = out.Flush()
+				answer(req.ID, map[string]any{"content": []map[string]any{{"type": "text", "text": "calm"}}})
+			case "media":
+				answer(req.ID, map[string]any{"content": []map[string]any{
+					{"type": "text", "text": "here"},
+					{"type": "image", "data": "QUJD", "mimeType": "image/png"},
+					{"type": "resource_link", "uri": "https://example.test/doc", "name": "doc"},
+					{"type": "resource", "resource": map[string]any{"uri": "file:///a.txt", "mimeType": "text/plain", "text": "embedded body"}},
+				}})
+			case "struct":
+				answer(req.ID, map[string]any{"content": []map[string]any{}, "structuredContent": map[string]any{"sum": 7}})
 			case "refuse":
 				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "child refused"}})
 				_ = out.Flush()
@@ -105,7 +129,7 @@ func TestHandshakeListsAndCalls(t *testing.T) {
 	c := helperClient(t)
 	defer c.Close()
 	got := c.Tools()
-	if len(got) != 4 || got[0].Name != "echo" {
+	if len(got) != 7 || got[0].Name != "echo" {
 		t.Fatalf("tool list: %+v", got)
 	}
 	out, err := c.Call(context.Background(), "echo", map[string]any{"a": float64(1)})
@@ -136,5 +160,69 @@ func TestChildDeathRestartsOnNextCall(t *testing.T) {
 	out, err = c.Call(context.Background(), "echo", map[string]any{"b": float64(2)})
 	if err != nil || out != `{"b":2}` {
 		t.Fatalf("echo after restart: %q %v", out, err)
+	}
+}
+
+func TestOldProtocolStillHandshakes(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(exe, "-test.run=TestHelperProcess")
+	c.Env = append(os.Environ(), "MCP_HELPER=1", "MCP_HELPER_PROTOCOL=2024-11-05")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("start on an old-protocol child: %v", err)
+	}
+	defer c.Close()
+	if c.protocol != "2024-11-05" {
+		t.Fatalf("negotiated protocol: %q", c.protocol)
+	}
+	if out, err := c.Call(context.Background(), "echo", map[string]any{"a": 1}); err != nil || out != `{"a":1}` {
+		t.Fatalf("echo on an old-protocol child: %q %v", out, err)
+	}
+}
+
+func TestNoisyChildStillAnswers(t *testing.T) {
+	c := helperClient(t)
+	defer c.Close()
+	// The child interleaves a logging notification and a stale response
+	// before the real answer; a client reading by order would return the
+	// wrong frame or hang.
+	out, err := c.Call(context.Background(), "noisy", nil)
+	if err != nil || out != "calm" {
+		t.Fatalf("noisy: %q %v", out, err)
+	}
+}
+
+func TestContentBlocksRender(t *testing.T) {
+	c := helperClient(t)
+	defer c.Close()
+	out, err := c.Call(context.Background(), "media", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"here",
+		"[image: image/png, 4 base64 bytes omitted]",
+		"[resource link: doc https://example.test/doc]",
+		"embedded body",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
+	}
+	if strings.Contains(out, "QUJD") {
+		t.Fatalf("base64 payload leaked into the result: %q", out)
+	}
+}
+
+func TestStructuredContentAlone(t *testing.T) {
+	c := helperClient(t)
+	defer c.Close()
+	out, err := c.Call(context.Background(), "struct", nil)
+	if err != nil || out != `{"sum":7}` {
+		t.Fatalf("struct: %q %v", out, err)
 	}
 }
