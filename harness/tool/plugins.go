@@ -79,14 +79,20 @@ func PluginConfigPath() string { return filepath.Join(paths.DataDir(), "plugins.
 // PluginTrustPath is where `ceraa plugin approve` records the yes.
 func PluginTrustPath() string { return filepath.Join(paths.DataDir(), "plugins.trust.yaml") }
 
-func loadPlugins(path string) ([]pluginEntry, error) {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+func loadPlugins() ([]pluginEntry, error) {
+	raw, ok, err := pluginStateLoad(docPluginsConfig, PluginConfigPath())
 	if err != nil {
 		return nil, err
 	}
+	if !ok {
+		return nil, nil
+	}
+	return parsePlugins(raw)
+}
+
+// parsePlugins validates one plugin config document. The error text still
+// names the operator's plugins.yaml, the file people edit.
+func parsePlugins(raw []byte) ([]pluginEntry, error) {
 	var cfg struct {
 		Plugins []pluginEntry `yaml:"plugins"`
 	}
@@ -116,13 +122,13 @@ type pluginTrustEntry struct {
 	ApprovedAt string `yaml:"approved_at"`
 }
 
-func loadTrust(path string) (map[string]pluginTrustEntry, error) {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return map[string]pluginTrustEntry{}, nil
-	}
+func loadTrust() (map[string]pluginTrustEntry, error) {
+	raw, ok, err := pluginStateLoad(docPluginsTrust, PluginTrustPath())
 	if err != nil {
 		return nil, err
+	}
+	if !ok {
+		return map[string]pluginTrustEntry{}, nil
 	}
 	var tf struct {
 		Approved map[string]pluginTrustEntry `yaml:"approved"`
@@ -136,14 +142,14 @@ func loadTrust(path string) (map[string]pluginTrustEntry, error) {
 	return tf.Approved, nil
 }
 
-func writeTrust(path string, approved map[string]pluginTrustEntry) error {
+func writeTrust(approved map[string]pluginTrustEntry) error {
 	raw, err := yaml.Marshal(struct {
 		Approved map[string]pluginTrustEntry `yaml:"approved"`
 	}{Approved: approved})
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o600)
+	return pluginStateSave(docPluginsTrust, raw)
 }
 
 // errPluginUntrusted marks the gate refusal. The loader keeps re-checking
@@ -167,7 +173,7 @@ func pluginGate(dir string, e pluginEntry) (string, error) {
 	if e.SHA256 != "" && !equalDigest(e.SHA256, digest) {
 		return "", fmt.Errorf("%s: the binary's sha256 %s does not match the pin in plugins.yaml", e.Name, shortDigest(digest))
 	}
-	approved, err := loadTrust(filepath.Join(dir, "plugins.trust.yaml"))
+	approved, err := loadTrust()
 	if err != nil {
 		return "", err
 	}
@@ -385,7 +391,7 @@ func PluginTools() []Tool {
 	if !pluginsLoaded {
 		pluginsLoaded = true
 		pluginsDataDir = paths.DataDir()
-		entries, err := loadPlugins(filepath.Join(pluginsDataDir, "plugins.yaml"))
+		entries, err := loadPlugins()
 		if err != nil {
 			pluginsLoadErr = err
 			return nil
@@ -403,7 +409,7 @@ func PluginTools() []Tool {
 	}
 	// The auto manifest re-reads on every build, the same contract as the
 	// trust gate: an install or a remove lands here without a restart.
-	if autos, err := loadAutoManifest(filepath.Join(pluginsDataDir, "plugins.auto.yaml")); err != nil {
+	if autos, err := loadAutoManifest(); err != nil {
 		pluginsAutoErr = err
 	} else {
 		pluginsAutoErr = nil
@@ -486,7 +492,7 @@ func ReportPlugins(w io.Writer) {
 // reads the record.
 func PluginApprove(name string) (string, error) {
 	dir := paths.DataDir()
-	entries, err := loadPlugins(filepath.Join(dir, "plugins.yaml"))
+	entries, err := loadPlugins()
 	if err != nil {
 		return "", err
 	}
@@ -515,13 +521,12 @@ func PluginApprove(name string) (string, error) {
 	if entry.SHA256 != "" && !equalDigest(entry.SHA256, digest) {
 		return "", fmt.Errorf("%s cannot be approved: the binary's sha256 %s does not match the pin in plugins.yaml", name, shortDigest(digest))
 	}
-	trustPath := filepath.Join(dir, "plugins.trust.yaml")
-	approved, err := loadTrust(trustPath)
+	approved, err := loadTrust()
 	if err != nil {
 		return "", err
 	}
 	approved[name] = pluginTrustEntry{SHA256: digest, ApprovedAt: time.Now().UTC().Format(time.RFC3339)}
-	if err := writeTrust(trustPath, approved); err != nil {
+	if err := writeTrust(approved); err != nil {
 		return "", err
 	}
 	return digest, nil
@@ -530,12 +535,11 @@ func PluginApprove(name string) (string, error) {
 // PluginList is the operator's view: every entry with its pin and its trust
 // state, one line each.
 func PluginList() ([]string, error) {
-	dir := paths.DataDir()
-	entries, err := loadPlugins(filepath.Join(dir, "plugins.yaml"))
+	entries, err := loadPlugins()
 	if err != nil {
 		return nil, err
 	}
-	approved, err := loadTrust(filepath.Join(dir, "plugins.trust.yaml"))
+	approved, err := loadTrust()
 	if err != nil {
 		return nil, err
 	}
@@ -568,7 +572,7 @@ func PluginList() ([]string, error) {
 		}
 		lines = append(lines, fmt.Sprintf("%-16s %s %s pin=%s trust: %s", e.Name, enabled, e.Command, pin, state))
 	}
-	autos, err := loadAutoManifest(filepath.Join(dir, "plugins.auto.yaml"))
+	autos, err := loadAutoManifest()
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}

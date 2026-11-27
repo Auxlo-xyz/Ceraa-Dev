@@ -5,9 +5,8 @@ package cmd
 // A plugin is code on this box running with ceraa's privileges, and nothing
 // in plugins.yaml says the operator has read it. So the first spawn of a
 // plugin waits for an explicit yes, and this process is where the yes is
-// given: approve resolves the entry, hashes the binary, and records it in
-// plugins.trust.yaml, the same write-then-contract shape the recon record
-// uses. The running ceraa reads the file on its next registry build, so an
+// given: approve resolves the entry, hashes the binary, and records it in the plugin trust document in the session
+// database, the same write-then-contract shape the recon record uses. The running ceraa reads the file on its next registry build, so an
 // approval is a restart away, never a poke at a live process.
 
 import (
@@ -32,7 +31,7 @@ sha256; a changed binary goes back to pending.
 The auto-install lane is the model's own: it resolves a server it discovered
 (https release URL, pypi or npm package), spawns it sandboxed (no ceraa
 environment, writes confined to its own directory, capped resources), and
-records it in plugins.auto.yaml. Nothing waits for an approval here; the
+records it in the auto manifest document in the session database. Nothing waits for an approval here; the
 sandbox is the gate, and this CLI only mirrors the lane for the operator.
 
   ceraa plugin install <source> [--name x] [--version v]

@@ -50,6 +50,8 @@ func socketPath() (string, error) {
 type sockRequest struct {
 	Op   string `json:"op"`
 	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	Path string `json:"path,omitempty"`
 	DLen int    `json:"dlen,omitempty"`
 }
 
@@ -158,8 +160,42 @@ func answerSock(req *sockRequest, data []byte, st storage) (sockResponse, []byte
 			return sockResponse{Error: err.Error()}, nil
 		}
 		return sockResponse{OK: true, IDs: ids}, nil
+	case "doc-get", "doc-put", "doc-delete":
+		ds, ok := st.(docStorage)
+		if !ok {
+			return sockResponse{Error: "docs are not served by this storage"}, nil
+		}
+		switch req.Op {
+		case "doc-get":
+			raw, found, err := ds.DocGet(req.Name, req.Path)
+			if err != nil {
+				return sockResponse{Error: err.Error()}, nil
+			}
+			return sockResponse{OK: true, Found: found}, raw
+		case "doc-put":
+			if err := ds.DocPut(req.Name, data); err != nil {
+				return sockResponse{Error: err.Error()}, nil
+			}
+			return sockResponse{OK: true}, nil
+		default:
+			if err := ds.DocDelete(req.Name); err != nil {
+				return sockResponse{Error: err.Error()}, nil
+			}
+			return sockResponse{OK: true}, nil
+		}
 	}
 	return sockResponse{Error: "unknown op " + req.Op}, nil
+}
+
+// docStorage is the optional document side-door. Documents in the session
+// database (plugin state, goals, the rest of the doc namespace) are not
+// session records, so only a backend that holds the faze database answers
+// them. They are served over the socket so a caller that cannot open the
+// database while this process holds it still reaches the same bytes.
+type docStorage interface {
+	DocGet(name, legacyPath string) ([]byte, bool, error)
+	DocPut(name string, data []byte) error
+	DocDelete(name string) error
 }
 
 // writeFrame writes one header JSON blob, then the payload when there is
