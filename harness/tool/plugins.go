@@ -616,9 +616,9 @@ const (
 	pluginCallName   = "plugin_call"
 )
 
-// PluginFaceTools returns the two stable tools that give the model reach
-// into the deferred plugins. Registered only when plugins.yaml declares at
-// least one entry, and never per-plugin, so the tools array does not change
+// PluginFaceTools returns the stable faces that give the model reach into
+// the deferred plugins: search, call and, with the lane on, install and
+// remove. Registered never per-plugin, so the tools array does not change
 // when a plugin is added, removed, approved or disabled during the
 // process's life: the comps persist, the array does not move.
 func PluginFaceTools() []Tool {
@@ -632,7 +632,7 @@ func PluginFaceTools() []Tool {
 		// plugin_install has to be reachable to make the first install, and
 		// search/call have to already sit in the catalogue when its tools
 		// land mid-session, because the tools array does not rebuild then.
-		return []Tool{&pluginSearchTool{}, &pluginCallTool{}, &pluginInstallTool{}}
+		return []Tool{&pluginSearchTool{}, &pluginCallTool{}, &pluginInstallTool{}, &pluginRemoveTool{}}
 	}
 	if len(pluginComps) == 0 {
 		return nil

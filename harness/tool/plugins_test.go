@@ -512,7 +512,7 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	reg := NewRegistry()
 	registerPluginTools(reg, PluginTools())
 	faces := PluginFaceTools()
-	if len(faces) != 3 {
+	if len(faces) != 4 {
 		t.Fatalf("faces: %d", len(faces))
 	}
 	for _, tl := range faces {
@@ -522,7 +522,7 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	for _, tl := range reg.Offered() {
 		offered[tl.Name()] = true
 	}
-	if offered["plug.echo"] || !offered["plugin_call"] || !offered["plugin_search"] || !offered[pluginInstallName] {
+	if offered["plug.echo"] || !offered["plugin_call"] || !offered["plugin_search"] || !offered[pluginInstallName] || !offered[pluginRemoveName] {
 		t.Fatalf("catalogue wrong: %v", offered)
 	}
 	face, ok := reg.Get("plugin_call")

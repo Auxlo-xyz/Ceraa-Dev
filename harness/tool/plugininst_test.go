@@ -381,3 +381,18 @@ func TestInstallFaceRunsThroughItsOwnSpec(t *testing.T) {
 		t.Fatalf("empty source: %q %v", out, err)
 	}
 }
+
+func TestPluginRemoveFace(t *testing.T) {
+	dir := t.TempDir()
+	pluginStoreTest(t, dir)
+	tl := &pluginRemoveTool{}
+	if tl.Name() != "plugin_remove" {
+		t.Fatalf("name %q", tl.Name())
+	}
+	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: pluginRemoveName, Args: map[string]any{}}); err == nil || !strings.Contains(err.Error(), "name is required") {
+		t.Fatalf("empty name: %v", err)
+	}
+	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: pluginRemoveName, Args: map[string]any{"name": "nope"}}); err == nil || !strings.Contains(err.Error(), "no auto-installed plugin named nope") {
+		t.Fatalf("unknown name: %v", err)
+	}
+}
