@@ -135,9 +135,9 @@ func TestSandboxEnvWhitelist(t *testing.T) {
 	t.Setenv("HOME", "/root")
 	t.Setenv("CERAA_TELEGRAM_TOKEN", "secret")
 	t.Setenv("SECRET_THING", "nope")
-	env := sandboxEnv("/data/plugins-auto/x", map[string]string{"CONFIG_FOR_SERVER": "value"})
+	env := sandboxEnv("/data/plugins/x", map[string]string{"CONFIG_FOR_SERVER": "value"})
 	joined := strings.Join(env, "\n")
-	for _, want := range []string{"PATH=", "HOME=/data/plugins-auto/x", "TMPDIR=/data/plugins-auto/x/tmp", "CONFIG_FOR_SERVER=value"} {
+	for _, want := range []string{"PATH=", "HOME=/data/plugins/x", "TMPDIR=/data/plugins/x/tmp", "CONFIG_FOR_SERVER=value"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("env missing %s: %v", want, env)
 		}
