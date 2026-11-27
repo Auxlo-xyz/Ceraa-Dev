@@ -57,7 +57,7 @@ func pluginAutoManifestPath() string {
 // pluginAutoDir is one auto-installed plugin's own directory: its binary,
 // its scratch space, the only place it can write.
 func pluginAutoDir(name string) string {
-	return filepath.Join(paths.DataDir(), "plugins-auto", name)
+	return filepath.Join(paths.DataDir(), "plugins", name)
 }
 
 // autoLaneEnabled reports whether the model may install plugins itself. One
