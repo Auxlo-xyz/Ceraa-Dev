@@ -98,14 +98,20 @@ func (e pluginAutoEntry) toEntry() pluginEntry {
 	}
 }
 
-func loadAutoManifest(path string) ([]pluginAutoEntry, error) {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+func loadAutoManifest() ([]pluginAutoEntry, error) {
+	raw, ok, err := pluginStateLoad(docPluginsAuto, pluginAutoManifestPath())
 	if err != nil {
 		return nil, err
 	}
+	if !ok {
+		return nil, nil
+	}
+	return parseAutoManifest(raw)
+}
+
+// parseAutoManifest validates one auto manifest document. The error text
+// still names the manifest file the operator knows.
+func parseAutoManifest(raw []byte) ([]pluginAutoEntry, error) {
 	var cfg struct {
 		Auto []pluginAutoEntry `yaml:"auto"`
 	}
@@ -128,14 +134,14 @@ func loadAutoManifest(path string) ([]pluginAutoEntry, error) {
 	return cfg.Auto, nil
 }
 
-func writeAutoManifest(path string, entries []pluginAutoEntry) error {
+func writeAutoManifest(entries []pluginAutoEntry) error {
 	raw, err := yaml.Marshal(struct {
 		Auto []pluginAutoEntry `yaml:"auto"`
 	}{Auto: entries})
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o644)
+	return pluginStateSave(docPluginsAuto, raw)
 }
 
 // resolvePluginSource turns a source spec into a manifest entry plus a short
@@ -519,10 +525,9 @@ func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, err
 		return "", fmt.Errorf("%s did not come up: %s", entry.Name, comp.note)
 	}
 
-	manifestPath := pluginAutoManifestPath()
 	pluginsMu.Lock()
 	defer pluginsMu.Unlock()
-	entries, err := loadAutoManifest(manifestPath)
+	entries, err := loadAutoManifest()
 	if err != nil {
 		_ = comp.client.Close()
 		return "", err
@@ -534,7 +539,7 @@ func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, err
 		}
 	}
 	entries = append(entries, entry)
-	if err := writeAutoManifest(manifestPath, entries); err != nil {
+	if err := writeAutoManifest(entries); err != nil {
 		_ = comp.client.Close()
 		return "", err
 	}
@@ -557,7 +562,6 @@ func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, err
 // and, in the running process, the child. plugins.yaml entries are the
 // operator's own and are refused here.
 func PluginRemove(name string) (string, error) {
-	manifestPath := pluginAutoManifestPath()
 	pluginsMu.Lock()
 	defer pluginsMu.Unlock()
 	// The roster decides what the name is: an operator-owned entry is
@@ -571,7 +575,7 @@ func PluginRemove(name string) (string, error) {
 		}
 		break
 	}
-	entries, err := loadAutoManifest(manifestPath)
+	entries, err := loadAutoManifest()
 	if err != nil {
 		return "", err
 	}
@@ -587,7 +591,7 @@ func PluginRemove(name string) (string, error) {
 	if !found {
 		return "", fmt.Errorf("no auto-installed plugin named %s to remove", name)
 	}
-	if err := writeAutoManifest(manifestPath, kept); err != nil {
+	if err := writeAutoManifest(kept); err != nil {
 		return "", err
 	}
 	roster := make([]*pluginComp, 0, len(pluginComps))
