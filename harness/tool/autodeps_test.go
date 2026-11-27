@@ -174,7 +174,10 @@ func TestProvisionRuntimeVerifiesDigestThenExtracts(t *testing.T) {
 		t.Fatalf("symlink not preserved: %v", err)
 	}
 	// idempotent: provisioned again, the stat short-circuits without a fetch
-	autoFetch = func(url, target string, limit int64) error { t.Fatal("fetched although already provisioned"); return nil }
+	autoFetch = func(url, target string, limit int64) error {
+		t.Fatal("fetched although already provisioned")
+		return nil
+	}
 	if runtimeDir2, err := provisionRuntime(base, "pkg-1.0", "bin", "https://example.invalid/pkg.tar.gz", sha, "test pkg"); err != nil || runtimeDir2 != runtimeDir {
 		t.Fatalf("second provision: %q %v", runtimeDir2, err)
 	}
