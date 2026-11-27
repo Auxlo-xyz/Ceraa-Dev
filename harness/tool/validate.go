@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+// ValidateArguments checks one tool call's arguments against the tool's
+// input schema. It reads the schema the way the wire delivers it: schemas
+// arrive as decoded JSON, so type choices and enum members are []any even
+// when they were written as typed lists, and real-world servers ship bare
+// schemas with pydantic extras (title, format, minLength) instead of a
+// declared JSON Schema dialect. Unknown keywords are ignored; only what a
+// call must satisfy is enforced.
 func ValidateArguments(schema map[string]any, args map[string]any) error {
 	return validateValue("$", args, schema)
 }
@@ -14,23 +21,43 @@ func validateValue(path string, value any, schema map[string]any) error {
 	if schema == nil {
 		return nil
 	}
-	if raw, ok := schema["type"].(string); ok && raw != "" {
-		if err := validateType(path, value, raw); err != nil {
-			return err
+	// allOf: every branch must hold.
+	if branches, ok := schemaBranches(schema, "allOf"); ok {
+		for _, branch := range branches {
+			sub, _ := branch.(map[string]any)
+			if err := validateValue(path, value, sub); err != nil {
+				return err
+			}
 		}
 	}
-	if enum, ok := schema["enum"].([]string); ok && len(enum) > 0 {
+	// anyOf/oneOf: one branch must hold. oneOf is judged the tolerant way,
+	// at least one match, because real schemas use the two loosely.
+	if branches, ok := schemaBranches(schema, "anyOf"); ok {
+		return matchAnyBranch(path, value, branches)
+	}
+	if branches, ok := schemaBranches(schema, "oneOf"); ok {
+		return matchAnyBranch(path, value, branches)
+	}
+	// type may be a list of choices; an optional string arrives as
+	// ["string", "null"].
+	if kinds, ok := typeChoices(schema); ok {
 		matched := false
-		text := fmt.Sprint(value)
-		for _, candidate := range enum {
-			if text == candidate {
+		for _, kind := range kinds {
+			if validateType(path, value, kind) == nil {
 				matched = true
 				break
 			}
 		}
 		if !matched {
-			return fmt.Errorf("%s must be one of %s", path, strings.Join(enum, ", "))
+			return fmt.Errorf("%s has the wrong type", path)
 		}
+	} else if raw, ok := schema["type"].(string); ok && raw != "" {
+		if err := validateType(path, value, raw); err != nil {
+			return err
+		}
+	}
+	if err := validateEnum(path, value, schema); err != nil {
+		return err
 	}
 	switch typed := value.(type) {
 	case map[string]any:
@@ -90,14 +117,27 @@ func validateObject(path string, value map[string]any, schema map[string]any) er
 			return fmt.Errorf("%s.%s is required", path, name)
 		}
 	}
-	additional, configured := schema["additionalProperties"].(bool)
-	if !configured {
-		additional = false
-	}
-	if !additional {
-		for name := range value {
-			if _, known := properties[name]; !known {
-				return fmt.Errorf("%s.%s is not allowed", path, name)
+	// additionalProperties follows JSON Schema semantics: absent means
+	// anything goes, false rejects every extra key, and a schema there
+	// makes each extra key validate against it. Real tool schemas omit
+	// the key far more often than they set it, so absent no longer
+	// rejects.
+	switch extra := schema["additionalProperties"].(type) {
+	case bool:
+		if !extra {
+			for name := range value {
+				if _, known := properties[name]; !known {
+					return fmt.Errorf("%s.%s is not allowed", path, name)
+				}
+			}
+		}
+	case map[string]any:
+		for name, child := range value {
+			if _, known := properties[name]; known {
+				continue
+			}
+			if err := validateValue(path+"."+name, child, extra); err != nil {
+				return err
 			}
 		}
 	}
@@ -108,6 +148,69 @@ func validateObject(path string, value map[string]any, schema map[string]any) er
 		}
 	}
 	return nil
+}
+
+// schemaBranches returns the subschema list under an allOf/anyOf/oneOf key
+// when it is a non-empty list.
+func schemaBranches(schema map[string]any, key string) ([]any, bool) {
+	branches, ok := schema[key].([]any)
+	return branches, ok && len(branches) > 0
+}
+
+func matchAnyBranch(path string, value any, branches []any) error {
+	for _, branch := range branches {
+		sub, _ := branch.(map[string]any)
+		if validateValue(path, value, sub) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s matches none of its allowed shapes", path)
+}
+
+// typeChoices reads a "type" that is a list of choices, tolerating both the
+// []string form built in Go and the []any form a decoded schema carries.
+func typeChoices(schema map[string]any) ([]string, bool) {
+	switch raw := schema["type"].(type) {
+	case []string:
+		return raw, len(raw) > 0
+	case []any:
+		kinds := make([]string, 0, len(raw))
+		for _, item := range raw {
+			if kind, ok := item.(string); ok && kind != "" {
+				kinds = append(kinds, kind)
+			}
+		}
+		return kinds, len(kinds) > 0
+	default:
+		return nil, false
+	}
+}
+
+// validateEnum enforces an enum wherever the schema declares one, however
+// the list arrived: a schema decoded from the wire carries []any, one built
+// in Go may carry []string.
+func validateEnum(path string, value any, schema map[string]any) error {
+	var candidates []string
+	switch raw := schema["enum"].(type) {
+	case []string:
+		candidates = raw
+	case []any:
+		for _, item := range raw {
+			if text, ok := item.(string); ok {
+				candidates = append(candidates, text)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	text := fmt.Sprint(value)
+	for _, candidate := range candidates {
+		if text == candidate {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s must be one of %s", path, strings.Join(candidates, ", "))
 }
 
 func requiredFields(schema map[string]any) []string {
