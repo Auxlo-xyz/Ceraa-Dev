@@ -91,12 +91,25 @@ func AnomisTools() []Tool {
 	return tools
 }
 
-// mcpTool is one name the anomis serve child serves, wired into the registry.
+// mcpTool is one name a serve child serves, wired into the registry. The
+// anomis builtin registers its tools under the names the child serves; a
+// config plugin registers under name.tool with the child's own name carried
+// in callName, so two plugins serving the same tool cannot collide and the
+// child still gets the name it knows.
 type mcpTool struct {
 	name        string
+	callName    string
 	description string
 	schema      map[string]any
 	client      *mcp.Client
+}
+
+// call is the name the protocol call carries: the child's own tool name.
+func (t *mcpTool) call() string {
+	if t.callName != "" {
+		return t.callName
+	}
+	return t.name
 }
 
 func (t *mcpTool) Name() string           { return t.name }
@@ -130,5 +143,5 @@ func (t *mcpTool) TranslateResult(op operation.Operation) string {
 // they ride along untouched: the child's own gate reads operator_hosts the
 // same way the retired inbuilt set did, and it ignores the rest.
 func (t *mcpTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
-	return t.client.Call(ctx, t.name, spec.Args)
+	return t.client.Call(ctx, t.call(), spec.Args)
 }

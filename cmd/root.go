@@ -400,6 +400,7 @@ func registerSubcommands() {
 	attach(updateCmd)
 	attach(sessionsCmd)
 	attach(reconCmd)
+	attach(pluginCmd)
 	attach(memigrateCmd)
 	attach(ReportCommand())
 }
