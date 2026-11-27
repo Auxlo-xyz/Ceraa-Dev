@@ -80,7 +80,9 @@ var pluginInstallCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
 		version, _ := cmd.Flags().GetString("version")
-		out, err := tool.PluginInstall(args[0], name, version)
+		transport, _ := cmd.Flags().GetString("transport")
+		auth, _ := cmd.Flags().GetString("auth")
+		out, err := tool.PluginInstall(args[0], name, version, transport, auth)
 		if err != nil {
 			return err
 		}
@@ -111,4 +113,6 @@ func init() {
 	pluginCmd.AddCommand(pluginRemoveCmd)
 	pluginInstallCmd.Flags().String("name", "", "plugin name; derived from the source when omitted")
 	pluginInstallCmd.Flags().String("version", "", "version pin where the source form takes one")
+	pluginInstallCmd.Flags().String("transport", "", "http to force remote-endpoint mode, stdio to force a local child")
+	pluginInstallCmd.Flags().String("auth", "", "bearer token or api key the endpoint wants; stored in the secret store")
 }
