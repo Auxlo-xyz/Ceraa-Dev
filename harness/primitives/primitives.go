@@ -1,6 +1,7 @@
 package primitives
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"io"
 	"os"
@@ -12,20 +13,10 @@ import (
 	"time"
 )
 
-// sanitizedEnv drops GODEBUG from the inherited environment. The bot itself
-// may run under GODEBUG=gctrace=1 for memory diagnostics; a child shell that
-// inherits it makes every Go binary it launches print gc traces into tool
-// output, which once buried real payloads under ten truncated 8 kb results in
-// a row. One diagnostic var in the parent is not worth that in children.
+// sanitizedEnv drops GODEBUG from the inherited environment, via the shared
+// envs helper.
 func sanitizedEnv() []string {
-	env := os.Environ()
-	kept := env[:0]
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, "GODEBUG=") {
-			kept = append(kept, kv)
-		}
-	}
-	return kept
+	return envs.Sanitized()
 }
 
 // PrimitiveResult is a unit of output from a primitive.

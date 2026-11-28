@@ -10,6 +10,7 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/textutil"
 )
 
 const (
@@ -122,9 +123,5 @@ func cleanTitle(value string) string {
 }
 
 func truncate(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit-3]) + "..."
+	return textutil.TruncateRunes(value, limit, "...")
 }

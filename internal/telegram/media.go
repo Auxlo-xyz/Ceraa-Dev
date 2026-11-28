@@ -14,8 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"ceraa/internal/httppool"
 	"ceraa/harness/tool"
+	"ceraa/internal/httppool"
+	"ceraa/internal/textutil"
 )
 
 // telegramMediaSender sends a file to one chat using the bot token.
@@ -128,9 +129,5 @@ func (s *telegramMediaSender) SendMedia(ctx context.Context, path, caption strin
 // having the whole upload rejected for a caption that is slightly too long.
 func truncateForTelegram(caption string) string {
 	const limit = 1024
-	runes := []rune(caption)
-	if len(runes) <= limit {
-		return caption
-	}
-	return string(runes[:limit-1]) + "…"
+	return textutil.TruncateRunes(caption, limit, "…")
 }
