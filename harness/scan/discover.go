@@ -217,16 +217,16 @@ func DiscoverDetailed(ctx context.Context, opts DiscoverOptions) (DiscoverResult
 		probe = defaultProbe
 	}
 
-	state := &sweepState{max: maxRequests}
+	state := &sweepState{BoundedState: *recon.NewBoundedState(0), max: maxRequests}
 	level := 0
 	wave := candidates
 	for len(wave) > 0 {
 		runWave(ctx, state, wave, opts, probe)
 		if ctx.Err() != nil {
-			state.setStopped("context cancelled")
+			state.SetStopped("context cancelled")
 			break
 		}
-		if state.isStopped() {
+		if state.IsStopped() {
 			break
 		}
 		if opts.Depth <= level {
@@ -237,20 +237,20 @@ func DiscoverDetailed(ctx context.Context, opts DiscoverOptions) (DiscoverResult
 	}
 
 	kept, excluded := applyFilters(state.hitsSnapshot(), opts)
-	kept, collapsed := collapseCatchAll(kept, state.requestCount())
+	kept, collapsed := collapseCatchAll(kept, state.RequestCount())
 	sort.Slice(kept, func(i, j int) bool { return kept[i].Path < kept[j].Path })
 
 	result := DiscoverResult{
 		Hits:            kept,
-		Requests:        state.requestCount(),
-		Refused:         state.refusedCount(),
-		Errors:          state.errorSnapshot(),
+		Requests:        state.RequestCount(),
+		Refused:         state.RefusedCount(),
+		Errors:          state.ErrorSnapshot(),
 		ExcludedStatus:  excluded.byStatus,
 		ExcludedSize:    excluded.bySize,
 		ExcludedSoft404: excluded.bySoft404,
 		Soft404Sizes:    excluded.softSizes,
 		Collapsed:       collapsed,
-		Stopped:         state.stoppedReason(),
+		Stopped:         state.StoppedReason(),
 	}
 	result.Truncated = result.Stopped != ""
 	if len(kept) > maxResults {
@@ -467,13 +467,11 @@ func childCandidates(base *url.URL, dirs []string) []candidate {
 // sweepState is the accumulator of a sweep. Several workers write to it, so
 // every field sits behind the mutex.
 type sweepState struct {
-	mu       sync.Mutex
-	hits     []Hit
-	dirs     []string
-	requests int
-	refused  int
-	errors   []string
-	stopped  string
+	recon.BoundedState
+
+	mu   sync.Mutex
+	hits []Hit
+	dirs []string
 	// max is the ceiling on requests fired for the whole run.
 	max int
 }
@@ -513,10 +511,10 @@ func runWave(ctx context.Context, state *sweepState, cands []candidate, opts Dis
 	}
 	for _, c := range cands {
 		if ctx.Err() != nil {
-			state.setStopped("context cancelled")
+			state.SetStopped("context cancelled")
 			break
 		}
-		if state.isStopped() {
+		if state.IsStopped() {
 			break
 		}
 		select {
@@ -532,33 +530,25 @@ func runWave(ctx context.Context, state *sweepState, cands []candidate, opts Dis
 // came back.
 func (s *sweepState) probeOne(ctx context.Context, c candidate, headers map[string]string, opts DiscoverOptions, probe ProbeFunc) {
 	if err := recon.Gate(c.url); err != nil {
-		s.mu.Lock()
-		s.refused++
-		s.addErrorLocked(fmt.Sprintf("%s refused by scope: %v", c.path, err))
-		s.mu.Unlock()
+		s.RecordRefused()
+		s.AddError(fmt.Sprintf("%s refused by scope: %v", c.path, err))
 		return
 	}
 	if err := recon.Take(1); err != nil {
-		s.setStopped(err.Error())
+		s.SetStopped(err.Error())
 		return
 	}
-	// The ceiling is reserved under the lock, so two workers cannot both
-	// see room for the last request and fire it twice.
-	s.mu.Lock()
-	if s.requests >= s.max {
-		s.mu.Unlock()
-		s.setStopped("request ceiling reached")
+	// ReserveRequest takes the slot under the lock, so two workers cannot
+	// both see room for the last request and fire it twice.
+	if !s.ReserveRequest(s.max) {
+		s.SetStopped("request ceiling reached")
 		return
 	}
-	s.requests++
-	s.mu.Unlock()
 
 	req := recon.Request{URL: c.url, Method: http.MethodGet, Headers: headers, Timeout: opts.Timeout}
 	res, err := probe(ctx, req)
 	if err != nil {
-		s.mu.Lock()
-		s.addErrorLocked(fmt.Sprintf("%s: %v", c.path, err))
-		s.mu.Unlock()
+		s.AddError(fmt.Sprintf("%s: %v", c.path, err))
 		return
 	}
 	hit := Hit{
@@ -578,16 +568,6 @@ func (s *sweepState) probeOne(ctx context.Context, c candidate, headers map[stri
 	s.mu.Unlock()
 }
 
-// addErrorLocked records a bounded number of errors. A sweep that fails on
-// every path would otherwise fill the report with its own failures.
-func (s *sweepState) addErrorLocked(message string) {
-	const maxErrors = 10
-	if len(s.errors) >= maxErrors {
-		return
-	}
-	s.errors = append(s.errors, message)
-}
-
 func (s *sweepState) hitsSnapshot() []Hit {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -605,46 +585,6 @@ func (s *sweepState) takeDirs() []string {
 		dirs = dirs[:maxDirectoriesPerLevel]
 	}
 	return dirs
-}
-
-func (s *sweepState) requestCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.requests
-}
-
-func (s *sweepState) refusedCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refused
-}
-
-func (s *sweepState) errorSnapshot() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, len(s.errors))
-	copy(out, s.errors)
-	return out
-}
-
-func (s *sweepState) setStopped(reason string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped == "" {
-		s.stopped = reason
-	}
-}
-
-func (s *sweepState) stoppedReason() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped
-}
-
-func (s *sweepState) isStopped() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped != ""
 }
 
 // directoryOf reports whether a response looks like a directory and returns
