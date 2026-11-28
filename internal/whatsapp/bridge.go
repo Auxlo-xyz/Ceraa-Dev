@@ -22,6 +22,7 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
+	"ceraa/internal/textutil"
 )
 
 const (
@@ -782,10 +783,7 @@ func toolArgKey(name string) string {
 
 // truncateToolValue bounds a tool value on a rune boundary.
 func truncateToolValue(value string, limit int) string {
-	if limit <= 0 || utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit]) + "..."
+	return textutil.TruncateRunes(value, limit, "...")
 }
 
 // sessionIDFor derives a stable session per DM chat.
@@ -805,14 +803,10 @@ func sessionIDFor(chatJID string) string {
 	return b.String()
 }
 
-// chatTag redacts a chat JID for logs, following the credentialDebugTag
-// pattern: length plus a short hash, never the value itself.
+// chatTag redacts a chat JID for logs: length plus a short hash, never the
+// value itself.
 func chatTag(chatJID string) string {
-	if chatJID == "" {
-		return "empty"
-	}
-	sum := sha256.Sum256([]byte(chatJID))
-	return fmt.Sprintf("len=%d sha256=%s", len([]rune(chatJID)), hex.EncodeToString(sum[:4]))
+	return redact.Tag(chatJID)
 }
 
 // splitText cuts text into rune-bounded chunks.

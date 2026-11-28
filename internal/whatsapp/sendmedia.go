@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"ceraa/harness/tool"
+	"ceraa/internal/textutil"
 )
 
 // maxOutboundMediaBytes caps one sent file. WhatsApp's own ceiling is far
@@ -171,13 +172,7 @@ func mediaMessage(appInfo whatsmeow.MediaType, resp whatsmeow.UploadResponse, mi
 // having the send rejected for one that is slightly too long. The ellipsis
 // is counted, so the result is the limit and no more.
 func truncateCaption(caption string) string {
-	const ellipsis = "..."
-	runes := []rune(strings.TrimSpace(caption))
-	if len(runes) <= maxWhatsAppCaption {
-		return string(runes)
-	}
-	keep := maxWhatsAppCaption - len(ellipsis)
-	return string(runes[:keep]) + ellipsis
+	return textutil.TrimTruncateRunes(caption, maxWhatsAppCaption, "...")
 }
 
 // mediaTypeFor resolves which WhatsApp media channel a file goes through. An

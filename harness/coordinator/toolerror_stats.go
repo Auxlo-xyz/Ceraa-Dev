@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"ceraa/internal/textutil"
 	"strings"
 	"sync"
 )
@@ -149,10 +150,7 @@ func classifyToolError(message string) ToolErrorClass {
 }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
+	return textutil.TruncateBytes(s, n, "...")
 }
 
 // ToolErrors returns a copy of the tally, for reporting.

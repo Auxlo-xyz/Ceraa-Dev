@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"ceraa/internal/textutil"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -334,8 +335,6 @@ func inspectReadRange(entry map[string]any) (offset, limit int, ranged bool) {
 }
 
 func truncateInspectLine(line string) string {
-	if len(line) <= inspectMaxLineChars {
-		return strings.TrimRight(line, "\r")
-	}
-	return line[:inspectMaxLineChars] + "..."
+	line = strings.TrimRight(line, "\r")
+	return textutil.TruncateBytes(line, inspectMaxLineChars, "...")
 }

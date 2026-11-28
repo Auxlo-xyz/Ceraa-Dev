@@ -7,6 +7,7 @@ import (
 
 	"ceraa/harness/llm"
 	"ceraa/internal/logger"
+	"ceraa/internal/textutil"
 )
 
 // runAccounting holds one run's token totals and decides what may be concluded
@@ -135,8 +136,5 @@ func countRequestBeforeUse(total *llm.TokenBreakdown, request llm.TokenBreakdown
 // truncateRaw keeps a usage payload on one log line without silently cutting a
 // field off the end, where it would look like the provider had not sent it.
 func truncateRaw(s string) string {
-	if len(s) <= 700 {
-		return s
-	}
-	return s[:700] + "...TRUNCATED"
+	return textutil.TruncateBytes(s, 700, "...TRUNCATED")
 }

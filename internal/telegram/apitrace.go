@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"ceraa/internal/logger"
+	"ceraa/internal/textutil"
 )
 
 // Telegram gives no way to ask a client what it is displaying, and no way to read
@@ -125,11 +126,7 @@ func previewForTrace(value string) string {
 }
 
 func truncate(s string, max int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
+	return textutil.TrimTruncateBytes(s, max, "...")
 }
 
 // handleAPILog toggles API tracing and reports the new state.

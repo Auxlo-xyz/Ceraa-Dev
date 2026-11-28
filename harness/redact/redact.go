@@ -4,6 +4,9 @@
 package redact
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -335,4 +338,16 @@ func isEnvEntry(item interface{}) bool {
 	_, hasName := m["name"]
 	_, hasValue := m["value"]
 	return hasName && hasValue
+}
+
+// Tag builds the redacted log tag for a secret-shaped value: its length and
+// a short sha256 prefix, never the value itself. Two equal values get equal
+// tags, so a log reader can tell "the same credential twice" from "two
+// different credentials" without learning either.
+func Tag(value string) string {
+	if value == "" {
+		return "empty"
+	}
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("len=%d sha256=%s", len([]rune(value)), hex.EncodeToString(sum[:4]))
 }

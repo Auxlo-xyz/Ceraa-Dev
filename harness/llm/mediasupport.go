@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"ceraa/internal/paths"
+	"ceraa/internal/textutil"
 )
 
 // Multimodal support is discovered, not assumed.
@@ -192,8 +193,5 @@ func RefusalReason(err error) string {
 func truncateMediaReason(reason string) string {
 	reason = strings.Join(strings.Fields(reason), " ")
 	const limit = 240
-	if len(reason) <= limit {
-		return reason
-	}
-	return reason[:limit-1] + "…"
+	return textutil.TruncateBytes(reason, limit, "…")
 }
