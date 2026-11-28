@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -48,11 +49,54 @@ var fxReservedHandles = map[string]bool{
 	"hashtag": true, "jobs": true, "personalization": true,
 }
 
+// twitterProfileTabPattern matches a profile URL carrying a tab the timeline
+// endpoint serves.
+var twitterProfileTabPattern = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/(?:with_replies|media|highlights)/?(?:\?.*)?$`)
+
+// twitterSearchPattern matches an x.com or twitter.com search page with its
+// query string.
+var twitterSearchPattern = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/search\?([^#]*)$`)
+
+// redditThreadPattern matches a reddit thread link in the shapes it arrives
+// in; redditThreadID pulls the base36 post id out of it.
+var redditThreadPattern = regexp.MustCompile(`(?i)^https?://(?:(?:www|old|new|np|sh)\.)?reddit\.com/(?:(?:r|u|user)/[^/]+/)?comments/([a-z0-9]{4,12})(?:/[^/?#]+)*(?:\.[a-z]+)?/?(?:[?#].*)?$`)
+var redditShortPattern = regexp.MustCompile(`(?i)^https?://redd\.it/([a-z0-9]{4,12})/?(?:[?#].*)?$`)
+var redditCommentsPattern = regexp.MustCompile(`(?i)^https?://(?:(?:www|old|new|np|sh)\.)?reddit\.com/comments/([a-z0-9]{4,12})/?(?:[?#].*)?$`)
+
+// hnItemPattern matches a Hacker News item link.
+var hnItemPattern = regexp.MustCompile(`^https?://news\.ycombinator\.com/item\?id=([0-9]{1,15})$`)
+
+// appstoreAppPattern matches an App Store app link and captures its
+// storefront country and numeric id.
+var appstoreAppPattern = regexp.MustCompile(`(?i)^https?://(?:apps|itunes)\.apple\.com/([a-z]{2})/app/(?:[^/?#]+/)?id([0-9]+)/?(?:[?#].*)?$`)
+
 // fxAPIPathFor maps an X or Twitter URL onto its FxTwitter API v2 path, or
 // returns "" when the URL is not one the API covers.
 func fxAPIPathFor(pageURL string) string {
 	if m := twitterStatusPattern.FindStringSubmatch(pageURL); m != nil {
 		return "/2/status/" + m[1]
+	}
+	if m := twitterProfileTabPattern.FindStringSubmatch(pageURL); m != nil {
+		if fxReservedHandles[strings.ToLower(m[1])] {
+			return ""
+		}
+		return "/2/profile/" + m[1] + "/statuses?count=100"
+	}
+	if m := twitterSearchPattern.FindStringSubmatch(pageURL); m != nil {
+		query, err := url.ParseQuery(m[1])
+		if err != nil {
+			return ""
+		}
+		q := query.Get("q")
+		if q == "" {
+			return ""
+		}
+		// x.com's f=live tab is Latest; every other tab reads as Top.
+		feed := "top"
+		if query.Get("f") == "live" {
+			feed = "latest"
+		}
+		return "/2/search?q=" + url.QueryEscape(q) + "&feed=" + feed + "&count=100"
 	}
 	if m := twitterProfilePattern.FindStringSubmatch(pageURL); m != nil {
 		if fxReservedHandles[strings.ToLower(m[1])] {
@@ -61,6 +105,64 @@ func fxAPIPathFor(pageURL string) string {
 		return "/2/profile/" + m[1]
 	}
 	return ""
+}
+
+// fxTries is how many times a covered URL is tried before standing down:
+// FxTwitter intermittently answers 404 for valid posts and pages.
+const fxTries = 3
+
+// fetchAPIJSON GETs a JSON endpoint through netguard and returns its body and
+// HTTP status (0 when the request itself failed, or the body is not JSON).
+func fetchAPIJSON(ctx context.Context, client *http.Client, apiURL string) (string, int) {
+	if err := netguard.CheckURL(ctx, apiURL); err != nil {
+		return "", 0
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
+	if err != nil {
+		return "", 0
+	}
+	req.Header.Set("User-Agent", "ceraa/0.1.0 (+go)")
+	req.Header.Set("Accept", "application/json")
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	resp, err := client.Do(req.WithContext(callCtx))
+	if err != nil {
+		return "", 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return "", resp.StatusCode
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, fxMaxBytes*2))
+	if err != nil {
+		return "", resp.StatusCode
+	}
+	if json.Unmarshal(raw, new(json.RawMessage)) != nil {
+		return "", resp.StatusCode
+	}
+	return string(raw), resp.StatusCode
+}
+
+// prettyJSON indents a JSON body and caps it for a tool-result block.
+func prettyJSON(raw string) string {
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, []byte(raw), "", "  ") != nil {
+		return ""
+	}
+	out := pretty.String()
+	if len(out) > fxMaxBytes {
+		out = out[:fxMaxBytes]
+	}
+	return out
+}
+
+// jsonBlock renders one fetched JSON body as a fenced block under a header.
+func jsonBlock(header, raw, apiURL string) string {
+	body := prettyJSON(raw)
+	if body == "" {
+		return ""
+	}
+	return "## " + header + "\n\nFetched from " + apiURL + ":\n\n```json\n" + body + "\n```"
 }
 
 // fetchFxTwitter returns a formatted FxTwitter data block for an X or Twitter
@@ -72,27 +174,31 @@ func fetchFxTwitter(ctx context.Context, client *http.Client, pageURL string) st
 		return ""
 	}
 	apiURL := fxAPIBase + apiPath
-	if err := netguard.CheckURL(ctx, apiURL); err != nil {
-		return ""
+	raw, status := "", 0
+	for attempt := 0; attempt < fxTries; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 300 * time.Millisecond)
+		}
+		raw, status = fetchAPIJSON(ctx, client, apiURL)
+		if raw != "" {
+			break
+		}
+		// A 404 is retried because FxTwitter intermittently answers it for
+		// valid posts; other 4xx answers (a rejected query, 401, 403) fail
+		// at once. Network failures and 5xx are transient and retried.
+		if status != 0 && status != 404 && status < 500 {
+			break
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		return ""
-	}
-	req.Header.Set("User-Agent", "ceraa/0.1.0 (+go)")
-	req.Header.Set("Accept", "application/json")
-	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	resp, err := client.Do(req.WithContext(callCtx))
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return ""
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, fxMaxBytes*2))
-	if err != nil {
+	// FxTwitter intermittently 404s valid posts even after retries; X's own
+	// syndication endpoint stands in for a single status.
+	if raw == "" {
+		if m := twitterStatusPattern.FindStringSubmatch(pageURL); m != nil {
+			synURL := "https://cdn.syndication.twimg.com/tweet-result?id=" + m[1] + "&token=a"
+			if syn, _ := fetchAPIJSON(ctx, client, synURL); syn != "" {
+				return jsonBlock("Post data from X's syndication endpoint", syn, synURL)
+			}
+		}
 		return ""
 	}
 	var envelope struct {
@@ -101,7 +207,10 @@ func fetchFxTwitter(ctx context.Context, client *http.Client, pageURL string) st
 		Author json.RawMessage `json:"author"`
 		User   json.RawMessage `json:"user"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Code != 200 {
+	if json.Unmarshal([]byte(raw), &envelope) != nil {
+		return ""
+	}
+	if envelope.Code != 0 && envelope.Code != 200 {
 		return ""
 	}
 	doc := envelope.Status
@@ -112,17 +221,83 @@ func fetchFxTwitter(ctx context.Context, client *http.Client, pageURL string) st
 		doc = envelope.User
 	}
 	if len(doc) == 0 {
+		// Search and timeline answers carry results rather than a status,
+		// so the whole body stands in for the post.
+		doc = json.RawMessage(raw)
+	}
+	out := prettyJSON(string(doc))
+	if out == "" {
 		return ""
 	}
-	var pretty bytes.Buffer
-	if json.Indent(&pretty, doc, "", "  ") != nil {
+	return "## Post data from the FxTwitter API\n\nThis is the structured data straight from the FxTwitter API (fixupx), which reads X without an account; post objects follow its /2/openapi.json schema (SocialThread: code, status, thread, author). Fetched from " + apiURL + ":\n\n```json\n" + out + "\n```"
+}
+
+// arcticShiftBase is the public Arctic Shift Reddit archive API. It serves
+// thread data as plain JSON with no key, so reddit.com's bot blocking never
+// reaches the reader.
+const arcticShiftBase = "https://arctic-shift.photon-reddit.com/api"
+
+// arcticShiftTreeLimit caps the comment tree fetched for one thread.
+const arcticShiftTreeLimit = 200
+
+// redditThreadID returns the base36 post id a reddit thread link points at,
+// or "" when the link is not one.
+func redditThreadID(pageURL string) string {
+	for _, re := range []*regexp.Regexp{redditThreadPattern, redditShortPattern, redditCommentsPattern} {
+		if m := re.FindStringSubmatch(pageURL); m != nil {
+			return strings.ToLower(m[1])
+		}
+	}
+	return ""
+}
+
+// fetchArcticShift returns one block carrying a thread's post row and comment
+// tree from the Arctic Shift archive, or "" when the archive has neither.
+func fetchArcticShift(ctx context.Context, client *http.Client, postID string) string {
+	postURL := arcticShiftBase + "/posts/ids?ids=" + url.QueryEscape(postID)
+	raw, _ := fetchAPIJSON(ctx, client, postURL)
+	if raw == "" {
 		return ""
 	}
-	out := pretty.String()
-	if len(out) > fxMaxBytes {
-		out = out[:fxMaxBytes]
+	out := jsonBlock("Post data from the Arctic Shift Reddit archive (reddit.com blocks non-browser clients)", raw, postURL)
+	commentsURL := arcticShiftBase + "/comments/tree?link_id=" + url.QueryEscape(postID) + "&limit=" + fmt.Sprint(arcticShiftTreeLimit)
+	if comments, _ := fetchAPIJSON(ctx, client, commentsURL); comments != "" {
+		if body := prettyJSON(comments); body != "" {
+			out += "\n\nComment tree, fetched from " + commentsURL + ":\n\n```json\n" + body + "\n```"
+		}
 	}
-	return "## Post data from the FxTwitter API\n\nThis is the post's structured data straight from the FxTwitter API (fixupx), which reads X without an account and serves the /2/openapi.json schema (SocialThread: code, status, thread, author). Fetched from " + apiURL + ":\n\n```json\n" + out + "\n```"
+	return out
+}
+
+// fetchJSONBlock fetches one keyless JSON endpoint and renders it as a block,
+// or "" when the fetch fails.
+func fetchJSONBlock(ctx context.Context, client *http.Client, apiURL, header string) string {
+	raw, _ := fetchAPIJSON(ctx, client, apiURL)
+	if raw == "" {
+		return ""
+	}
+	return jsonBlock(header, raw, apiURL)
+}
+
+// fetchAuxiliary returns the keyless data block a page URL maps onto:
+// FxTwitter for X and Twitter links, the Arctic Shift archive for reddit
+// threads, the Algolia API for Hacker News items, the iTunes lookup API for
+// App Store apps. "" when the URL matches none or every fetch fails. Best
+// effort by design: the page fetch itself still stands on its own.
+func fetchAuxiliary(ctx context.Context, client *http.Client, pageURL string) string {
+	if fx := fetchFxTwitter(ctx, client, pageURL); fx != "" {
+		return fx
+	}
+	if id := redditThreadID(pageURL); id != "" {
+		return fetchArcticShift(ctx, client, id)
+	}
+	if m := hnItemPattern.FindStringSubmatch(pageURL); m != nil {
+		return fetchJSONBlock(ctx, client, "https://hn.algolia.com/api/v1/items/"+m[1], "Thread data from the Algolia HN API")
+	}
+	if m := appstoreAppPattern.FindStringSubmatch(pageURL); m != nil {
+		return fetchJSONBlock(ctx, client, "https://itunes.apple.com/lookup?id="+m[2]+"&country="+strings.ToLower(m[1]), "App data from the iTunes lookup API")
+	}
+	return ""
 }
 
 // WebFetchTool fetches content from HTTP/HTTPS URLs and returns text or markdown.
@@ -151,7 +326,7 @@ func (w *WebFetchTool) currentScope() string {
 
 func (w *WebFetchTool) Name() string { return "webfetch" }
 func (w *WebFetchTool) Description() string {
-	return "Fetch content from an HTTP or HTTPS URL and return it as text or markdown. Markdown is the default. A URL fetched recently in this session returns a short cached note unless refresh is set."
+	return "Fetch content from an HTTP or HTTPS URL and return it as text or markdown. Markdown is the default. A URL fetched recently in this session returns a short cached note unless refresh is set. Keyless sources are wired in: X post, profile, profile tabs (with_replies, media, highlights) and search? URLs (f=live means Latest) go through the FxTwitter API with X's syndication endpoint as fallback; reddit thread links through the Arctic Shift archive; news.ycombinator.com/item links through the Algolia HN API; apps.apple.com app links through the iTunes lookup API. To search, fetch these URLs directly: api.fxtwitter.com/2/search?q=...&feed=latest|top&count=100, hn.algolia.com/api/v1/search?query=...&tags=story, itunes.apple.com/search?term=...&entity=software."
 }
 
 func (w *WebFetchTool) Schema() map[string]any {
@@ -264,11 +439,12 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 	}
 
 	if resp.StatusCode >= 400 {
-		// X and Twitter block anonymous page fetches outright, while the
-		// FxTwitter API still answers for the same link, so a status or
-		// profile URL falls back to it before giving up.
-		if fx := fetchFxTwitter(ctx, client, url); fx != "" {
-			return fmt.Sprintf("The page itself did not load (HTTP %d).\n\n%s", resp.StatusCode, fx), nil
+		// X and Twitter block anonymous page fetches outright, reddit blocks
+		// every non-browser client, and apps.apple.com pages are empty JS
+		// shells, while the keyless APIs still answer for the same link, so
+		// it falls back to those before giving up.
+		if aux := fetchAuxiliary(ctx, client, url); aux != "" {
+			return fmt.Sprintf("The page itself did not load (HTTP %d).\n\n%s", resp.StatusCode, aux), nil
 		}
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
@@ -293,10 +469,12 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 	if err != nil {
 		return "", err
 	}
-	// An X or Twitter page fetches to an empty JS shell; the post's real data
-	// comes from the FxTwitter API instead, appended so the reader sees both.
-	if fx := fetchFxTwitter(ctx, client, url); fx != "" {
-		out += "\n\n---\n\n" + fx
+	// An X or App Store page fetches to an empty JS shell, a reddit thread
+	// page hides its comments behind scripts, and an HN thread reads better
+	// structured: the URL's keyless data block is appended so the reader
+	// sees both.
+	if aux := fetchAuxiliary(ctx, client, url); aux != "" {
+		out += "\n\n---\n\n" + aux
 	}
 	fetchCacheStore(w.currentScope(), url, out)
 	return out, nil
