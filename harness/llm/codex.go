@@ -429,57 +429,40 @@ func (c *StreamingClient) streamResponses(ctx context.Context, req StreamRequest
 	diagNote(note)
 	writeDebugNote(profile.logName+".log", note)
 
-	var lastErr error
 	forced := false
-	for attempt := 0; attempt <= c.cfg.MaxRetries; attempt++ {
-		resp, err := c.postCodex(ctx, url, token, encoded, cacheKey)
-		if err != nil {
-			lastErr = err
-			if ctx.Err() != nil {
-				return err
-			}
-			if attempt < c.cfg.MaxRetries {
-				if !sleepContext(ctx, backoff(attempt)) {
-					return err
-				}
-				continue
-			}
-			return err
-		}
 
-		if resp.StatusCode != http.StatusOK {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-			resp.Body.Close()
+	return c.executeStreamWithRetry(ctx, streamRetryOpts{
+		send: func(ctx context.Context) (*http.Response, error) {
+			return c.postCodex(ctx, url, token, encoded, cacheKey)
+		},
+		readStream: func(r io.Reader) (bool, error) {
+			return false, c.readCodexStream(r, onDelta)
+		},
+		statusError: func(resp *http.Response, raw []byte) *ProviderError {
 			message := codexErrorMessage(raw)
 			writeDebugNote(profile.logName+".log", fmt.Sprintf("%s status=%d detail=%s\n", profile.logName, resp.StatusCode, message))
-
-			// A credential rejected before its recorded expiry is recoverable:
-			// force one exchange and replay the request once.
-			if resp.StatusCode == http.StatusUnauthorized && !forced && profile.refresher != nil {
-				forced = true
-				if refreshed, rerr := profile.refresher.RefreshToken(ctx); rerr == nil && refreshed != "" {
-					token = refreshed
-					continue
-				}
-			}
-			perr := &ProviderError{
+			return &ProviderError{
 				Status:    resp.StatusCode,
 				Body:      message,
 				Retryable: resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500,
 			}
-			lastErr = perr
-			if perr.Retryable && attempt < c.cfg.MaxRetries {
-				if !sleepContext(ctx, backoff(attempt)) {
-					return perr
-				}
-				continue
+		},
+		on401Refresh: func(ctx context.Context) bool {
+			if forced || profile.refresher == nil {
+				return false
 			}
-			return perr
-		}
-		defer resp.Body.Close()
-		return c.readCodexStream(resp.Body, onDelta)
-	}
-	return lastErr
+			// One forced exchange, whether or not it lands: a refresh that
+			// fails once will fail again on the same failure.
+			forced = true
+			if refreshed, rerr := profile.refresher.RefreshToken(ctx); rerr == nil && refreshed != "" {
+				token = refreshed
+				return true
+			}
+			return false
+		},
+		backoffFor: backoff,
+		policy:     streamErrNever,
+	})
 }
 
 func (c *StreamingClient) postCodex(ctx context.Context, url, token string, encoded []byte, cacheKey string) (*http.Response, error) {
