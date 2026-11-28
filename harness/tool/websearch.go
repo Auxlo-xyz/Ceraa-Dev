@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/operation"
 )
 
@@ -208,7 +209,7 @@ func callMcp(ctx context.Context, url string, payload mcpRequest, timeoutSecs in
 		return "", err
 	}
 
-	client := &http.Client{Timeout: time.Duration(timeoutSecs) * time.Second}
+	client := httppool.With(time.Duration(timeoutSecs) * time.Second)
 	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")

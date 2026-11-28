@@ -1,6 +1,8 @@
 package hermesauth
 
 import (
+	"ceraa/internal/httppool"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -334,7 +336,7 @@ func (s *Store) postDeviceJSON(ctx context.Context, endpoint string, form url.Va
 	request.Header.Set(HeaderUserAgent, ClientUserAgent)
 	client := s.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = httppool.With(20 * time.Second)
 	}
 	response, err := client.Do(request)
 	if err != nil {

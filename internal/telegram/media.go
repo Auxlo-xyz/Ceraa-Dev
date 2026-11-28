@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/tool"
 )
 
@@ -32,7 +33,7 @@ func newTelegramMediaSender(token string, chatID int64) tool.MediaSender {
 	return &telegramMediaSender{
 		token:  token,
 		chatID: chatID,
-		client: &http.Client{Timeout: 10 * time.Minute},
+		client: httppool.With(10 * time.Minute),
 	}
 }
 

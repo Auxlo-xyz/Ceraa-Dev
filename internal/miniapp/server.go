@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/event"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessioncontrol"
@@ -511,7 +512,7 @@ func (s *Server) EnsureTunnel() (string, error) {
 // challenges an unusual client, counts as alive. Two attempts ride out a
 // momentary blip so a live tunnel is not torn down behind a caller's back.
 func probeOrigin(origin string) error {
-	client := &http.Client{Timeout: 6 * time.Second}
+	client := httppool.With(6 * time.Second)
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {

@@ -42,6 +42,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/llm"
 	"ceraa/internal/secret"
 )
@@ -326,19 +327,19 @@ type Manager struct {
 
 // NewManager creates a manager for domestic CodeBuddy.
 func NewManager() *Manager {
-	return NewManagerWithOptions(BuddyProduct(), &http.Client{Timeout: controlRequestTimeout})
+	return NewManagerWithOptions(BuddyProduct(), httppool.With(controlRequestTimeout))
 }
 
 // NewWorkBuddyManager creates a manager for international WorkBuddy.
 func NewWorkBuddyManager() *Manager {
-	return NewManagerWithOptions(WorkBuddyProduct(), &http.Client{Timeout: controlRequestTimeout})
+	return NewManagerWithOptions(WorkBuddyProduct(), httppool.With(controlRequestTimeout))
 }
 
 // NewManagerWithOptions creates a manager for an explicit product against
 // explicit endpoints, for tests and for a region that is not the default.
 func NewManagerWithOptions(product Product, client *http.Client) *Manager {
 	if client == nil {
-		client = &http.Client{Timeout: controlRequestTimeout}
+		client = httppool.With(controlRequestTimeout)
 	}
 	if product.ID == "" {
 		product = BuddyProduct()

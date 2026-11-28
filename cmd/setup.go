@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"ceraa/internal/httppool"
 	"ceraa/harness/llm"
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/codexauth"
@@ -170,7 +171,7 @@ func checkProvider(cfg *config.Config, timeout time.Duration) doctorCheck {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := (httppool.With(timeout)).Do(req)
 	if err != nil {
 		return doctorCheck{"provider", "FAIL", "cannot reach provider: " + err.Error()}
 	}
@@ -291,7 +292,7 @@ func checkTelegram(cfg *config.Config, timeout time.Duration) doctorCheck {
 	if err != nil {
 		return doctorCheck{"telegram", "FAIL", err.Error()}
 	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := (httppool.With(timeout)).Do(req)
 	if err != nil {
 		return doctorCheck{"telegram", "FAIL", "cannot reach Telegram: " + err.Error()}
 	}

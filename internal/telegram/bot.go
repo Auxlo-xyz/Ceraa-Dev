@@ -2,6 +2,7 @@ package telegram
 
 import (
 
+	"ceraa/internal/httppool"
 	"ceraa/internal/native"
 	"bytes"
 	"ceraa/harness/event"
@@ -105,15 +106,15 @@ type update struct {
 
 var telegramAPIBase = "https://api.telegram.org/bot"
 var telegramFileBase = "https://api.telegram.org/file/bot"
-var telegramClient = &http.Client{Timeout: 60 * time.Second}
-var telegramPollClient = &http.Client{Timeout: 45 * time.Second}
+var telegramClient = httppool.With(60 * time.Second)
+var telegramPollClient = httppool.With(45 * time.Second)
 
 // telegramFileClient is separate from telegramClient on purpose. The shared
 // client gives the whole request sixty seconds, and a19 MB attachment needs
 // longer than that on an ordinary link: the deadline fires inside io.ReadAll,
 // the partial body is returned with the error, and the old code wrote that
 // body to disk and called the file saved.
-var telegramFileClient = &http.Client{Timeout: 2 * time.Minute}
+var telegramFileClient = httppool.With(2 * time.Minute)
 
 // telegramDownloadLimit is the largest file the hosted Bot API will hand a
 // bot. Telegram's own wording is "bots can download files of up to 20MB in
