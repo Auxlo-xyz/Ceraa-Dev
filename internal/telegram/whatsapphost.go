@@ -33,6 +33,7 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
 	"ceraa/internal"
+	"ceraa/internal/agent"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
@@ -130,38 +131,36 @@ func whatsappRunFunc(cfg *config.Config) whatsapp.RunFunc {
 		onContent, onReasoning, onDone := call(rc.Callbacks.OnContent), call(rc.Callbacks.OnReasoning), call(rc.Callbacks.OnDone)
 		onToolStart, onToolDone := rc.Callbacks.OnToolStart, rc.Callbacks.OnToolDone
 		onStarted, onFinished := call(rc.Callbacks.OnRunStarted), rc.Callbacks.OnRunFinished
-		full := rc
-		full.Reasoning = reasoning
-		full.PlanMode = false
-		full.SystemPrompt = prompt.System
-		full.Model = modelConfig
-		full.ResolveModel = resolveModel
-		full.ContextLimit = providerConfig.ContextLimit
-		full.MaxOutputTokens = providerConfig.MaxOutputTokens
-		full.WorkDir = projectRoot
-		full.ToolOutputDir = cfg.ToolOutputDir
-		full.MaxToolResultChars = cfg.MaxToolResultChars
-		full.MaxConcurrentTools = cfg.MaxConcurrentTools
-		full.GoalDir = cfg.SessionFile
-		full.ModelCatalogURL = cfg.ModelCatalogURL
-		full.ModelCatalogCache = cfg.ModelCatalogCache
-		full.ModelCatalogRefresh = time.Duration(cfg.ModelCatalogRefreshHours) * time.Hour
-		full.InstructionRules = internal.InstructionRules(projectRoot, instructionProposer)
-		full.EvaluationStore = evaluationStore
-		full.Compactor = compactor
-		full.ForcedCompaction = func() bool { return consumeForcedCompaction(sessionID) }
-		full.NeedsAuthorization = func(name string, args map[string]any) bool {
-			return needsPermission(name, fmt.Sprint(args))
-		}
-		full.AuthorizeTool = func(authCtx context.Context, callID, name string, args map[string]any) (bool, error) {
-			decision, decisionErr := permission.Default.Create(authCtx, sessionID, callID, name, 5*time.Minute, func() {
-				event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: sessionID, Data: map[string]any{"tool": name, "args": args, "request_id": callID}})
-			})
-			if decisionErr != nil {
-				return false, decisionErr
-			}
-			return decision == "allowOnce" || decision == "allowAlways", nil
-		}
+		full := agent.BuildSessionRunner(agent.SessionRunnerDeps{
+			SessionID:           sessionID,
+			Cfg:                 cfg,
+			Provider:            providerConfig,
+			Model:               modelConfig,
+			ResolveModel:        resolveModel,
+			Reasoning:           reasoning,
+			PlanMode:            false,
+			WorkDir:             projectRoot,
+			InstructionRoot:     projectRoot,
+			InstructionProposer: instructionProposer,
+			EvaluationStore:     evaluationStore,
+			Compactor:           compactor,
+			ForcedCompaction:    func() bool { return consumeForcedCompaction(sessionID) },
+			NeedsAuthorization: func(name string, args map[string]any) bool {
+				return needsPermission(name, fmt.Sprint(args))
+			},
+			AuthorizeTool: func(authCtx context.Context, callID, name string, args map[string]any) (bool, error) {
+				decision, decisionErr := permission.Default.Create(authCtx, sessionID, callID, name, 5*time.Minute, func() {
+					event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: sessionID, Data: map[string]any{"tool": name, "args": args, "request_id": callID}})
+				})
+				if decisionErr != nil {
+					return false, decisionErr
+				}
+				return decision == "allowOnce" || decision == "allowAlways", nil
+			},
+			Callbacks: rc.Callbacks,
+		})
+		full.ChatID = rc.ChatID
+		full.Inbox = rc.Inbox
 		// Bus publishes mirror agentRunnerConfig so a WhatsApp run is
 		// visible on every subscriber (Mini App included), then the
 		// bridge callback carries it to the chat.

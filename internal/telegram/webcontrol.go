@@ -26,6 +26,7 @@ import (
 	"ceraa/internal/claudeauth"
 	"ceraa/internal/clineauth"
 	"ceraa/internal/codexauth"
+	"ceraa/internal/agent"
 	"ceraa/internal/config"
 	"ceraa/internal/deepseekauth"
 	"ceraa/internal/envs"
@@ -34,7 +35,6 @@ import (
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
-	"ceraa/internal/prompt"
 	"ceraa/internal/secret"
 	"ceraa/internal/xaiauth"
 )
@@ -573,24 +573,25 @@ type webLiveDeps struct {
 //
 
 func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
-	return coordinator.RunnerConfig{
-		SessionID:       d.sessionID,
-		SystemPrompt:    prompt.System,
-		Model:           d.modelConfig,
-		ContextLimit:    d.providerConfig.ContextLimit,
-		MaxOutputTokens: d.providerConfig.MaxOutputTokens,
-		WorkDir:         d.projectRoot,
-
+	// Shared builder, so the preview carries the same workspace, catalog and
+	// tool-budget wiring the run path does: whatever the run sets, the
+	// button's request hashes the same.
+	return agent.BuildSessionRunner(agent.SessionRunnerDeps{
+		SessionID:           d.sessionID,
+		Cfg:                 d.cfg,
+		Provider:            d.providerConfig,
+		Model:               d.modelConfig,
+		WorkDir:             d.projectRoot,
+		InstructionRoot:     d.projectRoot,
+		InstructionProposer: d.instructionProposer,
+		EvaluationStore:     d.evaluationStore,
 		// The key the request hashes must match the run's, and the run
 		// resolves its provider per attempt: a stored-credential profile
 		// (cline, codex, hermes) carries no static endpoint. Without this
 		// the button hashed the static config and landed in a different
 		// provider-side bucket than the conversation it is about to fold.
 		ResolveModel: providerModelResolver(d.providerConfig, d.sessionID),
-
-		InstructionRules: internal.InstructionRules(d.projectRoot, d.instructionProposer),
-		EvaluationStore:  d.evaluationStore,
-	}
+	})
 }
 
 // webLiveRequest returns the request a run would send for this session, so the
