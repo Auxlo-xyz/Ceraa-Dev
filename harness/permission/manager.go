@@ -2,74 +2,44 @@ package permission
 
 import (
 	"context"
-	"fmt"
-	"sort"
 	"sync"
 	"time"
+
+	"ceraa/harness/waiter"
 )
 
+// Manager parks permission requests until the owner answers. always holds
+// the tools marked allow-always; those never park.
 type Manager struct {
-	mu      sync.Mutex
-	pending map[string]chan string
-	always  map[string]map[string]bool
+	waiter.Manager
+	alwaysMu sync.Mutex
+	always   map[string]map[string]bool
 }
 
 func NewManager() *Manager {
-	return &Manager{pending: make(map[string]chan string), always: make(map[string]map[string]bool)}
+	return &Manager{Manager: *waiter.New(), always: make(map[string]map[string]bool)}
 }
 
 var Default = NewManager()
 
-func key(sessionID, requestID string) string { return sessionID + ":" + requestID }
+// defaultTimeout is how long a permission request waits before it fails.
+const defaultTimeout = 5 * time.Minute
 
+// Create parks the request and waits for a decision, honoring allow-always.
+// A timeout at or below zero falls back to defaultTimeout.
 func (m *Manager) Create(parent context.Context, sessionID, requestID, toolName string, timeout time.Duration, ready func()) (string, error) {
-	m.mu.Lock()
-	if m.always[toolName]["allowAlways"] {
-		m.mu.Unlock()
+	m.alwaysMu.Lock()
+	allowed := m.always[toolName]["allowAlways"]
+	m.alwaysMu.Unlock()
+	if allowed {
 		return "allowAlways", nil
 	}
-	ch := make(chan string, 1)
-	m.pending[key(sessionID, requestID)] = ch
-	m.mu.Unlock()
-	if ready != nil {
-		ready()
-	}
-	defer func() {
-		m.mu.Lock()
-		delete(m.pending, key(sessionID, requestID))
-		m.mu.Unlock()
-	}()
-	if timeout <= 0 {
-		timeout = 5 * time.Minute
-	}
-	select {
-	case d := <-ch:
-		return d, nil
-	case <-parent.Done():
-		return "", parent.Err()
-	case <-time.After(timeout):
-		return "", fmt.Errorf("permission timeout after %s", timeout)
-	}
-}
-
-func (m *Manager) Answer(sessionID, requestID, decision string) bool {
-	m.mu.Lock()
-	ch, ok := m.pending[key(sessionID, requestID)]
-	m.mu.Unlock()
-	if !ok {
-		return false
-	}
-	select {
-	case ch <- decision:
-		return true
-	default:
-		return false
-	}
+	return m.Manager.Wait(parent, sessionID, requestID, timeout, defaultTimeout, "permission", ready)
 }
 
 func (m *Manager) AllowAlways(toolName string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.alwaysMu.Lock()
+	defer m.alwaysMu.Unlock()
 	if m.always[toolName] == nil {
 		m.always[toolName] = make(map[string]bool)
 	}
@@ -77,28 +47,7 @@ func (m *Manager) AllowAlways(toolName string) {
 }
 
 func (m *Manager) ClearAlways(toolName string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.alwaysMu.Lock()
+	defer m.alwaysMu.Unlock()
 	delete(m.always, toolName)
-}
-
-func (m *Manager) Pending(sessionID string) []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	prefix := sessionID + ":"
-	out := []string{}
-	for k := range m.pending {
-		if len(k) > len(prefix) && k[:len(prefix)] == prefix {
-			out = append(out, k[len(prefix):])
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func (m *Manager) IsPending(sessionID, requestID string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.pending[key(sessionID, requestID)]
-	return ok
 }
