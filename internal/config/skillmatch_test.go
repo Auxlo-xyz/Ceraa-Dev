@@ -48,9 +48,9 @@ func TestTokenizeSkillText(t *testing.T) {
 		{"build me a webhook", []string{"webhook"}},
 	}
 	for _, tc := range cases {
-		got := tokenizeSkillText(tc.in)
+		got := tokenizeText(tc.in)
 		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Errorf("tokenizeSkillText(%q) = %v, want %v", tc.in, got, tc.want)
+			t.Errorf("tokenizeText(%q) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
 }
@@ -143,8 +143,8 @@ func TestScoreSkillsPrefersTheLandingPage(t *testing.T) {
 	if matches[0].Skill.Name != "landing-page" {
 		t.Fatalf("top match = %s (%.3f), want landing-page; all: %v", matches[0].Skill.Name, matches[0].Score, matches)
 	}
-	if matches[0].Score < minSkillMatchScore {
-		t.Errorf("score %.3f below the floor %.3f", matches[0].Score, minSkillMatchScore)
+	if matches[0].Score < textMinMatchScore {
+		t.Errorf("score %.3f below the floor %.3f", matches[0].Score, textMinMatchScore)
 	}
 	t.Logf("landing-page score %.3f", matches[0].Score)
 }
@@ -160,7 +160,7 @@ func TestScoreSkillsBridgesVocabulary(t *testing.T) {
 	if len(matches) == 0 || matches[0].Skill.Name != "landing-page" {
 		t.Fatalf("synonym expansion failed to reach the skill: %v", matches)
 	}
-	if matches[0].Score < minSkillMatchScore {
+	if matches[0].Score < textMinMatchScore {
 		t.Errorf("bridged score %.3f below the floor", matches[0].Score)
 	}
 	t.Logf("bridged score %.3f", matches[0].Score)
