@@ -20,6 +20,7 @@
 package findings
 
 import (
+	"ceraa/internal/atomicfile"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -453,37 +454,8 @@ func (s *Store) WriteReport(format string) (string, error) {
 // the mode as well, because a file that already exists keeps the mode it had
 // and a report written 0644 once stays 0644 forever.
 func WriteAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp := filepath.Join(dir, "."+filepath.Base(path)+".tmp")
-	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("findings: write %q: %w", tmp, err)
-	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		os.Remove(tmp)
-		return fmt.Errorf("findings: write %q: %w", tmp, err)
-	}
-	if err := file.Close(); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("findings: write %q: %w", tmp, err)
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("findings: secure %q: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("findings: replace %q: %w", path, err)
-	}
-	return nil
+	return atomicfile.Write(path, data, 0o600)
 }
-
-// Slug turns a title into an id that is safe as a file name and as a URL.
-//
-// The hash suffix is what keeps two titles apart. "SQLi in /admin" and "SQLi
-// in /users" slug to the same words, and an id that collides would silently
-// overwrite a record - the one failure a record of record cannot have.
 func Slug(title string) string {
 	trimmed := strings.TrimSpace(title)
 	var b strings.Builder

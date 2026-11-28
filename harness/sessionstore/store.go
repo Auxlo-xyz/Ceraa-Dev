@@ -18,6 +18,7 @@ import (
 	"ceraa/harness/flock"
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
+	"ceraa/internal/atomicfile"
 	"ceraa/internal/logger"
 	"ceraa/internal/sessiondb"
 	"encoding/binary"
@@ -632,46 +633,7 @@ func (s *Store) unlock() {
 }
 
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp session: %w", err)
-	}
-	tmpPath := tmp.Name()
-	removeTemp := true
-	defer func() {
-		if removeTemp {
-			if rerr := os.Remove(tmpPath); rerr != nil {
-				logger.Get().Warn("sessionstore: remove temp " + tmpPath + ": " + rerr.Error())
-			}
-		}
-	}()
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp session: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp session: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp session: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp session: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("replace session: %w", err)
-	}
-	removeTemp = false
-	if dirFile, err := os.Open(dir); err == nil {
-		if serr := dirFile.Sync(); serr != nil {
-			logger.Get().Warn("sessionstore: sync session dir: " + serr.Error())
-		}
-		_ = dirFile.Close()
-	}
-	return nil
+	return atomicfile.Write(path, data, mode)
 }
 
 func (s *Store) Update(id string, update func(*Session) error) error {
