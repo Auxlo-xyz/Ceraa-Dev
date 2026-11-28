@@ -14,8 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"ceraa/internal/httppool"
 	"ceraa/harness/flock"
+	"ceraa/internal/atomicfile"
+	"ceraa/internal/httppool"
 )
 
 const (
@@ -331,30 +332,5 @@ func formatTime(value time.Time) string {
 }
 
 func atomicWriteAuth(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, ".auth.json-*")
-	if err != nil {
-		return fmt.Errorf("create hermes auth temp file: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return fmt.Errorf("replace hermes auth store: %w", err)
-	}
-	return nil
+	return atomicfile.Write(path, data, 0o600)
 }
