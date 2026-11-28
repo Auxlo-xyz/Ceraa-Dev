@@ -192,10 +192,10 @@ func RunDetailed(ctx context.Context, opts Options) (Report, error) {
 	}
 
 	state := &runState{
-		maxRequests: maxRequests,
-		maxFindings: maxFindings,
-		outcomes:    map[int]*templateOutcome{},
-		stopSignal:  make(chan struct{}),
+		BoundedState: *recon.NewBoundedState(maxErrorLines),
+		maxRequests:  maxRequests,
+		maxFindings:  maxFindings,
+		outcomes:     map[int]*templateOutcome{},
 	}
 	limiter := newLimiter(opts.RateLimit)
 	defer limiter.close()
@@ -227,7 +227,7 @@ func RunDetailed(ctx context.Context, opts Options) (Report, error) {
 				if ctx.Err() != nil {
 					return
 				}
-				if state.isStopped() {
+				if state.IsStopped() {
 					return
 				}
 				state.process(ctx, item, probe, limiter, timeout)
@@ -238,11 +238,11 @@ func RunDetailed(ctx context.Context, opts Options) (Report, error) {
 		select {
 		case queue <- item:
 		case <-ctx.Done():
-			state.setStopped("the run was cancelled")
-		case <-state.stopSignal:
+			state.SetStopped("the run was cancelled")
+		case <-state.StopSignal():
 			// The run was told to stop, so there is nobody left to feed.
 		}
-		if state.isStopped() {
+		if state.IsStopped() {
 			break
 		}
 	}
@@ -250,14 +250,14 @@ func RunDetailed(ctx context.Context, opts Options) (Report, error) {
 	wg.Wait()
 
 	report.Findings = state.findingsSnapshot()
-	report.Requests = state.requestCount()
-	report.Refused = state.refusedCount()
-	report.Errors = state.errorSnapshot()
+	report.Requests = state.RequestCount()
+	report.Refused = state.RefusedCount()
+	report.Errors = state.ErrorSnapshot()
 	report.Errors = append(report.Errors, state.failedTemplates(kept)...)
 	if len(report.Errors) > maxErrorLines {
 		report.Errors = report.Errors[:maxErrorLines]
 	}
-	report.Stopped = state.stoppedReason()
+	report.Stopped = state.StoppedReason()
 	sortFindings(report.Findings)
 	return report, nil
 }
@@ -401,8 +401,13 @@ type templateOutcome struct {
 	lastErr  string
 }
 
-// runState is the accumulator of a run.
+// runState is the accumulator of a run. The shared run bookkeeping (the
+// request ceiling, the scope refusals, the stop reason and the bounded
+// error list) lives in the embedded recon.BoundedState; mu covers only the
+// run-specific fields below.
 type runState struct {
+	recon.BoundedState
+
 	mu sync.Mutex
 	// rootSHA is the hash of the target root's own body, fetched once
 	// before the sweep. Empty when the root could not be read, and then
@@ -410,18 +415,9 @@ type runState struct {
 	rootSHA     string
 	rootURL     string
 	findings    []Finding
-	errors      []string
-	requests    int
-	refused     int
-	stopped     string
 	maxRequests int
 	maxFindings int
 	outcomes    map[int]*templateOutcome
-	// stopSignal is closed when the run is told to stop. The feed loop
-	// waits on it: without it a run that stops early leaves the loop
-	// waiting for a worker that has already gone home.
-	stopSignal chan struct{}
-	stopOnce   sync.Once
 }
 
 // process runs one template against one target.
@@ -449,7 +445,7 @@ func (s *runState) process(ctx context.Context, item workItem, probe ProbeFunc, 
 func (s *runState) runRequest(ctx context.Context, item workItem, request HTTPRequest, path string, raw bool, vars Vars, probe ProbeFunc, limiter *limiter, timeout int) {
 	built, missing, err := buildRequest(item, request, path, raw, vars, timeout)
 	if err != nil {
-		s.addError(fmt.Sprintf("%s: %v", item.template.ID, err))
+		s.AddError(fmt.Sprintf("%s: %v", item.template.ID, err))
 		return
 	}
 	result, body, ok := s.fire(ctx, item, built, probe, limiter)
@@ -471,7 +467,7 @@ func (s *runState) runRequest(ctx context.Context, item workItem, request HTTPRe
 	if len(request.Matchers) > 0 {
 		match, err := EvaluateRequestWithVars(request, response, vars)
 		if err != nil {
-			s.addError(fmt.Sprintf("%s: the matchers could not be evaluated: %v", item.template.ID, err))
+			s.AddError(fmt.Sprintf("%s: the matchers could not be evaluated: %v", item.template.ID, err))
 			return
 		}
 		if !match.Matched {
@@ -521,7 +517,7 @@ func (s *runState) runExtractors(item workItem, request HTTPRequest, response Re
 	}
 	values, err := ExtractWithVars(specs, response, vars)
 	if err != nil {
-		s.addError(fmt.Sprintf("%s: %v", item.template.ID, err))
+		s.AddError(fmt.Sprintf("%s: %v", item.template.ID, err))
 	}
 	for _, spec := range specs {
 		name := spec.Name
@@ -569,7 +565,7 @@ func (s *runState) runExtractors(item workItem, request HTTPRequest, response Re
 // a list to sweep.
 func (s *runState) runCluster(ctx context.Context, item workItem, request HTTPRequest, vars Vars, probe ProbeFunc, limiter *limiter, timeout int) {
 	if len(request.Path) == 0 {
-		s.addError(fmt.Sprintf("%s: the cluster attack has no path to send", item.template.ID))
+		s.AddError(fmt.Sprintf("%s: the cluster attack has no path to send", item.template.ID))
 		return
 	}
 	headers := make(map[string]string, len(request.Headers))
@@ -596,7 +592,7 @@ func (s *runState) runCluster(ctx context.Context, item workItem, request HTTPRe
 		Target:  item.target,
 	}, vars, fire)
 	if err != nil {
-		s.addError(fmt.Sprintf("%s: the cluster attack could not run: %v", item.template.ID, err))
+		s.AddError(fmt.Sprintf("%s: the cluster attack could not run: %v", item.template.ID, err))
 		return
 	}
 	if !comparison.Matched {
@@ -631,26 +627,24 @@ func (s *runState) runCluster(ctx context.Context, item workItem, request HTTPRe
 // dialed, and a refusal is not a finding. The budget is metered per
 // request, and on a rate limit failure the request is never dialed.
 func (s *runState) fire(ctx context.Context, item workItem, request recon.Request, probe ProbeFunc, limiter *limiter) (recon.Result, []byte, bool) {
-	if !s.reserveRequest() {
-		s.setStopped("the request ceiling was reached")
+	if !s.ReserveRequest(s.maxRequests) {
+		s.SetStopped("the request ceiling was reached")
 		return recon.Result{}, nil, false
 	}
 	if err := recon.Gate(request.URL); err != nil {
-		s.releaseRequest()
-		s.mu.Lock()
-		s.refused++
-		s.mu.Unlock()
-		s.addError(fmt.Sprintf("%s: %s refused by scope: %v", item.template.ID, request.URL, err))
+		s.ReleaseRequest()
+		s.RecordRefused()
+		s.AddError(fmt.Sprintf("%s: %s refused by scope: %v", item.template.ID, request.URL, err))
 		return recon.Result{}, nil, false
 	}
 	if err := recon.Take(1); err != nil {
-		s.releaseRequest()
-		s.setStopped(err.Error())
+		s.ReleaseRequest()
+		s.SetStopped(err.Error())
 		return recon.Result{}, nil, false
 	}
 	if err := limiter.wait(ctx); err != nil {
-		s.releaseRequest()
-		s.setStopped("the run was cancelled")
+		s.ReleaseRequest()
+		s.SetStopped("the run was cancelled")
 		return recon.Result{}, nil, false
 	}
 	result, body, err := probe(ctx, request)
@@ -691,47 +685,27 @@ func (s *runState) setRoot(url string, sha string) {
 func fetchRootHash(ctx context.Context, target string, probe ProbeFunc, limiter *limiter, timeout int, state *runState) {
 	request := recon.Request{URL: target, Method: http.MethodGet, Timeout: timeout}
 	if err := recon.Gate(request.URL); err != nil {
-		state.addError(fmt.Sprintf("root fetch refused by scope: %v", err))
+		state.AddError(fmt.Sprintf("root fetch refused by scope: %v", err))
 		return
 	}
 	if err := recon.Take(1); err != nil {
-		state.addError(fmt.Sprintf("root fetch not sent: %v", err))
+		state.AddError(fmt.Sprintf("root fetch not sent: %v", err))
 		return
 	}
 	if err := limiter.wait(ctx); err != nil {
 		return
 	}
-	if !state.reserveRequest() {
-		state.releaseRequest()
+	if !state.ReserveRequest(state.maxRequests) {
+		state.ReleaseRequest()
 		return
 	}
 	result, _, err := probe(ctx, request)
 	if err != nil {
-		state.releaseRequest()
-		state.addError(fmt.Sprintf("root fetch failed: %v", err))
+		state.ReleaseRequest()
+		state.AddError(fmt.Sprintf("root fetch failed: %v", err))
 		return
 	}
 	state.setRoot(request.URL, result.SHA256)
-}
-
-// reserveRequest takes a slot from the request ceiling.
-func (s *runState) reserveRequest() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.requests >= s.maxRequests {
-		return false
-	}
-	s.requests++
-	return true
-}
-
-// releaseRequest gives a slot back when the request was not sent.
-func (s *runState) releaseRequest() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.requests > 0 {
-		s.requests--
-	}
 }
 
 // recordSuccess counts a request that was answered.
@@ -750,7 +724,7 @@ func (s *runState) recordFailure(item workItem, err error) {
 	outcome.failures++
 	outcome.lastErr = err.Error()
 	s.mu.Unlock()
-	s.addError(fmt.Sprintf("%s: %s: %v", item.template.ID, item.template.Info.Name, err))
+	s.AddError(fmt.Sprintf("%s: %s: %v", item.template.ID, item.template.Info.Name, err))
 }
 
 // outcomeLocked returns the counters of one template. The caller holds the
@@ -790,51 +764,13 @@ func (s *runState) failedTemplates(templates []Template) []string {
 // addFinding records a match, and stops the run at the finding ceiling.
 func (s *runState) addFinding(finding Finding) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.findings) >= s.maxFindings {
-		s.stopped = "the finding ceiling was reached"
+		s.mu.Unlock()
+		s.SetStopped("the finding ceiling was reached")
 		return
 	}
 	s.findings = append(s.findings, finding)
-}
-
-// addError records a bounded error.
-func (s *runState) addError(message string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.errors) >= maxErrorLines {
-		return
-	}
-	s.errors = append(s.errors, message)
-}
-
-// setStopped records why the run ended early, and wakes the feed loop.
-func (s *runState) setStopped(reason string) {
-	s.mu.Lock()
-	if s.stopped == "" {
-		s.stopped = reason
-	}
 	s.mu.Unlock()
-	s.signalStop()
-}
-
-// signalStop closes the stop channel once.
-func (s *runState) signalStop() {
-	s.stopOnce.Do(func() { close(s.stopSignal) })
-}
-
-// isStopped reports whether the run was told to stop.
-func (s *runState) isStopped() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped != ""
-}
-
-// stoppedReason returns why the run ended early.
-func (s *runState) stoppedReason() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped
 }
 
 // findingsSnapshot returns the findings so far.
@@ -843,29 +779,6 @@ func (s *runState) findingsSnapshot() []Finding {
 	defer s.mu.Unlock()
 	out := make([]Finding, len(s.findings))
 	copy(out, s.findings)
-	return out
-}
-
-// requestCount returns how many requests went out.
-func (s *runState) requestCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.requests
-}
-
-// refusedCount returns how many requests the scope refused.
-func (s *runState) refusedCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refused
-}
-
-// errorSnapshot returns the errors so far.
-func (s *runState) errorSnapshot() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, len(s.errors))
-	copy(out, s.errors)
 	return out
 }
 
