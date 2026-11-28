@@ -24,9 +24,9 @@ import (
 	"ceraa/harness/tool"
 	"ceraa/internal"
 	"ceraa/internal/providerresolve"
+	"ceraa/internal/agent"
 	"ceraa/internal/config"
 	"ceraa/internal/paths"
-	"ceraa/internal/prompt"
 	"ceraa/internal/secret"
 )
 
@@ -245,32 +245,24 @@ type sessionRunnerDeps struct {
 }
 
 // runnerConfig builds the RunnerConfig for a turn.
+// runnerConfig builds the RunnerConfig for a turn.
 func (s *Session) runnerConfig(d sessionRunnerDeps) coordinator.RunnerConfig {
-	return coordinator.RunnerConfig{
+	return agent.BuildSessionRunner(agent.SessionRunnerDeps{
 		SessionID:           s.session,
-		SystemPrompt:        prompt.System,
+		Cfg:                 s.cfg,
+		Provider:            d.provider,
 		Model:               d.modelConfig,
 		ResolveModel:        d.resolveModel,
-		ContextLimit:        d.provider.ContextLimit,
-		MaxOutputTokens:     d.provider.MaxOutputTokens,
-		WorkDir:             s.workDir,
-		ToolOutputDir:       s.cfg.ToolOutputDir,
-		MaxToolResultChars:  s.cfg.MaxToolResultChars,
-		MaxConcurrentTools:  s.cfg.MaxConcurrentTools,
-		GoalDir:             s.cfg.SessionFile,
-		ModelCatalogURL:     s.cfg.ModelCatalogURL,
-		ModelCatalogCache:   s.cfg.ModelCatalogCache,
-		ModelCatalogRefresh: time.Duration(s.cfg.ModelCatalogRefreshHours) * time.Hour,
-		InstructionRules:    internal.InstructionRules(s.workDir, d.instructionProposer),
-		EvaluationStore:     d.evaluationStore,
 		Reasoning:           llm.ReasonLevel(s.Effort()),
-		ReasoningEfforts:    d.provider.ReasoningEfforts,
-		ReasoningDefault:    d.provider.ReasoningDefault,
+		WorkDir:             s.workDir,
+		InstructionRoot:     s.workDir,
+		InstructionProposer: d.instructionProposer,
+		EvaluationStore:     d.evaluationStore,
 		Compactor:           d.compactor,
 		Callbacks:           s.callbacks(),
 		NeedsAuthorization:  s.needsAuthorization,
 		AuthorizeTool:       s.authorizeTool,
-	}
+	})
 }
 
 // callbacks wires the coordinator to the renderer.
