@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/flock"
 )
 
@@ -142,7 +143,7 @@ func (s *Store) postToken(ctx context.Context, endpoint string, form url.Values,
 	}
 	client := s.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = httppool.With(20 * time.Second)
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -171,7 +172,7 @@ func (s *Store) discoverXAITokenEndpoint(ctx context.Context) (string, error) {
 	request.Header.Set("Accept", "application/json")
 	client := s.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = httppool.With(20 * time.Second)
 	}
 	response, err := client.Do(request)
 	if err != nil {

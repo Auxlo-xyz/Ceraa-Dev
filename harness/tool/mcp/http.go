@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ceraa/internal/httppool"
 	"ceraa/internal/build"
 )
 
@@ -47,7 +48,7 @@ type wireEnvelope struct {
 // the endpoint's Authorization here, so the token lives in the secret store
 // and never in the manifest.
 func NewHTTP(endpoint string, headers http.Header) *Client {
-	return &Client{endpoint: endpoint, hdr: headers, httpc: &http.Client{}, nextID: 1}
+	return &Client{endpoint: endpoint, hdr: headers, httpc: httppool.Default(), nextID: 1}
 }
 
 // newEndpointRequest builds one POST to the endpoint with everything the

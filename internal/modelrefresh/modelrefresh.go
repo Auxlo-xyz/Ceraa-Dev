@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/llm"
 	"ceraa/internal/build"
 	"ceraa/internal/claudeauth"
@@ -294,7 +295,7 @@ func Start(ctx context.Context) {
 }
 
 func loop(ctx context.Context, interval time.Duration) {
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := httppool.With(15 * time.Second)
 	select {
 	case <-ctx.Done():
 		return

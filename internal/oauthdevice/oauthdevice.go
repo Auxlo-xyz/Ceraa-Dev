@@ -15,6 +15,8 @@
 package oauthdevice
 
 import (
+	"ceraa/internal/httppool"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -203,7 +205,7 @@ func (m *Manager) client() *http.Client {
 	if m.config.HTTPClient != nil {
 		return m.config.HTTPClient
 	}
-	return &http.Client{Timeout: 20 * time.Second}
+	return httppool.With(20 * time.Second)
 }
 
 func (m *Manager) now() time.Time {
