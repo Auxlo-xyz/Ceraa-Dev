@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ceraa/harness/flock"
+	"ceraa/internal/atomicfile"
 	"ceraa/internal/logger"
 )
 
@@ -766,44 +767,5 @@ func cronMatches(fields cronFields, candidate time.Time) bool {
 }
 
 func atomicWrite(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create scheduler temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	removeTemp := true
-	defer func() {
-		if removeTemp {
-			if rerr := os.Remove(tmpPath); rerr != nil {
-				logger.Warn(fmt.Sprintf("scheduler: remove temp %s: %v", tmpPath, rerr))
-			}
-		}
-	}()
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod scheduler temp file: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write scheduler temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync scheduler temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close scheduler temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("replace scheduler state: %w", err)
-	}
-	removeTemp = false
-	if dirFile, err := os.Open(dir); err == nil {
-		if serr := dirFile.Sync(); serr != nil {
-			logger.Warn(fmt.Sprintf("scheduler: sync state dir: %v", serr))
-		}
-		_ = dirFile.Close()
-	}
-	return nil
+	return atomicfile.Write(path, data, 0o644)
 }
