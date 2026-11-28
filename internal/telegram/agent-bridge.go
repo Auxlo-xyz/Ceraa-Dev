@@ -28,21 +28,12 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
 	"ceraa/internal"
-	"ceraa/internal/buddyauth"
-	"ceraa/internal/claudeauth"
-	"ceraa/internal/clineauth"
-	"ceraa/internal/codexauth"
 	"ceraa/internal/config"
-	"ceraa/internal/deepseekauth"
-	"ceraa/internal/geminiauth"
-	"ceraa/internal/hermesauth"
 	"ceraa/internal/logger"
-	"ceraa/internal/minimaxauth"
-	"ceraa/internal/opencodeauth"
 	"ceraa/internal/prompt"
 	"ceraa/internal/secret"
+	"ceraa/internal/providerresolve"
 	"ceraa/internal/subagent"
-	"ceraa/internal/xaiauth"
 )
 
 func credentialDebugTag(value string) string {
@@ -682,160 +673,13 @@ func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvi
 //
 // The two regions are separate account systems, so a CN profile has to be told
 // rather than defaulted to global, where its credential does not exist.
-func minimaxRegionFor(provider config.LLMProvider) minimaxauth.Region {
-	if strings.EqualFold(strings.TrimSpace(provider.URL), llm.MiniMaxCNBaseURL) {
-		return minimaxauth.RegionCN
-	}
-	return minimaxauth.RegionGlobal
-}
-
-// firstNonEmptyStr returns the first non-blank value.
-func firstNonEmptyStr(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
+// providerModelResolver hands the shared resolver a fixed provider profile:
+// one resolver per construction, so the codex token manager (and its refresh
+// lock) lives as long as the surface's runs do.
 func providerModelResolver(provider config.LLMProvider, sessionID string) func(context.Context) (llm.ProviderConfig, error) {
-	// One manager for the process: it owns the in-flight login flows and the
-	// refresh lock, so a per-request instance would let two refreshes race and
-	// revoke each other's rotated token.
-	codexTokens := codexauth.NewManager()
+	resolver := providerresolve.NewResolver(sessionID)
 	return func(ctx context.Context) (llm.ProviderConfig, error) {
-		model := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
-		model.PromptCacheMode = provider.PromptCacheMode
-		model.PromptCacheTTL = provider.PromptCacheTTL
-		switch provider.Subscription {
-		case llm.CodexSubscription:
-			// The credential comes from the encrypted store, not the profile, and
-			// the transport refuses to run without it.
-			if provider.URL == "" {
-				provider.URL = llm.CodexBaseURL
-			}
-			model.BaseURL = provider.URL
-			model.CodexNative = true
-			model.CodexTokens = codexTokens
-			return model, nil
-		case "xai":
-			// The credential comes from the encrypted store, not the profile. Without
-			// this case the provider fell through to the default, which reads an API
-			// key from the profile, found none, and sent an unauthenticated request.
-			credential, err := xaiauth.Resolve(ctx, nil)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			model.BaseURL = firstNonEmptyStr(credential.BaseURL, llm.XaiBaseURL)
-			model.APIKey = credential.AccessToken
-			model.XaiNative = true
-			model.XaiTokens = xaiauth.NewTokenSource()
-			return model, nil
-		case "minimax":
-			credential, err := minimaxauth.Resolve(ctx, minimaxauth.NewStore(minimaxRegionFor(provider)))
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			// Host and header come from the grant, not the stored profile: the
-			// agent token is accepted only by the agent backend, and a profile
-			// left on the platform URL signs in correctly and then 401s on every
-			// request asking for an API secret key this login cannot have.
-			model.BaseURL = minimaxauth.BaseURLFor(credential.Region)
-			model.MessagesAuthStyle = minimaxauth.MessagesAuthFor(credential.Region)
-			model.APIKey = credential.AccessToken
-			// Served by the Messages API, so it needs the Anthropic transport.
-			model.AnthropicNative = true
-			model.AnthropicTokens = minimaxauth.NewTokenSource(credential.Region)
-			return model, nil
-		case "deepseek":
-			if !deepseekauth.SignedIn() {
-				return llm.ProviderConfig{}, fmt.Errorf("DeepSeek account is not signed in: sign in from the provider menu first")
-			}
-			model.BaseURL = llm.DeepSeekBaseURL
-			model.MessagesAuthStyle = llm.DeepSeekMessagesAuth
-			model.AnthropicNative = true
-			model.AnthropicTokens = deepseekauth.NewTokenSource()
-			return model, nil
-		case "claude":
-			if !claudeauth.SignedIn() {
-				return llm.ProviderConfig{}, fmt.Errorf("Claude account is not signed in: sign in from the provider menu first")
-			}
-			// Native endpoint, Bearer plus the OAuth beta pair. The grant is
-			// accepted only at the inference origin.
-			model.BaseURL = llm.ClaudeBaseURL
-			model.MessagesAuthStyle = llm.ClaudeMessagesAuth
-			model.AnthropicNative = true
-			model.AnthropicTokens = claudeauth.NewTokenSource()
-			return model, nil
-		case "cline":
-			credential, err := clineauth.Resolve(ctx, nil)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			model.BaseURL = firstNonEmptyStr(provider.URL, llm.ClineGatewayBase)
-			model.APIKey = credential.APIKey()
-			// The gateway answers 401 without this header set, and Go's default
-			// "Go-http-client/1.1" was being sent.
-			if len(model.ExtraHeaders) == 0 || !clineauth.HasClineHeaders(model.ExtraHeaders) {
-				model.ExtraHeaders = clineauth.RequestHeaders(sessionID)
-			}
-			return model, nil
-		case "opencode":
-			credential, err := opencodeauth.CredentialFor(ctx, provider.APIKey)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			logger.Info(fmt.Sprintf("opencode credential resolved source=%s %s", func() string {
-				if strings.TrimSpace(provider.APIKey) != "" {
-					return "profile"
-				}
-				return "ceraa_opencode"
-			}(), credentialDebugTag(credential.APIKey)))
-			// Zen is OpenAI-compatible, so it needs no transport of its own.
-			return opencodeauth.ApplyCredential(model, credential, sessionID), nil
-		case "gemini":
-			if !geminiauth.SignedIn() {
-				return llm.ProviderConfig{}, fmt.Errorf("Gemini account is not signed in: sign in from the provider menu first")
-			}
-			model.BaseURL = firstNonEmptyStr(provider.URL, llm.CodeAssistBaseURL)
-			model.CodeAssistNative = true
-			model.CodeAssistTokens = geminiauth.NewTokenSource()
-			return model, nil
-		case "workbuddy":
-			manager := buddyauth.NewWorkBuddyManager()
-			if !manager.Authenticated() {
-				return llm.ProviderConfig{}, fmt.Errorf("WorkBuddy account is not signed in: sign in from the provider menu first")
-			}
-			token, err := manager.AccessToken(ctx)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			model.BaseURL = llm.NormalizeWorkBuddyURL(firstNonEmptyStr(provider.URL, llm.WorkBuddyBaseURL))
-			model.APIKey = token
-			model.ExtraHeaders = llm.WorkBuddyRequestHeaders(provider.Model, manager.UID())
-			// The gateway has required the X-Conversation-* trio on every
-			// chat since 2026-10-16 and answers 400/11128 without it. The
-			// conversation id is derived from the session the client names
-			// the request by, and the request and message ids are minted
-			// per request, so the func takes the session through rather
-			// than freezing anything into the static map.
-			model.ExtraHeadersFunc = func(sessionID string) map[string]string {
-				return llm.WorkBuddyConversationHeaders(sessionID)
-			}
-			return model, nil
-		case "hermes":
-			store := hermesauth.NewStore()
-			credential, err := store.Resolve(ctx, provider.HermesProvider)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			// Shared with the CLI entry point, so the three transports cannot drift
-			// apart again.
-			return hermesauth.ApplyCredential(model, credential, store)
-		default:
-			return model, nil
-		}
+		return resolver(ctx, provider)
 	}
 }
 
