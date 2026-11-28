@@ -15,6 +15,7 @@ import (
 	"ceraa/harness/redact"
 	"ceraa/internal/logger"
 	"ceraa/internal/telegram/keyboard"
+	"ceraa/internal/textutil"
 )
 
 type toolActivity struct {
@@ -120,11 +121,7 @@ type runRenderer struct {
 // still in use, so deleting the file would not have compiled and moving it next to
 // its single caller is where a reader will look for it.
 func truncateStatus(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit-3]) + "..."
+	return textutil.TruncateRunes(value, limit, "...")
 }
 
 func newRunRenderer(token string, chatID int64) *runRenderer {

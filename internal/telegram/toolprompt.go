@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"ceraa/internal/textutil"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -148,12 +149,7 @@ func scalarText(value any) string {
 // truncateRunes bounds a rendered value on a rune boundary so multi-byte text is
 // never cut mid-character.
 func truncateRunes(value string, limit int) string {
-	value = strings.TrimSpace(value)
-	if limit <= 0 || utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	runes := []rune(value)
-	return string(runes[:limit]) + "…"
+	return textutil.TrimTruncateRunes(value, limit, "…")
 }
 
 // summariseToolRequest wraps the rendered arguments for a Markdown message,
