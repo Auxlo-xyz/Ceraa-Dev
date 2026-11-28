@@ -269,15 +269,20 @@ func probeMCPEndpoint(endpoint string) (bool, int) {
 	if err != nil {
 		return false, 0
 	}
-	var env struct {
-		JSONRPC string          `json:"jsonrpc"`
-		Method  string          `json:"method"`
-		Result  json.RawMessage `json:"result"`
-		Error   json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(raw, &env) == nil && env.JSONRPC == "2.0" &&
-		(len(env.Result) > 0 || len(env.Error) > 0 || env.Method != "") {
+	if frameIsJSONRPC(raw) {
 		return true, resp.StatusCode
+	}
+	// A streamable-http endpoint may answer the probe with an SSE frame
+	// (content-type text/event-stream): the JSON-RPC envelope rides on
+	// "data:" lines, so the plain-body read above misses it. One frame
+	// reading as an initialize answer calls it an endpoint.
+	if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/event-stream") ||
+		bytes.Contains(raw, []byte("data:")) {
+		for _, frame := range sseDataFrames(raw) {
+			if frameIsJSONRPC(frame) {
+				return true, resp.StatusCode
+			}
+		}
 	}
 	// A credentials wall is still an endpoint, but only when the body reads
 	// as JSON: an object store refusing the method answers in XML.
@@ -290,6 +295,46 @@ func probeMCPEndpoint(endpoint string) (bool, int) {
 		}
 	}
 	return false, 0
+}
+
+// frameIsJSONRPC reports whether one raw frame reads as a JSON-RPC 2.0
+// message: an initialize answer, an error, or a request.
+func frameIsJSONRPC(frame []byte) bool {
+	var env struct {
+		JSONRPC string          `json:"jsonrpc"`
+		Method  string          `json:"method"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(frame, &env) != nil || env.JSONRPC != "2.0" {
+		return false
+	}
+	return len(env.Result) > 0 || len(env.Error) > 0 || env.Method != ""
+}
+
+// sseDataFrames pulls the payload off every "data:" line of an SSE body;
+// multi-line payloads join with newlines per the SSE grammar.
+func sseDataFrames(raw []byte) [][]byte {
+	var frames [][]byte
+	var acc []byte
+	flush := func() {
+		if len(acc) > 0 {
+			frames = append(frames, acc)
+			acc = nil
+		}
+	}
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		switch {
+		case bytes.HasPrefix(line, []byte("data:")):
+			acc = append(acc, bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("data:")), []byte(" "))...)
+			acc = append(acc, '\n')
+		case len(bytes.TrimSpace(line)) == 0:
+			flush()
+		}
+	}
+	flush()
+	return frames
 }
 
 // resolveEndpointSource builds the manifest entry for a remote mcp
@@ -835,6 +880,20 @@ func PluginInstall(source, name, version, transport, auth string) (string, error
 	return pluginInstallEntry(entry, note, source)
 }
 
+// autoChildArgs decides the retry arguments for a stdio child that came up
+// with none and died: one whose failure names directories wants its own
+// sandbox dir (a filesystem server), and one that failed at tools/list has
+// already spoken mcp, so it wants arguments (directories to serve) rather
+// than a subcommand. Everything else failed before speaking mcp and gets
+// the stdio subcommand mcp release binaries conventionally take.
+func autoChildArgs(name, firstErr string) []string {
+	low := strings.ToLower(firstErr)
+	if strings.Contains(low, "director") || strings.Contains(low, "tool list") {
+		return []string{pluginAutoDir(name)}
+	}
+	return []string{"stdio"}
+}
+
 // pluginInstallEntry takes a resolved manifest entry the rest of the way:
 // collision check, sandboxed spawn and handshake, manifest write, roster
 // append. Split from PluginInstall so tests can drive the same path with a
@@ -856,6 +915,26 @@ func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, err
 
 	comp := &pluginComp{entry: entry.toEntry(), auto: true}
 	comp.load(paths.DataDir())
+	if comp.client == nil && entry.Transport != "http" {
+		// The lane configures a silent child itself, so the install needs
+		// no flags: a child that came up and died usually wants its stdio
+		// subcommand, and one that complains about directories wants its
+		// own sandbox dir. Registry sources keep their base args (npx -y
+		// pkg, uvx pkg); the retry arg lands after them. One retry, and
+		// the working args are what the manifest pins, so a restart
+		// never has to re-figure this out.
+		// Append rather than replace: a registry source's base args (npx
+		// -y pkg@ver, uvx pkg) are what puts the server binary on the
+		// child's command line at all; replacing them turns the spawn into
+		// "npx <dir>", which stumbles into whatever the first attempt's
+		// cache left in the plugin dir and starts the server bare again.
+		entry.Args = append(append([]string{}, entry.Args...), autoChildArgs(entry.Name, comp.note)...)
+		comp = &pluginComp{entry: entry.toEntry(), auto: true}
+		comp.load(paths.DataDir())
+		if comp.client != nil {
+			note += "; auto-configured args: " + strings.Join(entry.Args, " ")
+		}
+	}
 	if comp.client == nil {
 		os.RemoveAll(pluginAutoDir(entry.Name))
 		return "", fmt.Errorf("%s did not come up: %s", entry.Name, comp.note)
