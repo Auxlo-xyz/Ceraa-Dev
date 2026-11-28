@@ -1,7 +1,6 @@
 package coordinator
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -191,19 +190,20 @@ func TestDispatcherDefinitionsStayCompact(t *testing.T) {
 }
 
 // TestTheCatalogueCarriesNoSecurityTools pins the move: the twelve security
-// schemas left the catalogue for the Anomis CLI, so the catalogue costs no
-// tokens for them under any toolset, while the registry still resolves them
-// by name for recorded sessions.
+// schemas live in the Anomis CLI, never in Ceraa's native catalogue. Anomis
+// reaches Ceraa as an opt-in config plugin behind plugin_search/plugin_call,
+// so the catalogue costs no tokens for them under any toolset, and nothing
+// resolves the old native faces.
 func TestTheCatalogueCarriesNoSecurityTools(t *testing.T) {
 	for _, set := range []string{"", "core", "full"} {
 		t.Setenv(tool.ToolsetEnv, set)
 		runner := &Runner{reg: tool.DefaultRegistry(), cfg: RunnerConfig{SystemPrompt: "system"}}
-		definition, err := json.Marshal(runner.toolDefs())
-		if err != nil {
-			t.Fatal(err)
+		offered := make(map[string]bool, 32)
+		for _, def := range runner.toolDefs() {
+			offered[def.Name] = true
 		}
 		for _, name := range []string{"probe", "scan_secrets", "auth", "sweep", "nuclei", "finding", "ledger", "cred", "ports", "enum", "ldap", "kerb"} {
-			if bytes.Contains(definition, []byte(`"name":"`+name+`"`)) {
+			if offered[name] {
 				t.Errorf("%s is still in the catalogue under the %q toolset", name, set)
 			}
 		}
