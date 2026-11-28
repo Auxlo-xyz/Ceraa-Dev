@@ -67,60 +67,68 @@ const (
 	requestChunkSize = 64 * 1024
 )
 
-// Patterns returns the table the scanner runs. Vendor-shaped identifiers are
-// "exact"; shapes that merely look like credentials are "weak".
+// defaultPatterns is the compiled pattern table, built once at startup. Scan
+// used to recompile all nineteen regexes on every call, twice per call (once
+// for the slice capacity, once for the loop), which put thousands of
+// short-lived regexp allocations behind every body scanned. The table is
+// still written and extended here, not imported.
+var defaultPatterns = []Pattern{
+	// --- exact: vendor-shaped ids ---
+
+	{Name: "Google API key", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`)},
+	{Name: "Slack token", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`xox[bpars]-[\w-]{10,}`)},
+	{Name: "AWS access key id", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
+	{Name: "GitHub personal access token", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`)},
+	{Name: "GitHub OAuth token", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`gho_[A-Za-z0-9]{36}`)},
+	{Name: "GitHub fine-grained PAT", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`github_pat_[\w]{22}_[\w]{59}`)},
+	{Name: "SendGrid API key", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}`)},
+	{Name: "Mailgun API key", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`key-[a-z0-9]{32}`)},
+	// OpenAI-style keys carry no checksum, so the shape is technically a
+	// guess; the sk- prefix followed by twenty-plus identifier characters
+	// is still vendor-specific enough to report as exact. A key that
+	// starts sk-ant- also matches the next entry below it, which reads as
+	// one string found twice, and that is fine: the report says which
+	// pattern saw it.
+	{Name: "OpenAI-style API key", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`sk-[A-Za-z0-9_\-]{20,}`)},
+	{Name: "Anthropic API key", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`sk-ant-[A-Za-z0-9_\-]{20,}`)},
+	{Name: "Google OAuth client id", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`\b[0-9]{1,25}-[a-z0-9_]{10,}\.apps\.googleusercontent\.com`)},
+	{Name: "Private key header", Confidence: ConfidenceExact,
+		Re: regexp.MustCompile(`-----BEGIN (RSA|EC|DSA|OPENSSH|PGP) PRIVATE KEY-----`)},
+
+	// --- weak: shapes that look like credentials ---
+
+	{Name: "Credential-style config line", Confidence: ConfidenceWeak,
+		Re: regexp.MustCompile(`(?im)^\s*(?:password|passwd|pwd|secret|api[_-]?key|auth[_-]?token|access[_-]?token|private[_-]?key)\s*[:=]\s*["']?\S{8,}`)},
+	{Name: "Heroku-style id", Confidence: ConfidenceWeak,
+		Re: regexp.MustCompile(`(?i)heroku[^\n]{0,20}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)},
+	{Name: "Bearer token in text", Confidence: ConfidenceWeak,
+		Re: regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9_\-\.=]{20,}`)},
+	{Name: "JWT-looking string", Confidence: ConfidenceWeak,
+		Re: regexp.MustCompile(`eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`)},
+	{Name: "Database URL with password", Confidence: ConfidenceWeak,
+		Re: regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|amqp)://[^\s:/]{3,}:[^\s@]{6,}@`)},
+	{Name: "API key in query string", Confidence: ConfidenceWeak,
+		Re: regexp.MustCompile(`(?i)[?&](?:api_?key|access_?token|token)=[A-Za-z0-9_\-\.=]{16,}`)},
+	{Name: "Slack webhook path", Confidence: ConfidenceWeak,
+		Re: regexp.MustCompile(`hooks\.slack\.com/services/[A-Za-z0-9]{8,}/[A-Za-z0-9]{8,}`)},
+}
+
+// Patterns returns a shallow copy of the compiled table the scanner runs.
+// Vendor-shaped identifiers are "exact"; shapes that merely look like
+// credentials are "weak". Treat the copy as read-only.
 func Patterns() []Pattern {
-	return []Pattern{
-		// --- exact: vendor-shaped ids ---
-
-		{Name: "Google API key", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`)},
-		{Name: "Slack token", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`xox[bpars]-[\w-]{10,}`)},
-		{Name: "AWS access key id", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
-		{Name: "GitHub personal access token", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`)},
-		{Name: "GitHub OAuth token", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`gho_[A-Za-z0-9]{36}`)},
-		{Name: "GitHub fine-grained PAT", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`github_pat_[\w]{22}_[\w]{59}`)},
-		{Name: "SendGrid API key", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}`)},
-		{Name: "Mailgun API key", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`key-[a-z0-9]{32}`)},
-		// OpenAI-style keys carry no checksum, so the shape is technically a
-		// guess; the sk- prefix followed by twenty-plus identifier characters
-		// is still vendor-specific enough to report as exact. A key that
-		// starts sk-ant- also matches the next entry below it, which reads as
-		// one string found twice, and that is fine: the report says which
-		// pattern saw it.
-		{Name: "OpenAI-style API key", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`sk-[A-Za-z0-9_\-]{20,}`)},
-		{Name: "Anthropic API key", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`sk-ant-[A-Za-z0-9_\-]{20,}`)},
-		{Name: "Google OAuth client id", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`\b[0-9]{1,25}-[a-z0-9_]{10,}\.apps\.googleusercontent\.com`)},
-		{Name: "Private key header", Confidence: ConfidenceExact,
-			Re: regexp.MustCompile(`-----BEGIN (RSA|EC|DSA|OPENSSH|PGP) PRIVATE KEY-----`)},
-
-		// --- weak: shapes that look like credentials ---
-
-		{Name: "Credential-style config line", Confidence: ConfidenceWeak,
-			Re: regexp.MustCompile(`(?im)^\s*(?:password|passwd|pwd|secret|api[_-]?key|auth[_-]?token|access[_-]?token|private[_-]?key)\s*[:=]\s*["']?\S{8,}`)},
-		{Name: "Heroku-style id", Confidence: ConfidenceWeak,
-			Re: regexp.MustCompile(`(?i)heroku[^\n]{0,20}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)},
-		{Name: "Bearer token in text", Confidence: ConfidenceWeak,
-			Re: regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9_\-\.=]{20,}`)},
-		{Name: "JWT-looking string", Confidence: ConfidenceWeak,
-			Re: regexp.MustCompile(`eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`)},
-		{Name: "Database URL with password", Confidence: ConfidenceWeak,
-			Re: regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|amqp)://[^\s:/]{3,}:[^\s@]{6,}@`)},
-		{Name: "API key in query string", Confidence: ConfidenceWeak,
-			Re: regexp.MustCompile(`(?i)[?&](?:api_?key|access_?token|token)=[A-Za-z0-9_\-\.=]{16,}`)},
-		{Name: "Slack webhook path", Confidence: ConfidenceWeak,
-			Re: regexp.MustCompile(`hooks\.slack\.com/services/[A-Za-z0-9]{8,}/[A-Za-z0-9]{8,}`)},
-	}
+	return append(make([]Pattern, 0, len(defaultPatterns)), defaultPatterns...)
 }
 
 // Scan runs the pattern table over a body and returns at most maxFindings
