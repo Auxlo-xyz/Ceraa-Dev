@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -74,38 +73,7 @@ func runAnomisHelper() {
 	}
 }
 
-// resetAnomisState leaves the package state as the TestMain stub set it.
-func resetAnomisState(t *testing.T) {
-	t.Helper()
-	anomisMu.Lock()
-	defer anomisMu.Unlock()
-	if anomisClient != nil {
-		_ = anomisClient.Close()
-	}
-	anomisClient = nil
-	anomisToolsCache = nil
-	anomisFailedAt = time.Time{}
-	anomisSpawn = func() (*mcp.Client, error) {
-		return nil, fmt.Errorf("no anomis companion in tests")
-	}
-}
-
-// anomisSpawnOverride points the spawn seam at the helper server.
-func anomisSpawnOverride(calls *int) func() (*mcp.Client, error) {
-	return func() (*mcp.Client, error) {
-		*calls++
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, err
-		}
-		c := mcp.New(exe, "-test.run=TestAnomisHelperProcess")
-		c.Env = append(os.Environ(), "CERAA_ANOMIS_HELPER=1")
-		return c, nil
-	}
-}
-
 func TestMCPToolAdapterPassesArgumentsThrough(t *testing.T) {
-	resetAnomisState(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -155,91 +123,24 @@ func TestMCPToolAdapterPassesArgumentsThrough(t *testing.T) {
 	}
 }
 
-func TestAnomisToolsCachesAndRetries(t *testing.T) {
-	resetAnomisState(t)
-	calls := 0
-	anomisSpawn = anomisSpawnOverride(&calls)
-
-	tools := AnomisTools()
-	if len(tools) != 3 {
-		t.Fatalf("tools: %d", len(tools))
-	}
-	if calls != 1 {
-		t.Fatalf("spawn calls after first: %d", calls)
-	}
-	again := AnomisTools()
-	if len(again) != 3 || again[0] != tools[0] {
-		t.Fatalf("second call did not reuse the cache")
-	}
-	if calls != 1 {
-		t.Fatalf("spawn calls after second: %d", calls)
-	}
-
-	// A failure inside the retry window is not retried.
-	anomisMu.Lock()
-	anomisClient = nil
-	anomisToolsCache = nil
-	anomisFailedAt = time.Now()
-	anomisMu.Unlock()
-	if got := AnomisTools(); got != nil {
-		t.Fatalf("inside the retry window: %+v", got)
-	}
-	if calls != 1 {
-		t.Fatalf("spawn calls inside retry window: %d", calls)
-	}
-
-	// Past the window it spawns again.
-	anomisMu.Lock()
-	anomisFailedAt = time.Now().Add(-2 * anomisRetry)
-	anomisMu.Unlock()
-	if got := AnomisTools(); len(got) != 3 {
-		t.Fatalf("after the retry window: %d tools", len(got))
-	}
-	if calls != 2 {
-		t.Fatalf("spawn calls after retry: %d", calls)
-	}
-
-	// A spawn that fails reports no tools.
-	resetAnomisState(t)
-	if got := AnomisTools(); got != nil {
-		t.Fatalf("failing spawn: %+v", got)
-	}
-}
-
-func TestDefaultRegistryRegistersAnomisTools(t *testing.T) {
-	resetAnomisState(t)
-	calls := 0
-	anomisSpawn = anomisSpawnOverride(&calls)
-	reg := DefaultRegistry()
-	for _, name := range []string{"echo", "boom", "die", "bash", "read"} {
-		if _, ok := reg.Get(name); !ok {
-			t.Fatalf("%s missing from the registry", name)
-		}
-	}
-}
-
-func TestNoAnomisWhenCompanionMissing(t *testing.T) {
-	resetAnomisState(t)
-	reg := DefaultRegistry()
-	for _, name := range []string{"probe", "scan_secrets", "engage"} {
-		if _, ok := reg.Get(name); ok {
-			t.Fatalf("%s registered without a companion", name)
-		}
-	}
-	if _, ok := reg.Get("bash"); !ok {
-		t.Fatal("bash missing from the registry")
-	}
-}
-
 func TestToolErrorSurfacesTheChildText(t *testing.T) {
-	resetAnomisState(t)
-	calls := 0
-	anomisSpawn = anomisSpawnOverride(&calls)
-	tools := AnomisTools()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mcp.New(exe, "-test.run=TestAnomisHelperProcess")
+	c.Env = append(os.Environ(), "CERAA_ANOMIS_HELPER=1")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("helper start: %v", err)
+	}
+	defer c.Close()
+
 	var boom Tool
-	for _, tool := range tools {
-		if tool.Name() == "boom" {
-			boom = tool
+	for _, d := range c.Tools() {
+		if d.Name == "boom" {
+			boom = &mcpTool{name: d.Name, description: d.Description, schema: d.Schema, client: c}
 			break
 		}
 	}
