@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"ceraa/internal/httppool"
 	"ceraa/harness/llm"
 	"ceraa/internal/opencodeauth"
 	"context"
@@ -73,7 +74,7 @@ func verifyProviderWithHeaders(ctx context.Context, baseURL, apiKey, model strin
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := (httppool.With(20 * time.Second)).Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot reach %s: %v", endpoint, err)
 	}
@@ -124,7 +125,7 @@ func verifyOpenCodeKey(ctx context.Context, baseURL, apiKey string, headers map[
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := (httppool.With(20 * time.Second)).Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot reach %s: %v", endpoint, err)
 	}

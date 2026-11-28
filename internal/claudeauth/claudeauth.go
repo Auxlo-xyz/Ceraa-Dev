@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/llm"
 	"ceraa/internal/secret"
 )
@@ -188,7 +189,7 @@ type Manager struct {
 func NewManager(ep Endpoints) *Manager {
 	client := ep.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = httppool.With(20 * time.Second)
 	}
 	return &Manager{endpoints: ep, client: client, spentRefresh: map[string]bool{}}
 }

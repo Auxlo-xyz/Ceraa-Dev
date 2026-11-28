@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/llm"
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/secret"
@@ -193,7 +194,7 @@ func NewStore(region Region) *Store {
 	}
 	return &Store{
 		Region:      region,
-		HTTPClient:  &http.Client{Timeout: 20 * time.Second},
+		HTTPClient:  httppool.With(20 * time.Second),
 		RefreshSkew: 2 * time.Minute,
 	}
 }

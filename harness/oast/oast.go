@@ -45,6 +45,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
@@ -93,7 +94,7 @@ var baseDir = filepath.Join(paths.DataDir(), "oast")
 
 // httpClient is the only way this package reaches the network. Tests replace
 // it to drive a local interactsh-shaped server.
-var httpClient = &http.Client{Timeout: 15 * time.Second}
+var httpClient = httppool.With(15 * time.Second)
 
 // session is the persisted state: where to poll, who we are there, and the key
 // that decrypts what comes back.
