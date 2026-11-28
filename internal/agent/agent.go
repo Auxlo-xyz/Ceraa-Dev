@@ -19,20 +19,13 @@ import (
 
 	"ceraa/harness/tool"
 	"ceraa/internal"
-	"ceraa/internal/claudeauth"
-	"ceraa/internal/clineauth"
-	"ceraa/internal/codexauth"
+	"ceraa/internal/providerresolve"
 	"ceraa/internal/config"
-	"ceraa/internal/deepseekauth"
 	"ceraa/internal/featuredocs"
-	"ceraa/internal/hermesauth"
-	"ceraa/internal/minimaxauth"
-	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
 	"ceraa/internal/prompt"
 	"ceraa/internal/secret"
 	"ceraa/internal/subagent"
-	"ceraa/internal/xaiauth"
 )
 
 func Run(user string) error {
@@ -90,116 +83,9 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	modelConfig.PromptCacheMode = provider.PromptCacheMode
 	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
 	modelConfig.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(provider.Model, provider.URL)
+	resolver := providerresolve.NewResolver(agentRunID)
 	resolveModel := func(ctx context.Context) (llm.ProviderConfig, error) {
-		switch provider.Subscription {
-		case llm.CodexSubscription:
-			if provider.URL == "" {
-				provider.URL = llm.CodexBaseURL
-			}
-			modelConfig.BaseURL = provider.URL
-			modelConfig.CodexNative = true
-			modelConfig.CodexTokens = codexauth.NewManager()
-			return modelConfig, nil
-		case "hermes":
-			store := hermesauth.NewStore()
-			credential, err := store.Resolve(ctx, provider.HermesProvider)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			// All three transports are chosen in one place. The two branches that
-			// used to live here and in the bridge each refused anything but chat
-			// completions, so the same gap existed twice.
-			return hermesauth.ApplyCredential(modelConfig, credential, store)
-		case "cline":
-			credential, err := clineauth.Resolve(ctx, nil)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			// A Cline Account is a hosted gateway with an OpenAI-compatible
-			// chat/completions, so it needs no transport of its own.
-			modelConfig.BaseURL = firstNonEmptyStr(provider.URL, llm.ClineGatewayBase)
-			modelConfig.APIKey = credential.APIKey()
-			// The gateway answers 401 without this header set, and Go's default
-			// "Go-http-client/1.1" was being sent. A profile's own headers win, so
-			// someone who has set them deliberately is not overridden.
-			if len(modelConfig.ExtraHeaders) == 0 || !clineauth.HasClineHeaders(modelConfig.ExtraHeaders) {
-				// The gateway correlates a request with a conversation through this. The
-				// CLI's run id is fixed, which is the truth here: the header names the
-				// run, and there is one.
-				modelConfig.ExtraHeaders = clineauth.RequestHeaders(agentRunID)
-			}
-			return modelConfig, nil
-		case "opencode":
-			credential, err := opencodeauth.CredentialFor(ctx, provider.APIKey)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			// Zen is OpenAI-compatible, so it needs no transport of its own.
-			return opencodeauth.ApplyCredential(modelConfig, credential, agentRunID), nil
-		case "minimax":
-			credential, err := minimaxauth.Resolve(ctx, minimaxauth.NewStore(regionForProvider(provider)))
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			// Host and header come from the grant, not the stored profile: the
-			// agent token is accepted only by the agent backend, and a profile
-			// left on the platform URL signs in correctly and then 401s on every
-			// request asking for an API secret key this login cannot have.
-			modelConfig.BaseURL = minimaxauth.BaseURLFor(credential.Region)
-			modelConfig.MessagesAuthStyle = minimaxauth.MessagesAuthFor(credential.Region)
-			modelConfig.APIKey = credential.AccessToken
-			// Served by the Messages API, so it needs the Anthropic transport
-			// rather than chat completions.
-			modelConfig.AnthropicNative = true
-			modelConfig.AnthropicTokens = minimaxauth.NewTokenSource(credential.Region)
-			return modelConfig, nil
-		case "deepseek":
-			if !deepseekauth.SignedIn() {
-				return llm.ProviderConfig{}, fmt.Errorf("DeepSeek account is not signed in: sign in from the provider menu first")
-			}
-			// Host and header are fixed, not per-region: one account system,
-			// one inference origin, one grant. The grant is accepted only at
-			// the inference origin.
-			modelConfig.BaseURL = llm.DeepSeekBaseURL
-			modelConfig.MessagesAuthStyle = llm.DeepSeekMessagesAuth
-			// Served by the Messages API, so it needs the Anthropic transport
-			// rather than chat completions.
-			modelConfig.AnthropicNative = true
-			modelConfig.AnthropicTokens = deepseekauth.NewTokenSource()
-			return modelConfig, nil
-		case "claude":
-			if !claudeauth.SignedIn() {
-				return llm.ProviderConfig{}, fmt.Errorf("Claude account is not signed in: sign in from the provider menu first")
-			}
-			modelConfig.BaseURL = llm.ClaudeBaseURL
-			modelConfig.MessagesAuthStyle = llm.ClaudeMessagesAuth
-			// Served by the Messages API, so it needs the Anthropic transport
-			// rather than chat completions.
-			modelConfig.AnthropicNative = true
-			modelConfig.AnthropicTokens = claudeauth.NewTokenSource()
-			return modelConfig, nil
-		case "xai":
-			credential, err := xaiauth.Resolve(ctx, nil)
-			if err != nil {
-				return llm.ProviderConfig{}, err
-			}
-			modelConfig.BaseURL = firstNonEmptyStr(credential.BaseURL, llm.XaiBaseURL)
-			modelConfig.APIKey = credential.AccessToken
-			modelConfig.XaiNative = true
-			modelConfig.XaiTokens = xaiauth.NewTokenSource()
-			return modelConfig, nil
-		default:
-			// A plain profile can still need the Messages transport. Anthropic and
-			// MiniMax both serve /v1/messages rather than chat completions, and a
-			// profile configured for them with a plain API key would otherwise be
-			// sent to the wrong endpoint and 404 on a path that reads as a bad
-			// model id. Keyed off the host rather than the profile name so a
-			// self-hosted Messages-compatible gateway is picked up too.
-			if llm.UsesAnthropicMessages(modelConfig.Model, modelConfig.BaseURL) {
-				modelConfig.AnthropicNative = true
-			}
-			return modelConfig, nil
-		}
+		return resolver(ctx, provider)
 	}
 	compactor.ResolveModel = resolveModel
 	registry := tool.DefaultRegistryForUser(user)
@@ -310,23 +196,3 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 // agentRunID is the run identifier sent to a provider that correlates on it.
 const agentRunID = "cli"
 
-func firstNonEmptyStr(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-// regionForProvider reads the MiniMax region from a profile.
-//
-// Defaults to global, which is the deployment most accounts use. A CN account has
-// to be told, because the two are separate account systems and a credential does
-// not work on the other's host.
-func regionForProvider(provider config.LLMProvider) minimaxauth.Region {
-	if strings.EqualFold(strings.TrimSpace(provider.URL), llm.MiniMaxCNBaseURL) {
-		return minimaxauth.RegionCN
-	}
-	return minimaxauth.RegionGlobal
-}

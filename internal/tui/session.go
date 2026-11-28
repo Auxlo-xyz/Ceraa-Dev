@@ -23,19 +23,11 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
 	"ceraa/internal"
-	"ceraa/internal/buddyauth"
-	"ceraa/internal/claudeauth"
-	"ceraa/internal/clineauth"
-	"ceraa/internal/codexauth"
+	"ceraa/internal/providerresolve"
 	"ceraa/internal/config"
-	"ceraa/internal/deepseekauth"
-	"ceraa/internal/hermesauth"
-	"ceraa/internal/minimaxauth"
-	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
 	"ceraa/internal/prompt"
 	"ceraa/internal/secret"
-	"ceraa/internal/xaiauth"
 )
 
 // SessionController is the read-only controller seam used by the TUI.
@@ -577,136 +569,10 @@ func (s *Session) Model() (providerName, modelName string) {
 	return providerName, p.Model
 }
 
-// resolveProviderModel picks the transport for a subscription profile.
-//
-// Every branch is chosen in one place. A profile is a name and a URL, and the
-// transport that serves it is not derivable from either, so the mapping lives
-// here rather than being re-guessed at each call site.
+// resolveProviderModel picks the transport for a subscription profile. The
+// shared resolver is built per call here, as the old local switch was.
 func resolveProviderModel(ctx context.Context, provider config.LLMProvider) (llm.ProviderConfig, error) {
-	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
-	modelConfig.PromptCacheMode = provider.PromptCacheMode
-	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
-	modelConfig.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(provider.Model, provider.URL)
-	switch provider.Subscription {
-	case llm.CodexSubscription:
-		if provider.URL == "" {
-			provider.URL = llm.CodexBaseURL
-		}
-		modelConfig.BaseURL = provider.URL
-		modelConfig.CodexNative = true
-		modelConfig.CodexTokens = codexauth.NewManager()
-		return modelConfig, nil
-	case "hermes":
-		store := hermesauth.NewStore()
-		credential, err := store.Resolve(ctx, provider.HermesProvider)
-		if err != nil {
-			return llm.ProviderConfig{}, err
-		}
-		return hermesauth.ApplyCredential(modelConfig, credential, store)
-	case "cline":
-		credential, err := clineauth.Resolve(ctx, nil)
-		if err != nil {
-			return llm.ProviderConfig{}, err
-		}
-		modelConfig.BaseURL = firstNonEmpty(provider.URL, llm.ClineGatewayBase)
-		modelConfig.APIKey = credential.APIKey()
-		if len(modelConfig.ExtraHeaders) == 0 || !clineauth.HasClineHeaders(modelConfig.ExtraHeaders) {
-			modelConfig.ExtraHeaders = clineauth.RequestHeaders("cli")
-		}
-		return modelConfig, nil
-	case "opencode":
-		credential, err := opencodeauth.CredentialFor(ctx, provider.APIKey)
-		if err != nil {
-			return llm.ProviderConfig{}, err
-		}
-		// Zen is OpenAI-compatible, so it needs no transport of its own. The
-		// header contract is the only thing a plain config would be missing,
-		// which is what answers 401 without it.
-		return opencodeauth.ApplyCredential(modelConfig, credential, ""), nil
-	case "minimax":
-		credential, err := minimaxauth.Resolve(ctx, minimaxauth.NewStore(regionFor(provider)))
-		if err != nil {
-			return llm.ProviderConfig{}, err
-		}
-		modelConfig.BaseURL = minimaxauth.BaseURLFor(credential.Region)
-		modelConfig.MessagesAuthStyle = minimaxauth.MessagesAuthFor(credential.Region)
-		modelConfig.APIKey = credential.AccessToken
-		modelConfig.AnthropicNative = true
-		modelConfig.AnthropicTokens = minimaxauth.NewTokenSource(credential.Region)
-		return modelConfig, nil
-	case "deepseek":
-		if !deepseekauth.SignedIn() {
-			return llm.ProviderConfig{}, fmt.Errorf("DeepSeek account is not signed in: sign in from the provider menu first")
-		}
-		modelConfig.BaseURL = llm.DeepSeekBaseURL
-		modelConfig.MessagesAuthStyle = llm.DeepSeekMessagesAuth
-		modelConfig.AnthropicNative = true
-		modelConfig.AnthropicTokens = deepseekauth.NewTokenSource()
-		return modelConfig, nil
-	case "claude":
-		if !claudeauth.SignedIn() {
-			return llm.ProviderConfig{}, fmt.Errorf("Claude account is not signed in: sign in from the provider menu first")
-		}
-		modelConfig.BaseURL = llm.ClaudeBaseURL
-		modelConfig.MessagesAuthStyle = llm.ClaudeMessagesAuth
-		modelConfig.AnthropicNative = true
-		modelConfig.AnthropicTokens = claudeauth.NewTokenSource()
-		return modelConfig, nil
-	case "xai":
-		credential, err := xaiauth.Resolve(ctx, nil)
-		if err != nil {
-			return llm.ProviderConfig{}, err
-		}
-		modelConfig.BaseURL = firstNonEmpty(credential.BaseURL, llm.XaiBaseURL)
-		modelConfig.APIKey = credential.AccessToken
-		modelConfig.XaiNative = true
-		modelConfig.XaiTokens = xaiauth.NewTokenSource()
-		return modelConfig, nil
-	case llm.WorkBuddySubscription:
-		manager := buddyauth.NewWorkBuddyManager()
-		if !manager.Authenticated() {
-			return llm.ProviderConfig{}, fmt.Errorf("WorkBuddy account is not signed in: sign in from the provider menu first")
-		}
-		token, err := manager.AccessToken(ctx)
-		if err != nil {
-			return llm.ProviderConfig{}, err
-		}
-		modelConfig.BaseURL = llm.NormalizeWorkBuddyURL(firstNonEmpty(provider.URL, llm.WorkBuddyBaseURL))
-		modelConfig.APIKey = token
-		modelConfig.ExtraHeaders = llm.WorkBuddyRequestHeaders(provider.Model, manager.UID())
-		// The gateway has required the X-Conversation-* trio on every chat
-		// since 2026-10-16 and answers 400/11128 without it. The conversation
-		// id is derived from the session the client names the request by, and
-		// the request and message ids are minted per request, so the func
-		// takes the session through rather than freezing anything into the
-		// static map.
-		modelConfig.ExtraHeadersFunc = func(sessionID string) map[string]string {
-			return llm.WorkBuddyConversationHeaders(sessionID)
-		}
-		return modelConfig, nil
-	default:
-		if llm.UsesAnthropicMessages(modelConfig.Model, modelConfig.BaseURL) {
-			modelConfig.AnthropicNative = true
-		}
-		return modelConfig, nil
-	}
-}
-
-// regionFor reads the MiniMax region from a profile, defaulting to global.
-func regionFor(provider config.LLMProvider) minimaxauth.Region {
-	if strings.EqualFold(strings.TrimSpace(provider.URL), llm.MiniMaxCNBaseURL) {
-		return minimaxauth.RegionCN
-	}
-	return minimaxauth.RegionGlobal
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if t := strings.TrimSpace(v); t != "" {
-			return t
-		}
-	}
-	return ""
+	return providerresolve.NewResolver("cli")(ctx, provider)
 }
 
 // newSessionID names a conversation.
