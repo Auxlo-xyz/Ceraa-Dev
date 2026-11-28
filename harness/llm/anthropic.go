@@ -703,104 +703,51 @@ func (c *StreamingClient) streamAnthropic(ctx context.Context, req StreamRequest
 	diagNote(note)
 	writeDebugNote("anthropic.log", note)
 
-	var lastErr error
-	attempts := c.cfg.MaxRetries
-	if attempts < 0 {
-		attempts = 0
-	}
-	// A credential rejected before its recorded expiry is recoverable, so one
-	// forced exchange is attempted and the request replayed once.
-	//
-	// The Responses transport has had this since it was written, and MiniMax did
-	// not get it with the port: TokenSource.RefreshToken has existed the whole
-	// time and nothing on this transport ever called it, because the only caller
-	// of the interface lives in streamResponses. A token revoked server-side
-	// therefore burned three retries with backoff re-sending the same rejected
-	// credential and then failed, on a provider whose access token can renew
-	// itself. The accessors also refresh proactively inside a skew, which does
-	// not help when the revocation is the reason for the 401.
 	refresher := codexRefresher(c.cfg.AnthropicTokens)
 	forced := false
-	for attempt := 0; attempt <= attempts; attempt++ {
-		if c.cfg.OnRetry != nil && attempt > 0 {
-			c.cfg.OnRetry(lastErr, attempt, backoff(attempt))
-		}
-		response, err := c.postAnthropic(ctx, endpoint, token, encoded)
-		if err != nil {
-			lastErr = err
-			if ctx.Err() != nil {
-				return err
-			}
-			if attempt < attempts {
-				if !sleepContext(ctx, backoff(attempt)) {
-					return err
+
+	return c.executeStreamWithRetry(ctx, streamRetryOpts{
+		send: func(ctx context.Context) (*http.Response, error) {
+			return c.postAnthropic(ctx, endpoint, token, encoded)
+		},
+		readStream: func(r io.Reader) (bool, error) {
+			emitted := false
+			tracked := func(delta ProviderResponse) {
+				emitted = true
+				if onDelta != nil {
+					onDelta(delta)
 				}
-				continue
 			}
-			return err
-		}
-		if response.StatusCode != http.StatusOK {
-			raw, _ := io.ReadAll(io.LimitReader(response.Body, 8192))
-			response.Body.Close()
+			return emitted, c.readAnthropicStream(r, tracked)
+		},
+		statusError: func(resp *http.Response, raw []byte) *ProviderError {
 			message := anthropicErrorMessage(raw)
-			writeDebugNote("anthropic.log", fmt.Sprintf("anthropic status=%d detail=%s\n", response.StatusCode, message))
-			if response.StatusCode == http.StatusUnauthorized && !forced && refresher != nil {
-				forced = true
-				if refreshed, rerr := refresher.RefreshToken(ctx); rerr == nil && refreshed != "" {
-					token = refreshed
-					continue
-				}
-			}
-			// 401 is not retryable. It was, until the recovery above existed, which
-			// made it the worst case in the set: a credential that cannot be renewed
-			// was re-sent three times with 1s/3s/8s of backoff before reporting the
-			// same failure. The Responses transport has always excluded it for the
-			// same reason.
-			perr := &ProviderError{
-				Status:    response.StatusCode,
+			writeDebugNote("anthropic.log", fmt.Sprintf("anthropic status=%d detail=%s\n", resp.StatusCode, message))
+			// 401 is not retryable. It was, until the recovery above existed,
+			// which made it the worst case in the set: a credential that
+			// cannot be renewed was re-sent three times with backoff before
+			// reporting the same failure. The Responses transport has always
+			// excluded it for the same reason.
+			return &ProviderError{
+				Status:    resp.StatusCode,
 				Body:      message,
-				Retryable: response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500,
+				Retryable: resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500,
 			}
-			lastErr = perr
-			if perr.Retryable && attempt < attempts {
-				if !sleepContext(ctx, backoff(attempt)) {
-					return err
-				}
-				continue
+		},
+		on401Refresh: func(ctx context.Context) bool {
+			if forced || refresher == nil {
+				return false
 			}
-			return perr
-		}
-		// This transport has always replayed a stream error, partial output or
-		// not, so the caller has to be told to throw away what the failed
-		// attempt streamed before the replay lands on top of it.
-		emitted := false
-		tracked := func(delta ProviderResponse) {
-			emitted = true
-			if onDelta != nil {
-				onDelta(delta)
+			forced = true
+			if refreshed, rerr := refresher.RefreshToken(ctx); rerr == nil && refreshed != "" {
+				token = refreshed
+				return true
 			}
-		}
-		streamErr := c.readAnthropicStream(response.Body, tracked)
-		response.Body.Close()
-		if streamErr != nil {
-			lastErr = streamErr
-			if ctx.Err() != nil {
-				return streamErr
-			}
-			if attempt < attempts {
-				if emitted && c.cfg.OnStreamRestart != nil {
-					c.cfg.OnStreamRestart()
-				}
-				if !sleepContext(ctx, backoff(attempt)) {
-					return streamErr
-				}
-				continue
-			}
-			return streamErr
-		}
-		return nil
-	}
-	return lastErr
+			return false
+		},
+		backoffFor: backoff,
+		policy:     streamErrAlways,
+	})
 }
 
 // anthropicEffort maps our reasoning level onto the Messages API vocabulary.

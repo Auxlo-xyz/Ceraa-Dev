@@ -1309,8 +1309,6 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 	c.lastPrefixFP = Fingerprint(encoded)
 	c.prefixMu.Unlock()
 
-	var lastErr error
-	recoveries := 0
 	// The reasoning echo repair is once per request: a model that wants it will
 	// accept the placeholder, and a model that does not is not asked twice.
 	echoRetried := false
@@ -1350,155 +1348,101 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		encoded = reencoded
 		return true
 	}
-	// attempts tracks completed provider round trips, including the one in flight
-	// when the loop exits, so the reported count is the number actually made.
-	attempts := 0
-	for attempt := 0; attempt <= c.cfg.MaxRetries; attempt++ {
-		attempts = attempt + 1
-		hreq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(encoded))
-		if err != nil {
-			return err
-		}
-		hreq.Header.Set("Content-Type", "application/json")
-		hreq.Header.Set("Accept", "text/event-stream")
-		if sessionID != "" {
-			hreq.Header.Set("x-session-id", sessionID)
-		}
-		for key, value := range c.cfg.ExtraHeaders {
-			hreq.Header.Set(key, value)
-		}
-		if c.cfg.ExtraHeadersFunc != nil {
-			// Evaluated per request so correlation ids are never reused.
-			//
-			// The session handed over is req.SessionID rather than the sessionID
-			// local above: that one is the prompt-cache session, which is empty
-			// for every provider that is not OpenRouter and whenever caching is
-			// off. Passing it through would hand a header builder an empty string
-			// for most installs.
-			headerSession := req.SessionID
-			if headerSession == "" {
-				headerSession = sessionID
+	return c.executeStreamWithRetry(ctx, streamRetryOpts{
+		send: func(ctx context.Context) (*http.Response, error) {
+			hreq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(encoded))
+			if err != nil {
+				return nil, err
 			}
-			for key, value := range c.cfg.ExtraHeadersFunc(headerSession) {
-				switch http.CanonicalHeaderKey(key) {
-				case "Content-Type", "Accept", "Authorization":
-					// The transport owns these. A provider extra naming one of
-					// them would replace the credential the config set above.
-					continue
-				}
+			hreq.Header.Set("Content-Type", "application/json")
+			hreq.Header.Set("Accept", "text/event-stream")
+			if sessionID != "" {
+				hreq.Header.Set("x-session-id", sessionID)
+			}
+			for key, value := range c.cfg.ExtraHeaders {
 				hreq.Header.Set(key, value)
 			}
-		}
-		if c.cfg.APIKey != "" {
-			hreq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-		}
-		resp, err := c.doRequest(hreq)
-		if err != nil {
-			lastErr = fmt.Errorf("request: %w", err)
-			if attempt < c.cfg.MaxRetries {
-				if !sleepContext(ctx, backoffScaled(attempt, c.cfg.RetryBackoff)) {
-					break
+			if c.cfg.ExtraHeadersFunc != nil {
+				// Evaluated per request so correlation ids are never reused.
+				//
+				// The session handed over is req.SessionID rather than the sessionID
+				// local above: that one is the prompt-cache session, which is empty
+				// for every provider that is not OpenRouter and whenever caching is
+				// off. Passing it through would hand a header builder an empty string
+				// for most installs.
+				headerSession := req.SessionID
+				if headerSession == "" {
+					headerSession = sessionID
 				}
-				continue
+				for key, value := range c.cfg.ExtraHeadersFunc(headerSession) {
+					switch http.CanonicalHeaderKey(key) {
+					case "Content-Type", "Accept", "Authorization":
+						// The transport owns these. A provider extra naming one of
+						// them would replace the credential the config set above.
+						continue
+					}
+					hreq.Header.Set(key, value)
+				}
 			}
-			break
-		}
-		if resp.StatusCode >= 300 {
-			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			if readErr != nil {
-				raw = []byte(readErr.Error())
+			if c.cfg.APIKey != "" {
+				hreq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 			}
-			providerErr := &ProviderError{Status: resp.StatusCode, Body: string(raw), Retryable: shouldRetry(resp), RetryAfter: retryAfter(resp.Header)}
-			lastErr = providerErr
+			return c.doRequest(hreq)
+		},
+		transportWrap: func(err error) error { return fmt.Errorf("request: %w", err) },
+		readStream: func(r io.Reader) (bool, error) {
+			return false, c.readStreamWithCompatibility(r, onDelta, compatibility)
+		},
+		repair: func(status int, raw []byte, streamErr error) repairResult {
+			if streamErr != nil {
+				if se, ok := streamErr.(*StreamError); ok && !se.Partial && stripImagesRetry(se.Error()) {
+					// A repair is not a failed attempt: the rebuilt request goes
+					// out on the same attempt slot, whatever the retry budget is.
+					return repairSameSlot
+				}
+				if se, ok := streamErr.(*StreamError); ok && !se.Partial && reasoningEchoError(se.Error()) && retryWithReasoningEcho() {
+					return repairSpend
+				}
+				return repairNone
+			}
 			// A 400 that names a missing reasoning_content is repaired rather
 			// than retried: the history is what is wrong, and resending the same
 			// body would be refused identically.
-			if providerErr.Status == 400 && reasoningEchoError(string(raw)) && retryWithReasoningEcho() {
-				continue
+			if status == 400 && reasoningEchoError(string(raw)) && retryWithReasoningEcho() {
+				return repairSpend
 			}
-			// A gate rejection (for example a hosted provider refusing a request
-			// with no live session) cannot be fixed by repeating the same call,
-			// but it can be fixed by repairing provider state and asking once
-			// more. Recovery is attempted before plain retries so a session can
-			// be re-admitted instead of burning the retry budget on a request
-			// that is certain to fail the same way.
-			if c.cfg.RecoverError != nil && recoveries < MaxRecoveries {
-				if retry, message := c.cfg.RecoverError(ctx, resp.StatusCode, raw); retry {
-					recoveries++
-					if message != "" {
-						providerErr.RecoverMessage = message
-					}
-					providerErr.Recovered = true
-					attempt-- // a recovery is not a failed attempt
-					continue
-				} else if message != "" {
-					providerErr.RecoverMessage = message
-				}
+			return repairNone
+		},
+		recover: func(ctx context.Context, status int, raw []byte) (bool, string) {
+			if c.cfg.RecoverError == nil {
+				return false, ""
 			}
-			if providerErr.Retryable && attempt < c.cfg.MaxRetries {
-				delay := providerErr.RetryAfter
-				if delay <= 0 {
-					delay = retryDelay(providerErr, attempt, c.cfg.RetryBackoff)
-				}
-				// Surface the wait: a gateway backoff runs to about a minute and
-				// silence that long is indistinguishable from a hang.
-				if c.cfg.OnRetry != nil {
-					c.cfg.OnRetry(providerErr, attempt+1, delay)
-				}
-				if !sleepContext(ctx, delay) {
-					break
-				}
-				continue
+			return c.cfg.RecoverError(ctx, status, raw)
+		},
+		backoffFor: func(attempt int) time.Duration { return backoffScaled(attempt, c.cfg.RetryBackoff) },
+		statusDelayFor: func(attempt int, perr *ProviderError) time.Duration {
+			if perr.RetryAfter > 0 {
+				return perr.RetryAfter
 			}
-			break
-		}
-		err = c.readStreamWithCompatibility(resp.Body, onDelta, compatibility)
-		_ = resp.Body.Close()
-		if streamErr, ok := err.(*StreamError); ok && !streamErr.Partial && stripImagesRetry(streamErr.Error()) {
-			// A repair is not a failed attempt: the rebuilt request goes out on
-			// the same attempt slot, whatever the retry budget is.
-			attempt--
-			continue
-		}
-		if streamErr, ok := err.(*StreamError); ok && !streamErr.Partial && reasoningEchoError(streamErr.Error()) && retryWithReasoningEcho() {
-			continue
-		}
-		if streamErr, ok := err.(*StreamError); ok && streamErr.Retryable && attempt < c.cfg.MaxRetries {
-			// Partial output is only resent when the connection is what broke.
-			// Any other retryable failure with content already delivered would
-			// repeat an answer the caller is holding, so it is returned as it
-			// stands; a drop leaves a fragment nobody can use, and asking again
-			// is the only route to the answer.
-			if streamErr.Partial && !midStreamDrop(streamErr.Err) {
-				return err
+			return retryDelay(perr, attempt, c.cfg.RetryBackoff)
+		},
+		policy: streamErrShared,
+		wrapError: func(lastErr error, attempts int) error {
+			// The attempt count belongs in the message. Returning a terminal
+			// ProviderError bare made a request that failed on attempt 1 look
+			// identical to one that was retried three times and still failed,
+			// which is exactly the ambiguity that made a retried 502 look
+			// unretried in a session log. attempts counts the initial call plus
+			// every retry, so it is the number of provider round trips.
+			if providerErr, ok := lastErr.(*ProviderError); ok {
+				return fmt.Errorf("after %d attempt(s): %w", attempts, providerErr)
 			}
-			if streamErr.Partial && c.cfg.OnStreamRestart != nil {
-				c.cfg.OnStreamRestart()
+			if lastErr == nil {
+				lastErr = fmt.Errorf("provider request failed")
 			}
-			delay := retryDelay(streamErr, attempt, c.cfg.RetryBackoff)
-			if c.cfg.OnRetry != nil {
-				c.cfg.OnRetry(streamErr, attempt+1, delay)
-			}
-			if !sleepContext(ctx, delay) {
-				break
-			}
-			continue
-		}
-		return err
-	}
-	// The attempt count belongs in the message. Returning a terminal ProviderError
-	// bare made a request that failed on attempt 1 look identical to one that was
-	// retried three times and still failed, which is exactly the ambiguity that
-	// made a retried 502 look unretried in a session log. attempts counts the
-	// initial call plus every retry, so it is the number of provider round trips.
-	if providerErr, ok := lastErr.(*ProviderError); ok {
-		return fmt.Errorf("after %d attempt(s): %w", attempts, providerErr)
-	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("provider request failed")
-	}
-	return fmt.Errorf("after %d retries: %w", c.cfg.MaxRetries, lastErr)
+			return fmt.Errorf("after %d attempt(s): %w", attempts, lastErr)
+		},
+	})
 }
 
 type accumulatedToolCall struct {
