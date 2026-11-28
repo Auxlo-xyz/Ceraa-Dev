@@ -29,6 +29,11 @@ type mcpTool struct {
 	schema      map[string]any
 	client      *mcp.Client
 	deferred    bool
+	// operatorHosts lets the coordinator's operator_hosts key through to this
+	// child. Default false: it is user-derived conversation content, and a
+	// third-party server has no contract to receive it. An entry that
+	// documents the key (the anomis gate) opts in via plugins.yaml.
+	operatorHosts bool
 }
 
 // call is the name the protocol call carries: the child's own tool name.
@@ -63,10 +68,42 @@ func (t *mcpTool) TranslateResult(op operation.Operation) string {
 	return outputWithErrors(op)
 }
 
-// RunContext forwards the call over the protocol. The coordinator injects its
-// bookkeeping keys (goal_dir, session_id and friends) into spec.Args, and
-// they ride along untouched: the child's own gate reads operator_hosts the
-// same way the retired inbuilt set did, and it ignores the rest.
+// coordinatorKeys are the bookkeeping keys the coordinator injects into every
+// spec.Args after Translate (runner.go). Native tools read them; a child
+// server never declared them, and a strict one answers tools/call with
+// HTTP 400 when they arrive (context7 was the first seen), so they are
+// filtered at this boundary instead of forwarded.
+var coordinatorKeys = map[string]bool{
+	"goal_dir":    true,
+	"workdir":     true,
+	"session_id":  true,
+	"request_id":  true,
+	"archive_dir": true,
+}
+
+// forwardedArgs keeps the model's own arguments and strips the coordinator's
+// injected bookkeeping keys. operator_hosts is the one injected key a child
+// may receive, and only when the entry opted in: the anomis gate reads it,
+// and it must not leak to third parties.
+func (t *mcpTool) forwardedArgs(args map[string]any) map[string]any {
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		switch {
+		case k == "operator_hosts":
+			if t.operatorHosts {
+				out[k] = v
+			}
+		case coordinatorKeys[k]:
+			// coordinator bookkeeping: never forwarded to a child
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// RunContext forwards the call over the protocol, minus the coordinator's
+// bookkeeping keys (forwardedArgs above).
 func (t *mcpTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
-	return t.client.Call(ctx, t.call(), spec.Args)
+	return t.client.Call(ctx, t.call(), t.forwardedArgs(spec.Args))
 }

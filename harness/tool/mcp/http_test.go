@@ -131,3 +131,53 @@ func TestHTTPEndpointWantsAuth(t *testing.T) {
 		t.Fatalf("error: %v", err)
 	}
 }
+
+// TestHTTPNilParamsOmitted: a tools/list request carries no params key at
+// all (strict remote servers answer "params":null with HTTP 400; context7
+// was the first seen), while a call that has arguments still carries them.
+func TestHTTPNilParamsOmitted(t *testing.T) {
+	var mu sync.Mutex
+	bodies := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		bodies[req.Method] = string(raw)
+		mu.Unlock()
+		w.Header().Set("MCP-Session-Id", "sess-1")
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"echo","inputSchema":{"type":"object"}}]}}`))
+		case "tools/call":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := NewHTTP(srv.URL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.Call(ctx, "echo", map[string]any{"a": 1}); err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Contains(bodies["tools/list"], "params") {
+		t.Errorf("tools/list carried a params key: %s", bodies["tools/list"])
+	}
+	if !strings.Contains(bodies["tools/call"], `"arguments":{"a":1}`) || !strings.Contains(bodies["tools/call"], `"params":`) {
+		t.Errorf("tools/call lost its arguments: %s", bodies["tools/call"])
+	}
+}
