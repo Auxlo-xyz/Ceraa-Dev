@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"ceraa/harness/compaction"
 	"ceraa/harness/coordinator"
@@ -155,31 +154,23 @@ type agentRunDeps struct {
 }
 
 // agentRunnerConfig builds the RunnerConfig for one CLI run.
+// agentRunnerConfig builds the RunnerConfig for one CLI run.
 func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
-	return coordinator.RunnerConfig{
+	// The CLI runs in the process working directory: no WorkDir is set, so
+	// the runner resolves relative paths against it, and the instruction
+	// store has to resolve against the same place or a project's AGENTS.md
+	// is read from somewhere the commands do not run.
+	return BuildSessionRunner(SessionRunnerDeps{
 		SessionID:           "cli",
-		SystemPrompt:        prompt.System,
+		Cfg:                 d.cfg,
+		Provider:            d.provider,
 		Model:               d.modelConfig,
 		ResolveModel:        d.resolveModel,
-		ContextLimit:        d.provider.ContextLimit,
-		MaxOutputTokens:     d.provider.MaxOutputTokens,
-		ToolOutputDir:       d.cfg.ToolOutputDir,
-		MaxToolResultChars:  d.cfg.MaxToolResultChars,
-		MaxConcurrentTools:  d.cfg.MaxConcurrentTools,
-		GoalDir:             d.cfg.SessionFile,
-		ModelCatalogURL:     d.cfg.ModelCatalogURL,
-		ModelCatalogCache:   d.cfg.ModelCatalogCache,
-		ModelCatalogRefresh: time.Duration(d.cfg.ModelCatalogRefreshHours) * time.Hour,
-		// The CLI runs in the process working directory: this config sets no
-		// WorkDir, so the runner resolves relative paths against it, and the
-		// instruction store has to resolve against the same place or a project's
-		// AGENTS.md is read from somewhere the commands do not run.
-		InstructionRules: internal.InstructionRules(".", d.instructionProposer),
-		EvaluationStore:  d.evaluationStore,
-		Reasoning:        llm.ReasonLevel(strings.TrimSpace(d.provider.Reasoning)),
-		ReasoningEfforts: d.provider.ReasoningEfforts,
-		ReasoningDefault: d.provider.ReasoningDefault,
-		Compactor:        d.compactor,
+		Reasoning:           llm.ReasonLevel(strings.TrimSpace(d.provider.Reasoning)),
+		InstructionRoot:     ".",
+		InstructionProposer: d.instructionProposer,
+		EvaluationStore:     d.evaluationStore,
+		Compactor:           d.compactor,
 		Callbacks: coordinator.Callbacks{
 			OnContent: func(content string) { fmt.Print(content) },
 			OnToolStart: func(_, name string, _ map[string]any) {
@@ -190,7 +181,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			},
 			OnCompactionStart: func() { fmt.Println("⚡ Compacting context...") },
 		},
-	}
+	})
 }
 
 // agentRunID is the run identifier sent to a provider that correlates on it.
