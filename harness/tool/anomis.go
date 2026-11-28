@@ -15,7 +15,6 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -134,14 +133,7 @@ func (t *mcpTool) Translate(args map[string]any) (operation.Spec, error) {
 }
 
 func (t *mcpTool) TranslateResult(op operation.Operation) string {
-	var parts []string
-	if op.Output != "" {
-		parts = append(parts, op.Output)
-	}
-	if op.Error != "" {
-		parts = append(parts, "Error: "+op.Error)
-	}
-	return strings.Join(parts, "\n")
+	return outputWithErrors(op)
 }
 
 // RunContext forwards the call over the protocol. The coordinator injects its

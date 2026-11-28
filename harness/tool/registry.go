@@ -160,6 +160,12 @@ func (b *BashTool) Translate(args map[string]any) (operation.Spec, error) {
 	}, nil
 }
 func (b *BashTool) TranslateResult(op operation.Operation) string {
+	return outputWithErrors(op)
+}
+
+// outputWithErrors joins a tool's output and error into one string, the
+// shape every tool that keeps both fields returns.
+func outputWithErrors(op operation.Operation) string {
 	var parts []string
 	if op.Output != "" {
 		parts = append(parts, op.Output)
@@ -586,18 +592,10 @@ func ResolvePathFrom(base, p string) (string, error) {
 	return filepath.Join(root, p), nil
 }
 
-// sanitizedEnv drops GODEBUG from the inherited environment: a bot running
-// under GODEBUG=gctrace=1 must not pass that into child shells, where every
-// Go binary they launch then prints gc traces into tool output.
+// sanitizedEnv drops GODEBUG from the inherited environment, via the shared
+// envs helper.
 func sanitizedEnv() []string {
-	env := os.Environ()
-	kept := env[:0]
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, "GODEBUG=") {
-			kept = append(kept, kv)
-		}
-	}
-	return kept
+	return envs.Sanitized()
 }
 
 // RunBash executes a command for fallback cases.

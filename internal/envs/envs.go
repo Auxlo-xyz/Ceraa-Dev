@@ -5,7 +5,10 @@
 // and a per-call read costs nothing next to the network call it configures.
 package envs
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 // Prefix is the variable prefix for every Ceraa setting.
 const Prefix = "CERAA_"
@@ -31,4 +34,21 @@ func GetWith(names ...string) string {
 // Set writes a Ceraa setting.
 func Set(name, value string) error {
 	return os.Setenv(Prefix+name, value)
+}
+
+// Sanitized returns the process environment with GODEBUG dropped. The bot
+// itself may run under GODEBUG=gctrace=1 for memory diagnostics; a child
+// shell that inherits it makes every Go binary it launches print gc traces
+// into tool output, which once buried real payloads under ten truncated
+// 8 kb results in a row. One diagnostic var in the parent is not worth
+// that in children.
+func Sanitized() []string {
+	env := os.Environ()
+	kept := env[:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "GODEBUG=") {
+			kept = append(kept, kv)
+		}
+	}
+	return kept
 }

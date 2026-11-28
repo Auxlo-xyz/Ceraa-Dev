@@ -21,6 +21,7 @@ import (
 	"ceraa/internal/atomicfile"
 	"ceraa/internal/logger"
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/textutil"
 	"encoding/binary"
 )
 
@@ -324,11 +325,7 @@ func (s *Session) DisplayTitle() string {
 
 func truncateTitle(value string) string {
 	value = strings.Join(strings.Fields(value), " ")
-	runes := []rune(value)
-	if len(runes) > 56 {
-		return string(runes[:53]) + "..."
-	}
-	return value
+	return textutil.TruncateRunes(value, 56, "...")
 }
 
 func (s *Store) Delete(id string) error {

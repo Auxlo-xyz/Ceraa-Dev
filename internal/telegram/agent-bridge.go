@@ -24,6 +24,7 @@ import (
 	"ceraa/harness/permission"
 
 	"ceraa/harness/question"
+	"ceraa/harness/redact"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
@@ -32,17 +33,13 @@ import (
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
 	"ceraa/internal/prompt"
-	"ceraa/internal/secret"
 	"ceraa/internal/providerresolve"
+	"ceraa/internal/secret"
 	"ceraa/internal/subagent"
 )
 
 func credentialDebugTag(value string) string {
-	if value == "" {
-		return "empty"
-	}
-	sum := sha256.Sum256([]byte(value))
-	return fmt.Sprintf("len=%d sha256=%s", len([]rune(value)), hex.EncodeToString(sum[:4]))
+	return redact.Tag(value)
 }
 
 // cacheWarmers keeps one keepalive warmer per session, so a conversation's
@@ -198,147 +195,147 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		},
 	})
 	rc.Callbacks = coordinator.Callbacks{
-			OnRunStarted:  d.onRunStarted,
-			OnRunFinished: d.onRunFinished,
-			// Structured events go on the bus for every surface, not just the
-			// one that asked for this run. A subscriber that has no renderer of
-			// its own still has to be able to watch, which is what the Mini App
-			// does; it gets a delta and a call id rather than a line that was
-			// already flattened into a sentence.
-			OnContent: func(content string) {
-				event.Default.Publish(event.Event{Type: event.TypeContent, SessionID: d.sessionID, Data: map[string]any{"delta": content}})
-				if d.onContent != nil {
-					d.onContent(content)
+		OnRunStarted:  d.onRunStarted,
+		OnRunFinished: d.onRunFinished,
+		// Structured events go on the bus for every surface, not just the
+		// one that asked for this run. A subscriber that has no renderer of
+		// its own still has to be able to watch, which is what the Mini App
+		// does; it gets a delta and a call id rather than a line that was
+		// already flattened into a sentence.
+		OnContent: func(content string) {
+			event.Default.Publish(event.Event{Type: event.TypeContent, SessionID: d.sessionID, Data: map[string]any{"delta": content}})
+			if d.onContent != nil {
+				d.onContent(content)
+			}
+		},
+		OnReasoning: func(reasoning string) {
+			event.Default.Publish(event.Event{Type: event.TypeThinking, SessionID: d.sessionID, Data: map[string]any{"delta": reasoning}})
+			if d.onReasoning != nil {
+				d.onReasoning(reasoning)
+			}
+		},
+		OnStepReasoningOnly: func() {
+			if d.onStepReasoningOnly != nil {
+				d.onStepReasoningOnly()
+			}
+		},
+		OnStreamRestart: func() {
+			// The preview is emptied before OnRetry announces the wait, so
+			// the fragment the dropped connection left behind is gone rather
+			// than sitting on screen until the resend overwrites it.
+			if d.onStreamRestart != nil {
+				d.onStreamRestart()
+			}
+		},
+		OnSteerPrompt: func(text string) {
+			// The bus carries the full text for surfaces that render
+			// structured events; the chat line stays a summary, because a
+			// pasted paragraph would flood the thread it was injected into.
+			event.Default.Publish(event.Event{Type: event.TypeSteer, SessionID: d.sessionID, Data: map[string]any{"text": text}})
+			if d.onTool != nil {
+				d.onTool("steer", "\U0001F4E8 "+steerLabel(text))
+			}
+		},
+		OnToolStart: func(callID, name string, args map[string]any) {
+			event.Default.Publish(event.Event{Type: event.TypeToolStart, SessionID: d.sessionID, Data: map[string]any{"call_id": callID, "tool": name, "args": args}})
+			if d.onTool != nil {
+				// The tool name is carried ahead of the label so the line can
+				// read "💻 bash <command>" rather than the harness's sentence
+				// about the call. parseToolActivity splits the two back apart.
+				d.onTool(callID, "🔄 "+toolNameToken(name)+toolDisplayName(name)+toolArgsSummary(name, args))
+			}
+		},
+		OnToolDone: func(callID, name string, result operation.ResultEvent) {
+			status := "✅"
+			label := toolDisplayName(name)
+			if result.Status != operation.StatusCompleted {
+				status = "⚠️"
+			}
+			event.Default.Publish(event.Event{Type: event.TypeToolEnd, SessionID: d.sessionID, Data: map[string]any{
+				"call_id": callID, "tool": name, "label": label,
+				"status": string(result.Status), "outcome": toolResultLabel(result),
+			}})
+			if d.onTool != nil {
+				// The counts ride at the end of the line and are pulled off by
+				// parseToolActivity. They go here rather than into the label
+				// because the rendered word is the tool name, so a label
+				// suffix would be parsed and then never shown.
+				counts := ""
+				if delta := formatLineDelta(result); delta != "" {
+					counts = " " + lineDeltaTokenPrefix + " " + delta
 				}
-			},
-			OnReasoning: func(reasoning string) {
-				event.Default.Publish(event.Event{Type: event.TypeThinking, SessionID: d.sessionID, Data: map[string]any{"delta": reasoning}})
-				if d.onReasoning != nil {
-					d.onReasoning(reasoning)
+				d.onTool(callID, fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts))
+			}
+		},
+		OnRetry: func(err error, attempt int, delay time.Duration) {
+			if d.onTool == nil {
+				return
+			}
+			// Shown rather than logged, because a gateway backoff can be a
+			// minute and the alternative is a silent wait.
+			d.onTool("retry", fmt.Sprintf("\u23f3 Upstream error, retrying (%d) in %s: %s",
+				attempt, delay.Round(time.Second), shortProviderError(err)))
+		},
+		OnCompactionStart: func() {
+			if d.onTool != nil {
+				d.onTool("compaction", "⚡ Compacting context...")
+			}
+		},
+		OnCompactionDone: func(ok bool, err error) {
+			// The chat message is transient; the log is what survives to be
+			// grepped when a morning of compaction loops needs explaining.
+			// A failed fold used to leave nothing here at all.
+			if !ok {
+				why := "unknown"
+				if d.compactor != nil {
+					why = string(d.compactor.LastOutcome)
 				}
-			},
-			OnStepReasoningOnly: func() {
-				if d.onStepReasoningOnly != nil {
-					d.onStepReasoningOnly()
+				if err != nil {
+					logger.Error("compaction failed (" + why + "): " + err.Error())
+				} else {
+					logger.Warn("compaction made no changes (" + why + ")")
 				}
-			},
-			OnStreamRestart: func() {
-				// The preview is emptied before OnRetry announces the wait, so
-				// the fragment the dropped connection left behind is gone rather
-				// than sitting on screen until the resend overwrites it.
-				if d.onStreamRestart != nil {
-					d.onStreamRestart()
+			}
+			if d.onTool == nil {
+				return
+			}
+			switch {
+			case ok:
+				d.onTool("compaction", "✅ Compaction completed")
+			case err != nil:
+				// The detail matters: "skipped" without it sent me looking
+				// for a cooldown when the fold had failed for want of a
+				// summary.
+				d.onTool("compaction", "⚠️ Compaction failed: "+err.Error())
+			default:
+				// ok=false with no error is a real outcome, four of them,
+				// and this branch used to be absent, so the chat was left
+				// showing a spinner that resolved into silence.
+				// "unknown" covers a caller that wired no compactor,
+				// which is the only way the outcome cannot be read.
+				outcome := "unknown"
+				if d.compactor != nil {
+					outcome = string(d.compactor.LastOutcome)
 				}
-			},
-			OnSteerPrompt: func(text string) {
-				// The bus carries the full text for surfaces that render
-				// structured events; the chat line stays a summary, because a
-				// pasted paragraph would flood the thread it was injected into.
-				event.Default.Publish(event.Event{Type: event.TypeSteer, SessionID: d.sessionID, Data: map[string]any{"text": text}})
-				if d.onTool != nil {
-					d.onTool("steer", "\U0001F4E8 "+steerLabel(text))
-				}
-			},
-			OnToolStart: func(callID, name string, args map[string]any) {
-				event.Default.Publish(event.Event{Type: event.TypeToolStart, SessionID: d.sessionID, Data: map[string]any{"call_id": callID, "tool": name, "args": args}})
-				if d.onTool != nil {
-					// The tool name is carried ahead of the label so the line can
-					// read "💻 bash <command>" rather than the harness's sentence
-					// about the call. parseToolActivity splits the two back apart.
-					d.onTool(callID, "🔄 "+toolNameToken(name)+toolDisplayName(name)+toolArgsSummary(name, args))
-				}
-			},
-			OnToolDone: func(callID, name string, result operation.ResultEvent) {
-				status := "✅"
-				label := toolDisplayName(name)
-				if result.Status != operation.StatusCompleted {
-					status = "⚠️"
-				}
-				event.Default.Publish(event.Event{Type: event.TypeToolEnd, SessionID: d.sessionID, Data: map[string]any{
-					"call_id": callID, "tool": name, "label": label,
-					"status": string(result.Status), "outcome": toolResultLabel(result),
-				}})
-				if d.onTool != nil {
-					// The counts ride at the end of the line and are pulled off by
-					// parseToolActivity. They go here rather than into the label
-					// because the rendered word is the tool name, so a label
-					// suffix would be parsed and then never shown.
-					counts := ""
-					if delta := formatLineDelta(result); delta != "" {
-						counts = " " + lineDeltaTokenPrefix + " " + delta
-					}
-					d.onTool(callID, fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts))
-				}
-			},
-			OnRetry: func(err error, attempt int, delay time.Duration) {
-				if d.onTool == nil {
-					return
-				}
-				// Shown rather than logged, because a gateway backoff can be a
-				// minute and the alternative is a silent wait.
-				d.onTool("retry", fmt.Sprintf("\u23f3 Upstream error, retrying (%d) in %s: %s",
-					attempt, delay.Round(time.Second), shortProviderError(err)))
-			},
-			OnCompactionStart: func() {
-				if d.onTool != nil {
-					d.onTool("compaction", "⚡ Compacting context...")
-				}
-			},
-			OnCompactionDone: func(ok bool, err error) {
-				// The chat message is transient; the log is what survives to be
-				// grepped when a morning of compaction loops needs explaining.
-				// A failed fold used to leave nothing here at all.
-				if !ok {
-					why := "unknown"
-					if d.compactor != nil {
-						why = string(d.compactor.LastOutcome)
-					}
-					if err != nil {
-						logger.Error("compaction failed (" + why + "): " + err.Error())
-					} else {
-						logger.Warn("compaction made no changes (" + why + ")")
-					}
-				}
-				if d.onTool == nil {
-					return
-				}
-				switch {
-				case ok:
-					d.onTool("compaction", "✅ Compaction completed")
-				case err != nil:
-					// The detail matters: "skipped" without it sent me looking
-					// for a cooldown when the fold had failed for want of a
-					// summary.
-					d.onTool("compaction", "⚠️ Compaction failed: "+err.Error())
-				default:
-					// ok=false with no error is a real outcome, four of them,
-					// and this branch used to be absent, so the chat was left
-					// showing a spinner that resolved into silence.
-					// "unknown" covers a caller that wired no compactor,
-					// which is the only way the outcome cannot be read.
-					outcome := "unknown"
-					if d.compactor != nil {
-						outcome = string(d.compactor.LastOutcome)
-					}
-					d.onTool("compaction", "⚠️ Compaction made no changes ("+outcome+")")
-				}
-			},
-			// Usage and cost still stay off the bus. That was written when the
-			// only production subscriber answered permission and question
-			// requests, so TypeTokens and TypeCost fired on every usage delta of
-			// every run into nobody; the subscriber changed, the noise did not.
-			// Both are per-run totals in the session record now, which is where
-			// the Mini App reads them from, so a live surface pays nothing to
-			// know what a run cost.
-			OnDone: func(answer string) {
-				if answer != "" {
-					event.Default.Publish(event.Event{Type: event.TypeComplete, SessionID: d.sessionID, Data: map[string]any{"text": answer}})
-				}
-				if d.onAnswer != nil && answer != "" {
-					d.onAnswer(answer)
-				}
-			},
-		}
+				d.onTool("compaction", "⚠️ Compaction made no changes ("+outcome+")")
+			}
+		},
+		// Usage and cost still stay off the bus. That was written when the
+		// only production subscriber answered permission and question
+		// requests, so TypeTokens and TypeCost fired on every usage delta of
+		// every run into nobody; the subscriber changed, the noise did not.
+		// Both are per-run totals in the session record now, which is where
+		// the Mini App reads them from, so a live surface pays nothing to
+		// know what a run cost.
+		OnDone: func(answer string) {
+			if answer != "" {
+				event.Default.Publish(event.Event{Type: event.TypeComplete, SessionID: d.sessionID, Data: map[string]any{"text": answer}})
+			}
+			if d.onAnswer != nil && answer != "" {
+				d.onAnswer(answer)
+			}
+		},
+	}
 	return rc
 }
 
