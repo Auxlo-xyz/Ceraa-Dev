@@ -1,11 +1,12 @@
 package telegram
 
 import (
+	"ceraa/internal/httppool"
+
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"sync"
 	"time"
 )
@@ -153,4 +154,4 @@ func postChatAction(token string, chatID int64, action string) error {
 
 // typingClient has a short timeout because the refresh loop must not outlive the
 // run it is reporting on.
-var typingClient = &http.Client{Timeout: 10 * time.Second}
+var typingClient = httppool.With(10 * time.Second)

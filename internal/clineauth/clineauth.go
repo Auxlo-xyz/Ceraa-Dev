@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/secret"
 )
@@ -122,7 +123,7 @@ type Store struct {
 
 // NewStore returns a Store with production defaults.
 func NewStore() *Store {
-	return &Store{HTTPClient: &http.Client{Timeout: 20 * time.Second}, RefreshSkew: 2 * time.Minute}
+	return &Store{HTTPClient: httppool.With(20 * time.Second), RefreshSkew: 2 * time.Minute}
 }
 
 // SignedIn reports whether a usable credential is stored.
@@ -256,7 +257,7 @@ func (l *Login) clientOrDefault() *http.Client {
 	if l.client != nil {
 		return l.client
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return httppool.With(30 * time.Second)
 }
 
 // Manager exposes the underlying device-login manager.
@@ -356,7 +357,7 @@ func postAccountJSON(ctx context.Context, client *http.Client, endpoint string, 
 		return accountResponse{}, err
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = httppool.With(30 * time.Second)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -449,7 +450,7 @@ func FetchCatalog(ctx context.Context, client *http.Client) (Catalog, error) {
 // it at a stub rather than at the live gateway.
 func fetchCatalogFrom(ctx context.Context, client *http.Client, catalogURL string) (Catalog, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = httppool.With(20 * time.Second)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, catalogURL, nil)
 	if err != nil {
@@ -567,7 +568,7 @@ func storeClient(store *Store) *http.Client {
 	if store != nil && store.HTTPClient != nil {
 		return store.HTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return httppool.With(30 * time.Second)
 }
 
 func storeRegisterEndpoint(store *Store) string {

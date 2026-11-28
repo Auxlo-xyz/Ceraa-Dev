@@ -348,8 +348,18 @@ func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 // Transport returns an http.Transport whose dialer enforces the guard at
 // connect time. Redirects are not followed by anything that uses this, because
 // a 3xx is exactly how a hostile host tries to walk the request inward.
+var (
+	transportOnce   sync.Once
+	sharedTransport *http.Transport
+)
+
+// Transport returns one shared gated transport. Every caller used to clone
+// its own, each carrying a private connection pool and TLS session cache;
+// the wall is the same for all of them, so the transport is too.
 func Transport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = DialContext
-	return transport
+	transportOnce.Do(func() {
+		sharedTransport = http.DefaultTransport.(*http.Transport).Clone()
+		sharedTransport.DialContext = DialContext
+	})
+	return sharedTransport
 }

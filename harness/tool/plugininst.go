@@ -42,6 +42,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/operation"
 	"ceraa/harness/tool/mcp"
 	"ceraa/internal/build"
@@ -252,7 +253,7 @@ func probeMCPEndpoint(endpoint string) (bool, int) {
 	if err != nil {
 		return false, 0
 	}
-	probe := &http.Client{Timeout: 30 * time.Second}
+	probe := httppool.With(30 * time.Second)
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return false, 0
@@ -563,7 +564,7 @@ func executableScore(path string) int {
 // downloadToFile fetches url into target under a hard size cap, so a
 // discovered URL cannot fill the disk.
 func downloadToFile(url, target string, limit int64) error {
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := httppool.With(5 * time.Minute)
 	resp, err := client.Get(url)
 	if err != nil {
 		return err
@@ -774,7 +775,7 @@ var npmLookup = func(pkg, version string) (resolved, integrity string, err error
 }
 
 func fetchJSON(url string, out any) error {
-	client := &http.Client{Timeout: time.Minute}
+	client := httppool.With(time.Minute)
 	resp, err := client.Get(url)
 	if err != nil {
 		return err

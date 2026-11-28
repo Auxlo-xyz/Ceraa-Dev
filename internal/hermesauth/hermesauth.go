@@ -1,6 +1,8 @@
 package hermesauth
 
 import (
+	"ceraa/internal/httppool"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -139,7 +141,7 @@ func NewStore() *Store {
 			home = filepath.Join(userHome, ".hermes")
 		}
 	}
-	return &Store{Home: home, RefreshSkew: 2 * time.Minute, RefreshLimit: 90 * time.Second, HTTPClient: &http.Client{Timeout: 20 * time.Second}}
+	return &Store{Home: home, RefreshSkew: 2 * time.Minute, RefreshLimit: 90 * time.Second, HTTPClient: httppool.With(20 * time.Second)}
 }
 
 func (s *Store) AuthPath() string {

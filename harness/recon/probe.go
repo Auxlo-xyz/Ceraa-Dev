@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/harness/netguard"
 	"ceraa/harness/oast"
 	"ceraa/harness/operator"
@@ -308,7 +309,7 @@ func execute(ctx context.Context, r Request, bodyCap int, keepBody bool) (Result
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 
-	client := &http.Client{}
+	client := httppool.Default()
 	if probeClient != nil {
 		client.Transport = probeClient.Transport
 		client.Timeout = probeClient.Timeout

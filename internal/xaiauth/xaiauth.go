@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/httppool"
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/secret"
 )
@@ -88,7 +89,7 @@ type Store struct {
 
 // NewStore returns a Store with production defaults.
 func NewStore() *Store {
-	return &Store{HTTPClient: &http.Client{Timeout: 20 * time.Second}, RefreshSkew: 2 * time.Minute}
+	return &Store{HTTPClient: httppool.With(20 * time.Second), RefreshSkew: 2 * time.Minute}
 }
 
 // SignedIn reports whether a usable credential is stored.
@@ -170,7 +171,7 @@ func Discover(ctx context.Context, client *http.Client) (Discovery, error) {
 // while nothing was actually exercised.
 func DiscoverFrom(ctx context.Context, discoveryURL string, client *http.Client) (Discovery, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = httppool.With(20 * time.Second)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
 	if err != nil {
