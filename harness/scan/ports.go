@@ -164,7 +164,7 @@ func ScanPortsDetailed(ctx context.Context, opts PortsOptions) (PortsResult, err
 		workers = hardPortConcurrency
 	}
 
-	state := &portState{max: len(ports)}
+	state := &portState{BoundedState: *recon.NewBoundedState(0), max: len(ports)}
 	queue := make(chan int)
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
@@ -181,10 +181,10 @@ func ScanPortsDetailed(ctx context.Context, opts PortsOptions) (PortsResult, err
 	}
 	for _, port := range ports {
 		if ctx.Err() != nil {
-			state.setStopped("context cancelled")
+			state.SetStopped("context cancelled")
 			break
 		}
-		if state.isStopped() {
+		if state.IsStopped() {
 			break
 		}
 		select {
@@ -199,13 +199,13 @@ func ScanPortsDetailed(ctx context.Context, opts PortsOptions) (PortsResult, err
 	sort.Slice(results, func(i, j int) bool { return results[i].Port < results[j].Port })
 	out := PortsResult{
 		Ports:     results,
-		Attempted: state.attempted(),
+		Attempted: state.RequestCount(),
 		Open:      state.count(PortOpen),
 		Closed:    state.count(PortClosed),
 		Filtered:  state.count(PortFiltered),
-		Refused:   state.refusedCount(),
-		Errors:    state.errorSnapshot(),
-		Stopped:   state.stoppedReason(),
+		Refused:   state.RefusedCount(),
+		Errors:    state.ErrorSnapshot(),
+		Stopped:   state.StoppedReason(),
 	}
 	out.Skipped = skipped + len(ports) - out.Attempted
 	return out, nil
@@ -290,35 +290,27 @@ func scanPortList(opts PortsOptions) ([]int, error) {
 
 // portState is the accumulator of a port scan.
 type portState struct {
-	mu       sync.Mutex
-	results  []PortResult
-	refused  int
-	errors   []string
-	stopped  string
-	max      int
-	attempts int
+	recon.BoundedState
+
+	mu      sync.Mutex
+	results []PortResult
+	max     int
 }
 
 // probe attempts one port and records its state.
 func (s *portState) probe(ctx context.Context, host string, port int, timeout int, dial DialFunc) {
 	if err := recon.Gate(hostPortURL(host, port)); err != nil {
-		s.mu.Lock()
-		s.refused++
-		s.addErrorLocked(fmt.Sprintf("%s:%d refused by scope: %v", host, port, err))
-		s.mu.Unlock()
+		s.RecordRefused()
+		s.AddError(fmt.Sprintf("%s:%d refused by scope: %v", host, port, err))
 		return
 	}
 	if err := recon.Take(1); err != nil {
-		s.setStopped(err.Error())
+		s.SetStopped(err.Error())
 		return
 	}
-	s.mu.Lock()
-	if s.attempts >= s.max {
-		s.mu.Unlock()
+	if !s.ReserveRequest(s.max) {
 		return
 	}
-	s.attempts++
-	s.mu.Unlock()
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	dialCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
@@ -330,8 +322,8 @@ func (s *portState) probe(ctx context.Context, host string, port int, timeout in
 		result.Error = clipDialError(err)
 		s.mu.Lock()
 		s.results = append(s.results, result)
-		s.addErrorLocked(fmt.Sprintf("%s: %s", addr, result.Error))
 		s.mu.Unlock()
+		s.AddError(fmt.Sprintf("%s: %s", addr, result.Error))
 		return
 	}
 	if conn != nil {
@@ -389,60 +381,12 @@ func clipDialError(err error) string {
 	return text
 }
 
-func (s *portState) addErrorLocked(message string) {
-	const maxErrors = 10
-	if len(s.errors) >= maxErrors {
-		return
-	}
-	s.errors = append(s.errors, message)
-}
-
 func (s *portState) resultsSnapshot() []PortResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]PortResult, len(s.results))
 	copy(out, s.results)
 	return out
-}
-
-func (s *portState) attempted() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.attempts
-}
-
-func (s *portState) refusedCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refused
-}
-
-func (s *portState) errorSnapshot() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, len(s.errors))
-	copy(out, s.errors)
-	return out
-}
-
-func (s *portState) setStopped(reason string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped == "" {
-		s.stopped = reason
-	}
-}
-
-func (s *portState) stoppedReason() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped
-}
-
-func (s *portState) isStopped() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped != ""
 }
 
 func (s *portState) count(state string) int {
