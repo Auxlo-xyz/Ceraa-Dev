@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"strings"
@@ -167,14 +166,14 @@ func WorkBuddyRequestHeaders(model, uid string) map[string]string {
 // X-Conversation-Message-ID stay fresh per request: they mark the request,
 // not the conversation.
 func WorkBuddyConversationHeaders(sessionID string) map[string]string {
-	conversation := workBuddyUUID()
+	conversation := newUUIDv4()
 	if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
 		conversation = workBuddyConversationID(trimmed)
 	}
 	return map[string]string{
 		"X-Conversation-ID":         conversation,
-		"X-Conversation-Request-ID": workBuddyUUID(),
-		"X-Conversation-Message-ID": workBuddyUUID(),
+		"X-Conversation-Request-ID": newUUIDv4(),
+		"X-Conversation-Message-ID": newUUIDv4(),
 	}
 }
 
@@ -189,14 +188,3 @@ func workBuddyConversationID(sessionID string) string {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// workBuddyUUID mints a v4 UUID. Fresh per request, same shape as the
-// transport-local id helpers.
-func workBuddyUUID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
-	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}

@@ -209,15 +209,33 @@ var OpenCodeModels = []string{
 	"jev-1.13",
 }
 
-// IsOpenCodeModel reports whether a model id is one the gateway is known to serve.
-func IsOpenCodeModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range OpenCodeModels {
-		if trimmed == known {
+// containsFold reports whether the id is in the list, case- and
+// whitespace-insensitive on both sides. One helper, so the eight Is*Model
+// predicates cannot drift into comparing differently.
+func containsFold(models []string, id string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(id))
+	for _, known := range models {
+		if trimmed == strings.ToLower(strings.TrimSpace(known)) {
 			return true
 		}
 	}
 	return false
+}
+
+// containsFoldID is containsFold for lists that carry more than the id.
+func containsFoldID[T any](models []T, id func(T) string, model string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(model))
+	for _, known := range models {
+		if trimmed == strings.ToLower(strings.TrimSpace(id(known))) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOpenCodeModel reports whether a model id is one the gateway is known to serve.
+func IsOpenCodeModel(model string) bool {
+	return containsFold(OpenCodeModels, model)
 }
 
 // OpenCodePublicBaseURL is the chat-completions root the OpenCode CLI itself
@@ -269,13 +287,7 @@ const DefaultOpenCodePublicModel = "glm-5.3-flash-free"
 // IsOpenCodePublicFreeModel reports whether a model id is one the public Zen
 // route is known to serve without a credential.
 func IsOpenCodePublicFreeModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range OpenCodePublicFreeModels {
-		if trimmed == known {
-			return true
-		}
-	}
-	return false
+	return containsFold(OpenCodePublicFreeModels, model)
 }
 
 // OpenCodeTrafficTools are the tool names Zen's free tier looks for in a
@@ -471,13 +483,7 @@ var HermesModels = []string{
 
 // IsHermesModel reports whether a model ID is known to work on the endpoint.
 func IsHermesModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range HermesModels {
-		if trimmed == known {
-			return true
-		}
-	}
-	return false
+	return containsFold(HermesModels, model)
 }
 
 // XAISubscription identifies an xAI/Grok subscription profile.
@@ -520,13 +526,10 @@ const XaiMaxOutputTokens = 64_000
 
 // IsXaiModel reports whether a model ID is one the xAI endpoint is known to serve.
 func IsXaiModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range XaiModels {
-		if trimmed == known.ID {
-			return true
-		}
-	}
-	return false
+	return containsFoldID(XaiModels, func(known struct {
+		ID            string
+		ContextWindow int
+	}) string { return known.ID }, model)
 }
 
 // XaiContextWindow returns a model's context window, or 0 when it is unknown.
@@ -681,13 +684,7 @@ var ClaudeModels = []string{
 // Same shape as IsDeepSeekModel so every activation path asks the question
 // the same way, rather than one path inheriting and another forcing.
 func IsClaudeModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range ClaudeModels {
-		if trimmed == strings.ToLower(known) {
-			return true
-		}
-	}
-	return false
+	return containsFold(ClaudeModels, model)
 }
 
 // ClaudeContextWindow returns a model's context window, or 0 when unknown.
@@ -701,26 +698,14 @@ func ClaudeContextWindow(model string) int {
 
 // IsMiniMaxModel reports whether a model id is one the subscription serves.
 func IsMiniMaxModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range MiniMaxModels {
-		if trimmed == strings.ToLower(known) {
-			return true
-		}
-	}
-	return false
+	return containsFold(MiniMaxModels, model)
 }
 
 // IsDeepSeekModel reports whether the account endpoint serves a model id.
 // Same shape as IsMiniMaxModel so every activation path asks the question
 // the same way, rather than one path inheriting and another forcing.
 func IsDeepSeekModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range DeepSeekModels {
-		if trimmed == strings.ToLower(known) {
-			return true
-		}
-	}
-	return false
+	return containsFold(DeepSeekModels, model)
 }
 
 // ClineSubscription identifies a Cline Account profile.
@@ -771,13 +756,10 @@ const DefaultClineModel = "cline-free/minimax-m3.1-flash"
 
 // IsClineModel reports whether a model id is one the gateway's free tier serves.
 func IsClineModel(model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range ClineModels {
-		if trimmed == strings.ToLower(known.ID) {
-			return true
-		}
-	}
-	return false
+	return containsFoldID(ClineModels, func(known struct {
+		ID   string
+		Name string
+	}) string { return known.ID }, model)
 }
 
 // SubscriptionModels returns the model ids a subscription provider is known to
