@@ -28,6 +28,7 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
 	"ceraa/internal"
+	"ceraa/internal/agent"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
 	"ceraa/internal/prompt"
@@ -169,30 +170,20 @@ type agentRunDeps struct {
 // Extracted whole from the run path so the memory wiring can be asserted on the
 // config a run actually receives rather than on a copy assembled in a test.
 func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
-	return coordinator.RunnerConfig{
+	rc := agent.BuildSessionRunner(agent.SessionRunnerDeps{
 		SessionID:           d.sessionID,
-		Reasoning:           d.reasoning,
-		PlanMode:            d.planMode,
-		ReasoningEfforts:    d.providerConfig.ReasoningEfforts,
-		ReasoningDefault:    d.providerConfig.ReasoningDefault,
-		SystemPrompt:        prompt.System,
+		Cfg:                 d.cfg,
+		Provider:            d.providerConfig,
 		Model:               d.modelConfig,
 		ResolveModel:        d.resolveModel,
-		ContextLimit:        d.providerConfig.ContextLimit,
-		MaxOutputTokens:     d.providerConfig.MaxOutputTokens,
+		Reasoning:           d.reasoning,
+		PlanMode:            d.planMode,
 		WorkDir:             d.projectRoot,
-		ToolOutputDir:       d.cfg.ToolOutputDir,
-		MaxToolResultChars:  d.cfg.MaxToolResultChars,
-		MaxConcurrentTools:  d.cfg.MaxConcurrentTools,
-		GoalDir:             d.cfg.SessionFile,
-		ModelCatalogURL:     d.cfg.ModelCatalogURL,
-		ModelCatalogCache:   d.cfg.ModelCatalogCache,
-		ModelCatalogRefresh: time.Duration(d.cfg.ModelCatalogRefreshHours) * time.Hour,
-
-		InstructionRules: internal.InstructionRules(d.projectRoot, d.instructionProposer),
-		EvaluationStore:  d.evaluationStore,
-		Compactor:        d.compactor,
-		ForcedCompaction: func() bool { return consumeForcedCompaction(d.sessionID) },
+		InstructionRoot:     d.projectRoot,
+		InstructionProposer: d.instructionProposer,
+		EvaluationStore:     d.evaluationStore,
+		Compactor:           d.compactor,
+		ForcedCompaction:    func() bool { return consumeForcedCompaction(d.sessionID) },
 		NeedsAuthorization: func(name string, args map[string]any) bool {
 			return needsPermission(name, fmt.Sprint(args))
 		},
@@ -205,7 +196,8 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			}
 			return decision == "allowOnce" || decision == "allowAlways", nil
 		},
-		Callbacks: coordinator.Callbacks{
+	})
+	rc.Callbacks = coordinator.Callbacks{
 			OnRunStarted:  d.onRunStarted,
 			OnRunFinished: d.onRunFinished,
 			// Structured events go on the bus for every surface, not just the
@@ -346,8 +338,8 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 					d.onAnswer(answer)
 				}
 			},
-		},
-	}
+		}
+	return rc
 }
 
 // steerLabel renders a steered prompt as the short line the chat sees. The
