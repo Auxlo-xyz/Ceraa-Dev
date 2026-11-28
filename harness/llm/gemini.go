@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"time"
 	"bufio"
 	"bytes"
 	"context"
@@ -741,92 +742,49 @@ func (c *StreamingClient) streamGemini(ctx context.Context, req StreamRequest, o
 			c.cfg.Model, thinking, includesThoughts(body), reasoningChars, thoughtTokens))
 	}
 
-	var lastErr error
-	// attempts tracks provider round trips, including the one in flight when the
-	// loop exits, so the reported count is the number actually made.
-	attempts := 0
-	for attempt := 0; attempt <= c.cfg.MaxRetries; attempt++ {
-		attempts = attempt + 1
-		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
-		if err != nil {
-			return err
-		}
-		hreq.Header.Set("Content-Type", "application/json")
-		hreq.Header.Set("Accept", "text/event-stream")
-		if c.cfg.APIKey != "" {
-			hreq.Header.Set("x-goog-api-key", c.cfg.APIKey)
-		}
-		for key, value := range c.cfg.ExtraHeaders {
-			hreq.Header.Set(key, value)
-		}
-		resp, err := c.doRequest(hreq)
-		if err != nil {
-			lastErr = fmt.Errorf("request: %w", err)
-			if attempt < c.cfg.MaxRetries {
-				if !sleepContext(ctx, backoffScaled(attempt, c.cfg.RetryBackoff)) {
-					break
-				}
-				continue
+	return c.executeStreamWithRetry(ctx, streamRetryOpts{
+		send: func(ctx context.Context) (*http.Response, error) {
+			hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
+			if err != nil {
+				return nil, err
 			}
-			break
-		}
-		if resp.StatusCode >= 300 {
-			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			if readErr != nil {
-				raw = []byte(readErr.Error())
+			hreq.Header.Set("Content-Type", "application/json")
+			hreq.Header.Set("Accept", "text/event-stream")
+			if c.cfg.APIKey != "" {
+				hreq.Header.Set("x-goog-api-key", c.cfg.APIKey)
 			}
-			providerErr := &ProviderError{Status: resp.StatusCode, Body: string(raw), Retryable: shouldRetry(resp), RetryAfter: retryAfter(resp.Header)}
-			lastErr = providerErr
-			if providerErr.Retryable && attempt < c.cfg.MaxRetries {
-				delay := providerErr.RetryAfter
-				if delay <= 0 {
-					delay = backoffScaled(attempt, c.cfg.RetryBackoff)
-				}
-				if !sleepContext(ctx, delay) {
-					break
-				}
-				continue
+			for key, value := range c.cfg.ExtraHeaders {
+				hreq.Header.Set(key, value)
 			}
-			break
-		}
-		err = c.readGeminiStream(resp.Body, tracked)
-		_ = resp.Body.Close()
-		if err == nil || !isStreamRetryable(err) {
-			finish()
-		}
-		if streamErr, ok := err.(*StreamError); ok && streamErr.Retryable && attempt < c.cfg.MaxRetries {
-			// Same rule as the OpenAI-compatible path: a fragment is resent
-			// only when the connection is what broke it, and the caller is told
-			// to start over first so the fragment is not shown twice.
-			if streamErr.Partial && !midStreamDrop(streamErr.Err) {
-				return err
+			return c.doRequest(hreq)
+		},
+		transportWrap: func(err error) error { return fmt.Errorf("request: %w", err) },
+		readStream: func(r io.Reader) (bool, error) {
+			err := c.readGeminiStream(r, tracked)
+			// The thoughts note is written once the stream is settled: it
+			// counts what came back, so it fires on success and on any
+			// failure that will not be replayed.
+			if err == nil || !isStreamRetryable(err) {
+				finish()
 			}
-			if streamErr.Partial && c.cfg.OnStreamRestart != nil {
-				c.cfg.OnStreamRestart()
+			return false, err
+		},
+		backoffFor: func(attempt int) time.Duration { return backoffScaled(attempt, c.cfg.RetryBackoff) },
+		policy:     streamErrShared,
+		wrapError: func(lastErr error, attempts int) error {
+			// Report the attempt count, as the chat-completions path does. See
+			// the note in client.go: a terminal ProviderError returned bare
+			// gave no way to tell a first-attempt failure from one that had
+			// been retried and still failed.
+			if providerErr, ok := lastErr.(*ProviderError); ok {
+				return fmt.Errorf("after %d attempt(s): %w", attempts, providerErr)
 			}
-			// Announced like every other wait: this transport used to go quiet
-			// here, and a silent backoff is indistinguishable from a hang.
-			if c.cfg.OnRetry != nil {
-				c.cfg.OnRetry(streamErr, attempt+1, backoffScaled(attempt, c.cfg.RetryBackoff))
+			if lastErr == nil {
+				lastErr = fmt.Errorf("gemini request failed")
 			}
-			if !sleepContext(ctx, backoffScaled(attempt, c.cfg.RetryBackoff)) {
-				break
-			}
-			continue
-		}
-		return err
-	}
-	// Report the attempt count, as the chat-completions path does. See the note in
-	// client.go: a terminal ProviderError returned bare gave no way to tell a
-	// first-attempt failure from one that had been retried and still failed.
-	if providerErr, ok := lastErr.(*ProviderError); ok {
-		return fmt.Errorf("after %d attempt(s): %w", attempts, providerErr)
-	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("gemini request failed")
-	}
-	return fmt.Errorf("after %d attempt(s): %w", attempts, lastErr)
+			return fmt.Errorf("after %d attempt(s): %w", attempts, lastErr)
+		},
+	})
 }
 
 // describeGeminiTurn renders a native request for the diagnostic log, naming
