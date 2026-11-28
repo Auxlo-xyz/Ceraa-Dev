@@ -408,12 +408,15 @@ func (c *Client) request(ctx context.Context, method string, params any) (json.R
 	c.nextID++
 	stdin := c.stdin
 	scanner := c.stdout
-	line, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
-	})
+	// A nil params marshals as JSON null, and servers built on the TypeScript
+	// SDK go quiet on it: tools/list with "params":null answered initialize
+	// then never answered, while the same request with no params field lists
+	// cleanly. Omit the key rather than send a null.
+	frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		frame["params"] = params
+	}
+	line, err := json.Marshal(frame)
 	if err == nil {
 		_, err = stdin.Write(append(line, '\n'))
 	}

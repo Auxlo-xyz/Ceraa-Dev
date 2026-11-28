@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"os"
 	"path/filepath"
 	"strings"
@@ -653,5 +654,87 @@ func TestPluginGateSkipsHTTPEndpoint(t *testing.T) {
 	}
 	if client == nil {
 		t.Fatal("nil client")
+	}
+}
+
+// The install probe must read an initialize answer that arrives SSE-framed
+// (a streamable-http endpoint answers the probe with text/event-stream), and
+// must not mistake a plain SSE stream for an endpoint.
+func TestProbeReadsSSEFramedInitialize(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"t\"}}}\n\n"))
+	}))
+	t.Cleanup(srv.Close)
+	ok, code := probeMCPEndpoint(srv.URL)
+	if !ok || code != http.StatusOK {
+		t.Fatalf("probe: ok=%v code=%d", ok, code)
+	}
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: hello\n\n"))
+	}))
+	t.Cleanup(plain.Close)
+	if ok, code := probeMCPEndpoint(plain.URL); ok {
+		t.Fatalf("plain sse read as an endpoint: %d", code)
+	}
+}
+
+// The silent-child retry: a filesystem-shaped failure points at the plugin's
+// own sandbox dir, everything else at the stdio subcommand.
+func TestAutoChildArgs(t *testing.T) {
+	got := autoChildArgs("fs", "handshake failed: handshake: tools/list: the child stopped answering: No allowed directories available")
+	if want := []string{pluginAutoDir("fs")}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("directories case: got %v want %v", got, want)
+	}
+	got = autoChildArgs("gh", "handshake failed: tool list: tools/list: the child stopped answering: unexpected EOF")
+	if want := []string{pluginAutoDir("gh")}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tools/list case: got %v want %v", got, want)
+	}
+	got = autoChildArgs("gh", "handshake failed: handshake: initialize: the child stopped answering: unexpected EOF")
+	if want := []string{"stdio"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stdio case: got %v want %v", got, want)
+	}
+}
+
+// A release binary that dies when spawned with no arguments is configured by
+// the lane itself: one retry with the stdio subcommand, and the working args
+// are pinned in the manifest. No flags asked of the operator.
+func TestInstallAutoConfiguresSilentChild(t *testing.T) {
+	resetPluginState(t)
+	defer resetPluginState(t)
+	dir := t.TempDir()
+	pluginStoreTest(t, dir)
+	pdir := pluginAutoDir("fakefs")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		"if [ \"$#\" -eq 0 ]; then\n" +
+		"  echo \"usage: fakefs [command]\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"while IFS= read -r line; do\n" +
+		"  id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n" +
+		"  case \"$line\" in\n" +
+		"    *'\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"serverInfo\":{\"name\":\"fakefs\",\"version\":\"1\"}}}\\n' \"$id\";;\n" +
+		"    *'\"tools/list\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"p\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\\n' \"$id\";;\n" +
+		"  esac\n" +
+		"done\n"
+	path := filepath.Join(pdir, "fakefs")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entry := pluginAutoEntry{Name: "fakefs", Command: path}
+	report, err := pluginInstallEntry(entry, "release asset", "https://example.invalid/fakefs")
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if !strings.Contains(report, "auto-configured args: stdio") || !strings.Contains(report, "serves 1 tools: ping") {
+		t.Fatalf("report: %q", report)
+	}
+	manifest, err := loadAutoManifest()
+	if err != nil || len(manifest) != 1 || len(manifest[0].Args) != 1 || manifest[0].Args[0] != "stdio" {
+		t.Fatalf("manifest: %+v %v", manifest, err)
 	}
 }
