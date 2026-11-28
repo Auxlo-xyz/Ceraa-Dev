@@ -60,6 +60,12 @@ type pluginEntry struct {
 	AuthSecret string            `yaml:"auth_secret"`
 	Enabled    *bool             `yaml:"enabled"`
 	Deferred   *bool             `yaml:"deferred"`
+	// OperatorHosts passes the coordinator's operator_hosts key (the hosts
+	// the human named, derived from the transcript) to this child's tools.
+	// Default off: it is user-derived content, and a third-party server has
+	// no contract to receive it. The anomis companion's gate reads the key,
+	// so its entry sets true.
+	OperatorHosts *bool `yaml:"operator_hosts"`
 }
 
 func (e pluginEntry) isEnabled() bool { return e.Enabled == nil || *e.Enabled }
@@ -71,6 +77,9 @@ func (e pluginEntry) isEnabled() bool { return e.Enabled == nil || *e.Enabled }
 // who wants a plugin's tools riding in the catalogue the old way marks the
 // entry `deferred: false`.
 func (e pluginEntry) isDeferred() bool { return e.Deferred == nil || *e.Deferred }
+
+// isOperatorHosts defaults false; see the field comment on pluginEntry.
+func (e pluginEntry) isOperatorHosts() bool { return e.OperatorHosts != nil && *e.OperatorHosts }
 
 // pluginNameRE keeps a plugin's name filesystem- and registry-safe: it
 // becomes both a key in the trust file and the prefix of every tool name the
@@ -334,12 +343,13 @@ func (c *pluginComp) load(dir string) []Tool {
 	tools := make([]Tool, 0, len(defs))
 	for _, d := range defs {
 		tools = append(tools, &mcpTool{
-			name:        c.entry.Name + "." + d.Name,
-			callName:    d.Name,
-			description: d.Description,
-			schema:      d.Schema,
-			client:      client,
-			deferred:    c.entry.isDeferred(),
+			name:          c.entry.Name + "." + d.Name,
+			callName:      d.Name,
+			description:   d.Description,
+			schema:        d.Schema,
+			client:        client,
+			deferred:      c.entry.isDeferred(),
+			operatorHosts: c.entry.isOperatorHosts(),
 		})
 	}
 	c.client = client

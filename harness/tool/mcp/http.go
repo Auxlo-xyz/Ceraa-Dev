@@ -20,8 +20,8 @@ import (
 	"strconv"
 	"strings"
 
-	"ceraa/internal/httppool"
 	"ceraa/internal/build"
+	"ceraa/internal/httppool"
 )
 
 // endpointAccept is what a request advertises: one JSON document or an event
@@ -83,9 +83,14 @@ func (c *Client) newEndpointRequest(ctx context.Context, body []byte) (*http.Req
 func (c *Client) httpRequest(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.nextID
 	c.nextID++
-	body, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": id, "method": method, "params": params,
-	})
+	// A nil params is omitted, not marshalled as null: strict remote servers
+	// (context7 was the first seen) answer tools/list with HTTP 400 when a
+	// "params":null rides along, the same rule the stdio path already keeps.
+	reqBody := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		reqBody["params"] = params
+	}
+	body, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, err
 	}
