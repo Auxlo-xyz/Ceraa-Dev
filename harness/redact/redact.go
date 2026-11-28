@@ -6,6 +6,7 @@ package redact
 import (
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -80,82 +81,152 @@ func scrubLiterals(text string) string {
 	}
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
 	for _, value := range values {
-		text = strings.ReplaceAll(text, value, mask(value))
+		text = strings.ReplaceAll(text, value, Mask(value))
 	}
 	return text
 }
 
 const redactionMarker = "«redacted"
 
-// patterns of credential-shaped values. High precision: only matches known
-// credential formats to avoid rewriting real code in transcripts.
-var prefixes = []*regexp.Regexp{
+// Pattern is one credential shape in the shared table. Name identifies the
+// shape in findings and decisions; RE matches it; SecretGroup is the capture
+// group holding the credential itself, zero being the whole match. The table
+// is written once, here, and every scanner and redactor reads it, so they
+// cannot disagree about what a credential looks like.
+type Pattern struct {
+	Name        string
+	RE          *regexp.Regexp
+	SecretGroup int
+	// noMarkerRecheck marks the shapes whose whole-match mask skips text an
+	// earlier pass already masked: a marker inside a longer candidate must
+	// not be masked a second time.
+	noMarkerRecheck bool
+}
+
+// defaultPatterns is the shared credential table, built once at startup.
+// High precision by design: only known credential formats, so scrubbing
+// never rewrites real code in transcripts. Order matters: FindFirst answers
+// in table order, and SecretsInText applies the shapes in this order.
+var defaultPatterns = []Pattern{
 	// Stripe-like, Anthropic, OpenAI
-	regexp.MustCompile(`\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}`),
+	{Name: "provider api key", RE: regexp.MustCompile(`\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}`), noMarkerRecheck: true},
 	// xAI (Grok)
-	regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`),
+	{Name: "xai api key", RE: regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`), noMarkerRecheck: true},
 	// Groq
-	regexp.MustCompile(`\bgsk_[A-Za-z0-9]{40,}`),
+	{Name: "groq api key", RE: regexp.MustCompile(`\bgsk_[A-Za-z0-9]{40,}`), noMarkerRecheck: true},
 	// HuggingFace
-	regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`),
+	{Name: "huggingface token", RE: regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`), noMarkerRecheck: true},
 	// GitHub tokens
-	regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`),
+	{Name: "github token", RE: regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}`), noMarkerRecheck: true},
+	{Name: "github fine grained token", RE: regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`), noMarkerRecheck: true},
 	// Slack
-	regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{20,}`),
+	{Name: "slack token", RE: regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{20,}`), noMarkerRecheck: true},
 	// AWS Access Key ID
-	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+	{Name: "aws access key id", RE: regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), noMarkerRecheck: true},
 	// Google API Key
-	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`),
+	{Name: "google api key", RE: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`), noMarkerRecheck: true},
 	// npm
-	regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}`),
+	{Name: "npm token", RE: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}`), noMarkerRecheck: true},
 	// JWT
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
+	{Name: "json web token", RE: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`), noMarkerRecheck: true},
+	{Name: "bearer token", RE: regexp.MustCompile(`(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{12,})`), SecretGroup: 2, noMarkerRecheck: true},
+	// key=value patterns - use ReplaceAllStringFunc for manual handling since Go regexp lacks backrefs
+	{Name: "credential in a key value pair", RE: regexp.MustCompile(`(?i)\b((?:[A-Za-z0-9_-]*_)?(?:api[_-]?key|apikey|secret|token|password|passwd|authorization|auth[_-]?token|access[_-]?key|private[_-]?key)s?)(["']?\s*[=:]\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})["']?`), SecretGroup: 4},
+	// key= suffix patterns (X_KEY=value, xai-key=value)
+	{Name: "credential in a key suffix pair", RE: regexp.MustCompile(`(?i)\b([A-Za-z][A-Za-z0-9_-]*[_-]key)s?(=)(["']?)([A-Za-z0-9._~+/=-]+)`), SecretGroup: 4},
+	// --flag value, --flag=value flags
+	{Name: "credential in a command flag", RE: regexp.MustCompile(`(--(?:token|password|passwd|api-key|apikey|secret|access-key|auth-token)(?:=|\s+))(["']?)([A-Za-z0-9._~+/=-]+)`), SecretGroup: 3},
+	// URL with password: scheme://user:secret@host
+	{Name: "credential in a url", RE: regexp.MustCompile(`(\b[a-z][a-z0-9+.-]*://[^\s/:@'"]+:)([^\s/@'"«»]+)(@)`), SecretGroup: 2},
 }
 
-var bearer = regexp.MustCompile(`(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{12,})`)
-
-// key=value patterns - use ReplaceAllStringFunc for manual handling since Go regexp lacks backrefs
-var keyValueRe = regexp.MustCompile(
-	`(?i)\b((?:[A-Za-z0-9_-]*_)?(?:api[_-]?key|apikey|secret|token|password|passwd|authorization|auth[_-]?token|access[_-]?key|private[_-]?key)s?)(["']?\s*[=:]\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})["']?`,
-)
-
-// key= suffix patterns (X_KEY=value, xai-key=value)
-var keySuffix = regexp.MustCompile(
-	`(?i)\b([A-Za-z][A-Za-z0-9_-]*[_-]key)s?(=)(["']?)([A-Za-z0-9._~+/=-]+)`,
-)
-
-// --flag value, --flag=value flags
-var secretFlagRe = regexp.MustCompile(
-	`(--(?:token|password|passwd|api-key|apikey|secret|access-key|auth-token)(?:=|\s+))(["']?)([A-Za-z0-9._~+/=-]+)`,
-)
-
-// URL with password: scheme://user:secret@host
-var urlUserinfo = regexp.MustCompile(
-	`(\b[a-z][a-z0-9+.-]*://[^\s/:@'"]+:)([^\s/@'"«»]+)(@)`,
-)
-
-// mask produces a stable redaction marker with length info.
-func mask(value string) string {
-	return "«redacted " + itoa(len(value)) + " chars»"
+// DefaultPatterns returns a shallow copy of the shared credential table, in
+// table order. Treat the copy as read-only.
+func DefaultPatterns() []Pattern {
+	return append(make([]Pattern, 0, len(defaultPatterns)), defaultPatterns...)
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+// Mask renders the redaction marker form: the marker and the length, never
+// the value. It is the one masked form in the codebase, so a masked
+// credential reads the same wherever it is found.
+func Mask(value string) string {
+	return "«redacted " + strconv.Itoa(len(value)) + " chars»"
+}
+
+// secretSpan returns the span of the credential inside one match: the
+// capture group the pattern named, or the whole match when the pattern
+// named none or the group did not take part.
+func secretSpan(pattern Pattern, match []int) (int, int) {
+	group := pattern.SecretGroup
+	if group < 0 || 2*group+1 >= len(match) {
+		group = 0
 	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
+	start, end := match[2*group], match[2*group+1]
+	if start < 0 {
+		return match[0], match[1]
 	}
-	return string(buf[i:])
+	return start, end
+}
+
+// FindFirst scans text for a credential-shaped value and returns the first
+// match in table order, masked. The name tells the reader which shape
+// matched; the value itself never comes back.
+func FindFirst(text string) (name, masked string, ok bool) {
+	for _, pattern := range defaultPatterns {
+		indexes := pattern.RE.FindAllStringSubmatchIndex(text, -1)
+		if len(indexes) == 0 {
+			continue
+		}
+		start, end := secretSpan(pattern, indexes[0])
+		if start < 0 {
+			continue
+		}
+		return pattern.Name, Mask(text[start:end]), true
+	}
+	return "", "", false
+}
+
+// MaskAll masks every credential-shaped value in a text, keeping the context
+// around each value: "api_key=«redacted 16 chars»" tells a reader that a
+// credential was found and where, which a bare marker does not.
+func MaskAll(text string) string {
+	if text == "" {
+		return text
+	}
+	out := text
+	for _, pattern := range defaultPatterns {
+		out = maskPattern(pattern, out)
+	}
+	return out
+}
+
+// maskPattern replaces the credential in every match of one shape.
+func maskPattern(pattern Pattern, text string) string {
+	indexes := pattern.RE.FindAllStringSubmatchIndex(text, -1)
+	if len(indexes) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, match := range indexes {
+		start, end := secretSpan(pattern, match)
+		if start < 0 || start < last {
+			continue
+		}
+		b.WriteString(text[last:start])
+		b.WriteString(Mask(text[start:end]))
+		last = end
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // SecretsInText scrubs credential-shaped values and every registered exact value
 // from arbitrary text.
+// SecretsInText scrubs credential-shaped values and every registered exact value
+// from arbitrary text. Each shape masks the whole match it found, so the
+// context around a credential goes with it; MaskAll is the variant that
+// keeps the context for a reader.
 func SecretsInText(text string) string {
 	if len(text) < 8 {
 		return text
@@ -164,43 +235,14 @@ func SecretsInText(text string) string {
 	// partially match, and a masked value must not be re-matched by a later pass.
 	out := scrubLiterals(text)
 
-	// Prefix formats (sk-xxx, xai-xxx, etc.)
-	for _, re := range prefixes {
-		out = re.ReplaceAllStringFunc(out, func(m string) string {
-			if strings.HasPrefix(m, redactionMarker) {
+	for _, pattern := range defaultPatterns {
+		out = pattern.RE.ReplaceAllStringFunc(out, func(m string) string {
+			if pattern.noMarkerRecheck && strings.HasPrefix(m, redactionMarker) {
 				return m
 			}
-			return mask(m)
+			return Mask(m)
 		})
 	}
-
-	// Bearer tokens
-	out = bearer.ReplaceAllStringFunc(out, func(m string) string {
-		if strings.HasPrefix(m, redactionMarker) {
-			return m
-		}
-		return mask(m)
-	})
-
-	// key=value patterns
-	out = keyValueRe.ReplaceAllStringFunc(out, func(m string) string {
-		return mask(m)
-	})
-
-	// key= suffix patterns
-	out = keySuffix.ReplaceAllStringFunc(out, func(m string) string {
-		return mask(m)
-	})
-
-	// --flag value patterns
-	out = secretFlagRe.ReplaceAllStringFunc(out, func(m string) string {
-		return mask(m)
-	})
-
-	// URL passwords
-	out = urlUserinfo.ReplaceAllStringFunc(out, func(m string) string {
-		return mask(m)
-	})
 
 	return out
 }
@@ -223,7 +265,7 @@ func redactRecursive(input interface{}, depth int) interface{} {
 		for k, val := range v {
 			if isSecretName(k) {
 				if s, ok := val.(string); ok {
-					out[k] = mask(s)
+					out[k] = Mask(s)
 					continue
 				}
 			}
@@ -234,7 +276,7 @@ func redactRecursive(input interface{}, depth int) interface{} {
 		out := make(map[string]string, len(v))
 		for k, val := range v {
 			if isSecretName(k) {
-				out[k] = mask(val)
+				out[k] = Mask(val)
 			} else {
 				out[k] = SecretsInText(val)
 			}
@@ -248,7 +290,7 @@ func redactRecursive(input interface{}, depth int) interface{} {
 				entry := item.(map[string]interface{})
 				name := entry["name"].(string)
 				if isSecretName(name) {
-					entry["value"] = mask(entry["value"].(string))
+					entry["value"] = Mask(entry["value"].(string))
 				} else {
 					entry["value"] = SecretsInText(entry["value"].(string))
 				}
