@@ -29,6 +29,7 @@ package deepseekauth
 
 import (
 	"bytes"
+	"ceraa/internal/authstore"
 	"ceraa/internal/oauthpkce"
 	"context"
 	"crypto/rand"
@@ -597,27 +598,25 @@ type record struct {
 	DeviceID string `json:"device_id,omitempty"`
 }
 
+// grantStore is the encrypted store slot for the one DeepSeek grant.
+var grantStore = authstore.Store[record]{Key: secretKey}
+
 func storeGrant(rec record) error {
 	if !validToken(rec.Grant) {
 		return newError(CodeProtocol, "refusing to store an unusable grant")
 	}
-	encoded, err := json.Marshal(rec)
-	if err != nil {
-		return newError(CodeStorage, "could not encode the grant record")
-	}
-	if err := secret.Set(secretKey, string(encoded)); err != nil {
+	if err := grantStore.Save(rec); err != nil {
 		return newError(CodeStorage, "could not store the grant: %v", err)
 	}
 	return nil
 }
 
 func loadRecord() (record, error) {
-	value, err := secret.Get(secretKey)
-	if err != nil || value == "" {
+	rec, ok, err := grantStore.Load()
+	if !ok {
 		return record{}, newError(CodeStorage, "no stored DeepSeek grant")
 	}
-	var rec record
-	if err := json.Unmarshal([]byte(value), &rec); err != nil || !validToken(rec.Grant) {
+	if err != nil || !validToken(rec.Grant) {
 		return record{}, newError(CodeStorage, "the stored grant is unreadable")
 	}
 	return rec, nil
