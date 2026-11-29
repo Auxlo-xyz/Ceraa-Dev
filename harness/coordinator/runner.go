@@ -1304,7 +1304,16 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				} else if skillRec != nil {
 					skillNote = skillRec.take()
 				}
-				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
+				// The failure signature the stall detector compares is the
+				// command plus the error: the bare error is "exit status 1",
+				// which collapsed unrelated failures onto one streak.
+				thrashErr := result.Error
+				if thrashErr != "" && strings.EqualFold(toolByCall[result.OpID], "bash") {
+					if cmd := bashCommand(sess, result.OpID); cmd != "" {
+						thrashErr = cmd + "\n" + thrashErr
+					}
+				}
+				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
