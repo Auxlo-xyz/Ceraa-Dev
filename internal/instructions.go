@@ -1,6 +1,10 @@
 package internal
 
 import (
+	"os"
+	"path/filepath"
+	"time"
+
 	"ceraa/harness/instruction"
 )
 
@@ -28,5 +32,37 @@ func InstructionRules(root string, propose instruction.Proposer) func() instruct
 	return func() instruction.Snapshot {
 		store.Refresh()
 		return store.Snapshot()
+	}
+}
+
+// InstructionStale reports whether the file InstructionRules compiled from has
+// changed since the caller last accepted a report. It stats root/AGENTS.md
+// (mtime and size, the cheapest signal that says "recompile"); the file is
+// missing only means nothing to recompile against, so it reads as unchanged.
+//
+// The closure primes its baseline on first call and re-baselines every time it
+// reports a change, so a long run with several edits recompiles once per edit,
+// not once per read. The runner calls it once per request through
+// instructionSource.Snapshot, so the cost is one stat per step.
+func InstructionStale(root string) func() bool {
+	path := filepath.Join(root, instruction.DefaultFile)
+	var primed bool
+	var last time.Time
+	var lastSize int64
+	return func() bool {
+		info, err := os.Stat(path)
+		if err != nil {
+			return false
+		}
+		if !primed {
+			primed = true
+			last, lastSize = info.ModTime(), info.Size()
+			return false
+		}
+		if info.ModTime().Equal(last) && info.Size() == lastSize {
+			return false
+		}
+		last, lastSize = info.ModTime(), info.Size()
+		return true
 	}
 }

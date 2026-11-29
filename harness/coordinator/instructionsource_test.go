@@ -30,7 +30,7 @@ func TestTheSnapshotIsLoadedOnceAndReused(t *testing.T) {
 	source := newInstructionSource(func() instruction.Snapshot {
 		loads++
 		return oneRule()
-	}, instructionMatcher)
+	}, instructionMatcher, nil)
 
 	for i := 0; i < 5; i++ {
 		if got := source.Snapshot(); got.Len() != 1 {
@@ -50,7 +50,7 @@ func TestTheSnapshotIsLoadedOnceAndReused(t *testing.T) {
 // right size. Select is compared across a run when a delivery is diagnosed, and
 // two steps that each saw a different rule set make that comparison meaningless.
 func TestTheSnapshotHandedOutIsTheSameOneEveryTime(t *testing.T) {
-	source := newInstructionSource(oneRule, instructionMatcher)
+	source := newInstructionSource(oneRule, instructionMatcher, nil)
 
 	first := source.Snapshot()
 	if first.Digest != "d1" {
@@ -72,7 +72,7 @@ func TestAnEmptySnapshotStillCountsAsLoaded(t *testing.T) {
 	source := newInstructionSource(func() instruction.Snapshot {
 		loads++
 		return instruction.Snapshot{}
-	}, instructionMatcher)
+	}, instructionMatcher, nil)
 
 	for i := 0; i < 3; i++ {
 		if got := source.Snapshot(); got.Len() != 0 {
@@ -88,7 +88,7 @@ func TestAnEmptySnapshotStillCountsAsLoaded(t *testing.T) {
 // a scoped rule does not flood the transcript, and a fresh set per call would
 // silently retire it - every call would look like the first.
 func TestTheSourceHandsOutOneSeenSetForTheRun(t *testing.T) {
-	source := newInstructionSource(oneRule, instructionMatcher)
+	source := newInstructionSource(oneRule, instructionMatcher, nil)
 
 	first := source.Seen()
 	if first == nil {
@@ -111,7 +111,7 @@ func TestTheSourceHandsOutOneSeenSetForTheRun(t *testing.T) {
 // what stops an ordinary construction from withholding every scope rule and
 // looking like a project that wrote none.
 func TestTheSourceNeverHandsOutANilMatcher(t *testing.T) {
-	withNil := newInstructionSource(oneRule, nil)
+	withNil := newInstructionSource(oneRule, nil, nil)
 	if withNil.Matcher() == nil {
 		t.Fatal("a source built with no matcher handed out nil, so every scoped rule would be withheld")
 	}
@@ -130,7 +130,7 @@ func TestTheSourceNeverHandsOutANilMatcher(t *testing.T) {
 // test here that would notice a snapshot, a seen set and a matcher that all
 // exist but do not reach each other.
 func TestTheSourceSelectsARuleForAnOperationItCovers(t *testing.T) {
-	source := newInstructionSource(oneRule, instructionMatcher)
+	source := newInstructionSource(oneRule, instructionMatcher, nil)
 
 	onTarget := InstructionTrigger("read", map[string]any{"path": "api/main.go"}, "read", "/srv", false)
 	got := source.Select(onTarget)
@@ -157,7 +157,7 @@ func TestTheSourceFiresAToolAndErrorTrigger(t *testing.T) {
 		snap.Instructions[0].Triggers = []string{"error"}
 		snap.Instructions[0].Applies = ""
 		return snap
-	}, instructionMatcher)
+	}, instructionMatcher, nil)
 
 	failed := InstructionTrigger("shell", map[string]any{"command": "go build ./..."}, "shell", "/srv", true)
 	if got := source.Select(failed); len(got.Rules) != 1 {
@@ -175,7 +175,7 @@ func TestTheSourceFiresAToolAndErrorTrigger(t *testing.T) {
 // been seen - and a Select that marked would make that unfixable downstream
 // without editing the selection engine.
 func TestSelectingDoesNotMarkAnythingDelivered(t *testing.T) {
-	source := newInstructionSource(oneRule, instructionMatcher)
+	source := newInstructionSource(oneRule, instructionMatcher, nil)
 	ev := InstructionTrigger("read", map[string]any{"path": "api/main.go"}, "read", "/srv", false)
 
 	if got := source.Select(ev); len(got.Rules) != 1 {
@@ -205,5 +205,54 @@ func TestANilSourceAnswersRatherThanPanicking(t *testing.T) {
 	}
 	if got := source.Select(InstructionTrigger("read", nil, "read", "/srv", false)); len(got.Rules) != 0 {
 		t.Errorf("a nil source selected %d rules", len(got.Rules))
+	}
+}
+
+// A stale source recompiles on the next read after an edit: the once-per-run
+// frozen snapshot is the nil-stale contract, not the only one.
+func TestAStaleSourceRecompilesAfterTheFileChanges(t *testing.T) {
+	loads := 0
+	source := newInstructionSource(func() instruction.Snapshot {
+		loads++
+		return oneRule()
+	}, instructionMatcher, func() bool { return true })
+	if got := source.Snapshot(); got.Len() != 1 {
+		t.Fatalf("first read delivered %d rules", got.Len())
+	}
+	if loads != 1 {
+		t.Fatalf("loads = %d after the first read", loads)
+	}
+	source.Snapshot()
+	if loads != 2 {
+		t.Fatalf("a stale check that reports changed did not recompile: loads = %d", loads)
+	}
+}
+
+// A nil staleness check keeps the old contract exactly: one load, reused.
+func TestANilStaleCheckKeepsTheSnapshotFrozen(t *testing.T) {
+	loads := 0
+	source := newInstructionSource(func() instruction.Snapshot {
+		loads++
+		return oneRule()
+	}, instructionMatcher, nil)
+	source.Snapshot()
+	source.Snapshot()
+	source.Snapshot()
+	if loads != 1 {
+		t.Fatalf("loads = %d across three reads with no staleness check", loads)
+	}
+}
+
+// A staleness check that reports unchanged does not recompile.
+func TestAnUnchangedSourceDoesNotRecompile(t *testing.T) {
+	loads := 0
+	source := newInstructionSource(func() instruction.Snapshot {
+		loads++
+		return oneRule()
+	}, instructionMatcher, func() bool { return false })
+	source.Snapshot()
+	source.Snapshot()
+	if loads != 1 {
+		t.Fatalf("loads = %d across two reads of an unchanged source", loads)
 	}
 }

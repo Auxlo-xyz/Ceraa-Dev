@@ -441,6 +441,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		// Children inherit the project's rules, resolved from the same root
 		// the parent's instruction store reads.
 		InstructionRules: internal.InstructionRules(projectRoot, instructionProposer),
+		InstructionStale: internal.InstructionStale(projectRoot),
 	})
 
 	runConfig := agentRunnerConfig(agentRunDeps{

@@ -96,6 +96,11 @@ type Factory struct {
 	// existed: a child that reads and writes project files had no idea what
 	// AGENTS.md said its parent was held to.
 	InstructionRules func() instruction.Snapshot
+	// InstructionStale is the parent's staleness check for the same loader, so
+	// a child recompiles the rules when the file changes under it too. Nil
+	// keeps the child's snapshot frozen, the same contract the parent's nil
+	// keeps.
+	InstructionStale func() bool
 
 	mu       sync.Mutex
 	children map[string]*childRun
@@ -267,6 +272,7 @@ func (c *childAgent) runnerConfig(budget tool.RequestBudget) coordinator.RunnerC
 
 		Compactor:        childCompactor(f),
 		InstructionRules: f.InstructionRules,
+		InstructionStale: f.InstructionStale,
 
 		EvaluationStore: f.EvaluationStore,
 		// The budget is the point of the child, and it is enforced in the loop rather
