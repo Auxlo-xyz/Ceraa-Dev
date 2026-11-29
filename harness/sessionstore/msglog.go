@@ -59,9 +59,10 @@ import (
 )
 
 // zstdMagic is the frame magic every zstd stream starts with. Records
-// written before the gzip switch carry it; the decode side still reads
-// them until the boot-time recompression pass has rewritten them, after
-// which nothing on disk reaches that path again.
+// written before the gzip switch carry it. Nothing decodes a zstd
+// payload in place any more: the boot-time recompression pass
+// (RecompressZstdRecords) is the only consumer, and it rewrites the
+// frame as gzip on first open.
 var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 
 // gzipMagic is the frame magic every gzip stream starts with. New records
@@ -100,12 +101,13 @@ func gzipEncode(b []byte) []byte {
 }
 
 // decodePayload reverses whatever compression a stored record carries:
-// gzip, which new records are written with; zstd, which records written
-// before the switch carry until the recompression pass rewrites them; or
-// nothing, the raw JSON.
+// gzip, which new records are written with, or nothing, the raw JSON.
+// The legacy zstd form has no read path. The boot-time recompression
+// pass rewrites those records as gzip on first open, so a frame seen
+// here means the pass did not convert this store.
 func decodePayload(b []byte) ([]byte, error) {
 	if bytes.HasPrefix(b, zstdMagic) {
-		return zstdDecode(b)
+		return nil, fmt.Errorf("legacy zstd payload: the boot recompression pass did not convert this record; run once with a build without -tags no_opencode_tls to convert it")
 	}
 	if !bytes.HasPrefix(b, gzipMagic) {
 		return b, nil
@@ -818,10 +820,12 @@ func (s *fazeStorage) MigrateSessionLogs() (int, error) {
 }
 
 // RecompressZstdRecords rewrites every stored payload still in the legacy
-// zstd form as gzip. It runs once at open, after the message-log migration,
-// so a healthy store stops reaching the zstd decoder at all and the last
-// klauspost read path can be retired once no binary that still writes zstd
-// is live anywhere. A record it cannot read is skipped with a warning, not
+// zstd form as gzip. It runs once at open, before the message-log and
+// memory-key passes, and is the only reader of the legacy zstd form: the read path is gone
+// (decodePayload refuses a frame), so a store this pass has covered holds
+// nothing a later read cannot decode. A build tagged no_opencode_tls
+// carries no zstd code and cannot convert here; records stay untouched
+// with a warning each. A record the pass cannot read is skipped, not
 // failed: the pass never destroys data it cannot parse.
 func (s *fazeStorage) RecompressZstdRecords() (int, error) {
 	db, err := sessiondb.DB()

@@ -60,9 +60,9 @@ func TestMigrateMemoryKeysRewritesStoredRecords(t *testing.T) {
 	}
 	legacy := []byte(`{"id":"s1","version":3,"messages":[{"content":"hi","compaction":{"summary":"old memory"}}],"attempts":[{"id":"a1","kind":"fold","outcome":"succeeded","summary":"did it"}]}`)
 	txn := db.NewTxn()
-	txn.Set(sessiondb.SessKey("s1"), zstdEncode(legacy))
-	txn.Set(msgLogKey("s1", 1), zstdEncode([]byte(`{"content":"x","compaction":{"summary":"log memory"}}`)))
-	txn.Set(msgLogKey("s1", 2), zstdEncode([]byte(`{"content":"clean, no key"}`)))
+	txn.Set(sessiondb.SessKey("s1"), gzipEncode(legacy))
+	txn.Set(msgLogKey("s1", 1), gzipEncode([]byte(`{"content":"x","compaction":{"summary":"log memory"}}`)))
+	txn.Set(msgLogKey("s1", 2), []byte(`{"content":"clean, no key"}`))
 	if err := txn.Commit(); err != nil {
 		t.Fatal(err)
 	}

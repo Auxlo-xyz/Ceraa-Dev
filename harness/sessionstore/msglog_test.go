@@ -4,6 +4,7 @@ package sessionstore
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"ceraa/harness/llm"
@@ -185,12 +186,8 @@ func TestPayloadRoundTrip(t *testing.T) {
 	if string(got) != string(raw) {
 		t.Fatalf("gzip round trip mismatch: %q", got)
 	}
-	legacy, err := decodePayload(zstdEncode(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(legacy) != string(raw) {
-		t.Fatalf("legacy zstd round trip mismatch: %q", legacy)
+	if _, err := decodePayload(zstdEncode(raw)); err == nil || !strings.Contains(err.Error(), "legacy zstd payload") {
+		t.Fatalf("legacy zstd payload should be refused now, got %v", err)
 	}
 	passthrough, err := decodePayload(raw)
 	if err != nil {

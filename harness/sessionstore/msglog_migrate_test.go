@@ -27,7 +27,7 @@ func writeLegacyRecord(t *testing.T, id string, msgs []Message) {
 		t.Fatal(err)
 	}
 	txn := db.NewTxn()
-	txn.Set(sessiondb.SessKey(id), zstdEncode(raw))
+	txn.Set(sessiondb.SessKey(id), gzipEncode(raw))
 	if err := txn.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestMigrateSessionLogsClearsLogResidue(t *testing.T) {
 	}
 	// Residue from an interrupted write: a log record past the transcript.
 	txn := db.NewTxn()
-	txn.Set(msgLogKey("migrate-residue", 10), zstdEncode([]byte(`{}`)))
+	txn.Set(msgLogKey("migrate-residue", 10), []byte(`{}`))
 	if err := txn.Commit(); err != nil {
 		t.Fatal(err)
 	}

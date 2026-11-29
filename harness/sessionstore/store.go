@@ -391,6 +391,15 @@ func New(dir string) (*Store, error) {
 	// Only the process holding the faze database converts the cold legacy
 	// records; a socket client reaches the daemon's already-migrated store.
 	if fs, direct := st.(*fazeStorage); direct {
+		// The format one level down runs first: records written before
+		// the gzip switch are rewritten in place, so the record-format
+		// passes below never see a legacy zstd frame (the read path
+		// refuses one). Cheap to repeat.
+		if n, rerr := fs.RecompressZstdRecords(); rerr != nil {
+			logger.Get().Warn(fmt.Sprintf("sessionstore: zstd recompression pass failed: %v", rerr))
+		} else if n > 0 {
+			logger.Get().Info(fmt.Sprintf("sessionstore: recompressed %d legacy zstd record(s) as gzip", n))
+		}
 		// One pass at open converts the records that never re-save (cold
 		// sessions) to the message-log form; records already in that form are
 		// left alone, so this is cheap to repeat on every boot.
@@ -398,14 +407,6 @@ func New(dir string) (*Store, error) {
 			logger.Get().Warn(fmt.Sprintf("sessionstore: legacy record migration failed: %v", merr))
 		} else if n > 0 {
 			logger.Get().Info(fmt.Sprintf("sessionstore: migrated %d legacy session record(s) to the message log", n))
-		}
-		// The format one level down: records written before the gzip
-		// switch are rewritten in place, so a healthy store stops
-		// reaching the legacy zstd decoder at all. Cheap to repeat.
-		if n, rerr := fs.RecompressZstdRecords(); rerr != nil {
-			logger.Get().Warn(fmt.Sprintf("sessionstore: zstd recompression pass failed: %v", rerr))
-		} else if n > 0 {
-			logger.Get().Info(fmt.Sprintf("sessionstore: recompressed %d legacy zstd record(s) as gzip", n))
 		}
 		// The same shape, one namespace over: records still carrying the
 		// legacy "summary" key converge on "memory" at open, so the old
