@@ -82,6 +82,18 @@ type Dialect struct {
 	// no credential, and the verifier is the half that was being dropped.
 	ExtraTokenParams url.Values
 
+	// PendingCode is an additional provider error code that means "still
+	// waiting". The RFC names two, and OpenAI's Codex device authorization
+	// answers an unapproved poll with one of its own,
+	// deviceauth_authorization_pending; without this the login is reported
+	// failed while the user is still mid-approval.
+	PendingCode string
+
+	// RequireRefreshToken marks a provider whose grant is useless without a
+	// refresh token. The Nous portal issues both halves, and a login that stored
+	// only the access token would work until expiry and then never refresh.
+	RequireRefreshToken bool
+
 	// ExtraRefreshParams are added to the refresh request.
 	//
 	// A refresh is a second grant, and a provider that identifies the grant by an
