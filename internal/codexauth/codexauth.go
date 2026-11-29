@@ -11,11 +11,15 @@
 // means parsing a human-readable prompt off a process that blocks until a person
 // acts, and it makes the login impossible on any host that does not happen to
 // have the binary installed.
+//
+// The flow's loop, registry and terminal reporting are the shared device manager
+// (internal/oauthdevice) running with Codex's two bespoke stages as hooks; this
+// package keeps only what is genuinely Codex's: the JSON request shapes, the
+// exchange, the credential persistence, and the chat presentation.
 package codexauth
 
 import (
 	"bytes"
-	"ceraa/internal/authstore"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,7 +32,9 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/authstore"
 	"ceraa/internal/httppool"
+	"ceraa/internal/oauthdevice"
 	"ceraa/internal/secret"
 )
 
@@ -77,6 +83,10 @@ const (
 	keyExpiresAt    = "codex_expires_at"
 )
 
+// startHint is the prerequisite a user must know before waiting, because when
+// the setting is off the poll simply never succeeds.
+const startHint = "ChatGPT security settings must have \"Enable device code authorization for Codex\" turned on."
+
 // Endpoints holds the URLs, overridable so a test can point the whole flow at a
 // local server.
 type Endpoints struct {
@@ -120,15 +130,6 @@ func ErrorCode(err error) string {
 	return ""
 }
 
-// deviceRequest is what the server mints for a user to approve.
-type deviceRequest struct {
-	DeviceAuthID    string
-	UserCode        string
-	VerificationURL string
-	ExpiresAt       time.Time
-	Interval        time.Duration
-}
-
 // tokenResponse is the OAuth token set.
 type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
@@ -145,60 +146,79 @@ type State struct {
 	AuthURL  string
 	Status   string
 	Message  string
-	// Hints carries the one thing the user most needs to know, such as the
+	// Hint carries the one thing the user most needs to know, such as the
 	// account setting that has to be enabled before this can ever succeed.
 	Hint string
 }
 
-// Flow is one device login in progress.
+// Flow is one device login in progress. The shared device manager owns the flow;
+// this wrapper renders it in Codex's own words for the chat.
 type Flow struct {
-	mu sync.Mutex
-
-	flowID       string
-	userCode     string
-	authURL      string
-	status       string
-	message      string
-	hint         string
-	expiresAt    time.Time
-	interval     time.Duration
-	deviceAuthID string
-
-	cancel   context.CancelFunc
-	done     chan struct{}
-	finished bool
+	of *oauthdevice.Flow
 }
 
-// Snapshot returns the current state. Every accessor takes the lock, so a caller
-// must not hold it across one of them; the lock is not reentrant.
+// Snapshot returns the current state.
 func (f *Flow) Snapshot() State {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return State{
-		FlowID:   f.flowID,
-		UserCode: f.userCode,
-		AuthURL:  f.authURL,
-		Status:   f.status,
-		Message:  f.message,
-		Hint:     f.hint,
+	return stateFromSnapshot(f.of.Snapshot())
+}
+
+// ResultMessage renders a flow for a chat.
+func (f *Flow) ResultMessage() string { return renderStatus(f.Snapshot()) }
+
+// InlineKeyboardJSON is the Telegram keyboard for a flow.
+//
+// Every state gets a way forward. The keyboard used to be cleared on failure and
+// on cancel, which left the user looking at a dead message with nothing to press
+// and no route back to the provider menu except typing a command.
+func (f *Flow) InlineKeyboardJSON() ([]byte, error) {
+	return KeyboardJSONForState(f.Snapshot())
+}
+
+// stateFromSnapshot maps the shared manager's status into Codex's own words, and
+// attaches the hint the user needs at each stage.
+func stateFromSnapshot(snap oauthdevice.Snapshot) State {
+	state := State{
+		FlowID:   snap.ID,
+		UserCode: snap.UserCode,
+		AuthURL:  snap.VerificationURL,
+		Message:  snap.Message,
 	}
+	switch snap.Status {
+	case oauthdevice.StatusPending:
+		state.Status = StatusWaiting
+		state.Hint = startHint
+	case oauthdevice.StatusCanceled:
+		state.Status = StatusCanceled
+	case oauthdevice.StatusSucceeded:
+		state.Status = StatusSucceeded
+	default:
+		state.Status = StatusFailed
+		state.Hint = failureHint(snap.Message)
+	}
+	return state
+}
+
+// failureHint surfaces the account setting behind the common refusal, so the
+// user is told which switch to flip rather than handed a generic failure.
+func failureHint(message string) string {
+	if strings.Contains(message, "device") {
+		return "Check that \"Enable device code authorization for Codex\" is on in ChatGPT security settings."
+	}
+	return ""
 }
 
 // Manager runs device logins.
 type Manager struct {
 	mu    sync.Mutex
-	flows map[string]*Flow
+	oauth *oauthdevice.Manager
 
-	client     *http.Client
-	endpoints  Endpoints
-	onComplete func(State)
-	clientID   string
-	// now and sleep are seams so expiry and the poll cadence can be tested without
-	// waiting in real time.
-	now   func() time.Time
-	sleep func(context.Context, time.Duration) error
-	// firstPoll is short so the chat reflects approval quickly, then the interval
-	// relaxes. A long poll cadence would make a login look stuck.
+	client    *http.Client
+	endpoints Endpoints
+	clientID  string
+	// now is a seam so expiry can be tested without waiting.
+	now func() time.Time
+	// firstPoll overrides the poll cadence when set, so a test can exercise the
+	// loop without real waits. Zero means the server's own interval governs.
 	firstPoll time.Duration
 }
 
@@ -212,15 +232,38 @@ func NewManagerWithOptions(endpoints Endpoints, clientID string, client *http.Cl
 	if clientID == "" {
 		clientID = defaultClientID
 	}
+	if client == nil {
+		client = httppool.With(30 * time.Second)
+	}
 	return &Manager{
-		flows:     make(map[string]*Flow),
 		client:    client,
 		endpoints: endpoints,
 		clientID:  clientID,
 		now:       time.Now,
-		sleep:     sleepContext,
-		firstPoll: 1 * time.Second,
 	}
+}
+
+// deviceManager builds, once, the shared manager that runs the flow, with
+// Codex's two bespoke stages as hooks and its pending code in the dialect.
+func (m *Manager) deviceManager() *oauthdevice.Manager {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.oauth == nil {
+		m.oauth = oauthdevice.NewManager(oauthdevice.Config{
+			ProviderID: "codex",
+			ClientID:   m.clientID,
+			Endpoints:  oauthdevice.Endpoints{DeviceCode: m.endpoints.UserCode, Token: m.endpoints.OAuthToken},
+			HTTPClient: m.client,
+			Now:        func() time.Time { return m.now() },
+			Dialect:    oauthdevice.Dialect{PendingCode: pendingCode},
+			// The cadence override is read per Start, so a test can set
+			// firstPoll after construction and still be heard.
+			PollIntervalOverride:  m.firstPoll,
+			DeviceRequestOverride: m.requestDeviceGrant,
+			DevicePollOverride:    m.pollForApproval,
+		})
+	}
+	return m.oauth
 }
 
 // Start mints a user code and begins polling for approval in the background.
@@ -228,39 +271,18 @@ func NewManagerWithOptions(endpoints Endpoints, clientID string, client *http.Cl
 // It returns as soon as the code is minted, which is the whole point: the user
 // needs the code before they can do anything, and the approval takes minutes.
 func (m *Manager) Start() (*Flow, error) {
-	request, err := m.requestDeviceCode(context.Background())
+	oauth, err := m.deviceManager().Start(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	flow := &Flow{
-		flowID:       fmt.Sprintf("codex-%d", m.now().UnixNano()),
-		userCode:     request.UserCode,
-		authURL:      request.VerificationURL,
-		status:       StatusWaiting,
-		message:      "Waiting for you to approve the code",
-		expiresAt:    request.ExpiresAt,
-		interval:     request.Interval,
-		deviceAuthID: request.DeviceAuthID,
-		done:         make(chan struct{}),
-	}
-	// The account must have device authorization enabled, and when it is not the
-	// poll simply never succeeds. Saying so up front is the difference between a
-	// user fixing it and a user giving up.
-	flow.hint = "ChatGPT security settings must have \"Enable device code authorization for Codex\" turned on."
-
-	m.mu.Lock()
-	m.flows[flow.flowID] = flow
-	m.mu.Unlock()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	flow.cancel = cancel
-	go m.watch(ctx, flow)
-
-	return flow, nil
+	return &Flow{of: oauth}, nil
 }
 
-// requestDeviceCode mints the code the user types.
-func (m *Manager) requestDeviceCode(ctx context.Context) (deviceRequest, error) {
+// requestDeviceGrant mints the code the user types. It is the request hook the
+// shared manager calls: the request is JSON, the response echoes its own field
+// names, and the verification URL is fixed by the provider, so no combination of
+// dialect fields can name the shape.
+func (m *Manager) requestDeviceGrant(ctx context.Context, _ *http.Client) (oauthdevice.DeviceGrant, error) {
 	var body struct {
 		ClientID     string `json:"client_id"`
 		ExpiresAt    string `json:"expires_at"`
@@ -270,10 +292,10 @@ func (m *Manager) requestDeviceCode(ctx context.Context) (deviceRequest, error) 
 	}
 	body.ClientID = m.clientID
 	if err := m.postJSON(ctx, m.endpoints.UserCode, body, &body); err != nil {
-		return deviceRequest{}, err
+		return oauthdevice.DeviceGrant{}, err
 	}
 	if body.DeviceAuthID == "" || body.UserCode == "" {
-		return deviceRequest{}, newError("request_failed",
+		return oauthdevice.DeviceGrant{}, newError("request_failed",
 			"the device authorization response was missing a device id or user code")
 	}
 	expires := m.now().Add(maxLifetime)
@@ -282,8 +304,8 @@ func (m *Manager) requestDeviceCode(ctx context.Context) (deviceRequest, error) 
 			expires = parsed
 		}
 	}
-	return deviceRequest{
-		DeviceAuthID:    body.DeviceAuthID,
+	return oauthdevice.DeviceGrant{
+		DeviceCode:      body.DeviceAuthID,
 		UserCode:        body.UserCode,
 		VerificationURL: verificationURL,
 		ExpiresAt:       expires,
@@ -291,54 +313,15 @@ func (m *Manager) requestDeviceCode(ctx context.Context) (deviceRequest, error) 
 	}, nil
 }
 
-// watch polls for approval, then exchanges the code for tokens.
-func (m *Manager) watch(ctx context.Context, flow *Flow) {
-	interval := m.firstPoll
-	if interval <= 0 {
-		interval = time.Second
-	}
-	for {
-		if m.now().After(flow.snapshotExpiresAt()) {
-			m.finish(flow, StatusFailed, "The code expired before it was approved", "")
-			return
-		}
-		code, verifier, err := m.pollForCode(ctx, flow)
-		switch {
-		case err == nil:
-			if exchangeErr := m.exchange(ctx, code, verifier); exchangeErr != nil {
-				m.finish(flow, StatusFailed, exchangeErr.Error(), "")
-				return
-			}
-			m.finish(flow, StatusSucceeded, "Login successful", "")
-			return
-		case IsPending(err):
-			// Expected while the user has not acted yet.
-		case ctx.Err() != nil:
-			return
-		default:
-			// A terminal provider failure, most often the account setting being
-			// off. Say which, rather than reporting a generic failure.
-			hint := ""
-			if ErrorCode(err) == "deviceauth_disabled" || strings.Contains(err.Error(), "device") {
-				hint = "Check that \"Enable device code authorization for Codex\" is on in ChatGPT security settings."
-			}
-			m.finish(flow, StatusFailed, err.Error(), hint)
-			return
-		}
-		if err := m.sleep(ctx, interval); err != nil {
-			return
-		}
-		if interval < flow.snapshotInterval() {
-			interval = flow.snapshotInterval()
-		}
-	}
-}
-
-// pollForCode asks the device endpoint whether the code has been approved.
-func (m *Manager) pollForCode(ctx context.Context, flow *Flow) (code, verifier string, err error) {
+// pollForApproval asks once whether the code has been approved, exchanging the
+// device-issued authorization code for tokens when it was. It is the poll hook
+// the shared manager calls: the poll is JSON, outstanding approval answers 403
+// or 404 with the pending code, and a 429 or a 5xx is treated as "not yet"
+// rather than a refusal.
+func (m *Manager) pollForApproval(ctx context.Context, grant oauthdevice.DeviceGrant) (oauthdevice.Token, error) {
 	payload := map[string]string{
-		"device_auth_id": flow.deviceAuthID,
-		"user_code":      flow.userCode,
+		"device_auth_id": grant.DeviceCode,
+		"user_code":      grant.UserCode,
 	}
 	var response struct {
 		AuthorizationCode string `json:"authorization_code"`
@@ -346,40 +329,41 @@ func (m *Manager) pollForCode(ctx context.Context, flow *Flow) (code, verifier s
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return "", "", err
+		return oauthdevice.Token{}, err
 	}
 	raw, status, err := m.postRaw(ctx, m.endpoints.DeviceToken, encoded)
 	if err != nil {
-		// A transport failure is not a decision by the user, so keep waiting.
-		return "", "", err
+		// The shared loop reports a transport failure as a failed login, which is
+		// what the previous bespoke loop did too.
+		return oauthdevice.Token{}, err
 	}
 	if status == http.StatusOK {
 		if err := json.Unmarshal(raw, &response); err != nil {
-			return "", "", newError("request_failed", "could not read the authorization response")
+			return oauthdevice.Token{}, newError("request_failed", "could not read the authorization response")
 		}
 		if response.AuthorizationCode == "" || response.CodeVerifier == "" {
-			return "", "", newError("request_failed", "approval succeeded but no authorization code was returned")
+			return oauthdevice.Token{}, newError("request_failed", "approval succeeded but no authorization code was returned")
 		}
-		return response.AuthorizationCode, response.CodeVerifier, nil
+		return m.exchange(ctx, response.AuthorizationCode, response.CodeVerifier)
 	}
 	// Approval outstanding answers 403, occasionally 404, with the pending code.
 	// Only a different code is terminal.
 	providerCode, message := readProviderError(raw, status)
 	if providerCode == pendingCode || (providerCode == "" && message == "") {
-		return "", "", newError(pendingCode, "waiting for approval")
+		return oauthdevice.Token{}, &oauthdevice.PollError{Code: pendingCode, Message: "waiting for approval"}
 	}
 	if status == http.StatusTooManyRequests || status >= 500 {
-		return "", "", newError(pendingCode, "waiting for approval")
+		return oauthdevice.Token{}, &oauthdevice.PollError{Code: pendingCode, Message: "waiting for approval"}
 	}
 	if message == "" {
 		message = fmt.Sprintf("device authorization failed (HTTP %d)", status)
 	}
-	return "", "", newError(providerCode, "%s", message)
+	return oauthdevice.Token{}, &oauthdevice.PollError{Code: providerCode, Message: message}
 }
 
 // exchange trades the device-issued authorization code and its PKCE verifier for
-// tokens, at the ordinary OAuth endpoint.
-func (m *Manager) exchange(ctx context.Context, code, verifier string) error {
+// tokens, at the ordinary OAuth endpoint, and stores them.
+func (m *Manager) exchange(ctx context.Context, code, verifier string) (oauthdevice.Token, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
@@ -389,34 +373,45 @@ func (m *Manager) exchange(ctx context.Context, code, verifier string) error {
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, m.endpoints.OAuthToken, strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return oauthdevice.Token{}, err
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
 
 	response, err := m.client.Do(request)
 	if err != nil {
-		return newError("request_failed", "could not reach the token endpoint: %v", err)
+		return oauthdevice.Token{}, newError("request_failed", "could not reach the token endpoint: %v", err)
 	}
 	defer response.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if response.StatusCode >= 300 {
-		code, message := readProviderError(raw, response.StatusCode)
+		providerCode, message := readProviderError(raw, response.StatusCode)
 		if message == "" {
 			message = fmt.Sprintf("token exchange failed (HTTP %d)", response.StatusCode)
 		}
-		return newError(code, "%s", message)
+		return oauthdevice.Token{}, newError(providerCode, "%s", message)
 	}
 	var tokens tokenResponse
 	if err := json.Unmarshal(raw, &tokens); err != nil {
-		return newError("request_failed", "could not read the token response")
+		return oauthdevice.Token{}, newError("request_failed", "could not read the token response")
 	}
-	return storeTokens(tokens, m.now())
+	if err := storeTokens(tokens, m.now()); err != nil {
+		return oauthdevice.Token{}, err
+	}
+	token := oauthdevice.Token{
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		TokenType:    tokens.TokenType,
+	}
+	if tokens.ExpiresIn > 0 {
+		token.ExpiresAt = m.now().Add(time.Duration(tokens.ExpiresIn) * time.Second)
+	}
+	return token, nil
 }
 
 // storeTokens writes the token set to the encrypted store. The refresh token is
-// written even when empty-checked below, because OpenAI rotates it and the new one
-// must replace the old.
+// written only when the response carries one, because OpenAI rotates it and the
+// new one must replace the old.
 func storeTokens(tokens tokenResponse, now time.Time) error {
 	if tokens.AccessToken == "" {
 		return newError("request_failed", "the token response contained no access token")
@@ -524,11 +519,11 @@ func (m *Manager) RefreshToken(ctx context.Context) (string, error) {
 	defer response.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if response.StatusCode >= 300 {
-		code, message := readProviderError(raw, response.StatusCode)
+		providerCode, message := readProviderError(raw, response.StatusCode)
 		if message == "" {
 			message = fmt.Sprintf("HTTP %d", response.StatusCode)
 		}
-		return "", newError(code, "refresh failed: %s", message)
+		return "", newError(providerCode, "refresh failed: %s", message)
 	}
 	var tokens tokenResponse
 	if err := json.Unmarshal(raw, &tokens); err != nil {
@@ -562,80 +557,19 @@ func Forget() error {
 	return nil
 }
 
-func (m *Manager) finish(flow *Flow, status, message, hint string) {
-	flow.mu.Lock()
-	if flow.finished {
-		flow.mu.Unlock()
-		return
-	}
-	flow.finished = true
-	flow.status = status
-	flow.message = message
-	flow.hint = hint
-	if flow.cancel != nil {
-		flow.cancel()
-	}
-	close(flow.done)
-	flow.mu.Unlock()
-
-	m.mu.Lock()
-	delete(m.flows, flow.flowID)
-	onComplete := m.onComplete
-	m.mu.Unlock()
-
-	// Report the terminal state before returning.
-	//
-	// This has to be a callback rather than something a caller polls for, because
-	// the flow is removed from the registry the instant it finishes. A poller
-	// therefore never observes a completed login: it either misses it entirely or
-	// finds the flow gone and concludes nothing happened. That is not a race to be
-	// tuned, it is a certainty, and it is why a "check the status" handler can
-	// never report success.
-	//
-	// Invoked outside both locks so a callback that touches the manager cannot
-	// deadlock, and synchronously so the outcome is delivered before the watching
-	// goroutine exits.
-	if onComplete != nil {
-		onComplete(flow.Snapshot())
-	}
-}
-
-func (f *Flow) snapshotInterval() time.Duration {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.interval <= 0 {
-		return defaultPollSeconds * time.Second
-	}
-	return f.interval
-}
-
-func (f *Flow) snapshotExpiresAt() time.Time {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.expiresAt
-}
-
-// Cancel stops a flow. It is idempotent, because the cancel button remains on
-// screen after a flow ends and a second tap is a normal thing to do.
-func (m *Manager) Cancel(flowID string) error {
-	flow, err := m.lookup(flowID)
-	if err != nil {
-		return nil
-	}
-	m.finish(flow, StatusCanceled, "Login cancelled", "")
-	return nil
-}
-
 // SetOnComplete registers a callback invoked once when a flow reaches a terminal
 // state: succeeded, failed or cancelled.
 //
 // A caller that needs to know how a login ended must use this. Polling Check
-// cannot work, because a finished flow is no longer in the registry, so the
-// poller sees either "in progress" or "no such flow" and never the outcome.
+// cannot work, because a finished flow is no longer live, so the poller sees
+// either "in progress" or "no such flow" and never the outcome.
 func (m *Manager) SetOnComplete(fn func(State)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.onComplete = fn
+	m.deviceManager().SetOnComplete(func(snap oauthdevice.Snapshot) {
+		if fn == nil {
+			return
+		}
+		fn(stateFromSnapshot(snap))
+	})
 }
 
 // Check returns a live flow.
@@ -643,61 +577,35 @@ func (m *Manager) SetOnComplete(fn func(State)) {
 // A flow that has already finished is not live and returns an error. Callers
 // wanting the terminal state should have kept the State delivered to their
 // SetOnComplete callback.
-func (m *Manager) Check(flowID string) (*Flow, error) { return m.lookup(flowID) }
-
-func (m *Manager) lookup(flowID string) (*Flow, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	flow, ok := m.flows[flowID]
-	if !ok {
+func (m *Manager) Check(flowID string) (*Flow, error) {
+	oauth, err := m.deviceManager().Check(flowID)
+	if err != nil {
 		return nil, fmt.Errorf("flow %q is not active", flowID)
 	}
-	return flow, nil
+	if stateFromSnapshot(oauth.Snapshot()).Status != StatusWaiting {
+		return nil, fmt.Errorf("flow %q is not active", flowID)
+	}
+	return &Flow{of: oauth}, nil
+}
+
+// Cancel stops a flow. It is idempotent, because the cancel button remains on
+// screen after a flow ends and a second tap is a normal thing to do.
+func (m *Manager) Cancel(flowID string) error {
+	if _, err := m.Check(flowID); err != nil {
+		return nil
+	}
+	return m.deviceManager().Cancel(flowID)
 }
 
 // ListFlows returns flows still in progress.
 func (m *Manager) ListFlows() []*Flow {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	flows := make([]*Flow, 0, len(m.flows))
-	for _, flow := range m.flows {
-		flows = append(flows, flow)
+	var flows []*Flow
+	for _, oauth := range m.deviceManager().ListFlows() {
+		if stateFromSnapshot(oauth.Snapshot()).Status == StatusWaiting {
+			flows = append(flows, &Flow{of: oauth})
+		}
 	}
 	return flows
-}
-
-// ResultMessage renders a flow for a chat.
-func (f *Flow) ResultMessage() string { return renderStatus(f.Snapshot()) }
-
-func renderStatus(state State) string {
-	var b strings.Builder
-	switch state.Status {
-	case StatusSucceeded:
-		b.WriteString("✅ Codex login successful. Codex can now be used as an agent.")
-	case StatusFailed:
-		fmt.Fprintf(&b, "❌ Codex login failed: %s", state.Message)
-	case StatusCanceled:
-		b.WriteString("✗ Login cancelled.")
-	default:
-		b.WriteString("🔐 Codex Device Login\n\n")
-		fmt.Fprintf(&b, "1. Open %s\n", state.AuthURL)
-		fmt.Fprintf(&b, "2. Enter code: <code>%s</code>\n", state.UserCode)
-		b.WriteString("3. Approve it, then tap 'Check Login Status'")
-	}
-	if state.Hint != "" {
-		b.WriteString("\n\n")
-		b.WriteString(state.Hint)
-	}
-	return b.String()
-}
-
-// InlineKeyboardJSON is the Telegram keyboard for a flow.
-//
-// Every state gets a way forward. The keyboard used to be cleared on failure and
-// on cancel, which left the user looking at a dead message with nothing to press
-// and no route back to the provider menu except typing a command.
-func (f *Flow) InlineKeyboardJSON() ([]byte, error) {
-	return KeyboardJSONForState(f.Snapshot())
 }
 
 // KeyboardJSONForState renders the keyboard for a state.
@@ -737,6 +645,28 @@ func KeyboardJSONForState(state State) ([]byte, error) {
 			},
 		},
 	})
+}
+
+func renderStatus(state State) string {
+	var b strings.Builder
+	switch state.Status {
+	case StatusSucceeded:
+		b.WriteString("✅ Codex login successful. Codex can now be used as an agent.")
+	case StatusFailed:
+		fmt.Fprintf(&b, "❌ Codex login failed: %s", state.Message)
+	case StatusCanceled:
+		b.WriteString("✗ Login cancelled.")
+	default:
+		b.WriteString("🔐 Codex Device Login\n\n")
+		fmt.Fprintf(&b, "1. Open %s\n", state.AuthURL)
+		fmt.Fprintf(&b, "2. Enter code: <code>%s</code>\n", state.UserCode)
+		b.WriteString("3. Approve it, then tap 'Check Login Status'")
+	}
+	if state.Hint != "" {
+		b.WriteString("\n\n")
+		b.WriteString(state.Hint)
+	}
+	return b.String()
 }
 
 // postJSON sends and receives JSON in one call.
@@ -819,15 +749,4 @@ func pollInterval(raw any) time.Duration {
 		seconds = defaultPollSeconds
 	}
 	return time.Duration(seconds * float64(time.Second))
-}
-
-func sleepContext(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

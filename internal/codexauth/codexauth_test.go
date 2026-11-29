@@ -322,10 +322,11 @@ func TestExpiredFlowFailsRatherThanHanging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pull the deadline in, rather than waiting fifteen minutes for it.
-	flow.mu.Lock()
-	flow.expiresAt = time.Now().Add(-time.Second)
-	flow.mu.Unlock()
+	// Advance the clock past the deadline, rather than waiting fifteen minutes
+	// for it. The mint capped the flow at maxLifetime, so twenty minutes is past
+	// any deadline the server could have set.
+	origin := time.Now()
+	manager.now = func() time.Time { return origin.Add(20 * time.Minute) }
 
 	waitForStatus(t, flow, StatusFailed)
 	if Authenticated() {
