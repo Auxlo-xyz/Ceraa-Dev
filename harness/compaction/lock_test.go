@@ -51,12 +51,12 @@ func TestValidateMemoryRequiresTheLockedHeadingWhenLocked(t *testing.T) {
 
 func TestLockedContextReadsTheActiveGoal(t *testing.T) {
 	unwired := &Compactor{}
-	if unwired.lockedContext() != "" {
+	if unwired.lockedContext("s") != "" {
 		t.Fatal("unwired compactor must lock nothing")
 	}
 	dir := t.TempDir()
 	compactor := &Compactor{GoalDir: dir}
-	if compactor.lockedContext() != "" {
+	if compactor.lockedContext("s") != "" {
 		t.Fatal("no goal yet")
 	}
 	store, err := goal.New(dir)
@@ -72,7 +72,7 @@ func TestLockedContextReadsTheActiveGoal(t *testing.T) {
 	if _, err := store.Save(goal.GlobalKey, active); err != nil {
 		t.Fatal(err)
 	}
-	got := compactor.lockedContext()
+	got := compactor.lockedContext("s")
 	if !strings.Contains(got, "goal tool is the only writer") || !strings.Contains(got, "ssh push") {
 		t.Fatalf("lock lost: %q", got)
 	}
@@ -81,7 +81,7 @@ func TestLockedContextReadsTheActiveGoal(t *testing.T) {
 	if _, err := store.Save(goal.GlobalKey, paused); err != nil {
 		t.Fatal(err)
 	}
-	if compactor.lockedContext() != "" {
+	if compactor.lockedContext("s") != "" {
 		t.Fatal("paused goal must not lock")
 	}
 }

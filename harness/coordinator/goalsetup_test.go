@@ -249,7 +249,7 @@ func TestTheGoalReminderNamesAPausedOrBlockedGoal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			written, ok, loadErr := probe.Load(goal.GlobalKey)
+			written, ok, loadErr := probe.Load(goal.SessionKey("goal-setup-live-" + status))
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}

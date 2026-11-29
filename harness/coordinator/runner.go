@@ -1182,7 +1182,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if goalStore, goalErr := goal.New(r.cfg.GoalDir); goalErr == nil {
 					// The goal is the owner's one goal; this run continues it
 					// wherever it was created, so no session id enters the key.
-					if current, exists, loadErr := goalStore.Load(goal.GlobalKey); loadErr == nil && exists && current.Status == goal.StatusActive && strings.TrimSpace(current.Objective) != "" {
+					if current, exists, loadErr := goalStore.Load(goal.SessionKey(r.cfg.SessionID)); loadErr == nil && exists && current.Status == goal.StatusActive && strings.TrimSpace(current.Objective) != "" {
 						current.Iterations++
 						switch {
 						case r.cfg.PlanMode:
@@ -1198,7 +1198,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 							// pacing facts at all.
 							logger.Warn(fmt.Sprintf("goal continuation stopped for %s: %s", r.cfg.SessionID, goal.PacingVerdict(current)))
 						default:
-							if _, saveErr := goalStore.Save(goal.GlobalKey, current); saveErr == nil {
+							if _, saveErr := goalStore.Save(goal.SessionKey(r.cfg.SessionID), current); saveErr == nil {
 								continueGoal = true
 							}
 						}
@@ -2794,7 +2794,7 @@ func (r *Runner) goalSetupNote(sess *sessionstore.Session, result operation.Resu
 	if err != nil {
 		return ""
 	}
-	current, exists, err := store.Load(goal.GlobalKey)
+	current, exists, err := store.Load(goal.SessionKey(r.cfg.SessionID))
 	if err != nil {
 		return ""
 	}
@@ -3266,7 +3266,7 @@ func (r *Runner) refreshGoalTail() {
 	if err != nil {
 		return
 	}
-	current, exists, err := store.Load(goal.GlobalKey)
+	current, exists, err := store.Load(goal.SessionKey(r.cfg.SessionID))
 	if err != nil || !exists || current.Status != goal.StatusActive || strings.TrimSpace(current.Objective) == "" {
 		r.setGoalTail()
 		return

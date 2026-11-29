@@ -2,6 +2,8 @@ package tool
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -39,7 +41,7 @@ func TestCreateGoalReportsTheTimestampsItPersisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, exists, err := store.Load(goal.GlobalKey)
+	stored, exists, err := store.Load(goal.SessionKey("s"))
 	if err != nil || !exists {
 		t.Fatalf("load: %v exists=%v", err, exists)
 	}
@@ -157,7 +159,7 @@ func TestGetGoalOnAPlanOnlySessionSaysNoGoal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(goal.GlobalKey, []todo.Todo{
+	if err := store.Save(goal.SessionKey("s"), []todo.Todo{
 		{Content: "map the diff", Status: goal.TodoPending, Priority: "high"},
 		{Content: "run the tests", Status: goal.TodoPending, Priority: "medium"},
 	}); err != nil {
@@ -267,7 +269,7 @@ func TestCreateGoalAdoptsAPlanWrittenBeforeAnyObjective(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(goal.GlobalKey, []todo.Todo{{Content: "map the diff", Status: goal.TodoPending, Priority: "high"}}); err != nil {
+	if err := store.Save(goal.SessionKey("s"), []todo.Todo{{Content: "map the diff", Status: goal.TodoPending, Priority: "high"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -328,7 +330,7 @@ func TestCreateGoalNewObjectiveClearsTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept, exists, err := store.Load(goal.GlobalKey)
+	kept, exists, err := store.Load(goal.SessionKey("s"))
 	if err != nil || !exists {
 		t.Fatalf("load: %v exists=%v", err, exists)
 	}
@@ -339,11 +341,82 @@ func TestCreateGoalNewObjectiveClearsTheLock(t *testing.T) {
 	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "second"}}, "create"); err != nil {
 		t.Fatal(err)
 	}
-	cleared, _, err := store.Load(goal.GlobalKey)
+	cleared, _, err := store.Load(goal.SessionKey("s"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cleared.Invariants) != 0 || len(cleared.Decisions) != 0 || len(cleared.Todos) != 0 {
 		t.Fatalf("new objective inherited the old lock: %+v", cleared)
+	}
+}
+
+func TestGoalsStayInTheirSession(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := runGoal(operation.Spec{Args: map[string]any{
+		"goal_dir": dir, "session_id": "alpha", "objective": "ship alpha",
+	}}, "create"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGoal(operation.Spec{Args: map[string]any{
+		"goal_dir": dir, "session_id": "beta", "objective": "ship beta",
+	}}, "create"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := runGoal(operation.Spec{Args: map[string]any{
+		"goal_dir": dir, "session_id": "alpha",
+	}}, "get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "ship alpha") || strings.Contains(got, "ship beta") {
+		t.Fatalf("alpha session sees beta's goal:\n%s", got)
+	}
+	got, err = runGoal(operation.Spec{Args: map[string]any{
+		"goal_dir": dir, "session_id": "beta",
+	}}, "get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "ship beta") || strings.Contains(got, "ship alpha") {
+		t.Fatalf("beta session sees alpha's goal:\n%s", got)
+	}
+}
+
+func TestLegacyGlobalRecordIsAdoptedThenRetired(t *testing.T) {
+	dir := t.TempDir()
+	store, err := goal.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := goal.Goal{Objective: "legacy objective", Status: goal.StatusActive}
+	if _, err := store.Save(goal.GlobalKey, legacy); err != nil {
+		t.Fatal(err)
+	}
+	got, err := runGoal(operation.Spec{Args: map[string]any{
+		"goal_dir": dir, "session_id": "fresh",
+	}}, "get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "legacy objective") {
+		t.Fatalf("a fresh session should adopt the legacy record through the upgrade bridge:\n%s", got)
+	}
+	if _, err := runGoal(operation.Spec{Args: map[string]any{
+		"goal_dir": dir, "session_id": "fresh", "objective": "new objective",
+	}}, "create"); err != nil {
+		t.Fatal(err)
+	}
+	// The first session-scoped write retires the legacy record, so a later
+	// session starts clean instead of adopting a plan it never wrote.
+	if _, err := os.Stat(filepath.Join(dir, "global.goal.json")); !os.IsNotExist(err) {
+		t.Fatalf("legacy record file should be gone after the first session write, stat err=%v", err)
+	}
+	saved, ok, err := store.Load(goal.SessionKey("fresh"))
+	if err != nil || !ok {
+		t.Fatalf("session record missing: ok=%v err=%v", ok, err)
+	}
+	if saved.Objective != "new objective" {
+		t.Fatalf("session record holds %q", saved.Objective)
 	}
 }
