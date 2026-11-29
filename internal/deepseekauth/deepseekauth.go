@@ -29,10 +29,9 @@ package deepseekauth
 
 import (
 	"bytes"
+	"ceraa/internal/oauthpkce"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -246,28 +245,22 @@ type Flow struct {
 // Phase reports where the attempt stands.
 func (f *Flow) Phase() string { return f.phase }
 
-// pkcePair is a verifier and its S256 challenge.
-type pkcePair struct {
-	verifier  string
-	challenge string
-}
-
-func newPKCE() (pkcePair, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return pkcePair{}, newError(CodeProtocol, "could not draw PKCE randomness")
+// newPKCE draws the PKCE pair from the shared oauthpkce primitives, and
+// wraps any failure in the package's own typed error.
+func newPKCE() (oauthpkce.Pair, error) {
+	pair, err := oauthpkce.NewPair()
+	if err != nil {
+		return oauthpkce.Pair{}, newError(CodeProtocol, "could not draw PKCE randomness")
 	}
-	verifier := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(verifier))
-	return pkcePair{verifier: verifier, challenge: base64.RawURLEncoding.EncodeToString(sum[:])}, nil
+	return pair, nil
 }
 
 func newState() (string, error) {
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
+	state, err := oauthpkce.NewState()
+	if err != nil {
 		return "", newError(CodeProtocol, "could not draw login state")
 	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+	return state, nil
 }
 
 // wireLocale reduces a UI language to the region-tagged locale the platform
@@ -457,7 +450,7 @@ func (m *Manager) Start(ctx context.Context, callbackBase, loginSource string) (
 	}
 	redirectURI := base + callbackPath
 	raw, err := m.postPlatform(ctx, origin, "auth_init", map[string]any{
-		"code_challenge":        pair.challenge,
+		"code_challenge":        pair.Challenge,
 		"code_challenge_method": "S256",
 		"state":                 state,
 		"redirect_uri":          redirectURI,
@@ -484,7 +477,7 @@ func (m *Manager) Start(ctx context.Context, callbackBase, loginSource string) (
 	flow := &Flow{
 		AuthorizeURL: authorizeURL,
 		AuthorizeID:  init.AuthorizeID,
-		Verifier:     pair.verifier,
+		Verifier:     pair.Verifier,
 		State:        state,
 		RedirectURI:  redirectURI,
 		ExpiresAt:    expiresAt,
@@ -832,11 +825,10 @@ func osVersion() string {
 // bare code turns every full-URL paste into a platform refusal, and the
 // refusal arrives as a bare biz_code with no hint about what was wrong.
 func ExtractCode(pasted string) string {
-	trimmed := strings.TrimSpace(pasted)
-	if parsed, err := url.Parse(trimmed); err == nil && parsed.Scheme != "" && parsed.Host != "" {
-		if code := parsed.Query().Get("code"); code != "" {
-			return code
-		}
+	if code, _ := oauthpkce.ExtractCode(pasted); code != "" {
+		return code
 	}
-	return trimmed
+	// A URL without a code parameter is not a code-bearing paste, so the
+	// whole text falls back, the original contract this package tested.
+	return strings.TrimSpace(pasted)
 }
