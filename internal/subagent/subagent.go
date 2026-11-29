@@ -17,6 +17,7 @@ import (
 	"ceraa/harness/coordinator"
 	"ceraa/harness/compaction"
 	"ceraa/harness/evaluation"
+	"ceraa/harness/goal"
 	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
@@ -217,7 +218,14 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 	if sess, err := f.Store.Load(c.id); err == nil && len(sess.Messages) > 0 {
 		first = false
 	}
-	result, err := runner.Run(ctx, childBrief(c.kind, brief, first))
+	// The parent's active goal constraints ride the first brief only: a
+	// resumed child already carries them in the conversation it is
+	// continuing, and repeating them would shift every later prefix.
+	var locked string
+	if first {
+		locked = f.parentLocked()
+	}
+	result, err := runner.Run(ctx, childBrief(c.kind, brief, locked, first))
 	if err != nil {
 		// A child that ran out of budget returns an error, and that is not a
 		// failure to report as one: the findings it had are worth more than the
@@ -359,8 +367,10 @@ func (f *Factory) childRegistry() *tool.Registry {
 // childBrief assembles the user text a child run starts from. The role prompt
 // rides the first brief only: a resumed child already carries it in the
 // conversation it is continuing, and repeating it would shift every later
-// prefix. The parent's brief itself is passed through untouched.
-func childBrief(kind, brief string, first bool) string {
+// prefix. The parent's constraints, when there are any, sit between the role
+// and the task so the child reads what must hold before it reads what to do.
+// The parent's brief itself is passed through untouched.
+func childBrief(kind, brief, constraints string, first bool) string {
 	if !first {
 		return brief
 	}
@@ -368,7 +378,36 @@ func childBrief(kind, brief string, first bool) string {
 	if role == "" {
 		role = rolePrompt["general"]
 	}
+	if constraints != "" {
+		return role + "\n\n" + constraints + "\n\n" + brief
+	}
 	return role + "\n\n" + brief
+}
+
+// parentConstraints opens the constraint block a child inherits from its
+// parent's active goal. It tells the child what holds, not why the parent is
+// locked: the why lives in the goal's own record.
+const parentConstraints = "The parent run is working under a locked goal. The invariants and decisions below bind this task too; do not contradict them:"
+
+// parentLocked renders the parent's active goal lock - the invariants and
+// decisions pinning the work - as constraint lines for a child's opening
+// brief. Empty when the parent has no active goal or the store cannot be
+// read, so a child inherits constraints only when the parent is actually
+// held to them right now. A paused, blocked or completed goal injects
+// nothing: its lock is not the work in progress.
+func (f *Factory) parentLocked() string {
+	if f.Cfg == nil || strings.TrimSpace(f.Cfg.SessionFile) == "" || strings.TrimSpace(f.ParentSession) == "" {
+		return ""
+	}
+	store, err := goal.New(f.Cfg.SessionFile)
+	if err != nil {
+		return ""
+	}
+	current, exists, err := store.Load(goal.SessionKey(f.ParentSession))
+	if err != nil || !exists || current.Status != goal.StatusActive {
+		return ""
+	}
+	return current.RenderLocked()
 }
 
 // Attach hands the registry a subagent tool wired to a factory built from
