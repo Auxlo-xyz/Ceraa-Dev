@@ -417,6 +417,11 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	//
 	// The factory lives in internal/subagent because neither front-end may own it;
 	// the wrapper below is what keeps a Telegram child on Telegram's own tool set.
+	// Rule scoping is opt-in and off by default. Without credentials the
+	// deterministic pass alone runs, which scopes every rule that names a real
+	// path - no model, no network. Adding credentials asks a model for the rest
+	// and the filesystem still decides what survives.
+	instructionProposer, _ := internal.ProposeScopes(modelConfig)
 	subagent.Attach(registry, &subagent.Factory{
 		Cfg:             cfg,
 		User:            user,
@@ -433,12 +438,10 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		NewRegistry: func(user string) *tool.Registry {
 			return telegramRegistry(cfg, user)
 		},
+		// Children inherit the project's rules, resolved from the same root
+		// the parent's instruction store reads.
+		InstructionRules: internal.InstructionRules(projectRoot, instructionProposer),
 	})
-	// Rule scoping is opt-in and off by default. Without credentials the
-	// deterministic pass alone runs, which scopes every rule that names a real
-	// path - no model, no network. Adding credentials asks a model for the rest
-	// and the filesystem still decides what survives.
-	instructionProposer, _ := internal.ProposeScopes(modelConfig)
 
 	runConfig := agentRunnerConfig(agentRunDeps{
 		sessionID:           sessionID,
