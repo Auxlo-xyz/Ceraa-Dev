@@ -3178,62 +3178,171 @@ func checkGeminiAccount(token string, chatID int64) {
 	geminiNotify(token, chatID, "✅ Gemini account verified and ready.", nil)
 }
 
+// pasteCodeStage is one provider's paste-back code stage on the shared
+// shape: cancel, no live flow, exchange, cleanup, then activation or the
+// not-active wording. The specs carry what differs between the three
+// paste-back providers (DeepSeek, Gemini, Claude): the flow registry, the
+// notify target a test can swap, how the pasted text becomes a code, the
+// provider-specific exchange errors, and Gemini's account probe between
+// the exchange and the activation.
+type pasteCodeStage struct {
+	label  string
+	logID  string
+	notify func(token string, chatID int64, text string, kb map[string]any)
+	// ownerOf reports whether a live flow waits in this chat: an owner
+	// whose flow is non-nil.
+	ownerOf func(chatID int64) (flowOwner, bool)
+	clear   func(chatID int64)
+	// exchange trades the pasted text for the grant. It resolves its own
+	// flow, so the spec stays free of the typed owner.
+	exchange func(ctx context.Context, chatID int64, text string) error
+	// exchangeError, when set, maps an exchange failure to a fully-worded
+	// message; returning "" falls through to the generic wording.
+	exchangeError func(err error) string
+	// probe, when set, runs after the exchange lands and before
+	// activation. Returning true means it handled the turn; a probe its
+	// own check skipped returns false, which is not a failure.
+	probe    func(token string, chatID int64, owner flowOwner) bool
+	activate func(token string, chatID int64)
+}
+
+// handle serves one code-stage text. Returns true always: a code-stage text
+// is consumed here.
+func (s pasteCodeStage) handle(token string, chatID int64, text string) bool {
+	if strings.EqualFold(strings.TrimSpace(text), "cancel") {
+		pendingProvider.Delete(chatID)
+		s.clear(chatID)
+		s.notify(token, chatID, s.label+" login cancelled. Nothing was saved.", nil)
+		return true
+	}
+	owner, ok := s.ownerOf(chatID)
+	if !ok {
+		pendingProvider.Delete(chatID)
+		s.notify(token, chatID, "No "+s.label+" login is waiting for a code. Start one from the provider menu first.", nil)
+		return true
+	}
+	if err := s.exchange(context.Background(), chatID, text); err != nil {
+		pendingProvider.Delete(chatID)
+		s.clear(chatID)
+		logger.Warn(s.logID + " exchange failed: " + err.Error())
+		if s.exchangeError != nil {
+			if msg := s.exchangeError(err); msg != "" {
+				s.notify(token, chatID, msg, nil)
+				return true
+			}
+		}
+		s.notify(token, chatID, "\u274c "+s.label+" sign-in did not complete: "+err.Error()+"\n\nNothing was saved. Start over from the provider menu.", nil)
+		return true
+	}
+	pendingProvider.Delete(chatID)
+	s.clear(chatID)
+	if s.probe != nil && s.probe(token, chatID, owner) {
+		return true
+	}
+	if flowActivationStillWanted(s.label, owner.activate, owner.activeAtStart) {
+		s.activate(token, chatID)
+		return true
+	}
+	s.notify(token, chatID, "\u2705 "+s.label+" sign-in completed. The credential is stored and ready.\n\n"+
+		flowNotActiveReason(s.label, owner.activate), nil)
+	return true
+}
+
+// expiredPasteNotice is the shared wording for an authorization window
+// that closed before its code was spent.
+const expiredPasteNotice = "\u274c That authorization window lapsed before the code was spent. Start the login again from the provider menu."
+
+// deepseekPasteStage is the DeepSeek slice of the shared code stage. The
+// pasted text may be a bare code or a full callback URL, so ExtractCode
+// picks the code out of either.
+var deepseekPasteStage = pasteCodeStage{
+	label: "DeepSeek",
+	logID: "deepseek",
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		deepseekNotify(token, chatID, text, kb)
+	},
+	ownerOf: func(chatID int64) (flowOwner, bool) {
+		owner, ok := deepseekFlowOwnerOf(chatID)
+		return owner.flowOwner, ok && owner.flow != nil
+	},
+	clear: clearDeepSeekFlow,
+	exchange: func(ctx context.Context, chatID int64, text string) error {
+		owner, _ := deepseekFlowOwnerOf(chatID)
+		return deepseekExchange(ctx, owner.flow, deepseekauth.ExtractCode(text))
+	},
+	exchangeError: func(err error) string {
+		if deepseekauth.ErrorCode(err) == deepseekauth.CodeExpired {
+			return expiredPasteNotice
+		}
+		return ""
+	},
+	activate: activateDeepSeekProvider,
+}
+
+// handleDeepSeekCodeStage exchanges the pasted code or callback URL for the
+// grant. Commands routes the DeepSeek draft's code stage here.
+func handleDeepSeekCodeStage(token string, chatID int64, text string) bool {
+	return deepseekPasteStage.handle(token, chatID, text)
+}
+
+// geminiPasteStage is the Gemini slice of the shared code stage, with the
+// account probe between the exchange and the activation.
+var geminiPasteStage = pasteCodeStage{
+	label: "Gemini",
+	logID: "gemini",
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		geminiNotify(token, chatID, text, kb)
+	},
+	ownerOf: func(chatID int64) (flowOwner, bool) {
+		owner, ok := geminiFlowOwnerOf(chatID)
+		return owner.flowOwner, ok && owner.flow != nil
+	},
+	clear: clearGeminiFlow,
+	exchange: func(ctx context.Context, chatID int64, text string) error {
+		owner, _ := geminiFlowOwnerOf(chatID)
+		return geminiExchange(ctx, owner.flow, text)
+	},
+	probe:    geminiVerificationStage,
+	activate: activateGeminiProvider,
+}
+
+// geminiVerificationStage is Gemini's probe between the exchange and the
+// activation: Google sometimes asks for account verification after the
+// OAuth grant is issued. The grant is real, but Code Assist refuses to
+// serve until that second step is done. A probe failure is not fatal to
+// the login; the first request will surface the same requirement through
+// the typed 403. Returning true means the turn was handled here.
+func geminiVerificationStage(token string, chatID int64, owner flowOwner) bool {
+	activationWanted := flowActivationStillWanted("Gemini", owner.activate, owner.activeAtStart)
+	validation, checkErr := geminiAccountCheck(context.Background())
+	if checkErr != nil {
+		logger.Warn("gemini account check skipped: " + checkErr.Error())
+		return false
+	}
+	if validation == nil {
+		return false
+	}
+	note := ""
+	if activationWanted {
+		if _, err := activateGeminiProviderQuiet(); err != nil {
+			geminiNotify(token, chatID, "Gemini "+err.Error(), nil)
+			return true
+		}
+	} else {
+		note = "\n\n" + flowNotActiveReason("Gemini", owner.activate)
+	}
+	geminiNotify(token, chatID,
+		"\u2705 Google sign-in complete. One more step before Gemini can answer.\n\n"+
+			geminiVerificationText(validation)+note,
+		geminiVerificationKeyboard(validation.URL))
+	return true
+}
+
 // handleGeminiCodeStage exchanges a pasted callback URL or bare code for the
 // grant. It mirrors the DeepSeek paste-back: the text belongs to the flow
 // waiting for this chat, never to a flow from another chat.
 func handleGeminiCodeStage(token string, chatID int64, text string) bool {
-	if strings.EqualFold(strings.TrimSpace(text), "cancel") {
-		pendingProvider.Delete(chatID)
-		clearGeminiFlow(chatID)
-		geminiNotify(token, chatID, "Gemini login cancelled. Nothing was saved.", nil)
-		return true
-	}
-	owner, ok := geminiFlowOwnerOf(chatID)
-	if !ok || owner.flow == nil {
-		pendingProvider.Delete(chatID)
-		geminiNotify(token, chatID, "No Gemini login is waiting for a code. Start one from the provider menu first.", nil)
-		return true
-	}
-	if err := geminiExchange(context.Background(), owner.flow, text); err != nil {
-		pendingProvider.Delete(chatID)
-		clearGeminiFlow(chatID)
-		logger.Warn("gemini exchange failed: " + err.Error())
-		geminiNotify(token, chatID, "❌ Gemini sign-in did not complete: "+err.Error()+"\n\nNothing was saved. Start over from the provider menu.", nil)
-		return true
-	}
-	pendingProvider.Delete(chatID)
-	clearGeminiFlow(chatID)
-	activationWanted := flowActivationStillWanted("Gemini", owner.activate, owner.activeAtStart)
-	// Google sometimes asks for account verification after the OAuth grant is
-	// issued. Probe before claiming success: the grant is real, but Code
-	// Assist refuses to serve until that second step is done. A probe failure
-	// is not fatal to the login; the first request will surface the same
-	// requirement through the typed 403.
-	if validation, checkErr := geminiAccountCheck(context.Background()); checkErr != nil {
-		logger.Warn("gemini account check skipped: " + checkErr.Error())
-	} else if validation != nil {
-		note := ""
-		if activationWanted {
-			if _, err := activateGeminiProviderQuiet(); err != nil {
-				geminiNotify(token, chatID, "Gemini "+err.Error(), nil)
-				return true
-			}
-		} else {
-			note = "\n\n" + flowNotActiveReason("Gemini", owner.activate)
-		}
-		geminiNotify(token, chatID,
-			"✅ Google sign-in complete. One more step before Gemini can answer.\n\n"+
-				geminiVerificationText(validation)+note,
-			geminiVerificationKeyboard(validation.URL))
-		return true
-	}
-	if activationWanted {
-		activateGeminiProvider(token, chatID)
-		return true
-	}
-	geminiNotify(token, chatID, "✅ Gemini sign-in completed. The credential is stored and ready.\n\n"+
-		flowNotActiveReason("Gemini", owner.activate), nil)
-	return true
+	return geminiPasteStage.handle(token, chatID, text)
 }
 
 // buddyManagerFor returns the credential manager for a product. The two
@@ -3442,46 +3551,41 @@ func activateClaudeProvider(token string, chatID int64) {
 	claudeActivation.activate(token, chatID)
 }
 
+// claudePasteStage is the Claude slice of the shared code stage, with the
+// two Claude-specific exchange errors: a lapsed authorization window and a
+// spent account grant.
+var claudePasteStage = pasteCodeStage{
+	label: "Claude",
+	logID: "claude",
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		claudeNotify(token, chatID, text, kb)
+	},
+	ownerOf: func(chatID int64) (flowOwner, bool) {
+		owner, ok := claudeFlowOwnerOf(chatID)
+		return owner.flowOwner, ok && owner.flow != nil
+	},
+	clear: clearClaudeFlow,
+	exchange: func(ctx context.Context, chatID int64, text string) error {
+		owner, _ := claudeFlowOwnerOf(chatID)
+		return claudeExchange(ctx, owner.flow, text)
+	},
+	exchangeError: func(err error) string {
+		if claudeauth.ErrorCode(err) == claudeauth.CodeExpired {
+			return expiredPasteNotice
+		}
+		if claudeauth.ReloginRequired(err) {
+			return "\u274c The account grant is spent and cannot refresh. Sign in again from the provider menu."
+		}
+		return ""
+	},
+	activate: activateClaudeProvider,
+}
+
 // handleClaudeCodeStage serves the Claude paste-back: the text is an
 // authorization code, not a task, and it belongs to the flow waiting for
 // this chat. Returns true always: a code-stage text is consumed here.
 func handleClaudeCodeStage(token string, chatID int64, text string) bool {
-	if strings.EqualFold(strings.TrimSpace(text), "cancel") {
-		pendingProvider.Delete(chatID)
-		clearClaudeFlow(chatID)
-		claudeNotify(token, chatID, "Claude login cancelled. Nothing was saved.", nil)
-		return true
-	}
-	owner, ok := claudeFlowOwnerOf(chatID)
-	if !ok || owner.flow == nil {
-		pendingProvider.Delete(chatID)
-		claudeNotify(token, chatID, "No Claude login is waiting for a code. Start one from the provider menu first.", nil)
-		return true
-	}
-	if err := claudeExchange(context.Background(), owner.flow, text); err != nil {
-		pendingProvider.Delete(chatID)
-		clearClaudeFlow(chatID)
-		if claudeauth.ErrorCode(err) == claudeauth.CodeExpired {
-			claudeNotify(token, chatID, "❌ That authorization window lapsed before the code was spent. Start the login again from the provider menu.", nil)
-			return true
-		}
-		if claudeauth.ReloginRequired(err) {
-			claudeNotify(token, chatID, "❌ The account grant is spent and cannot refresh. Sign in again from the provider menu.", nil)
-			return true
-		}
-		logger.Warn("claude exchange failed: " + err.Error())
-		claudeNotify(token, chatID, "❌ Claude sign-in did not complete: "+err.Error()+"\n\nNothing was saved. Start over from the provider menu.", nil)
-		return true
-	}
-	pendingProvider.Delete(chatID)
-	clearClaudeFlow(chatID)
-	if flowActivationStillWanted("Claude", owner.activate, owner.activeAtStart) {
-		activateClaudeProvider(token, chatID)
-		return true
-	}
-	claudeNotify(token, chatID, "✅ Claude sign-in completed. The credential is stored and ready.\n\n"+
-		flowNotActiveReason("Claude", owner.activate), nil)
-	return true
+	return claudePasteStage.handle(token, chatID, text)
 }
 
 // minimaxModelForAccount picks the model to activate.
