@@ -27,12 +27,15 @@ func TestRecordedFilesCountsCompletedFileToolsOnly(t *testing.T) {
 		fileOp("bash", "e.go", "completed"),
 		fileOp("question", "", "completed"),
 	}
-	reads, writes := RecordedFiles(ops)
-	if len(reads) != 1 || reads[0] != "a.go" {
-		t.Errorf("reads = %v, want [a.go] deduped and sorted", reads)
+	paths, readSet, writeSet := RecordedFiles(ops)
+	if len(paths) != 2 || paths[0] != "b.go" || paths[1] != "a.go" {
+		t.Errorf("paths = %v, want [b.go a.go] deduped, newest first", paths)
 	}
-	if len(writes) != 2 || writes[0] != "a.go" || writes[1] != "b.go" {
-		t.Errorf("writes = %v, want [a.go b.go]", writes)
+	if len(readSet) != 1 || !readSet["a.go"] {
+		t.Errorf("readSet = %v, want only a.go", readSet)
+	}
+	if len(writeSet) != 2 || !writeSet["a.go"] || !writeSet["b.go"] {
+		t.Errorf("writeSet = %v, want a.go and b.go", writeSet)
 	}
 }
 
@@ -44,15 +47,15 @@ func TestRecordedFilesExcludesShellAndFailures(t *testing.T) {
 		{ID: "1", Tool: "bash", Args: map[string]any{"command": "rg foo"}, Status: sessionstore.StatusCompleted},
 		fileOp("write", "b.go", "failed"),
 	}
-	reads, writes := RecordedFiles(ops)
-	if len(reads) != 0 || len(writes) != 0 {
-		t.Errorf("reads = %v writes = %v, want both empty", reads, writes)
+	paths, readSet, writeSet := RecordedFiles(ops)
+	if len(paths) != 0 || len(readSet) != 0 || len(writeSet) != 0 {
+		t.Errorf("paths = %v, want nothing recorded", paths)
 	}
 }
 
 func TestAppendRecordedStaysInsideRelevantFiles(t *testing.T) {
 	memory := fullMemory("- model recalled x.go")
-	out := AppendRecorded(memory, []string{"a.go"}, []string{"a.go", "b.go"})
+	out := AppendRecorded(memory, []string{"a.go", "b.go"}, map[string]bool{"a.go": true}, map[string]bool{"a.go": true, "b.go": true})
 	if !strings.Contains(out, "- model recalled x.go") {
 		t.Error("the model-written recollection was disturbed")
 	}
@@ -78,7 +81,7 @@ func TestAppendRecordedCapsAndElides(t *testing.T) {
 		reads = append(reads, string(rune('a'+i%26))+string(rune('0'+i%10))+".go")
 	}
 	memory := fullMemory("None yet.")
-	out := AppendRecorded(memory, reads, nil)
+	out := AppendRecorded(memory, reads, nil, nil)
 	if !strings.Contains(out, "more recorded files elided") {
 		t.Errorf("no elision line:\n%s", out)
 	}
@@ -89,11 +92,11 @@ func TestAppendRecordedCapsAndElides(t *testing.T) {
 
 func TestAppendRecordedLeavesEmptyAndHeadinglessAlone(t *testing.T) {
 	memory := fullMemory("- x.go")
-	if out := AppendRecorded(memory, nil, nil); out != memory {
+	if out := AppendRecorded(memory, nil, nil, nil); out != memory {
 		t.Error("empty sets changed the text")
 	}
 	other := "## Objective\nGoal.\n"
-	if out := AppendRecorded(other, []string{"a.go"}, nil); out != other {
+	if out := AppendRecorded(other, []string{"a.go"}, nil, nil); out != other {
 		t.Error("missing heading changed the text rather than passing through")
 	}
 }
@@ -133,12 +136,18 @@ func TestRecordedFilesSurviveOperationPrune(t *testing.T) {
 	if len(sess.Operations) != 50 {
 		t.Fatalf("operations = %d, want 50 after prune", len(sess.Operations))
 	}
-	reads, writes := SessionRecordedFiles(sess)
-	if len(reads) == 0 || reads[0] != "early.go" {
-		t.Errorf("reads = %v, want early.go kept after the prune", reads)
+	paths, readSet, writeSet := SessionRecordedFiles(sess)
+	if len(paths) == 0 {
+		t.Fatal("no paths reported after the prune")
 	}
-	if len(writes) != 0 {
-		t.Errorf("writes = %v, want none", writes)
+	if paths[len(paths)-1] != "early.go" {
+		t.Errorf("oldest reported path = %s, want early.go kept after the prune at the old end", paths[len(paths)-1])
+	}
+	if _, ok := readSet["early.go"]; !ok {
+		t.Error("early.go missing from the read set")
+	}
+	if len(writeSet) != 0 {
+		t.Errorf("writeSet = %v, want none", writeSet)
 	}
 	if len(sess.RecordedReads) == 0 {
 		t.Error("the dropped operations' paths were not merged into the session's sets")
@@ -157,11 +166,50 @@ func TestRecordedWritesSurviveOperationPrune(t *testing.T) {
 		sess.Operations = append(sess.Operations, fileOp("write", path, "completed"))
 	}
 	pruneRunHistory(sess)
-	reads, writes := SessionRecordedFiles(sess)
-	if len(writes) == 0 || writes[0] != "early-write.go" {
-		t.Errorf("writes = %v, want early-write.go kept after the prune", writes)
+	paths, readSet, writeSet := SessionRecordedFiles(sess)
+	if len(paths) == 0 {
+		t.Fatal("no paths reported after the prune")
 	}
-	if len(reads) != 0 {
-		t.Errorf("reads = %v, want none", reads)
+	if paths[len(paths)-1] != "early-write.go" {
+		t.Errorf("oldest reported path = %s, want early-write.go kept after the prune at the old end", paths[len(paths)-1])
+	}
+	if _, ok := writeSet["early-write.go"]; !ok {
+		t.Error("early-write.go missing from the write set")
+	}
+	if len(readSet) != 0 {
+		t.Errorf("readSet = %v, want none", readSet)
+	}
+}
+
+// The memory's cap keeps the newest end of the recorded list, not the
+// alphabetically first: a file the session edited last must survive a cap
+// that elides a file it read early and never touched again.
+func TestRecordedFilesKeepTheNewestEnd(t *testing.T) {
+	var ops []sessionstore.Operation
+	ops = append(ops, fileOp("read", "aaa.go", "completed"))
+	for i := 0; i < 22; i++ {
+		ops = append(ops, fileOp("read", fmt.Sprintf("mid%02d.go", i), "completed"))
+	}
+	ops = append(ops, fileOp("write", "zzz.go", "completed"))
+	paths, readSet, writeSet := RecordedFiles(ops)
+	if len(paths) != 24 || paths[0] != "zzz.go" || paths[len(paths)-1] != "aaa.go" {
+		t.Fatalf("paths = %v, want zzz.go newest and aaa.go oldest", paths)
+	}
+	if !writeSet["zzz.go"] || !readSet["aaa.go"] {
+		t.Fatalf("sets wrong: %v %v", readSet, writeSet)
+	}
+	memory := fullMemory("None yet.")
+	out := AppendRecorded(memory, paths, readSet, writeSet)
+	if !strings.Contains(out, "- zzz.go (write)") {
+		t.Error("the newest write fell out of the cap")
+	}
+	if strings.Contains(out, "- aaa.go") {
+		t.Error("the oldest read survived the cap over a newer file")
+	}
+	if strings.Contains(out, "- mid00.go") {
+		t.Error("an old read survived the cap over a newer file")
+	}
+	if err := validateMemory(out, ""); err != nil {
+		t.Errorf("appended memory fails validation: %v", err)
 	}
 }
