@@ -77,7 +77,7 @@ func TestMigrateMemoryKeysRewritesStoredRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := zstdDecode(raw)
+	plain, err := decodePayload(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestMigrateMemoryKeysRewritesStoredRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err = zstdDecode(raw)
+	plain, err = decodePayload(raw)
 	if err != nil {
 		t.Fatal(err)
 	}

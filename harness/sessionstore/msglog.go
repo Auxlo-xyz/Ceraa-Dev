@@ -11,10 +11,10 @@ package sessionstore
 // The fix is two layers:
 //
 //   - The messages leave the record. Each one sits under its own key,
-//     sess-msg\x00<id>\x00<seq>, as its own zstd-compressed JSON record. A
+//     sess-msg\x00<id>\x00<seq>, as its own gzip-compressed JSON record. A
 //     save that only appends a turn writes those one or two records and
 //     rewrites neither the transcript nor the other messages.
-//   - The record itself is compressed with zstd. What is left in it
+//   - The record itself is compressed with gzip. What is left in it
 //     (operations, runs, run events, titles) still rewrites every save, but
 //     at a fraction of the bytes.
 //
@@ -41,10 +41,12 @@ package sessionstore
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -58,46 +60,78 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// zstdMagic is the frame magic every zstd stream starts with. It doubles as
-// the format marker: a payload that begins with it is decompressed, anything
-// else is read as the raw JSON it always was. No record written before
-// compression needs a migration for this reason.
+// zstdMagic is the frame magic every zstd stream starts with. Records
+// written before the gzip switch carry it; the decode side still reads
+// them until the boot-time recompression pass has rewritten them, after
+// which nothing on disk reaches that path again.
 var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 
+// gzipMagic is the frame magic every gzip stream starts with. New records
+// are written gzip, so the prefix doubles as the format marker the same
+// way zstdMagic did for the old writer; a payload with neither prefix is
+// the raw JSON the very first records were stored as.
+var gzipMagic = []byte{0x1f, 0x8b}
+
+// gzipWriterPool holds the gzip writers. A gzip writer at BestSpeed is a
+// few tens of kilobytes, against the klauspost zstd encoder whose tables
+// used to pin megabytes in live heap for the life of the process even at
+// the capped window.
+var gzipWriterPool = sync.Pool{New: func() any {
+	z, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed)
+	return z
+}}
+
+// gzipEncode compresses b. A payload too small to benefit is left alone:
+// the frame header would cost more than it saves, and the decoder sniffs
+// either form.
+func gzipEncode(b []byte) []byte {
+	if len(b) < 64 {
+		return b
+	}
+	z := gzipWriterPool.Get().(*gzip.Writer)
+	defer gzipWriterPool.Put(z)
+	var buf bytes.Buffer
+	z.Reset(&buf)
+	if _, err := z.Write(b); err != nil {
+		return b
+	}
+	if err := z.Close(); err != nil {
+		return b
+	}
+	return buf.Bytes()
+}
+
+// decodePayload reverses whatever compression a stored record carries:
+// gzip, which new records are written with; zstd, which records written
+// before the switch carry until the recompression pass rewrites them; or
+// nothing, the raw JSON.
+func decodePayload(b []byte) ([]byte, error) {
+	if bytes.HasPrefix(b, zstdMagic) {
+		return zstdDecode(b)
+	}
+	if !bytes.HasPrefix(b, gzipMagic) {
+		return b, nil
+	}
+	z, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, fmt.Errorf("open gzip payload: %w", err)
+	}
+	defer z.Close()
+	out, err := io.ReadAll(z)
+	if err != nil {
+		return nil, fmt.Errorf("decode gzip payload: %w", err)
+	}
+	return out, nil
+}
+
 var (
-	zstdEncOnce sync.Once
-	zstdEnc     *zstd.Encoder
 	zstdDecOnce sync.Once
 	zstdDec     *zstd.Decoder
 )
 
-// zstdEncode compresses b. A payload too small to benefit is left alone:
-// the frame header would cost more than it saves, and the decoder sniffs
-// either form.
-func zstdEncode(b []byte) []byte {
-	zstdEncOnce.Do(func() {
-		enc, err := zstd.NewWriter(nil,
-			zstd.WithEncoderConcurrency(1),
-			zstd.WithEncoderLevel(zstd.SpeedFastest),
-			// Records here are KB-sized JSON messages, so a full 16 MB
-			// default history window is dead weight: it pins ~18 MB of
-			// encoder tables in live heap for the life of the process.
-			// A 64 KB window still covers any single record with room to
-			// spare and drops that whole block.
-			zstd.WithWindowSize(64<<10))
-		if err != nil {
-			logger.Get().Warn("sessionstore: zstd encoder unavailable, storing raw: " + err.Error())
-			return
-		}
-		zstdEnc = enc
-	})
-	if zstdEnc == nil || len(b) < 64 {
-		return b
-	}
-	return zstdEnc.EncodeAll(b, nil)
-}
-
-// zstdDecode reverses zstdEncode, passing raw payloads through untouched.
+// zstdDecode reads the legacy zstd form, passing raw payloads through
+// untouched. Decoder only: the encoder side of klauspost/zstd is gone,
+// so the persistent encoder heap died with it.
 func zstdDecode(b []byte) ([]byte, error) {
 	if !bytes.HasPrefix(b, zstdMagic) {
 		return b, nil
@@ -252,7 +286,7 @@ func (s *fazeStorage) storedState(id string) (logState, error) {
 	if err != nil {
 		return logState{}, err
 	}
-	plain, err := zstdDecode(raw)
+	plain, err := decodePayload(raw)
 	if err != nil {
 		return logState{}, fmt.Errorf("decompress session %s: %w", id, err)
 	}
@@ -293,7 +327,7 @@ func (s *fazeStorage) readLog(db *faze.DB, id string, seq int) ([]Message, error
 		if e.IsTomb() {
 			continue
 		}
-		plain, err := zstdDecode(e.Value)
+		plain, err := decodePayload(e.Value)
 		if err != nil {
 			return nil, fmt.Errorf("decompress message record for %s: %w", id, err)
 		}
@@ -325,7 +359,7 @@ func (s *fazeStorage) Load(id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := zstdDecode(raw)
+	plain, err := decodePayload(raw)
 	if err != nil {
 		return nil, fmt.Errorf("decompress session %s: %w", id, err)
 	}
@@ -383,7 +417,7 @@ func (s *fazeStorage) loadSessionDirect(id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := zstdDecode(raw)
+	plain, err := decodePayload(raw)
 	if err != nil {
 		return nil, fmt.Errorf("decompress session %s: %w", id, err)
 	}
@@ -575,7 +609,7 @@ func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
 		if err != nil {
 			return fmt.Errorf("encode message %d of %s: %w", i, id, err)
 		}
-		txn.Set(msgLogKey(id, i), zstdEncode(raw))
+		txn.Set(msgLogKey(id, i), gzipEncode(raw))
 	}
 	// The record keeps everything except the transcript: the markers tell the
 	// loader the messages are in the log, and how many of them to expect.
@@ -588,7 +622,7 @@ func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
 	if err != nil {
 		return fmt.Errorf("encode session %s: %w", id, err)
 	}
-	txn.Set(sessiondb.SessKey(id), zstdEncode(record))
+	txn.Set(sessiondb.SessKey(id), gzipEncode(record))
 	if smt == nil {
 		smt = mtimeBytes(time.Now())
 	}
@@ -764,7 +798,7 @@ func (s *fazeStorage) MigrateSessionLogs() (int, error) {
 		if err != nil {
 			return migrated, fmt.Errorf("read session %s: %w", id, err)
 		}
-		plain, err := zstdDecode(raw)
+		plain, err := decodePayload(raw)
 		if err != nil {
 			return migrated, fmt.Errorf("decompress session %s: %w", id, err)
 		}
@@ -796,7 +830,7 @@ func (s *fazeStorage) MigrateSessionLogs() (int, error) {
 			if err != nil {
 				return migrated, fmt.Errorf("encode message %d of %s: %w", i, id, err)
 			}
-			txn.Set(msgLogKey(id, i), zstdEncode(mraw))
+			txn.Set(msgLogKey(id, i), gzipEncode(mraw))
 		}
 		hdr := sess
 		hdr.Messages = nil
@@ -806,7 +840,7 @@ func (s *fazeStorage) MigrateSessionLogs() (int, error) {
 		if err != nil {
 			return migrated, fmt.Errorf("encode session %s: %w", id, err)
 		}
-		txn.Set(sessiondb.SessKey(id), zstdEncode(hraw))
+		txn.Set(sessiondb.SessKey(id), gzipEncode(hraw))
 		if err := txn.Commit(); err != nil {
 			return migrated, fmt.Errorf("commit migration of %s: %w", id, err)
 		}
@@ -814,6 +848,58 @@ func (s *fazeStorage) MigrateSessionLogs() (int, error) {
 		migrated++
 	}
 	return migrated, nil
+}
+
+// RecompressZstdRecords rewrites every stored payload still in the legacy
+// zstd form as gzip. It runs once at open, after the message-log migration,
+// so a healthy store stops reaching the zstd decoder at all and the last
+// klauspost read path can be retired once no binary that still writes zstd
+// is live anywhere. A record it cannot read is skipped with a warning, not
+// failed: the pass never destroys data it cannot parse.
+func (s *fazeStorage) RecompressZstdRecords() (int, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return 0, err
+	}
+	sessStart, sessEnd := sessiondb.SessBounds()
+	msgStart := []byte(msgLogPrefix)
+	msgEnd := append(append([]byte{}, msgStart...), 0xff, 0xff, 0xff, 0xff)
+	converted := 0
+	for _, bounds := range [][2][]byte{{sessStart, sessEnd}, {msgStart, msgEnd}} {
+		keys, err := db.Keys(bounds[0], bounds[1])
+		if err != nil {
+			return converted, fmt.Errorf("list records under %q: %w", bounds[0], err)
+		}
+		txn := db.NewTxn()
+		pending := 0
+		for _, key := range keys {
+			raw, err := db.Get(key)
+			if err != nil || !bytes.HasPrefix(raw, zstdMagic) {
+				continue
+			}
+			plain, err := zstdDecode(raw)
+			if err != nil {
+				logger.Get().Warn("sessionstore: skipping unreadable legacy record: " + err.Error())
+				continue
+			}
+			txn.Set(key, gzipEncode(plain))
+			pending++
+			converted++
+			if pending >= 200 {
+				if err := txn.Commit(); err != nil {
+					return converted, fmt.Errorf("commit recompression batch: %w", err)
+				}
+				txn = db.NewTxn()
+				pending = 0
+			}
+		}
+		if pending > 0 {
+			if err := txn.Commit(); err != nil {
+				return converted, fmt.Errorf("commit recompression batch: %w", err)
+			}
+		}
+	}
+	return converted, nil
 }
 
 // DocGet answers a document read for a socket client that cannot open the
