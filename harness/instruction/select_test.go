@@ -1,6 +1,7 @@
 package instruction
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -113,12 +114,30 @@ func TestABroadRuleCannotFloodANote(t *testing.T) {
 	if len(got.Rules) > SelectLimit {
 		t.Fatalf("selected %d rules, over the limit of %d", len(got.Rules), SelectLimit)
 	}
-	note := Annotate(Trigger{Tool: "read", Targets: []string{"/srv/anything"}}, got)
+	note, delivered := Annotate(Trigger{Tool: "read", Targets: []string{"/srv/anything"}}, got)
 	if len(note) > NoteBudget {
 		t.Fatalf("the note is %d bytes, over the %d budget", len(note), NoteBudget)
 	}
 	if !strings.Contains(note, "more not shown") {
 		t.Fatalf("a truncated list did not announce its own bound:\n%s", note)
+	}
+	// A rule the render dropped was never on the wire, so it is not marked
+	// delivered; and it is not lost either - its id is in the note as a
+	// reference.
+	deliveredSet := map[ID]bool{}
+	for _, id := range delivered {
+		deliveredSet[id] = true
+	}
+	if len(deliveredSet) == 0 {
+		t.Fatal("no rule was delivered at all")
+	}
+	for _, rule := range got.Rules {
+		if deliveredSet[rule.ID] {
+			continue
+		}
+		if !strings.Contains(note, string(rule.ID)) {
+			t.Errorf("rule %s was popped without a reference in the note", rule.ID)
+		}
 	}
 	// Every line in the note is a whole rule: a rule cut to fit would read to
 	// the model as if it were complete.
@@ -217,7 +236,10 @@ func TestANilSeenSetIsHarmless(t *testing.T) {
 func TestTheNoteSaysWhatItIsAndWhatItIsNot(t *testing.T) {
 	snap := compile(t, "- Never truncate the session store\n")
 	got := Select(snap, Trigger{Tool: "write", Targets: []string{"/srv/sessions/store.go"}}, NewSeen(), Options{Matcher: stubMatcher})
-	note := Annotate(Trigger{Tool: "write", Targets: []string{"/srv/sessions/store.go"}}, got)
+	note, delivered := Annotate(Trigger{Tool: "write", Targets: []string{"/srv/sessions/store.go"}}, got)
+	if len(delivered) != 1 {
+		t.Fatalf("delivered %d rules, want the one rendered rule", len(delivered))
+	}
 	for _, want := range []string{
 		"<project_instructions",
 		"MUST: Never truncate the session store",
@@ -236,7 +258,7 @@ func TestTheNoteSaysWhatItIsAndWhatItIsNot(t *testing.T) {
 }
 
 func TestAnnotatingNothingProducesNoFrame(t *testing.T) {
-	if note := Annotate(Trigger{}, Selection{}); note != "" {
+	if note, _ := Annotate(Trigger{}, Selection{}); note != "" {
 		t.Fatalf("an empty selection rendered a frame: %q", note)
 	}
 }
@@ -311,11 +333,101 @@ func TestANoteThatCannotHoldEveryMandatoryRuleSaysSo(t *testing.T) {
 	snap := compile(t, b.String())
 	event := Trigger{Tool: "read", Targets: []string{"/srv/anything"}}
 	got := Select(snap, event, NewSeen(), Options{Matcher: stubMatcher, Limit: SelectLimit * 3})
-	note := Annotate(event, got)
+	note, delivered := Annotate(event, got)
 	if len(note) > NoteBudget {
 		t.Fatalf("the note is %d bytes, over the %d budget", len(note), NoteBudget)
 	}
 	if !strings.Contains(note, "more not shown") {
 		t.Fatalf("a note that dropped rules did not say so:\n%s", note)
+	}
+	// The delivered ids are the caller's mark set, so they must name exactly
+	// the rules the note rendered: nothing popped, nothing extra.
+	renderedSet := map[ID]bool{}
+	for _, rule := range got.Rules {
+		renderedSet[rule.ID] = true
+	}
+	if len(delivered) == 0 {
+		t.Fatal("no rule was delivered at all")
+	}
+	for _, id := range delivered {
+		if !renderedSet[id] {
+			t.Errorf("delivered id %s is not in the selection", id)
+		}
+	}
+	if len(delivered) > len(got.Rules) {
+		t.Errorf("delivered %d rules from a selection of %d", len(delivered), len(got.Rules))
+	}
+}
+
+// The render-time budget trim must not retire a mandatory rule while a
+// non-mandatory one is still there to pop: mandatory sits at the top of the
+// selection, so it is the last thing that goes, and when it does go its id
+// is referenced in the note rather than dropped silently.
+func TestMandatoryRulesAreNotSilentlyPopped(t *testing.T) {
+	var b strings.Builder
+	// One mandatory rule with a long body, then enough filler rules under it
+	// that the render trim has something to pop before it touches the
+	// mandatory one.
+	b.WriteString("# Test rules\n\n")
+	b.WriteString("- MUST always report a refusal verbatim with a very long body of text that pushes the rendered note close to and past the byte budget when combined with the filler rules below it in the same note\n")
+	for i := 0; i < 8; i++ {
+		fmt.Fprintf(&b, "- rule %d: %s\n", i, strings.Repeat("filler ", 12))
+	}
+	snap := compile(t, b.String())
+	event := Trigger{Tool: "read", Targets: []string{"/srv/anything"}}
+	seen := NewSeen()
+	got := Select(snap, event, seen, Options{Matcher: stubMatcher, Limit: 9})
+	note, delivered := Annotate(event, got)
+	if note == "" {
+		t.Fatal("a note with a mandatory rule rendered nothing")
+	}
+	// Find the mandatory rule in the selection.
+	var mandatoryID ID
+	for _, rule := range got.Rules {
+		if rule.Priority == Mandatory {
+			mandatoryID = rule.ID
+			break
+		}
+	}
+	if mandatoryID == "" {
+		t.Fatal("no mandatory rule in the selection")
+	}
+	inDelivered := false
+	for _, id := range delivered {
+		if id == mandatoryID {
+			inDelivered = true
+		}
+	}
+	if !inDelivered && !strings.Contains(note, string(mandatoryID)) {
+		t.Errorf("mandatory rule %s was popped silently: neither delivered nor referenced", mandatoryID)
+	}
+	// Its text, if delivered, reads as MUST.
+	if inDelivered && !strings.Contains(note, "MUST always report a refusal") {
+		t.Errorf("the mandatory rule's text is missing from the note:\n%s", note)
+	}
+}
+
+// Select records the ids of the rules it withholds, so the note can name
+// them: a withheld rule is a reference, not a count alone.
+func TestWithheldRulesCarryTheirIDs(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("# Test rules\n\n")
+	for i := 0; i < SelectLimit+4; i++ {
+		fmt.Fprintf(&b, "- rule %d: %s\n", i, strings.Repeat("content ", 8))
+	}
+	snap := compile(t, b.String())
+	event := Trigger{Tool: "read", Targets: []string{"/srv/anything"}}
+	got := Select(snap, event, NewSeen(), Options{Matcher: stubMatcher, Limit: SelectLimit})
+	if got.Withheld != 4 {
+		t.Fatalf("withheld = %d, want 4", got.Withheld)
+	}
+	if len(got.WithheldIDs) != 4 {
+		t.Fatalf("withheld ids = %d, want 4", len(got.WithheldIDs))
+	}
+	note, _ := Annotate(event, got)
+	for _, id := range got.WithheldIDs {
+		if !strings.Contains(note, string(id)) {
+			t.Errorf("withheld rule %s has no reference in the note", id)
+		}
 	}
 }

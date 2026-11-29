@@ -20,12 +20,13 @@ import (
 // which also makes a run's delivery a function of one fixed rule set rather
 // than of however many times the file happened to change underneath it.
 //
-// Once per run, and not once per session, is the deliberate boundary. A rule
-// file edited mid-run would otherwise change what the model is told partway
-// through one piece of work, and the run would carry two revisions of the same
-// project instruction with nothing marking which is current. The next run picks
-// the edit up, which is the same boundary the memory tail line uses and for
-// the same reason.
+// Once per mtime epoch, and not once per session, is the deliberate boundary.
+// A stale source (nil before the compaction audit added the seam) froze the
+// snapshot at first use, and an edit mid-run stayed invisible for the rest of
+// the run no matter how many folds passed. With a staleness check wired, an
+// edit recompiles on the next read: the model is told what the file says now,
+// while delivery still runs on its epoch contract - a rule re-delivers after
+// the next fold's Seen reset, not on every step.
 //
 // # Why Seen is here and not derived
 //
@@ -62,6 +63,17 @@ type instructionSource struct {
 	seen *instruction.Seen
 	// matcher decides scope. It is never nil after construction.
 	matcher instruction.Matcher
+	// stale reports whether the file the snapshot was compiled from has
+	// changed since it was compiled (mtime and size). A nil field keeps the
+	// old once-per-run boundary: the snapshot frozen at first use. A set
+	// field recompiles on the next read after an edit, which is the seam the
+	// compaction audit asked for - a rules file edited mid-run used to stay
+	// invisible for the rest of the run, no matter how many folds passed.
+	//
+	// The closure owns its own baseline (it primes on first call and
+	// re-baselines on every change it reports), so repeated edits across a
+	// long run each recompile exactly once.
+	stale func() bool
 }
 
 // newInstructionSource returns a source for one run.
@@ -73,7 +85,7 @@ type instructionSource struct {
 // package that knew how scope works. Defaulting to it means the ordinary
 // construction cannot accidentally run with every scoped rule silently
 // withheld, which is the failure that looks like a project with no rules.
-func newInstructionSource(load func() instruction.Snapshot, matcher instruction.Matcher) *instructionSource {
+func newInstructionSource(load func() instruction.Snapshot, matcher instruction.Matcher, stale func() bool) *instructionSource {
 	if matcher == nil {
 		matcher = instructionMatcher
 	}
@@ -81,6 +93,7 @@ func newInstructionSource(load func() instruction.Snapshot, matcher instruction.
 		load:    load,
 		seen:    instruction.NewSeen(),
 		matcher: matcher,
+		stale:   stale,
 	}
 }
 
@@ -96,12 +109,29 @@ func (s *instructionSource) Snapshot() instruction.Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loaded {
+		// The staleness check costs one stat per read and recompiles only
+		// when the file moved. Delivery state is deliberately untouched: a
+		// recompiled rule keeps its id, so a rule whose text changed re-delivers
+		// only after the next fold resets the set - the same epoch contract
+		// delivery already runs on, now with rules that cannot go permanently
+		// stale under it.
+		if s.stale != nil && s.stale() {
+			s.loads++
+			if s.load != nil {
+				s.snapshot = s.load()
+			}
+		}
 		return s.snapshot
 	}
 	// Marked loaded before the call rather than after, so load re-entering this
 	// source cannot compile the same file twice.
 	s.loaded = true
 	s.loads++
+	// Primed at the load instant, so an edit between the first load and the
+	// next read is seen as a change rather than swallowed into the baseline.
+	if s.stale != nil {
+		s.stale()
+	}
 	if s.load != nil {
 		s.snapshot = s.load()
 	}

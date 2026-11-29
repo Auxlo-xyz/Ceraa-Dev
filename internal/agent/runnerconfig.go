@@ -66,6 +66,7 @@ func BuildSessionRunner(d SessionRunnerDeps) coordinator.RunnerConfig {
 		ModelCatalogCache:   d.Cfg.ModelCatalogCache,
 		ModelCatalogRefresh: time.Duration(d.Cfg.ModelCatalogRefreshHours) * time.Hour,
 		InstructionRules:    internal.InstructionRules(d.InstructionRoot, d.InstructionProposer),
+		InstructionStale:    internal.InstructionStale(d.InstructionRoot),
 		EvaluationStore:     d.EvaluationStore,
 		Compactor:           d.Compactor,
 		ForcedCompaction:    d.ForcedCompaction,

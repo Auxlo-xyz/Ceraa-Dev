@@ -185,6 +185,13 @@ type Selection struct {
 	AlreadyDelivered int
 	// Withheld is how many were dropped for the limit or the byte budget.
 	Withheld int
+	// WithheldIDs are the ids of the rules Withheld counts, in document
+	// order. The note renders them as references: a rule the model was not
+	// shown is still owed a pointer to, and an id points at the rule's own
+	// line in the rules file. Select fills this; Annotate's render-time
+	// trims append to it, so every rule the note dropped is named somewhere
+	// the model can read.
+	WithheldIDs []ID
 }
 
 // Select returns the rules that bear on one operation, strongest first.
@@ -248,6 +255,7 @@ func Select(snap Snapshot, ev Trigger, seen *Seen, opts Options) Selection {
 		overBudget := item.Priority != Mandatory && used+cost > NoteBudget
 		if len(result.Rules) >= limit || overBudget {
 			result.Withheld++
+			result.WithheldIDs = append(result.WithheldIDs, item.ID)
 			continue
 		}
 		result.Rules = append(result.Rules, item)
@@ -296,13 +304,21 @@ func fires(item Instruction, ev Trigger, match Matcher) bool {
 }
 
 // Annotate renders the note appended to one tool result, or "" when there is
-// nothing to say.
+// nothing to say, and returns the ids of the rules the note actually
+// delivered.
+//
+// The returned ids are the caller's mark set: a rule the render dropped was
+// never on the wire, and marking it delivered would retire it for the rest
+// of the run without it ever having been read. Select already applies the
+// byte budget, so in the ordinary case every rule in the selection renders
+// and the ids match it one for one; the trims below are the boundary case,
+// and the ids are how the caller stays honest through it.
 //
 // A frame around nothing is worse than no note: it spends the bytes and tells
 // the model there is something here to read.
-func Annotate(ev Trigger, selected Selection) string {
+func Annotate(ev Trigger, selected Selection) (string, []ID) {
 	if len(selected.Rules) == 0 {
-		return ""
+		return "", nil
 	}
 	lines := make([]string, 0, len(selected.Rules)+1)
 	for _, item := range selected.Rules {
@@ -317,23 +333,43 @@ func Annotate(ev Trigger, selected Selection) string {
 	//
 	// Whole lines only. A rule cut here is a rule the model will obey as if it
 	// were whole.
-	for len(annotatePreamble(ev)+body+annotateClosing+noticeFor(selected.Withheld)) > NoteBudget {
+	//
+	// A popped rule is not retired silently: its id joins the withheld
+	// reference line, so the model is told the rule exists and where to read
+	// it even though its text did not fit. Mandatory rules sit at the top of
+	// the selection, so they are popped only once nothing else is left to
+	// pop - a note whose mandatory rules alone overflow still delivers the
+	// top of them and references the rest, which is the same honest ceiling
+	// Select's budget applies, at the tighter constraint.
+	// The reference list the notice carries is one list for the whole note:
+	// Select's withheld ids, then anything this render pops. The trim loop
+	// measures exactly what the final render writes, so a note that fits
+	// here fits everywhere.
+	withheld := append([]ID(nil), selected.WithheldIDs...)
+	for len(annotatePreamble(ev)+body+annotateClosing+withheldNotice(selected.Withheld, withheld)) > NoteBudget {
+		last := selected.Rules[len(selected.Rules)-1]
 		selected.Rules = selected.Rules[:len(selected.Rules)-1]
 		selected.Withheld++
+		withheld = append([]ID{last.ID}, withheld...)
 		body = strings.Join(lines[:len(selected.Rules)], "\n") + "\n"
 		if len(selected.Rules) == 0 {
-			return ""
+			return "", nil
 		}
+	}
+
+	delivered := make([]ID, 0, len(selected.Rules))
+	for _, item := range selected.Rules {
+		delivered = append(delivered, item.ID)
 	}
 
 	var b strings.Builder
 	b.WriteString(annotatePreamble(ev))
 	b.WriteString(body)
 	if selected.Withheld > 0 {
-		b.WriteString(noticeFor(selected.Withheld))
+		b.WriteString(withheldNotice(selected.Withheld, withheld))
 	}
 	b.WriteString(annotateClosing)
-	return b.String()
+	return b.String(), delivered
 }
 
 // lineOf renders one rule as one line, with the provenance that makes it
@@ -374,5 +410,36 @@ const annotateClosing = "These are the project's own rules, delivered next to th
 // noticeFor names the ceiling, because a bounded list that does not announce its
 // own bound is a list the model will read as complete.
 func noticeFor(withheld int) string {
-	return "- ..." + strconv.Itoa(withheld) + " more not shown: this note is capped at " + strconv.Itoa(NoteBudget) + " bytes.\n"
+	return withheldNotice(withheld, nil)
+}
+
+// maxWithheldIDsShown caps the reference list the withheld notice carries.
+// Sixteen short ids is a pointer list; a few hundred is a second transcript
+// riding inside the note, and it would eat the byte budget the rules need.
+const maxWithheldIDsShown = 16
+
+// withheldNotice is noticeFor plus the ids of the withheld rules: the model
+// is not only told the list was cut, it is told what was cut, by reference,
+// so a mandatory rule dropped for budget is never a rule nobody can find.
+// The list is capped at maxWithheldIDsShown and counts the rest.
+func withheldNotice(withheld int, ids []ID) string {
+	line := "- ..." + strconv.Itoa(withheld) + " more not shown: this note is capped at " + strconv.Itoa(NoteBudget) + " bytes."
+	if len(ids) == 0 {
+		return line + "\n"
+	}
+	shown := ids
+	more := 0
+	if len(ids) > maxWithheldIDsShown {
+		shown = ids[:maxWithheldIDsShown]
+		more = len(ids) - maxWithheldIDsShown
+	}
+	parts := make([]string, 0, len(shown))
+	for _, id := range shown {
+		parts = append(parts, string(id))
+	}
+	line += " Not shown, by reference: " + strings.Join(parts, ", ")
+	if more > 0 {
+		line += ", and " + strconv.Itoa(more) + " more"
+	}
+	return line + "\n"
 }
