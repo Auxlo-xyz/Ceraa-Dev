@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ceraa/internal/logger"
+	"ceraa/internal/whatsappcfg"
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 )
@@ -52,8 +53,6 @@ const (
 	pairClientType          = "Ceraa"
 	pairDisplayName         = "Ceraa (Linux)"
 	fallbackPairDisplayName = "Chrome (Linux)"
-	maxPhoneDigits          = 15
-	minPhoneDigits          = 7
 )
 
 // pairDisplayCandidates lists the companion names to try, branded first.
@@ -77,10 +76,10 @@ func NormalizePhone(phone string) (string, error) {
 	if d[0] == '0' {
 		return "", errors.New("whatsapp: phone number must use international format without leading 0")
 	}
-	if len(d) < minPhoneDigits {
+	if len(d) < whatsappcfg.MinPhoneDigits {
 		return "", errors.New("whatsapp: phone number too short")
 	}
-	if len(d) > maxPhoneDigits {
+	if len(d) > whatsappcfg.MaxPhoneDigits {
 		return "", errors.New("whatsapp: phone number too long")
 	}
 	return d, nil
