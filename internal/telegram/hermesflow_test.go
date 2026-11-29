@@ -135,7 +135,8 @@ func TestHermesSuccessIsNotDeliveredTwice(t *testing.T) {
 func TestHermesCompletionWithoutActivateSaysItStayedInactive(t *testing.T) {
 	seen := captureHermesNotify(t)
 
-	reportHermesSignedIn("test-token", hermesFlowOwner{chatID: 99, activate: false}, "flow-2")
+	trackHermesFlow("flow-2", 99, false, "")
+	deliverHermesTerminal("test-token", hermesauth.TerminalState{FlowID: "flow-2", Status: hermesauth.StatusSucceeded})
 
 	if len(*seen) != 1 {
 		t.Fatalf("got %d notifications, want 1", len(*seen))
@@ -150,7 +151,8 @@ func TestHermesCompletionWithoutActivateSaysItStayedInactive(t *testing.T) {
 func TestHermesLoginFailureExplainsAndOffersRetry(t *testing.T) {
 	seen := captureHermesNotify(t)
 
-	reportHermesLoginFailed("test-token", 55, hermesauth.TerminalState{
+	trackHermesFlow("flow-3", 55, false, "")
+	deliverHermesTerminal("test-token", hermesauth.TerminalState{
 		FlowID: "flow-3", Status: hermesauth.StatusFailed, Message: "Authorization expired",
 	})
 

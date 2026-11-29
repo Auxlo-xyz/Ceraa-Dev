@@ -32,21 +32,18 @@ var codexNotify = func(token string, chatID int64, text string, kb map[string]an
 	sendHTML(token, chatID, text, kb)
 }
 
-// codexFlowOwner records which chat started a login and what it wanted from it.
-type codexFlowOwner struct {
-	chatID int64
-	// activate means this chat asked for Codex to become the active provider once
-	// the credential lands. A login started only to check status does not set it,
-	// and the outcome is then reported without switching provider unasked.
-	activate bool
-	// activeAtStart is the provider that was selected when this sign-in began, so
-	// the completion can tell whether the switch it was asked to make is still
-	// wanted. Read by the caller before the flow starts; see the MiniMax watcher.
-	activeAtStart string
+// codexWatcher shares the flow registry with the other subscription providers.
+// Codex's terminal reporting below stays local: its failure states carry their
+// own hint and keyboard JSON, which the shared message-only shape cannot
+// express, and its success sentence names the token expiry.
+var codexWatcher = &flowWatcher{
+	label:    "Codex",
+	registry: &flowRegistry[flowOwner]{},
 }
 
-// codexFlows maps a flow id to the chat that owns it.
-var codexFlows sync.Map
+// pendingCodexActivation mirrors the activation wish per chat, for the paths
+// that ask whether a codex login is in flight without holding a flow id.
+var pendingCodexActivation sync.Map
 
 // trackCodexFlow records the owner of a flow so its outcome can be reported.
 //
@@ -58,43 +55,30 @@ var codexFlows sync.Map
 // may already have finished and be waiting for an owner to talk to. This matters
 // most for Codex, whose poller is already running by the time its id is known.
 func trackCodexFlow(flowID string, chatID int64, activate bool, activeAtStart string) {
-	if flowID == "" {
-		return
-	}
-	codexFlows.Store(flowID, codexFlowOwner{
-		chatID: chatID, activate: activate, activeAtStart: activeAtStart,
-	})
+	codexWatcher.track(flowID, chatID, activate, activeAtStart)
 	pendingCodexActivation.Store(chatID, activate)
 }
 
-// codexFlowOwnerOf reports the owner of a flow.
-func codexFlowOwnerOf(flowID string) (codexFlowOwner, bool) {
-	raw, ok := codexFlows.Load(flowID)
-	if !ok {
-		return codexFlowOwner{}, false
-	}
-	owner, ok := raw.(codexFlowOwner)
-	return owner, ok
+func codexFlowOwnerOf(flowID string) (flowOwner, bool) {
+	return codexWatcher.registry.ownerOf(flowID)
 }
 
 // clearCodexFlow forgets a flow once it has been reported, so a repeated callback
 // cannot post the same outcome twice.
 func clearCodexFlow(flowID string) {
-	if owner, ok := codexFlowOwnerOf(flowID); ok {
+	if owner, ok := codexWatcher.registry.ownerOf(flowID); ok {
 		pendingCodexActivation.Delete(owner.chatID)
 	}
-	codexFlows.Delete(flowID)
+	codexWatcher.registry.clear(flowID)
 }
 
 // codexFlowForChat returns the live flow a chat started, if any.
 func codexFlowForChat(chatID int64) *codexauth.Flow {
 	var found *codexauth.Flow
-	codexFlows.Range(func(key, value any) bool {
-		owner, ok := value.(codexFlowOwner)
-		if !ok || owner.chatID != chatID {
+	codexWatcher.registry.forEach(func(flowID string, owner flowOwner) bool {
+		if owner.chatID != chatID {
 			return true
 		}
-		flowID, _ := key.(string)
 		flow, err := authMgr.Check(flowID)
 		if err != nil {
 			return true
@@ -124,7 +108,7 @@ func registerCodexCompletion(token string) {
 // state on demand, so the branch that decides whether to speak at all is otherwise
 // reached only in production.
 func deliverCodexTerminal(token string, state codexauth.State) {
-	owner, ok := codexFlowOwnerOf(state.FlowID)
+	owner, ok := codexWatcher.registry.ownerOf(state.FlowID)
 	if !ok {
 		// Started by something other than a chat button, or already reported.
 		// Nothing to say to anyone in particular.
@@ -148,7 +132,7 @@ func deliverCodexTerminal(token string, state codexauth.State) {
 // The user is always told. Switching the model answering underneath a
 // conversation with nothing in the transcript to explain it is the surprising
 // outcome, so a silent success is not an option even when it would be tidier.
-func reportCodexSignedIn(token string, owner codexFlowOwner) {
+func reportCodexSignedIn(token string, owner flowOwner) {
 	if flowActivationStillWanted("Codex", owner.activate, owner.activeAtStart) {
 		// activateCodexProvider sends its own confirmation naming the model, so
 		// posting another would be a duplicate.

@@ -120,8 +120,8 @@ func TestAnUntrackedSelectionStillSwitches(t *testing.T) {
 	stubTelegramAPI(t)
 
 	selectProviderForTest(t, "xai")
-	owner := minimaxFlowOwner{chatID: 79, activate: true, activeAtStart: ""}
-	reportMinimaxSignedIn("test-token", owner, "f-blind")
+	trackMinimaxFlow("f-blind", 79, true, "")
+	deliverMinimaxTerminal("test-token", oauthdevice.Snapshot{ID: "f-blind", Status: oauthdevice.StatusSucceeded})
 
 	if got := defaultState.provider(); got != "minimax" {
 		t.Fatalf("active provider = %q, want minimax: a sign-in with no recorded selection "+
