@@ -21,6 +21,10 @@ func (t *CreateGoalTool) Schema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"objective": map[string]any{"type": "string", "minLength": 1},
+			"reset": map[string]any{
+				"type":        "boolean",
+				"description": "When the objective differs from the standing one, wipes its plan, invariants and decisions instead of carrying them forward. Leave unset to keep them; the result note says when they were kept.",
+			},
 		},
 		"required": []string{"objective"},
 	}
@@ -30,7 +34,7 @@ func (t *CreateGoalTool) Translate(args map[string]any) (operation.Spec, error) 
 	if strings.TrimSpace(objective) == "" {
 		return operation.Spec{}, fmt.Errorf("objective is required")
 	}
-	return operation.Spec{Type: "create_goal", Args: map[string]any{"objective": objective}}, nil
+	return operation.Spec{Type: "create_goal", Args: map[string]any{"objective": objective, "reset": args["reset"]}}, nil
 }
 func (t *CreateGoalTool) TranslateResult(op operation.Operation) string { return op.Output }
 
@@ -171,30 +175,38 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 	switch action {
 	case "create":
 		objective, _ := spec.Args["objective"].(string)
+		resetPlan, _ := spec.Args["reset"].(bool)
 		// The plan belongs to the objective it was written for. Re-declaring
 		// the same objective keeps it, and a plan no objective has claimed yet
-		// belongs to whatever comes next. A genuinely new objective must not
-		// inherit the old one's checklist.
+		// belongs to whatever comes next.
 		previousObjective := ""
 		var previousPlan []goal.Todo
+		wasActive := false
 		if exists {
 			previousObjective = strings.TrimSpace(current.Objective)
 			previousPlan = current.Todos
+			wasActive = current.Status == goal.StatusActive
 		}
-		if exists && current.Status == goal.StatusActive {
+		if wasActive {
 			current.Objective = objective
 			current.Status = goal.StatusActive
 			current.Reason = ""
 		} else {
 			current = goal.Goal{Objective: objective, Status: goal.StatusActive}
 		}
+		changed := previousObjective != "" && previousObjective != strings.TrimSpace(objective)
 		if previousObjective == "" || previousObjective == strings.TrimSpace(objective) {
 			current.Todos = previousPlan
+		} else if !resetPlan && wasActive {
+			// A reworded objective keeps what the work settled: the plan, the
+			// invariants and the decisions. Rewording and new work look the
+			// same from here, and wiping is the step this path cannot undo,
+			// so the caller is told the keep and decides with reset:true.
 		} else {
-			// A new objective starts clean. The old goal's plan, invariants
-			// and decisions were settled for the work it described; carrying
-			// them onto different work silently locks one objective's
-			// architecture onto another.
+			// A reset - or a goal replacing one that was not active - starts
+			// clean. The old goal's plan, invariants and decisions were
+			// settled for the work it described; carrying them onto different
+			// work silently locks one objective's architecture onto another.
 			current.Todos = nil
 			current.Invariants = nil
 			current.Decisions = nil
@@ -202,6 +214,11 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		saved, err := store.Save(key, current)
 		if err != nil {
 			return "", err
+		}
+		if changed && wasActive && !resetPlan {
+			return encodeGoalWithNote(saved, fmt.Sprintf(
+				"objective changed; the previous objective's plan (%d items), invariants and decisions were kept. Pass reset:true on create_goal to start clean.",
+				len(previousPlan))), nil
 		}
 		return encodeGoal(saved), nil
 	case "get":
@@ -303,5 +320,18 @@ func parseGoalTime(field, raw string) (*time.Time, error) {
 
 func encodeGoal(value goal.Goal) string {
 	data, _ := json.Marshal(value)
+	return string(data)
+}
+
+// goalCreateResult wraps a created goal with an optional caller-facing note,
+// so a keep the caller did not ask for is stated in the result they read
+// rather than decided for them.
+type goalCreateResult struct {
+	Goal goal.Goal `json:"goal"`
+	Note string    `json:"note,omitempty"`
+}
+
+func encodeGoalWithNote(value goal.Goal, note string) string {
+	data, _ := json.Marshal(goalCreateResult{Goal: value, Note: note})
 	return string(data)
 }

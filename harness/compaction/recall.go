@@ -91,7 +91,10 @@ type RecallOptions struct {
 	// Role filters the hits to one speaker: "user", "assistant", or "tool".
 	// It matches the rendered role tag, so "user" also catches "[user tool
 	// call]" lines and "tool" catches "[tool result]" ones. Empty means no
-	// filter.
+	// filter. "user" also admits memory lines: the directives a fold recorded
+	// from the user live in the memory text, and a filter that hid them would
+	// make the only place archived user text survives unreachable. "memory"
+	// selects memory lines on their own tag.
 	Role string
 	// Skip drops the first Skip hits before counting the recallHits shown,
 	// which is pagination: skip:20 after a full page reads the next one.
@@ -103,6 +106,19 @@ func (o RecallOptions) roleMatches(line string) bool {
 		return true
 	}
 	return strings.HasPrefix(line, "["+o.Role)
+}
+
+// memoryMatches says whether a memory line passes the role filter. Memory
+// lines carry the fold's own tag rather than a speaker's, so they fail
+// roleMatches for every role - and the user's directives a fold recorded
+// live in them, which is why "user" admits them. "memory" selects them by
+// their tag; empty admits everything.
+func (o RecallOptions) memoryMatches() bool {
+	switch o.Role {
+	case "", "memory", "user":
+		return true
+	}
+	return false
 }
 
 func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, error) {
@@ -130,7 +146,7 @@ func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, 
 			continue
 		}
 		for _, line := range strings.Split(entry.Memory, "\n") {
-			if !expr.MatchString(line) || !opts.roleMatches("[memory]") {
+			if !expr.MatchString(line) || !opts.memoryMatches() {
 				continue
 			}
 			if skipped < opts.Skip {
@@ -362,6 +378,7 @@ func SearchAllArchives(dir, pattern string) (string, error) {
 				hits++
 				if hits >= recallHits {
 					full = true
+					break
 				}
 			}
 			for _, m := range entry.Discarded {
@@ -376,6 +393,7 @@ func SearchAllArchives(dir, pattern string) (string, error) {
 					hits++
 					if hits >= recallHits {
 						full = true
+						break
 					}
 				}
 			}

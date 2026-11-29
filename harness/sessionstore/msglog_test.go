@@ -231,3 +231,32 @@ func TestMsgLogMemoryBesideRecord(t *testing.T) {
 		t.Fatalf("Modified on a folded session: %v", err)
 	}
 }
+
+// A second store instance pointed at the same database moves the log
+// underneath the first store's cache. The next save must check the record's
+// own message count before trusting the cached diff baseline, or the two
+// writers clobber and orphan each other's records.
+func TestMsgLogSaveValidatesTheCacheAgainstTheStoredCount(t *testing.T) {
+	storeA := newFazeStorage()
+	msglogSave(t, storeA, "drift", msglogMsgs(3))
+	storeB := newFazeStorage()
+	other := make([]Message, 5)
+	for i := range other {
+		other[i] = Message{Role: llm.RoleUser, Content: "stale " + string(rune('0'+i))}
+	}
+	msglogSave(t, storeB, "drift", other)
+	// storeA's cache still holds its own three-message view of the log.
+	msglogSave(t, storeA, "drift", msglogMsgs(4))
+	sess := msglogLoad(t, newFazeStorage(), "drift")
+	if len(sess.Messages) != 4 {
+		t.Fatalf("messages = %d, want the four storeA saved", len(sess.Messages))
+	}
+	for i, m := range sess.Messages {
+		if want := "message " + string(rune('a'+i)); m.Content != want {
+			t.Errorf("message %d = %q, want %q", i, m.Content, want)
+		}
+	}
+	if n := msglogCount(t, "drift"); n != 4 {
+		t.Errorf("log holds %d records, want 4 with none of the other writer's left over", n)
+	}
+}
