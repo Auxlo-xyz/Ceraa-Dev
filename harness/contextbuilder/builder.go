@@ -290,9 +290,19 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 // the local estimate. That is the old behaviour, and it can only apply to the
 // first exchange, where there is no history to lose.
 func requestSize(sess *sessionstore.Session, rendered []llm.Item, replayReasoning bool) int {
+	// The newest checkpoint redraws the epoch: usage recorded before it
+	// counts content the checkpoint no longer carries, so trusting it right
+	// after a fold inflates the size estimate and trims a request that
+	// already fits. Mirrors compaction.EstimatedContextFor.
+	newest := -1
+	for i, message := range sess.Messages {
+		if message.Compaction != nil {
+			newest = i
+		}
+	}
 	last := 0
 	lastAssistant := -1
-	for i := len(sess.Messages) - 1; i >= 0; i-- {
+	for i := len(sess.Messages) - 1; i > newest; i-- {
 		message := sess.Messages[i]
 		if message.Role != llm.RoleAssistant {
 			continue
@@ -370,10 +380,39 @@ func trimCompleteTurns(items []llm.Item, limit int, replayReasoning bool, scale 
 	if firstUser == len(items) {
 		return items[:0]
 	}
-	prefix := append([]llm.Item(nil), items[:firstUser]...)
+	// The trim must never spend the session's memory to buy its noise. Three
+	// things sit above the cut: the system prompt and the pinned additions,
+	// the first real user turn (the task itself), and everything up to and
+	// including the newest <conversation-checkpoint>, the only copy of
+	// everything the folds replaced. The checkpoint renders as a RoleUser
+	// turn, so a naive first-user split makes it groups[0] and drops it
+	// first under pressure, emptying the memory while the noisy tail kept.
+	// The checkpoint sits above the cut unconditionally: it is the only
+	// copy of everything the folds replaced, and it replaces more than it
+	// weighs. The first real user turn joins it when the window can carry
+	// it; a first turn too large for the window alone stays in the turn
+	// stream, where the trim can drop it.
+	boundary := firstUser - 1
+	for i, item := range items {
+		if item.Kind == "text" && item.Role == llm.RoleUser &&
+			strings.HasPrefix(strings.TrimSpace(item.Text), "<conversation-checkpoint>") && i > boundary {
+			boundary = i
+		}
+	}
+	if boundary < firstUser {
+		for i, item := range items {
+			if item.Kind == "text" && item.Role == llm.RoleUser && !syntheticUserText(item.Text) {
+				if measure(items[:i+1]) <= limit {
+					boundary = i
+				}
+				break
+			}
+		}
+	}
+	prefix := append([]llm.Item(nil), items[:boundary+1]...)
 	var groups [][]llm.Item
 	var current []llm.Item
-	for _, item := range items[firstUser:] {
+	for _, item := range items[boundary+1:] {
 		if item.Kind == "text" && item.Role == llm.RoleUser && len(current) > 0 {
 			groups = append(groups, current)
 			current = nil
@@ -444,12 +483,31 @@ func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, repla
 			if item.Kind != "text" || item.Role != llm.RoleUser || strings.TrimSpace(item.Text) == "" {
 				continue
 			}
+			// A synthetic turn is the harness talking to itself, not the
+			// user's question: collapsing the request to one reads as an
+			// ask the user never made and answers nothing they said.
+			if syntheticUserText(item.Text) {
+				continue
+			}
 			item.Text = Truncate(item.Text, budget)
 			item.Images = nil
 			return append(prefix, item)
 		}
 	}
 	return prefix
+}
+
+// syntheticUserText reports whether a RoleUser turn was written by the
+// harness rather than the person: the checkpoint render, a persisted system
+// note, or the autonomous-goal nudge. The trim protects the first real ask,
+// and a collapse that keeps "the last user text" must not keep one of these
+// in its place. Keep the list in step with what the coordinator persists as
+// RoleUser.
+func syntheticUserText(text string) bool {
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, "<conversation-checkpoint>") ||
+		strings.HasPrefix(t, "[system note]") ||
+		strings.HasPrefix(t, "Continue working autonomously on the active goal")
 }
 
 // Truncate cuts a string to maxChars, preserving complete lines if possible.

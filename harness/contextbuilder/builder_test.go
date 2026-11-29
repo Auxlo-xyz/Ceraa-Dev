@@ -191,8 +191,13 @@ func TestTrimCutsAtTheProvidersScale(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "new answer", Reasoning: strings.Repeat("n", 600_000), Usage: llm.UsageInfo{InputTokens: 120000}},
 	}}
 	req := New(sess, "system").BuildWithLimit(100000)
-	if len(req.Messages) != 3 {
-		t.Fatalf("trimmed to %d messages, want the system prompt and the newest exchange", len(req.Messages))
+	// The first user turn survives with the system prompt: it is the task
+	// itself, above the cut.
+	if len(req.Messages) != 4 {
+		t.Fatalf("trimmed to %d messages, want the system prompt, the task, and the newest exchange", len(req.Messages))
+	}
+	if req.Messages[1].Text != "old question" {
+		t.Fatalf("the task was dropped: %+v", req.Messages[1])
 	}
 	last := req.Messages[len(req.Messages)-1]
 	if last.Role != llm.RoleAssistant || last.Text != "new answer" {
@@ -478,7 +483,9 @@ func TestTrimReadsTheProviderCountNotTheEstimate(t *testing.T) {
 
 // And the other side: when the provider's count is past the limit the trim
 // fires even though the local estimate would call the request small. The newest
-// exchange survives; the history behind it is what goes.
+// exchange survives; the history behind it is what goes. The first user turn
+// survives too: it is the task itself, and the trim must not spend the goal
+// to buy the noise.
 func TestTrimFiresOnTheProviderCount(t *testing.T) {
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "first question"},
@@ -487,8 +494,11 @@ func TestTrimFiresOnTheProviderCount(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "second answer", Usage: llm.UsageInfo{InputTokens: 60000}},
 	}}
 	req := New(sess, "system").BuildWithLimit(30000)
-	if len(req.Messages) != 3 {
-		t.Fatalf("expected system plus the newest exchange, got %d messages", len(req.Messages))
+	if len(req.Messages) != 4 {
+		t.Fatalf("expected system, the task, and the newest exchange, got %d messages", len(req.Messages))
+	}
+	if req.Messages[1].Role != llm.RoleUser || req.Messages[1].Text != "first question" {
+		t.Fatalf("the task was dropped: %+v", req.Messages[1])
 	}
 	last := req.Messages[len(req.Messages)-1]
 	if last.Role != llm.RoleAssistant || last.Text != "second answer" {
@@ -513,5 +523,111 @@ func TestBuildSkipsNormalizationWhenStored(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("assistant message missing: %+v", messages)
+	}
+}
+
+// Under budget pressure the trim used to make the checkpoint groups[0] and
+// drop it first, emptying the compacted memory while the noisy recent turns
+// kept. The checkpoint and the task itself now sit inside the protected
+// prefix before any turn splitting.
+func TestTrimKeepsTheCheckpointAndTheTask(t *testing.T) {
+	filler := strings.Repeat("x", 6000)
+	items := []llm.Item{
+		{Kind: "text", Role: llm.RoleSystem, Text: "sys"},
+		{Kind: "text", Role: llm.RoleUser, Text: "write the parser"},
+		{Kind: "text", Role: llm.RoleAssistant, Text: "on it"},
+		{Kind: "text", Role: llm.RoleUser, Text: "<conversation-checkpoint>\n<memory>fold summary</memory>\n</conversation-checkpoint>"},
+		{Kind: "text", Role: llm.RoleUser, Text: filler},
+		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
+		{Kind: "text", Role: llm.RoleUser, Text: "last question"},
+	}
+	// Only the newest group fits; everything before it in the tail is
+	// dropped, and the memory must not go with it.
+	got := trimCompleteTurns(items, 2100, false, 1)
+	joined := ""
+	for _, item := range got {
+		joined += item.Text + "\n"
+	}
+	if !strings.Contains(joined, "fold summary") {
+		t.Fatalf("the checkpoint was dropped: %d items, %q", len(got), joined[:200])
+	}
+	if !strings.Contains(joined, "write the parser") {
+		t.Fatalf("the task was dropped: %q", joined[:200])
+	}
+	if strings.Contains(joined, filler[:100]) {
+		t.Fatalf("the trim did not trim: %d items", len(got))
+	}
+}
+
+// No checkpoint in the session: the first real user turn still sits above
+// the cut, so pressure spends the middle of the conversation, not the task.
+func TestTrimKeepsTheFirstUserTurnWithoutACheckpoint(t *testing.T) {
+	filler := strings.Repeat("y", 6000)
+	items := []llm.Item{
+		{Kind: "text", Role: llm.RoleSystem, Text: "sys"},
+		{Kind: "text", Role: llm.RoleUser, Text: "build the thing"},
+		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
+		{Kind: "text", Role: llm.RoleUser, Text: filler},
+		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
+		{Kind: "text", Role: llm.RoleUser, Text: "final ask"},
+	}
+	got := trimCompleteTurns(items, 2100, false, 1)
+	joined := ""
+	for _, item := range got {
+		joined += item.Text + "\n"
+	}
+	if !strings.Contains(joined, "build the thing") || !strings.Contains(joined, "final ask") {
+		t.Fatalf("the task or the ask was dropped: %d items", len(got))
+	}
+}
+
+// newestQuestionOnly picks "the last user text" when one trailing turn is
+// too large to send whole. Persisted system notes and the goal nudge are
+// also RoleUser text, and picking one of those collapses the request to a
+// message the user never wrote.
+func TestNewestQuestionOnlySkipsSyntheticTurns(t *testing.T) {
+	measure := func(list []llm.Item) int { return len(list) / 4 }
+	prefix := []llm.Item{{Kind: "text", Role: llm.RoleSystem, Text: "sys"}}
+	groups := [][]llm.Item{{
+		{Kind: "text", Role: llm.RoleUser, Text: "why is the build red?"},
+		{Kind: "text", Role: llm.RoleAssistant, Text: "looking"},
+		{Kind: "text", Role: llm.RoleUser, Text: "[system note] the goal is still open"},
+	}}
+	got := newestQuestionOnly(prefix, groups, 4000, false, measure)
+	// The prefix plus the real question survive; the note does not.
+	if len(got) != 2 || got[1].Text != "why is the build red?" {
+		t.Fatalf("kept the synthetic note: %#v", got)
+	}
+	// Checkpoint renders and the goal nudge are skipped the same way.
+	nudged := [][]llm.Item{{
+		{Kind: "text", Role: llm.RoleUser, Text: "real ask here"},
+		{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress"},
+	}}
+	got = newestQuestionOnly(prefix, nudged, 4000, false, measure)
+	if len(got) != 2 || got[1].Text != "real ask here" {
+		t.Fatalf("kept the nudge: %#v", got)
+	}
+}
+
+// requestSize reads the last assistant's reported context size. After a
+// fold, that number describes the pre-fold request the checkpoint no
+// longer carries, and chasing it trims a request that already fits.
+func TestRequestSizeIgnoresUsageBehindTheCheckpoint(t *testing.T) {
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, Usage: llm.UsageInfo{InputTokens: 90000, OutputTokens: 10}},
+		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "folded"}},
+	}}
+	rendered := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "hello"}}
+	size := requestSize(sess, rendered, false)
+	if size >= 90000 {
+		t.Fatalf("stale pre-fold usage survived the fold: %d", size)
+	}
+	// A turn that ran after the checkpoint speaks for the projection.
+	sess.Messages = append(sess.Messages, sessionstore.Message{
+		Role: llm.RoleAssistant, Usage: llm.UsageInfo{InputTokens: 2000, OutputTokens: 10},
+	})
+	size = requestSize(sess, rendered, false)
+	if size < 2000 {
+		t.Fatalf("post-checkpoint usage ignored: %d", size)
 	}
 }
