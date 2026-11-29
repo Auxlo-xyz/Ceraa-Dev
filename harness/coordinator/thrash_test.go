@@ -57,6 +57,50 @@ func TestThrashNudgesOnRepeatedFileEdits(t *testing.T) {
 	}
 }
 
+// A passing check is what the edit-repeat nudge asks for between edits, so a
+// bash success clears the count and a fresh round of edits can nudge again.
+func TestThrashBashSuccessClearsEditGrind(t *testing.T) {
+	tr := newThrashTracker()
+	for i := 0; i < editRepeatLimit; i++ {
+		if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); i < editRepeatLimit-1 && n != "" {
+			t.Fatalf("edit %d must not nudge yet: %s", i+1, n)
+		}
+	}
+	if n := tr.observe("bash", "", "", false); n != "" {
+		t.Fatalf("the passing check itself must not nudge: %s", n)
+	}
+	if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); n != "" {
+		t.Fatalf("a post-check edit starts fresh, got: %s", n)
+	}
+	if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); n != "" {
+		t.Fatalf("still under the limit after the reset, got: %s", n)
+	}
+	if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); !strings.Contains(n, "without a passing check") {
+		t.Fatalf("third post-check edit must nudge again: %s", n)
+	}
+}
+
+// An unrelated non-zero exit must not read as the same grinding failure: the
+// bare error of both is "exit status 1". The command distinguishes them, so
+// the signature the runner hands observe differs and the streak stays honest.
+func TestThrashBashCommandsDoNotCollide(t *testing.T) {
+	rgErr := "rg no-matches\nexit status 1"
+	compilerErr := "go build ./...\nexit status 1: cannot find package"
+	if n := trObserveCmd("rg no-matches", rgErr, false); n != "" {
+		t.Fatalf("first failure must not nudge: %s", n)
+	}
+	if n := trObserveCmd("go build ./...", compilerErr, false); n != "" {
+		t.Fatalf("a different command is a different attempt, got: %s", n)
+	}
+}
+
+// trObserveCmd feeds observe the way the runner does: command first line, then
+// the bare error.
+func trObserveCmd(cmd, errText string, expensive bool) string {
+	tr := newThrashTracker()
+	return tr.observe("bash", cmd+"\n"+errText, "", expensive)
+}
+
 func TestSigForNormalisesNoise(t *testing.T) {
 	a := sigFor("bash", "go build: exit 1\n\tmain.go:42: error")
 	b := sigFor("bash", "go build: exit 1\n\tmain.go:43: error")
