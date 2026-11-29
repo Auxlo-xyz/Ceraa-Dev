@@ -125,3 +125,47 @@ func TestRenderTriageHeader(t *testing.T) {
 		t.Fatalf("header: %q", got)
 	}
 }
+
+// RenderPin is the deterministic block a fold must carry verbatim. It exists
+// because RenderLocked alone covered invariants and decisions, so a goal with
+// an objective and a plan but neither locked nothing, and every fold
+// re-summarised away the parts that pin the work.
+func TestRenderPinCarriesTheWholeGoal(t *testing.T) {
+	deadline := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
+	g := Goal{
+		Objective: "ship the editor",
+		Reason:    "users asked",
+		Todos: []Todo{
+			{Content: "write api", Status: TodoCompleted},
+			{Content: "wire ui", Status: TodoInProgress, Priority: "high", CriticalPath: true, BlockedBy: []string{"auth"}, TimeboxMinutes: 30},
+		},
+		Deadline:          &deadline,
+		RunBudgetDuration: 2 * time.Hour,
+		Invariants:        []string{"never store plaintext"},
+		Decisions:         []Decision{{Choice: "hmac", Rejected: "jwt", Why: "no deps"}},
+	}
+	pin := g.RenderPin()
+	for _, want := range []string{
+		"Objective: ship the editor",
+		"Reason: users asked",
+		"- Todo [in_progress]: wire ui",
+		"(priority: high)",
+		"(critical path)",
+		"(blocked by: auth)",
+		"(timebox: 30m)",
+		"Deadline: 2026-12-01T18:00:00Z",
+		"Run budget: 2h0m0s",
+		"- Invariant: never store plaintext",
+		"- Decision: hmac (rejected: jwt) (why: no deps)",
+	} {
+		if !strings.Contains(pin, want) {
+			t.Errorf("pin missing %q in:\n%s", want, pin)
+		}
+	}
+	if strings.Contains(pin, "write api") {
+		t.Errorf("pin carried a completed todo:\n%s", pin)
+	}
+	if (Goal{Todos: []Todo{{Content: "x", Status: TodoCompleted}}}).RenderPin() != "" {
+		t.Error("a goal that pins nothing must render empty")
+	}
+}

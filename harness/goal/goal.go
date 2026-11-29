@@ -403,3 +403,53 @@ func (g Goal) RenderLocked() string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// RenderPin renders the goal's whole locked state as the deterministic block a
+// compaction summariser must carry across the fold verbatim: the objective and
+// its reason, the live plan with statuses, the pacing facts as absolute times,
+// and the architecture lock. RenderLocked alone covered invariants and
+// decisions, so a goal with an objective and a plan but neither locked
+// nothing, and every fold re-summarised away the parts that pin the work.
+// Empty only when the goal carries no objective and locks nothing, so a
+// caller can treat the return value as presence itself.
+func (g Goal) RenderPin() string {
+	var lines []string
+	if objective := strings.TrimSpace(g.Objective); objective != "" {
+		lines = append(lines, "Objective: "+objective)
+	}
+	if reason := strings.TrimSpace(g.Reason); reason != "" {
+		lines = append(lines, "Reason: "+reason)
+	}
+	for _, item := range g.Todos {
+		if item.Status == TodoCompleted || item.Status == TodoCancelled {
+			continue
+		}
+		line := "- Todo [" + item.Status + "]: " + strings.TrimSpace(item.Content)
+		if priority := strings.TrimSpace(item.Priority); priority != "" {
+			line += " (priority: " + priority + ")"
+		}
+		if item.CriticalPath {
+			line += " (critical path)"
+		}
+		if len(item.BlockedBy) > 0 {
+			line += " (blocked by: " + strings.Join(item.BlockedBy, ", ") + ")"
+		}
+		if item.TimeboxMinutes > 0 {
+			line += fmt.Sprintf(" (timebox: %dm)", item.TimeboxMinutes)
+		}
+		lines = append(lines, line)
+	}
+	if g.Deadline != nil {
+		lines = append(lines, "Deadline: "+g.Deadline.UTC().Format(time.RFC3339))
+	}
+	if g.TargetEndAt != nil {
+		lines = append(lines, "Target end: "+g.TargetEndAt.UTC().Format(time.RFC3339))
+	}
+	if g.RunBudgetDuration > 0 {
+		lines = append(lines, "Run budget: "+g.RunBudgetDuration.String())
+	}
+	if locked := g.RenderLocked(); locked != "" {
+		lines = append(lines, locked)
+	}
+	return strings.Join(lines, "\n")
+}
