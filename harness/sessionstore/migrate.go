@@ -77,7 +77,7 @@ func (s *fazeStorage) migrateMemoryKeys() (int, error) {
 		if e.IsTomb() {
 			continue
 		}
-		plain, err := zstdDecode(e.Value)
+		plain, err := decodePayload(e.Value)
 		if err != nil {
 			return n, fmt.Errorf("decompress session record: %w", err)
 		}
@@ -85,7 +85,7 @@ func (s *fazeStorage) migrateMemoryKeys() (int, error) {
 		if !changed {
 			continue
 		}
-		txn.Set(e.Key, zstdEncode(out))
+		txn.Set(e.Key, gzipEncode(out))
 		n++
 	}
 	if n > 0 {
@@ -110,7 +110,7 @@ func (s *fazeStorage) migrateMemoryKeys() (int, error) {
 		if e.IsTomb() {
 			continue
 		}
-		plain, err := zstdDecode(e.Value)
+		plain, err := decodePayload(e.Value)
 		if err != nil {
 			return n, fmt.Errorf("decompress message record: %w", err)
 		}
@@ -118,7 +118,7 @@ func (s *fazeStorage) migrateMemoryKeys() (int, error) {
 		if !ok {
 			continue
 		}
-		txn.Set(e.Key, zstdEncode(out))
+		txn.Set(e.Key, gzipEncode(out))
 		changed++
 	}
 	if changed > 0 {

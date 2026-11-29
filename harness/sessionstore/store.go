@@ -399,6 +399,14 @@ func New(dir string) (*Store, error) {
 		} else if n > 0 {
 			logger.Get().Info(fmt.Sprintf("sessionstore: migrated %d legacy session record(s) to the message log", n))
 		}
+		// The format one level down: records written before the gzip
+		// switch are rewritten in place, so a healthy store stops
+		// reaching the legacy zstd decoder at all. Cheap to repeat.
+		if n, rerr := fs.RecompressZstdRecords(); rerr != nil {
+			logger.Get().Warn(fmt.Sprintf("sessionstore: zstd recompression pass failed: %v", rerr))
+		} else if n > 0 {
+			logger.Get().Info(fmt.Sprintf("sessionstore: recompressed %d legacy zstd record(s) as gzip", n))
+		}
 		// The same shape, one namespace over: records still carrying the
 		// legacy "summary" key converge on "memory" at open, so the old
 		// spelling stops living on disk. Cheap to repeat; the decode side
