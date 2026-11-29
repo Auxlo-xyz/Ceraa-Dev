@@ -993,10 +993,9 @@ func webTodos(sessionID string) ([]miniapp.TodoEntry, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, fmt.Errorf("a session id is required")
 	}
-	// The plan is the one overall plan of the goal, not a per-session list: any
-	// session the dashboard is opened against shows the same plan the runs work
-	// from. The session id stays in the signature to keep the endpoint's shape,
-	// but it no longer selects the plan.
+	// The plan is the session's own: goals are scoped per session, so the
+	// dashboard shows the plan of the session it is opened against, the one
+	// that session's runs continue from.
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
@@ -1005,7 +1004,7 @@ func webTodos(sessionID string) ([]miniapp.TodoEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	todos, err := store.Load(goal.GlobalKey)
+	todos, err := store.Load(goal.SessionKey(sessionID))
 	if err != nil {
 		return nil, err
 	}
@@ -1280,9 +1279,9 @@ func webSetTodo(sessionID, content, status string) error {
 	if err != nil {
 		return err
 	}
-	// Same one plan as the reads above: a status change from the Mini App lands
-	// on the record the runs continue from, whatever session was open.
-	return store.Update(goal.GlobalKey, content, status)
+	// Same plan as the reads above: a status change from the Mini App lands on
+	// the record the opened session's runs continue from.
+	return store.Update(goal.SessionKey(sessionID), content, status)
 }
 
 // webProjects lists the workspace's project directories with the current one,

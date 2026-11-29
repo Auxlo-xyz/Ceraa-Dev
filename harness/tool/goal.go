@@ -158,7 +158,13 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	current, exists, err := store.Load(goal.GlobalKey)
+	// The goal is scoped to the session: two sessions sharing a goal store
+	// keep separate records, so one session's create_goal or todowrite can
+	// no longer overwrite another session's plan. The runner stamps every
+	// tool call's session_id, so the id here is this session's.
+	sessionID, _ := spec.Args["session_id"].(string)
+	key := goal.SessionKey(sessionID)
+	current, exists, err := store.Load(key)
 	if err != nil {
 		return "", err
 	}
@@ -193,7 +199,7 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 			current.Invariants = nil
 			current.Decisions = nil
 		}
-		saved, err := store.Save(goal.GlobalKey, current)
+		saved, err := store.Save(key, current)
 		if err != nil {
 			return "", err
 		}
@@ -271,7 +277,7 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 				return "", fmt.Errorf("run_budget_duration: %w", perr)
 			}
 		}
-		saved, err := store.Save(goal.GlobalKey, current)
+		saved, err := store.Save(key, current)
 		if err != nil {
 			return "", err
 		}

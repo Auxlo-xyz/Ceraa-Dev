@@ -934,9 +934,10 @@ func newTodoStore(dir string) (*todo.Store, error) {
 // when it was not is worse than failing, because the model keeps working from a
 // plan that was never stored.
 func runTodoWrite(args map[string]any) (string, error) {
-	// The plan rides the one global goal record; see goal.GlobalKey. The spec's
-	// session id is not consulted: a plan written from any surface belongs to
-	// the same record the goal itself lives on.
+	// The plan rides the session's goal record, the same one create_goal and
+	// get_goal read (the runner stamps session_id onto every tool call). A
+	// plan written in one session can no longer overwrite another session's
+	// plan.
 	todos, err := goal.ParseTodos(args["todos"])
 	if err != nil {
 		return "", err
@@ -949,7 +950,8 @@ func runTodoWrite(args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := store.Save(goal.GlobalKey, todos); err != nil {
+	sessionID, _ := args["session_id"].(string)
+	if err := store.Save(goal.SessionKey(sessionID), todos); err != nil {
 		return "", err
 	}
 	return goal.Render(todos), nil
