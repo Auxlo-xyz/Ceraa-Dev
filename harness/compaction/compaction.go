@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ceraa/harness/goal"
+	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
@@ -393,28 +394,13 @@ func tickSurvivors(messages []sessionstore.Message) {
 	}
 }
 
-// syntheticUserPrefixes are the harness's own user-shaped turns: notes it
-// drained, corrective nudges, the budget yield, and the autonomous-goal
-// continuation. They are not the operator's words, and a session that opened
-// with a drained note pinned that note as its "objective" for every fold
-// after it. Keep the list in step with what the coordinator writes as
-// RoleUser (the builder's syntheticUserText mirrors it for the trim).
-var syntheticUserPrefixes = []string{
-	"[system note]",
-	"Continue working autonomously on the active goal",
-	"Stop working and report now:",
-	"Your previous response emitted a tool call as text",
-	"Your previous response contained reasoning but no final answer",
-}
-
+// isSyntheticUserMessage reports whether a user-shaped turn was written by
+// the harness rather than the operator. The one canonical list lives in
+// harness/instruction.IsSyntheticUserTurn; compaction, the context builder
+// and the directive scanner must agree on it, or a turn one consumer
+// protects another one drops.
 func isSyntheticUserMessage(content string) bool {
-	t := strings.TrimSpace(content)
-	for _, prefix := range syntheticUserPrefixes {
-		if strings.HasPrefix(t, prefix) {
-			return true
-		}
-	}
-	return false
+	return instruction.IsSyntheticUserTurn(content)
 }
 
 // firstUserIndex returns the session's opening user message, or -1. The pin

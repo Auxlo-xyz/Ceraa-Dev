@@ -97,3 +97,23 @@ func TestDirectiveBlockCutsAtRuneBoundary(t *testing.T) {
 		t.Error("the cut entry lost its ellipsis marker")
 	}
 }
+
+// An opening directive wrapped in a recall block is still the operator's
+// words: the block rides inside the persisted message ahead of them, the
+// vocabulary judges what follows it, and the ledger records the words, not
+// the block. A bare repeat dedups against the stripped entry.
+func TestScanTurnDirectivesThroughRecallBlock(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s", Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "<related-memory>\n- earlier work on the parser\n</related-memory>\n\nnever push without a test run"},
+		{Role: llm.RoleUser, Content: "never push without a test run"},
+	}}
+	if added := scanTurnDirectives(sess); added != 1 {
+		t.Fatalf("added = %d, want 1", added)
+	}
+	if len(sess.Directives) != 1 {
+		t.Fatalf("directives = %d, want 1", len(sess.Directives))
+	}
+	if sess.Directives[0].Text != "never push without a test run" {
+		t.Fatalf("text = %q, want the operator's words without the block", sess.Directives[0].Text)
+	}
+}
