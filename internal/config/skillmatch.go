@@ -165,7 +165,7 @@ var skillSynonymClusters = [][]string{
 	{"test", "testing", "spec", "unit", "coverage", "assert"},
 	{"api", "client", "endpoint", "rest", "graphql", "http"},
 	{"database", "db", "sql", "schema", "migration", "migrate"},
-	{"bot", "telegram", "whatsapp", "chat", "messaging"},
+	{"bot", "telegram", "chat", "messaging"},
 	{"mail", "email", "smtp", "imap", "inbox"},
 	{"scrape", "crawl", "spider", "fetch", "download"},
 	{"pdf", "document", "doc", "report"},
