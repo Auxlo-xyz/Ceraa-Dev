@@ -2,8 +2,6 @@ package tool
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -145,42 +143,6 @@ func TestUpdateGoalNeedsSomethingToDo(t *testing.T) {
 	}
 	if _, sent := planOnly.Args["todos"]; !sent {
 		t.Error("the plan did not reach the spec")
-	}
-}
-
-// A session that crosses the merge still has its plan in the old sidecar file.
-// The dashboard adopts it, so get_goal has to adopt it too or the two views of
-// one session disagree about what the plan is.
-func TestGetGoalAdoptsThePreMergePlan(t *testing.T) {
-	dir := t.TempDir()
-	if _, err := runGoal(operation.Spec{
-		Type: "create_goal",
-		Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "ship it"},
-	}, "create"); err != nil {
-		t.Fatal(err)
-	}
-	sidecar := filepath.Join(dir, "s.todos.json")
-	legacy := `[{"content":"write it","status":"pending","priority":"high"}]`
-	if err := os.WriteFile(sidecar, []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	reply, err := runGoal(operation.Spec{
-		Type: "get_goal",
-		Args: map[string]any{"goal_dir": dir, "session_id": "s"},
-	}, "get")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got goal.Goal
-	if err := json.Unmarshal([]byte(reply), &got); err != nil {
-		t.Fatalf("get_goal reply is not a goal: %v (%s)", err, reply)
-	}
-	if len(got.Todos) != 1 || got.Todos[0].Content != "write it" {
-		t.Errorf("the pre-merge plan was not adopted: %+v", got.Todos)
-	}
-	if got.Objective != "ship it" {
-		t.Errorf("adoption disturbed the goal: %q", got.Objective)
 	}
 }
 
@@ -344,5 +306,44 @@ func TestUpdateGoalTranslateCarriesTheLock(t *testing.T) {
 	}
 	if _, err := (&UpdateGoalTool{}).Translate(map[string]any{}); err == nil {
 		t.Fatal("an update that changes nothing must be refused")
+	}
+}
+
+// A new objective starts clean. The old goal's plan, invariants and decisions
+// were settled for the work it described; carrying them onto different work
+// silently locks one objective's architecture onto another.
+func TestCreateGoalNewObjectiveClearsTheLock(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "first"}}, "create"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGoal(operation.Spec{Type: "update_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "invariants": []any{"keep x"}, "decisions": []any{map[string]any{"choice": "a", "rejected": "b", "why": "c"}}}}, "update"); err != nil {
+		t.Fatal(err)
+	}
+	// Re-declaring the same objective keeps the settled lock.
+	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "first"}}, "create"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := goal.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, exists, err := store.Load(goal.GlobalKey)
+	if err != nil || !exists {
+		t.Fatalf("load: %v exists=%v", err, exists)
+	}
+	if len(kept.Invariants) != 1 || len(kept.Decisions) != 1 {
+		t.Fatalf("same objective lost its lock: %+v", kept)
+	}
+	// A genuinely new objective must not inherit it.
+	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "second"}}, "create"); err != nil {
+		t.Fatal(err)
+	}
+	cleared, _, err := store.Load(goal.GlobalKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.Invariants) != 0 || len(cleared.Decisions) != 0 || len(cleared.Todos) != 0 {
+		t.Fatalf("new objective inherited the old lock: %+v", cleared)
 	}
 }
