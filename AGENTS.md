@@ -114,6 +114,11 @@ this recipe first, not for a smaller package set.
   `scripts/build.sh`); a release build without it falls back to the Bot API
   file cap. Pack with `upx 5.0.2 -9` for the `.upx` variant (v1.2.2 measured:
   45.0 MB unpacked, 12.4 MB packed).
+- **Size-capped builds (2026-11-29):** `-tags no_opencode_tls` leaves utls and
+  brotli out of the binary (~3.4 MB of the strip total): the CLI-shaped Zen
+  handshake is replaced by a plain crypto/tls dial, which the Zen gateway is
+  expected to refuse on the free-model lane. Use it only for builds that will
+  never touch opencode free tiers; the default build keeps the handshake.
 - **Flag rules (2026-11-15 audit):** never ship a binary built with
   `CERAA_GCFLAGS="...=-N -l"` - `-N` disables compiler optimizations and inflates
   the binary. `-gcflags="all=-l"` (inlining off) buys ~5-10% smaller `.text` at
