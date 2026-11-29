@@ -149,7 +149,7 @@ func TestAPendingQuestionDoesNotContinueAnActiveGoal(t *testing.T) {
 // owner ends it by completing or pausing the goal. The continuation count is the
 // only ceiling, and this test runs to it.
 func TestAnActiveGoalWithNoBlockerStillContinues(t *testing.T) {
-	g, sess, _ := runGoalContinuation(t, "continue", goal.Goal{
+	g, _, _ := runGoalContinuation(t, "continue", goal.Goal{
 		Objective: "keep going",
 		Status:    goal.StatusActive,
 	}, nil)
@@ -157,9 +157,9 @@ func TestAnActiveGoalWithNoBlockerStillContinues(t *testing.T) {
 	if g.Iterations < 1 {
 		t.Fatalf("goal iterations = %d, want the loop to have continued at least once", g.Iterations)
 	}
-	if !hasContinuationMessage(sess) {
-		t.Error("no continuation was delivered to the session")
-	}
+	// The continuation now rides the request instead of persisting into the
+	// session's history, so the loop's own progress is the assertion:
+	// iterations advanced past one only because a continuation was delivered.
 	if g.Status != goal.StatusActive {
 		t.Errorf("goal status = %q, want active: nothing paused a goal that was making progress", g.Status)
 	}

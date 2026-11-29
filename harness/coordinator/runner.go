@@ -244,6 +244,14 @@ type Runner struct {
 	// against. A fold rewrites the front the hashes describe, so a mismatch
 	// clears the map before the next collapse decision.
 	trimmedEpoch int
+	// promptMu guards promptTail, the run-scoped prompts that ride the next
+	// request without entering the session: the budget yield, the corrective
+	// tool-call retry, the final-content retry, and the goal continuation.
+	// Persisted copies kept instructing every later turn long after the
+	// condition that produced them had passed, and one continuation per step
+	// piled a hundred user turns into a session's history.
+	promptMu   sync.Mutex
+	promptTail []llm.Item
 }
 
 // Launcher is the coordinator-owned execution seam used by transports that
@@ -550,6 +558,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		return Result{}, fmt.Errorf("acquire session run: %w", err)
 	}
 	defer release()
+	defer r.clearPromptTail()
 	// A keepalive armed for this session is about to be superseded by a real
 	// request for the same bytes. Two requests for one prefix is the cost this
 	// feature exists to avoid, so it is cancelled before anything is loaded.
@@ -788,13 +797,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// found into a report before giving up on it.
 				budgetYielded = true
 				forceFinalResponse = true
-				sess.Messages = append(sess.Messages, sessionstore.Message{
-					Role:    llm.RoleUser,
-					Content: "Stop working and report now: what you found, what you changed, and what is unfinished. Do not call more tools.",
-				})
-				if err := r.store.Save(sess); err != nil {
-					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
-				}
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Stop working and report now: what you found, what you changed, and what is unfinished. Do not call more tools."})
 			case step >= soft && !budgetWarned:
 				budgetWarned = true
 				notice := fmt.Sprintf("You have used %d requests in this run (soft budget: %d). "+
@@ -889,7 +892,14 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			runErr := fmt.Errorf("context window exhausted: the system prompt and tool catalogue leave no room for a conversation turn; start a new chat or fold this one")
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, runErr)
 		}
+		// The run's own prompts ride here, after everything the session
+		// projects, as per-request suffixes a cache breakpoint must never sit
+		// on. The compactor's live request stays tail-clean by design.
 		requestMessages := baseMessages
+		promptTail := r.promptTailItems()
+		if len(promptTail) > 0 {
+			requestMessages = append(append([]llm.Item(nil), baseMessages...), promptTail...)
+		}
 		request := llm.StreamRequest{
 			Messages:        requestMessages,
 			Tools:           toolDefs,
@@ -900,7 +910,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			SystemCacheSeam: r.systemCacheSeam(),
 			SessionID:       r.cfg.SessionID,
 
-			EphemeralTailCount: 0,
+			EphemeralTailCount: len(promptTail),
 		}
 		breakdown := llm.EstimateTokenBreakdownFor(request.Messages, request.Tools, r.replaysReasoning())
 		countRequestBeforeUse(&runBreakdown, breakdown)
@@ -1085,10 +1095,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				content.Reset()
 				if !correctiveToolRetryUsed {
 					correctiveToolRetryUsed = true
-					sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "Your previous response emitted a tool call as text. Use the actual tool-calling mechanism and do not return tool-call tags in content."})
-					if err := r.store.Save(sess); err != nil {
-						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
-					}
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous response emitted a tool call as text. Use the actual tool-calling mechanism and do not return tool-call tags in content."})
 					step++
 					continue
 				}
@@ -1127,10 +1134,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if !finalContentRetryUsed {
 					finalContentRetryUsed = true
 					forceFinalResponse = true
-					sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "Your previous response contained reasoning but no final answer. Return the final answer only. Do not call tools or include reasoning."})
-					if err := r.store.Save(sess); err != nil {
-						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
-					}
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous response contained reasoning but no final answer. Return the final answer only. Do not call tools or include reasoning."})
 					step++
 					continue
 				}
@@ -1187,10 +1191,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if continueGoal {
 				goalContinuations++
-				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal when it is completed or blocked. Active goal: " + continueObjective})
-				if saveErr := r.store.Save(sess); saveErr != nil {
-					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
-				}
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal when it is completed or blocked. Active goal: " + continueObjective})
 				step++
 				continue
 			}
@@ -3182,6 +3183,33 @@ func (r *Runner) alreadySent(output string) bool {
 	r.trimmedSeen[key] = struct{}{}
 	r.trimmedOrder = append(r.trimmedOrder, key)
 	return false
+}
+
+// setPromptTail replaces the prompts the next request carries beyond the
+// session's messages. It replaces rather than accumulates: a later condition
+// supersedes an earlier one, and the run loop re-sends the tail on every
+// request until the run ends, which is the within-run behaviour persistence
+// used to give by accident.
+func (r *Runner) setPromptTail(items ...llm.Item) {
+	r.promptMu.Lock()
+	defer r.promptMu.Unlock()
+	r.promptTail = items
+}
+
+// promptTailItems returns a copy of the prompts riding the next request.
+func (r *Runner) promptTailItems() []llm.Item {
+	r.promptMu.Lock()
+	defer r.promptMu.Unlock()
+	if len(r.promptTail) == 0 {
+		return nil
+	}
+	return append([]llm.Item(nil), r.promptTail...)
+}
+
+// clearPromptTail drops the run-scoped prompts, called when a run starts and
+// when it ends so one run's nudges cannot leak into the next.
+func (r *Runner) clearPromptTail() {
+	r.setPromptTail()
 }
 
 // resetTrimmedIfFolded clears the repeat dedup when a compaction has
