@@ -169,3 +169,69 @@ func TestRenderPinCarriesTheWholeGoal(t *testing.T) {
 		t.Error("a goal that pins nothing must render empty")
 	}
 }
+
+// PacingVerdict is the continuation gate's read of the goal's own pacing
+// facts. A goal whose deadline or run budget is spent stops the run from
+// continuing on the model's say-so alone.
+func TestPacingVerdictStopsTheSpentFacts(t *testing.T) {
+	past := time.Now().Add(-2 * time.Hour).UTC()
+	if got := PacingVerdict(Goal{Objective: "ship it", Deadline: &past}); !strings.Contains(got, "deadline passed") {
+		t.Fatalf("a past deadline must stop continuations: %q", got)
+	}
+	future := time.Now().Add(2 * time.Hour).UTC()
+	live := Goal{Objective: "ship it", Deadline: &future, CreatedAt: time.Now().Add(-time.Hour), RunBudgetDuration: 4 * time.Hour}
+	if got := PacingVerdict(live); got != "" {
+		t.Fatalf("a live goal has room: %q", got)
+	}
+	budgeted := Goal{Objective: "ship it", CreatedAt: time.Now().Add(-5 * time.Hour), RunBudgetDuration: 4 * time.Hour}
+	if got := PacingVerdict(budgeted); !strings.Contains(got, "run budget") {
+		t.Fatalf("a spent run budget must stop continuations: %q", got)
+	}
+	bare := Goal{Objective: "ship it"}
+	if got := PacingVerdict(bare); got != "" {
+		t.Fatalf("a goal with no pacing facts never stops: %q", got)
+	}
+}
+
+// RenderActive is the per-request block for a live goal: shorter than the
+// pin, it carries the objective, the pacing facts and the open plan, and it
+// hides completed work.
+func TestRenderActiveCarriesTheLiveState(t *testing.T) {
+	future := time.Now().Add(3 * time.Hour).UTC()
+	g := Goal{
+		Objective: "ship it",
+		CreatedAt: time.Now().Add(-time.Hour),
+		Deadline:  &future,
+		Todos: []Todo{
+			{Content: "write it", Status: TodoPending, Priority: "high"},
+			{Content: "test it", Status: TodoInProgress},
+			{Content: "done thing", Status: TodoCompleted},
+		},
+	}
+	out := RenderActive(g)
+	if !strings.Contains(out, "Active goal: ship it") {
+		t.Fatalf("objective missing: %q", out)
+	}
+	if !strings.Contains(out, "deadline in 3h") {
+		t.Fatalf("pacing facts missing: %q", out)
+	}
+	if !strings.Contains(out, "[pending] write it") || !strings.Contains(out, "[in_progress] test it") {
+		t.Fatalf("open plan missing: %q", out)
+	}
+	if strings.Contains(out, "done thing") {
+		t.Fatalf("completed work must not ride every request: %q", out)
+	}
+}
+
+// The block is a state statement, not an instruction: the imperatives come
+// from the continuation prompts, and a user turn landing mid-goal is still
+// answered like a user turn.
+func TestRenderActiveCarriesNoImperative(t *testing.T) {
+	g := Goal{Objective: "ship it", Todos: []Todo{{Content: "write it", Status: TodoPending}}}
+	out := RenderActive(g)
+	for _, word := range []string{"must", "do not", "don't", "now"} {
+		if strings.Contains(strings.ToLower(out), word) {
+			t.Fatalf("the block must stay state-only, found %q: %q", word, out)
+		}
+	}
+}

@@ -358,6 +358,67 @@ func RenderTriageHeader(g Goal) string {
 	return strings.Join(parts, "; ")
 }
 
+
+// PacingVerdict says whether the goal's own pacing facts still leave room
+// for another autonomous continuation. Empty means yes; a non-empty string
+// names the fact that is spent, in the goal's own words. A run stops
+// continuing on a verdict instead of grinding past a deadline the goal
+// itself carries.
+func PacingVerdict(g Goal) string {
+	if g.Deadline != nil {
+		if remaining := time.Until(*g.Deadline); remaining <= 0 {
+			return "deadline passed " + formatSpan(-remaining) + " ago"
+		}
+	}
+	if g.RunBudgetDuration > 0 && !g.CreatedAt.IsZero() {
+		if spent := time.Since(g.CreatedAt); spent > g.RunBudgetDuration {
+			return "run budget " + formatSpan(g.RunBudgetDuration) + " spent"
+		}
+	}
+	return ""
+}
+
+// RenderActive is the per-turn block for a live goal: the objective, the
+// pacing facts, and the open plan. RenderPin is the verbatim block the
+// folded memory must carry whole; this one rides every request while the
+// run is hot, so it stays short. It states the goal's state and nothing
+// else: the continuation prompts carry the imperative, and a user turn that
+// happens to land mid-goal must still be answered like a user turn.
+func RenderActive(g Goal) string {
+	var b strings.Builder
+	b.WriteString("Active goal: " + strings.TrimSpace(g.Objective) + "\n")
+	if triage := RenderTriageHeader(g); triage != "" {
+		b.WriteString(triage + "\n")
+	}
+	var open []string
+	for _, item := range g.Todos {
+		if item.Status == TodoCompleted || item.Status == TodoCancelled {
+			continue
+		}
+		line := "- [" + item.Status + "] " + strings.TrimSpace(item.Content)
+		if priority := strings.TrimSpace(item.Priority); priority != "" {
+			line += " (" + priority + ")"
+		}
+		open = append(open, line)
+	}
+	switch {
+	case len(open) == 0:
+		b.WriteString("No open plan items\n")
+	case len(open) <= 6:
+		b.WriteString("Open plan:\n")
+		for _, line := range open {
+			b.WriteString(line + "\n")
+		}
+	default:
+		b.WriteString("Open plan:\n")
+		for _, line := range open[:6] {
+			b.WriteString(line + "\n")
+		}
+		b.WriteString(fmt.Sprintf("...and %d more open items; get_goal shows the full plan\n", len(open)-6))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 func deadlinePhrase(label string, at time.Time) string {
 	remaining := time.Until(at).Round(time.Minute)
 	if remaining >= 0 {
