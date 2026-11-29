@@ -13,7 +13,7 @@ func trimmedResult(t *testing.T, cap int, body string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	r := &Runner{cfg: RunnerConfig{MaxToolResultChars: cap, ToolOutputDir: dir}}
-	got := r.formatOutput("run1", "call1", "other", body)
+	got := r.formatOutput("run1", "call1", "other", body, true)
 	return got, filepath.Join(dir, "run1", "call1.txt")
 }
 
@@ -165,7 +165,7 @@ func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 	body := strings.Repeat("x", 20000)
 	for _, spec := range []string{"shell", "bash"} {
 		r := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: t.TempDir()}}
-		got := r.formatOutput("run1", "call1", spec, body)
+		got := r.formatOutput("run1", "call1", spec, body, true)
 		if len(got) > 5200 {
 			t.Fatalf("%s result not budgeted: %d chars", spec, len(got))
 		}
@@ -176,7 +176,7 @@ func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 	// The generic cap still governs everything else: a read keeps its fatter
 	// budget, so the same body passes through whole.
 	r := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: t.TempDir()}}
-	got := r.formatOutput("run1", "call1", "read", body)
+	got := r.formatOutput("run1", "call1", "read", body, true)
 	if len(got) <= 12000 {
 		t.Fatalf("read budget wrongly tightened: %d chars", len(got))
 	}
