@@ -61,6 +61,19 @@ type Endpoints struct {
 	Token      string
 }
 
+// DeviceGrant is what a device authorization mints, in one shape regardless of
+// how the provider was asked. DeviceCode is the poll handle, UserCode is what
+// the user types, and VerificationURL is where they type it. A zero ExpiresAt
+// means "use the manager's default timeout", and a zero Interval means "use the
+// default cadence".
+type DeviceGrant struct {
+	DeviceCode      string
+	UserCode        string
+	VerificationURL string
+	ExpiresAt       time.Time
+	Interval        time.Duration
+}
+
 // Config is everything provider-specific about a device login.
 type Config struct {
 	// ProviderID is the id stored alongside the credential, e.g. "xai".
@@ -75,6 +88,31 @@ type Config struct {
 	// Dialect describes the provider's deviations from the standard flow. The zero
 	// value is the standard flow.
 	Dialect Dialect
+
+	// DeviceRequestOverride mints the grant when a provider's device
+	// authorization cannot be expressed as a form-encoded request whose response
+	// carries the standard fields. OpenAI's Codex is the case in point: it takes a
+	// JSON body, answers with its own field names, and never returns a
+	// verification URL, so no combination of Dialect fields can name the shape.
+	// The override is provider code running through this manager's loop, not a
+	// second loop, which is what keeps the flow machinery single.
+	DeviceRequestOverride func(ctx context.Context, client *http.Client) (DeviceGrant, error)
+
+	// DevicePollOverride asks once whether the grant was approved, for a provider
+	// whose poll is not a standard token request. It must either return a Token,
+	// performing any second-stage exchange itself (Codex polls for an
+	// authorization code plus a provider-issued verifier and then exchanges at
+	// the ordinary token endpoint), or return a *PollError whose Code tells the
+	// loop to wait (authorization_pending, slow_down, or the dialect's
+	// PendingCode) or to stop.
+	DevicePollOverride func(ctx context.Context, grant DeviceGrant) (Token, error)
+
+	// ErrorFromResponse reads the failure out of a non-2xx response body. The
+	// default reads the RFC 6749 fields; a provider that nests them (OpenAI's
+	// {"error":{"code","message"}} envelope) supplies its own reader, and then
+	// every request this manager posts, token exchange and refresh included,
+	// reports its failures in the provider's own words.
+	ErrorFromResponse func(status int, payload map[string]any) (code, message string)
 }
 
 // Token is a successful device-flow result.
@@ -133,6 +171,7 @@ type Flow struct {
 	Message         string
 	ExpiresAt       time.Time
 	deviceCode      string
+	grant           DeviceGrant
 	interval        time.Duration
 	cancel          context.CancelFunc
 	config          Config
@@ -218,7 +257,7 @@ func (m *Manager) now() time.Time {
 // Start begins a device login and polls in the background until it reaches a
 // terminal state or expires.
 func (m *Manager) Start(ctx context.Context) (*Flow, error) {
-	device, err := m.requestDeviceCode(ctx)
+	grant, err := m.mint(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -229,22 +268,19 @@ func (m *Manager) Start(ctx context.Context) (*Flow, error) {
 	// returned.
 	_ = ctx
 
-	interval := DefaultInterval
-	if device.Interval > 0 {
-		interval = time.Duration(device.Interval) * time.Second
+	interval := grant.Interval
+	if interval <= 0 {
+		interval = DefaultInterval
 	}
 	if interval < MinInterval {
 		interval = MinInterval
 	}
 	timeout := DefaultFlowTimeout
-	switch {
-	case device.ExpiresAtMS > 0:
-		timeout = time.Until(time.UnixMilli(device.ExpiresAtMS))
+	if !grant.ExpiresAt.IsZero() {
+		timeout = time.Until(grant.ExpiresAt)
 		if timeout <= 0 {
 			timeout = DefaultFlowTimeout
 		}
-	case device.ExpiresIn > 0:
-		timeout = time.Duration(device.ExpiresIn) * time.Second
 	}
 
 	m.mu.Lock()
@@ -255,18 +291,16 @@ func (m *Manager) Start(ctx context.Context) (*Flow, error) {
 	flow := &Flow{
 		ID:              id,
 		ProviderID:      m.config.ProviderID,
-		UserCode:        device.UserCode,
-		VerificationURL: device.VerificationURIComplete,
+		UserCode:        grant.UserCode,
+		VerificationURL: grant.VerificationURL,
 		Status:          StatusPending,
-		deviceCode:      device.DeviceCode,
+		deviceCode:      grant.DeviceCode,
+		grant:           grant,
 		interval:        interval,
 		ExpiresAt:       m.now().Add(timeout),
 		cancel:          cancel,
 		config:          m.config,
 		HTTPClient:      m.client(),
-	}
-	if flow.VerificationURL == "" {
-		flow.VerificationURL = device.VerificationURI
 	}
 
 	m.mu.Lock()
@@ -275,6 +309,47 @@ func (m *Manager) Start(ctx context.Context) (*Flow, error) {
 
 	go m.poll(flowCtx, flow)
 	return flow, nil
+}
+
+// mint obtains the device grant, through the provider override when one is
+// supplied and through the standard request otherwise.
+func (m *Manager) mint(ctx context.Context) (DeviceGrant, error) {
+	if m.config.DeviceRequestOverride != nil {
+		return m.config.DeviceRequestOverride(ctx, m.client())
+	}
+	device, err := m.requestDeviceCode(ctx)
+	if err != nil {
+		return DeviceGrant{}, err
+	}
+	dialect := m.config.Dialect.withDefaults()
+	grant := DeviceGrant{
+		DeviceCode:      device.DeviceCode,
+		UserCode:        device.UserCode,
+		VerificationURL: firstNonEmptyString(device.VerificationURIComplete, device.VerificationURI),
+		Interval:        time.Duration(device.Interval) * time.Second,
+	}
+	if device.ExpiresAtMS > 0 {
+		grant.ExpiresAt = time.UnixMilli(device.ExpiresAtMS)
+	} else if device.ExpiresIn > 0 {
+		grant.ExpiresAt = m.now().Add(time.Duration(device.ExpiresIn) * time.Second)
+	}
+	// ExpiryAbsoluteMilliseconds marks the raw field as an absolute timestamp, and
+	// durationSeconds already read it as seconds; the timestamp, not the duration,
+	// is what the grant carries.
+	if dialect.ExpiryAbsoluteMilliseconds && grant.ExpiresAt.IsZero() {
+		grant.ExpiresAt = time.Now()
+	}
+	return grant, nil
+}
+
+// firstNonEmptyString returns the first argument that is not empty.
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // Check returns a live flow. A flow that has already finished is not live, which
@@ -323,13 +398,14 @@ func (m *Manager) finish(flow *Flow, status, message string) {
 }
 
 func (m *Manager) poll(ctx context.Context, flow *Flow) {
+	dialect := m.config.Dialect.withDefaults()
 	for {
 		if m.now().After(flow.ExpiresAt) {
 			flow.setStatus(StatusFailed, "Authorization expired")
 			m.finish(flow, StatusFailed, "Authorization expired")
 			return
 		}
-		token, err := m.pollToken(ctx, flow.deviceCode)
+		token, err := m.pollOnce(ctx, flow)
 		if err == nil {
 			m.succeed(flow, token)
 			return
@@ -343,6 +419,10 @@ func (m *Manager) poll(ctx context.Context, flow *Flow) {
 		switch pending.Code {
 		case "authorization_pending":
 			// Keep waiting.
+		case dialect.PendingCode:
+			// A provider may answer "not yet" with a code of its own. OpenAI's
+			// Codex does, and without this the login fails while the user is
+			// still mid-approval.
 		case "slow_down":
 			flow.mu.Lock()
 			flow.interval += SlowDownIncrement
@@ -377,6 +457,15 @@ func (m *Manager) SetOnToken(fn OnToken) {
 func (m *Manager) succeed(flow *Flow, token Token) {
 	if token.AccessToken == "" {
 		msg := "Token response did not include access_token"
+		flow.setStatus(StatusFailed, msg)
+		m.finish(flow, StatusFailed, msg)
+		return
+	}
+	// A grant without a refresh token works until it expires and never again. One
+	// provider issues both halves and the rest of this file assumes them, so a
+	// response missing the refresh token is a failed login, not a degraded one.
+	if m.config.Dialect.RequireRefreshToken && token.RefreshToken == "" {
+		msg := "Token response did not include refresh_token"
 		flow.setStatus(StatusFailed, msg)
 		m.finish(flow, StatusFailed, msg)
 		return
@@ -485,6 +574,15 @@ func numberOf(raw any) float64 {
 	return 0
 }
 
+// pollOnce asks once whether the grant was approved, through the provider
+// override when one is supplied and through the standard token request otherwise.
+func (m *Manager) pollOnce(ctx context.Context, flow *Flow) (Token, error) {
+	if m.config.DevicePollOverride != nil {
+		return m.config.DevicePollOverride(ctx, flow.grant)
+	}
+	return m.pollToken(ctx, flow.deviceCode)
+}
+
 func (m *Manager) pollToken(ctx context.Context, deviceCode string) (Token, error) {
 	dialect := m.config.Dialect.withDefaults()
 	form := url.Values{
@@ -590,8 +688,13 @@ func (m *Manager) postForm(ctx context.Context, endpoint string, form url.Values
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
 		return payload, nil
 	}
-	code, _ := payload["error"].(string)
-	description, _ := payload["error_description"].(string)
+	code, description := "", ""
+	if m.config.ErrorFromResponse != nil {
+		code, description = m.config.ErrorFromResponse(response.StatusCode, payload)
+	} else {
+		code, _ = payload["error"].(string)
+		description, _ = payload["error_description"].(string)
+	}
 	if code == "" {
 		code = "http_error"
 	}

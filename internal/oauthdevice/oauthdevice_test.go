@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -166,4 +167,125 @@ func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		Header:     make(http.Header),
 		Request:    r,
 	}, nil
+}
+
+// A provider whose device authorization cannot be expressed as the standard
+// shape supplies its own mint and poll. The manager's loop, registry and
+// callbacks must still run the login, and the poll's pending answers must keep
+// it waiting rather than fail it.
+func TestOverrideFlowRunsToSucceeded(t *testing.T) {
+	calls := 0
+	manager := NewManager(Config{
+		ProviderID: "test",
+		ClientID:   "cid",
+		Dialect:    Dialect{PendingCode: "provider_pending"},
+		DeviceRequestOverride: func(ctx context.Context, client *http.Client) (DeviceGrant, error) {
+			return DeviceGrant{DeviceCode: "dc", UserCode: "ABCD-1234", VerificationURL: "https://example.test/verify", Interval: MinInterval}, nil
+		},
+		DevicePollOverride: func(ctx context.Context, grant DeviceGrant) (Token, error) {
+			calls++
+			if grant.DeviceCode != "dc" {
+				t.Errorf("poll saw device code %q", grant.DeviceCode)
+			}
+			if calls == 1 {
+				return Token{}, &PollError{Code: "provider_pending", Message: "not yet"}
+			}
+			return Token{AccessToken: "at", RefreshToken: "rt"}, nil
+		},
+	})
+	completions := make(chan Snapshot, 4)
+	manager.SetOnComplete(func(s Snapshot) { completions <- s })
+	tokens := make(chan Token, 4)
+	manager.SetOnToken(func(flowID string, token Token) error { tokens <- token; return nil })
+
+	flow, err := manager.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	if flow.UserCode != "ABCD-1234" || flow.VerificationURL != "https://example.test/verify" {
+		t.Errorf("flow carries user code %q at %q", flow.UserCode, flow.VerificationURL)
+	}
+	select {
+	case token := <-tokens:
+		if token.AccessToken != "at" {
+			t.Errorf("onToken saw %+v", token)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no token was delivered")
+	}
+	select {
+	case snapshot := <-completions:
+		if snapshot.Status != StatusSucceeded {
+			t.Errorf("flow ended %q (%s)", snapshot.Status, snapshot.Message)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no completion was delivered")
+	}
+	if calls < 2 {
+		t.Errorf("poll ran %d times, expected at least 2", calls)
+	}
+}
+
+// A grant that omits the refresh token fails the flow when the dialect demands
+// one, in words the user can act on.
+func TestRequireRefreshTokenFailsTheFlow(t *testing.T) {
+	manager := NewManager(Config{
+		ProviderID: "test",
+		ClientID:   "cid",
+		Dialect:    Dialect{RequireRefreshToken: true},
+		DeviceRequestOverride: func(ctx context.Context, client *http.Client) (DeviceGrant, error) {
+			return DeviceGrant{DeviceCode: "dc", UserCode: "ABCD-1234"}, nil
+		},
+		DevicePollOverride: func(ctx context.Context, grant DeviceGrant) (Token, error) {
+			return Token{AccessToken: "at"}, nil
+		},
+	})
+	completions := make(chan Snapshot, 4)
+	manager.SetOnComplete(func(s Snapshot) { completions <- s })
+	flow, err := manager.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	select {
+	case snapshot := <-completions:
+		if snapshot.Status != StatusFailed || snapshot.Message != "Token response did not include refresh_token" {
+			t.Errorf("flow ended %q (%s)", snapshot.Status, snapshot.Message)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no completion was delivered")
+	}
+	if flow.Status != StatusFailed {
+		t.Errorf("flow reports %q", flow.Status)
+	}
+}
+
+// A provider that nests its error envelope supplies its own reader, and a
+// refresh through the same manager then reports the failure in the provider's
+// own words instead of "http_error".
+func TestErrorFromResponseHookShapesRefreshErrors(t *testing.T) {
+	// A TLS test server, because a real endpoint must be HTTPS and the scheme
+	// check is the control under test.
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":{"code":"invalid_grant","message":"expired"}}`))
+	}))
+	defer server.Close()
+	manager := NewManager(Config{
+		ProviderID: "test",
+		ClientID:   "cid",
+		Endpoints:  Endpoints{DeviceCode: server.URL, Token: server.URL},
+		HTTPClient: server.Client(),
+		ErrorFromResponse: func(status int, payload map[string]any) (string, string) {
+			inner, _ := payload["error"].(map[string]any)
+			code, _ := inner["code"].(string)
+			message, _ := inner["message"].(string)
+			return code, message
+		},
+	})
+	_, err := manager.Refresh(context.Background(), "stale")
+	var pollErr *PollError
+	if !errors.As(err, &pollErr) || pollErr.Code != "invalid_grant" || pollErr.Message != "expired" {
+		t.Errorf("refresh error = %v, want invalid_grant/expired", err)
+	}
 }
