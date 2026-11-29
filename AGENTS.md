@@ -125,7 +125,12 @@ this recipe first, not for a smaller package set.
   brotli out of the binary (~3.4 MB of the strip total): the CLI-shaped Zen
   handshake is replaced by a plain crypto/tls dial, which the Zen gateway is
   expected to refuse on the free-model lane. Use it only for builds that will
-  never touch opencode free tiers; the default build keeps the handshake.
+  never touch opencode free tiers; the default build keeps the handshake. The
+  same tag drops klauspost/compress out of the link (~741 KB of vendor, its
+  zstd decode tables ride along with utls otherwise): msglog's legacy-zstd
+  reader is tagged out with it, so a tagged build cannot migrate a store that
+  still holds zstd-frame records (the gzip recompression pass removes them;
+  fresh installs have none).
 - **Flag rules (2026-11-15 audit):** never ship a binary built with
   `CERAA_GCFLAGS="...=-N -l"` - `-N` disables compiler optimizations and inflates
   the binary. `-gcflags="all=-l"` (inlining off) buys ~5-10% smaller `.text` at
