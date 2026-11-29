@@ -2,49 +2,16 @@ package telegram
 
 import (
 	"context"
-	"sync"
 
 	"ceraa/internal/buddyauth"
-	"ceraa/internal/logger"
 )
 
 // CodeBuddy and WorkBuddy logins finish on their own: the user approves in
 // the browser while the poll runs in the background, and the completion
 // switches provider without another tap. One watch serves both products; the
 // owner records which product started the flow because the two are separate
-// account systems and activating the wrong one spends a good credential on the
-// wrong host.
-
-// buddyFlowOwner records which chat started a login and what it wanted.
-type buddyFlowOwner struct {
-	chatID        int64
-	activate      bool
-	activeAtStart string
-	productID     string
-}
-
-var buddyFlows sync.Map
-
-// trackBuddyFlow records the owner of a flow so its outcome can be reported.
-func trackBuddyFlow(flowID string, chatID int64, activate bool, activeAtStart, productID string) {
-	if flowID == "" {
-		return
-	}
-	buddyFlows.Store(flowID, buddyFlowOwner{
-		chatID: chatID, activate: activate, activeAtStart: activeAtStart, productID: productID,
-	})
-}
-
-func buddyFlowOwnerOf(flowID string) (buddyFlowOwner, bool) {
-	value, ok := buddyFlows.Load(flowID)
-	if !ok {
-		return buddyFlowOwner{}, false
-	}
-	owner, ok := value.(buddyFlowOwner)
-	return owner, ok
-}
-
-func clearBuddyFlow(flowID string) { buddyFlows.Delete(flowID) }
+// account systems and activating the wrong one spends a good credential on
+// the wrong host.
 
 // buddyBeginLogin mints a login flow without polling it. Start reaches the
 // network once for the login state; the wait happens in buddyPollLogin.
@@ -66,40 +33,6 @@ func buddyProductFor(id string) buddyauth.Product {
 	return buddyauth.BuddyProduct()
 }
 
-// deliverBuddyTerminal reports one terminal login state to the chat that owns
-// it. There is no cancel button on the login message: the approval expires in
-// five minutes on its own, and an unhandled cancel callback would be a dead
-// button, which is worse than none.
-func deliverBuddyTerminal(token string, flowID string, succeeded bool, message string) {
-	owner, ok := buddyFlowOwnerOf(flowID)
-	if !ok {
-		logger.Info("Buddy login " + flowID + " finished with no owning chat")
-		return
-	}
-	clearBuddyFlow(flowID)
-	product := buddyProductFor(owner.productID)
-	name := product.ID
-	if !succeeded {
-		buddyNotify(token, owner.chatID, "❌ "+name+" sign-in did not complete."+buddyFailureDetail(message), buddyStatusKeyboard(product, false))
-		return
-	}
-	if flowActivationStillWanted(name, owner.activate, owner.activeAtStart) {
-		activateBuddyProvider(token, owner.chatID, product)
-		return
-	}
-	buddyNotify(token, owner.chatID,
-		"✅ "+name+" sign-in completed. The credential is stored and ready.\n\n"+
-			flowNotActiveReason(name, owner.activate),
-		buddyStatusKeyboard(product, false))
-}
-
-func buddyFailureDetail(message string) string {
-	if message == "" {
-		return ""
-	}
-	return "\n\n" + message
-}
-
 // buddyNotify posts a buddy outcome to a chat. Indirected so a test can
 // observe that the user was actually told, which is the requirement rather
 // than only that some internal flag flipped.
@@ -107,18 +40,42 @@ var buddyNotify = func(token string, chatID int64, text string, kb map[string]an
 	sendHTML(token, chatID, text, kb)
 }
 
-// buddyStatusKeyboard is the action row for a buddy status report.
-func buddyStatusKeyboard(product buddyauth.Product, signedIn bool) map[string]any {
-	row := func(text, data string) map[string]string {
-		return map[string]string{"text": text, "callback_data": data}
+// buddyWatcher is the two buddy products' terminal reporting on the shared
+// flow plumbing. Every report names the owner's product, never the watcher's
+// label, because the products are separate account systems.
+var buddyWatcher = &flowWatcher{
+	label:    "Buddy",
+	registry: &flowRegistry[flowOwner]{},
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		buddyNotify(token, chatID, text, kb)
+	},
+	keyboard: func(owner flowOwner, signedIn bool) map[string]any {
+		return subscriptionStatusKeyboard(owner.productID, owner.productID, owner.productID, signedIn)
+	},
+	activate: func(token string, chatID int64, owner flowOwner, _ string) {
+		activateBuddyProvider(token, chatID, buddyProductFor(owner.productID))
+	},
+}
+
+// trackBuddyFlow records the owner of a flow so its outcome can be reported.
+func trackBuddyFlow(flowID string, chatID int64, activate bool, activeAtStart, productID string) {
+	buddyWatcher.trackProduct(flowID, chatID, activate, activeAtStart, productID)
+}
+
+func buddyFlowOwnerOf(flowID string) (flowOwner, bool) {
+	return buddyWatcher.registry.ownerOf(flowID)
+}
+
+func clearBuddyFlow(flowID string) { buddyWatcher.registry.clear(flowID) }
+
+// deliverBuddyTerminal reports one terminal login state to the chat that owns
+// it. There is no cancel button on the login message: the approval expires in
+// five minutes on its own, and an unhandled cancel callback would be a dead
+// button, which is worse than none.
+func deliverBuddyTerminal(token string, flowID string, succeeded bool, message string) {
+	outcome := flowSucceeded
+	if !succeeded {
+		outcome = flowFailed
 	}
-	entry := "provider:" + product.ID
-	if signedIn {
-		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{row("Switch to "+product.ID, entry), row("Sign in again", entry+":relogin")},
-		}}
-	}
-	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{row("Sign in to "+product.ID, entry)},
-	}}
+	buddyWatcher.deliverTerminal(token, flowID, "", outcome, message)
 }

@@ -144,7 +144,7 @@ func TestClaudeCodeStageExchangesAndActivates(t *testing.T) {
 	defer restore()
 	seen := captureClaudeNotify(t)
 	stubClaudeExchange(t, nil)
-	trackClaudeFlow(int64(79), claudeFlowOwner{chatID: int64(79), activate: true, activeAtStart: "", flow: testClaudeFlow()})
+	trackClaudeFlow(int64(79), claudeFlowOwner{flowOwner: flowOwner{chatID: int64(79), activate: true, activeAtStart: ""}, flow: testClaudeFlow()})
 	defer clearClaudeFlow(int64(79))
 	pendingProvider.Store(int64(79), providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 	defer pendingProvider.Delete(int64(79))
@@ -170,7 +170,7 @@ func TestClaudeCodeStageFailureExplainsItself(t *testing.T) {
 	defer restore()
 	seen := captureClaudeNotify(t)
 	stubClaudeExchange(t, &claudeauth.Error{Code: claudeauth.CodeProtocol, Message: "refused"})
-	trackClaudeFlow(int64(80), claudeFlowOwner{chatID: int64(80), activate: true, activeAtStart: "", flow: testClaudeFlow()})
+	trackClaudeFlow(int64(80), claudeFlowOwner{flowOwner: flowOwner{chatID: int64(80), activate: true, activeAtStart: ""}, flow: testClaudeFlow()})
 	pendingProvider.Store(int64(80), providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 
 	if !handlePendingInput("test-token", int64(80), "bad-code") {
@@ -192,7 +192,7 @@ func TestClaudeCodeStageCancelClearsEverything(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	seen := captureClaudeNotify(t)
-	trackClaudeFlow(int64(81), claudeFlowOwner{chatID: int64(81), activate: true, activeAtStart: "", flow: testClaudeFlow()})
+	trackClaudeFlow(int64(81), claudeFlowOwner{flowOwner: flowOwner{chatID: int64(81), activate: true, activeAtStart: ""}, flow: testClaudeFlow()})
 	pendingProvider.Store(int64(81), providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 
 	if !handlePendingInput("test-token", int64(81), "cancel") {

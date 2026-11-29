@@ -1,9 +1,6 @@
 package telegram
 
 import (
-
-	"ceraa/internal/httppool"
-	"ceraa/internal/native"
 	"bytes"
 	"ceraa/harness/event"
 	"ceraa/harness/inbox"
@@ -13,7 +10,7 @@ import (
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
-"ceraa/harness/tool"
+	"ceraa/harness/tool"
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/claudeauth"
 	"ceraa/internal/clineauth"
@@ -23,10 +20,12 @@ import (
 	"ceraa/internal/envs"
 	"ceraa/internal/geminiauth"
 	"ceraa/internal/hermesauth"
+	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/modelrefresh"
+	"ceraa/internal/native"
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
@@ -2422,10 +2421,6 @@ func activateCodexProvider(token string, chatID int64) {
 	codexNotify(token, chatID, "✅ Codex provider activated with model <code>"+html.EscapeString(model)+"</code>.\nSend a task to use it.", nil)
 }
 
-// pendingCodexActivation records the chats that asked for Codex and are waiting
-// on a device login, so approval can switch the provider without another tap.
-var pendingCodexActivation sync.Map
-
 // codexContextLimit is a conservative local budget. The endpoint does not
 // advertise a context size, so this is a safety margin for compaction rather
 // than a verified figure.
@@ -2716,30 +2711,26 @@ const deepseekCallbackBase = "http://127.0.0.1:8787"
 // The flow itself — verifier, state, authorize id — must survive the round
 // trip between "open this URL" and the pasted code, and no polling manager
 // holds it the way the device flows do, so it lives here rather than in the
-// shared provider draft, which has no field for it.
+// shared provider draft, which has no field for it. The owner fields are the
+// shared flowOwner; only the flow pointer is DeepSeek's own.
 type deepseekFlowOwner struct {
-	chatID        int64
-	activate      bool
-	activeAtStart string
-	flow          *deepseekauth.Flow
+	flowOwner
+	flow *deepseekauth.Flow
 }
 
-var deepseekFlows sync.Map
+// deepseekFlows is DeepSeek's slice of the shared flow registry, keyed by
+// chat: one paste-back login per chat at a time.
+var deepseekFlows = &flowRegistry[deepseekFlowOwner]{}
 
 func trackDeepSeekFlow(chatID int64, owner deepseekFlowOwner) {
-	deepseekFlows.Store(chatID, owner)
+	deepseekFlows.track(chatKey(chatID), owner)
 }
 
 func deepseekFlowOwnerOf(chatID int64) (deepseekFlowOwner, bool) {
-	value, ok := deepseekFlows.Load(chatID)
-	if !ok {
-		return deepseekFlowOwner{}, false
-	}
-	owner, ok := value.(deepseekFlowOwner)
-	return owner, ok
+	return deepseekFlows.ownerOf(chatKey(chatID))
 }
 
-func clearDeepSeekFlow(chatID int64) { deepseekFlows.Delete(chatID) }
+func clearDeepSeekFlow(chatID int64) { deepseekFlows.clear(chatKey(chatID)) }
 
 // deepseekNotify posts a DeepSeek outcome to a chat. Indirected so a test can
 // observe that the user was actually told, which is the requirement rather
@@ -2802,7 +2793,7 @@ func startDeepSeekLogin(token string, chatID int64) {
 		return
 	}
 	trackDeepSeekFlow(chatID, deepseekFlowOwner{
-		chatID: chatID, activate: true, activeAtStart: activeAtStart, flow: flow,
+		flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart}, flow: flow,
 	})
 	pendingProvider.Store(chatID, providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 	deepseekNotify(token, chatID,
@@ -2897,7 +2888,7 @@ func startGeminiLogin(token string, chatID int64) {
 		return
 	}
 	trackGeminiFlow(chatID, geminiFlowOwner{
-		chatID: chatID, activate: true, activeAtStart: activeAtStart, flow: flow,
+		flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart}, flow: flow,
 	})
 	pendingProvider.Store(chatID, providerDraft{ID: llm.GeminiSubscription, Stage: "code"})
 	geminiNotify(token, chatID,
@@ -2960,29 +2951,26 @@ func activateGeminiProviderQuiet() (string, error) {
 }
 
 // geminiFlowOwner records which chat started a login and what it wanted.
+// The owner fields are the shared flowOwner; the flow pointer carries the
+// verifier and authorize id across the paste-back.
 type geminiFlowOwner struct {
-	chatID        int64
-	activate      bool
-	activeAtStart string
-	flow          *geminiauth.Flow
+	flowOwner
+	flow *geminiauth.Flow
 }
 
-var geminiFlows sync.Map
+// geminiFlows is Gemini's slice of the shared flow registry, keyed by chat:
+// one paste-back login per chat at a time.
+var geminiFlows = &flowRegistry[geminiFlowOwner]{}
 
 func trackGeminiFlow(chatID int64, owner geminiFlowOwner) {
-	geminiFlows.Store(chatID, owner)
+	geminiFlows.track(chatKey(chatID), owner)
 }
 
 func geminiFlowOwnerOf(chatID int64) (geminiFlowOwner, bool) {
-	value, ok := geminiFlows.Load(chatID)
-	if !ok {
-		return geminiFlowOwner{}, false
-	}
-	owner, ok := value.(geminiFlowOwner)
-	return owner, ok
+	return geminiFlows.ownerOf(chatKey(chatID))
 }
 
-func clearGeminiFlow(chatID int64) { geminiFlows.Delete(chatID) }
+func clearGeminiFlow(chatID int64) { geminiFlows.clear(chatKey(chatID)) }
 
 // geminiExchange trades a pasted code for the grant. Indirected so a test can
 // assert the paste-back path without reaching Google.
@@ -3218,29 +3206,26 @@ func buddyAPIEndpoint(product buddyauth.Product) string {
 }
 
 // claudeFlowOwner records which chat started a login and what it wanted.
+// The owner fields are the shared flowOwner; the flow pointer carries the
+// verifier across the paste-back.
 type claudeFlowOwner struct {
-	chatID        int64
-	activate      bool
-	activeAtStart string
-	flow          *claudeauth.Flow
+	flowOwner
+	flow *claudeauth.Flow
 }
 
-var claudeFlows sync.Map
+// claudeFlows is Claude's slice of the shared flow registry, keyed by chat:
+// one paste-back login per chat at a time.
+var claudeFlows = &flowRegistry[claudeFlowOwner]{}
 
 func trackClaudeFlow(chatID int64, owner claudeFlowOwner) {
-	claudeFlows.Store(chatID, owner)
+	claudeFlows.track(chatKey(chatID), owner)
 }
 
 func claudeFlowOwnerOf(chatID int64) (claudeFlowOwner, bool) {
-	value, ok := claudeFlows.Load(chatID)
-	if !ok {
-		return claudeFlowOwner{}, false
-	}
-	owner, ok := value.(claudeFlowOwner)
-	return owner, ok
+	return claudeFlows.ownerOf(chatKey(chatID))
 }
 
-func clearClaudeFlow(chatID int64) { claudeFlows.Delete(chatID) }
+func clearClaudeFlow(chatID int64) { claudeFlows.clear(chatKey(chatID)) }
 
 // claudeNotify posts a Claude outcome to a chat. Indirected so a test can
 // intercept it; production sends through the bot token.
@@ -3297,7 +3282,7 @@ func startClaudeLogin(token string, chatID int64) {
 		return
 	}
 	trackClaudeFlow(chatID, claudeFlowOwner{
-		chatID: chatID, activate: true, activeAtStart: activeAtStart, flow: flow,
+		flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart}, flow: flow,
 	})
 	pendingProvider.Store(chatID, providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 	claudeNotify(token, chatID,

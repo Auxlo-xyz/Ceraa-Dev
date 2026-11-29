@@ -178,7 +178,7 @@ func TestDeepSeekCodeStageExchangesAndActivates(t *testing.T) {
 	defer restore()
 	seen := captureDeepSeekNotify(t)
 	stubDeepSeekExchange(t, nil)
-	trackDeepSeekFlow(int64(79), deepseekFlowOwner{chatID: int64(79), activate: true, activeAtStart: "", flow: testDeepSeekFlow()})
+	trackDeepSeekFlow(int64(79), deepseekFlowOwner{flowOwner: flowOwner{chatID: int64(79), activate: true, activeAtStart: ""}, flow: testDeepSeekFlow()})
 	defer clearDeepSeekFlow(int64(79))
 	pendingProvider.Store(int64(79), providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 	defer pendingProvider.Delete(int64(79))
@@ -204,7 +204,7 @@ func TestDeepSeekCodeStageFailureExplainsItself(t *testing.T) {
 	defer restore()
 	seen := captureDeepSeekNotify(t)
 	stubDeepSeekExchange(t, &deepseekauth.Error{Code: deepseekauth.CodeProtocol, Message: "refused"})
-	trackDeepSeekFlow(int64(80), deepseekFlowOwner{chatID: int64(80), activate: true, activeAtStart: "", flow: testDeepSeekFlow()})
+	trackDeepSeekFlow(int64(80), deepseekFlowOwner{flowOwner: flowOwner{chatID: int64(80), activate: true, activeAtStart: ""}, flow: testDeepSeekFlow()})
 	pendingProvider.Store(int64(80), providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 
 	if !handlePendingInput("test-token", int64(80), "bad-code") {
@@ -226,7 +226,7 @@ func TestDeepSeekCodeStageCancelClearsEverything(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	seen := captureDeepSeekNotify(t)
-	trackDeepSeekFlow(int64(81), deepseekFlowOwner{chatID: int64(81), activate: true, activeAtStart: "", flow: testDeepSeekFlow()})
+	trackDeepSeekFlow(int64(81), deepseekFlowOwner{flowOwner: flowOwner{chatID: int64(81), activate: true, activeAtStart: ""}, flow: testDeepSeekFlow()})
 	pendingProvider.Store(int64(81), providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 
 	if !handlePendingInput("test-token", int64(81), "cancel") {
