@@ -65,8 +65,6 @@ func (b *Builder) Pinned(items ...llm.Item) {
 	b.pinned = append(b.pinned, items...)
 }
 
-
-
 // Build returns the final Request with a system message prepended.
 //
 // The fallback here is the shared conservative default rather than a
@@ -326,14 +324,46 @@ func trimCompleteTurns(items []llm.Item, limit int, replayReasoning bool, scale 
 			boundary = i
 		}
 	}
-	if boundary < firstUser {
-		for i, item := range items {
-			if item.Kind == "text" && item.Role == llm.RoleUser && !syntheticUserText(item.Text) {
-				if measure(items[:i+1]) <= limit {
-					boundary = i
-				}
-				break
+	// A fold relocates the pinned opening user prompt directly behind the
+	// newest checkpoint, so the checkpoint scan above leaves it as
+	// groups[0]: the first turn dropped under pressure, exactly the task
+	// the trim exists to protect. Promote the first real user turn after
+	// the boundary into the prefix when the window can carry it — but only
+	// when the prefix holds no real user turn of its own. A fold only
+	// relocates the opening prompt after consuming everything before it,
+	// so behind the checkpoint it is unambiguous; with a mid-history
+	// checkpoint (older turns kept above it) the task already sits in the
+	// prefix and the turn behind the checkpoint is ordinary conversation,
+	// which the trim must stay free to drop. The decision is stable within
+	// a run: the prefix items and the turn itself do not change between
+	// requests, so the promotion never flip-flops against the provider's
+	// cache prefix.
+	hasRealUser := false
+	for i := 0; i <= boundary && i < len(items); i++ {
+		if items[i].Kind != "text" || items[i].Role != llm.RoleUser {
+			continue
+		}
+		t := strings.TrimSpace(items[i].Text)
+		if strings.HasPrefix(t, "<conversation-checkpoint>") || syntheticUserText(items[i].Text) {
+			continue
+		}
+		hasRealUser = true
+		break
+	}
+	if !hasRealUser {
+		for i := boundary + 1; i < len(items); i++ {
+			item := items[i]
+			if item.Kind != "text" || item.Role != llm.RoleUser {
+				continue
 			}
+			t := strings.TrimSpace(item.Text)
+			if strings.HasPrefix(t, "<conversation-checkpoint>") || syntheticUserText(item.Text) {
+				continue
+			}
+			if measure(items[:i+1]) <= limit {
+				boundary = i
+			}
+			break
 		}
 	}
 	prefix := append([]llm.Item(nil), items[:boundary+1]...)
