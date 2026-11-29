@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
@@ -201,4 +202,35 @@ func TestChildConsultTheParentCredentialResolver(t *testing.T) {
 		t.Errorf("child error = %v, want it to name the credential resolver", runErr)
 	}
 	_ = id
+}
+
+// The child inherits what it used to be denied: its own compactor, the
+// parent's project instruction rules, and the provider's reasoning effort
+// vocabulary. A nil InstructionRules stays nil, which is the legal "no rules"
+// construction a front-end that never wired one gets.
+func TestChildRunnerConfigInheritsParentSetup(t *testing.T) {
+	f := &Factory{
+		Cfg:         &config.Config{SessionFile: t.TempDir()},
+		ProviderCfg: config.LLMProvider{URL: "https://x", Model: "m", ContextLimit: 90000, MaxOutputTokens: 4000, ReasoningEfforts: []string{"low", "high"}, ReasoningDefault: "medium"},
+	}
+	c := &childAgent{factory: f, id: "p-sub-general-1", kind: "general"}
+
+	cfg := c.runnerConfig(tool.RequestBudget{})
+	if cfg.Compactor == nil {
+		t.Fatal("child has no compactor: a sixty-request child rode destructive trims all the way")
+	}
+	if cfg.Compactor.ContextLimit != 90000 || cfg.Compactor.MaxOutputTokens != 4000 {
+		t.Fatalf("child compactor limits = %d/%d, want the provider's 90000/4000", cfg.Compactor.ContextLimit, cfg.Compactor.MaxOutputTokens)
+	}
+	if len(cfg.ReasoningEfforts) != 2 || cfg.ReasoningDefault != "medium" {
+		t.Fatalf("child reasoning vocabulary = %v/%q, want the provider's", cfg.ReasoningEfforts, cfg.ReasoningDefault)
+	}
+	if cfg.InstructionRules != nil {
+		t.Fatal("an unwired factory must leave the child with no rules, not a phantom loader")
+	}
+
+	f.InstructionRules = func() instruction.Snapshot { return instruction.Snapshot{} }
+	if cfg2 := c.runnerConfig(tool.RequestBudget{}); cfg2.InstructionRules == nil {
+		t.Fatal("the factory's rule loader never reached the child")
+	}
 }
