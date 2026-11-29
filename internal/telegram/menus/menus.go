@@ -1388,27 +1388,27 @@ func Hub() map[string]any {
 // ready" without being opened.
 // hermesHubLabel names the Hermes entry by state, so the hub answers "is Hermes
 // signed in" without the user having to open the provider menu.
-func hermesHubLabel() string {
+// hubLabel names a subscription provider's hub row by state: active when it
+// is both signed in and selected, signed in otherwise, sign in when it is
+// neither. Each provider's wrapper supplies only the two things that differ.
+func hubLabel(name, providerID string, signedIn bool) string {
 	switch {
-	case hermesauth.SignedIn() && selection().ActiveProvider == llm.HermesSubscription:
-		return "Hermes · active"
-	case hermesauth.SignedIn():
-		return "Hermes · signed in"
+	case signedIn && selection().ActiveProvider == providerID:
+		return name + " · active"
+	case signedIn:
+		return name + " · signed in"
 	default:
-		return "Hermes · sign in"
+		return name + " · sign in"
 	}
+}
+
+func hermesHubLabel() string {
+	return hubLabel("Hermes", "hermes", hermesauth.SignedIn())
 }
 
 // xaiHubLabel names the xAI entry by state.
 func xaiHubLabel() string {
-	switch {
-	case xaiauth.SignedIn() && selection().ActiveProvider == llm.XAISubscription:
-		return "xAI · active"
-	case xaiauth.SignedIn():
-		return "xAI · signed in"
-	default:
-		return "xAI · sign in"
-	}
+	return hubLabel("xAI", "xai", xaiauth.SignedIn())
 }
 
 // minimaxHubLabel names the MiniMax entry by state.
@@ -1421,74 +1421,32 @@ func xaiHubLabel() string {
 func minimaxHubLabel() string {
 	logger.Info(fmt.Sprintf("hub label minimax: active_provider=%q minimax_subscription=%q",
 		selection().ActiveProvider, llm.MiniMaxSubscription))
-	switch {
-	case minimaxauth.SignedIn(minimaxauth.RegionGlobal) && selection().ActiveProvider == llm.MiniMaxSubscription:
-		return "MiniMax · active"
-	case minimaxauth.SignedIn(minimaxauth.RegionGlobal):
-		return "MiniMax · signed in"
-	default:
-		return "MiniMax · sign in"
-	}
+	return hubLabel("MiniMax", "minimax", minimaxauth.SignedIn(minimaxauth.RegionGlobal))
 }
 
 // clineHubLabel names the Cline entry by state.
 func clineHubLabel() string {
-	switch {
-	case clineauth.SignedIn() && selection().ActiveProvider == llm.ClineSubscription:
-		return "Cline · active"
-	case clineauth.SignedIn():
-		return "Cline · signed in"
-	default:
-		return "Cline · sign in"
-	}
+	return hubLabel("Cline", "cline", clineauth.SignedIn())
 }
 
 // deepseekHubLabel names the DeepSeek entry by state.
 func deepseekHubLabel() string {
-	switch {
-	case deepseekauth.SignedIn() && selection().ActiveProvider == llm.DeepSeekSubscription:
-		return "DeepSeek · active"
-	case deepseekauth.SignedIn():
-		return "DeepSeek · signed in"
-	default:
-		return "DeepSeek · sign in"
-	}
+	return hubLabel("DeepSeek", "deepseek", deepseekauth.SignedIn())
 }
 
 // geminiHubLabel names the Gemini entry by state.
 func geminiHubLabel() string {
-	switch {
-	case geminiauth.SignedIn() && selection().ActiveProvider == llm.GeminiSubscription:
-		return "Gemini · active"
-	case geminiauth.SignedIn():
-		return "Gemini · signed in"
-	default:
-		return "Gemini · sign in"
-	}
+	return hubLabel("Gemini", "gemini", geminiauth.SignedIn())
 }
 
 // workbuddyHubLabel names the WorkBuddy entry by state.
 func workbuddyHubLabel() string {
-	switch {
-	case buddyauth.NewWorkBuddyManager().Authenticated() && selection().ActiveProvider == llm.WorkBuddySubscription:
-		return "WorkBuddy · active"
-	case buddyauth.NewWorkBuddyManager().Authenticated():
-		return "WorkBuddy · signed in"
-	default:
-		return "WorkBuddy · sign in"
-	}
+	return hubLabel("WorkBuddy", "workbuddy", buddyauth.NewWorkBuddyManager().Authenticated())
 }
 
 // claudeHubLabel names the Claude entry by state.
 func claudeHubLabel() string {
-	switch {
-	case claudeauth.SignedIn() && selection().ActiveProvider == llm.ClaudeSubscription:
-		return "Claude · active"
-	case claudeauth.SignedIn():
-		return "Claude · signed in"
-	default:
-		return "Claude · sign in"
-	}
+	return hubLabel("Claude", "claude", claudeauth.SignedIn())
 }
 
 // openCodeHubLabel names the OpenCode Zen entry by state.
@@ -1549,14 +1507,7 @@ func subscriptionModelChoices(subscription string) []string {
 }
 
 func codexHubLabel() string {
-	switch {
-	case codexauth.Authenticated() && selection().ActiveProvider == llm.CodexSubscription:
-		return "Codex · active"
-	case codexauth.Authenticated():
-		return "Codex · signed in"
-	default:
-		return "Codex · sign in"
-	}
+	return hubLabel("Codex", "codex", codexauth.Authenticated())
 }
 
 // CodexMenu is the Codex management screen: the button that does whatever the
