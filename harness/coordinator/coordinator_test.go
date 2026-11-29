@@ -507,7 +507,7 @@ func TestFormatOutputStoresLargeResults(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	output := strings.Repeat("large output\n", 1000)
-	result := runner.formatOutput("run1", "call1", "other", output)
+	result := runner.formatOutput("run1", "call1", "other", output, true)
 	if !strings.Contains(result, filepath.Join(dir, "run1", "call1.txt")) {
 		t.Fatalf("expected saved output path, got %q", result)
 	}
@@ -781,11 +781,11 @@ func TestARepeatedTrimIsNotResentInFull(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	output := strings.Repeat("a long line of file content\n", 1500) // 43,500 B
 
-	first := runner.formatOutput("run1", "call1", "bash", output)
+	first := runner.formatOutput("run1", "call1", "bash", output, true)
 	if !strings.Contains(first, "Tail:") {
 		t.Fatalf("first result should carry a tail, got %q", first)
 	}
-	second := runner.formatOutput("run1", "call2", "bash", output)
+	second := runner.formatOutput("run1", "call2", "bash", output, true)
 	if strings.Contains(second, "Tail:") {
 		t.Errorf("a repeat re-sent the tail: %d bytes", len(second))
 	}
@@ -811,8 +811,8 @@ func TestADifferentFileIsNotTreatedAsARepeat(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	base := strings.Repeat("shared prefix line\n", 1000)
-	runner.formatOutput("run1", "call1", "bash", base+"first file tail\n")
-	other := runner.formatOutput("run1", "call2", "bash", base+"a different file tail\n")
+	runner.formatOutput("run1", "call1", "bash", base+"first file tail\n", true)
+	other := runner.formatOutput("run1", "call2", "bash", base+"a different file tail\n", true)
 	if !strings.Contains(other, "Tail:") {
 		t.Errorf("distinct content was collapsed as a repeat: %q", other)
 	}
@@ -825,8 +825,8 @@ func TestAChangedFileIsNotTreatedAsARepeat(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	before := strings.Repeat("line before the edit\n", 1000)
 	after := strings.Repeat("line before the edit\n", 999) + "line after the edit\n"
-	runner.formatOutput("run1", "call1", "bash", before)
-	changed := runner.formatOutput("run1", "call2", "bash", after)
+	runner.formatOutput("run1", "call1", "bash", before, true)
+	changed := runner.formatOutput("run1", "call2", "bash", after, true)
 	if !strings.Contains(changed, "Tail:") {
 		t.Errorf("an edited file was collapsed as a repeat: %q", changed)
 	}
@@ -839,8 +839,8 @@ func TestASmallResultIsNeverCollapsed(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	small := "one short line\n"
-	first := runner.formatOutput("run1", "call1", "bash", small)
-	second := runner.formatOutput("run1", "call2", "bash", small)
+	first := runner.formatOutput("run1", "call1", "bash", small, true)
+	second := runner.formatOutput("run1", "call2", "bash", small, true)
 	if first != second {
 		t.Errorf("a small result was rewritten: %q vs %q", first, second)
 	}
@@ -851,7 +851,7 @@ func TestTheRepeatCacheIsBounded(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	for i := 0; i < 200; i++ {
-		runner.formatOutput("run1", fmt.Sprintf("call%d", i), "bash", strings.Repeat(fmt.Sprintf("body %d\n", i), 1200))
+		runner.formatOutput("run1", fmt.Sprintf("call%d", i), "bash", strings.Repeat(fmt.Sprintf("body %d\n", i), 1200), true)
 	}
 	runner.trimmedMu.Lock()
 	n := len(runner.trimmedSeen)
@@ -886,7 +886,7 @@ func TestRepeatedReadsOfLongFilesCollapseToOneNoticeEach(t *testing.T) {
 	fullCost := map[string]int{}
 	for name, reads := range files {
 		for i := 0; i < reads; i++ {
-			formatted := runner.formatOutput("run1", fmt.Sprintf("call-%s-%d", name, i), "bash", bodies[name])
+			formatted := runner.formatOutput("run1", fmt.Sprintf("call-%s-%d", name, i), "bash", bodies[name], true)
 			after += len(formatted)
 			calls++
 			if strings.Contains(formatted, "Identical to a tool result earlier") {
@@ -927,7 +927,7 @@ func TestTheTailWindowIsNotShrunkToMakeRoomForAHead(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
 	output := strings.Repeat("tail content line here\n", 1500)
-	got := runner.formatOutput("run1", "call1", "other", output)
+	got := runner.formatOutput("run1", "call1", "other", output, true)
 	if !strings.Contains(got, "Tail:") {
 		t.Fatalf("the tail label is gone:\n%s", head(t, got))
 	}
@@ -950,7 +950,7 @@ func TestTheTrimStaysUnderTheCap(t *testing.T) {
 		dir := t.TempDir()
 		runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: cap, ToolOutputDir: dir}}
 		output := strings.Repeat("a line of file content here\n", 3000)
-		got := runner.formatOutput("run1", "call1", "bash", output)
+		got := runner.formatOutput("run1", "call1", "bash", output, true)
 		if len(got) > cap {
 			t.Errorf("cap %d: result is %d bytes, over the cap", cap, len(got))
 		}
@@ -963,7 +963,7 @@ func TestTheTrimStaysUnderTheCap(t *testing.T) {
 func TestTheOffloadNoticeSaysTheFileIsUsable(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
-	got := runner.formatOutput("run1", "call1", "bash", strings.Repeat("body\n", 4000))
+	got := runner.formatOutput("run1", "call1", "bash", strings.Repeat("body\n", 4000), true)
 	if !strings.Contains(got, "greppable from bash") {
 		t.Errorf("the notice does not say the file can be searched:\n%s", head(t, got))
 	}
@@ -977,7 +977,7 @@ func TestTheTrimNeverSplitsARune(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	// Three-byte runes on every boundary, so any byte cut lands mid-sequence.
 	output := strings.Repeat("日本語テキスト\n", 2000)
-	got := runner.formatOutput("run1", "call1", "bash", output)
+	got := runner.formatOutput("run1", "call1", "bash", output, true)
 	if !utf8.ValidString(got) {
 		t.Error("the trimmed result is not valid UTF-8")
 	}
@@ -995,8 +995,8 @@ func TestTheRepeatNoticeStillPointsAtTheFile(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
 	output := strings.Repeat("body line\n", 3000)
-	runner.formatOutput("run1", "call1", "bash", output)
-	repeat := runner.formatOutput("run1", "call2", "bash", output)
+	runner.formatOutput("run1", "call1", "bash", output, true)
+	repeat := runner.formatOutput("run1", "call2", "bash", output, true)
 	if !strings.Contains(repeat, filepath.Join(dir, "run1", "call2.txt")) {
 		t.Errorf("the repeat names no file: %q", repeat)
 	}
@@ -1168,5 +1168,44 @@ func TestEmptyFinalFallbackHonestWhenNothingRan(t *testing.T) {
 	sess := &sessionstore.Session{ID: "fallback-test"}
 	if got := r.emptyFinalFallback(sess, "run-1"); got != "The model completed without producing a final response." {
 		t.Fatalf("fallback = %q, want the honest nothing-happened line", got)
+	}
+}
+
+// A fold rewrites the session's front, removing the results the dedup hashes
+// describe. Collapsing a fresh read to "identical to an earlier result" when
+// the model can no longer see that result locks it out of its own content,
+// so the map must start over when the prefix is rewritten.
+func TestRepeatCollapseStartsOverAfterAFold(t *testing.T) {
+	dir := t.TempDir()
+	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
+	sess := &sessionstore.Session{}
+	output := strings.Repeat("body\n", 400)
+	runner.formatOutput("run1", "call1", "bash", output, true)
+	second := runner.formatOutput("run1", "call2", "bash", output, true)
+	if !strings.Contains(second, "Identical") {
+		t.Fatalf("expected the second identical result to collapse, got %.120q", second)
+	}
+	sess.PrefixRewrites++
+	third := runner.resultText(sess, "run1", operation.ResultEvent{OpID: "call3", SpecType: "bash", Output: output})
+	if strings.Contains(third, "Identical") {
+		t.Fatalf("expected the read to pass through whole after the fold, got %.120q", third)
+	}
+}
+
+// Reading the spool the runner itself pointed at must always pass through:
+// collapsing it to another pointer is the loop that locks the model out of
+// its own content.
+func TestSpoolReadsNeverCollapse(t *testing.T) {
+	dir := t.TempDir()
+	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
+	output := strings.Repeat("body\n", 400)
+	spool := filepath.Join(dir, "run1", "call1.txt")
+	sess := &sessionstore.Session{
+		Operations: []sessionstore.Operation{{ID: "op-read", SpecArgs: map[string]any{"path": spool}}},
+	}
+	first := runner.resultText(sess, "run1", operation.ResultEvent{OpID: "op-read", SpecType: "read", Output: output})
+	second := runner.resultText(sess, "run1", operation.ResultEvent{OpID: "op-read", SpecType: "read", Output: output})
+	if first != output || second != output {
+		t.Fatalf("expected both spool reads to pass through whole, got %.120q then %.120q", first, second)
 	}
 }

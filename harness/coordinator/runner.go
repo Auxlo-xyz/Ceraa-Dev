@@ -240,6 +240,10 @@ type Runner struct {
 	trimmedMu    sync.Mutex
 	trimmedSeen  map[string]struct{}
 	trimmedOrder []string
+	// trimmedEpoch is the sess.PrefixRewrites value the map was last read
+	// against. A fold rewrites the front the hashes describe, so a mismatch
+	// clears the map before the next collapse decision.
+	trimmedEpoch int
 }
 
 // Launcher is the coordinator-owned execution seam used by transports that
@@ -1287,7 +1291,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				} else if skillRec != nil {
 					skillNote = skillRec.take()
 				}
-				results[result.OpID] = r.resultText(runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
+				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], result.Error, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
@@ -2399,7 +2403,7 @@ func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result 
 		if sess.Operations[i].ID != result.OpID {
 			continue
 		}
-		sess.Operations[i].Output = r.resultText(runID, result)
+		sess.Operations[i].Output = r.resultText(sess, runID, result)
 		sess.Operations[i].Error = result.Error
 		sess.Operations[i].ResultPresent = true
 		if len(result.Images) > 0 && r.store != nil {
@@ -2568,7 +2572,12 @@ func (r *Runner) statusFor(sess *sessionstore.Session, id string) sessionstore.O
 	return sessionstore.StatusUnknown
 }
 
-func (r *Runner) resultText(runID string, result operation.ResultEvent) string {
+func (r *Runner) resultText(sess *sessionstore.Session, runID string, result operation.ResultEvent) string {
+	// A fold rewrites the session's front, removing the results the hashes
+	// describe. Once that has happened, collapsing a fresh read to "identical
+	// to a result earlier in this run" is a lie the model cannot check and
+	// cannot escape, so the dedup starts over.
+	r.resetTrimmedIfFolded(sess)
 	output := result.Output
 	if result.OutputPath != "" {
 		if output != "" {
@@ -2576,7 +2585,10 @@ func (r *Runner) resultText(runID string, result operation.ResultEvent) string {
 		}
 		output += "Full output: " + result.OutputPath
 	}
-	formatted := r.formatOutput(runID, result.OpID, result.SpecType, output)
+	// A read whose target is the spool the runner itself pointed at must
+	// always pass through: collapsing it to another pointer is the loop that
+	// locks the model out of its own content.
+	formatted := r.formatOutput(runID, result.OpID, result.SpecType, output, !r.readsSpool(sess, result.OpID))
 	if result.Error != "" {
 		if formatted != "" {
 			formatted += "\nError: " + result.Error
@@ -2800,7 +2812,7 @@ func perToolResultBudget(specType string) int {
 	return 0
 }
 
-func (r *Runner) formatOutput(runID, operationID, specType, output string) string {
+func (r *Runner) formatOutput(runID, operationID, specType, output string, collapseRepeats bool) string {
 	// Repeated content is collapsed before the cap is consulted, because the
 	// repeats that actually cost anything are not the trimmed ones.
 	//
@@ -2809,7 +2821,7 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string) strin
 	// re-sends it. Measured on a real session: one file read five times, its
 	// identical 4,145-byte notice sent seven times, 25k of context for content
 	// the model already had. Gating this on the trim branch missed all of it.
-	if r.alreadySent(output) {
+	if collapseRepeats && r.alreadySent(output) {
 		notice := r.repeatNotice(runID, operationID, output)
 		recordToolOutput(len(output), len(notice))
 		return notice
@@ -3170,6 +3182,69 @@ func (r *Runner) alreadySent(output string) bool {
 	r.trimmedSeen[key] = struct{}{}
 	r.trimmedOrder = append(r.trimmedOrder, key)
 	return false
+}
+
+// resetTrimmedIfFolded clears the repeat dedup when a compaction has
+// rewritten the session's prefix since the map was last read. The map's
+// hashes describe results the model saw; a fold removes exactly those
+// messages, and collapsing a fresh read to "identical to an earlier result"
+// when the model can no longer see that result locks it out of its own
+// content.
+func (r *Runner) resetTrimmedIfFolded(sess *sessionstore.Session) {
+	if sess == nil {
+		return
+	}
+	r.trimmedMu.Lock()
+	defer r.trimmedMu.Unlock()
+	if r.trimmedEpoch == sess.PrefixRewrites {
+		return
+	}
+	r.trimmedEpoch = sess.PrefixRewrites
+	r.trimmedSeen = nil
+	r.trimmedOrder = nil
+}
+
+// readsSpool reports whether the operation ran against a path under the tool
+// output directory, the place repeat notices point at. The runner wrote that
+// file precisely so the model could read its full content; collapsing that
+// read to another pointer is the loop that locks the model out of its own
+// content.
+func (r *Runner) readsSpool(sess *sessionstore.Session, opID string) bool {
+	if sess == nil {
+		return false
+	}
+	for _, op := range sess.Operations {
+		if op.ID != opID {
+			continue
+		}
+		path, _ := op.SpecArgs["path"].(string)
+		return r.isSpoolPath(strings.TrimSpace(path))
+	}
+	return false
+}
+
+// spoolDir is the directory repeat notices write their full-content files to.
+func (r *Runner) spoolDir() string {
+	dir := r.cfg.ToolOutputDir
+	if dir == "" {
+		dir = defaultToolOutputDir(r.cfg.GoalDir)
+	}
+	return dir
+}
+
+// isSpoolPath reports whether path sits under the spool directory.
+func (r *Runner) isSpoolPath(path string) bool {
+	if path == "" {
+		return false
+	}
+	rel, err := filepath.Rel(r.spoolDir(), path)
+	if err != nil {
+		return false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return rel != "."
 }
 
 // budgetPoints resolves the three thresholds of the graduated request budget.
