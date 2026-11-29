@@ -462,6 +462,38 @@ func TestTrimKeepsTheCheckpointAndTheTask(t *testing.T) {
 	}
 }
 
+// The post-compaction shape: a fold places the pinned opening prompt
+// directly behind the newest checkpoint. Under pressure that turn used to
+// be groups[0], the first thing the trim dropped, emptying the task while
+// the noisy tail kept. The first real user turn behind the checkpoint now
+// joins the protected prefix when the window can carry it.
+func TestTrimKeepsTheTaskBehindACheckpoint(t *testing.T) {
+	filler := strings.Repeat("x", 6000)
+	items := []llm.Item{
+		{Kind: "text", Role: llm.RoleSystem, Text: "sys"},
+		{Kind: "text", Role: llm.RoleUser, Text: "<conversation-checkpoint>\n<memory>fold summary</memory>\n</conversation-checkpoint>"},
+		{Kind: "text", Role: llm.RoleUser, Text: "write the parser"},
+		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
+		{Kind: "text", Role: llm.RoleUser, Text: filler},
+		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
+		{Kind: "text", Role: llm.RoleUser, Text: "last question"},
+	}
+	got := trimCompleteTurns(items, 2100, false, 1)
+	joined := ""
+	for _, item := range got {
+		joined += item.Text + "\n"
+	}
+	if !strings.Contains(joined, "fold summary") {
+		t.Fatalf("the checkpoint was dropped: %d items, %q", len(got), joined[:200])
+	}
+	if !strings.Contains(joined, "write the parser") {
+		t.Fatalf("the task behind the checkpoint was dropped: %q", joined[:200])
+	}
+	if strings.Contains(joined, filler[:100]) {
+		t.Fatalf("the trim did not trim: %d items", len(got))
+	}
+}
+
 // No checkpoint in the session: the first real user turn still sits above
 // the cut, so pressure spends the middle of the conversation, not the task.
 func TestTrimKeepsTheFirstUserTurnWithoutACheckpoint(t *testing.T) {
