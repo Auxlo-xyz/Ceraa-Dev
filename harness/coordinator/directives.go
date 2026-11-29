@@ -56,7 +56,9 @@ func recordDirective(sess *sessionstore.Session, text, source string) bool {
 	if sess == nil {
 		return false
 	}
-	text = strings.TrimSpace(text)
+	// The recall block the harness attaches ahead of the operator's words
+	// rides inside the message; the ledger keeps the words, not the block.
+	text = strings.TrimSpace(instruction.TrimRecallBlock(text))
 	if text == "" {
 		return false
 	}
@@ -87,7 +89,7 @@ func scanTurnDirectives(sess *sessionstore.Session) int {
 			continue
 		}
 		text := strings.TrimSpace(message.Content)
-		if text == "" || strings.HasPrefix(text, "[system note] ") {
+		if text == "" || instruction.IsSyntheticUserTurn(text) {
 			continue
 		}
 		if !instruction.IsImperative(text) {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 )
@@ -455,16 +456,12 @@ func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, repla
 }
 
 // syntheticUserText reports whether a RoleUser turn was written by the
-// harness rather than the person: the checkpoint render, a persisted system
-// note, or the autonomous-goal nudge. The trim protects the first real ask,
-// and a collapse that keeps "the last user text" must not keep one of these
-// in its place. Keep the list in step with what the coordinator persists as
-// RoleUser.
+// harness rather than the person. The trim protects the first real ask, and
+// a collapse that keeps "the last user text" must not keep one of these in
+// its place. The one canonical list lives in harness/instruction; the fold,
+// the trim and the directive scanner must agree on it.
 func syntheticUserText(text string) bool {
-	t := strings.TrimSpace(text)
-	return strings.HasPrefix(t, "<conversation-checkpoint>") ||
-		strings.HasPrefix(t, "[system note]") ||
-		strings.HasPrefix(t, "Continue working autonomously on the active goal")
+	return instruction.IsSyntheticUserTurn(text)
 }
 
 // Truncate cuts a string to maxChars, preserving complete lines if possible.

@@ -516,6 +516,22 @@ func TestTrimKeepsTheFirstUserTurnWithoutACheckpoint(t *testing.T) {
 	}
 }
 
+// The refusal nudge is the harness's own turn, not the operator's question:
+// picking it as "the last user text" collapses the request to a message the
+// user never wrote.
+func TestNewestQuestionOnlySkipsTheRefusalNudge(t *testing.T) {
+	measure := func(list []llm.Item) int { return len(list) / 4 }
+	prefix := []llm.Item{{Kind: "text", Role: llm.RoleSystem, Text: "sys"}}
+	groups := [][]llm.Item{{
+		{Kind: "text", Role: llm.RoleUser, Text: "real ask here"},
+		{Kind: "text", Role: llm.RoleUser, Text: "Before reporting that something cannot be done, investigate whether a web search can solve it."},
+	}}
+	got := newestQuestionOnly(prefix, groups, 4000, false, measure)
+	if len(got) != 2 || got[1].Text != "real ask here" {
+		t.Fatalf("kept the refusal nudge: %#v", got)
+	}
+}
+
 // newestQuestionOnly picks "the last user text" when one trailing turn is
 // too large to send whole. Persisted system notes and the goal nudge are
 // also RoleUser text, and picking one of those collapses the request to a
