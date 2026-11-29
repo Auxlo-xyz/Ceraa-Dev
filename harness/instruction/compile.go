@@ -52,6 +52,15 @@ var imperativePrefixes = []string{
 // "Always" throughout. A case-sensitive test reads every one of them as
 // ordinary advice, which is the classification those sentences most obviously
 // do not want.
+// IsImperative reports whether a statement is phrased as a standing
+// directive, the exported face of the one directive vocabulary this package
+// keeps. Consumers that must decide "is this a standing instruction?" share
+// this answer rather than keeping a vocabulary of their own, which is how a
+// rule fires for one consumer and silently not for another.
+func IsImperative(text string) bool {
+	return isImperative(text)
+}
+
 func isImperative(text string) bool {
 	folded := strings.ToLower(text)
 	trimmed := strings.TrimSpace(folded)
