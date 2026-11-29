@@ -566,7 +566,9 @@ const lockedHeading = "Goal Lock (carry verbatim)"
 // failure is logged when a log writer is set and otherwise swallowed: a fold
 // must proceed without the pin rather than fail because the goal store
 // hiccupped, and the next fold re-reads it.
-func (c *Compactor) lockedContext() string {
+// The lock is the folding session's goal: goals are scoped per session, so
+// the pin comes from the record the session's own runs continue from.
+func (c *Compactor) lockedContext(sessionID string) string {
 	if c.GoalDir == "" {
 		return ""
 	}
@@ -575,7 +577,7 @@ func (c *Compactor) lockedContext() string {
 		c.logf("compaction: goal lock unavailable: %v", err)
 		return ""
 	}
-	value, ok, err := store.Load(goal.GlobalKey)
+	value, ok, err := store.Load(goal.SessionKey(sessionID))
 	if err != nil {
 		c.logf("compaction: goal lock unavailable: %v", err)
 		return ""
@@ -1561,7 +1563,7 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 	// checkpoint must never be faked from a conversation that cannot be sent.
 	// An overflowed session is recovered by deleting messages or starting over,
 	// not by writing a memory.
-	locked := c.lockedContext()
+	locked := c.lockedContext(sess.ID)
 	if c.contextLimit()-c.EstimatedContext(sess)-EstimateTokens(compactionInstruction(1, nil, locked)) < memoryOutput {
 		return "", fmt.Errorf("the context cannot carry a memory")
 	}

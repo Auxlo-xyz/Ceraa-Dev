@@ -22,18 +22,19 @@ const (
 	StatusBlocked   Status = "blocked"
 )
 
-// GlobalKey is the one key every goal read and write goes through. The goal is
-// the owner's single active goal, not a per-session one: a run on any surface
-// continues it, and a pause observed in one chat is recoverable from another.
-//
-// Per-session keying grew when the store lived beside each session's records,
-// but nothing ever held two goals on purpose, and the split had a real cost:
-// pause a goal in one chat, then open another, and there is no goal to resume,
-// because the record exists only where it was created.
-//
-// The store keeps its key parameter so the legacy sidecar adoption in
-// tool.runGoal can still address the per-session files it migrates from; every
-// live caller passes this key.
+// SessionKey is the record key for one session's goal. Every session sharing
+// a goal store owns its own record, so a create_goal or todowrite in one
+// session no longer overwrites another session's plan mid-run.
+func SessionKey(sessionID string) string {
+	if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
+		return "session:" + trimmed
+	}
+	return "session:default"
+}
+
+// GlobalKey is the legacy record key from before goals were scoped per
+// session. Nothing writes it anymore: Load falls back to it for records
+// written by older releases, and the first session-scoped Save retires it.
 const GlobalKey = "global"
 
 // A plan item. The goal carries its own plan so the model can read back what it
@@ -154,6 +155,19 @@ func (s *Store) docName(sessionID string) string {
 }
 
 func (s *Store) Load(sessionID string) (Goal, bool, error) {
+	value, ok, err := s.load(sessionID)
+	if err != nil || ok || sessionID == GlobalKey {
+		return value, ok, err
+	}
+	// Upgrade bridge: records written before goals were scoped per session
+	// live under GlobalKey. A session that has not written a goal of its own
+	// yet reads the legacy record rather than finding nothing, and the first
+	// session-scoped write retires it. Read-only: the fallback never copies
+	// the legacy record into the session key.
+	return s.load(GlobalKey)
+}
+
+func (s *Store) load(sessionID string) (Goal, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	raw, ok, err := sessiondb.DocLoad(s.docName(sessionID), s.path(sessionID))
@@ -175,6 +189,21 @@ func (s *Store) Load(sessionID string) (Goal, bool, error) {
 // caller that encodes its own copy after Save reports a zeroed created_at,
 // which is what create_goal answered with while the file on disk was right.
 func (s *Store) Save(sessionID string, value Goal) (Goal, error) {
+	saved, err := s.save(sessionID, value)
+	if err != nil {
+		return Goal{}, err
+	}
+	// A session-scoped write completes the upgrade from the one legacy
+	// global record: once a session owns a goal of its own, a record left
+	// under GlobalKey is a zombie every fresh session would adopt through
+	// Load's fallback, so the first real write retires it. Best effort.
+	if sessionID != GlobalKey {
+		_ = s.Clear(GlobalKey)
+	}
+	return saved, nil
+}
+
+func (s *Store) save(sessionID string, value Goal) (Goal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if value.Status == "" {
