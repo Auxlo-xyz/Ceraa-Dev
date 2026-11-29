@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"ceraa/harness/coordinator"
+	"ceraa/harness/compaction"
 	"ceraa/harness/evaluation"
+	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 
@@ -88,6 +90,12 @@ type Factory struct {
 	// a child gets the same tools as its parent. A nil seam falls back to the
 	// default registry rather than failing: a child with no tools is a wasted run.
 	NewRegistry func(user string) *tool.Registry
+	// InstructionRules is the parent's compiled project-instruction loader. A
+	// nil field is legal and means the child runs with no instruction
+	// delivery, which is what every construction site did before the field
+	// existed: a child that reads and writes project files had no idea what
+	// AGENTS.md said its parent was held to.
+	InstructionRules func() instruction.Snapshot
 
 	mu       sync.Mutex
 	children map[string]*childRun
@@ -193,50 +201,7 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 	// which is the guard a crafted call actually hits.
 	registry := f.childRegistry()
 
-	runner := coordinator.New(coordinator.RunnerConfig{
-		SessionID:           c.id,
-		Reasoning:           f.Reasoning,
-		SystemPrompt:        f.ParentPrompt,
-		Model:               childModelConfig(f.ProviderCfg),
-		ResolveModel:        f.ResolveModel,
-		ContextLimit:        f.ProviderCfg.ContextLimit,
-		MaxOutputTokens:     f.ProviderCfg.MaxOutputTokens,
-		WorkDir:             f.ProjectRoot,
-		ToolOutputDir:       filepath.Join(f.Cfg.SessionFile, "subagent-output"),
-		MaxToolResultChars:  f.Cfg.MaxToolResultChars,
-		MaxConcurrentTools:  f.Cfg.MaxConcurrentTools,
-		GoalDir:             f.Cfg.SessionFile,
-		ModelCatalogURL:     f.Cfg.ModelCatalogURL,
-		ModelCatalogCache:   f.Cfg.ModelCatalogCache,
-		ModelCatalogRefresh: time.Duration(f.Cfg.ModelCatalogRefreshHours) * time.Hour,
-
-		EvaluationStore: f.EvaluationStore,
-		// The budget is the point of the child, and it is enforced in the loop rather
-		// than here, because here is the only place that sees the turns a child takes
-		// after compaction and continuations.
-		MaxRequests: budget.Soft,
-		YieldAt:     budget.YieldAt,
-		HardGrace:   budget.HardAfter,
-		// A child cannot ask the person anything. The question tool blocks on an
-		// answer that cannot arrive, because the prompt it would surface is the
-		// parent's chat and nobody is looking at it for a child's question.
-		NeedsAuthorization: func(name string, args map[string]any) bool { return false },
-		// A child exists to return one answer to its parent. The goal went
-		// global, so without this a child that finds the owner's goal active
-		// would continue it inside the child run instead of answering, spending
-		// the goal's budget as someone who was never asked. goalclose_test.go
-		// pins the same flag on its runner for the same reason.
-		StopWhenIdle: true,
-		Callbacks: coordinator.Callbacks{
-			// The child's own verdict is not forwarded: its spend is rolled into the
-			// parent's accumulator here, and the parent reconciles on the way out.
-			OnUsage: func(u llm.UsageInfo, _ llm.UsageTrust) {
-				if f.OnChildUsage != nil {
-					f.OnChildUsage(u)
-				}
-			},
-		},
-	}, f.Store, registry)
+	runner := coordinator.New(c.runnerConfig(budget), f.Store, registry)
 
 	// The role prompt rides the child's first brief only: a resumed child
 	// already carries it in the conversation it is continuing, and repeating
@@ -270,6 +235,68 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 	return tool.SubagentResult{Final: result.Final, Yielded: yielded}, nil
 }
 
+// runnerConfig is the coordinator config one child run drives.
+//
+// The child inherits three things it used to be denied: a compactor of its
+// own, the parent's project instruction rules, and the provider's reasoning
+// effort vocabulary. A child without a compactor never folded - a
+// high-urgency child can take up to sixty requests, and it rode destructive
+// complete-turn trims all the way - and a child without InstructionRules
+// ignored every AGENTS.md rule its parent was held to while reading and
+// writing the same files.
+func (c *childAgent) runnerConfig(budget tool.RequestBudget) coordinator.RunnerConfig {
+	f := c.factory
+	return coordinator.RunnerConfig{
+		SessionID:           c.id,
+		Reasoning:           f.Reasoning,
+		SystemPrompt:        f.ParentPrompt,
+		Model:               childModelConfig(f.ProviderCfg),
+		ResolveModel:        f.ResolveModel,
+		ReasoningEfforts:    f.ProviderCfg.ReasoningEfforts,
+		ReasoningDefault:    f.ProviderCfg.ReasoningDefault,
+		ContextLimit:        f.ProviderCfg.ContextLimit,
+		MaxOutputTokens:     f.ProviderCfg.MaxOutputTokens,
+		WorkDir:             f.ProjectRoot,
+		ToolOutputDir:       filepath.Join(f.Cfg.SessionFile, "subagent-output"),
+		MaxToolResultChars:  f.Cfg.MaxToolResultChars,
+		MaxConcurrentTools:  f.Cfg.MaxConcurrentTools,
+		GoalDir:             f.Cfg.SessionFile,
+		ModelCatalogURL:     f.Cfg.ModelCatalogURL,
+		ModelCatalogCache:   f.Cfg.ModelCatalogCache,
+		ModelCatalogRefresh: time.Duration(f.Cfg.ModelCatalogRefreshHours) * time.Hour,
+
+		Compactor:        childCompactor(f),
+		InstructionRules: f.InstructionRules,
+
+		EvaluationStore: f.EvaluationStore,
+		// The budget is the point of the child, and it is enforced in the loop rather
+		// than here, because here is the only place that sees the turns a child takes
+		// after compaction and continuations.
+		MaxRequests: budget.Soft,
+		YieldAt:     budget.YieldAt,
+		HardGrace:   budget.HardAfter,
+		// A child cannot ask the person anything. The question tool blocks on an
+		// answer that cannot arrive, because the prompt it would surface is the
+		// parent's chat and nobody is looking at it for a child's question.
+		NeedsAuthorization: func(name string, args map[string]any) bool { return false },
+		// A child exists to return one answer to its parent. The goal went
+		// global, so without this a child that finds the owner's goal active
+		// would continue it inside the child run instead of answering, spending
+		// the goal's budget as someone who was never asked. goalclose_test.go
+		// pins the same flag on its runner for the same reason.
+		StopWhenIdle: true,
+		Callbacks: coordinator.Callbacks{
+			// The child's own verdict is not forwarded: its spend is rolled into the
+			// parent's accumulator here, and the parent reconciles on the way out.
+			OnUsage: func(u llm.UsageInfo, _ llm.UsageTrust) {
+				if f.OnChildUsage != nil {
+					f.OnChildUsage(u)
+				}
+			},
+		},
+	}
+}
+
 // isBudgetStop distinguishes "stopped at its budget" from "broke", so the parent
 // is told which it got. Presenting a partial report as complete is how a model
 // proceeds on a wrong belief.
@@ -286,11 +313,31 @@ func isBudgetStop(err error) bool {
 // the same cache behaviour its parent asked for cannot share the parent's
 // cached prefix even where the provider supports it, and pays full input price
 // on its first turn for a prompt that is byte-identical to the parent's.
+//
+// Gemini thought signatures need no carrying: FromProvider detects them from
+// the model and host, so the child already asks for the same behaviour. The
+// gateway flag for subscription providers arrives through ResolveModel, which
+// is the parent's resolver and returns the same resolved config the parent's
+// own request loop adopts.
 func childModelConfig(provider config.LLMProvider) llm.ProviderConfig {
 	model := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	model.PromptCacheMode = provider.PromptCacheMode
 	model.PromptCacheTTL = provider.PromptCacheTTL
 	return model
+}
+
+// childCompactor builds the compactor a child run folds with: the child's own
+// model config, its provider's limits, and the same session directory the
+// parent archives into. Nothing is shared with the parent's compactor - the
+// child folds its own transcript, keyed by its own session id.
+func childCompactor(f *Factory) *compaction.Compactor {
+	c := compaction.New(childModelConfig(f.ProviderCfg))
+	c.ContextLimit = f.ProviderCfg.ContextLimit
+	c.MaxOutputTokens = f.ProviderCfg.MaxOutputTokens
+	c.ArchiveDir = f.Cfg.SessionFile
+	c.GoalDir = f.Cfg.SessionFile
+	c.ResolveModel = f.ResolveModel
+	return c
 }
 
 // childRegistry builds the child's tool set the way its front-end builds the
