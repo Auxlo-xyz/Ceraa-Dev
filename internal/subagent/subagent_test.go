@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"ceraa/harness/goal"
 	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
@@ -66,19 +67,19 @@ func TestChildRegistryMatchesTheParents(t *testing.T) {
 // byte, which is what lets the two share a cached prefix.
 func TestChildBriefCarriesTheRoleOnce(t *testing.T) {
 	for kind, roleStart := range rolePrompt {
-		got := childBrief(kind, "do the thing", true)
+		got := childBrief(kind, "do the thing", "", true)
 		if !strings.HasPrefix(got, roleStart[:20]) {
 			t.Errorf("%s child brief does not open with its role:\n%s", kind, got)
 		}
 		if !strings.HasSuffix(got, "do the thing") {
 			t.Errorf("%s child brief lost the parent's brief:\n%s", kind, got)
 		}
-		if got := childBrief(kind, "carry on", false); got != "carry on" {
+		if got := childBrief(kind, "carry on", "", false); got != "carry on" {
 			t.Errorf("%s resumed brief was rewritten: %q", kind, got)
 		}
 	}
 	// An unknown kind falls back rather than producing a child with no role at all.
-	if got := childBrief("nonsense", "do the thing", true); !strings.HasPrefix(got, rolePrompt["general"][:20]) {
+	if got := childBrief("nonsense", "do the thing", "", true); !strings.HasPrefix(got, rolePrompt["general"][:20]) {
 		t.Errorf("an unknown kind produced a brief with no role: %q", got)
 	}
 }
@@ -232,5 +233,76 @@ func TestChildRunnerConfigInheritsParentSetup(t *testing.T) {
 	f.InstructionRules = func() instruction.Snapshot { return instruction.Snapshot{} }
 	if cfg2 := c.runnerConfig(tool.RequestBudget{}); cfg2.InstructionRules == nil {
 		t.Fatal("the factory's rule loader never reached the child")
+	}
+}
+
+func TestParentLockedCarriesActiveGoal(t *testing.T) {
+	dir := t.TempDir()
+	store, err := goal.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(goal.SessionKey("parent"), goal.Goal{
+		Status:     goal.StatusActive,
+		Invariants: []string{"no code copied from Gitflare"},
+		Decisions:  []goal.Decision{{Choice: "faze", Rejected: "sqlite", Why: "single file"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f := &Factory{Cfg: &config.Config{SessionFile: dir}, ParentSession: "parent"}
+	got := f.parentLocked()
+	if !strings.Contains(got, "Invariant: no code copied from Gitflare") {
+		t.Fatalf("parentLocked missing invariant, got %q", got)
+	}
+	if !strings.Contains(got, "Decision: faze (rejected: sqlite) (why: single file)") {
+		t.Fatalf("parentLocked missing decision, got %q", got)
+	}
+}
+
+func TestParentLockedSkipsMissingPausedAndUnconfigured(t *testing.T) {
+	dir := t.TempDir()
+	store, err := goal.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(goal.SessionKey("parent"), goal.Goal{
+		Status:     goal.StatusPaused,
+		Invariants: []string{"should not surface"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	factory := &Factory{Cfg: &config.Config{SessionFile: dir}, ParentSession: "parent"}
+	if got := factory.parentLocked(); got != "" {
+		t.Fatalf("a paused goal's lock must not bind a child, got %q", got)
+	}
+	other := &Factory{Cfg: &config.Config{SessionFile: dir}, ParentSession: "someone-else"}
+	if got := other.parentLocked(); got != "" {
+		t.Fatalf("another session's goal must not bind this factory's children, got %q", got)
+	}
+	var bare Factory
+	if got := bare.parentLocked(); got != "" {
+		t.Fatalf("a factory with no config must inject nothing, got %q", got)
+	}
+}
+
+func TestChildBriefCarriesParentConstraints(t *testing.T) {
+	got := childBrief("general", "do the thing", "locked: no copying", true)
+	if !strings.Contains(got, rolePrompt["general"]) {
+		t.Fatalf("role prompt missing, got %q", got)
+	}
+	if !strings.Contains(got, "locked: no copying") {
+		t.Fatalf("parent constraints missing, got %q", got)
+	}
+	if !strings.HasSuffix(got, "do the thing") {
+		t.Fatalf("brief must come last, got %q", got)
+	}
+	if strings.Index(got, "locked: no copying") < strings.Index(got, rolePrompt["general"]) {
+		t.Fatalf("constraints must sit between the role and the task, got %q", got)
+	}
+	if got := childBrief("general", "do the thing", "", true); strings.Contains(got, "locked:") {
+		t.Fatalf("empty constraints must leave the shape unchanged, got %q", got)
+	}
+	if got := childBrief("general", "carry on", "locked: no copying", false); got != "carry on" {
+		t.Fatalf("a resumed child must not re-read constraints, got %q", got)
 	}
 }
