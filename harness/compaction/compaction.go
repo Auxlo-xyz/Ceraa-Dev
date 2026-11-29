@@ -19,11 +19,13 @@ const (
 	DefaultBuffer      = 20000
 	DefaultKeepTokens  = 8000
 	MemoryOutputTokens = 8192
-	// MemoryRollOutputTokens lifts the memory budget when the fold's own
-	// request dissolves a standing checkpoint chain: the reply must cover the
-	// fold range AND the content of every checkpoint it is about to remove,
-	// and the first live roll failed validation after truncation at 4,096
-	// tokens cut the template's final section out of the reply.
+	// MemoryRollOutputTokens is the output budget a consolidation fold writes
+	// within. It is the provider's shared cap, not a raise over a plain fold,
+	// even though the reply must cover the fold range AND the content of every
+	// checkpoint it removes; the first live roll failed validation after
+	// truncation at 4,096 tokens cut the template's final section out of the
+	// reply. When the standing chain cannot fit one capped write, the fold
+	// falls back to merging the two oldest checkpoints and folding as a carry.
 	MemoryRollOutputTokens = 8192
 	// MaxTotalTokens is the fallback budget when no model-specific limit has been
 	// supplied. It is the shared conservative default, not a per-model figure: a
@@ -288,29 +290,16 @@ type FoldEntry struct {
 	Start int       `json:"start"`
 	End   int       `json:"end"`
 	At    time.Time `json:"at"`
-	// Tier and Generation mirror the checkpoint the fold wrote: tier 1 young
-	// at creation, promoted and merged by the tier machinery below.
+	// Tier and Generation mirror the checkpoint the fold wrote. They stay
+	// persisted for older sessions' records; nothing reads them anymore.
 	Tier       int    `json:"tier"`
 	Generation string `json:"generation"`
 }
 
-// Tier distillation mirrors billion-context's acp-kernel: folds land at tier
-// 1, survivors promote to old, and old blocks of one tier merge into a single
-// block of the next. Ancient history keeps shrinking instead of stacking.
-// There is deliberately no age-based deletion: a merged memory still carries
-// its span, while a deleted one carries nothing.
-//
-// One adaptation is forced: there, the model executes merges by calling
-// compress over block ranges; here no compress tool exists, so the compactor
-// executes a merge itself while it is already running. The count triggers
-// keep their upstream defaults (effectively off); MergeMinOldGenBlocks is the
-// live floor that makes merging actually fire during a compaction.
-const TiersEnabled = true
-const Tier2Trigger = 1000
-const Tier3Trigger = 2000
-const TierPromotionThreshold = 5
+// MergeMaxMemoryLength caps the joined memory text a merge distills from:
+// the join of the consumed blocks is truncated to its tail before the merge
+// write sees it, the same way the archive shrink keeps the newest account.
 const MergeMaxMemoryLength = 20000
-const MergeMinOldGenBlocks = 2
 
 func flattenMessages(units []messageUnit) []sessionstore.Message {
 	var messages []sessionstore.Message
@@ -353,44 +342,6 @@ func (c *Compactor) recordFold(start, end, tier int) {
 	})
 	if len(c.foldLedger) > maxFoldLedgerEntries {
 		c.foldLedger = c.foldLedger[len(c.foldLedger)-maxFoldLedgerEntries:]
-	}
-}
-
-// tierOf reads a checkpoint's tier, treating pre-tier checkpoints as tier 1
-// so nothing written before tiers needs migration.
-func tierOf(info *sessionstore.CompactionInfo) int {
-	if info == nil || info.Tier < 1 {
-		return 1
-	}
-	if info.Tier > 3 {
-		return 3
-	}
-	return info.Tier
-}
-
-// generationOf reads a checkpoint's generation, defaulting to young.
-func generationOf(info *sessionstore.CompactionInfo) string {
-	if info == nil || info.Generation == "" {
-		return "young"
-	}
-	return info.Generation
-}
-
-// tickSurvivors promotes checkpoints that outlive compactions: every survivor
-// gains one count per Compact call, and TierPromotionThreshold survivals flip
-// it to old, which is what makes it eligible for merging. Upstream counts
-// every turn; here compactions are the survival ticks, which is the closest
-// this architecture gets to per-turn ageing.
-func tickSurvivors(messages []sessionstore.Message) {
-	for i := range messages {
-		info := messages[i].Compaction
-		if info == nil {
-			continue
-		}
-		info.Survived++
-		if info.Survived >= TierPromotionThreshold && generationOf(info) == "young" {
-			info.Generation = "old"
-		}
 	}
 }
 
@@ -1028,27 +979,6 @@ func (c *Compactor) IsOverflow(sess *sessionstore.Session) bool {
 // and the next compaction starts after the latest checkpoint, so it extends the
 // ledger rather than writing a memory over a folded range. Prior memories are carried
 // forward because the fold scoped request includes them.
-// mergeTier distills old blocks of one tier into a single block of the next.
-// It fires on the count trigger (upstream default, effectively off) or on the
-// live floor MergeMinOldGenBlocks. The merged memory goes through the same
-// template and validation as a fold; a merge that fails is skipped without
-// touching the fold, the cooldown, or the session, because merging is hygiene
-// and must never endanger the compaction it rides on.
-func (c *Compactor) mergeTier(ctx context.Context, sess *sessionstore.Session, fromTier, countTrigger int) {
-	var indices []int
-	for i := range sess.Messages {
-		info := sess.Messages[i].Compaction
-		if info == nil || tierOf(info) != fromTier || generationOf(info) != "old" {
-			continue
-		}
-		indices = append(indices, i)
-	}
-	if len(indices) < countTrigger && len(indices) < MergeMinOldGenBlocks {
-		return
-	}
-	c.mergeCheckpoints(ctx, sess, indices, fromTier+1)
-}
-
 // MaxCheckpointChain bounds how many checkpoints stand ahead of the live turns.
 // When the chain reaches it, the next fold consolidates the chain instead of
 // stacking on it: the writeMemory instruction is sent over a prefix carrying that
@@ -1068,7 +998,7 @@ func consolidationClause() string {
 }
 
 // mergeCheckpoints rewrites the checkpoints at indices into one, placed at the
-// position of the first. It is the body mergeTier shares.
+// position of the first.
 //
 // A merge that fails is a no-op: the memories it would have carried are still
 // standing, and nothing about the fold that follows depends on it having run.
@@ -1157,6 +1087,36 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 		Absorbed: absorbed,
 		Stats:    archiveStats(sess, len(sess.Messages)),
 	})
+}
+
+// mergeOldestPair is the degradation path for a consolidation fold that could
+// not write its memory: it merges the two oldest checkpoints into one
+// validated block, so the chain the next attempt replays is one pair smaller
+// and the fold can run as a plain carry. A merge that fails is a no-op and
+// reports false; nothing about the session changes.
+func (c *Compactor) mergeOldestPair(ctx context.Context, sess *sessionstore.Session) bool {
+	before := 0
+	var indices []int
+	for i := range sess.Messages {
+		if sess.Messages[i].Compaction == nil {
+			continue
+		}
+		before++
+		if len(indices) < 2 {
+			indices = append(indices, i)
+		}
+	}
+	if len(indices) < 2 {
+		return false
+	}
+	c.mergeCheckpoints(ctx, sess, indices, 2)
+	after := 0
+	for i := range sess.Messages {
+		if sess.Messages[i].Compaction != nil {
+			after++
+		}
+	}
+	return after == before-1
 }
 
 // dropOrphanToolResults removes any tool result whose call is not on the wire.
@@ -1248,19 +1208,13 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	if !c.attemptAllowed() {
 		return false, nil
 	}
-	// Survival ticks first: every checkpoint still standing gains one, and
-	// five survivals promote it to old age and merge eligibility.
-	tickSurvivors(sess.Messages)
 	// Standing checkpoints ahead of the live turns. Once the chain reaches
 	// MaxCheckpointChain the
 	// fold this compaction writes consolidates the chain itself: its instruction
 	// says so (writeMemoryInBand appends the consolidation clause whenever the
 	// prefix it replays stands over this many checkpoints) and the fold write
 	// below drops the standings from the head, so no separate merge request runs
-	// and the one rewrite the fold pays for covers the roll too. The roll takes
-	// precedence over distillation: while the chain stands over the cap the
-	// fold's own rewrite is the consolidation, and paying merge requests on top
-	// of it would buy nothing.
+	// and the one rewrite the fold pays for covers the roll too.
 	standing := 0
 	for _, message := range sess.Messages {
 		if message.Compaction != nil {
@@ -1268,15 +1222,6 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		}
 	}
 	rollDue := standing >= MaxCheckpointChain
-	// Tier distillation before the new fold: old blocks of one tier merge
-	// into a single block of the next, so ancient history shrinks instead of
-	// stacking one checkpoint per fold forever. It yields to the roll: with the
-	// chain over the cap nothing merges, and distillation resumes once a roll
-	// has brought the chain back under.
-	if TiersEnabled && !rollDue {
-		c.mergeTier(ctx, sess, 1, Tier2Trigger)
-		c.mergeTier(ctx, sess, 2, Tier3Trigger)
-	}
 	keepTokens := c.Settings.Keep.Tokens
 	if keepTokens == 0 {
 		keepTokens = DefaultKeepTokens
@@ -1363,6 +1308,16 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	}
 	text, err := c.writeMemory(ctx, foldSession, memoryOutput)
 	if err != nil {
+		// A consolidation that cannot write its memory is the permanent
+		// lockout shape: the chain stands over the cap, every later compaction
+		// replays the same over-large consolidation, and nothing shrinks the
+		// chain while the cooldown holds. Before recording the failure, merge
+		// the two oldest checkpoints into one validated block; a chain one
+		// pair smaller folds as a plain carry, and a merge that fails changes
+		// nothing.
+		if rollDue && c.mergeOldestPair(ctx, sess) {
+			return c.compact(ctx, sess)
+		}
 		c.noteMemoryFailure()
 		c.LastOutcome = FoldFailed
 		return false, err
