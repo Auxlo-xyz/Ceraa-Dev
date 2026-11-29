@@ -85,3 +85,32 @@ func TestLockedContextReadsTheActiveGoal(t *testing.T) {
 		t.Fatal("paused goal must not lock")
 	}
 }
+
+// The lock is the one part of a checkpoint that may not be paraphrased: a
+// memory that drops or rewrites a locked line fails validation and the fold
+// retries, instead of quietly carrying mutated state forward.
+func TestValidateMemoryRequiresEveryLockedLine(t *testing.T) {
+	lock := "- Invariant: no shared mutable state across compaction boundaries\n- Decision: hmac, rejected jwt"
+	memory := validTestMemory()
+	headings := requiredMemoryHeadings()
+	with := memory
+	for i, heading := range headings {
+		if heading == "Decisions" {
+			next := headings[i+1]
+			with = strings.Replace(memory, "## "+next,
+				"## "+lockedHeading+"\n\n"+lock+"\n\n## "+next, 1)
+			break
+		}
+	}
+	if err := validateMemory(with, lock); err != nil {
+		t.Fatalf("locked memory rejected: %v", err)
+	}
+	rewritten := strings.Replace(with, "hmac, rejected jwt", "hs256, rejected jwt", 1)
+	if err := validateMemory(rewritten, lock); err == nil {
+		t.Fatal("a rewritten locked line passed validation")
+	}
+	dropped := strings.Replace(with, "- Invariant: no shared mutable state across compaction boundaries\n", "", 1)
+	if err := validateMemory(dropped, lock); err == nil {
+		t.Fatal("a dropped locked line passed validation")
+	}
+}

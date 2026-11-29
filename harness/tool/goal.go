@@ -8,7 +8,6 @@ import (
 
 	"ceraa/harness/goal"
 	"ceraa/harness/operation"
-	"ceraa/harness/todo"
 )
 
 type CreateGoalTool struct{}
@@ -159,29 +158,9 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sessionID, _ := spec.Args["session_id"].(string)
-	if sessionID == "" {
-		sessionID = "default"
-	}
-	// The record is the owner's one goal, shared by every runner and every
-	// surface; the spec's session id is used only for the legacy sidecar
-	// adoption below, which addresses the per-session plan files the goal once
-	// lived in.
 	current, exists, err := store.Load(goal.GlobalKey)
 	if err != nil {
 		return "", err
-	}
-	// The dashboard reads the plan through todo.Store, which still adopts the
-	// pre-merge sidecar file. Adopting here too is what keeps get_goal and the
-	// dashboard from showing two different plans for one session. Best effort: the
-	// goal is the record of authority, so a sidecar that cannot be read is left
-	// alone rather than failing a read of the goal.
-	if exists && len(current.Todos) == 0 {
-		if plan, planErr := todo.New(dir); planErr == nil {
-			if legacy, loadErr := plan.Load(sessionID); loadErr == nil && len(legacy) > 0 {
-				current.Todos = legacy
-			}
-		}
 	}
 	switch action {
 	case "create":
@@ -206,7 +185,13 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		if previousObjective == "" || previousObjective == strings.TrimSpace(objective) {
 			current.Todos = previousPlan
 		} else {
+			// A new objective starts clean. The old goal's plan, invariants
+			// and decisions were settled for the work it described; carrying
+			// them onto different work silently locks one objective's
+			// architecture onto another.
 			current.Todos = nil
+			current.Invariants = nil
+			current.Decisions = nil
 		}
 		saved, err := store.Save(goal.GlobalKey, current)
 		if err != nil {

@@ -557,11 +557,11 @@ const memoryBoundaryRules = `Reply with the memory and nothing else: do not call
 // lockedHeading is the extra memory section a goal-locked compaction
 // requires, inserted between the template's Decisions heading and the one that
 // follows it.
-const lockedHeading = "Decisions & Invariants (with Rejected Alternatives)"
+const lockedHeading = "Goal Lock (carry verbatim)"
 
 // lockedContext loads the active goal's architecture lock for the memory
-// instruction: the goal's invariants and decisions with their rejected
-// alternatives, rendered one line per item. Empty when no goal directory is
+// instruction: the goal's objective, live plan, pacing facts and settled
+// architecture, one line per item. Empty when no goal directory is
 // wired, no goal exists, the goal is not active, or it locks nothing. A read
 // failure is logged when a log writer is set and otherwise swallowed: a fold
 // must proceed without the pin rather than fail because the goal store
@@ -583,14 +583,14 @@ func (c *Compactor) lockedContext() string {
 	if !ok || value.Status != goal.StatusActive {
 		return ""
 	}
-	return value.RenderLocked()
+	return value.RenderPin()
 }
 
 // lockedClause is the appendix a goal-locked compaction adds to the memory
 // instruction. It both carries the lock into the memory and licenses the one
 // extra heading, which the template otherwise forbids adding.
 func lockedClause(locked string) string {
-	return "The active goal locks the architecture below. It is settled: never re-litigate, reverse, renegotiate or quietly drop any of it. Add one extra heading exactly as written, immediately after the \"## Decisions\" heading, and copy every line under it verbatim from the block. This heading is the one exception to the no-extra-headings rule.\n\n## " + lockedHeading + "\n\n" + locked
+	return "The active goal locks the state below: its objective, the live plan, the pacing facts, and the settled architecture. It is settled: never re-litigate, reverse, renegotiate, rewrite or quietly drop any line of it. Add one extra heading exactly as written, immediately after the \"## Decisions\" heading, and copy every line under it verbatim from the block. This heading is the one exception to the no-extra-headings rule.\n\n## " + lockedHeading + "\n\n" + locked
 }
 
 // compactionInstruction is the user turn an in-band compaction appends.
@@ -695,6 +695,27 @@ func validateMemory(text string, locked string) error {
 			return fmt.Errorf("the memory has an empty %q section", heading)
 		}
 		position = index + 1
+	}
+	// The lock is the one part of the memory that may not be paraphrased:
+	// every line of the pin block must survive word for word, or the fold
+	// quietly rewrote settled state and validation waved it through.
+	// Containment anywhere in the memory counts: the instruction pins the
+	// lines under the lock heading, but a line that landed elsewhere is
+	// still carried.
+	if locked != "" {
+		for _, line := range strings.Split(locked, "\n") {
+			wanted := strings.TrimSpace(line)
+			if wanted == "" {
+				continue
+			}
+			if !strings.Contains(trimmed, wanted) {
+				missing := wanted
+				if len(missing) > 80 {
+					missing = missing[:80] + "..."
+				}
+				return fmt.Errorf("the memory lost or rewrote a locked goal line: %s", missing)
+			}
+		}
 	}
 	return nil
 }
