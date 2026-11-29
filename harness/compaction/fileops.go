@@ -32,13 +32,48 @@ import (
 // pruneRunHistory drops the oldest operations it first merges their paths into
 // the session's persisted RecordedReads and RecordedWrites sets, and callers
 // that must see the session's whole history read SessionRecordedFiles.
-func RecordedFiles(ops []sessionstore.Operation) (reads, writes []string) {
-	return sortRecorded(extractRecorded(ops))
+func RecordedFiles(ops []sessionstore.Operation) (paths []string, readSet, writeSet map[string]bool) {
+	return recordedOrder(ops)
+}
+
+// recordedOrder walks the operations newest-first and returns the touched
+// paths in first-seen order, so a path's position is the recency of the last
+// operation that touched it, with the read and write sets that label each
+// path. The order is what a memory's recorded-files cap keeps: entries[:cap]
+// is the newest end, so the grounding never drops a file the session just
+// edited in favor of one it touched early and never again. The read and write
+// sets are the set-building half that pruneRunHistory reuses.
+func recordedOrder(ops []sessionstore.Operation) (paths []string, readSet, writeSet map[string]bool) {
+	readSet, writeSet = map[string]bool{}, map[string]bool{}
+	seen := map[string]bool{}
+	for i := len(ops) - 1; i >= 0; i-- {
+		op := ops[i]
+		if op.Status != sessionstore.StatusCompleted {
+			continue
+		}
+		path, _ := op.Args["path"].(string)
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		touched := false
+		switch op.Tool {
+		case "read":
+			readSet[path] = true
+			touched = true
+		case "write", "edit_line", "batch_edit_file":
+			writeSet[path] = true
+			touched = true
+		}
+		if touched && !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths, readSet, writeSet
 }
 
 // extractRecorded builds the read and write path sets from operations, the
-// set-building half of RecordedFiles that pruneRunHistory and
-// SessionRecordedFiles reuse.
+// set-building half that pruneRunHistory reuses.
 func extractRecorded(ops []sessionstore.Operation) (readSet, writeSet map[string]bool) {
 	readSet = map[string]bool{}
 	writeSet = map[string]bool{}
@@ -60,39 +95,36 @@ func extractRecorded(ops []sessionstore.Operation) (readSet, writeSet map[string
 	return readSet, writeSet
 }
 
-func sortRecorded(readSet, writeSet map[string]bool) (reads, writes []string) {
-	for path := range readSet {
-		reads = append(reads, path)
-	}
-	for path := range writeSet {
-		writes = append(writes, path)
-	}
-	sort.Strings(reads)
-	sort.Strings(writes)
-	return reads, writes
-}
-
 // SessionRecordedFiles is RecordedFiles over the operations the session still
-// holds, unioned with the paths pruneRunHistory merged into the session when
-// it dropped older operations. The union keeps the memory's Relevant Files
-// grounding cumulative over the whole session instead of silently shrinking
-// to the last opKeep operations after every fold.
-func SessionRecordedFiles(sess *sessionstore.Session) (reads, writes []string) {
+// holds, with the paths pruneRunHistory merged into the session when it
+// dropped older operations appended after them: those left the op log before
+// every operation still standing, so they are the older end of the history.
+// The union keeps the memory's Relevant Files grounding cumulative over the
+// whole session instead of silently shrinking to the last opKeep operations
+// after every fold, and the newest end is what the memory's cap keeps.
+func SessionRecordedFiles(sess *sessionstore.Session) (paths []string, readSet, writeSet map[string]bool) {
 	if sess == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	readSet, writeSet := extractRecorded(sess.Operations)
-	for _, path := range sess.RecordedReads {
-		if strings.TrimSpace(path) != "" {
-			readSet[path] = true
+	paths, readSet, writeSet = recordedOrder(sess.Operations)
+	handled := map[string]bool{}
+	for _, path := range paths {
+		handled[path] = true
+	}
+	for _, set := range []struct {
+		list []string
+		into map[string]bool
+	}{{sess.RecordedReads, readSet}, {sess.RecordedWrites, writeSet}} {
+		for _, path := range set.list {
+			if strings.TrimSpace(path) == "" || handled[path] {
+				continue
+			}
+			handled[path] = true
+			set.into[path] = true
+			paths = append(paths, path)
 		}
 	}
-	for _, path := range sess.RecordedWrites {
-		if strings.TrimSpace(path) != "" {
-			writeSet[path] = true
-		}
-	}
-	return sortRecorded(readSet, writeSet)
+	return paths, readSet, writeSet
 }
 
 // mergeRecordedInto unions the recorded paths of dropped operations into the
@@ -143,9 +175,8 @@ const MaxRecordedFiles = 20
 // a validated memory. It runs after validation and before persistence, so
 // every copy of the memory (checkpoint, archive, Learn) carries the same
 // facts. Empty sets leave the text byte-identical.
-func AppendRecorded(memory string, reads, writes []string) string {
-	entries := mergeRecorded(reads, writes)
-	if len(entries) == 0 {
+func AppendRecorded(memory string, paths []string, readSet, writeSet map[string]bool) string {
+	if len(paths) == 0 {
 		return memory
 	}
 	lines := strings.Split(memory, "\n")
@@ -160,15 +191,24 @@ func AppendRecorded(memory string, reads, writes []string) string {
 			break
 		}
 	}
-	recorded := make([]string, 0, len(entries)+1)
+	recorded := make([]string, 0, len(paths)+2)
 	recorded = append(recorded, "Recorded (tool log, not recollection):")
-	shown := entries
+	shown := paths
 	elided := 0
-	if len(entries) > MaxRecordedFiles {
-		shown = entries[:MaxRecordedFiles]
-		elided = len(entries) - MaxRecordedFiles
+	if len(paths) > MaxRecordedFiles {
+		shown = paths[:MaxRecordedFiles]
+		elided = len(paths) - MaxRecordedFiles
 	}
-	recorded = append(recorded, shown...)
+	for _, path := range shown {
+		switch {
+		case readSet[path] && writeSet[path]:
+			recorded = append(recorded, fmt.Sprintf("- %s (read, write)", path))
+		case writeSet[path]:
+			recorded = append(recorded, fmt.Sprintf("- %s (write)", path))
+		default:
+			recorded = append(recorded, fmt.Sprintf("- %s (read)", path))
+		}
+	}
 	if elided > 0 {
 		recorded = append(recorded, fmt.Sprintf("…%d more recorded files elided", elided))
 	}
@@ -177,29 +217,4 @@ func AppendRecorded(memory string, reads, writes []string) string {
 	out = append(out, recorded...)
 	out = append(out, lines[end:]...)
 	return strings.Join(out, "\n")
-}
-
-func mergeRecorded(reads, writes []string) []string {
-	writeSet := map[string]bool{}
-	for _, path := range writes {
-		writeSet[path] = true
-	}
-	seen := map[string]bool{}
-	var entries []string
-	for _, path := range reads {
-		marker := "read"
-		if writeSet[path] {
-			marker = "read, write"
-		}
-		seen[path] = true
-		entries = append(entries, fmt.Sprintf("- %s (%s)", path, marker))
-	}
-	for _, path := range writes {
-		if seen[path] {
-			continue
-		}
-		entries = append(entries, fmt.Sprintf("- %s (write)", path))
-	}
-	sort.Strings(entries)
-	return entries
 }
