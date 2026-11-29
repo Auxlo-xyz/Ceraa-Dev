@@ -252,6 +252,7 @@ type Runner struct {
 	// piled a hundred user turns into a session's history.
 	promptMu   sync.Mutex
 	promptTail []llm.Item
+	goalTail   []llm.Item
 }
 
 // Launcher is the coordinator-owned execution seam used by transports that
@@ -903,6 +904,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// The run's own prompts ride here, after everything the session
 		// projects, as per-request suffixes a cache breakpoint must never sit
 		// on. The compactor's live request stays tail-clean by design.
+		r.refreshGoalTail()
 		requestMessages := baseMessages
 		promptTail := r.promptTailItems()
 		if len(promptTail) > 0 {
@@ -1176,7 +1178,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// objectives mid-flight; a goal is a long-haul task and the owner
 			// decides when it is done, not a counter.
 			continueGoal := false
-			continueObjective := ""
 			if !r.cfg.StopWhenIdle && goalContinuations < 100 {
 				if goalStore, goalErr := goal.New(r.cfg.GoalDir); goalErr == nil {
 					// The goal is the owner's one goal; this run continues it
@@ -1188,10 +1189,17 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 							// Producing a plan is not progress the loop can continue.
 						case len(question.Default.Pending(r.cfg.SessionID)) > 0:
 							// An open question means the run is waiting on the human.
+						case goal.PacingVerdict(current) != "":
+							// The goal's own pacing is spent: its deadline or its run
+							// budget is gone. The model has reported for now, and the
+							// facts the goal carries say stop, so the run ends on the
+							// answer instead of grinding past them. The 100-count cap
+							// below stays as the backstop for goals that carry no
+							// pacing facts at all.
+							logger.Warn(fmt.Sprintf("goal continuation stopped for %s: %s", r.cfg.SessionID, goal.PacingVerdict(current)))
 						default:
 							if _, saveErr := goalStore.Save(goal.GlobalKey, current); saveErr == nil {
 								continueGoal = true
-								continueObjective = current.Objective
 							}
 						}
 					}
@@ -1203,7 +1211,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if continueGoal {
 				goalContinuations++
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal when it is completed or blocked. Active goal: " + continueObjective})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal when it is completed or blocked."})
 				step++
 				continue
 			}
@@ -3217,20 +3225,63 @@ func (r *Runner) setPromptTail(items ...llm.Item) {
 	r.promptTail = items
 }
 
-// promptTailItems returns a copy of the prompts riding the next request.
+// promptTailItems returns a copy of the prompts riding the next request:
+// the active-goal block first, then the run's own nudges. The two are
+// stored separately so neither erases the other: a budget notice must not
+// drop the goal's facts, and the goal's facts must not drop a stop notice.
 func (r *Runner) promptTailItems() []llm.Item {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
-	if len(r.promptTail) == 0 {
+	if len(r.goalTail) == 0 && len(r.promptTail) == 0 {
 		return nil
 	}
-	return append([]llm.Item(nil), r.promptTail...)
+	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail))
+	merged = append(merged, r.goalTail...)
+	merged = append(merged, r.promptTail...)
+	return merged
+}
+
+// setGoalTail sets the active-goal block riding every request while a goal
+// is live. refreshGoalTail refreshes it per request, so plan progress and
+// pacing facts reflect the goal as it stands now, not as the run found it.
+func (r *Runner) setGoalTail(items ...llm.Item) {
+	r.promptMu.Lock()
+	defer r.promptMu.Unlock()
+	r.goalTail = items
+}
+
+// refreshGoalTail re-reads the owner's goal and, while one is active, rides
+// its per-turn block on every request. The pin lives in the folded memory
+// and changes only at folds; between folds a long run drifts off the facts
+// that steer it, so the goal rides each request as tail-positioned state
+// that never disturbs the cached prefix. No active goal clears the block.
+// A store failure leaves the previous block standing: a stale pin beats
+// none.
+func (r *Runner) refreshGoalTail() {
+	if r.cfg.GoalDir == "" {
+		r.setGoalTail()
+		return
+	}
+	store, err := goal.New(r.cfg.GoalDir)
+	if err != nil {
+		return
+	}
+	current, exists, err := store.Load(goal.GlobalKey)
+	if err != nil || !exists || current.Status != goal.StatusActive || strings.TrimSpace(current.Objective) == "" {
+		r.setGoalTail()
+		return
+	}
+	r.setGoalTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: goal.RenderActive(current)})
 }
 
 // clearPromptTail drops the run-scoped prompts, called when a run starts and
-// when it ends so one run's nudges cannot leak into the next.
+// when it ends so one run's nudges cannot leak into the next. The goal block
+// goes with them: the next run re-reads the goal itself.
 func (r *Runner) clearPromptTail() {
-	r.setPromptTail()
+	r.promptMu.Lock()
+	defer r.promptMu.Unlock()
+	r.promptTail = nil
+	r.goalTail = nil
 }
 
 // resetTrimmedIfFolded clears the repeat dedup when a compaction has
