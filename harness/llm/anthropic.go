@@ -323,7 +323,17 @@ func encodeAnthropicMessages(items []Item) []anthropicMessage {
 			// Thinking blocks open the message when the turn had them: the
 			// call was made under thinking, and the endpoint requires the
 			// thinking it already saw to come back with it.
-			callContent := append(anthropicThinkingBlocks(item.ReasoningDetails), map[string]any{
+			// Thinking blocks open the message when the turn had them: the
+			// call was made under thinking, and the endpoint requires the
+			// thinking it already saw to come back with it. The plan the
+			// model stated alongside the call rides the same turn, as the
+			// parallel case carries it: replaying a bare tool_use drops the
+			// stated intent right before the tool output arrives.
+			callContent := anthropicThinkingBlocks(item.ReasoningDetails)
+			if text := strings.TrimSpace(item.Text); text != "" {
+				callContent = append(callContent, map[string]any{"type": "text", "text": text})
+			}
+			callContent = append(callContent, map[string]any{
 				"type":  "tool_use",
 				"id":    item.CallID,
 				"name":  item.Name,

@@ -157,8 +157,24 @@ func codexInput(items []Item) ([]map[string]any, string) {
 				})
 			}
 		case "tool_call":
+			if text := strings.TrimSpace(item.Text); text != "" {
+				input = append(input, map[string]any{
+					"role":    "assistant",
+					"content": []any{map[string]any{"type": "output_text", "text": text}},
+				})
+			}
 			input = append(input, codexFunctionCall(item.CallID, item.Name, item.Args))
 		case "tool_calls":
+			// The plan stated alongside the calls rides in as its own
+			// assistant turn: the Responses API has no way to attach prose
+			// to a function_call item, and dropping it loses the reasoning
+			// that shaped the batch right before its outputs arrive.
+			if text := strings.TrimSpace(item.Text); text != "" {
+				input = append(input, map[string]any{
+					"role":    "assistant",
+					"content": []any{map[string]any{"type": "output_text", "text": text}},
+				})
+			}
 			for _, call := range item.ToolCalls {
 				input = append(input, codexFunctionCall(call.ID, call.Name, call.Args))
 			}
