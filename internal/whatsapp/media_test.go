@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Media landing tests (media.go): traversal in source names cannot escape
 // the files dir, oversized attachments are refused, and every saved file
 // lands under the given dir - never straight into /tmp.

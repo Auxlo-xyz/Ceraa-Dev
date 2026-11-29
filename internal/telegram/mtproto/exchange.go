@@ -289,7 +289,7 @@ func (c *Conn) runExchange(ctx context.Context) (exchangeResult, error) {
 			return exchangeResult{}, err
 		}
 		return exchangeResult{
-			key:       AuthKey{Value: key, ID: keyID},
+			key: AuthKey{Value: key, ID: keyID},
 			sessionID: int64(uint64(sessBuf[0]) | uint64(sessBuf[1])<<8 | uint64(sessBuf[2])<<16 | uint64(sessBuf[3])<<24 |
 				uint64(sessBuf[4])<<32 | uint64(sessBuf[5])<<40 | uint64(sessBuf[6])<<48 | uint64(sessBuf[7])<<56),
 			salt: salt,

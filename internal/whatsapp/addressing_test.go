@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Tests for LID-to-phone rewriting on inbound direct messages.
 //
 // The allow-list holds phone numbers, but WhatsApp addresses most DMs by

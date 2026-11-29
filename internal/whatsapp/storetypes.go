@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 package whatsapp
 
 // storetypes.go: the record types and small helpers the whatsapp session

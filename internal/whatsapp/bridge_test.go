@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Bridge tests (bridge.go), driven against the fakeTransport script from
 // transport_test.go. No real coordinator runs: the RunFunc inlet is a stub
 // that records its prompt, so every test stays pure and local.

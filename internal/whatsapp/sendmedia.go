@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Outbound media: the file half of a run, delivered to the chat the run
 // already belongs to. The destination is bound in configuration and is
 // never a tool argument, matching the Telegram side, so a model can name
