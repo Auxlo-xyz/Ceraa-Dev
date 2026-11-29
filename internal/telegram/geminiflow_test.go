@@ -91,7 +91,7 @@ func TestGeminiCodeStageActivates(t *testing.T) {
 	t.Cleanup(func() { geminiExchange = original })
 	stubGeminiAccountCheck(t, nil, nil)
 
-	trackGeminiFlow(5151, geminiFlowOwner{chatID: 5151, activate: true, activeAtStart: "opencode", flow: &geminiauth.Flow{}})
+	trackGeminiFlow(5151, geminiFlowOwner{flowOwner: flowOwner{chatID: 5151, activate: true, activeAtStart: "opencode"}, flow: &geminiauth.Flow{}})
 	pendingProvider.Store(5151, providerDraft{ID: "gemini", Stage: "code"})
 	if !handleGeminiCodeStage("test-token", 5151, "http://localhost:8845/oauth-callback?code=abc&state=s") {
 		t.Fatal("code stage declined the paste")
@@ -114,7 +114,7 @@ func TestGeminiCodeStageFailureNotifies(t *testing.T) {
 	}
 	t.Cleanup(func() { geminiExchange = original })
 
-	trackGeminiFlow(5151, geminiFlowOwner{chatID: 5151, activate: true, activeAtStart: "opencode", flow: &geminiauth.Flow{}})
+	trackGeminiFlow(5151, geminiFlowOwner{flowOwner: flowOwner{chatID: 5151, activate: true, activeAtStart: "opencode"}, flow: &geminiauth.Flow{}})
 	pendingProvider.Store(5151, providerDraft{ID: "gemini", Stage: "code"})
 	handleGeminiCodeStage("test-token", 5151, "code-abc")
 	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "did not complete") {
@@ -171,7 +171,7 @@ func TestGeminiCodeStageCapturesVerificationStep(t *testing.T) {
 		LinkText: "Verify your account",
 	}, nil)
 
-	trackGeminiFlow(5151, geminiFlowOwner{chatID: 5151, activate: true, activeAtStart: "opencode", flow: &geminiauth.Flow{}})
+	trackGeminiFlow(5151, geminiFlowOwner{flowOwner: flowOwner{chatID: 5151, activate: true, activeAtStart: "opencode"}, flow: &geminiauth.Flow{}})
 	pendingProvider.Store(5151, providerDraft{ID: "gemini", Stage: "code"})
 	if !handleGeminiCodeStage("test-token", 5151, "code-abc") {
 		t.Fatal("code stage declined the paste")
