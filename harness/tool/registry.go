@@ -520,6 +520,11 @@ func DefaultRegistry() *Registry {
 	// goals it resembles is honest about what it is.
 	r.Register(&RecallArchiveTool{})
 
+	// The directive block elides older entries to a count; this reads the
+	// ledger whole, so a standing instruction older than the block's window
+	// is looked up, not guessed at.
+	r.Register(&DirectivesTool{})
+
 	// WebSearch with config from env
 	provider := envs.Get("WEBSEARCH_PROVIDER")
 	apiKey := os.Getenv("EXA_API_KEY")
