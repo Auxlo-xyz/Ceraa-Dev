@@ -3,16 +3,13 @@
 // One faze instance (the public gitlab.com/emperormk01/faze package) holds every channel's
 // session state under namespaced keys:
 //
-//	wa\x00<bucket>\x00<key>  the WhatsApp signal store, the same bucket/key
-//	                         pairs the bbolt store used, so the migration
-//	                         from boltstore.go is a straight copy
 //	tg\x00<name>             Telegram state (the MTProto session blob)
 //	sess\x00<id>             saved conversations, one key per session id
 //	sec\x00<name>            encrypted secrets (internal/secret)
 //
-// The engine flocks its data directory to one process, which is the shape
-// bbolt already had for the WhatsApp store: the daemon is the writer, and a
-// second process may open the database only while the daemon is not running.
+// The engine flocks its data directory to one process: the daemon is the
+// writer, and a second process may open the database only while the daemon is
+// not running.
 // The daemon serves other processes over a local unix socket instead; see
 // harness/sessionstore.
 package sessiondb
@@ -93,20 +90,6 @@ func encryptionConfig() (*faze.EncryptionConfig, error) {
 // The namespaces. Each prefix ends in a NUL separator, so bucket names,
 // keys and session ids may contain any byte without ambiguity, and every
 // scan bounds with the successor of that separator byte.
-
-func waPrefix(bkt []byte) []byte {
-	return append(append([]byte("wa\x00"), bkt...), 0)
-}
-
-// WaKey builds a WhatsApp store key: wa\x00<bucket>\x00<key>.
-func WaKey(bkt, key []byte) []byte {
-	return append(waPrefix(bkt), key...)
-}
-
-// WaBounds returns the scan range covering one WhatsApp bucket.
-func WaBounds(bkt []byte) (start, end []byte) {
-	return waPrefix(bkt), append(append([]byte("wa\x00"), bkt...), 0x01)
-}
 
 // TgKey builds a Telegram state key: tg\x00<name>.
 func TgKey(name string) []byte {

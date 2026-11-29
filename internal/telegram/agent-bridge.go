@@ -51,8 +51,7 @@ func credentialDebugTag(value string) string {
 // reads, thinks, and replies minutes later, and a five-minute entry is gone by
 // then, so every message re-bills the whole prompt at write price. The refresh
 // is a real request with a one-token output budget: a cache read and a token,
-// against the full rewrite the next turn would otherwise pay. The WhatsApp and
-// Mini App surfaces record their own recipes into the same registry, so every
+// against the full rewrite the next turn would otherwise pay. The Mini App surface records its own recipe into the same registry, so every
 // surface keeps its own prefix warm.
 var cacheWarmers = cachewarm.NewRegistry(sessionCacheWarmRefresh, func(format string, args ...any) {
 	logger.Info(fmt.Sprintf(format, args...))

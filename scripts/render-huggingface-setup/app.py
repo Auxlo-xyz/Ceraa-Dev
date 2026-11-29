@@ -54,8 +54,7 @@ SYNC_FILES = [
     f.strip()
     for f in os.environ.get(
         "CERAA_SYNC_FILES",
-        "whatsapp.db.bolt,mtproto.session,bridge-state.json,"
-        "whatsapp-status.json,whatsapp-allowlist.json,media-support.json",
+        "mtproto.session,bridge-state.json,media-support.json",
     ).split(",")
     if f.strip()
 ]
@@ -77,12 +76,6 @@ def status_text():
         out = f"**{STATUS['state']}**"
         if STATUS["detail"]:
             out += f"\n\n{STATUS['detail']}"
-    p = CONF / "whatsapp-status.json"
-    if p.exists():
-        try:
-            out += "\n\n```json\n" + json.dumps(json.loads(p.read_text()), indent=2)[:2000] + "\n```"
-        except Exception:
-            pass
     log = DATA / "ceraa.log"
     if log.exists():
         try:
@@ -215,7 +208,6 @@ def start_bot():
     env["XDG_CONFIG_HOME"] = str(XDG)
     env["HOME"] = str(DATA)
     env["CERAA_HOME"] = str(CONF)  # Go paths.DataDir() honors CERAA_HOME, not XDG_CONFIG_HOME
-    env.setdefault("CERAA_WHATSAPP_ENABLED", "true")
     env.setdefault("CERAA_SESSION_FILE", str(DATA / "sessions"))
     env.setdefault("CERAA_WORKSPACE_ROOT", str(DATA / "workspace"))
     env.setdefault("CERAA_FILES_DIR", str(DATA / "files"))

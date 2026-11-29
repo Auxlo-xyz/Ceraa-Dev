@@ -19,7 +19,6 @@ import (
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
-	"ceraa/internal/whatsappcfg"
 	"ceraa/internal/xaiauth"
 	"context"
 	"encoding/json"
@@ -46,7 +45,7 @@ var All = []string{
 	"status", "session", "provider", "model", "agent", "thinking", "project", "tools", "todos",
 	"context", "compaction_level", "file_browser", "settings", "permission",
 	"snapshots", "message_history", "worktree",
-	"skill", "schedule", "secrets", "whatsapp",
+	"skill", "schedule", "secrets",
 	"codex", "hermes", "xai", "minimax", "cline", "opencode", "deepseek", "claude", "gemini", "workbuddy",
 }
 
@@ -207,8 +206,6 @@ func InlineForSession(name string, page int, sessionID string) map[string]any {
 		return skillsMenu()
 	case "secrets":
 		return SecretsMenu(storedUserSecrets())
-	case "whatsapp":
-		return WhatsAppMenu()
 	case "todos":
 		return todosMenu(sessionID)
 	case "codex":
@@ -1263,96 +1260,6 @@ func storedUserSecrets() []StoredSecret {
 	return out
 }
 
-// whatsAppHubLabel names the WhatsApp entry by state, so the hub answers
-// "is WhatsApp linked" without the user opening the menu.
-func whatsAppHubLabel() string {
-	if !whatsappcfg.LoadConfig().Enabled {
-		return "WhatsApp · off"
-	}
-	if whatsappcfg.LoadStatus().Linked {
-		return "WhatsApp · linked"
-	}
-	return "WhatsApp · not linked"
-}
-
-// WhatsAppMenu is the pairing screen: the one place a phone user can link
-// or unlink the WhatsApp account without reading a log or editing an env
-// file. State comes from the environment (enabled) and the daemon-written
-// status file (linked, jid), because this package has no live client and
-// must not open the session database the daemon holds open.
-func WhatsAppMenu() map[string]any {
-	row := func(text, data string) map[string]string {
-		return map[string]string{"text": text, "callback_data": data}
-	}
-	enabled := whatsappcfg.LoadConfig().Enabled
-	status := whatsappcfg.LoadStatus()
-	var rows [][]map[string]string
-	switch {
-	case !enabled:
-		rows = append(rows,
-			[]map[string]string{row("WhatsApp bridge is off", "noop")},
-			[]map[string]string{row("Set CERAA_WHATSAPP_ENABLED=true, then restart", "noop")},
-		)
-	case status.Linked:
-		label := "✅ Linked"
-		if status.JID != "" {
-			label = "✅ Linked as " + status.JID
-		}
-		rows = append(rows,
-			[]map[string]string{row(label, "noop")},
-			[]map[string]string{row("Unlink device", "wa:unlink")},
-		)
-	default:
-		rows = append(rows,
-			[]map[string]string{row("Not linked yet", "noop")},
-			[]map[string]string{row("Link with QR code", "wa:link")},
-			[]map[string]string{row("Link with phone number", "wa:phone")},
-		)
-	}
-	if enabled {
-		rows = append(rows, whatsAppAllowRows(row)...)
-	}
-	rows = append(rows, []map[string]string{
-		row("Refresh", "wa:refresh"),
-		row("Back", "menu:hub"),
-	})
-	return map[string]any{"inline_keyboard": rows}
-}
-
-// whatsAppAllowRows lists who may use the bridge and offers to add or remove a
-// number. This is the fix for the silent-nobody state: an empty allow-list
-// means owner-only, and the owner's own messages are skipped as FromMe, so the
-// screen has to say the list is empty rather than let a person pair a phone and
-// wonder why nothing answers.
-//
-// The two halves are shown apart on purpose. Environment entries are read-only
-// here (the hub never edits the operator's variable) and carry no remove
-// button; stored entries are removable. Showing them together with a remove
-// button would offer an action that silently does nothing.
-func whatsAppAllowRows(row func(text, data string) map[string]string) [][]map[string]string {
-	env := whatsappcfg.EnvAllowList()
-	stored := whatsappcfg.LoadAllowList()
-	const limit = 8
-	var rows [][]map[string]string
-	for i, entry := range env {
-		if i >= limit {
-			break
-		}
-		rows = append(rows, []map[string]string{row(""+entry+" · env", "noop")})
-	}
-	for i, entry := range stored {
-		if i >= limit {
-			break
-		}
-		rows = append(rows, []map[string]string{row(""+entry, "wa:allowrm:"+entry)})
-	}
-	if len(env) == 0 && len(stored) == 0 {
-		rows = append(rows, []map[string]string{row("Allow-list empty - only the linked account, whose own messages are skipped", "noop")})
-	}
-	rows = append(rows, []map[string]string{row("Allow a number", "wa:allow")})
-	return rows
-}
-
 func Hub() map[string]any {
 	labels := map[string]string{
 		"status": "Status", "session": "Sessions", "provider": "Provider", "model": "Model", "agent": "Mode",
@@ -1362,7 +1269,6 @@ func Hub() map[string]any {
 		"message_history": "History", "snapshots": "Snapshots",
 		"worktree": "Worktree", "skill": "Skills", "schedule": "Schedule",
 		"secrets":  "Secrets",
-		"whatsapp": whatsAppHubLabel(),
 		"codex":    codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
 		"opencode": openCodeHubLabel(), "deepseek": deepseekHubLabel(), "claude": claudeHubLabel(),
 		"gemini": geminiHubLabel(), "workbuddy": workbuddyHubLabel(),
