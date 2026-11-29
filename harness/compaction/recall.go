@@ -76,7 +76,36 @@ func archiveGuide(dir, sessionID string) string {
 	return fmt.Sprintf(" No archive here, but these sessions have one: %s. Pass session:\"all\" to search them all, or session:\"<id>\" to search or open one.", strings.Join(others, ", "))
 }
 
-func SearchArchive(dir, sessionID, pattern string) (string, error) {
+// RecallOptions narrows one archive search. The cap exists so a broad
+// pattern cannot flood the model, but newest-first plus a fixed cap has its
+// own failure: in an archive of a hundred folds, twenty common-term hits in
+// the newest entries mask the older ones for good. The options are the way
+// back - narrow by entry, by speaker, or skip past the hits already seen.
+type RecallOptions struct {
+	// AfterSeq and BeforeSeq bound the entries searched by their sequence
+	// number: only entries with Seq > AfterSeq and Seq < BeforeSeq. Zero
+	// means no bound on that side. They mirror the seq every hit line
+	// carries, so a caller can page an archive end to end.
+	AfterSeq  int
+	BeforeSeq int
+	// Role filters the hits to one speaker: "user", "assistant", or "tool".
+	// It matches the rendered role tag, so "user" also catches "[user tool
+	// call]" lines and "tool" catches "[tool result]" ones. Empty means no
+	// filter.
+	Role string
+	// Skip drops the first Skip hits before counting the recallHits shown,
+	// which is pagination: skip:20 after a full page reads the next one.
+	Skip int
+}
+
+func (o RecallOptions) roleMatches(line string) bool {
+	if o.Role == "" {
+		return true
+	}
+	return strings.HasPrefix(line, "["+o.Role)
+}
+
+func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, error) {
 	archive, exists, err := ReadArchive(dir, sessionID)
 	if err != nil {
 		return "", err
@@ -90,11 +119,22 @@ func SearchArchive(dir, sessionID, pattern string) (string, error) {
 	}
 	var b strings.Builder
 	hits := 0
+	skipped := 0
 	full := false
 	for e := len(archive.Entries) - 1; e >= 0 && !full; e-- {
 		entry := archive.Entries[e]
+		if opts.AfterSeq > 0 && entry.Seq <= opts.AfterSeq {
+			continue
+		}
+		if opts.BeforeSeq > 0 && entry.Seq >= opts.BeforeSeq {
+			continue
+		}
 		for _, line := range strings.Split(entry.Memory, "\n") {
-			if !expr.MatchString(line) {
+			if !expr.MatchString(line) || !opts.roleMatches("[memory]") {
+				continue
+			}
+			if skipped < opts.Skip {
+				skipped++
 				continue
 			}
 			fmt.Fprintf(&b, "entry %d (memory, seq %d, %s): %s\n", e, entry.Seq, entry.At.Format(time.DateOnly), truncateRecallLine(line))
@@ -108,8 +148,15 @@ func SearchArchive(dir, sessionID, pattern string) (string, error) {
 			break
 		}
 		for _, m := range entry.Discarded {
+			if full {
+				break
+			}
 			for _, line := range recallMessageLines(m) {
-				if !expr.MatchString(line) {
+				if !expr.MatchString(line) || !opts.roleMatches(line) {
+					continue
+				}
+				if skipped < opts.Skip {
+					skipped++
 					continue
 				}
 				fmt.Fprintf(&b, "entry %d (seq %d, %s): %s\n", e, entry.Seq, entry.At.Format(time.DateOnly), truncateRecallLine(line))
@@ -119,16 +166,16 @@ func SearchArchive(dir, sessionID, pattern string) (string, error) {
 					break
 				}
 			}
-			if full {
-				break
-			}
 		}
 	}
-	if hits == 0 {
+	if hits == 0 && skipped == 0 {
 		return "No match in the archived history.", nil
 	}
+	if hits == 0 {
+		return fmt.Sprintf("No more matches: skip:%d passed the last one.", opts.Skip), nil
+	}
 	if full {
-		b.WriteString("Newest 20 hits shown; narrow the pattern for the rest.")
+		fmt.Fprintf(&b, "Showing hits %d-%d; pass skip:%d for the next page, or narrow with before_seq, after_seq, or role.", opts.Skip+1, opts.Skip+hits, opts.Skip+hits)
 	}
 	return strings.TrimSpace(b.String()), nil
 }
