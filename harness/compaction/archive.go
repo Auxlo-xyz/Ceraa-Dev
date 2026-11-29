@@ -146,16 +146,35 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	if len(entry.Discarded) > 0 {
 		entry.Discarded = redactArchiveMessages(entry.Discarded)
 	}
+	// Shrink before dropping. The head is not all-or-nothing: tool results
+	// and the model's reasoning are the bulk of a large head and the least
+	// worth keeping whole, while the user's own words - the directives the
+	// archive exists to recover - ride to the end. Dropping the head whole
+	// used to be the first move on an oversized entry, which erased every
+	// raw user instruction in the span from recall in one stroke.
+	entry.Discarded = shrinkArchiveMessages(entry.Discarded,
+		archiveUserKeep, archiveAssistantKeep, archiveToolKeep)
 	encoded, err := json.Marshal(entry)
 	if err != nil {
 		c.logf("archive: could not encode %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 		return
 	}
 	if len(encoded) > ArchiveMaxBytes {
+		// Still over: shrink harder before anything is lost at all.
+		entry.Discarded = shrinkArchiveMessages(entry.Discarded,
+			archiveUserKeepTight, archiveAssistantKeepTight, archiveToolKeepTight)
+		if encoded, err = json.Marshal(entry); err != nil {
+			c.logf("archive: could not encode the shrunk %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
+			return
+		}
+	}
+	if len(encoded) > ArchiveMaxBytes {
 		// The head goes rather than being cut in half. A partial head that looks
 		// whole is worse than none, and this says so instead of leaving a hole
-		// nobody will notice.
-		c.logf("archive: %s %d of session %s is %d bytes, over the %d cap; the discarded head was NOT saved",
+		// nobody will notice. Reaching here means even user text capped at
+		// 4 KiB per message could not fit, which is a head of thousands of
+		// messages rather than one worth a paragraph of directive.
+		c.logf("archive: %s %d of session %s is %d bytes, over the %d cap even shrunk; the discarded head was NOT saved",
 			entry.Kind, entry.Seq, sessionID, len(encoded), ArchiveMaxBytes)
 		entry.Truncated = true
 		entry.Discarded = nil
@@ -241,6 +260,57 @@ func archiveStats(sess *sessionstore.Session, before int) ArchiveStats {
 	stats.CostKnown = run.Cost.Known
 	stats.UsageNote = run.UsageTrust.Note
 	return stats
+}
+
+// What one archived message keeps of each part when an entry must shrink.
+// User text is what the archive is for - the directives and decisions spoken
+// in the span - so it keeps the most; the model's own reasoning is dropped
+// outright, because it is thinking, not record; tool results keep a short
+// head, enough to know what ran and what it said in outline.
+const (
+	archiveUserKeep      = 12000
+	archiveAssistantKeep = 4000
+	archiveToolKeep      = 800
+	// The tighter ladder, used only when the first pass still does not fit.
+	archiveUserKeepTight      = 4000
+	archiveAssistantKeepTight = 1200
+	archiveToolKeepTight      = 300
+)
+
+// shrinkArchiveMessages caps the bulky parts of a discarded head, preserving
+// user and assistant text at their keeps and dropping reasoning entirely.
+// It copies, so the caller's slice is untouched.
+func shrinkArchiveMessages(messages []sessionstore.Message, userKeep, assistantKeep, toolKeep int) []sessionstore.Message {
+	if len(messages) == 0 {
+		return messages
+	}
+	out := make([]sessionstore.Message, len(messages))
+	for i, message := range messages {
+		copied := message
+		if len(copied.ToolResult) > toolKeep {
+			copied.ToolResult = copied.ToolResult[:toolKeep] + "\n[tool result truncated for archive]"
+		}
+		if copied.Reasoning != "" {
+			copied.Reasoning = ""
+			copied.ReasoningDetails = nil
+			copied.ReasoningNormalized = false
+		}
+		// Roles read as strings on purpose: the shrink ladder keys on what
+		// the role is worth keeping, and llm's own vocabulary adds nothing
+		// here but a second spelling of the same words.
+		switch string(copied.Role) {
+		case "user":
+			if len(copied.Content) > userKeep {
+				copied.Content = copied.Content[:userKeep] + "\n[user text truncated for archive]"
+			}
+		default:
+			if len(copied.Content) > assistantKeep {
+				copied.Content = copied.Content[:assistantKeep] + "\n[text truncated for archive]"
+			}
+		}
+		out[i] = copied
+	}
+	return out
 }
 
 // redactArchiveMessages scrubs stored credential values out of the archived copy.

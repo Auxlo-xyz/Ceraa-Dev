@@ -2,6 +2,7 @@ package compaction
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ func recallArchiveFixture(t *testing.T) string {
 
 func TestSearchArchiveFindsNewestFirst(t *testing.T) {
 	dir := recallArchiveFixture(t)
-	out, err := SearchArchive(dir, "ses", "index")
+	out, err := SearchArchive(dir, "ses", "index", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestSearchArchiveFindsNewestFirst(t *testing.T) {
 
 func TestSearchArchiveIsCaseInsensitive(t *testing.T) {
 	dir := recallArchiveFixture(t)
-	out, err := SearchArchive(dir, "ses", "BUILD FAILED")
+	out, err := SearchArchive(dir, "ses", "BUILD FAILED", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,14 +76,14 @@ func TestSearchArchiveIsCaseInsensitive(t *testing.T) {
 
 func TestSearchArchiveReportsNoMatchAndNoArchive(t *testing.T) {
 	dir := recallArchiveFixture(t)
-	out, err := SearchArchive(dir, "ses", "zebra")
+	out, err := SearchArchive(dir, "ses", "zebra", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out != "No match in the archived history." {
 		t.Errorf("no-match reads %q", out)
 	}
-	out, err = SearchArchive(dir, "nobody", "index")
+	out, err = SearchArchive(dir, "nobody", "index", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestSearchArchiveReportsNoMatchAndNoArchive(t *testing.T) {
 
 func TestSearchArchiveRejectsABadPattern(t *testing.T) {
 	dir := recallArchiveFixture(t)
-	if _, err := SearchArchive(dir, "ses", "(["); err == nil {
+	if _, err := SearchArchive(dir, "ses", "([", RecallOptions{}); err == nil {
 		t.Error("an invalid regex was accepted")
 	}
 }
@@ -197,5 +198,77 @@ func TestSearchAllArchivesNamesItsSessions(t *testing.T) {
 	}
 	if out2, err := SearchAllArchives(dir, "nowhere-at-all"); err != nil || out2 != "No match in any archived session." {
 		t.Errorf("a miss reports the wrong line: %q, %v", out2, err)
+	}
+}
+
+// Skip pages past hits already shown, so a broad pattern's first twenty
+// matches do not mask the older ones for good.
+func TestSearchArchiveSkipPagesPastTheFirstHits(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	var messages []sessionstore.Message
+	for i := 0; i < recallHits+5; i++ {
+		messages = append(messages, sessionstore.Message{Role: "user", Content: fmt.Sprintf("needle item %d", i)})
+	}
+	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: messages})
+	page1, err := SearchArchive(dir, "ses", "needle", RecallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page1, "skip:20") {
+		t.Errorf("a full page did not name the next skip:\n%s", page1)
+	}
+	page2, err := SearchArchive(dir, "ses", "needle", RecallOptions{Skip: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page2, "item 20") {
+		t.Errorf("the second page did not carry the hits past the cap:\n%s", page2)
+	}
+	if strings.Contains(page2, "item 0\n") && strings.Contains(page2, "item 5") {
+		t.Errorf("the second page repeated the first page's hits:\n%s", page2)
+	}
+}
+
+// Seq bounds narrow the search to the entries they name, so an older
+// directive is reachable without paging through the newest.
+func TestSearchArchiveSeqBoundsNarrowTheEntries(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: []sessionstore.Message{{Role: "user", Content: "old directive zebras"}}})
+	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 2, Discarded: []sessionstore.Message{{Role: "user", Content: "new directive zebras"}}})
+	got, err := SearchArchive(dir, "ses", "zebras", RecallOptions{BeforeSeq: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "old directive") || strings.Contains(got, "new directive") {
+		t.Errorf("before_seq did not bound the search:\n%s", got)
+	}
+	got, err = SearchArchive(dir, "ses", "zebras", RecallOptions{AfterSeq: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "new directive") || strings.Contains(got, "old directive") {
+		t.Errorf("after_seq did not bound the search:\n%s", got)
+	}
+}
+
+// A role filter keeps only the speaker's lines.
+func TestSearchArchiveRoleFilter(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: []sessionstore.Message{
+		{Role: "user", Content: "zebras from the user"},
+		{Role: "assistant", Content: "zebras from the assistant"},
+	}})
+	got, err := SearchArchive(dir, "ses", "zebras", RecallOptions{Role: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "[user]") || strings.Contains(got, "assistant") {
+		t.Errorf("the role filter did not hold:\n%s", got)
 	}
 }

@@ -391,3 +391,42 @@ func TestArchiveStatsWithoutARunAreZeroNotGuessed(t *testing.T) {
 		t.Errorf("the one thing known was lost: %+v", s)
 	}
 }
+
+// An oversized discarded head is shrunk before it is dropped: tool results
+// and reasoning are the bulk and go first, user text survives, and only a
+// head too large even shrunk loses anything at all.
+func TestWriteArchiveShrinksTheHeadBeforeDroppingIt(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	huge := strings.Repeat("tool output noise ", 2000) // ~36 KB
+	directive := "always run the tests before reporting done"
+	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: []sessionstore.Message{
+		{Role: "user", Content: directive},
+		{Role: "tool", ToolName: "read", ToolResult: huge},
+		{Role: "assistant", Content: "thinking out loud", Reasoning: strings.Repeat("chain of thought ", 500)},
+	}})
+	archive, ok, err := ReadArchive(dir, "ses")
+	if err != nil || !ok {
+		t.Fatalf("archive missing: %v %v", ok, err)
+	}
+	entry := archive.Entries[0]
+	if entry.Truncated {
+		t.Fatal("a shrunken head was still dropped whole")
+	}
+	found := false
+	for _, m := range entry.Discarded {
+		if m.Role == "user" && strings.Contains(m.Content, directive) {
+			found = true
+		}
+		if m.Reasoning != "" {
+			t.Error("reasoning survived the shrink")
+		}
+		if len(m.ToolResult) > archiveToolKeep+64 {
+			t.Errorf("tool result kept %d bytes, over the keep", len(m.ToolResult))
+		}
+	}
+	if !found {
+		t.Error("the user's directive did not survive the shrink")
+	}
+}
