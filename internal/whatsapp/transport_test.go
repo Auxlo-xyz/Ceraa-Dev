@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Tests for the WhatsApp transport seam (transport.go).
 //
 // fakeTransport is the scripted stand-in for the real network-backed

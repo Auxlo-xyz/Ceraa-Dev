@@ -105,7 +105,7 @@ func decodeBytesString(buf []byte, asString bool) (int, string, error) {
 	if from+l > len(buf) {
 		return 0, "", io.ErrUnexpectedEOF
 	}
-	return nearestPaddedValueLength(from+l), string(buf[from : from+l]), nil
+	return nearestPaddedValueLength(from + l), string(buf[from : from+l]), nil
 }
 
 func decodeBytesBuf(buf []byte) (int, []byte, error) {
@@ -127,5 +127,5 @@ func decodeBytesBuf(buf []byte) (int, []byte, error) {
 	if from+l > len(buf) {
 		return 0, nil, io.ErrUnexpectedEOF
 	}
-	return nearestPaddedValueLength(from+l), buf[from : from+l], nil
+	return nearestPaddedValueLength(from + l), buf[from : from+l], nil
 }

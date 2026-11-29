@@ -11,6 +11,13 @@
 
 ## Build memory: read before any full build
 
+- `-tags nowhatsapp` builds a size-capped binary without the WhatsApp bridge: the
+  bridge, its whatsmeow transport, libsignal and the protobuf tables drop out of
+  the link (~6 MB). The daemon stubs the WhatsApp host (menu replies say the
+  build has no WhatsApp); the hub menu's config/status/allow-list layer lives in
+  internal/whatsappcfg and stays in every build. Default `go build` (no tag)
+  is unchanged.
+
 **The full binary needs about 3 GB of RAM to link, and a plain `-s -w` build
 dies at that ceiling.** Three runs on 2026-11-09 were each killed at the cap;
 the culprit is the link step, which mmap's every object file's symbol graph.

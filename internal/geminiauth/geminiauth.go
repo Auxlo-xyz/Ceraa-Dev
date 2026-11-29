@@ -30,8 +30,8 @@ import (
 	"sync"
 	"time"
 
-	"ceraa/internal/httppool"
 	"ceraa/harness/llm"
+	"ceraa/internal/httppool"
 	"ceraa/internal/secret"
 )
 
@@ -295,7 +295,7 @@ type Manager struct {
 
 // NewManager creates a manager against the production token endpoint.
 func NewManager() *Manager {
-	return NewManagerWithOptions(tokenEndpoint, httppool.With(20 * time.Second))
+	return NewManagerWithOptions(tokenEndpoint, httppool.With(20*time.Second))
 }
 
 // NewManagerWithOptions creates a manager against an explicit endpoint.
