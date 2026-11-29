@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -72,6 +73,8 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.DeleteSchedule = webDeleteSchedule
 	cfg.Stats = webStats
 	cfg.Files = webFiles
+	cfg.ReadFile = webReadFile
+	cfg.WriteFile = webWriteFile
 	cfg.Status = webStatus(tunnelAddr)
 	cfg.Snapshots = webSnapshots
 	cfg.Todos = webTodos
@@ -1037,17 +1040,23 @@ func webDeleteSession(id string) error {
 	return store.Delete(id)
 }
 
-// webFiles lists one directory for the file browser. Only the uploads dir and
-// the workspace root are reachable: anything else, including ".." escapes and
-// absolute paths, is refused. The browser shows user files, not a shell.
-func webFiles(rel string) ([]miniapp.FileEntry, error) {
+// webFileEditLimit caps both directions of the dashboard editor. A file past
+// 1 MiB does not read well on a phone screen anyway, and the cap keeps a
+// write through the tunnel from becoming a storage exhaust.
+const webFileEditLimit = 1 << 20
+
+// webFileRoot resolves a browser path onto one of the two browsable roots and
+// returns the root directory plus the relative remainder. The listing, the
+// read and the write all share it, so the confinement has one copy: anything
+// the browser cannot list, the editor can neither open nor save.
+func webFileRoot(rel string) (base, rest string, err error) {
 	slash := strings.ReplaceAll(rel, "\\", "/")
 	// Dot-dot is refused as input even though Clean below would collapse it:
 	// a browser path containing ".." is never legitimate, and refusing it
 	// says so instead of silently aliasing it onto a root.
 	for _, part := range strings.Split(slash, "/") {
 		if part == ".." {
-			return nil, fmt.Errorf("path escapes the file roots")
+			return "", "", fmt.Errorf("path escapes the file roots")
 		}
 	}
 	clean := filepath.Clean("/" + slash)
@@ -1056,8 +1065,7 @@ func webFiles(rel string) ([]miniapp.FileEntry, error) {
 	// load-bearing. The confinement is the switch below, which routes only the
 	// collapsed files/ and workspace/ prefixes onto their roots and refuses
 	// everything else, so no collapsed path can name anything outside them.
-	var base string
-	rest := strings.TrimPrefix(clean, "/")
+	rest = strings.TrimPrefix(clean, "/")
 	switch {
 	case rest == "" || rest == "files" || strings.HasPrefix(rest, "files/"):
 		base = paths.FilesDir()
@@ -1066,7 +1074,18 @@ func webFiles(rel string) ([]miniapp.FileEntry, error) {
 		base = configuredWorkspaceRoot()
 		rest = strings.TrimPrefix(strings.TrimPrefix(rest, "workspace"), "/")
 	default:
-		return nil, fmt.Errorf("only files/ and workspace/ are browsable")
+		return "", "", fmt.Errorf("only files/ and workspace/ are browsable")
+	}
+	return base, rest, nil
+}
+
+// webFiles lists one directory for the file browser. Only the uploads dir and
+// the workspace root are reachable: anything else, including ".." escapes and
+// absolute paths, is refused. The browser shows user files, not a shell.
+func webFiles(rel string) ([]miniapp.FileEntry, error) {
+	base, rest, err := webFileRoot(rel)
+	if err != nil {
+		return nil, err
 	}
 	target := filepath.Join(base, filepath.FromSlash(rest))
 	info, err := os.Stat(target)
@@ -1105,6 +1124,95 @@ func webFiles(rel string) ([]miniapp.FileEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+// webReadFile returns one file's text for the dashboard editor. The same two
+// roots as the listing apply: files/ and workspace/ and nothing else, with
+// directories, oversized files and binaries refused with the reason.
+func webReadFile(rel string) (string, error) {
+	base, rest, err := webFileRoot(rel)
+	if err != nil {
+		return "", err
+	}
+	if rest == "" {
+		return "", fmt.Errorf("not a file")
+	}
+	target := filepath.Join(base, filepath.FromSlash(rest))
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", fmt.Errorf("no such file")
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("not a file")
+	}
+	if info.Size() > webFileEditLimit {
+		return "", fmt.Errorf("file is too large to open: %d bytes, limit %d", info.Size(), webFileEditLimit)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return "", err
+	}
+	if !looksLikeText(data) {
+		return "", fmt.Errorf("binary file: the editor opens text only")
+	}
+	return string(data), nil
+}
+
+// webWriteFile stores one file's text. The write is the dashboard's only
+// route into the workspace, so it keeps the listing's confinement, refuses to
+// write through a symlink (a link inside a root can name anything outside
+// it), and lands content through a temp file and rename, so a reader never
+// sees a half-written file. New files land at 0644; existing files keep
+// their mode.
+func webWriteFile(rel, content string) error {
+	if len(content) > webFileEditLimit {
+		return fmt.Errorf("content too large: %d bytes, limit %d", len(content), webFileEditLimit)
+	}
+	base, rest, err := webFileRoot(rel)
+	if err != nil {
+		return err
+	}
+	if rest == "" {
+		return fmt.Errorf("a file needs a name")
+	}
+	target := filepath.Join(base, filepath.FromSlash(rest))
+	if info, err := os.Lstat(target); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through a symlink")
+		}
+		if info.IsDir() {
+			return fmt.Errorf("not a file")
+		}
+	}
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(target); err == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	tmp := target + ".ceraa-edit"
+	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// looksLikeText reports whether a file can open in the editor: any NUL byte
+// in the leading sample marks it binary, and an empty file is text.
+func looksLikeText(data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	n := len(data)
+	if n > 8192 {
+		n = 8192
+	}
+	return !bytes.Contains(data[:n], []byte{0})
 }
 
 // webStatus reports what the dashboard header shows. The active chat runs come

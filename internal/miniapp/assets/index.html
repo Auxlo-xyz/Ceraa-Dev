@@ -709,6 +709,32 @@
     }
 
     /* Clean Hairline Rows */
+    /* Code editor (file browser) */
+    .editor-overlay { position: fixed; inset: 0; z-index: 220; background: var(--ground); display: flex; flex-direction: column; }
+    html.dark .editor-overlay { background: #101013; }
+    .editor-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--rule); flex: 0 0 auto; min-width: 0; }
+    .editor-back { flex: 0 0 auto; border: 1px solid var(--rule); background: var(--well); color: var(--ink); border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
+    .editor-back:active { background: var(--well-hover); }
+    .editor-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-2); }
+    .editor-error { padding: 8px 14px; color: var(--fault); font-size: 12px; border-bottom: 1px solid var(--rule); flex: 0 0 auto; }
+    .editor-note { color: var(--ink-2); }
+    .editor-body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+    .editor-gutter { flex: 0 0 auto; margin: 0; padding: 12px 8px 84px 12px; text-align: right; color: var(--ink-3); font: 400 13px/20px var(--mono); tab-size: 4; user-select: none; overflow: hidden; border-right: 1px solid var(--rule); white-space: pre; }
+    .editor-code { position: relative; flex: 1; min-width: 0; }
+    .editor-hl, .editor-input { position: absolute; inset: 0; margin: 0; padding: 12px 12px 84px 12px; font: 400 13px/20px var(--mono); tab-size: 4; white-space: pre; border: 0; }
+    .editor-hl { pointer-events: none; color: var(--ink); z-index: 0; overflow: hidden; }
+    .editor-input { background: transparent; color: transparent; caret-color: var(--ink); resize: none; outline: none; z-index: 1; overflow: auto; }
+    .editor-input::selection { background: rgba(42, 166, 242, 0.30); }
+    .tok-k { color: #0b62a4; font-weight: 600; }
+    .tok-s { color: #a3541f; }
+    .tok-c { color: var(--ink-3); font-style: italic; }
+    .tok-n { color: #7a3ea8; }
+    html.dark .tok-k { color: #7cc4ff; }
+    html.dark .tok-s { color: #ffb46b; }
+    html.dark .tok-c { color: #9a9a9a; }
+    html.dark .tok-n { color: #d0a3ff; }
+    .files-row { cursor: pointer; }
+    .files-row:active { background: var(--well); }
     .hairline-list {
       display: flex;
       flex-direction: column;
@@ -1492,6 +1518,153 @@
   <script type="text/babel">
     const { useState, useEffect, useMemo, useRef } = React;
     const Api = window.CeraaApi;
+
+    // =====================================================================
+    // EDITOR TOKENIZER
+    // One small scanner for the dashboard's code editor. Each language is an
+    // ordered rule list; sticky regexes match at the cursor, first hit wins,
+    // and unmatched characters render escaped and plain. A pass is
+    // O(length x rules), so past 300 KB the tail renders plain.
+    // =====================================================================
+    function escHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    const EDITOR_LANG_BY_EXT = {
+      go: "go", mod: "go", js: "js", mjs: "js", cjs: "js", jsx: "js", ts: "js", tsx: "js",
+      py: "py", pyw: "py", json: "json", sh: "sh", bash: "sh", zsh: "sh", env: "sh",
+      yml: "yaml", yaml: "yaml", toml: "toml", md: "md", markdown: "md",
+      html: "html", htm: "html", xml: "html", svg: "html", css: "css",
+      c: "c", h: "c", cpp: "c", hpp: "c", cc: "c", hh: "c", rs: "rs"
+    };
+
+    function editorLangFor(path) {
+      const name = path.split("/").pop() || "";
+      const dot = name.lastIndexOf(".");
+      if (dot < 0) return "";
+      return EDITOR_LANG_BY_EXT[name.slice(dot + 1).toLowerCase()] || "";
+    }
+
+    const EDITOR_LANGS = {
+      go: [
+        ["c", /\/{2}[^\n]*/y],
+        ["c", /\/\*[\s\S]*?(?:\*\/|$)/y],
+        ["s", /`[^`]*`?/y],
+        ["s", /"(?:\\.|[^"\\])*"?/y],
+        ["s", /'(?:\\.|[^'\\])*'?/y],
+        ["n", /\b\d[\w.]*/y],
+        ["k", /\b(?:break|case|chan|const|continue|default|defer|else|fallthrough|for|func|go|goto|if|import|interface|map|package|range|return|select|struct|switch|type|var|nil|true|false|iota|string|error|byte|rune|any|int|int8|int16|int32|int64|uint|uint32|uint64|float32|float64|bool)\b/y]
+      ],
+      js: [
+        ["c", /\/{2}[^\n]*/y],
+        ["c", /\/\*[\s\S]*?(?:\*\/|$)/y],
+        ["s", /"(?:\\.|[^"\\\n])*"?/y],
+        ["s", /'(?:\\.|[^'\\\n])*'?/y],
+        ["s", /`(?:\\.|[^`\\])*`?/y],
+        ["n", /\b\d[\w.]*/y],
+        ["k", /\b(?:function|return|if|else|for|while|do|switch|case|break|continue|new|delete|typeof|instanceof|in|of|class|extends|super|this|static|get|set|async|await|yield|try|catch|finally|throw|import|export|from|as|default|const|let|var|null|undefined|true|false|void)\b/y]
+      ],
+      py: [
+        ["s", /"""[\s\S]*?(?:"""|$)/y],
+        ["s", /'''[\s\S]*?(?:'''|$)/y],
+        ["c", /#[^\n]*/y],
+        ["s", /"(?:\\.|[^"\\\n])*"?/y],
+        ["s", /'(?:\\.|[^'\\\n])*'?/y],
+        ["n", /\b\d[\w.]*/y],
+        ["k", /\b(?:def|class|import|from|if|elif|else|for|while|return|yield|with|as|try|except|finally|raise|lambda|None|True|False|and|or|not|in|is|pass|break|continue|global|nonlocal|del|assert|async|await)\b/y]
+      ],
+      json: [
+        ["s", /"(?:\\.|[^"\\\n])*"/y],
+        ["n", /-?\b\d[\w.]*/y],
+        ["k", /\b(?:true|false|null)\b/y]
+      ],
+      sh: [
+        ["c", /#[^\n]*/y],
+        ["s", /"(?:\\.|[^"\\\n])*"?/y],
+        ["s", /'[^'\n]*'?/y],
+        ["n", /\$\{?[A-Za-z_]\w*\}?/y],
+        ["k", /\b(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|function|return|export|local|source|set|unset|echo|cd|read|exit|trap|in)\b/y]
+      ],
+      yaml: [
+        ["c", /#[^\n]*/y],
+        ["s", /"(?:\\.|[^"\\\n])*"?/y],
+        ["s", /'[^'\n]*'?/y],
+        ["n", /\b\d[\w.:-]*\b/y],
+        ["k", /^[ \t-]*[A-Za-z_][\w.-]*(?=\s*:)/my],
+        ["k", /\b(?:true|false|null|yes|no|on|off)\b/y]
+      ],
+      toml: [
+        ["c", /#[^\n]*/y],
+        ["s", /"(?:\\.|[^"\\\n])*"?/y],
+        ["s", /'[^'\n]*'?/y],
+        ["k", /\[[^\]\n]*\]/y],
+        ["n", /\b\d[\w.:-]*\b/y],
+        ["k", /\b(?:true|false)\b/y]
+      ],
+      md: [
+        ["s", /```[\s\S]*?(?:```|$)/y],
+        ["s", /`[^`\n]*`/y],
+        ["k", /^#{1,6}[^\n]*/my],
+        ["n", /\*\*[^*\n]+\*\*/y],
+        ["s", /\[[^\]\n]*\]\([^)\n]*\)/y]
+      ],
+      html: [
+        ["c", /<!--[\s\S]*?(?:-->|$)/y],
+        ["k", /<\/?[A-Za-z][^<>]*>/y],
+        ["s", /"[^"\n]*"?/y],
+        ["s", /'[^'\n]*'?/y]
+      ],
+      css: [
+        ["c", /\/\*[\s\S]*?(?:\*\/|$)/y],
+        ["s", /"[^"\n]*"?/y],
+        ["s", /'[^'\n]*'?/y],
+        ["n", /#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms)?\b/y],
+        ["k", /@[\w-]+/y]
+      ],
+      c: [
+        ["c", /\/{2}[^\n]*/y],
+        ["c", /\/\*[\s\S]*?(?:\*\/|$)/y],
+        ["k", /^#\s*\w+[^\n]*/my],
+        ["s", /"(?:\\.|[^"\\\n])*"?/y],
+        ["s", /'(?:\\.|[^'\\\n])*'?/y],
+        ["n", /\b\d[\w.]*/y],
+        ["k", /\b(?:int|char|void|return|if|else|for|while|do|switch|case|break|continue|struct|typedef|sizeof|const|static|unsigned|signed|long|short|double|float|extern|goto|default|enum|union|auto|register|volatile)\b/y]
+      ],
+      rs: [
+        ["c", /\/{2}[^\n]*/y],
+        ["c", /\/\*[\s\S]*?(?:\*\/|$)/y],
+        ["s", /"(?:\\.|[^"\\])*"?/y],
+        ["s", /r#*"(?:\\.|[^"\\])*"#*/y],
+        ["n", /\b\d[\w.]*/y],
+        ["k", /\b(?:fn|let|mut|const|static|if|else|for|while|loop|match|impl|trait|struct|enum|pub|use|mod|crate|self|super|where|async|await|move|ref|dyn|unsafe|return|break|continue|in|as|type|extern|Some|None|Ok|Err)\b/y]
+      ]
+    };
+
+    function highlightEditor(code, lang) {
+      const rules = EDITOR_LANGS[lang];
+      if (!rules) return escHtml(code);
+      const cap = code.length > 300000 ? 300000 : code.length;
+      let out = "", plain = 0, i = 0;
+      while (i < cap) {
+        let hit = null, text = "";
+        for (let r = 0; r < rules.length; r++) {
+          const rule = rules[r];
+          rule[1].lastIndex = i;
+          const m = rule[1].exec(code);
+          if (m && m[0].length > 0) { hit = rule; text = m[0]; break; }
+        }
+        if (hit) {
+          if (i > plain) out += escHtml(code.slice(plain, i));
+          out += '<span class="tok-' + hit[0] + '">' + escHtml(text) + "</span>";
+          i += text.length; plain = i;
+        } else {
+          i += 1;
+        }
+      }
+      out += escHtml(code.slice(plain));
+      return out;
+    }
+
 
     // =========================================================================
     // SMOOTH ANIMATED NUMBER COUNTER HOOK & COMPONENT
@@ -2367,6 +2540,22 @@
 
       const [fileScope, setFileScope] = useState("files/");
       const [workspaceFiles, setWorkspaceFiles] = useState({ "files/": [], "workspace/": [] });
+      const [editorPath, setEditorPath] = useState(null);
+      const [editorContent, setEditorContent] = useState("");
+      const [editorBase, setEditorBase] = useState(null);
+      const [editorError, setEditorError] = useState(null);
+      const [editorSaving, setEditorSaving] = useState(false);
+      const [editorLang, setEditorLang] = useState("");
+      // Drafts keep an unsaved file alive across a close: reopen the same path
+      // and the edit is still there, redirty, instead of silently gone.
+      const editorDrafts = useRef({});
+      const taRef = useRef(null);
+      const hlRef = useRef(null);
+      const gutRef = useRef(null);
+      const editorHighlighted = useMemo(
+        () => (editorBase === null ? "" : highlightEditor(editorContent, editorLang)),
+        [editorContent, editorLang, editorBase]
+      );
 
       const [lastCompactionStatus, setLastCompactionStatus] = useState("Not compacted from here yet");
 
@@ -2660,18 +2849,97 @@ contextLimit: p.context_limit || 0,
       }
 
       async function loadFiles(scope) {
+        // Scopes are directories: the segmented roots and every subdir row
+        // carries a trailing slash, so row names concatenate cleanly.
+        const norm = scope || "files/";
+        const dir = norm.endsWith("/") ? norm : norm + "/";
         try {
-          const body = await Api.call("/api/files?path=" + encodeURIComponent(scope || "files/"));
+          const body = await Api.call("/api/files?path=" + encodeURIComponent(dir));
           const list = ((body && body.files) || []).map((f) => ({
-            name: (scope || "files/") + f.name,
+            name: dir + f.name,
             size: Api.fmtBytes(f.size),
-            note: f.is_dir ? "directory" : ""
+            isDir: !!f.is_dir
           }));
-          setWorkspaceFiles((prev) => ({ ...prev, [scope || "files/"]: list }));
+          setWorkspaceFiles((prev) => ({ ...prev, [dir]: list }));
         } catch (err) {
-          setWorkspaceFiles((prev) => ({ ...prev, [scope || "files/"]: [] }));
+          setWorkspaceFiles((prev) => ({ ...prev, [dir]: [] }));
         }
       }
+
+      function parentScope(scope) {
+        const trimmed = scope.endsWith("/") ? scope.slice(0, -1) : scope;
+        const cut = trimmed.slice(0, trimmed.lastIndexOf("/"));
+        if (cut === "workspace") return "workspace/";
+        return "files/";
+      }
+
+      function openEditor(path) {
+        setEditorPath(path);
+        setEditorError(null);
+        setEditorLang(editorLangFor(path));
+        const draft = editorDrafts.current[path];
+        if (draft !== undefined) {
+          setEditorContent(draft);
+          setEditorBase(draft);
+          return;
+        }
+        setEditorContent("");
+        setEditorBase(null);
+        Api.call("/api/files/read?path=" + encodeURIComponent(path)).then(
+          (body) => {
+            setEditorContent((body && body.content) || "");
+            setEditorBase((body && body.content) || "");
+          },
+          (err) => {
+            setEditorBase("");
+            setEditorError(err.message || String(err));
+          }
+        );
+      }
+
+      function closeEditor() {
+        if (editorPath && editorContent !== editorBase) {
+          editorDrafts.current[editorPath] = editorContent;
+        }
+        setEditorPath(null);
+      }
+
+      async function saveEditor() {
+        if (editorSaving || editorBase === null) return;
+        setEditorSaving(true);
+        setEditorError(null);
+        try {
+          await Api.call("/api/files/write", "POST", { path: editorPath, content: editorContent });
+          delete editorDrafts.current[editorPath];
+          setEditorBase(editorContent);
+          loadFiles(fileScope).catch(() => {});
+        } catch (err) {
+          setEditorError("Save failed: " + (err.message || err));
+        } finally {
+          setEditorSaving(false);
+        }
+      }
+
+      function editorKeyDown(e) {
+        if (e.key !== "Tab") return;
+        e.preventDefault();
+        const ta = e.target;
+        const at = ta.selectionStart, end = ta.selectionEnd;
+        const ins = editorLang === "go" ? "\t" : "  ";
+        setEditorContent(editorContent.slice(0, at) + ins + editorContent.slice(end));
+        requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = at + ins.length; });
+      }
+
+      // The overlay is a transparent textarea over a highlighted pre: one
+      // scroll source, the textarea, and the mirror plus gutter follow it by
+      // transform, so the two panes cannot drift.
+      function syncEditorScroll() {
+        const ta = taRef.current;
+        if (!ta) return;
+        if (hlRef.current) hlRef.current.style.transform = "translate(" + (-ta.scrollLeft) + "px, " + (-ta.scrollTop) + "px)";
+        if (gutRef.current) gutRef.current.style.transform = "translateY(" + (-ta.scrollTop) + "px)";
+      }
+      useEffect(syncEditorScroll);
 
       async function refreshAll() {
         setApiError(null);
@@ -4128,20 +4396,57 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="hairline-list">
-                  {workspaceFiles[fileScope].map((f) => (
-                    <div key={f.name} className="h-row">
+                  {fileScope !== "files/" && fileScope !== "workspace/" && (
+                    <div
+                      className="h-row files-row"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setFileScope(parentScope(fileScope))}
+                    >
                       <div className="h-left">
                         <span className="dot done" />
                         <div>
+                          <div className="t-row">..</div>
+                          <div className="t-body">up one level</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  {(workspaceFiles[fileScope] || []).map((f) => (
+                    <div
+                      key={f.name}
+                      className="h-row files-row"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => (f.isDir ? setFileScope(f.name) : openEditor(f.name))}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          if (f.isDir) setFileScope(f.name); else openEditor(f.name);
+                        }
+                      }}
+                    >
+                      <div className="h-left">
+                        <span className={"dot " + (f.isDir ? "" : "done")} />
+                        <div>
                           <div className="t-row">{f.name}</div>
-                          <div className="t-body">{f.note}</div>
+                          <div className="t-body">{f.isDir ? "directory — open" : "tap to edit"}</div>
                         </div>
                       </div>
                       <div className="h-right">
-                        <span className="t-mono tnum">{f.size}</span>
+                        <span className="t-mono tnum">{f.isDir ? "\u203a" : f.size}</span>
                       </div>
                     </div>
                   ))}
+                  {!(workspaceFiles[fileScope] || []).length && (
+                    <div className="h-row">
+                      <div className="h-left">
+                        <div>
+                          <div className="t-body">empty directory</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </section>
 
@@ -4990,6 +5295,48 @@ contextLimit: p.context_limit || 0,
             </main>
           )}
 
+          {/* The code editor rides above every tab: opened from the file
+              browser, it is a full-screen surface of its own so no ancestor
+              scroll or transform can clip the code pane. */}
+          {editorPath && (
+            <div className="editor-overlay">
+              <div className="editor-head">
+                <button type="button" className="editor-back" onClick={closeEditor}>&larr; Files</button>
+                <span className="editor-path t-mono">{editorPath}</span>
+                <button
+                  type="button"
+                  className="btn-solid"
+                  onClick={saveEditor}
+                  disabled={editorSaving || editorBase === null}
+                >
+                  {editorSaving ? "Saving\u2026" : editorContent === editorBase ? "Saved" : "Save"}
+                </button>
+              </div>
+              {editorError ? (
+                <div className="editor-error">{editorError}</div>
+              ) : editorBase === null ? (
+                <div className="editor-error editor-note">Loading\u2026</div>
+              ) : null}
+              <div className="editor-body">
+                <pre className="editor-gutter" ref={gutRef} aria-hidden="true">
+                  {editorContent.split("\n").map((_, i) => i + 1).join("\n")}
+                </pre>
+                <div className="editor-code">
+                  <pre className="editor-hl" ref={hlRef} aria-hidden="true" dangerouslySetInnerHTML={{ __html: editorHighlighted }} />
+                  <textarea
+                    ref={taRef}
+                    className="editor-input"
+                    value={editorContent}
+                    spellCheck={false}
+                    wrap="off"
+                    onChange={(e) => setEditorContent(e.target.value)}
+                    onScroll={syncEditorScroll}
+                    onKeyDown={editorKeyDown}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
           {/* One dialog for every chooser field, rendered last and outside the
               page flow so no ancestor with a transform or overflow can clip it. */}
           <ChoiceDialog choice={choice} onClose={() => setChoice(null)} />

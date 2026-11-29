@@ -636,3 +636,112 @@ func TestWebFilesRefusesEscapesAndForeignRoots(t *testing.T) {
 		t.Errorf("webFiles(files) failed: %v", err)
 	}
 }
+
+// The editor shares the browser's confinement by construction (one
+// webFileRoot), so the pins here cover the moves a confinement change could
+// break: a read inside the roots, refusals on both directions, binary and
+// directory refusals, subdirectory creation on write, and symlink safety.
+func webEditorEnv(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", dir)
+	t.Setenv("CERAA_FILES_DIR", filepath.Join(dir, "files"))
+	t.Setenv("CERAA_WORKSPACE_ROOT", filepath.Join(dir, "workspace"))
+	if err := os.MkdirAll(filepath.Join(dir, "files"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestWebFileEditorReadsAndRefuses(t *testing.T) {
+	dir := webEditorEnv(t)
+	if err := os.WriteFile(filepath.Join(dir, "files", "note.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := webReadFile("files/note.txt")
+	if err != nil || got != "hello" {
+		t.Fatalf("webReadFile(files/note.txt) = (%q, %v)", got, err)
+	}
+	for _, rel := range []string{"../etc", "../../etc/passwd", "/etc/passwd", "secret", "other/x", "workspace", "files"} {
+		if _, err := webReadFile(rel); err == nil {
+			t.Errorf("webReadFile(%q) succeeded, want refusal", rel)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workspace", "blob.bin"), []byte{0, 1, 2, 3}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webReadFile("workspace/blob.bin"); err == nil {
+		t.Errorf("webReadFile opened a binary file")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "files", "big.txt"), make([]byte, webFileEditLimit+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webReadFile("files/big.txt"); err == nil {
+		t.Errorf("webReadFile opened an oversized file")
+	}
+}
+
+func TestWebFileEditorWritesConfinable(t *testing.T) {
+	dir := webEditorEnv(t)
+	for _, rel := range []string{"../etc", "../../etc/passwd", "/etc/passwd", "secret", "other/x", "workspace", "files"} {
+		if err := webWriteFile(rel, "x"); err == nil {
+			t.Errorf("webWriteFile(%q) succeeded, want refusal", rel)
+		}
+	}
+	if err := webWriteFile("workspace/deep/new.txt", "made"); err != nil {
+		t.Fatalf("webWriteFile new file: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "workspace", "deep", "new.txt"))
+	if err != nil || string(data) != "made" {
+		t.Fatalf("written file = (%q, %v)", data, err)
+	}
+	if err := webWriteFile("workspace/deep/new.txt", "again"); err != nil {
+		t.Fatalf("webWriteFile rewrite: %v", err)
+	}
+	data, err = os.ReadFile(filepath.Join(dir, "workspace", "deep", "new.txt"))
+	if err != nil || string(data) != "again" {
+		t.Fatalf("rewritten file = (%q, %v)", data, err)
+	}
+	if err := webWriteFile("workspace/over.bin", strings.Repeat("a", webFileEditLimit+1)); err == nil {
+		t.Errorf("webWriteFile accepted oversized content")
+	}
+}
+
+func TestWebFileEditorRefusesSymlinks(t *testing.T) {
+	dir := webEditorEnv(t)
+	victim := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(victim, []byte("victim"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "workspace", "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := webWriteFile("workspace/link.txt", "clobbered"); err == nil {
+		t.Fatalf("webWriteFile wrote through a symlink")
+	}
+	data, err := os.ReadFile(victim)
+	if err != nil || string(data) != "victim" {
+		t.Fatalf("symlink target = (%q, %v), want untouched", data, err)
+	}
+}
+
+func TestWebFileEditorKeepsExistingMode(t *testing.T) {
+	dir := webEditorEnv(t)
+	target := filepath.Join(dir, "workspace", "priv.txt")
+	if err := os.WriteFile(target, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := webWriteFile("workspace/priv.txt", "two"); err != nil {
+		t.Fatalf("webWriteFile: %v", err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode after write = %v, want 0600 kept", info.Mode().Perm())
+	}
+}

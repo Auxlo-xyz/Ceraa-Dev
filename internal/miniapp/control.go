@@ -459,6 +459,55 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"files": entries})
 }
 
+// handleFileRead serves one file's text for the dashboard editor. The wiring
+// owns the roots and the caps; here a missing function answers 503 and a
+// refused path answers 400 with the wiring's reason, so the page can show the
+// actual refusal instead of a generic failure.
+func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.ReadFile == nil {
+		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	rel := r.URL.Query().Get("path")
+	if rel == "" {
+		http.Error(w, "no path named", http.StatusBadRequest)
+		return
+	}
+	content, err := s.cfg.ReadFile(rel)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"path": rel, "content": content})
+}
+
+// handleFileWrite stores one file's text. The body is a JSON object with the
+// path and the full content; the wiring caps the size, so the reader only has
+// to stop a hostile client from streaming in without bound.
+func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.WriteFile == nil {
+		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	if body.Path == "" {
+		http.Error(w, "no path named", http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.WriteFile(body.Path, body.Content); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"path": body.Path, "written": true})
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Status == nil {
 		http.Error(w, "status is not exposed on this surface", http.StatusServiceUnavailable)
