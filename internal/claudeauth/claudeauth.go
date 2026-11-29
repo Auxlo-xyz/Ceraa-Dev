@@ -22,6 +22,7 @@ package claudeauth
 
 import (
 	"bytes"
+	"ceraa/internal/authstore"
 	"ceraa/internal/oauthpkce"
 	"context"
 	"crypto/sha256"
@@ -472,27 +473,25 @@ type record struct {
 	ExpiresAtMs  int64  `json:"expires_at_ms,omitempty"`
 }
 
+// grantStore is the encrypted store slot for the one Claude grant.
+var grantStore = authstore.Store[record]{Key: secretKey}
+
 func storeGrant(rec record) error {
 	if rec.AccessToken == "" {
 		return newError(CodeProtocol, "refusing to store an empty grant")
 	}
-	encoded, err := json.Marshal(rec)
-	if err != nil {
-		return newError(CodeStorage, "could not encode the grant record")
-	}
-	if err := secret.Set(secretKey, string(encoded)); err != nil {
+	if err := grantStore.Save(rec); err != nil {
 		return newError(CodeStorage, "could not store the grant: %v", err)
 	}
 	return nil
 }
 
 func loadRecord() (record, error) {
-	value, err := secret.Get(secretKey)
-	if err != nil || value == "" {
+	rec, ok, err := grantStore.Load()
+	if !ok {
 		return record{}, newError(CodeStorage, "no stored Claude grant")
 	}
-	var rec record
-	if err := json.Unmarshal([]byte(value), &rec); err != nil || rec.AccessToken == "" {
+	if err != nil || rec.AccessToken == "" {
 		return record{}, newError(CodeStorage, "the stored grant is unreadable")
 	}
 	return rec, nil

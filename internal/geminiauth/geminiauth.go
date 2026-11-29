@@ -464,16 +464,25 @@ func SignedIn() bool {
 }
 
 // AccessToken returns the stored grant for inference, renewing first when it
-// has expired.
+// has expired. The refresh itself is serialized by refreshMu in RefreshToken;
+// the second check here keeps a waiter that arrived on an already-refreshed
+// grant from spending a second refresh on it.
 func (m *Manager) AccessToken(ctx context.Context) (string, error) {
 	stored, err := secret.Get(keyAccessToken)
 	if err != nil || strings.TrimSpace(stored) == "" {
 		return "", newError("not_signed_in", "not signed in to Google; start a login first")
 	}
-	if expired() {
-		return m.RefreshToken(ctx)
+	if !expired() {
+		return strings.TrimSpace(stored), nil
 	}
-	return strings.TrimSpace(stored), nil
+	refreshMu.Lock()
+	defer refreshMu.Unlock()
+	if !expired() {
+		if fresh, err := secret.Get(keyAccessToken); err == nil && strings.TrimSpace(fresh) != "" {
+			return strings.TrimSpace(fresh), nil
+		}
+	}
+	return m.RefreshToken(ctx)
 }
 
 func expired() bool {
