@@ -250,9 +250,10 @@ type Runner struct {
 	// Persisted copies kept instructing every later turn long after the
 	// condition that produced them had passed, and one continuation per step
 	// piled a hundred user turns into a session's history.
-	promptMu   sync.Mutex
-	promptTail []llm.Item
-	goalTail   []llm.Item
+	promptMu      sync.Mutex
+	promptTail    []llm.Item
+	goalTail      []llm.Item
+	directiveTail []llm.Item
 }
 
 // Launcher is the coordinator-owned execution seam used by transports that
@@ -905,6 +906,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// projects, as per-request suffixes a cache breakpoint must never sit
 		// on. The compactor's live request stays tail-clean by design.
 		r.refreshGoalTail()
+		if r.refreshDirectivesTail(sess) {
+			if err := r.store.Save(sess); err != nil {
+				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, fmt.Errorf("save directive ledger: %w", err)
+			}
+		}
 		requestMessages := baseMessages
 		promptTail := r.promptTailItems()
 		if len(promptTail) > 0 {
@@ -1401,6 +1407,9 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 					continue
 				}
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: text})
+				// A steer is by construction a mid-run instruction or correction, so it
+				// enters the verbatim directive ledger with the same save.
+				recordDirective(sess, text, "steer")
 				if err := r.store.Save(sess); err != nil {
 					return err
 				}
@@ -3232,12 +3241,13 @@ func (r *Runner) setPromptTail(items ...llm.Item) {
 func (r *Runner) promptTailItems() []llm.Item {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
-	if len(r.goalTail) == 0 && len(r.promptTail) == 0 {
+	if len(r.goalTail) == 0 && len(r.promptTail) == 0 && len(r.directiveTail) == 0 {
 		return nil
 	}
-	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail))
+	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail)+len(r.directiveTail))
 	merged = append(merged, r.goalTail...)
 	merged = append(merged, r.promptTail...)
+	merged = append(merged, r.directiveTail...)
 	return merged
 }
 
@@ -3282,6 +3292,7 @@ func (r *Runner) clearPromptTail() {
 	defer r.promptMu.Unlock()
 	r.promptTail = nil
 	r.goalTail = nil
+	r.directiveTail = nil
 }
 
 // resetTrimmedIfFolded clears the repeat dedup when a compaction has

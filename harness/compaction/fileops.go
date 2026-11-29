@@ -28,10 +28,20 @@ import (
 // The sets are cumulative over the session, not scoped to the folded span. A
 // span-scoped set would need operation timestamps the store does not keep, and
 // a second answer derived differently from the same log is how two lists drift
-// apart quietly.
+// apart quietly. Cumulativity survives operation pruning the same way: when
+// pruneRunHistory drops the oldest operations it first merges their paths into
+// the session's persisted RecordedReads and RecordedWrites sets, and callers
+// that must see the session's whole history read SessionRecordedFiles.
 func RecordedFiles(ops []sessionstore.Operation) (reads, writes []string) {
-	readSet := map[string]bool{}
-	writeSet := map[string]bool{}
+	return sortRecorded(extractRecorded(ops))
+}
+
+// extractRecorded builds the read and write path sets from operations, the
+// set-building half of RecordedFiles that pruneRunHistory and
+// SessionRecordedFiles reuse.
+func extractRecorded(ops []sessionstore.Operation) (readSet, writeSet map[string]bool) {
+	readSet = map[string]bool{}
+	writeSet = map[string]bool{}
 	for _, op := range ops {
 		if op.Status != sessionstore.StatusCompleted {
 			continue
@@ -47,6 +57,10 @@ func RecordedFiles(ops []sessionstore.Operation) (reads, writes []string) {
 			writeSet[path] = true
 		}
 	}
+	return readSet, writeSet
+}
+
+func sortRecorded(readSet, writeSet map[string]bool) (reads, writes []string) {
 	for path := range readSet {
 		reads = append(reads, path)
 	}
@@ -56,6 +70,69 @@ func RecordedFiles(ops []sessionstore.Operation) (reads, writes []string) {
 	sort.Strings(reads)
 	sort.Strings(writes)
 	return reads, writes
+}
+
+// SessionRecordedFiles is RecordedFiles over the operations the session still
+// holds, unioned with the paths pruneRunHistory merged into the session when
+// it dropped older operations. The union keeps the memory's Relevant Files
+// grounding cumulative over the whole session instead of silently shrinking
+// to the last opKeep operations after every fold.
+func SessionRecordedFiles(sess *sessionstore.Session) (reads, writes []string) {
+	if sess == nil {
+		return nil, nil
+	}
+	readSet, writeSet := extractRecorded(sess.Operations)
+	for _, path := range sess.RecordedReads {
+		if strings.TrimSpace(path) != "" {
+			readSet[path] = true
+		}
+	}
+	for _, path := range sess.RecordedWrites {
+		if strings.TrimSpace(path) != "" {
+			writeSet[path] = true
+		}
+	}
+	return sortRecorded(readSet, writeSet)
+}
+
+// mergeRecordedInto unions the recorded paths of dropped operations into the
+// session's persisted sets. The union is sorted and deduplicated, so pruning
+// the same drop window twice writes the same bytes. Only paths the extract
+// rules count enter the sets; everything else stays out, as always.
+func mergeRecordedInto(sess *sessionstore.Session, dropped []sessionstore.Operation) {
+	if sess == nil || len(dropped) == 0 {
+		return
+	}
+	readSet, writeSet := extractRecorded(dropped)
+	if len(readSet) == 0 && len(writeSet) == 0 {
+		return
+	}
+	reads, writes := make([]string, 0, len(sess.RecordedReads)+len(readSet)), make([]string, 0, len(sess.RecordedWrites)+len(writeSet))
+	seenReads, seenWrites := map[string]bool{}, map[string]bool{}
+	for _, path := range append(append([]string(nil), sess.RecordedReads...), keysOf(readSet)...) {
+		if !seenReads[path] {
+			seenReads[path] = true
+			reads = append(reads, path)
+		}
+	}
+	for _, path := range append(append([]string(nil), sess.RecordedWrites...), keysOf(writeSet)...) {
+		if !seenWrites[path] {
+			seenWrites[path] = true
+			writes = append(writes, path)
+		}
+	}
+	sort.Strings(reads)
+	sort.Strings(writes)
+	sess.RecordedReads = reads
+	sess.RecordedWrites = writes
+}
+
+func keysOf(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 // MaxRecordedFiles caps the appended list. Twenty lines of paths is grounding;
