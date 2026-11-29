@@ -1,6 +1,7 @@
 package hermesauth
 
 import (
+	"ceraa/internal/authstore"
 	"ceraa/internal/httppool"
 
 	"context"
@@ -323,7 +324,7 @@ func needsRefresh(credential Credential, skew time.Duration) bool {
 	if credential.ExpiresAt.IsZero() || skew <= 0 {
 		return false
 	}
-	return !credential.ExpiresAt.After(time.Now().Add(skew))
+	return authstore.ExpiredWithin(credential.ExpiresAt, time.Now(), skew)
 }
 
 func parseTime(value string, milliseconds int64) time.Time {

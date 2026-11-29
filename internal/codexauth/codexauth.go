@@ -15,6 +15,7 @@ package codexauth
 
 import (
 	"bytes"
+	"ceraa/internal/authstore"
 	"context"
 	"encoding/json"
 	"errors"
@@ -791,8 +792,8 @@ func readProviderError(raw []byte, status int) (code, message string) {
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return "", ""
 	}
-	code = firstNonEmpty(envelope.Error.Code, envelope.Code)
-	message = firstNonEmpty(envelope.Error.Message, envelope.Message)
+	code = authstore.FirstNonEmpty(envelope.Error.Code, envelope.Code)
+	message = authstore.FirstNonEmpty(envelope.Error.Message, envelope.Message)
 	if code == "" && message == "" && status == 0 {
 		return "", ""
 	}
@@ -818,15 +819,6 @@ func pollInterval(raw any) time.Duration {
 		seconds = defaultPollSeconds
 	}
 	return time.Duration(seconds * float64(time.Second))
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
