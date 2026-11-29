@@ -143,12 +143,12 @@ func (r *serverDHParamsOk) Decode(b *tl.Buffer) error {
 }
 
 type serverDHInnerData struct {
-	Nonce      tl.Int128
+	Nonce       tl.Int128
 	ServerNonce tl.Int128
-	DhPrime    []byte
-	G          int
-	GA         []byte
-	ServerTime int
+	DhPrime     []byte
+	G           int
+	GA          []byte
+	ServerTime  int
 }
 
 func (r *serverDHInnerData) Decode(b *tl.Buffer) error {
@@ -207,9 +207,9 @@ func (r setClientDHParams) Encode(b *tl.Buffer) error {
 }
 
 type dhGenResult struct {
-	Kind        int // 0 fail, 1 ok, 2 retry
-	Nonce       tl.Int128
-	ServerNonce tl.Int128
+	Kind          int // 0 fail, 1 ok, 2 retry
+	Nonce         tl.Int128
+	ServerNonce   tl.Int128
 	NewNonceHash1 tl.Int128
 }
 
@@ -335,7 +335,7 @@ func (r *pongMsg) Decode(b *tl.Buffer) error {
 }
 
 type pingDelayDisconnect struct {
-	PingID         int64
+	PingID          int64
 	DisconnectDelay int
 }
 

@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 package whatsapp
 
 // fazestore.go: the same store boltstore.go implements, over the faze

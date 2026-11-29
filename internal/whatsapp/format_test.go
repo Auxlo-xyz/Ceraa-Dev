@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Tests for format.go: GitHub pipe tables become a monospace grid that lines up
 // in WhatsApp, a table too wide for the grid becomes vertical rows, and nothing
 // else is touched.

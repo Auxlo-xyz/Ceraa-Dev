@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Inbound media landing: files dir, never /tmp. Outbound media sending
 // lives in sendmedia.go.
 package whatsapp

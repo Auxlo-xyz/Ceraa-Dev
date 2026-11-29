@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 package telegram
 
 // WhatsApp hosting: the bridge in ceraa/internal/whatsapp owns transport

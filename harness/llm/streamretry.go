@@ -26,9 +26,9 @@ const (
 type repairResult int
 
 const (
-	repairNone      repairResult = iota // nothing to repair
-	repairSpend                         // rebuild and replay; it costs the attempt slot
-	repairSameSlot                      // rebuild and replay; a repair is not a failed attempt
+	repairNone     repairResult = iota // nothing to repair
+	repairSpend                        // rebuild and replay; it costs the attempt slot
+	repairSameSlot                     // rebuild and replay; a repair is not a failed attempt
 )
 
 // streamRetryOpts carries the per-provider differences the five stream

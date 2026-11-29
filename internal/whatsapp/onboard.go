@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Package whatsapp links the owner account on first run.
 //
 // Telegram wiring: the bridge drives onboarding and sends every message

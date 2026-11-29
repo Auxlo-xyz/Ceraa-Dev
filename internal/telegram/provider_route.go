@@ -92,7 +92,7 @@ func routeProviderCallback(data string) (providerID string, kind providerRouteKi
 				}
 			}
 		}
-		return providerID, providerRouteModels, tier+":"+strconv.Itoa(page)
+		return providerID, providerRouteModels, tier + ":" + strconv.Itoa(page)
 	case tail == "relogin":
 		if !isSwitchable(providerID) {
 			return "", providerRouteNone, ""
