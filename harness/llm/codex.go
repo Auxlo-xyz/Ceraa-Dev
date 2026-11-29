@@ -174,6 +174,14 @@ func codexInput(items []Item) ([]map[string]any, string) {
 func codexToolResultContent(plan MediaPlan, output string, paths []string) []any {
 	parts := []any{map[string]any{"type": "input_text", "text": output}}
 	for _, path := range paths {
+		// The missing-media sentinel has no extension MimeTypeForFile knows,
+		// so it has to be checked first: skipping it here dropped the
+		// missing-image note on Codex/xAI, the one transport of the four
+		// whose siblings all carry it.
+		if IsMissingImage(path) {
+			parts = append(parts, map[string]any{"type": "input_text", "text": MissingImageNote(path)})
+			continue
+		}
 		_, kind, ok := MimeTypeForFile(path)
 		if !ok || kind != MediaTypeImage {
 			continue
