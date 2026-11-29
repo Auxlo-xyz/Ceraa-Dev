@@ -249,14 +249,21 @@ func TestCreateGoalGivesThePlanToItsOwnObjective(t *testing.T) {
 		t.Fatalf("resuming a paused goal lost the plan or the status: %+v", got)
 	}
 
-	// A genuinely new objective starts with its own plan, not the old one's.
+	// A reworded objective keeps the plan it inherits and says so in the
+	// result; the explicit reset is what starts a new objective clean.
 	create("second objective")
 	got := plan()
 	if got.Objective != "second objective" {
 		t.Errorf("objective = %q, want second objective", got.Objective)
 	}
-	if len(got.Todos) != 0 {
-		t.Errorf("the new objective inherited the old checklist: %+v", got.Todos)
+	if len(got.Todos) != 2 {
+		t.Errorf("the reworded objective dropped the inherited plan: %+v", got.Todos)
+	}
+	if _, err := runGoal(spec("create_goal", map[string]any{"objective": "third objective", "reset": true}), "create"); err != nil {
+		t.Fatal(err)
+	}
+	if got := plan(); got.Objective != "third objective" || len(got.Todos) != 0 {
+		t.Errorf("reset did not start clean: %+v (%s)", got.Todos, got.Objective)
 	}
 }
 
@@ -337,8 +344,25 @@ func TestCreateGoalNewObjectiveClearsTheLock(t *testing.T) {
 	if len(kept.Invariants) != 1 || len(kept.Decisions) != 1 {
 		t.Fatalf("same objective lost its lock: %+v", kept)
 	}
-	// A genuinely new objective must not inherit it.
-	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "second"}}, "create"); err != nil {
+	// A reworded objective keeps the settled lock and says so in the result:
+	// wiping is the step this path cannot undo, so the caller decides.
+	out, err := runGoal(operation.Spec{Type: "create_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "second"}}, "create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "reset") {
+		t.Errorf("kept-on-reword result said nothing about reset: %s", out)
+	}
+	keptOnReword, _, err := store.Load(goal.SessionKey("s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keptOnReword.Invariants) != 1 || len(keptOnReword.Decisions) != 1 {
+		t.Fatalf("reworded objective lost its lock: %+v", keptOnReword)
+	}
+	// The explicit reset is the wipe: a genuinely new objective starts clean
+	// when the caller says so.
+	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s", "objective": "third", "reset": true}}, "create"); err != nil {
 		t.Fatal(err)
 	}
 	cleared, _, err := store.Load(goal.SessionKey("s"))
@@ -346,7 +370,7 @@ func TestCreateGoalNewObjectiveClearsTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cleared.Invariants) != 0 || len(cleared.Decisions) != 0 || len(cleared.Todos) != 0 {
-		t.Fatalf("new objective inherited the old lock: %+v", cleared)
+		t.Fatalf("reset did not clear the old lock: %+v", cleared)
 	}
 }
 

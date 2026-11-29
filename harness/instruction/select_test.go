@@ -431,3 +431,17 @@ func TestWithheldRulesCarryTheirIDs(t *testing.T) {
 		}
 	}
 }
+
+// A rule cut at compile time must say so in the line the model reads: the
+// delivered text is a truncation, and reading it as whole would mean obeying
+// a rule nobody wrote. A whole rule carries no marker.
+func TestLineOfMarksATruncatedRule(t *testing.T) {
+	item := Instruction{ID: "i1", Text: "keep the builds local", Source: "AGENTS.md", Line: 7, Oversized: true}
+	if line := lineOf(item); !strings.Contains(line, "truncated") {
+		t.Errorf("lineOf = %q, want a truncation marker", line)
+	}
+	item.Oversized = false
+	if line := lineOf(item); strings.Contains(line, "truncated") {
+		t.Errorf("lineOf = %q, want no marker on a whole rule", line)
+	}
+}
