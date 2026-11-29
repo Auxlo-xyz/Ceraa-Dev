@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Pure onboarding tests (onboard.go). No network: phone validation, the
 // login status machine, the QR stub contract, and the pair-code inlet are
 // all exercised with scripted inputs only.

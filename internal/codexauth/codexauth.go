@@ -203,7 +203,7 @@ type Manager struct {
 
 // NewManager creates a manager for the real endpoints.
 func NewManager() *Manager {
-	return NewManagerWithOptions(DefaultEndpoints(), defaultClientID, httppool.With(30 * time.Second))
+	return NewManagerWithOptions(DefaultEndpoints(), defaultClientID, httppool.With(30*time.Second))
 }
 
 // NewManagerWithOptions creates a manager with explicit endpoints and a client.

@@ -529,7 +529,9 @@ func IsXaiModel(model string) bool {
 	return containsFoldID(XaiModels, func(known struct {
 		ID            string
 		ContextWindow int
-	}) string { return known.ID }, model)
+	}) string {
+		return known.ID
+	}, model)
 }
 
 // XaiContextWindow returns a model's context window, or 0 when it is unknown.
@@ -759,7 +761,9 @@ func IsClineModel(model string) bool {
 	return containsFoldID(ClineModels, func(known struct {
 		ID   string
 		Name string
-	}) string { return known.ID }, model)
+	}) string {
+		return known.ID
+	}, model)
 }
 
 // SubscriptionModels returns the model ids a subscription provider is known to

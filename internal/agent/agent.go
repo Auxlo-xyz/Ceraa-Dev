@@ -18,11 +18,11 @@ import (
 
 	"ceraa/harness/tool"
 	"ceraa/internal"
-	"ceraa/internal/providerresolve"
 	"ceraa/internal/config"
 	"ceraa/internal/featuredocs"
 	"ceraa/internal/paths"
 	"ceraa/internal/prompt"
+	"ceraa/internal/providerresolve"
 	"ceraa/internal/secret"
 	"ceraa/internal/subagent"
 )
@@ -186,4 +186,3 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 
 // agentRunID is the run identifier sent to a provider that correlates on it.
 const agentRunID = "cli"
-

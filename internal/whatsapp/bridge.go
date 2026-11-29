@@ -1,3 +1,5 @@
+//go:build !nowhatsapp
+
 // Package whatsapp links WhatsApp direct messages to Ceraa agent runs.
 //
 // One DM chat maps to one session. Group chats are skipped; groups are

@@ -23,8 +23,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"ceraa/internal/paths"
 	faze "ceraa/internal/fazeffi"
+	"ceraa/internal/paths"
 )
 
 // Dir resolves the session database directory: CERAA_FAZE_DIR when set,
