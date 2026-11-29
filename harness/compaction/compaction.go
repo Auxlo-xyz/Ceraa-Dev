@@ -393,11 +393,37 @@ func tickSurvivors(messages []sessionstore.Message) {
 	}
 }
 
+// syntheticUserPrefixes are the harness's own user-shaped turns: notes it
+// drained, corrective nudges, the budget yield, and the autonomous-goal
+// continuation. They are not the operator's words, and a session that opened
+// with a drained note pinned that note as its "objective" for every fold
+// after it. Keep the list in step with what the coordinator writes as
+// RoleUser (the builder's syntheticUserText mirrors it for the trim).
+var syntheticUserPrefixes = []string{
+	"[system note]",
+	"Continue working autonomously on the active goal",
+	"Stop working and report now:",
+	"Your previous response emitted a tool call as text",
+	"Your previous response contained reasoning but no final answer",
+}
+
+func isSyntheticUserMessage(content string) bool {
+	t := strings.TrimSpace(content)
+	for _, prefix := range syntheticUserPrefixes {
+		if strings.HasPrefix(t, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // firstUserIndex returns the session's opening user message, or -1. The pin
-// below keeps it verbatim no matter what range covers it.
+// below keeps it verbatim no matter what range covers it. Harness-written
+// user-shaped turns do not qualify: the pin exists to keep the operator's
+// objective on the wire, not the harness's last nudge.
 func firstUserIndex(messages []sessionstore.Message) int {
 	for i, message := range messages {
-		if message.Role == llm.RoleUser {
+		if message.Role == llm.RoleUser && !isSyntheticUserMessage(message.Content) {
 			return i
 		}
 	}
