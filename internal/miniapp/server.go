@@ -165,14 +165,22 @@ type Config struct {
 	DeleteSchedule    func(id string) error
 	Stats             func() (map[string]any, error)
 	Files             func(rel string) ([]FileEntry, error)
-	Status            func() (map[string]any, error)
-	Snapshots         func() ([]SnapshotEntry, error)
-	Todos             func(sessionID string) ([]TodoEntry, error)
-	SetTodo           func(sessionID, content, status string) error
-	RenameSession     func(id, title string) error
-	DeleteSession     func(id string) error
-	Projects          func() (map[string]any, error)
-	SetProject        func(root string) error
+	// ReadFile returns one file's text for the dashboard editor. The wiring
+	// layer owns the roots and the size cap; a nil function answers 503 like
+	// the other injected concerns, so a build without the wiring says so.
+	ReadFile func(rel string) (string, error)
+	// WriteFile stores one file's text under the same roots ReadFile reads.
+	// It is the dashboard's only route into the workspace, and the wiring
+	// applies the same confinement the file browser lists under.
+	WriteFile     func(rel string, content string) error
+	Status        func() (map[string]any, error)
+	Snapshots     func() ([]SnapshotEntry, error)
+	Todos         func(sessionID string) ([]TodoEntry, error)
+	SetTodo       func(sessionID, content, status string) error
+	RenameSession func(id, title string) error
+	DeleteSession func(id string) error
+	Projects      func() (map[string]any, error)
+	SetProject    func(root string) error
 	// StopActiveRun cancels the run the status endpoint is currently reporting.
 	// It takes the chat id rather than a session id because that is the key a
 	// live run is held under, and returns whether one was found so the button
@@ -266,6 +274,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleDeleteSchedule)
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
+	mux.HandleFunc("GET /api/files/read", s.handleFileRead)
+	mux.HandleFunc("POST /api/files/write", s.handleFileWrite)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("GET /api/todos", s.handleTodos)
