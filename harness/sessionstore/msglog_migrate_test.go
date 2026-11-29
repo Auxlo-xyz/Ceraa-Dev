@@ -41,7 +41,7 @@ func readStoredHeader(t *testing.T, id string) Session {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := zstdDecode(raw)
+	plain, err := decodePayload(raw)
 	if err != nil {
 		t.Fatal(err)
 	}

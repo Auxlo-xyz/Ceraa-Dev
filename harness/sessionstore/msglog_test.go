@@ -172,18 +172,25 @@ func TestMsgLogDeleteCleans(t *testing.T) {
 	}
 }
 
-// TestMsgLogZstdRoundTrip: compressed payloads decode to what went in, and
-// raw payloads pass through untouched.
-func TestMsgLogZstdRoundTrip(t *testing.T) {
+// TestPayloadRoundTrip: gzip payloads decode to what went in, the legacy
+// zstd form still decodes, and raw payloads pass through untouched.
+func TestPayloadRoundTrip(t *testing.T) {
 	raw := []byte(`{"role":"user","content":"hello"}`)
-	got, err := zstdDecode(zstdEncode(raw))
+	got, err := decodePayload(gzipEncode(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(got) != string(raw) {
-		t.Fatalf("round trip mismatch: %q", got)
+		t.Fatalf("gzip round trip mismatch: %q", got)
 	}
-	passthrough, err := zstdDecode(raw)
+	legacy, err := decodePayload(zstdEncode(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(legacy) != string(raw) {
+		t.Fatalf("legacy zstd round trip mismatch: %q", legacy)
+	}
+	passthrough, err := decodePayload(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
