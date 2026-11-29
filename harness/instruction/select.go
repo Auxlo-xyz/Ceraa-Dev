@@ -382,6 +382,12 @@ func lineOf(item Instruction) string {
 	case Advisory:
 		line = "- SHOULD: " + item.Text
 	}
+	if item.Oversized {
+		// A rule cut at compile time renders with its own marker: the
+		// delivered text is a truncation, and a model that reads it as whole
+		// would obey a rule nobody wrote.
+		line += " (truncated)"
+	}
 	return line + " (" + item.Source + ":" + strconv.Itoa(item.Line) + ")"
 }
 

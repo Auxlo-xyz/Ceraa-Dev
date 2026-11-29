@@ -272,3 +272,43 @@ func TestSearchArchiveRoleFilter(t *testing.T) {
 		t.Errorf("the role filter did not hold:\n%s", got)
 	}
 }
+
+// A "user" role filter must still reach the directives a fold recorded in its
+// memory block: that text is the only place archived user text survives, and
+// hiding it makes the filter useless for finding the user's own standing
+// instructions. A "tool" filter stays strict: memory lines are not tool
+// lines.
+func TestSearchArchiveUserRoleReachesMemoryDirectives(t *testing.T) {
+	dir := recallArchiveFixture(t)
+	out, err := SearchArchive(dir, "ses", "exit 3", RecallOptions{Role: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "exit 3") || !strings.Contains(out, "memory, seq 10") {
+		t.Errorf("role user lost the memory-line hit: %s", out)
+	}
+	if out2, err := SearchArchive(dir, "ses", "exit 3", RecallOptions{Role: "tool"}); err != nil || strings.Contains(out2, "exit 3") {
+		t.Errorf("role tool caught a memory line: %q %v", out2, err)
+	}
+}
+
+// One entry carrying more matching lines than the hit cap must not emit past
+// the cap: the loops stop at it, and the note counts only what showed.
+func TestSearchAllArchivesStopsAtTheHitCap(t *testing.T) {
+	dir := t.TempDir()
+	var memory []string
+	for i := 0; i < 25; i++ {
+		memory = append(memory, fmt.Sprintf("needle line %d.", i))
+	}
+	writeAllArchive(t, dir, "tg-cap", ArchiveEntry{Seq: 1, Memory: strings.Join(memory, "\n"), At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	out, err := SearchAllArchives(dir, "needle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out, "needle line"); n != recallHits {
+		t.Errorf("emitted %d hits, want %d", n, recallHits)
+	}
+	if !strings.Contains(out, "Newest 20 hits shown") {
+		t.Errorf("cap note missing: %s", out)
+	}
+}

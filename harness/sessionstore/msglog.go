@@ -227,6 +227,12 @@ func (s *fazeStorage) cacheDrop(key string) {
 type logState struct {
 	msgs  []Message
 	inLog bool
+	// msgSeq is the message count the record itself carried when this state
+	// was read, the check a save validates its cached diff baseline against:
+	// a second store instance pointed at the same database moves the log
+	// underneath this cache, and only a count that still matches the record
+	// says the baseline is the stored one.
+	msgSeq int
 }
 
 func newFazeStorage() *fazeStorage {
@@ -264,14 +270,48 @@ func (s *fazeStorage) storedState(id string) (logState, error) {
 		return logState{}, fmt.Errorf("decode session %s: %w", id, err)
 	}
 	if !sess.MsgLog {
-		return logState{msgs: append([]Message(nil), sess.Messages...), inLog: false}, nil
+		return logState{msgs: append([]Message(nil), sess.Messages...), inLog: false, msgSeq: len(sess.Messages)}, nil
 	}
 	msgs, err := s.readLog(db, id, sess.MsgSeq)
 	if err != nil {
 		return logState{}, err
 	}
 	msgs = append(append([]Message(nil), sess.Messages...), msgs...)
-	return logState{msgs: msgs, inLog: true}, nil
+	return logState{msgs: msgs, inLog: true, msgSeq: len(sess.Messages) + sess.MsgSeq}, nil
+}
+
+// storedMsgSeq reads the stored record's message count without decoding the
+// transcript. It reports known=false when no record exists, or when the
+// record still carries its transcript whole: in that form MsgSeq is not the
+// transcript's count, and the caller must fall back to a full storedState
+// read rather than trust a count that is not there.
+func (s *fazeStorage) storedMsgSeq(id string) (seq int, known bool, err error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return 0, false, err
+	}
+	raw, err := db.Get(sessiondb.SessKey(id))
+	if errors.Is(err, faze.ErrNotFound) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	plain, err := decodePayload(raw)
+	if err != nil {
+		return 0, false, fmt.Errorf("decompress session %s: %w", id, err)
+	}
+	var hdr struct {
+		MsgSeq int
+		MsgLog bool
+	}
+	if err := json.Unmarshal(plain, &hdr); err != nil {
+		return 0, false, fmt.Errorf("decode session %s: %w", id, err)
+	}
+	if !hdr.MsgLog {
+		return 0, false, nil
+	}
+	return hdr.MsgSeq, true, nil
 }
 
 // readLog scans one session's message records in sequence order. seq is the
@@ -354,7 +394,7 @@ func (s *fazeStorage) Load(id string) ([]byte, error) {
 	} else {
 		msgs = append([]Message(nil), sess.Messages...)
 	}
-	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog})
+	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog, msgSeq: len(msgs)})
 	if inLog {
 		// The caller's Session unmarshals the returned bytes, so hand it the
 		// full transcript with the markers it arrived with: the markers
@@ -412,7 +452,7 @@ func (s *fazeStorage) loadSessionDirect(id string) (*Session, error) {
 	} else {
 		msgs = append([]Message(nil), sess.Messages...)
 	}
-	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog})
+	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog, msgSeq: len(msgs)})
 	sess.Messages = msgs
 	return &sess, nil
 }
@@ -554,7 +594,23 @@ func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
 	}
 	key := s.cacheKey(id)
 	stored, ok := s.cache[key]
-	if !ok {
+	if ok && stored.inLog {
+		// The cache is this store's view, and another writer moves the log
+		// underneath it. Diffing against a stale view would clobber the other
+		// writer's messages or orphan its tail records, so the cached
+		// baseline is checked against the record's own count first: one small
+		// header read, and a mismatch costs one full re-read.
+		seq, known, seqErr := s.storedMsgSeq(id)
+		if seqErr != nil {
+			return seqErr
+		}
+		if !known || seq != stored.msgSeq {
+			stored, err = s.storedState(id)
+			if err != nil {
+				return err
+			}
+		}
+	} else if !ok {
 		stored, err = s.storedState(id)
 		if err != nil {
 			return err
@@ -599,7 +655,7 @@ func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
 	if err := txn.Commit(); err != nil {
 		return err
 	}
-	s.cachePutLocked(key, logState{msgs: append([]Message(nil), next...), inLog: true})
+	s.cachePutLocked(key, logState{msgs: append([]Message(nil), next...), inLog: true, msgSeq: len(next)})
 	return nil
 }
 
