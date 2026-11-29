@@ -52,6 +52,21 @@ func sigFor(tool, errText string) string {
 	return tool + ": " + first
 }
 
+// bashCommand returns the shell command behind a call, so a failure's
+// signature names what actually failed: a bash operation's bare error is
+// "exit status 1", which made every unrelated non-zero exit look like the same
+// grinding failure and tripped the pacing breaker on the second one.
+func bashCommand(sess *sessionstore.Session, opID string) string {
+	for _, op := range sess.Operations {
+		if op.ID != opID {
+			continue
+		}
+		cmd, _ := op.SpecArgs["command"].(string)
+		return strings.TrimSpace(cmd)
+	}
+	return ""
+}
+
 // observe records one tool outcome and returns the note to attach to the
 // result the model reads next, or "" when nothing is wrong.
 func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool) string {
@@ -66,6 +81,14 @@ func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool
 	if errText == "" {
 		// A success ends a failure streak: whatever comes next starts fresh.
 		t.lastSig, t.streak = "", 0
+		if strings.EqualFold(tool, "bash") {
+			// The edit-repeat nudge asks for a passing check between edits, so
+			// a passing check is what clears the grind. Without this, three
+			// early edits to a core file kept nudging for the rest of a long
+			// session even after everything verified clean.
+			t.edits = map[string]int{}
+			t.nudgedFile = map[string]bool{}
+		}
 		return strings.Join(notes, "\n")
 	}
 	sig := sigFor(tool, errText)
