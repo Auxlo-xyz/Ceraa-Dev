@@ -2,6 +2,7 @@ package hermesauth
 
 import (
 	"ceraa/internal/httppool"
+	"ceraa/internal/oauthdevice"
 
 	"context"
 	"encoding/json"
@@ -17,21 +18,62 @@ import (
 
 const deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 
+// now is a seam so a test can advance the clock instead of waiting out a
+// device code's lifetime.
+var now = time.Now
+
+// LoginFlow wraps the shared device flow (internal/oauthdevice) and renders it
+// in Hermes's own words for the chat. The flow's loop, registry, cadence and
+// terminal reporting are the shared manager's; this package keeps only what is
+// genuinely Hermes's: the portal endpoints with their WAF headers, the
+// credential shape they produce, and the chat presentation.
 type LoginFlow struct {
-	mu              sync.RWMutex
+	of *oauthdevice.Flow
+
+	// ID, UserCode and VerificationURL are filled from the mint at Start, so
+	// callers holding the flow can read them without a snapshot round-trip.
 	ID              string
-	Provider        string
 	UserCode        string
 	VerificationURL string
-	Status          string
-	Message         string
-	ExpiresAt       time.Time
-	deviceCode      string
-	portalBaseURL   string
-	clientID        string
-	scope           string
-	interval        time.Duration
-	cancel          context.CancelFunc
+}
+
+// StatusSnapshot returns the flow's status, message and user code.
+//
+// The shared manager's pending state maps back to the "waiting" the Telegram
+// handlers have always seen, and a cancelled flow reads as failed with the
+// cancel message, which is what the bespoke loop reported.
+func (f *LoginFlow) StatusSnapshot() (string, string, string) {
+	snap := f.of.Snapshot()
+	switch snap.Status {
+	case oauthdevice.StatusPending:
+		return "waiting", firstNonEmpty(snap.Message, "Waiting for browser approval"), snap.UserCode
+	case oauthdevice.StatusCanceled:
+		return "failed", "Login cancelled", snap.UserCode
+	case oauthdevice.StatusSucceeded:
+		return "succeeded", firstNonEmpty(snap.Message, "Login successful"), snap.UserCode
+	default:
+		return "failed", snap.Message, snap.UserCode
+	}
+}
+
+func (f *LoginFlow) ResultMessage() string {
+	status, message, userCode := f.StatusSnapshot()
+	switch status {
+	case "succeeded":
+		return "✅ Hermes/Nous login successful. The Ceraa Hermes provider is ready."
+	case "failed":
+		return "❌ Hermes login failed: " + message
+	default:
+		return fmt.Sprintf("🔐 Hermes Device Login\n\n1. Open: %s\n2. Enter code: <code>%s</code>\n3. Approve in the browser, then tap Check Login Status", f.VerificationURL, userCode)
+	}
+}
+
+func (f *LoginFlow) InlineKeyboardJSON() ([]byte, error) {
+	snap := f.of.Snapshot()
+	return json.Marshal(map[string]any{"inline_keyboard": [][]map[string]string{
+		{{"text": "🔗 Open Authorization URL", "url": snap.VerificationURL}},
+		{{"text": "✓ Check Login Status", "callback_data": "hermes:check:" + snap.ID}, {"text": "✗ Cancel", "callback_data": "hermes:cancel:" + snap.ID}},
+	}})
 }
 
 // TerminalState is a login outcome delivered to a SetOnComplete subscriber.
@@ -57,7 +99,7 @@ const (
 type LoginManager struct {
 	mu         sync.Mutex
 	store      *Store
-	flows      map[string]*LoginFlow
+	oauth      *oauthdevice.Manager
 	onComplete func(TerminalState)
 }
 
@@ -65,65 +107,125 @@ func NewLoginManager(store *Store) *LoginManager {
 	if store == nil {
 		store = NewStore()
 	}
-	return &LoginManager{store: store, flows: map[string]*LoginFlow{}}
+	return &LoginManager{store: store}
 }
 
+// Start mints a user code and begins polling for approval in the background.
+//
+// It returns as soon as the code is minted, which is the whole point: the user
+// needs the code before they can do anything, and the approval takes minutes.
+// Only the Nous portal has a native login; every other Hermes provider signs in
+// through its own paste-back flow.
 func (m *LoginManager) Start(ctx context.Context, providerID string) (*LoginFlow, error) {
 	providerID = normalizeProvider(providerID)
 	if providerID != "nous" {
 		return nil, fmt.Errorf("native login is not implemented for hermes provider %q", providerID)
 	}
-	portalBaseURL := firstNonEmpty(m.store.PortalURL, defaultNousPortalURL)
-	requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	device, err := m.store.requestDeviceCode(requestCtx, portalBaseURL)
-	cancel()
+	oauth, err := m.deviceManager().Start(ctx)
 	if err != nil {
 		return nil, err
 	}
-	flowCtx, flowCancel := context.WithCancel(context.Background())
-	flow := &LoginFlow{
-		ID:              fmt.Sprintf("hermes-%d", time.Now().UnixNano()),
-		Provider:        providerID,
-		UserCode:        device.UserCode,
-		VerificationURL: firstNonEmpty(device.VerificationURIComplete, device.VerificationURI),
-		Status:          "waiting",
-		Message:         "Waiting for browser approval",
-		ExpiresAt:       time.Now().Add(time.Duration(device.ExpiresIn) * time.Second),
-		deviceCode:      device.DeviceCode,
-		portalBaseURL:   portalBaseURL,
-		clientID:        defaultNousClientID,
-		scope:           "inference:invoke",
-		interval:        time.Duration(max(device.Interval, 1)) * time.Second,
-		cancel:          flowCancel,
-	}
-	m.mu.Lock()
-	m.flows[flow.ID] = flow
-	m.mu.Unlock()
-	go m.poll(flowCtx, flow)
-	return flow, nil
+	snap := oauth.Snapshot()
+	return &LoginFlow{of: oauth, ID: snap.ID, UserCode: snap.UserCode, VerificationURL: snap.VerificationURL}, nil
 }
 
-func (m *LoginManager) Check(flowID string) (*LoginFlow, error) {
+// deviceManager builds, once, the shared manager that runs the flow, with the
+// portal's two stages as hooks. Both hooks read the portal base URL at call
+// time, so a portal override in the store is honored without rebuilding.
+func (m *LoginManager) deviceManager() *oauthdevice.Manager {
 	m.mu.Lock()
-	flow, ok := m.flows[flowID]
-	m.mu.Unlock()
-	if !ok {
-		return nil, fmt.Errorf("login flow %q not found", flowID)
+	defer m.mu.Unlock()
+	if m.oauth == nil {
+		s := m.store
+		portal := func() string { return firstNonEmpty(s.PortalURL, defaultNousPortalURL) }
+		m.oauth = oauthdevice.NewManager(oauthdevice.Config{
+			ProviderID: "hermes",
+			ClientID:   defaultNousClientID,
+			Scope:      "inference:invoke",
+			Endpoints: oauthdevice.Endpoints{
+				DeviceCode: portal() + "/api/oauth/device/code",
+				Token:      portal() + "/api/oauth/token",
+			},
+			HTTPClient: s.HTTPClient,
+			Now:        func() time.Time { return now() },
+			// The portal's token responses always carry a refresh token; one
+			// missing is a failed login, not a degraded one.
+			Dialect: oauthdevice.Dialect{RequireRefreshToken: true},
+			// Both stages are provider hooks because the portal calls go out
+			// with the WAF headers in postDeviceJSON; the shared manager's own
+			// posts have no way to set them.
+			DeviceRequestOverride: func(ctx context.Context, _ *http.Client) (oauthdevice.DeviceGrant, error) {
+				requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				defer cancel()
+				device, err := s.requestDeviceCode(requestCtx, portal())
+				if err != nil {
+					return oauthdevice.DeviceGrant{}, err
+				}
+				return oauthdevice.DeviceGrant{
+					DeviceCode:      device.DeviceCode,
+					UserCode:        device.UserCode,
+					VerificationURL: firstNonEmpty(device.VerificationURIComplete, device.VerificationURI),
+					ExpiresAt:       now().Add(time.Duration(device.ExpiresIn) * time.Second),
+					Interval:        time.Duration(max(device.Interval, 1)) * time.Second,
+				}, nil
+			},
+			DevicePollOverride: func(ctx context.Context, grant oauthdevice.DeviceGrant) (oauthdevice.Token, error) {
+				payload, err := s.pollDeviceToken(ctx, portal(), defaultNousClientID, grant.DeviceCode)
+				if err != nil {
+					var pending *devicePollError
+					if errors.As(err, &pending) {
+						return oauthdevice.Token{}, &oauthdevice.PollError{Code: pending.Code, Message: pending.Message}
+					}
+					return oauthdevice.Token{}, err
+				}
+				return oauthdevice.Token{
+					AccessToken:  strings.TrimSpace(payloadString(payload, "access_token")),
+					RefreshToken: strings.TrimSpace(payloadString(payload, "refresh_token")),
+					TokenType:    firstNonEmpty(payloadString(payload, "token_type"), "Bearer"),
+					ExpiresAt:    expiryFromPayload(payload),
+					Raw:          payload,
+				}, nil
+			},
+		})
+		m.oauth.SetOnToken(m.saveFromToken)
+		m.oauth.SetOnComplete(m.deliverTerminal)
 	}
-	return flow, nil
+	return m.oauth
 }
 
-func (m *LoginManager) Cancel(flowID string) error {
-	flow, err := m.Check(flowID)
-	if err != nil {
-		return err
+// saveFromToken persists the credential the portal minted. The shared manager
+// calls it once per successful flow, after checking the access and refresh
+// tokens are both present, and treats its error as "Could not save login: …".
+func (m *LoginManager) saveFromToken(_ string, token oauthdevice.Token) error {
+	payload := token.Raw
+	credential := Credential{
+		Provider:      "nous",
+		AccessToken:   token.AccessToken,
+		RefreshToken:  token.RefreshToken,
+		BaseURL:       firstNonEmpty(payloadString(payload, "inference_base_url"), defaultNousInferenceURL),
+		PortalBaseURL: firstNonEmpty(m.store.PortalURL, defaultNousPortalURL),
+		ClientID:      defaultNousClientID,
+		TokenType:     firstNonEmpty(token.TokenType, "Bearer"),
+		ExpiresAt:     token.ExpiresAt,
+		Source:        "ceraa-native",
 	}
-	flow.cancel()
-	flow.mu.Lock()
-	flow.Status = "failed"
-	flow.Message = "Login cancelled"
-	flow.mu.Unlock()
-	return nil
+	if credential.ExpiresAt.IsZero() {
+		credential.ExpiresAt = nativeCredentialExpiry(credential)
+	}
+	return m.store.saveNative(credential)
+}
+
+// deliverTerminal maps the shared manager's terminal snapshot onto the
+// TerminalState the Telegram handlers have always received. Every flow this
+// manager starts is a Nous login, so the provider is "nous".
+func (m *LoginManager) deliverTerminal(snap oauthdevice.Snapshot) {
+	m.mu.Lock()
+	fn := m.onComplete
+	m.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	fn(TerminalState{FlowID: snap.ID, Provider: "nous", Status: snap.Status, Message: snap.Message})
 }
 
 // SetOnComplete registers a callback invoked once when a flow reaches a terminal
@@ -134,147 +236,34 @@ func (m *LoginManager) Cancel(flowID string) error {
 // that has already finished.
 func (m *LoginManager) SetOnComplete(fn func(TerminalState)) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.onComplete = fn
+	m.mu.Unlock()
+	// Make sure the wiring exists even when no flow has started yet.
+	_ = m.deviceManager()
 }
 
-// finish records a terminal state and notifies the subscriber.
-//
-// Invoked outside the manager lock so a callback that calls back into the
-// manager cannot deadlock, and synchronously so the outcome is delivered before
-// the polling goroutine returns.
-func (m *LoginManager) finish(flow *LoginFlow, status string, message string) {
-	m.mu.Lock()
-	onComplete := m.onComplete
-	m.mu.Unlock()
-	if onComplete == nil {
-		return
+// Check returns the flow with this id, finished flows included, so the check
+// button can render a login's final state on a second tap.
+func (m *LoginManager) Check(flowID string) (*LoginFlow, error) {
+	oauth, err := m.deviceManager().Check(flowID)
+	if err != nil {
+		return nil, fmt.Errorf("login flow %q not found", flowID)
 	}
-	onComplete(TerminalState{FlowID: flow.ID, Provider: flow.Provider, Status: status, Message: message})
+	return &LoginFlow{of: oauth}, nil
+}
+
+// Cancel stops a flow the user abandoned. The shared manager marks it cancelled
+// exactly once, so a second tap is safe.
+func (m *LoginManager) Cancel(flowID string) error {
+	return m.deviceManager().Cancel(flowID)
 }
 
 func (m *LoginManager) ListFlows() []*LoginFlow {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	flows := make([]*LoginFlow, 0, len(m.flows))
-	for _, flow := range m.flows {
-		flows = append(flows, flow)
+	var flows []*LoginFlow
+	for _, oauth := range m.deviceManager().ListFlows() {
+		flows = append(flows, &LoginFlow{of: oauth})
 	}
 	return flows
-}
-
-func (m *LoginManager) poll(ctx context.Context, flow *LoginFlow) {
-	for {
-		if time.Now().After(flow.ExpiresAt) {
-			flow.setFailed("Authorization expired")
-			m.finish(flow, StatusFailed, "Authorization expired")
-			return
-		}
-		payload, pollErr := m.store.pollDeviceToken(ctx, flow.portalBaseURL, flow.clientID, flow.deviceCode)
-		if pollErr == nil {
-			accessToken, _ := payload["access_token"].(string)
-			refreshToken, _ := payload["refresh_token"].(string)
-			inferenceURL, _ := payload["inference_base_url"].(string)
-			scope, _ := payload["scope"].(string)
-			tokenType, _ := payload["token_type"].(string)
-			credential := Credential{
-				Provider:      "nous",
-				AccessToken:   strings.TrimSpace(accessToken),
-				RefreshToken:  strings.TrimSpace(refreshToken),
-				BaseURL:       firstNonEmpty(inferenceURL, defaultNousInferenceURL),
-				PortalBaseURL: flow.portalBaseURL,
-				ClientID:      flow.clientID,
-				TokenType:     firstNonEmpty(tokenType, "Bearer"),
-				ExpiresAt:     expiryFromPayload(payload),
-				Source:        "ceraa-native",
-			}
-			if credential.AccessToken == "" {
-				flow.setFailed("Token response did not include access_token")
-				m.finish(flow, StatusFailed, "Token response did not include access_token")
-				return
-			}
-			if credential.RefreshToken == "" {
-				flow.setFailed("Token response did not include refresh_token")
-				m.finish(flow, StatusFailed, "Token response did not include refresh_token")
-				return
-			}
-			if credential.ExpiresAt.IsZero() {
-				credential.ExpiresAt = nativeCredentialExpiry(credential)
-			}
-			if scope != "" {
-				credential.ClientID = flow.clientID
-			}
-			if err := m.store.saveNative(credential); err != nil {
-				failMsg := "Could not save login: " + err.Error()
-				flow.setFailed(failMsg)
-				m.finish(flow, StatusFailed, failMsg)
-				return
-			}
-			flow.mu.Lock()
-			flow.Status = StatusSucceeded
-			flow.Message = "Login successful"
-			flow.mu.Unlock()
-			m.finish(flow, StatusSucceeded, "Login successful")
-			return
-		}
-		var pending *devicePollError
-		if !errors.As(pollErr, &pending) {
-			flow.setFailed(pollErr.Error())
-			m.finish(flow, StatusFailed, pollErr.Error())
-			return
-		}
-		switch pending.Code {
-		case "authorization_pending":
-		case "slow_down":
-			flow.mu.Lock()
-			flow.interval += time.Second
-			flow.mu.Unlock()
-		default:
-			flow.setFailed(pending.Message)
-			m.finish(flow, StatusFailed, pending.Message)
-			return
-		}
-		select {
-		case <-ctx.Done():
-			flow.setFailed("Login cancelled")
-			m.finish(flow, StatusCanceled, "Login cancelled")
-			return
-		case <-time.After(flow.interval):
-		}
-	}
-}
-
-func (f *LoginFlow) setFailed(message string) {
-	f.mu.Lock()
-	f.Status = "failed"
-	f.Message = message
-	f.mu.Unlock()
-}
-
-func (f *LoginFlow) StatusSnapshot() (string, string, string) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	return f.Status, f.Message, f.UserCode
-}
-
-func (f *LoginFlow) ResultMessage() string {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	switch f.Status {
-	case "succeeded":
-		return "✅ Hermes/Nous login successful. The Ceraa Hermes provider is ready."
-	case "failed":
-		return "❌ Hermes login failed: " + f.Message
-	default:
-		return fmt.Sprintf("🔐 Hermes Device Login\n\n1. Open: %s\n2. Enter code: <code>%s</code>\n3. Approve in the browser, then tap Check Login Status", f.VerificationURL, f.UserCode)
-	}
-}
-
-func (f *LoginFlow) InlineKeyboardJSON() ([]byte, error) {
-	return json.Marshal(map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "🔗 Open Authorization URL", "url": f.VerificationURL}},
-		{{"text": "✓ Check Login Status", "callback_data": "hermes:check:" + f.ID}, {"text": "✗ Cancel", "callback_data": "hermes:cancel:" + f.ID}},
-	}})
 }
 
 type deviceCodeResponse struct {
@@ -293,6 +282,12 @@ type devicePollError struct {
 
 func (e *devicePollError) Error() string {
 	return e.Message
+}
+
+// payloadString reads a string out of a decoded JSON body.
+func payloadString(payload map[string]any, key string) string {
+	value, _ := payload[key].(string)
+	return value
 }
 
 func (s *Store) requestDeviceCode(ctx context.Context, portalBaseURL string) (deviceCodeResponse, error) {
