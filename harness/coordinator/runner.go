@@ -847,6 +847,14 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, fmt.Errorf("compaction: %w", err))
 					}
 				} else if ok {
+					// A fold rewrote the transcript: the tool results that
+					// carried delivered instructions are gone from what the
+					// model sees, so the delivered set starts over. Leaving it
+					// standing kept every advisory rule suppressed for the rest
+					// of the run even though nothing of it remained in context
+					// - the epoch seam instruction.Reset documents but nothing
+					// was calling.
+					r.instructions.Seen().Reset()
 					for i := range sess.Runs {
 						if sess.Runs[i].ID == runID {
 							sess.Runs[i].Usage = runUsage
@@ -1059,6 +1067,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					r.cb.OnCompactionDone(ok, compactErr)
 				}
 				if compactErr == nil && ok {
+					// Same epoch as the scheduled fold above: delivered
+					// instructions become eligible again once their notes left
+					// the transcript.
+					r.instructions.Seen().Reset()
 					for i := range sess.Runs {
 						if sess.Runs[i].ID == runID {
 							sess.Runs[i].Usage = runUsage
