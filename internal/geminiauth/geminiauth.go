@@ -16,6 +16,7 @@
 package geminiauth
 
 import (
+	"ceraa/internal/oauthpkce"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -167,11 +168,7 @@ func Start() (*Flow, error) {
 // for the round-trip check; a bare code carries none, which is accepted with
 // the check skipped rather than failing a careful paste.
 func ExtractCode(pasted string) (code, state string) {
-	trimmed := strings.TrimSpace(pasted)
-	if parsed, err := url.Parse(trimmed); err == nil && parsed.Scheme != "" && parsed.Host != "" {
-		return parsed.Query().Get("code"), parsed.Query().Get("state")
-	}
-	return trimmed, ""
+	return oauthpkce.ExtractCode(pasted)
 }
 
 // tokenGrant is a token endpoint response. Refresh and identity are optional:
