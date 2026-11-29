@@ -279,10 +279,12 @@ func TestFormatMessagesIntoPrompt(t *testing.T) {
 	}
 }
 
-// A result behind the immediate exchange travels as a pointer: its head, so
-// the shape of it survives, plus the marker naming where the full text lives.
-// The immediate exchange itself renders whole.
-func TestStaleToolResultsRenderAsPointers(t *testing.T) {
+// Tool results render exactly as stored. The runner spools oversized output,
+// and the stored form already carries its head, shape line and path, so the
+// request carries what the model can act on and the fresh exchange travels
+// whole. There is no second pointer pass: compaction drops the range it
+// folds, so no stale bodies survive behind the newest checkpoint.
+func TestToolResultsRenderAsStored(t *testing.T) {
 	spooled := "Large tool output saved to /sessions/tool-output/run_op.txt (48210 bytes). It is greppable from bash.\nShape: 47.1 kB, 900 lines\nHead:\n" + strings.Repeat("old line\n", 200)
 	sess := &sessionstore.Session{
 		ID: "test",
@@ -290,9 +292,6 @@ func TestStaleToolResultsRenderAsPointers(t *testing.T) {
 			{Role: llm.RoleUser, Content: "read the log"},
 			{Role: llm.RoleAssistant, Content: "reading", ToolCalls: []sessionstore.ToolCallRef{{ID: "c1", Name: "read", Args: `{}`}}},
 			{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", ToolResult: spooled, ToolResultPresent: true},
-			// The fold that ends the epoch. Everything behind this point has
-			// folded into memory, so its bodies are worth shipping as pointers;
-			// everything after it has not, and travels whole.
 			{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "the log was read"}},
 			{Role: llm.RoleUser, Content: "and now this"},
 			{Role: llm.RoleAssistant, Content: "on it", ToolCalls: []sessionstore.ToolCallRef{{ID: "c2", Name: "bash", Args: `{}`}}},
@@ -315,113 +314,17 @@ func TestStaleToolResultsRenderAsPointers(t *testing.T) {
 	if fresh != "fresh output" {
 		t.Errorf("the immediate result was not rendered whole: %q", fresh)
 	}
+	if stale != stored {
+		t.Errorf("the stored result did not render as stored: %.160q", stale)
+	}
 	if !strings.Contains(stale, "/sessions/tool-output/run_op.txt") {
-		t.Errorf("the stale pointer lost the spool path: %.160q", stale)
-	}
-	if got := strings.Count(stale, "old line"); got >= 200 {
-		t.Errorf("the stale body travelled whole: all 200 lines present")
-	}
-	if len(stale) >= len(spooled) {
-		t.Errorf("nothing was saved: %d chars in, %d out", len(spooled), len(stale))
-	}
-	if !strings.Contains(stale, "older output") {
-		t.Errorf("the stale pointer names no recovery: %.160q", stale)
+		t.Errorf("the spooled result lost its path: %.160q", stale)
 	}
 	if sess.Messages[2].ToolResult != stored {
 		t.Error("rendering mutated the stored message")
 	}
 }
 
-// Small stale results travel whole: pointerizing them would cost a marker to
-// save nothing.
-func TestSmallStaleResultsTravelWhole(t *testing.T) {
-	sess := &sessionstore.Session{
-		ID: "test",
-		Messages: []sessionstore.Message{
-			{Role: llm.RoleUser, Content: "first"},
-			{Role: llm.RoleAssistant, Content: "ok"},
-			{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", ToolResult: "tiny", ToolResultPresent: true},
-			{Role: llm.RoleUser, Content: "second"},
-		},
-	}
-	req := New(sess, "system prompt").Build()
-	for _, item := range req.Messages {
-		if item.Role == llm.RoleTool && item.Output != "tiny" {
-			t.Errorf("a small stale result was rewritten: %q", item.Output)
-		}
-	}
-}
-
-func TestPointerizeEpochBoundaryIsZeroWithoutCheckpoint(t *testing.T) {
-	messages := []sessionstore.Message{
-		{Role: llm.RoleUser, Content: "hello"},
-		{Role: llm.RoleAssistant, Content: "hi"},
-		{Role: llm.RoleTool, ToolResult: strings.Repeat("x", staleResultChars*2)},
-	}
-	if got := pointerizeEpochBoundary(messages); got != 0 {
-		t.Fatalf("boundary = %d on a session with no checkpoint, want 0", got)
-	}
-	if out := pointerizeStaleResults(messages); out[2].ToolResult != messages[2].ToolResult {
-		t.Fatal("a result ahead of an absent checkpoint was rewritten")
-	}
-}
-
-func TestPointerizeEpochBoundarySitsAfterNewestCheckpoint(t *testing.T) {
-	behind := strings.Repeat("y", staleResultChars*2)
-	inside := strings.Repeat("z", staleResultChars*2)
-	messages := []sessionstore.Message{
-		{Role: llm.RoleUser, Content: "old"},
-		{Role: llm.RoleTool, ToolResult: behind},
-		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "s1"}},
-		{Role: llm.RoleUser, Content: "recent"},
-		{Role: llm.RoleTool, ToolResult: inside},
-	}
-	if got := pointerizeEpochBoundary(messages); got != 3 {
-		t.Fatalf("boundary = %d, want 3 (one past the checkpoint)", got)
-	}
-	out := pointerizeStaleResults(messages)
-	if len(out) != len(messages) {
-		t.Fatalf("length changed: %d", len(out))
-	}
-	if out[1].ToolResult == behind {
-		t.Fatal("a result behind the boundary was left whole")
-	}
-	if out[4].ToolResult != inside {
-		t.Fatal("a result inside the epoch was rewritten")
-	}
-	if messages[1].ToolResult != behind || messages[4].ToolResult != inside {
-		t.Fatal("the stored messages were mutated")
-	}
-}
-
-func TestPointerizeIsStableAcrossTurns(t *testing.T) {
-	// The boundary must not follow the conversation. Appending a turn has to
-	// leave every already-sent byte alone, or the provider's prefix cache stops
-	// matching from the flip point on every run start.
-	body := strings.Repeat("z", staleResultChars*2)
-	messages := []sessionstore.Message{
-		{Role: llm.RoleUser, Content: "old"},
-		{Role: llm.RoleTool, ToolResult: body},
-		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "s1"}},
-	}
-	first := pointerizeStaleResults(messages)
-	appended := append(append([]sessionstore.Message(nil), messages...),
-		sessionstore.Message{Role: llm.RoleUser, Content: "new turn"})
-	second := pointerizeStaleResults(appended)
-	if first[1].ToolResult == body {
-		t.Fatal("the result behind the boundary was not pointerized")
-	}
-	if first[1].ToolResult != second[1].ToolResult {
-		t.Fatal("an already-sent result flipped between turns")
-	}
-	if second[3].Content != "new turn" {
-		t.Fatal("the appended turn did not survive")
-	}
-}
-
-// The Codex transport never sends stored reasoning, so a budget measured with
-// it counted is larger than the request. Measured on the live provider, that
-// was a fifth of every request, which is a fifth of real history trimmed away.
 func TestReasoningReplayedDecidesWhatTheBudgetIsMeasuredAgainst(t *testing.T) {
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "do the thing"},

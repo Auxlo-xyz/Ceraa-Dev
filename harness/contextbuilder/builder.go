@@ -65,81 +65,7 @@ func (b *Builder) Pinned(items ...llm.Item) {
 	b.pinned = append(b.pinned, items...)
 }
 
-// staleResultChars caps a tool result that sits behind the session's newest
-// checkpoint. The full text stays in the session and, when it was spooled, under
-// the path its own notice names; what travels on later requests is the head of
-// it plus a pointer back.
-const staleResultChars = 600
 
-// pointerizeEpochBoundary reports how many leading messages render their tool
-// results as pointers: one past the newest checkpoint, or zero when the session
-// has none.
-//
-// It is a pure function of the stored messages and deliberately does not track
-// the newest user message, which is what it used to do. A boundary that follows
-// the conversation moves on every turn: the results of the turn just finished
-// flip from whole to pointer, so the bytes of an already-sent prefix change and
-// the provider's cache stops matching from that point. Live runs measured that
-// flip as the dominant per-turn invalidation - inside a run the prefix was
-// otherwise append-only, and every run start re-billed the previous exchange
-// because of it.
-//
-// A checkpoint only moves when a fold rewrites the session, and a fold is
-// already paying for a prefix rewrite. Tying the boundary to it buys one
-// invariant for free: within an epoch nothing that has been sent changes again,
-// so every request is the previous request with a suffix, and the cache reads
-// all of it. The cost is that results in the current epoch travel whole until
-// the next fold. That is bounded by the epoch, which the compaction trigger
-// already bounds, and whole results are what the model is asked to reason over
-// anyway.
-func pointerizeEpochBoundary(messages []sessionstore.Message) int {
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Compaction != nil {
-			return i + 1
-		}
-	}
-	return 0
-}
-
-// pointerizeStaleResults replaces the bodies of tool results ahead of the
-// session's newest checkpoint with pointers to themselves.
-//
-// Past the boundary is the current epoch: those turns are too recent to have
-// already folded into memory, and their results render whole so the model still has what
-// it just read. Behind it the memory carries what the range taught, or a
-// re-read is one tool call away. Either way re-sending the bodies on every
-// request is paying rent on a house already owned.
-//
-// The copy is shallow and the replaced strings are fresh, so the session's
-// stored messages are never mutated and the archive keeps what it kept.
-// Thinking blocks are untouched throughout, because a thinking model must
-// replay them verbatim and a pointer is not a block.
-func pointerizeStaleResults(messages []sessionstore.Message) []sessionstore.Message {
-	live := pointerizeEpochBoundary(messages)
-	if live == 0 {
-		return messages
-	}
-	out := append([]sessionstore.Message(nil), messages...)
-	for i := 0; i < live; i++ {
-		if out[i].ToolResult == "" {
-			continue
-		}
-		out[i].ToolResult = staleResultPointer(out[i].ToolResult)
-	}
-	return out
-}
-
-func staleResultPointer(result string) string {
-	trimmed := strings.TrimSpace(result)
-	if len(trimmed) <= staleResultChars {
-		return result
-	}
-	head := trimmed[:staleResultChars]
-	if i := strings.LastIndex(head, "\n"); i > 0 {
-		head = head[:i]
-	}
-	return head + "\n[older output - the full text is in the session transcript and, when spooled, under the path its notice names; re-read it if you need more than this]"
-}
 
 // Build returns the final Request with a system message prepended.
 //
@@ -168,9 +94,10 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 	// conversation history - handle compaction messages as synthetic checkpoints
 	// Mirrors soraacode agent/core/src/session/runner/to-llm-message.ts
 	//
-	// Results behind the immediate exchange travel as pointers, not bodies: see
-	// pointerizeStaleResults. The loop below renders from the copied slice, so
-	// the session's stored messages are never mutated by it.
+	// Tool results render exactly as stored: an oversized output already
+	// carries its own spool head and path from the runner's cap, and the
+	// compaction loop drops the range it folds, so no stale bodies survive
+	// behind the newest checkpoint to pointerize.
 	toolNames := make(map[string]string)
 	for _, m := range b.sess.Messages {
 		for _, call := range m.AllToolCalls() {
@@ -179,7 +106,7 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 			}
 		}
 	}
-	messages := pointerizeStaleResults(b.sess.Messages)
+	messages := b.sess.Messages
 	for _, m := range messages {
 		if m.Compaction != nil {
 			// Render compaction as synthetic checkpoint -> maps to soraacode to-llm-message.ts compaction case
