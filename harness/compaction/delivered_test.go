@@ -163,12 +163,12 @@ func TestAFoldWithNoCarryHookForwardsThePreviousSet(t *testing.T) {
 	}
 }
 
-// mergeTier rebuilds N checkpoints as one and drops every field it does not
+// A merge rebuilds N checkpoints as one and drops every field it does not
 // name. Tested directly rather than through Compact, because through Compact
 // the fold that runs afterwards papers over the loss: the ids come back from
-// the standing checkpoints that mergeTier left alone, so a missing union here
-// only shows up several compactions later with nothing in the log.
-func TestTierMergeCarriesDeliveredIdsOntoTheMergedBlock(t *testing.T) {
+// the standing checkpoints the merge left alone, so a missing union here only
+// shows up several compactions later with nothing in the log.
+func TestMergeCarriesDeliveredIdsOntoTheMergedBlock(t *testing.T) {
 	c, closeServer := deliveredCompactor(t)
 	defer closeServer()
 	sess := &sessionstore.Session{ID: "merge-delivered"}
@@ -177,7 +177,7 @@ func TestTierMergeCarriesDeliveredIdsOntoTheMergedBlock(t *testing.T) {
 		oldCheckpoint("ancient work two", "id-style", "id-api"),
 		sessionstore.Message{Role: llm.RoleUser, Content: "recent task"},
 	)
-	c.mergeTier(context.Background(), sess, 1, Tier2Trigger)
+	c.mergeCheckpoints(context.Background(), sess, []int{0, 1}, 2)
 
 	var blocks []sessionstore.Message
 	for _, message := range sess.Messages {
@@ -188,8 +188,8 @@ func TestTierMergeCarriesDeliveredIdsOntoTheMergedBlock(t *testing.T) {
 	if len(blocks) != 1 {
 		t.Fatalf("checkpoints after the merge = %d, want 1 replacement block", len(blocks))
 	}
-	if got := tierOf(blocks[0].Compaction); got != 2 {
-		t.Errorf("merged block tier = %d, want 2", got)
+	if blocks[0].Compaction.Tier != 2 {
+		t.Errorf("merged block tier = %d, want 2", blocks[0].Compaction.Tier)
 	}
 	want := []string{"id-api", "id-style"}
 	got := blocks[0].Compaction.Delivered
@@ -209,18 +209,24 @@ func TestTierMergeCarriesDeliveredIdsOntoTheMergedBlock(t *testing.T) {
 	}
 }
 
-// A merge fires inside Compact, ahead of the fold, so the fold's Carry hook sees
+// A merge runs inside Compact, ahead of the fold, so the fold's Carry hook sees
 // the union rather than nothing. This is the composition that loses ids "a few
-// compactions later" when mergeTier forgets them: the merged block is the only
+// compactions later" when a merge forgets them: the merged block is the only
 // copy, the fold forwards its empty set, and every later fold inherits empty.
+// The roll-failure fallback is the path that merges and folds in one
+// compaction, so it is the composition tested here: the consolidation write
+// fails twice, the two oldest checkpoints merge, and the fold carries on.
 func TestDeliveredIdsSurviveAMergeAndTheFoldAfterIt(t *testing.T) {
-	c, closeServer := deliveredCompactor(t, validTestMemory(), validTestMemory())
+	bad := "Looks good, moving on."
+	c, closeServer := deliveredCompactor(t, bad, bad, validTestMemory(), validTestMemory())
 	defer closeServer()
 	c.Carry = func(_ *sessionstore.Session, previous []string) []string { return previous }
 	sess := &sessionstore.Session{ID: "merge-then-fold"}
 	sess.Messages = append(sess.Messages,
 		oldCheckpoint("ancient work one", "id-api"),
 		oldCheckpoint("ancient work two", "id-style"),
+		oldCheckpoint("chain three"),
+		oldCheckpoint("chain four"),
 	)
 	for i := 0; i < 10; i++ {
 		sess.Messages = append(sess.Messages, sessionstore.Message{

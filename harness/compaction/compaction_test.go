@@ -189,45 +189,27 @@ func TestFirstUserMessagePinSurvivesFold(t *testing.T) {
 	}
 }
 
-// Survival ticks promote checkpoints to old age: five compactions survived
-// flips young to old, which is what makes a block merge eligible.
-func TestTickSurvivorsPromotesAtFive(t *testing.T) {
-	messages := []sessionstore.Message{
-		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "old work"}},
-	}
-	for i := 0; i < 4; i++ {
-		tickSurvivors(messages)
-		if generationOf(messages[0].Compaction) != "young" {
-			t.Fatalf("promoted after %d ticks, want young until five", i+1)
-		}
-	}
-	tickSurvivors(messages)
-	if generationOf(messages[0].Compaction) != "old" {
-		t.Fatal("still young after five ticks; promotion never fired")
-	}
-	if messages[0].Compaction.Survived != 5 {
-		t.Fatalf("survived = %d, want 5", messages[0].Compaction.Survived)
-	}
-}
-
-// Tier distillation merges old tier-1 checkpoints into one tier-2 block while
-// a compaction is already running, and the fresh fold still lands at tier 1.
-func TestTierMergeDistillsOldTierOnes(t *testing.T) {
-	srv := newMemoryServer(t, validTestMemory(), validTestMemory())
+// A consolidation that cannot write its memory degrades instead of locking
+// the session out: the two oldest checkpoints merge into one validated block,
+// and the fold retries as a plain carry over the smaller chain.
+func TestRollFallbackMergesTheOldestPair(t *testing.T) {
+	bad := "Looks good, moving on."
+	srv := newMemoryServer(t, bad, bad, validTestMemory(), validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
-	old := func(memory string) sessionstore.Message {
+	standing := func(memory string) sessionstore.Message {
 		return sessionstore.Message{
 			Role:    llm.RoleSystem,
 			Content: "<conversation-checkpoint>",
 			Compaction: &sessionstore.CompactionInfo{
-				Memory: memory, Tier: 1, Generation: "old", Survived: 9,
+				Memory: memory, Tier: 1, Generation: "young",
 			},
 		}
 	}
-	sess := &sessionstore.Session{ID: "tier-test"}
-	sess.Messages = append(sess.Messages, old("ancient work one"), old("ancient work two"))
+	sess := &sessionstore.Session{ID: "roll-fallback"}
+	sess.Messages = append(sess.Messages,
+		standing("chain one"), standing("chain two"), standing("chain three"), standing("chain four"))
 	for i := 0; i < 10; i++ {
 		sess.Messages = append(sess.Messages, sessionstore.Message{
 			Role: llm.RoleUser, Content: fmt.Sprintf("msg-%02d task body", i),
@@ -237,25 +219,21 @@ func TestTierMergeDistillsOldTierOnes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	if !ok {
-		t.Fatal("nothing was folded")
+	if !ok || c.LastOutcome != FoldDone {
+		t.Fatalf("outcome = %s ok = %v, want a completed fold", c.LastOutcome, ok)
 	}
-	var tiers []int
+	blocks := 0
 	for _, message := range sess.Messages {
 		if message.Compaction == nil {
 			continue
 		}
-		tiers = append(tiers, tierOf(message.Compaction))
-		if strings.Contains(message.Compaction.Memory, "ancient work") {
-			t.Errorf("consumed old memory still on the wire: %q", message.Compaction.Memory)
+		blocks++
+		if strings.Contains(message.Compaction.Memory, "chain one") || strings.Contains(message.Compaction.Memory, "chain two") {
+			t.Errorf("a consumed checkpoint memory survived verbatim: %q", message.Compaction.Memory)
 		}
 	}
-	if len(tiers) != 2 || tiers[0] != 2 || tiers[1] != 1 {
-		t.Fatalf("checkpoint tiers = %v, want [2 1] (merged old block then fresh fold)", tiers)
-	}
-	// The merged tier-2 block must sit where the consumed blocks were: first.
-	if sess.Messages[0].Compaction == nil || tierOf(sess.Messages[0].Compaction) != 2 {
-		t.Error("merged tier-2 block is not at the consumed range position")
+	if blocks != 4 {
+		t.Fatalf("checkpoints = %d, want 4 (merged pair, two standings, fresh fold)", blocks)
 	}
 }
 
