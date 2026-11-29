@@ -22,8 +22,8 @@ package claudeauth
 
 import (
 	"bytes"
+	"ceraa/internal/oauthpkce"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -229,22 +229,22 @@ type Flow struct {
 // Phase reports where the attempt stands.
 func (f *Flow) Phase() string { return f.phase }
 
+// newPKCE draws the PKCE pair from the shared oauthpkce primitives, and
+// wraps any failure in the package's own typed error.
 func newPKCE() (verifier, challenge string, err error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	pair, err := oauthpkce.NewPair()
+	if err != nil {
 		return "", "", newError(CodeProtocol, "could not draw PKCE randomness")
 	}
-	verifier = base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(verifier))
-	return verifier, base64.RawURLEncoding.EncodeToString(sum[:]), nil
+	return pair.Verifier, pair.Challenge, nil
 }
 
 func newState() (string, error) {
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
+	state, err := oauthpkce.NewState()
+	if err != nil {
 		return "", newError(CodeProtocol, "could not draw login state")
 	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+	return state, nil
 }
 
 // Start builds a login attempt: PKCE pair, state nonce, and the browser
