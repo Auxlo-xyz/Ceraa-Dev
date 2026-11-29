@@ -17,6 +17,11 @@
   WhatsApp menu and the daemon host. `-tags nowhatsapp` is obsolete: pass only
   `-tags no_opencode_tls` for the size-capped build.
 
+**Builds need cgo and a C compiler** since the faze Go module was replaced by
+the cgo dlopen of `libfaze_cdylib.so` (2026-11-20): `CGO_ENABLED=0` no longer
+compiles the tree. Source `gcc-env.sh` (or the portable gcc in
+`/workspace/tools/gccroot`) first.
+
 **The full binary needs about 3 GB of RAM to link, and a plain `-s -w` build
 dies at that ceiling.** Three runs on 2026-11-09 were each killed at the cap;
 the culprit is the link step, which mmap's every object file's symbol graph.
@@ -24,14 +29,12 @@ the culprit is the link step, which mmap's every object file's symbol graph.
 GC-managed heap. The fix that works is to **strip DWARF at compile time**, so
 the linker never loads it:
 
-    GOMAXPROCS=1 GOGC=20 GOMEMLIMIT=1800MiB CGO_ENABLED=0 \
+    GOMAXPROCS=1 GOGC=20 GOMEMLIMIT=1800MiB CGO_ENABLED=1 \
     go build -p=1 -trimpath -buildvcs=false \
       -gcflags="all=-dwarf=false" -ldflags="-s -w" -o bin/ceraa .
 
-That completes in about 12 minutes and ships a ~45 MB binary as of the
-2026-11-15 vendor trims (67 MB before them). Removing
-`modernc.org/sqlite` from the tree (2026-11-09, faze-only whatsapp store)
-also shrank the graph. If a build is killed at the memory ceiling, reach for
+That completes in about 12 minutes and ships a ~18 MB binary as of the
+2026-11-29 audit cuts and WhatsApp removal (27 MB before them). If a build is killed at the memory ceiling, reach for
 this recipe first, not for a smaller package set.
 
 ## Source location
@@ -106,7 +109,7 @@ this recipe first, not for a smaller package set.
   symbols, every source path, the commit hash and the whole system prompt.
 - **Release build flags (the recipe v1.2.2 shipped with, 2026-11-15):**
 
-      GOMAXPROCS=1 GOGC=20 GOMEMLIMIT=1800MiB CGO_ENABLED=0 \
+      GOMAXPROCS=1 GOGC=20 GOMEMLIMIT=1800MiB CGO_ENABLED=1 \
       go build -p=1 -trimpath -buildvcs=false -mod=vendor \
         -gcflags="all=-dwarf=false" \
         -ldflags="-s -w -X ceraa/internal/build.Version=vX.Y.Z" \
