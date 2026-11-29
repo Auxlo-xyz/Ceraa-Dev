@@ -895,7 +895,24 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if forceFinalResponse {
 			requestToolChoice = "none"
 		}
-		baseMessages := r.messages(sess, toolDefs)
+		// The run's own prompts ride here, after everything the session
+		// projects, as per-request suffixes a cache breakpoint must never sit
+		// on. The compactor's live request stays tail-clean by design. They
+		// are refreshed and measured BEFORE assembly so their token weight
+		// comes off the assembly limit instead of pushing the finished
+		// request past the window.
+		r.refreshGoalTail()
+		if r.refreshDirectivesTail(sess) {
+			if err := r.store.Save(sess); err != nil {
+				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, fmt.Errorf("save directive ledger: %w", err)
+			}
+		}
+		promptTail := r.promptTailItems()
+		tailTokens := 0
+		if len(promptTail) > 0 {
+			tailTokens = llm.EstimateTokenBreakdownFor(promptTail, nil, false).Total()
+		}
+		baseMessages := r.messages(sess, toolDefs, tailTokens)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
 			// only the system prompt. Sending that
@@ -907,17 +924,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			runErr := fmt.Errorf("context window exhausted: the system prompt and tool catalogue leave no room for a conversation turn; start a new chat or fold this one")
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, runErr)
 		}
-		// The run's own prompts ride here, after everything the session
-		// projects, as per-request suffixes a cache breakpoint must never sit
-		// on. The compactor's live request stays tail-clean by design.
-		r.refreshGoalTail()
-		if r.refreshDirectivesTail(sess) {
-			if err := r.store.Save(sess); err != nil {
-				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, fmt.Errorf("save directive ledger: %w", err)
-			}
-		}
 		requestMessages := baseMessages
-		promptTail := r.promptTailItems()
 		if len(promptTail) > 0 {
 			requestMessages = append(append([]llm.Item(nil), baseMessages...), promptTail...)
 		}
@@ -1475,7 +1482,7 @@ func (r *Runner) uniqueToolCallIDs(calls []llm.StreamedToolCall, sess *sessionst
 	return calls
 }
 
-func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm.Item {
+func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef, tailTokens int) []llm.Item {
 	r.freezeSessionImages(sess)
 	history := *sess
 	if len(history.Messages) > 0 && history.Messages[0].Role == llm.RoleSystem && history.Messages[0].Compaction == nil {
@@ -1493,9 +1500,14 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 	// the window, where a request that fits by estimate is refused by the
 	// provider for exceeding it. TestAssemblyTrimThresholdHoldsFivePercentBack
 	// pins the ratio so the simplification cannot pass quietly.
-	limit := budget - r.cfg.MaxOutputTokens - llm.EstimateToolDefinitionTokens(tools)
+	// tailTokens is the run's own per-request suffix (goal block, run
+	// nudges, directive ledger) that rides AFTER the assembled history. It
+	// comes off the limit here rather than being appended past it, so near
+	// a full window the trim pays for the tail instead of the provider
+	// seeing the request overflow.
+	limit := budget - r.cfg.MaxOutputTokens - llm.EstimateToolDefinitionTokens(tools) - tailTokens
 	if limit <= 0 {
-		limit = budget - r.cfg.MaxOutputTokens
+		limit = budget - r.cfg.MaxOutputTokens - tailTokens
 	}
 	if limit <= 0 {
 		// The model window is smaller than our own reserve. Budget whatever is
@@ -1557,7 +1569,7 @@ func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	// turn, and the compactor bumps the count itself when it appends its
 	// instruction.
 	return llm.StreamRequest{
-		Messages:           r.messages(sess, tools),
+		Messages:           r.messages(sess, tools, 0),
 		Tools:              tools,
 		PromptCacheKey:     sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID),
 		SystemCacheSeam:    r.systemCacheSeam(),
