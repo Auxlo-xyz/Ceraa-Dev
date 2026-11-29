@@ -62,7 +62,7 @@ func IsImperative(text string) bool {
 }
 
 func isImperative(text string) bool {
-	folded := strings.ToLower(text)
+	folded := strings.ToLower(TrimRecallBlock(text))
 	trimmed := strings.TrimSpace(folded)
 	for _, prefix := range imperativePrefixes {
 		if strings.HasPrefix(trimmed, prefix) {
@@ -70,6 +70,21 @@ func isImperative(text string) bool {
 		}
 		if strings.Contains(trimmed, ", "+prefix) {
 			return true
+		}
+	}
+	// Standing rules arrive as bullets and numbered lines as often as prose,
+	// and it is the marker, not the rule, that defeats a prefix match: "-
+	// always push after tests" starts with a dash. Each line is judged on
+	// its own with the list markers stripped.
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimLeft(strings.TrimSpace(line), "-*\u2022\u00b7)0123456789. \t")
+		if line == "" {
+			continue
+		}
+		for _, prefix := range imperativePrefixes {
+			if strings.HasPrefix(line, prefix) {
+				return true
+			}
 		}
 	}
 	return false
