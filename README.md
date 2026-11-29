@@ -12,7 +12,7 @@ From a release binary (recommended):
 curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
 ```
 
-This picks your platform, verifies the checksum, and installs `ceraa` alongside its two companion CLIs, `ocellus` for browsing and `anomis` for the security set. Then:
+This picks your platform, verifies the checksums, and installs `ceraa` alongside its three companions: `ocellus` for browsing, `anomis` for the security set, and `libfaze_cdylib.so`, the storage library `ceraa` loads from its own directory at startup. Companions and the storage library ship linux/amd64 only; on other platforms the installer skips them with a note. Then:
 
 ```bash
 ceraa setup     # Telegram bot token, then provider/model in Telegram onboarding
@@ -20,14 +20,14 @@ ceraa doctor    # configuration, provider, Telegram, workspace, storage
 ceraa start     # run the Telegram bridge
 ```
 
-Or build from source (Go 1.27):
+Or build from source. You need Go 1.27, a C compiler with `CGO_ENABLED=1` (the storage layer is a cgo dlopen of `libfaze_cdylib.so`), and a glibc-based Linux: the binary and the library are both glibc-dynamic and no musl/Alpine build ships yet. `libfaze_cdylib.so` must sit beside the binary; `CERAA_FAZE_SO` overrides the path. On a memory-limited box, follow the low-memory build recipe in `AGENTS.md` before linking: a plain link can die at the 3 GB linker ceiling.
 
 ```bash
-go build -o bin/ceraa .
+CGO_ENABLED=1 go build -o bin/ceraa .
 ./bin/ceraa setup
 ```
 
-`ceraa update` moves an installed copy to a newer release. Releases live at
+`ceraa update` moves an installed copy to a newer release and re-fetches the storage library alongside it. Releases live at
 `https://gitlab.com/auxloxyz/ceraa/-/releases` with SHA256SUMS beside every
 binary.
 
@@ -40,11 +40,11 @@ binary.
 - **Telegram bridge:** long polling, strict user/chat allowlist, inline keyboards, callback controls, a persistent Menu button, and a Mini App served on loopback.
 - **Adaptive workflows:** approval-based skill proposals, evaluation baselines, and durable scheduled jobs.
 - **Cost visibility:** provider usage is tracked by input, output, cached input, cache writes, reasoning, and total tokens. OpenRouter pricing is refreshed daily and stale prices are never used silently.
-- **Providers:** OpenAI-compatible APIs, with no automatic provider or model default; choose a provider during Telegram onboarding.
+- **Providers:** OpenAI-compatible APIs, with no automatic provider or model default; choose a provider during Telegram onboarding. Subscription logins for Hermes and Codex (ChatGPT) activate with no API key through device-flow logins.
 
 ## Quick start
 ```bash
-go build -o bin/ceraa .
+CGO_ENABLED=1 go build -o bin/ceraa .
 ./bin/ceraa setup
 ./bin/ceraa doctor
 ./bin/ceraa start
@@ -138,6 +138,7 @@ Environment variables override `ceraa.json` and `~/.config/ceraa/config.json`.
 | `CERAA_SESSION_FILE` | `sessions` | Session JSON directory |
 | `CERAA_WORKSPACE_ROOT` | `<installation-root>/workspace` | Root containing selectable Telegram projects; Docker uses `/data/ceraa/workspace` |
 | `CERAA_TOOL_OUTPUT_DIR` | OS temporary directory | Directory for saved large tool outputs |
+| `CERAA_FAZE_SO` | none | Path to `libfaze_cdylib.so`; defaults to the executable's directory, then the normal loader search path |
 | `CERAA_MAX_TOOL_RESULT_CHARS` | `12000` | Model-visible tool result limit |
 | `CERAA_SKILL_FILE` | `~/.config/ceraa/skills` | Versioned skills and proposals |
 | `CERAA_EVALUATION_FILE` | `~/.config/ceraa/evaluations.json` | Run metrics and cost baseline |
@@ -182,7 +183,9 @@ The bot shows buttons for:
 
 - **OpenRouter**
 - **Poolside**
-- **Custom Provider**
+- **Hermes subscription**
+- **Codex (ChatGPT)**
+- **Custom provider**
 - **Lock bot to this account**
 
 If the buttons do not appear, send:
@@ -547,6 +550,11 @@ The runner persists the system/setup prefix, conversation, assistant tool calls,
 | `harness/permission` | Human approval and remembered tool permissions |
 | `harness/primitives` | Bounded shell, file, and glob primitives |
 | `internal/telegram` | Long polling, inline menus, callbacks, scheduler execution, and notifications |
+| `internal/fazeffi` | Encrypted document and key-value storage through the `libfaze_cdylib.so` FFI |
+| `internal/provision` | Companion CLI and storage-library healing beside the binary |
+| `internal/selfupdate` | In-place upgrade that fetches the matching binary and library |
+| `internal/oauthdevice` | Shared device-flow login state machine for subscription providers |
+| `internal/modelrefresh` | Live model-list fetchers per provider |
 
 ## Tool behavior
 
