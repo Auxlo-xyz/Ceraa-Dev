@@ -2785,23 +2785,228 @@ var deepseekStartLoginFlow = func(ctx context.Context, callbackBase, loginSource
 // exists. Reachable only from an explicit request, for the reason
 // startMinimaxLogin's comment gives: silently re-activating on "sign in
 // again" would make re-authentication unreachable.
-func startDeepSeekLogin(token string, chatID int64) {
-	activeAtStart := defaultState.provider()
-	flow, err := deepseekStartLoginFlow(context.Background(), deepseekCallbackBase, "desktop")
+// The three paste-back subscription providers (DeepSeek, Gemini, Claude)
+// share one activation shape and one login-start shape. The specs below
+// carry what differs: the profile each provider writes, the model it
+// reuses, the notify target a test can swap, and the login instructions.
+// The named wrappers keep their old signatures so call sites and tests
+// read exactly as before.
+
+// subscriptionActivation activates a subscription provider: pick the model
+// the account serves, guard it, save the profile, switch the provider.
+type subscriptionActivation struct {
+	providerID string
+	label      string
+	modelFor   func() string
+	profile    func(model string) config.ProviderProfile
+	notify     func(token string, chatID int64, text string, kb map[string]any)
+}
+
+func (a subscriptionActivation) activate(token string, chatID int64) {
+	model, err := guardModel(a.providerID, a.modelFor())
 	if err != nil {
-		deepseekNotify(token, chatID, "Failed to start DeepSeek login: "+err.Error(), nil)
+		logger.Warn(a.label + " activate: " + err.Error())
+		a.notify(token, chatID, a.label+" activation failed: "+err.Error(), nil)
 		return
 	}
-	trackDeepSeekFlow(chatID, deepseekFlowOwner{
-		flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart}, flow: flow,
-	})
-	pendingProvider.Store(chatID, providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
-	deepseekNotify(token, chatID,
-		"Sign in to DeepSeek to use it. Open the link, approve, then paste the code from the browser address bar back here — or type cancel.\n\n"+
-			"🔐 DeepSeek Account Login\n\n1. Open: "+flow.AuthorizeURL+"\n2. Approve, then copy the <code>code</code> value from the address bar\n3. Paste it here and it activates by itself",
-		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Open Authorization URL", "url": flow.AuthorizeURL}},
-		}})
+	if err := defaultState.setProviderProfile(a.providerID, a.profile(model)); err != nil {
+		logger.Warn(a.providerID + " activate: profile save failed: " + err.Error())
+		a.notify(token, chatID, a.label+" profile save failed: "+err.Error(), nil)
+		return
+	}
+	if err := defaultState.setProvider(a.providerID); err != nil {
+		logger.Warn(a.providerID + " activate: provider set failed: " + err.Error())
+		a.notify(token, chatID, a.label+" provider activation failed: "+err.Error(), nil)
+		return
+	}
+	logger.Info(a.providerID + " activate: provider=" + defaultState.provider() + " model=" + model)
+	a.notify(token, chatID, "✅ "+a.label+" provider activated with model "+model+". Send a task to use it.", nil)
+}
+
+// activateQuiet is the activation without the announcement, for the login
+// path that must switch the provider while the account is still being
+// verified. The caller owns the wording that follows.
+func (a subscriptionActivation) activateQuiet() (string, error) {
+	model, err := guardModel(a.providerID, a.modelFor())
+	if err != nil {
+		logger.Warn(a.label + " activate: " + err.Error())
+		return "", fmt.Errorf("activation failed: %w", err)
+	}
+	if err := defaultState.setProviderProfile(a.providerID, a.profile(model)); err != nil {
+		logger.Warn(a.providerID + " activate: profile save failed: " + err.Error())
+		return "", fmt.Errorf("profile save failed: %w", err)
+	}
+	if err := defaultState.setProvider(a.providerID); err != nil {
+		logger.Warn(a.providerID + " activate: provider set failed: " + err.Error())
+		return "", fmt.Errorf("provider activation failed: %w", err)
+	}
+	logger.Info(a.providerID + " activate: provider=" + defaultState.provider() + " model=" + model)
+	return model, nil
+}
+
+// pasteBackStart begins a browser login whose operator pastes a code back.
+type pasteBackStart struct {
+	providerID string
+	label      string
+	// draftID is what lands in pendingProvider: the subscription marker
+	// the code-stage dispatch matches on.
+	draftID string
+	notify  func(token string, chatID int64, text string, kb map[string]any)
+	start   func() (flow any, authorizeURL string, err error)
+	track   func(chatID int64, activeAtStart string, flow any)
+	// instructions builds the paste-back message around the authorize URL.
+	instructions func(authorizeURL string) string
+}
+
+func (s pasteBackStart) begin(token string, chatID int64) {
+	activeAtStart := defaultState.provider()
+	flow, url, err := s.start()
+	if err != nil {
+		s.notify(token, chatID, "Failed to start "+s.label+" login: "+err.Error(), nil)
+		return
+	}
+	s.track(chatID, activeAtStart, flow)
+	pendingProvider.Store(chatID, providerDraft{ID: s.draftID, Stage: "code"})
+	s.notify(token, chatID, s.instructions(url), map[string]any{"inline_keyboard": [][]map[string]string{
+		{{"text": "Open Authorization URL", "url": url}},
+	}})
+}
+
+var deepseekActivation = subscriptionActivation{
+	providerID: "deepseek",
+	label:      "DeepSeek",
+	modelFor:   deepseekModelForAccount,
+	profile: func(model string) config.ProviderProfile {
+		// The profile URL is for display: the call sites resolve the
+		// credential per run and use their own base URL, which is the
+		// same host.
+		return config.ProviderProfile{
+			URL:             llm.DeepSeekBaseURL,
+			Model:           model,
+			MaxOutputTokens: 8192,
+			Subscription:    llm.DeepSeekSubscription,
+		}
+	},
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		deepseekNotify(token, chatID, text, kb)
+	},
+}
+
+var geminiActivation = subscriptionActivation{
+	providerID: "gemini",
+	label:      "Gemini",
+	modelFor:   geminiModelForAccount,
+	profile: func(model string) config.ProviderProfile {
+		return config.ProviderProfile{
+			URL:             llm.CodeAssistBaseURL,
+			Model:           model,
+			MaxOutputTokens: 8192,
+			Subscription:    llm.GeminiSubscription,
+		}
+	},
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		geminiNotify(token, chatID, text, kb)
+	},
+}
+
+var claudeActivation = subscriptionActivation{
+	providerID: "claude",
+	label:      "Claude",
+	modelFor:   claudeModelForAccount,
+	profile: func(model string) config.ProviderProfile {
+		return config.ProviderProfile{
+			URL:             llm.ClaudeBaseURL,
+			Model:           model,
+			MaxOutputTokens: 8192,
+			PromptCacheMode: "explicit",
+			Subscription:    llm.ClaudeSubscription,
+		}
+	},
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		claudeNotify(token, chatID, text, kb)
+	},
+}
+
+var deepseekLogin = pasteBackStart{
+	providerID: "deepseek",
+	label:      "Deepseek",
+	draftID:    llm.DeepSeekSubscription,
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		deepseekNotify(token, chatID, text, kb)
+	},
+	start: func() (any, string, error) {
+		flow, err := deepseekStartLoginFlow(context.Background(), deepseekCallbackBase, "desktop")
+		if err != nil {
+			return nil, "", err
+		}
+		return flow, flow.AuthorizeURL, nil
+	},
+	track: func(chatID int64, activeAtStart string, f any) {
+		trackDeepSeekFlow(chatID, deepseekFlowOwner{
+			flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart},
+			flow:      f.(*deepseekauth.Flow),
+		})
+	},
+	instructions: func(url string) string {
+		return "Sign in to DeepSeek to use it. Open the link, approve, then paste the code from the browser address bar back here — or type cancel.\n\n" +
+			"🔐 DeepSeek Account Login\n\n1. Open: " + url + "\n2. Approve, then copy the <code>code</code> value from the address bar\n3. Paste it here and it activates by itself"
+	},
+}
+
+var geminiLogin = pasteBackStart{
+	providerID: "gemini",
+	label:      "Gemini",
+	draftID:    llm.GeminiSubscription,
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		geminiNotify(token, chatID, text, kb)
+	},
+	start: func() (any, string, error) {
+		flow, err := geminiauth.Start()
+		if err != nil {
+			return nil, "", err
+		}
+		return flow, flow.AuthorizeURL, nil
+	},
+	track: func(chatID int64, activeAtStart string, f any) {
+		trackGeminiFlow(chatID, geminiFlowOwner{
+			flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart},
+			flow:      f.(*geminiauth.Flow),
+		})
+	},
+	instructions: func(url string) string {
+		return "Sign in to Google to use Gemini Code Assist. Open the link, approve, then paste the callback URL from the browser address bar back here — or type cancel. Even the browser's \"unable to connect\" page carries the code in its address.\n\n" +
+			"🔐 Gemini Account Login\n\n1. Open: " + url + "\n2. Approve, then copy the whole address bar URL\n3. Paste it here and it activates by itself"
+	},
+}
+
+var claudeLogin = pasteBackStart{
+	providerID: "claude",
+	label:      "Claude",
+	draftID:    llm.ClaudeSubscription,
+	notify: func(token string, chatID int64, text string, kb map[string]any) {
+		claudeNotify(token, chatID, text, kb)
+	},
+	start: func() (any, string, error) {
+		flow, err := claudeStartLoginFlow()
+		if err != nil {
+			return nil, "", err
+		}
+		return flow, flow.AuthorizeURL, nil
+	},
+	track: func(chatID int64, activeAtStart string, f any) {
+		trackClaudeFlow(chatID, claudeFlowOwner{
+			flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart},
+			flow:      f.(*claudeauth.Flow),
+		})
+	},
+	instructions: func(url string) string {
+		return "Sign in to Claude to use it. Open the link, approve with your Pro/Max account, then paste the code back here — or type cancel.\n\n" +
+			"🔐 Claude Account Login\n\n1. Open: " + url + "\n2. Approve, then copy the code shown (it may look like <code>code#state</code>)\n3. Paste it here and it activates by itself"
+	},
+}
+
+func startDeepSeekLogin(token string, chatID int64) {
+	deepseekLogin.begin(token, chatID)
 }
 
 // activateDeepSeekProvider saves the DeepSeek profile and makes it active.
@@ -2825,32 +3030,7 @@ func deepseekModelForAccount() string {
 }
 
 func activateDeepSeekProvider(token string, chatID int64) {
-	model, err := guardModel("deepseek", deepseekModelForAccount())
-	if err != nil {
-		logger.Warn("DeepSeek activate: " + err.Error())
-		deepseekNotify(token, chatID, "DeepSeek activation failed: "+err.Error(), nil)
-		return
-	}
-	// The profile URL is for display: the call sites resolve the credential
-	// per run and use their own base URL, which is the same host.
-	profile := config.ProviderProfile{
-		URL:             llm.DeepSeekBaseURL,
-		Model:           model,
-		MaxOutputTokens: 8192,
-		Subscription:    llm.DeepSeekSubscription,
-	}
-	if err := defaultState.setProviderProfile("deepseek", profile); err != nil {
-		logger.Warn("deepseek activate: profile save failed: " + err.Error())
-		deepseekNotify(token, chatID, "DeepSeek profile save failed: "+err.Error(), nil)
-		return
-	}
-	if err := defaultState.setProvider("deepseek"); err != nil {
-		logger.Warn("deepseek activate: provider set failed: " + err.Error())
-		deepseekNotify(token, chatID, "DeepSeek provider activation failed: "+err.Error(), nil)
-		return
-	}
-	logger.Info("deepseek activate: provider=" + defaultState.provider() + " model=" + model)
-	deepseekNotify(token, chatID, "✅ DeepSeek provider activated with model "+model+". Send a task to use it.", nil)
+	deepseekActivation.activate(token, chatID)
 }
 
 // selectGeminiProvider is the Gemini entry point, mirroring the other
@@ -2881,22 +3061,7 @@ var geminiEntryPoint = func(token string, chatID int64) {
 // code stage exchanges it. Reachable from provider:gemini when signed out and
 // from the explicit "Sign in again" route.
 func startGeminiLogin(token string, chatID int64) {
-	activeAtStart := defaultState.provider()
-	flow, err := geminiauth.Start()
-	if err != nil {
-		geminiNotify(token, chatID, "Failed to start Gemini login: "+err.Error(), nil)
-		return
-	}
-	trackGeminiFlow(chatID, geminiFlowOwner{
-		flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart}, flow: flow,
-	})
-	pendingProvider.Store(chatID, providerDraft{ID: llm.GeminiSubscription, Stage: "code"})
-	geminiNotify(token, chatID,
-		"Sign in to Google to use Gemini Code Assist. Open the link, approve, then paste the callback URL from the browser address bar back here — or type cancel. Even the browser's \"unable to connect\" page carries the code in its address.\n\n"+
-			"🔐 Gemini Account Login\n\n1. Open: "+flow.AuthorizeURL+"\n2. Approve, then copy the whole address bar URL\n3. Paste it here and it activates by itself",
-		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Open Authorization URL", "url": flow.AuthorizeURL}},
-		}})
+	geminiLogin.begin(token, chatID)
 }
 
 // geminiModelForAccount picks the model to activate.
@@ -2927,27 +3092,7 @@ func activateGeminiProvider(token string, chatID int64) {
 // the provider must be active for the next task, but "activated, send a task"
 // would be a promise the account cannot keep yet.
 func activateGeminiProviderQuiet() (string, error) {
-	model, err := guardModel("gemini", geminiModelForAccount())
-	if err != nil {
-		logger.Warn("Gemini activate: " + err.Error())
-		return "", fmt.Errorf("activation failed: %w", err)
-	}
-	profile := config.ProviderProfile{
-		URL:             llm.CodeAssistBaseURL,
-		Model:           model,
-		MaxOutputTokens: 8192,
-		Subscription:    llm.GeminiSubscription,
-	}
-	if err := defaultState.setProviderProfile("gemini", profile); err != nil {
-		logger.Warn("gemini activate: profile save failed: " + err.Error())
-		return "", fmt.Errorf("profile save failed: %w", err)
-	}
-	if err := defaultState.setProvider("gemini"); err != nil {
-		logger.Warn("gemini activate: provider set failed: " + err.Error())
-		return "", fmt.Errorf("provider activation failed: %w", err)
-	}
-	logger.Info("gemini activate: provider=" + defaultState.provider() + " model=" + model)
-	return model, nil
+	return geminiActivation.activateQuiet()
 }
 
 // geminiFlowOwner records which chat started a login and what it wanted.
@@ -3275,22 +3420,7 @@ var claudeStartLoginFlow = func() (*claudeauth.Flow, error) {
 // exists. Reachable only from an explicit request: silently re-activating
 // on "sign in again" would make re-authentication unreachable.
 func startClaudeLogin(token string, chatID int64) {
-	activeAtStart := defaultState.provider()
-	flow, err := claudeStartLoginFlow()
-	if err != nil {
-		claudeNotify(token, chatID, "Failed to start Claude login: "+err.Error(), nil)
-		return
-	}
-	trackClaudeFlow(chatID, claudeFlowOwner{
-		flowOwner: flowOwner{chatID: chatID, activate: true, activeAtStart: activeAtStart}, flow: flow,
-	})
-	pendingProvider.Store(chatID, providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
-	claudeNotify(token, chatID,
-		"Sign in to Claude to use it. Open the link, approve with your Pro/Max account, then paste the code back here — or type cancel.\n\n"+
-			"🔐 Claude Account Login\n\n1. Open: "+flow.AuthorizeURL+"\n2. Approve, then copy the code shown (it may look like <code>code#state</code>)\n3. Paste it here and it activates by itself",
-		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Open Authorization URL", "url": flow.AuthorizeURL}},
-		}})
+	claudeLogin.begin(token, chatID)
 }
 
 // claudeModelForAccount picks the model to activate.
@@ -3309,31 +3439,7 @@ func claudeModelForAccount() string {
 }
 
 func activateClaudeProvider(token string, chatID int64) {
-	model, err := guardModel("claude", claudeModelForAccount())
-	if err != nil {
-		logger.Warn("Claude activate: " + err.Error())
-		claudeNotify(token, chatID, "Claude activation failed: "+err.Error(), nil)
-		return
-	}
-	profile := config.ProviderProfile{
-		URL:             llm.ClaudeBaseURL,
-		Model:           model,
-		MaxOutputTokens: 8192,
-		PromptCacheMode: "explicit",
-		Subscription:    llm.ClaudeSubscription,
-	}
-	if err := defaultState.setProviderProfile("claude", profile); err != nil {
-		logger.Warn("claude activate: profile save failed: " + err.Error())
-		claudeNotify(token, chatID, "Claude profile save failed: "+err.Error(), nil)
-		return
-	}
-	if err := defaultState.setProvider("claude"); err != nil {
-		logger.Warn("claude activate: provider set failed: " + err.Error())
-		claudeNotify(token, chatID, "Claude provider activation failed: "+err.Error(), nil)
-		return
-	}
-	logger.Info("claude activate: provider=" + defaultState.provider() + " model=" + model)
-	claudeNotify(token, chatID, "✅ Claude provider activated with model "+model+". Send a task to use it.", nil)
+	claudeActivation.activate(token, chatID)
 }
 
 // handleClaudeCodeStage serves the Claude paste-back: the text is an
