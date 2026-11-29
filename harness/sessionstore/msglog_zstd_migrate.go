@@ -17,9 +17,11 @@ var (
 	zstdDec     *zstd.Decoder
 )
 
-// zstdDecode reads the legacy zstd form, passing raw payloads through
-// untouched. Decoder only: the encoder side of klauspost/zstd is gone,
-// so the persistent encoder heap died with it.
+// zstdDecode decodes a legacy zstd payload for the boot recompression
+// pass alone. The read path is gone (decodePayload refuses a frame), so
+// the decoder is constructed only when a store still holds zstd frames,
+// and this pass is the sole route those records have back to readable
+// gzip.
 func zstdDecode(b []byte) ([]byte, error) {
 	if !bytes.HasPrefix(b, zstdMagic) {
 		return b, nil

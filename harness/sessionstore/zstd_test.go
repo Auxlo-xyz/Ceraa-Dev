@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -85,5 +86,15 @@ func TestRecompressZstdRecords(t *testing.T) {
 	}
 	if n, err := newFazeStorage().RecompressZstdRecords(); err != nil || n != 0 {
 		t.Fatalf("second pass should be a no-op, got n=%d err=%v", n, err)
+	}
+}
+
+// TestDecodePayloadRefusesZstd: the read path is gone. A legacy frame
+// that somehow survives the boot pass is refused with a pointer to a
+// default build, never decoded in place.
+func TestDecodePayloadRefusesZstd(t *testing.T) {
+	_, err := decodePayload(zstdEncode([]byte(`{"content":"a legacy record"}`)))
+	if err == nil || !strings.Contains(err.Error(), "legacy zstd payload") {
+		t.Fatalf("want the zstd-refusal error, got %v", err)
 	}
 }
