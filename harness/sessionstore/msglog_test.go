@@ -1,3 +1,5 @@
+//go:build !no_opencode_tls
+
 package sessionstore
 
 import (
