@@ -1,6 +1,7 @@
 package compaction
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -111,4 +112,56 @@ func fullMemory(relevantBody string) string {
 		}
 	}
 	return b.String()
+}
+
+// A fold's Relevant Files grounding must not shrink to the last opKeep
+// operations. When pruneRunHistory drops the oldest ones, their recorded
+// paths merge into the session's persisted sets first, and
+// SessionRecordedFiles still reports files the store no longer holds.
+func TestRecordedFilesSurviveOperationPrune(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s"}
+	// opKeep is 50; 55 completed reads, the first five of which name a file
+	// only the dropped head will have.
+	for i := 0; i < 55; i++ {
+		path := "early.go"
+		if i >= 5 {
+			path = fmt.Sprintf("late%d.go", i)
+		}
+		sess.Operations = append(sess.Operations, fileOp("read", path, "completed"))
+	}
+	pruneRunHistory(sess)
+	if len(sess.Operations) != 50 {
+		t.Fatalf("operations = %d, want 50 after prune", len(sess.Operations))
+	}
+	reads, writes := SessionRecordedFiles(sess)
+	if len(reads) == 0 || reads[0] != "early.go" {
+		t.Errorf("reads = %v, want early.go kept after the prune", reads)
+	}
+	if len(writes) != 0 {
+		t.Errorf("writes = %v, want none", writes)
+	}
+	if len(sess.RecordedReads) == 0 {
+		t.Error("the dropped operations' paths were not merged into the session's sets")
+	}
+}
+
+// A recorded write from a pruned operation still counts as a write, not a
+// read: the sets are separate, and pruning must not blur them.
+func TestRecordedWritesSurviveOperationPrune(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s"}
+	for i := 0; i < 55; i++ {
+		path := "early-write.go"
+		if i >= 5 {
+			path = fmt.Sprintf("late%d.go", i)
+		}
+		sess.Operations = append(sess.Operations, fileOp("write", path, "completed"))
+	}
+	pruneRunHistory(sess)
+	reads, writes := SessionRecordedFiles(sess)
+	if len(writes) == 0 || writes[0] != "early-write.go" {
+		t.Errorf("writes = %v, want early-write.go kept after the prune", writes)
+	}
+	if len(reads) != 0 {
+		t.Errorf("reads = %v, want none", reads)
+	}
 }

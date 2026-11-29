@@ -1392,7 +1392,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// Recorded file operations ride the one rewrite this fold already pays
 	// for: appending them here costs no extra prefix shift, and every copy of
 	// the memory below carries the same facts.
-	reads, writes := RecordedFiles(sess.Operations)
+	reads, writes := SessionRecordedFiles(sess)
 	text = AppendRecorded(text, reads, writes)
 	// The memory is the only surviving account of this stretch, and without the
 	// discarded messages there is no way to check that account later. It is
@@ -1492,6 +1492,10 @@ func pruneRunHistory(sess *sessionstore.Session) {
 		sess.Runs = append([]sessionstore.Run(nil), sess.Runs[len(sess.Runs)-runKeep:]...)
 	}
 	if len(sess.Operations) > opKeep {
+		// The dropped head leaves with its recorded file paths merged into
+		// the session's persisted sets first, so the grounding a fold appends
+		// stays cumulative instead of shrinking to the kept tail's files.
+		mergeRecordedInto(sess, sess.Operations[:len(sess.Operations)-opKeep])
 		sess.Operations = append([]sessionstore.Operation(nil), sess.Operations[len(sess.Operations)-opKeep:]...)
 	}
 }
