@@ -1,4 +1,4 @@
-package whatsapp
+package whatsappcfg
 
 import (
 	"encoding/json"
@@ -106,6 +106,14 @@ func SaveAllowList(jids []string) error {
 // shows it verbatim, so the wording has to read as advice.
 var ErrNotAPhoneNumber = errors.New("that is not a phone number")
 
+// The digit bounds of a phone number as the E.164-ish JID strings carry
+// them: the shortest real national numbers (7 digits) through the longest
+// (15 digits, ITU E.164).
+const (
+	MaxPhoneDigits = 15
+	MinPhoneDigits = 7
+)
+
 // normalizeAllowEntry validates a typed number and returns its canonical
 // digits-only form. Formatting (a leading +, spaces, dashes, dots, parentheses)
 // is accepted and dropped; any other character is refused, so a JID, a group id
@@ -132,11 +140,11 @@ func normalizeAllowEntry(raw string) (string, error) {
 	if out[0] == '0' {
 		return "", fmt.Errorf("%w: drop the leading 0 and use the country code", ErrNotAPhoneNumber)
 	}
-	if len(out) < minPhoneDigits {
-		return "", fmt.Errorf("%w: expected at least %d digits, got %d", ErrNotAPhoneNumber, minPhoneDigits, len(out))
+	if len(out) < MinPhoneDigits {
+		return "", fmt.Errorf("%w: expected at least %d digits, got %d", ErrNotAPhoneNumber, MinPhoneDigits, len(out))
 	}
-	if len(out) > maxPhoneDigits {
-		return "", fmt.Errorf("%w: expected at most %d digits, got %d", ErrNotAPhoneNumber, maxPhoneDigits, len(out))
+	if len(out) > MaxPhoneDigits {
+		return "", fmt.Errorf("%w: expected at most %d digits, got %d", ErrNotAPhoneNumber, MaxPhoneDigits, len(out))
 	}
 	return out, nil
 }

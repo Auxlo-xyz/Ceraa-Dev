@@ -19,7 +19,7 @@ import (
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
-	"ceraa/internal/whatsapp"
+	"ceraa/internal/whatsappcfg"
 	"ceraa/internal/xaiauth"
 	"context"
 	"encoding/json"
@@ -1266,10 +1266,10 @@ func storedUserSecrets() []StoredSecret {
 // whatsAppHubLabel names the WhatsApp entry by state, so the hub answers
 // "is WhatsApp linked" without the user opening the menu.
 func whatsAppHubLabel() string {
-	if !whatsapp.LoadConfig().Enabled {
+	if !whatsappcfg.LoadConfig().Enabled {
 		return "WhatsApp · off"
 	}
-	if whatsapp.LoadStatus().Linked {
+	if whatsappcfg.LoadStatus().Linked {
 		return "WhatsApp · linked"
 	}
 	return "WhatsApp · not linked"
@@ -1284,8 +1284,8 @@ func WhatsAppMenu() map[string]any {
 	row := func(text, data string) map[string]string {
 		return map[string]string{"text": text, "callback_data": data}
 	}
-	enabled := whatsapp.LoadConfig().Enabled
-	status := whatsapp.LoadStatus()
+	enabled := whatsappcfg.LoadConfig().Enabled
+	status := whatsappcfg.LoadStatus()
 	var rows [][]map[string]string
 	switch {
 	case !enabled:
@@ -1330,8 +1330,8 @@ func WhatsAppMenu() map[string]any {
 // button; stored entries are removable. Showing them together with a remove
 // button would offer an action that silently does nothing.
 func whatsAppAllowRows(row func(text, data string) map[string]string) [][]map[string]string {
-	env := whatsapp.EnvAllowList()
-	stored := whatsapp.LoadAllowList()
+	env := whatsappcfg.EnvAllowList()
+	stored := whatsappcfg.LoadAllowList()
 	const limit = 8
 	var rows [][]map[string]string
 	for i, entry := range env {
