@@ -107,6 +107,11 @@ type RunnerConfig struct {
 	// picks the edit up, which is the same boundary the memory tail line uses
 	// and for the same reason.
 	InstructionRules func() instruction.Snapshot
+	// InstructionStale reports whether the file InstructionRules compiled from
+	// has changed since. A nil field keeps the once-per-run frozen snapshot;
+	// a set one recompiles on the next read after an edit, so a rules file
+	// touched mid-run is not invisible for the rest of the run.
+	InstructionStale func() bool
 	EvaluationStore  *evaluation.Store
 	Inbox            *inbox.Inbox
 	OperationPool    *operation.LocalManager
@@ -439,7 +444,7 @@ func New(cfg RunnerConfig, store *sessionstore.Store, reg *tool.Registry) *Runne
 		// substitutes this default when handed a nil matcher, so the runner passing
 		// nil would still work - but passing it explicitly keeps the dependency
 		// visible at the construction site rather than three files away.
-		r.instructions = newInstructionSource(cfg.InstructionRules, instructionMatcher)
+		r.instructions = newInstructionSource(cfg.InstructionRules, instructionMatcher, cfg.InstructionStale)
 	}
 	// Seed the budget from what is known without a network call, and push it into
 	// the compactor now. The run refines this from the catalog, but between
@@ -2660,31 +2665,26 @@ func formatToolTime(d time.Duration) string {
 // instructionNote renders the AGENTS.md rules that bear on the operation that
 // just finished, or "" when nothing applies.
 //
-// Marking comes after the render, and it makes no difference today: Select applies
-// the note ceiling itself, so Selection.Rules is already exactly the set that
-// Annotate renders and there is nothing to mark that was not sent. The order is
-// kept because it is the one that stays correct if that changes - if Select ever
-// hands back every matched rule and leaves the ceiling to Annotate, marking first
-// would retire rules the ceiling then dropped, and they would be delivered
-// nowhere in the session. It costs one statement to keep that from being a bug.
-//
-// TestARuleTheBudgetHeldIsStillDeliveredOnTheNextMatchingOperation is what holds
-// the invariant, from the outside rather than from the call order.
+// Marking comes after the render and uses the ids Annotate hands back: those
+// are the rules that reached the wire. Annotate's render-time budget trim can
+// pop trailing rules the selection still carried, and marking the selection
+// instead would retire rules the model never read - delivered nowhere for
+// the rest of the run. Withheld rules are not lost either: Annotate emits
+// their ids as references inside the note, so a rule the byte budget cut is
+// a rule the model was told exists and where to read.
 func (r *Runner) instructionNote(sess *sessionstore.Session, result operation.ResultEvent) string {
 	if r.instructions == nil {
 		return ""
 	}
 	ev := r.instructionTrigger(sess, result)
 	selection := r.instructions.Select(ev)
-	note := instruction.Annotate(ev, selection)
+	note, delivered := instruction.Annotate(ev, selection)
 	if note == "" {
 		return ""
 	}
-	ids := make([]instruction.ID, 0, len(selection.Rules))
-	for _, rule := range selection.Rules {
-		ids = append(ids, rule.ID)
+	if len(delivered) > 0 {
+		r.instructions.Seen().Mark(delivered...)
 	}
-	r.instructions.Seen().Mark(ids...)
 	return note
 }
 
