@@ -11,12 +11,11 @@
 
 ## Build memory: read before any full build
 
-- `-tags nowhatsapp` builds a size-capped binary without the WhatsApp bridge: the
-  bridge, its whatsmeow transport, libsignal and the protobuf tables drop out of
-  the link (~6 MB). The daemon stubs the WhatsApp host (menu replies say the
-  build has no WhatsApp); the hub menu's config/status/allow-list layer lives in
-  internal/whatsappcfg and stays in every build. Default `go build` (no tag)
-  is unchanged.
+- WhatsApp was removed from the tree entirely (2026-11-29, Trey's call: the
+  unofficial bridge is flaky and a ban risk). The bridge, its whatsmeow
+  transport, libsignal and the protobuf tables are gone, along with the hub's
+  WhatsApp menu and the daemon host. `-tags nowhatsapp` is obsolete: pass only
+  `-tags no_opencode_tls` for the size-capped build.
 
 **The full binary needs about 3 GB of RAM to link, and a plain `-s -w` build
 dies at that ceiling.** Three runs on 2026-11-09 were each killed at the cap;

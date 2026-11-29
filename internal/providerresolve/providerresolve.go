@@ -1,6 +1,6 @@
 // Package providerresolve is the one place a subscription provider profile
 // becomes a transport-ready llm.ProviderConfig. The CLI, the TUI, the Telegram
-// and WhatsApp bridges and the MiniApp preview all ask it the same question
+// and the MiniApp preview asks it the same question
 // and get the same answer, so the surfaces cannot drift apart about which
 // transport a provider rides on or which account a credential comes from.
 //
