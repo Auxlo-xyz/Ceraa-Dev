@@ -89,6 +89,11 @@ type Config struct {
 	// value is the standard flow.
 	Dialect Dialect
 
+	// PollIntervalOverride replaces the poll cadence entirely when set. It is a
+	// test seam: otherwise the grant's interval governs, floored at MinInterval,
+	// and nothing in production should set this.
+	PollIntervalOverride time.Duration
+
 	// DeviceRequestOverride mints the grant when a provider's device
 	// authorization cannot be expressed as a form-encoded request whose response
 	// carries the standard fields. OpenAI's Codex is the case in point: it takes a
@@ -163,6 +168,7 @@ func (e *PollError) IsPending() bool {
 // Flow is one in-flight login.
 type Flow struct {
 	mu              sync.RWMutex
+	finished        bool
 	ID              string
 	ProviderID      string
 	UserCode        string
@@ -178,8 +184,15 @@ type Flow struct {
 	HTTPClient      *http.Client
 }
 
+// setStatus records a transition. Once a flow has reached a terminal state it is
+// immutable: a cancel landing while a poll is mid-flight must not let the
+// arriving token overwrite "cancelled" with "successful".
 func (f *Flow) setStatus(status, message string) {
 	f.mu.Lock()
+	if f.finished {
+		f.mu.Unlock()
+		return
+	}
 	f.Status = status
 	f.Message = message
 	f.mu.Unlock()
@@ -269,11 +282,15 @@ func (m *Manager) Start(ctx context.Context) (*Flow, error) {
 	_ = ctx
 
 	interval := grant.Interval
-	if interval <= 0 {
-		interval = DefaultInterval
-	}
-	if interval < MinInterval {
-		interval = MinInterval
+	if m.config.PollIntervalOverride > 0 {
+		interval = m.config.PollIntervalOverride
+	} else {
+		if interval <= 0 {
+			interval = DefaultInterval
+		}
+		if interval < MinInterval {
+			interval = MinInterval
+		}
 	}
 	timeout := DefaultFlowTimeout
 	if !grant.ExpiresAt.IsZero() {
@@ -382,12 +399,21 @@ func (m *Manager) Cancel(flowID string) error {
 		return err
 	}
 	flow.cancel()
-	flow.setStatus(StatusCanceled, "Login cancelled")
 	m.finish(flow, StatusCanceled, "Login cancelled")
 	return nil
 }
 
 func (m *Manager) finish(flow *Flow, status, message string) {
+	flow.mu.Lock()
+	if flow.finished {
+		flow.mu.Unlock()
+		return
+	}
+	flow.finished = true
+	flow.Status = status
+	flow.Message = message
+	flow.mu.Unlock()
+
 	m.mu.Lock()
 	onComplete := m.onComplete
 	m.mu.Unlock()
