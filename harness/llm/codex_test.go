@@ -676,3 +676,50 @@ func TestCodexSendsResponsesBetaHeader(t *testing.T) {
 		t.Errorf("OpenAI-Beta = %q, want responses=experimental", got)
 	}
 }
+
+// The plan the model states alongside a tool call is part of the turn: the
+// Responses API has no way to attach prose to a function_call item, so it
+// rides in as its own assistant turn just before the call. Without it the
+// next request loses the stated intent right before the outputs arrive.
+func TestCodexToolCallCarriesItsPlan(t *testing.T) {
+	items := []Item{
+		{Kind: "tool_call", Text: "I will check the log first.", CallID: "c1", Name: "read", Args: `{}`},
+	}
+	input, _ := codexInput(items)
+	// codexInput also appends the synthetic function_call_output for the
+	// unanswered call.
+	if len(input) != 3 {
+		t.Fatalf("expected the plan turn, the call and its output, got %#v", input)
+	}
+	if input[0]["role"] != "assistant" {
+		t.Fatalf("the stated plan was dropped: %#v", input[0])
+	}
+	content := input[0]["content"].([]any)[0].(map[string]any)
+	if content["text"] != "I will check the log first." {
+		t.Fatalf("wrong plan text: %#v", content)
+	}
+	if input[1]["type"] != "function_call" {
+		t.Fatalf("plan and call out of order: %#v", input)
+	}
+}
+
+func TestCodexParallelToolCallsCarryTheirPlan(t *testing.T) {
+	items := []Item{
+		{Kind: "tool_calls", Text: "checking all three.", ToolCalls: []ToolCall{
+			{ID: "a", Name: "read", Args: `{}`},
+			{ID: "b", Name: "read", Args: `{}`},
+		}},
+	}
+	input, _ := codexInput(items)
+	if len(input) != 5 {
+		t.Fatalf("expected one assistant turn plus two calls and outputs, got %#v", input)
+	}
+	if input[0]["role"] != "assistant" || input[1]["type"] != "function_call" || input[2]["type"] != "function_call" {
+		t.Fatalf("order wrong: %#v", input)
+	}
+	// A silent call still emits no empty assistant turn.
+	quiet, _ := codexInput([]Item{{Kind: "tool_call", CallID: "c2", Name: "read", Args: `{}`}})
+	if len(quiet) != 2 || quiet[0]["type"] != "function_call" {
+		t.Fatalf("empty plan produced a stray turn: %#v", quiet)
+	}
+}

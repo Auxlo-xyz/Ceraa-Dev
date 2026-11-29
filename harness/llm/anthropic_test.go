@@ -1925,3 +1925,42 @@ func TestAnthropicCacheModePromotesAutoOnProper(t *testing.T) {
 		}
 	}
 }
+
+// The plan the model states alongside a tool call is part of the turn: the
+// parallel case carries it, but the single-call case used to emit thinking
+// plus tool_use alone, so every replayed turn lost its stated intent.
+func TestSingleToolCallCarriesItsPlan(t *testing.T) {
+	items := []Item{
+		{Kind: "tool_call", Text: "I will check the log first.", CallID: "c1", Name: "read", Args: `{}`},
+	}
+	messages := encodeAnthropicMessages(items)
+	// normalizeItemsForChat appends the synthetic unanswered-call result, so
+	// the assistant turn is messages[0].
+	if len(messages) != 2 {
+		t.Fatalf("expected the assistant turn plus the synthetic result, got %d", len(messages))
+	}
+	blocks := messages[0].Content
+	if len(blocks) != 2 {
+		t.Fatalf("expected a text block and a tool_use block, got %#v", blocks)
+	}
+	if blocks[0]["type"] != "text" || blocks[0]["text"] != "I will check the log first." {
+		t.Fatalf("the stated plan was dropped: %#v", blocks[0])
+	}
+	if blocks[1]["type"] != "tool_use" {
+		t.Fatalf("text and tool_use out of order: %#v", blocks)
+	}
+}
+
+// A thinking turn keeps thinking first, with the plan text between thinking
+// and the tool_use block: the endpoint requires thinking to open the message.
+func TestSingleToolCallKeepsThinkingFirst(t *testing.T) {
+	items := []Item{
+		{Kind: "tool_call", Text: "checking now", CallID: "c1", Name: "read", Args: `{}`,
+			ReasoningDetails: json.RawMessage(`[{"type":"thinking","thinking":"why not"}]`)},
+	}
+	messages := encodeAnthropicMessages(items)
+	blocks := messages[0].Content
+	if blocks[0]["type"] != "thinking" || blocks[1]["type"] != "text" || blocks[2]["type"] != "tool_use" {
+		t.Fatalf("block order wrong: %#v", blocks)
+	}
+}
