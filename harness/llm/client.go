@@ -936,7 +936,17 @@ func StripImageItems(items []Item, note string) []Item {
 	if noteAt < 0 {
 		return items
 	}
-	if out[noteAt].Text == "" {
+	// A tool result carries its body in Output, and every transport encodes
+	// Output alone for the tool role, so a note written to Text there is
+	// dropped on the wire and the model goes on calling read for images it
+	// can no longer see. Everything else keeps riding Text.
+	if out[noteAt].Role == RoleTool {
+		if out[noteAt].Output == "" {
+			out[noteAt].Output = note
+		} else {
+			out[noteAt].Output += "\n" + note
+		}
+	} else if out[noteAt].Text == "" {
 		out[noteAt].Text = note
 	} else {
 		out[noteAt].Text += "\n" + note
