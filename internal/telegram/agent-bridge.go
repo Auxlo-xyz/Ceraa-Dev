@@ -408,6 +408,11 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	compactor := newCompactor(cfg, providerID, sessionID)
 	resolveModel := providerModelResolver(providerConfig, sessionID)
 	compactor.ResolveModel = resolveModel
+	compactor.Learn = compaction.ChainLearn(compactor.Learn, internal.NoteLearner(internal.NoteLearnConfig{
+		Main:     modelConfig,
+		NotesDir: config.NotesDir(),
+		WorkDir:  projectRoot,
+	}))
 
 	reasoning := llm.ReasonLevel(effectiveReasoning(providerConfig, defaultState))
 	// Recorded because a provider may reject or ignore a level, and the only way

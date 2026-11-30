@@ -307,6 +307,7 @@ func checkStorage(cfg *config.Config) []doctorCheck {
 	checks := make([]doctorCheck, 0, 5)
 	checks = append(checks, checkDirectory("sessions", cfg.SessionFile))
 	checks = append(checks, checkDirectory("skills", "/workspace/ceraa/skills"))
+	checks = append(checks, checkDirectory("notes", config.NotesDir()))
 	checks = append(checks, checkParent("evaluation", cfg.EvaluationFile))
 	checks = append(checks, checkParent("scheduler", cfg.SchedulerFile))
 	return checks

@@ -80,6 +80,7 @@ type RunnerConfig struct {
 	// BudgetNotice is delivered to the model when the soft ceiling is crossed.
 	BudgetNotice        func(requests, soft int) string
 	GoalDir             string
+	NotesDir            string
 	ModelCatalogURL     string
 	ModelCatalogCache   string
 	ModelCatalogRefresh time.Duration
@@ -633,6 +634,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			if r.memory == nil {
 				r.memory = newMemoryMatcher()
 			}
+			r.memory.notesDir = r.notesDir()
 			// The related-memory note rides inside the user message rather
 			// than beside it as an ephemeral turn: persisted content replays
 			// byte-identical on every later request, while an ephemeral turn
@@ -1377,10 +1379,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						thrashErr = cmd + "\n" + thrashErr
 					}
 				}
-				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalCloseNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
+				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
+				r.recordGoalNotes(sess, result)
 				r.noteFileMutation(sess, result)
 				r.notifyToolDone(sess, result)
 			case <-ctx.Done():
@@ -2754,42 +2757,90 @@ func (r *Runner) instructionNote(sess *sessionstore.Session, result operation.Re
 	return note
 }
 
-// goalCloseNudge is the harness's own reminder on the one call that ends a goal.
-const goalCloseNudge = "<goal_complete>\n" +
-	"Goal closed as completed. Document the findings in a Markdown file before reporting: " +
-	"create a new .md in your workspace if there is none yet, otherwise append to an existing one. " +
-	"Keep it concise - the findings, not the process.\n" +
-	"</goal_complete>"
-
-// goalCloseNote asks for the findings to be written down while they are still in
-// context. Closing is the only moment that works: the run ends with an answer, and
-// anything not recorded there leaves with the transcript.
-//
-// It rides the model-facing result for the same reason instructionNote does -
-// persistResult ASSIGNS the bare tool output to the session record, so the file
-// keeps what the tool returned and a later reader does not have to know which
-// reminders the harness chose to fire at the time.
-//
-// Only the closing call fires it: a plan-only update carries an empty status, any
-// other status is not a completion, and a failed close closed nothing.
-func (r *Runner) goalCloseNote(sess *sessionstore.Session, result operation.ResultEvent) string {
-	if result.Status != operation.StatusCompleted {
-		return ""
+func (r *Runner) notesDir() string {
+	if strings.TrimSpace(r.cfg.NotesDir) != "" {
+		return strings.TrimSpace(r.cfg.NotesDir)
 	}
+	if dir := strings.TrimSpace(os.Getenv("CERAA_NOTES_DIR")); dir != "" {
+		return dir
+	}
+	return ""
+}
+
+// recordGoalNotes persists settled decisions and invariants from a completed
+// goal into the workspace's durable Markdown note without injecting prompts or
+// creating stray Markdown files inside user repositories.
+func (r *Runner) recordGoalNotes(sess *sessionstore.Session, result operation.ResultEvent) {
+	if result.Status != operation.StatusCompleted {
+		return
+	}
+	notesDir := r.notesDir()
+	if notesDir == "" {
+		return
+	}
+	closed := false
 	for _, op := range sess.Operations {
 		if op.ID != result.OpID {
 			continue
 		}
 		if op.SpecType != "update_goal" {
-			return ""
+			return
 		}
 		status, _ := op.SpecArgs["status"].(string)
-		if strings.TrimSpace(status) != string(goal.StatusCompleted) {
-			return ""
+		if strings.TrimSpace(status) == string(goal.StatusCompleted) {
+			closed = true
 		}
-		return goalCloseNudge
+		break
 	}
-	return ""
+	if !closed {
+		return
+	}
+	store, err := goal.New(r.cfg.GoalDir)
+	if err != nil {
+		return
+	}
+	current, exists, err := store.Load(goal.SessionKey(r.cfg.SessionID))
+	if err != nil || !exists || current.Status != goal.StatusCompleted {
+		return
+	}
+	if len(current.Decisions) == 0 && len(current.Invariants) == 0 {
+		return
+	}
+	var decisions []string
+	for _, d := range current.Decisions {
+		choice := strings.TrimSpace(d.Choice)
+		if choice == "" {
+			continue
+		}
+		entry := "**" + choice + "**"
+		if rejected := strings.TrimSpace(d.Rejected); rejected != "" {
+			entry += " (rejected: " + rejected + ")"
+		}
+		if why := strings.TrimSpace(d.Why); why != "" {
+			entry += ": " + why
+		}
+		decisions = append(decisions, entry)
+	}
+	for _, inv := range current.Invariants {
+		inv = strings.TrimSpace(inv)
+		if inv == "" {
+			continue
+		}
+		decisions = append(decisions, "Invariant: "+inv)
+	}
+	if len(decisions) == 0 {
+		return
+	}
+	slug := config.NoteSlug(r.cfg.WorkDir, r.cfg.SessionID)
+	if err := config.UpsertNote(notesDir, slug, config.NoteUpdate{
+		About:     current.Objective,
+		WorkDir:   config.NoteWorkDir(r.cfg.WorkDir),
+		Tags:      []string{"goal"},
+		UpdatedAt: time.Now(),
+		Decisions: decisions,
+	}); err != nil {
+		logger.Warn(fmt.Sprintf("goal note persist failed (%s): %v", slug, err))
+	}
 }
 
 // goalSetupAfter is the number of completed tool calls a run may make before
@@ -2853,7 +2904,7 @@ func liveGoalSummary(g goal.Goal) string {
 // A completed goal is a finished task, so a later multi-step task may replace it.
 //
 // Quiet on the goal tools themselves. A create that just succeeded shows up in
-// the store, and a close that just fired already carries goalCloseNudge; adding
+// the store, and completed closes persist settled notes silently; adding
 // this to either would tell the model to do what it just did.
 //
 // Like the other notes it rides the model-facing result and never the operation

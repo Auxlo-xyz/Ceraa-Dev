@@ -87,6 +87,12 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 		return resolver(ctx, provider)
 	}
 	compactor.ResolveModel = resolveModel
+	cwd, _ := os.Getwd()
+	compactor.Learn = compaction.ChainLearn(compactor.Learn, internal.NoteLearner(internal.NoteLearnConfig{
+		Main:     modelConfig,
+		NotesDir: config.NotesDir(),
+		WorkDir:  cwd,
+	}))
 	registry := tool.DefaultRegistryForUser(user)
 	attachSubagents(registry, cfg, user, provider, resolveModel, evaluationStore, store)
 	// The CLI has a provider too, so a media view works the same way there.
