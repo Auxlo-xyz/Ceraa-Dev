@@ -20,7 +20,7 @@ func compactorFor(window, maxOutput int) *Compactor {
 // a percentage at all: a 200k model compacted at 80% of its window and a 32k one
 // at 12%, neither of which was ever chosen.
 func TestCompactAtIsEightyFivePercentOfAnyGenerousWindow(t *testing.T) {
-	for _, window := range []int{200000, 512000, 1000000, 2000000} {
+	for _, window := range []int{400000, 512000, 1000000, 2000000} {
 		c := compactorFor(window, 8192)
 		want := window * 85 / 100
 		if got := c.compactAt(); got != want {
@@ -84,7 +84,7 @@ func TestCompactAtLeavesRoomForTheReply(t *testing.T) {
 // The end-to-end property: a session is compacted once the trigger is reached and
 // not before.
 func TestNeedsCompactionRespectsTheTrigger(t *testing.T) {
-	window := 200000
+	window := 512000
 	c := compactorFor(window, 8192)
 	at := c.compactAt()
 	// Derived rather than written out, so changing the default percentage does not
@@ -183,14 +183,14 @@ func sessionWithUsage(t *testing.T, tokens int) *sessionstore.Session {
 // new field on a struct that many callers construct literally, and a caller that
 // never heard of it has to get the previous behaviour.
 func TestCompactAtPercentUnsetKeepsTheDefault(t *testing.T) {
-	c := compactorFor(200000, 8192)
+	c := compactorFor(512000, 8192)
 	if got := c.Settings.CompactAtPercent; got != 0 {
 		t.Fatalf("DefaultSettings set CompactAtPercent to %d, want 0", got)
 	}
 	if got, want := c.compactAtPercent(), CompactAtWindowPercent; got != want {
 		t.Errorf("compactAtPercent = %d, want the default %d", got, want)
 	}
-	if got, want := c.compactAt(), 200000*CompactAtWindowPercent/100; got != want {
+	if got, want := c.compactAt(), 512000*CompactAtWindowPercent/100; got != want {
 		t.Errorf("compactAt = %d, want %d", got, want)
 	}
 }
@@ -198,13 +198,13 @@ func TestCompactAtPercentUnsetKeepsTheDefault(t *testing.T) {
 // Setting it moves the trigger, which is the whole point of the knob: fewer
 // rewrites of the front of the history, and those are what kill the cache.
 func TestCompactAtPercentOverrideMovesTheTrigger(t *testing.T) {
-	c := compactorFor(200000, 8192)
+	c := compactorFor(512000, 8192)
 	c.Settings.CompactAtPercent = 85
 	if got, want := c.compactAtPercent(), 85; got != want {
 		t.Errorf("compactAtPercent = %d, want %d", got, want)
 	}
-	if got, want := c.compactAt(), 200000*85/100; got != want {
-		t.Errorf("compactAt = %d, want %d at 85%% of 200k", got, want)
+	if got, want := c.compactAt(), 512000*85/100; got != want {
+		t.Errorf("compactAt = %d, want %d at 85%% of 512k", got, want)
 	}
 }
 
@@ -261,18 +261,19 @@ func TestReserveCoversAMemoryWithRoomToSpare(t *testing.T) {
 }
 
 // 85% is the setting worth trying and 90% is the ceiling, so the difference
-// between them is worth pinning: on a 200k window 85% leaves 30k of room and
-// 90% leaves exactly the 20k reserve with nothing spare.
+// between them is worth pinning: on a window whose 15% outruns the reserve,
+// 85% leaves that share of room while the ceiling leaves less.
 func TestClampLeavesLessSlackThanEightyFive(t *testing.T) {
-	c := compactorFor(200000, 8192)
+	const window = 400000
+	c := compactorFor(window, 8192)
 	c.Settings.CompactAtPercent = 85
-	roomAt85 := 200000 - c.compactAt()
+	roomAt85 := window - c.compactAt()
 	c.Settings.CompactAtPercent = 500
-	roomAtClamp := 200000 - c.compactAt()
+	roomAtClamp := window - c.compactAt()
 	if roomAt85 <= roomAtClamp {
 		t.Fatalf("85%% left %d and the clamp left %d; the clamp should be tighter", roomAt85, roomAtClamp)
 	}
-	if want := 30000; roomAt85 != want {
-		t.Errorf("85%% of 200k left %d, want %d", roomAt85, want)
+	if want := window * 15 / 100; roomAt85 != want {
+		t.Errorf("85%% of %d left %d, want %d", window, roomAt85, want)
 	}
 }
