@@ -299,7 +299,13 @@ func runInspectReads(b *strings.Builder, raw []any, workDir string) {
 			continue
 		}
 		if info.IsDir() {
-			b.WriteString("READ " + path + " (directory)\n" + listDirectory(path) + "\n")
+			tree, listErr := listDirectory(path)
+			if listErr != nil {
+				tree = "READ " + path + " (directory) failed: " + listErr.Error()
+			} else {
+				tree = "READ " + path + " (directory)\n" + tree
+			}
+			b.WriteString(tree + "\n")
 			continue
 		}
 		data, err := os.ReadFile(path)
