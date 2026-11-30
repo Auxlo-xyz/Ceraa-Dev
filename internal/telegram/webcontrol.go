@@ -940,8 +940,15 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 			agg = &endpointAggregate{models: map[string]bool{}}
 			endpoints[host] = agg
 		}
-		agg.input += run.Usage.InputTokens
-		agg.cached += run.Usage.CachedInputTokens
+		// The hit-rate aggregate counts trusted runs only, for the same reason
+		// the cache report does: a cumulative-total endpoint's figures outgrow
+		// the conversation and turn the dashboard's 203.1% into a plausible
+		// 100%. The run still counts toward agg.runs so the endpoint is not
+		// quietly erased; its tokens simply say nothing about cache behaviour.
+		if run.UsageTrust.Trusted {
+			agg.input += run.Usage.InputTokens
+			agg.cached += run.Usage.CachedInputTokens
+		}
 		agg.written += run.Usage.CacheWriteTokens
 		agg.runs++
 		if run.Cost.Known {

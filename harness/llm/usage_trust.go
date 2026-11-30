@@ -62,6 +62,21 @@ func ReconcileUsage(usage UsageInfo, local TokenBreakdown) UsageTrust {
 		return trust
 	}
 
+	// Cached tokens are a subset of the prompt we actually sent, so a cached
+	// figure far beyond that prompt cannot describe this request under any
+	// convention. The tolerance is the same 2x band as the agreement check,
+	// because the local prompt count is an estimate (len/4 undercounts, and
+	// split-reporting endpoints legitimately report the whole cached prefix).
+	// This is the check that catches the cumulative-total endpoint whose
+	// summed cache figure outgrew the conversation and read out as a
+	// healthy-looking 100% hit rate.
+	if localInput > 0 && usage.CachedInputTokens > 2*localInput {
+		trust.Trusted = false
+		trust.Note = fmt.Sprintf("provider reported %d cached tokens against a ~%d-token prompt, more than the prompt could hold; treating it as a running total, not this request",
+			usage.CachedInputTokens, localInput)
+		return trust
+	}
+
 	if withinAgreement(float64(usage.InputTokens)/float64(localInput)) ||
 		withinAgreement(float64(usage.InputTokens+usage.CachedInputTokens)/float64(localInput)) {
 		trust.Trusted = true

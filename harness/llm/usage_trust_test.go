@@ -83,3 +83,20 @@ func TestCacheReadRatioForWithholdsUntrustedFigures(t *testing.T) {
 		t.Errorf("CacheReadRatioFor on trusted usage = %v, want ~0.99", got)
 	}
 }
+
+// A cache figure far beyond the prompt we sent describes a running total,
+// not this request, even when the combined candidate sits inside the band:
+// the healthy-looking 100% hit rate the TODO logged on MiniMax.
+func TestReconcileUsageRejectsCachedLargerThanThePrompt(t *testing.T) {
+	// Split reporting tolerated: cached 1.4x the len/4 estimate stays trusted.
+	usage := UsageInfo{InputTokens: 184, CachedInputTokens: 21_000, OutputTokens: 5}
+	local := TokenBreakdown{Conversation: 15_000}
+	if trust := ReconcileUsage(usage, local); !trust.Trusted {
+		t.Fatalf("split reporting within estimate error was rejected: %s", trust.Note)
+	}
+	// Outgrown the conversation entirely: rejected loudly.
+	usage = UsageInfo{InputTokens: 184, CachedInputTokens: 50_000}
+	if trust := ReconcileUsage(usage, local); trust.Trusted {
+		t.Fatal("cached tokens larger than any possible prompt were trusted")
+	}
+}

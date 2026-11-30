@@ -93,7 +93,16 @@ func (a *runAccounting) Add(delta llm.UsageInfo, local llm.TokenBreakdown, raw *
 			local.System+local.Tools+local.User+local.Conversation+local.ToolOutput+local.Reasoning+local.Compaction+local.Other, local.System, local.Tools, local.Conversation, local.ToolOutput, local.Reasoning))
 	}
 	a.usage.Add(delta)
+	prev := a.trust
 	a.trust = llm.ReconcileUsage(a.usage, local)
+	// The latch: once the counts have been shown to describe something other
+	// than this request, a later request whose numbers coincidentally agree
+	// does not restore trust. Without it a cumulative-total endpoint can
+	// oscillate back inside the agreement band mid-run and the run is priced
+	// and reported as healthy after all.
+	if !prev.Trusted && a.trust.Trusted {
+		a.trust = prev
+	}
 	if !a.trust.Trusted {
 		return
 	}
