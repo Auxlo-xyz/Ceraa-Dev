@@ -68,14 +68,19 @@ func bashCommand(sess *sessionstore.Session, opID string) string {
 }
 
 // observe records one tool outcome and returns the note to attach to the
-// result the model reads next, or "" when nothing is wrong.
-func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool) string {
+// result the model reads next, or "" when nothing is wrong. The second return
+// says whether a breaker fired on THIS call: a thrash streak or an unverified
+// edit repeat tripped, which is when the runner rolls the workspace back to
+// the last boundary.
+func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool) (string, bool) {
 	var notes []string
+	tripped := false
 	if editedPath != "" {
 		t.edits[editedPath]++
 		if t.edits[editedPath] >= editRepeatLimit && !t.nudgedFile[editedPath] {
 			t.nudgedFile[editedPath] = true
 			notes = append(notes, fmt.Sprintf(editRepeatNudge, editedPath, t.edits[editedPath]))
+			tripped = true
 		}
 	}
 	if errText == "" {
@@ -89,7 +94,7 @@ func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool
 			t.edits = map[string]int{}
 			t.nudgedFile = map[string]bool{}
 		}
-		return strings.Join(notes, "\n")
+		return strings.Join(notes, "\n"), tripped
 	}
 	sig := sigFor(tool, errText)
 	if sig == t.lastSig {
@@ -100,11 +105,13 @@ func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool
 	if t.streak >= thrashLimit && t.nudgedSig != sig {
 		t.nudgedSig = sig
 		notes = append(notes, fmt.Sprintf(thrashNudge, t.streak, sig))
+		tripped = true
 	} else if expensive && t.streak >= expensiveThrashLimit && t.nudgedSig != sig {
 		t.nudgedSig = sig
 		notes = append(notes, fmt.Sprintf(expensiveThrashNudge, t.streak, sig))
+		tripped = true
 	}
-	return strings.Join(notes, "\n")
+	return strings.Join(notes, "\n"), tripped
 }
 
 const thrashNudge = "<pacing_breaker>\n" +
