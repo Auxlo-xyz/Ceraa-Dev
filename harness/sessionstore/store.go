@@ -255,6 +255,10 @@ type Directive struct {
 type Session struct {
 	ID               string           `json:"id"`
 	Title            string           `json:"title,omitempty"`
+	// Kind records what a session is when it is not a main chat: the task
+	// tool's child sessions carry their "explore"/"general" kind here, so a
+	// restarted process can resume a child it no longer holds in memory.
+	Kind             string           `json:"kind,omitempty"`
 	TitleSource      string           `json:"title_source,omitempty"`
 	TitleGeneratedAt time.Time        `json:"title_generated_at,omitempty"`
 	TitleAttempts    int              `json:"title_attempts,omitempty"`

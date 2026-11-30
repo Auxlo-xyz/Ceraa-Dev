@@ -3,6 +3,7 @@ package subagent
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -304,5 +305,39 @@ func TestChildBriefCarriesParentConstraints(t *testing.T) {
 	}
 	if got := childBrief("general", "carry on", "locked: no copying", false); got != "carry on" {
 		t.Fatalf("a resumed child must not re-read constraints, got %q", got)
+	}
+}
+
+// After a restart the in-memory registry is empty, but the child session
+// persists on disk with its kind recorded: a resume through a fresh factory
+// must reconstruct the entry instead of failing with "no subagent with that
+// id", and no other session may claim it.
+func TestSubagentForRecoversFromDiskAfterRestart(t *testing.T) {
+	store, err := sessionstore.New(filepath.Join(t.TempDir(), "sess"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &Factory{Store: store, ParentSession: "parent-1"}
+	_, id, err := f.NewSubagent("explore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, saved := store.Load(id); saved != nil {
+		t.Fatalf("child session did not persist: %v", saved)
+	}
+	revived := &Factory{Store: store, ParentSession: "parent-1"}
+	child, err := revived.SubagentFor(id)
+	if err != nil {
+		t.Fatalf("a restarted process could not resume its child: %v", err)
+	}
+	if agent, ok := child.(*childAgent); !ok || agent.kind != "explore" {
+		t.Fatalf("recovered child has the wrong kind: %#v", child)
+	}
+	other := &Factory{Store: store, ParentSession: "parent-2"}
+	if _, err := other.SubagentFor(id); err == nil {
+		t.Fatal("a different session claimed the child across the restart")
+	}
+	if _, err := revived.SubagentFor("parent-1-sub-explore-999"); err == nil {
+		t.Fatal("an unknown id resolved to something")
 	}
 }
