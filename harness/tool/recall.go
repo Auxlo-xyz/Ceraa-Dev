@@ -15,16 +15,16 @@ type RecallArchiveTool struct{}
 func (t *RecallArchiveTool) Name() string { return "recall" }
 
 func (t *RecallArchiveTool) Description() string {
-	return "Search archived pre-compaction history, or open one archived entry whole."
+	return "Search archived pre-compaction history, open one archived entry whole, or list a session's archived memories. A bare call opens the top match the related-memory block named."
 }
 func (t *RecallArchiveTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"regex":   map[string]any{"type": "string", "description": "Case-insensitive pattern to search memories and discarded messages."},
-			"entry":   map[string]any{"type": "integer", "minimum": 0, "description": "Open one archived entry whole instead of searching. Search results name the number."},
-			"session": map[string]any{"type": "string", "description": "Another session's archive, or \"all\" to list every archived session, or search them all with regex. Defaults to this run's session."},
-			"skip":      map[string]any{"type": "integer", "minimum": 0, "description": "Skip the first N hits, then show the next page. A full result names the skip value for the next page."},
+			"regex":      map[string]any{"type": "string", "description": "Case-insensitive pattern to search memories and discarded messages."},
+			"entry":      map[string]any{"type": "integer", "minimum": 0, "description": "Open one archived entry whole instead of searching. Search results name the number."},
+			"session":    map[string]any{"type": "string", "description": "Another session's archive, or \"all\" to list every archived session, or search them all with regex. A session with no regex or entry lists its memories. Defaults to this run's session."},
+			"skip":       map[string]any{"type": "integer", "minimum": 0, "description": "Skip the first N hits, then show the next page. A full result names the skip value for the next page."},
 			"before_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Only search entries with a seq lower than this. Zero means no bound."},
 			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "Only search entries with a seq higher than this. Zero means no bound."},
 			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}, "description": "Only hits from this speaker. Empty means all."},
@@ -52,8 +52,30 @@ func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, erro
 		entry = &n
 	}
 	session, _ := args["session"].(string)
-	if strings.TrimSpace(regex) == "" && entry == nil && strings.TrimSpace(session) != "all" {
-		return operation.Spec{}, fmt.Errorf("pass regex to search or entry to open")
+	session = strings.TrimSpace(session)
+	// A bare call rides the related-memory block: its top match is already
+	// named, so recall opens it directly instead of the model re-typing the
+	// session id and entry number from the block's text.
+	if strings.TrimSpace(regex) == "" && entry == nil && session == "" {
+		if sID, entryIndex, hasEntry, ok := compaction.RecallSuggestion(); ok {
+			session = sID
+			if hasEntry {
+				n := entryIndex
+				entry = &n
+			}
+		}
+	}
+	if strings.TrimSpace(regex) == "" && entry == nil {
+		if session == "" {
+			return operation.Spec{}, fmt.Errorf("pass regex to search, entry to open, or a session to list its memories")
+		}
+		// A session with no pattern and no entry lists that session's
+		// archived memories, one line each, newest first.
+		specArgs := map[string]any{"session": session}
+		if session != "all" {
+			specArgs["list"] = true
+		}
+		return operation.Spec{Type: "recall", Args: specArgs}, nil
 	}
 	// entry + session "all" only works as a search: opening entry N needs one
 	// archive to count entries in, but a regex names what to look for across
@@ -134,6 +156,9 @@ func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
 			return "", fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all archives with regex")
 		}
 		return compaction.ListArchives(dir)
+	}
+	if _, ok := spec.Args["list"]; ok {
+		return compaction.ListSessionMemories(dir, session)
 	}
 	if raw, ok := spec.Args["entry"]; ok && raw != nil {
 		var entry int

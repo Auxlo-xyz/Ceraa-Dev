@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"ceraa/harness/sessionstore"
@@ -480,4 +481,78 @@ func SearchAllArchives(dir, pattern string) (string, error) {
 		b.WriteString("Newest 20 hits shown; narrow the pattern for the rest.")
 	}
 	return strings.TrimSpace(b.String()), nil
+}
+
+// The recall suggestion carries the top memory of the most recent
+// related-memory block, so a bare recall call opens it instead of the model
+// re-deriving the session id and entry number from the block's text. Process
+// memory only: a restart drops it, and the next memory-bearing block rewrites
+// it.
+type recallSuggestion struct {
+	mu       sync.Mutex
+	session  string
+	entry    int
+	hasEntry bool
+	set      bool
+}
+
+var lastRecallSuggestion recallSuggestion
+
+// NoteRecallSuggestion records the block's top memory. hasEntry false means
+// the block named only a session, so a bare recall lists that session's
+// archived memories instead of opening an entry.
+func NoteRecallSuggestion(sessionID string, entryIndex int, hasEntry bool) {
+	lastRecallSuggestion.mu.Lock()
+	defer lastRecallSuggestion.mu.Unlock()
+	lastRecallSuggestion.session = sessionID
+	lastRecallSuggestion.entry = entryIndex
+	lastRecallSuggestion.hasEntry = hasEntry
+	lastRecallSuggestion.set = sessionID != ""
+}
+
+// RecallSuggestion reports the last block's top memory; ok is false when no
+// memory-bearing block has run.
+func RecallSuggestion() (sessionID string, entryIndex int, hasEntry, ok bool) {
+	lastRecallSuggestion.mu.Lock()
+	defer lastRecallSuggestion.mu.Unlock()
+	return lastRecallSuggestion.session, lastRecallSuggestion.entry, lastRecallSuggestion.hasEntry, lastRecallSuggestion.set
+}
+
+// ClearRecallSuggestion drops the suggestion.
+func ClearRecallSuggestion() {
+	lastRecallSuggestion.mu.Lock()
+	defer lastRecallSuggestion.mu.Unlock()
+	lastRecallSuggestion.set = false
+}
+
+// ListSessionMemories lists one session's archived memories, newest entry
+// first, one line each with the entry number recall opens whole. A session
+// named without a pattern and without an entry lands here, so the model gets
+// the session's shape in one call instead of a blind entry poke.
+func ListSessionMemories(dir, sessionID string) (string, error) {
+	archive, exists, err := ReadArchive(dir, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if !exists || len(archive.Entries) == 0 {
+		return "No compactions archived for this session." + archiveGuide(dir, sessionID), nil
+	}
+	var b strings.Builder
+	for i := len(archive.Entries) - 1; i >= 0; i-- {
+		e := archive.Entries[i]
+		fmt.Fprintf(&b, "entry %d (seq %d, %s): %s\n", i, e.Seq, e.At.Format(time.DateOnly), memoryHeadline(e.Memory))
+	}
+	return strings.TrimSpace(b.String()), nil
+}
+
+// memoryHeadline is the first readable line of an entry's memory, for a list.
+func memoryHeadline(memory string) string {
+	for _, line := range strings.Split(memory, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		return truncateRecallLine(line)
+	}
+	return "(no readable line)"
 }
