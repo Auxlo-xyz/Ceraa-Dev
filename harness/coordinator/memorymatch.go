@@ -32,24 +32,24 @@ type memoryMatcher struct {
 	mu      sync.Mutex
 	turn    int
 	seen    map[string]int
-	matchFn func(dir, query string) []config.MemoryMatch
+	matchFn func(dir string, q config.MemoryQuery) []config.MemoryMatch
 }
 
 func newMemoryMatcher() *memoryMatcher {
 	return &memoryMatcher{seen: map[string]int{}}
 }
 
-// blockFor scores the user's message and returns the related-memory block to
-// ride above it, or "" when nothing new fits. The turn counter advances on
-// every call, matched or not, so the cooldown measures real messages.
-func (m *memoryMatcher) blockFor(dir, user string) string {
+// blockFor scores the query and returns the related-memory block to ride
+// above the message, or "" when nothing new fits. The turn counter advances
+// on every call, matched or not, so the cooldown measures real messages.
+func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.turn++
 	if m.matchFn == nil {
 		m.matchFn = compaction.MatchMemories
 	}
-	matches := m.matchFn(dir, user)
+	matches := m.matchFn(dir, q)
 	if len(matches) == 0 {
 		return ""
 	}

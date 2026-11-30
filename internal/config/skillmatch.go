@@ -174,11 +174,11 @@ var skillSynonymClusters = [][]string{
 }
 
 // skillSynonymSiblings maps each cluster term to its siblings, flattened once.
-var skillSynonymSiblings = buildSynonymSiblings()
+var skillSynonymSiblings = buildSynonymSiblings(skillSynonymClusters)
 
-func buildSynonymSiblings() map[string]map[string]bool {
+func buildSynonymSiblings(clusters [][]string) map[string]map[string]bool {
 	out := map[string]map[string]bool{}
-	for _, cluster := range skillSynonymClusters {
+	for _, cluster := range clusters {
 		// Cluster terms are stored folded, the same way query tokens end up,
 		// so "landing" in a cluster meets a query's "landing" after both fold
 		// to the same stem.

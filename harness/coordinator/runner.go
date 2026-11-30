@@ -27,6 +27,7 @@ import (
 	"ceraa/harness/operator"
 	"ceraa/harness/question"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/config"
 
 	"ceraa/harness/tool"
 	"ceraa/internal/agentnote"
@@ -548,6 +549,29 @@ func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, 
 	return out, elapsed, err
 }
 
+// memoryContext is the session's own context, the secondary half of the
+// memory query: the session title, the active goal's objective, and the
+// working directory's base name. A short follow-up ("human check") then
+// carries the entities of the conversation it belongs to instead of
+// matching every unrelated session that shares its words.
+func (r *Runner) memoryContext(sess *sessionstore.Session) string {
+	parts := []string{}
+	if title := strings.TrimSpace(sess.Title); title != "" {
+		parts = append(parts, title)
+	}
+	if goalStore, err := goal.New(r.cfg.GoalDir); err == nil {
+		if current, exists, loadErr := goalStore.Load(goal.SessionKey(r.cfg.SessionID)); loadErr == nil && exists && current.Status == goal.StatusActive {
+			if objective := strings.TrimSpace(current.Objective); objective != "" {
+				parts = append(parts, objective)
+			}
+		}
+	}
+	if r.cfg.WorkDir != "" {
+		parts = append(parts, filepath.Base(r.cfg.WorkDir))
+	}
+	return strings.Join(parts, " ")
+}
+
 func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	if r.store == nil {
 		return Result{}, fmt.Errorf("session store is required")
@@ -615,7 +639,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// above the newest user message would vanish from the projection
 			// on the next run and die the provider's cached prefix from that
 			// point on. Same trap the once-per-run memory tail documents.
-			if block := r.memory.blockFor(r.store.Dir(), user); block != "" {
+			if block := r.memory.blockFor(r.store.Dir(), config.MemoryQuery{
+				Primary:        user,
+				Secondary:      r.memoryContext(sess),
+				CurrentSession: r.cfg.SessionID,
+			}); block != "" {
 				content = block + "\n\n" + user
 			}
 		}

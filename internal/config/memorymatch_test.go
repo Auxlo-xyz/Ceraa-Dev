@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestMemoryMatchRanksTheRightSummary(t *testing.T) {
 		memoryDoc("tg-c", 3, "Discussed the audiobook noise floor targets and the easy mode then aggressive mode detector order."),
 	}
 	ix := BuildMemoryIndex(docs)
-	matches := ix.Match("what did we decide about the streamleap cutover")
+	matches := ix.Match(MemoryQuery{Primary: "what did we decide about the streamleap cutover"})
 	if len(matches) == 0 {
 		t.Fatal("expected a match")
 	}
@@ -30,7 +31,7 @@ func TestMemoryMatchStaysSilentWhenNothingFits(t *testing.T) {
 	ix := BuildMemoryIndex([]MemoryDoc{
 		memoryDoc("tg-a", 1, "Rebuilt the bot after the sandbox recycle: watchdog restart and pid checks."),
 	})
-	if got := ix.Match("what is the weather tomorrow"); len(got) != 0 {
+	if got := ix.Match(MemoryQuery{Primary: "what is the weather tomorrow"}); len(got) != 0 {
 		t.Fatalf("expected silence, got %d matches", len(got))
 	}
 }
@@ -39,8 +40,72 @@ func TestMemoryMatchSingleSharedTermIsNotAMemory(t *testing.T) {
 	ix := BuildMemoryIndex([]MemoryDoc{
 		memoryDoc("tg-a", 1, "The kern deploy plan and its build steps."),
 	})
-	if got := ix.Match("kern"); len(got) != 0 {
-		t.Fatalf("a single shared word must not surface a memory, got %d", len(got))
+	if got := ix.Match(MemoryQuery{Primary: "kern"}); len(got) != 0 {
+		t.Fatalf("a single shared word in a tiny corpus must not surface a memory, got %d", len(got))
+	}
+}
+
+func TestMemoryMatchSingleRareTermSurfaces(t *testing.T) {
+	docs := []MemoryDoc{}
+	for i := 0; i < 12; i++ {
+		docs = append(docs, memoryDoc(fmt.Sprintf("s%d", i), i, "routine filler about deploys and builds and checks and notes"))
+	}
+	docs = append(docs, memoryDoc("tg-rare", 99, "zorb pipeline audit notes and routine filler"))
+	ix := BuildMemoryIndex(docs)
+	got := ix.Match(MemoryQuery{Primary: "zorb"})
+	if len(got) == 0 || got[0].Doc.SessionID != "tg-rare" {
+		t.Fatalf("a lone rare identifier must surface its memory: %+v", got)
+	}
+}
+
+func TestMemoryMatchSingleSynonymHitStaysGated(t *testing.T) {
+	docs := []MemoryDoc{}
+	for i := 0; i < 12; i++ {
+		docs = append(docs, memoryDoc(fmt.Sprintf("s%d", i), i, "routine filler about deploys and builds and checks and notes"))
+	}
+	// The only hit the corpus offers for "check" is a synonym at the
+	// reduced sibling weight; a lone soft hit is never a memory.
+	docs = append(docs, memoryDoc("tg-audit", 99, "an audit of the retention policy"))
+	ix := BuildMemoryIndex(docs)
+	if got := ix.Match(MemoryQuery{Primary: "check"}); len(got) != 0 {
+		t.Fatalf("a lone synonym hit must stay silent: %+v", got)
+	}
+}
+
+func TestMemoryMatchFillerVerbsAreStopwords(t *testing.T) {
+	if toks := tokenizeText("try do just now run"); len(toks) != 0 {
+		t.Fatalf("filler prompt verbs must be stopwords, got %v", toks)
+	}
+}
+
+func TestMemoryMatchFollowUpRidesContext(t *testing.T) {
+	docs := []MemoryDoc{
+		memoryDoc("tg-a", 1, "Master BONJ 2 audio mastering session: loudness targets and the mastering chain order."),
+		memoryDoc("tg-b", 2, "A storage layer retention policy discussion."),
+	}
+	for i := 0; i < 10; i++ {
+		docs = append(docs, memoryDoc(fmt.Sprintf("f%d", i), i, "routine notes about deploys builds and notes"))
+	}
+	ix := BuildMemoryIndex(docs)
+	if got := ix.Match(MemoryQuery{Primary: "human check"}); len(got) != 0 {
+		t.Fatalf("the bare follow-up must stay silent: %+v", got)
+	}
+	got := ix.Match(MemoryQuery{Primary: "human check", Secondary: "Master BONJ 2 audio", CurrentSession: "tg-a"})
+	if len(got) == 0 || got[0].Doc.SessionID != "tg-a" {
+		t.Fatalf("session context must carry the short follow-up: %+v", got)
+	}
+}
+
+func TestMemoryMatchDiscardedFieldCountsLower(t *testing.T) {
+	docs := []MemoryDoc{
+		memoryDoc("tg-a", 1, "Planned the og3.6 streamleap cutover."),
+		memoryDoc("tg-b", 2, "Routine notes about deploys and builds."),
+	}
+	docs[1].Discarded = "user asked about the streamleap cutover files"
+	ix := BuildMemoryIndex(docs)
+	got := ix.Match(MemoryQuery{Primary: "streamleap cutover"})
+	if len(got) != 2 || got[0].Doc.SessionID != "tg-a" {
+		t.Fatalf("the memory field must outrank the discarded extract: %+v", got)
 	}
 }
 
@@ -52,18 +117,64 @@ func TestMemoryMatchCapsTheList(t *testing.T) {
 		memoryDoc("tg-d", 4, "deploy release steps for the docs tier with extra words delta"),
 	}
 	ix := BuildMemoryIndex(docs)
-	got := ix.Match("deploy release walkthrough")
+	got := ix.Match(MemoryQuery{Primary: "deploy release walkthrough"})
 	if len(got) != maxMemoryMatches {
 		t.Fatalf("expected %d matches, got %d", maxMemoryMatches, len(got))
 	}
 }
 
+func TestMemoryMatchCapsPerSession(t *testing.T) {
+	docs := []MemoryDoc{
+		memoryDoc("tg-a", 1, "deploy release steps for the web tier with extra words alpha"),
+		memoryDoc("tg-a", 2, "deploy release steps for the cli tier with extra words beta"),
+		memoryDoc("tg-a", 3, "deploy release steps for the bot tier with extra words gamma"),
+		memoryDoc("tg-b", 4, "deploy release steps for the docs tier with extra words delta"),
+	}
+	ix := BuildMemoryIndex(docs)
+	got := ix.Match(MemoryQuery{Primary: "deploy release walkthrough"})
+	if len(got) != maxMemoryMatches {
+		t.Fatalf("expected %d matches, got %d", maxMemoryMatches, len(got))
+	}
+	per := map[string]int{}
+	for _, m := range got {
+		per[m.Doc.SessionID]++
+	}
+	if per["tg-a"] != 2 || per["tg-b"] != 1 {
+		t.Fatalf("one session must not take every slot: %+v", per)
+	}
+}
+
+func TestMemoryMatchPrefersRecentAndSameSession(t *testing.T) {
+	old := MemoryDoc{SessionID: "s-old", Seq: 1, At: time.Now().Add(-60 * 24 * time.Hour), Memory: "deploy release steps for the web tier alpha"}
+	recent := MemoryDoc{SessionID: "s-cur", Seq: 1, At: time.Now().Add(-time.Hour), Memory: "deploy release steps for the web tier beta"}
+	ix := BuildMemoryIndex([]MemoryDoc{old, recent})
+	got := ix.Match(MemoryQuery{Primary: "deploy release steps", CurrentSession: "s-cur"})
+	if len(got) != 2 {
+		t.Fatalf("expected both matches, got %+v", got)
+	}
+	if got[0].Doc.SessionID != "s-cur" {
+		t.Fatalf("the recent same-session memory must outrank the stale one: %+v", got)
+	}
+}
+
+func TestMemoryTopicPicksTheScoringLine(t *testing.T) {
+	doc := MemoryDoc{Memory: "## Objective\nSummarize the main goal and current task.\n\n## Progress\nFinished the streamleap cutover and archived the old provider config.\n\n## Decisions\nFallback ordering stays manual."}
+	weights := map[string]float64{"streamleap": 1.0, "cutover": 1.0}
+	if got := memoryTopic(doc, weights); !strings.Contains(got, "streamleap cutover") {
+		t.Fatalf("topic missed the scoring line: %q", got)
+	}
+	// No scoring terms at all falls back past the objective boilerplate.
+	if got := memoryTopic(doc, map[string]float64{}); got != "Finished the streamleap cutover and archived the old provider config." {
+		t.Fatalf("fallback missed ## Progress: %q", got)
+	}
+}
+
 func TestMemoryTopicTruncatesAndSkipsHeadings(t *testing.T) {
 	long := strings.Repeat("streamleap cutover planning notes ", 10)
-	if got := memoryTopic("# Header\n" + long); !strings.HasSuffix(got, "...") || len([]rune(got)) > memoryTopicMax+3 {
+	if got := memoryTopic(MemoryDoc{Memory: "# Header\n" + long}, nil); !strings.HasSuffix(got, "...") || len([]rune(got)) > memoryTopicMax+3 {
 		t.Fatalf("topic not truncated: %q", got)
 	}
-	if got := memoryTopic("first line\nsecond line"); got != "first line" {
+	if got := memoryTopic(MemoryDoc{Memory: "first line\nsecond line"}, nil); got != "first line" {
 		t.Fatalf("wrong topic line: %q", got)
 	}
 }
