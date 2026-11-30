@@ -508,6 +508,226 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"path": body.Path, "written": true})
 }
 
+// DiffHunk is one contiguous run of changes between a file's saved text and
+// the editor's buffer. Starts are 1-based line numbers on their own side;
+// OldLines and NewLines are the hunk's lines in order, counts their length.
+// Tightly grouped changes keep the shared lines between them inside the hunk
+// as context, so a hunk's old lines are always contiguous in the base. A
+// client can therefore rebuild the full merged text from the base plus
+// whichever hunks it chose to keep: walk the base lines, and at each hunk
+// emit the hunk's lines (the new ones when the hunk is kept, the old ones
+// when it is rejected) and skip the hunk's old lines.
+type DiffHunk struct {
+	OldStart int      `json:"old_start"`
+	OldCount int      `json:"old_count"`
+	NewStart int      `json:"new_start"`
+	NewCount int      `json:"new_count"`
+	OldLines []string `json:"old_lines"`
+	NewLines []string `json:"new_lines"`
+}
+
+const (
+	diffEqual   = 0
+	diffDelete  = 1
+	diffAdd     = 2
+	// Two runs of changes separated by at most this many shared lines stay
+	// one hunk, so a tight cluster reads as one edit instead of three.
+	hunkGapLines = 3
+	// The dynamic-programming budget over the changed middle. A middle wider
+	// than this falls back to one replace hunk rather than an LCS whose table
+	// would outgrow the request it serves.
+	diffLCSLimit = 600
+)
+
+// fileDiff computes the review hunks between a file's saved text and the
+// editor's buffer. Splitting on "\n" keeps a trailing "" on both sides
+// symmetrically, so the line indices match the page's split and the client's
+// merge reconstruction stays exact.
+func fileDiff(base, work string) []DiffHunk {
+	oldLines := strings.Split(base, "\n")
+	newLines := strings.Split(work, "\n")
+	// Shared head and tail are trimmed before the LCS runs, so an edit far
+	// into a long file never pays a table over the whole file.
+	lo := 0
+	for lo < len(oldLines) && lo < len(newLines) && oldLines[lo] == newLines[lo] {
+		lo++
+	}
+	hi := 0
+	for hi < len(oldLines)-lo && hi < len(newLines)-lo && oldLines[len(oldLines)-1-hi] == newLines[len(newLines)-1-hi] {
+		hi++
+	}
+	om := oldLines[lo : len(oldLines)-hi]
+	nm := newLines[lo : len(newLines)-hi]
+	if len(om) == 0 && len(nm) == 0 {
+		return nil
+	}
+	var ops []int
+	if len(om) > diffLCSLimit || len(nm) > diffLCSLimit {
+		// One replace hunk: every middle line deleted, every replacement
+		// added. Coarse, but honest about what changed and cheap.
+		for range om {
+			ops = append(ops, diffDelete)
+		}
+		for range nm {
+			ops = append(ops, diffAdd)
+		}
+	} else {
+		m, n := len(om), len(nm)
+		table := make([][]int, m+1)
+		for i := range table {
+			table[i] = make([]int, n+1)
+		}
+		for i := m - 1; i >= 0; i-- {
+			for j := n - 1; j >= 0; j-- {
+				switch {
+				case om[i] == nm[j]:
+					table[i][j] = table[i+1][j+1] + 1
+				case table[i+1][j] >= table[i][j+1]:
+					table[i][j] = table[i+1][j]
+				default:
+					table[i][j] = table[i][j+1]
+				}
+			}
+		}
+		i, j := 0, 0
+		for i < m && j < n {
+			switch {
+			case om[i] == nm[j]:
+				ops = append(ops, diffEqual)
+				i++
+				j++
+			case table[i+1][j] >= table[i][j+1]:
+				ops = append(ops, diffDelete)
+				i++
+			default:
+				ops = append(ops, diffAdd)
+				j++
+			}
+		}
+		for ; i < m; i++ {
+			ops = append(ops, diffDelete)
+		}
+		for ; j < n; j++ {
+			ops = append(ops, diffAdd)
+		}
+	}
+	var hunks []DiffHunk
+	var cur *DiffHunk
+	finish := func() {
+		if cur != nil {
+			cur.OldCount = len(cur.OldLines)
+			cur.NewCount = len(cur.NewLines)
+			hunks = append(hunks, *cur)
+			cur = nil
+		}
+	}
+	gap := 0
+	oi, ni := 0, 0
+	for _, op := range ops {
+		switch op {
+		case diffEqual:
+			oi++
+			ni++
+			gap++
+		case diffDelete:
+			if cur == nil {
+				cur = &DiffHunk{OldStart: lo + oi + 1, NewStart: lo + ni + 1}
+			} else if gap > hunkGapLines {
+				finish()
+				cur = &DiffHunk{OldStart: lo + oi + 1, NewStart: lo + ni + 1}
+			} else if gap > 0 {
+				appendGapContext(cur, om, nm, oi, ni, gap)
+			}
+			cur.OldLines = append(cur.OldLines, om[oi])
+			oi++
+			gap = 0
+		case diffAdd:
+			if cur == nil {
+				cur = &DiffHunk{OldStart: lo + oi + 1, NewStart: lo + ni + 1}
+			} else if gap > hunkGapLines {
+				finish()
+				cur = &DiffHunk{OldStart: lo + oi + 1, NewStart: lo + ni + 1}
+			} else if gap > 0 {
+				appendGapContext(cur, om, nm, oi, ni, gap)
+			}
+			cur.NewLines = append(cur.NewLines, nm[ni])
+			ni++
+			gap = 0
+		}
+	}
+	finish()
+	return hunks
+}
+
+// appendGapContext folds the shared lines between two tightly grouped
+// changes into an open hunk, on both sides, so the hunk's old lines stay
+// contiguous in the base and the client's merge stays a simple walk.
+func appendGapContext(cur *DiffHunk, om, nm []string, oi, ni, gap int) {
+	for k := gap; k > 0; k-- {
+		cur.OldLines = append(cur.OldLines, om[oi-k])
+		cur.NewLines = append(cur.NewLines, nm[ni-k])
+	}
+}
+
+// handleFileDiff answers the editor's review panel: the hunks between the
+// file as saved and the buffer as edited, computed here so the page only
+// renders. The base comes from the same ReadFile wiring the reader uses, so
+// the review sees exactly what a save would overwrite.
+func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.ReadFile == nil {
+		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	if body.Path == "" {
+		http.Error(w, "no path named", http.StatusBadRequest)
+		return
+	}
+	base, err := s.cfg.ReadFile(body.Path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if base == body.Content {
+		writeJSON(w, map[string]any{"path": body.Path, "base": base, "hunks": []DiffHunk{}})
+		return
+	}
+	writeJSON(w, map[string]any{"path": body.Path, "base": base, "hunks": fileDiff(base, body.Content)})
+}
+
+// handleFileSuggest answers the editor's completion strip. The wiring owns
+// the model call; here a nil function answers 503 like the other injected
+// concerns and an error passes through as a 400, so the page can treat
+// completions as best-effort without the surface pretending to have one.
+func (s *Server) handleFileSuggest(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Suggest == nil {
+		http.Error(w, "completions are not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Path   string `json:"path"`
+		Before string `json:"before"`
+		After  string `json:"after"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	suggestion, err := s.cfg.Suggest(body.Path, body.Before, body.After)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"suggestion": suggestion})
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Status == nil {
 		http.Error(w, "status is not exposed on this surface", http.StatusServiceUnavailable)

@@ -173,6 +173,12 @@ type Config struct {
 	// It is the dashboard's only route into the workspace, and the wiring
 	// applies the same confinement the file browser lists under.
 	WriteFile     func(rel string, content string) error
+	// Suggest predicts the next few lines at the editor's caret. It receives
+	// the file's path, the text before the caret and the text after it, and
+	// returns the code to insert. The model call lives with the wiring, so
+	// the page server never reaches a provider. Nil answers 503 like the
+	// other injected concerns.
+	Suggest func(path, before, after string) (string, error)
 	Status        func() (map[string]any, error)
 	Snapshots     func() ([]SnapshotEntry, error)
 	Todos         func(sessionID string) ([]TodoEntry, error)
@@ -276,6 +282,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/files", s.handleFiles)
 	mux.HandleFunc("GET /api/files/read", s.handleFileRead)
 	mux.HandleFunc("POST /api/files/write", s.handleFileWrite)
+	mux.HandleFunc("POST /api/files/diff", s.handleFileDiff)
+	mux.HandleFunc("POST /api/files/suggest", s.handleFileSuggest)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("GET /api/todos", s.handleTodos)
