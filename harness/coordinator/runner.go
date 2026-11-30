@@ -1777,7 +1777,7 @@ func (r *Runner) workspaceContext() string {
 Commands and file paths run in %s.
 - A relative path resolves against that directory. Prefer relative paths.
 - Do not invent absolute paths, and do not assume files live under your home directory.
-- To find something, list the directory before reading, rather than guessing a path.
+- To find something, read a directory: it returns a one-level tree of subdirs, files and recent docs. Do not fall back to bash find or ls.
 </workspace>`, workdir)
 }
 

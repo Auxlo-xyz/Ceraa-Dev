@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -477,7 +478,13 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			p = operationPath(p, workDir)
 			info, statErr := os.Stat(p)
 			if statErr == nil && info.IsDir() {
-				result.Output = listDirectory(p)
+				out, listErr := listDirectory(p)
+				if listErr != nil {
+					result.Error = listErr.Error()
+					result.Status = StatusFailed
+					break
+				}
+				result.Output = out
 				result.Status = StatusCompleted
 				break
 			}
@@ -965,23 +972,125 @@ func runTodoWrite(args map[string]any) (string, error) {
 	return goal.Render(todos), nil
 }
 
-func listDirectory(path string) string {
+// listDirectory renders a directory read as a compact one-level tree instead
+// of a flat name list.
+//
+// The old shape printed every entry in order and said nothing about them, so a
+// directory read answered "what is here" with a wall of names and taught the
+// model nothing it did not already need a second find or ls to learn; on a
+// repo root that second call walked .git/objects. The tree answers in one
+// turn what a directory read is actually for: which subdirs exist, which
+// files exist and which of them were touched lately.
+//
+// .git and node_modules are hidden by default. An object store and a package
+// tree are noise in every listing they appear in, and hiding them by default
+// is what keeps a repo-root read from inviting the find that drowns in them.
+func listDirectory(path string) (string, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return ""
+		return "", err
+	}
+	var dirs, files []os.DirEntry
+	for _, e := range entries {
+		switch e.Name() {
+		case ".git", "node_modules":
+			continue
+		}
+		if e.IsDir() {
+			dirs = append(dirs, e)
+		} else {
+			files = append(files, e)
+		}
 	}
 	var b strings.Builder
-	for i, entry := range entries {
-		if i > 0 {
-			b.WriteByte('\n')
+	fmt.Fprintf(&b, "Directory %s, one level (.git and node_modules hidden):\n", path)
+	if len(dirs) > 0 {
+		names := make([]string, 0, len(dirs))
+		for _, d := range dirs {
+			names = append(names, d.Name()+"/")
 		}
-		name := entry.Name()
-		if entry.IsDir() {
-			name += "/"
-		}
-		b.WriteString(name)
+		fmt.Fprintf(&b, "\ndirs (%d): %s\nread a subdirectory to descend another level\n", len(dirs), strings.Join(names, "  "))
 	}
-	return b.String()
+	// Files newest first, capped: in a working repo the entry the reader wants
+	// is the one recently touched, and a 400-entry listing is the flat wall
+	// this shape exists to replace.
+	sort.Slice(files, func(i, j int) bool {
+		ti, tj := entryModTime(files[i]), entryModTime(files[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return files[i].Name() < files[j].Name()
+	})
+	const fileCap = 60
+	shown := files
+	if len(shown) > fileCap {
+		shown = shown[:fileCap]
+	}
+	if len(shown) > 0 {
+		fmt.Fprintf(&b, "\nfiles (%d, newest first):\n", len(files))
+		for _, f := range shown {
+			fmt.Fprintf(&b, "  %s\n", f.Name())
+		}
+		if rest := len(files) - len(shown); rest > 0 {
+			fmt.Fprintf(&b, "  ... %d more\n", rest)
+		}
+	}
+	// Docs and project entry files with their ages. The model does not need
+	// every .md at once, it needs to know which one is current, so the ages
+	// are the content here.
+	var docs []string
+	for _, f := range files {
+		if isDocOrEntry(f.Name()) {
+			docs = append(docs, fmt.Sprintf("%s (%s)", f.Name(), relativeAge(entryModTime(f))))
+			if len(docs) == 8 {
+				break
+			}
+		}
+	}
+	if len(docs) > 0 {
+		b.WriteString("\ndocs and entry files, newest first:\n")
+		for _, d := range docs {
+			fmt.Fprintf(&b, "  %s\n", d)
+		}
+	}
+	return b.String(), nil
+}
+
+// entryModTime falls back to zero when the stat fails, which relativeAge
+// reports as unknown rather than as ancient.
+func entryModTime(e os.DirEntry) time.Time {
+	info, err := e.Info()
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
+func relativeAge(t time.Time) string {
+	if t.IsZero() {
+		return "age unknown"
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	default:
+		return fmt.Sprintf("%dw ago", int(d.Hours()/(24*7)))
+	}
+}
+
+var docAndEntryNames = map[string]bool{
+	"README.md": true, "AGENTS.md": true, "CLAUDE.md": true, "SKILL.md": true,
+	"Makefile": true, "go.mod": true, "package.json": true, "Cargo.toml": true,
+	"pyproject.toml": true, "LICENSE": true,
+}
+
+func isDocOrEntry(name string) bool {
+	return docAndEntryNames[name] || strings.HasSuffix(name, ".md")
 }
 
 // readLineRange is the requested line window, and whether one was asked for at
