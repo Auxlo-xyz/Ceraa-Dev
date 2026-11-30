@@ -276,3 +276,29 @@ func TestTheGoalReminderNamesAPausedOrBlockedGoal(t *testing.T) {
 		})
 	}
 }
+
+// Read-only discovery and a failed call do not advance the goal reminder: an
+// exploratory turn spent reading and missing must not be pushed into the
+// create_goal ceremony, so the reminder keys on the sixth counted call, a
+// completed mutating one.
+func TestReadOnlyDiscoveryAndFailuresDoNotCountTowardTheGoalReminder(t *testing.T) {
+	calls := []scriptedCall{
+		{name: "bash", args: `{"command":"printf hi > note.txt"}`},
+		{name: "read", args: `{"path":"note.txt"}`},
+		{name: "bash", args: `{"command":"false"}`},
+	}
+	calls = append(calls, bashCalls(goalSetupAfter-1)...)
+	_, sess := goalSetupSeamRun(t, "goal-setup-readonly", calls)
+
+	// The read returned the file, so its exclusion is the read-only rule at
+	// work, not the failure rule. Assertions go by call id, not wire order:
+	// results arrive out of order on the wire.
+	if got := toolMessageByCall(sess, "call2"); got == nil || !strings.Contains(got.ToolResult, "hi") {
+		t.Fatalf("the read did not return the file it was pointed at: %v", got)
+	}
+	for i := 1; i <= 7; i++ {
+		if got := toolMessageByCall(sess, fmt.Sprintf("call%d", i)); got != nil && strings.Contains(got.ToolResult, "<goal_reminder>") {
+			t.Errorf("the reminder fired at call %d, before the sixth counted call: %q", i, got.ToolResult)
+		}
+	}
+}

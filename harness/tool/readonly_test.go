@@ -10,8 +10,8 @@ import (
 // but forgetting silently is still how a mutating tool ends up on a list.
 func TestReadOnlySetIsPinnedAndEveryNameIsARealTool(t *testing.T) {
 	want := []string{
-		"get_goal", "list_secrets", "question",
-		"read", "webfetch", "websearch",
+		"get_goal", "inspect", "list_secrets",
+		"question", "read", "recall", "webfetch", "websearch",
 	}
 	got := ReadOnlyNames()
 	if !slices.Equal(got, want) {

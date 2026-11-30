@@ -1323,7 +1323,12 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// a harness bug.
 				if name := toolByCall[result.OpID]; name != "" {
 					recordToolCall(name)
-					toolCalls++
+					// Read-only discovery and a failed call do not advance
+					// the goal reminder; see goalSetupAfter. Everything still
+					// counts for the tally and the thrash detector.
+					if result.Error == "" && !tool.ReadOnly(name) {
+						toolCalls++
+					}
 					if result.Error != "" {
 						recordToolError(name, result.Error)
 					}
@@ -2792,6 +2797,12 @@ func (r *Runner) goalCloseNote(sess *sessionstore.Session, result operation.Resu
 // visible and early enough that the remaining work still fits in one goal, and
 // it is small enough to catch the read-build-verify loop before it becomes the
 // whole run.
+//
+// The count keys on completed mutating calls. Read-only discovery (recall,
+// read, inspect, and the rest of the classified read-only set) and a failed
+// call do not count: an exploratory turn spent reading and missing is not yet
+// evidence of a multi-step task, and pushing it into the goal ceremony is
+// noise. The thrash detector still sees every call, failures included.
 const goalSetupAfter = 6
 
 // goalSetupNudge is the harness's own cue to record a goal. It is a reminder,
@@ -2831,9 +2842,10 @@ func liveGoalSummary(g goal.Goal) string {
 //
 // The system prompt already tells the model to use the goal tools, but that
 // instruction arrives before the model can know the size of the task: at the
-// first turn every request looks like it needs one answer. The sixth completed
-// call is the first evidence it does not, so the reminder rides that result and
-// lands in the same turn the model is still working in.
+// first turn every request looks like it needs one answer. The sixth counted
+// call, a completed mutating one, is the first evidence it does not, so the
+// reminder rides that result and lands in the same turn the model is still
+// working in.
 //
 // Quiet on an active goal: it is already being continued. A paused or blocked
 // goal still stands, so the reminder fires with a variant that names the record
