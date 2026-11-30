@@ -3,6 +3,7 @@ package coordinator
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
@@ -39,7 +40,7 @@ func TestScanTurnDirectivesRecordsImperatives(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "never ship a broken build"},
 		{Role: llm.RoleUser, Content: "do not use my personal logins for tokens"},
 	}}
-	added := scanTurnDirectives(sess)
+	added, _ := scanTurnDirectives(sess)
 	if added != 2 {
 		t.Fatalf("added = %d, want 2", added)
 	}
@@ -48,7 +49,7 @@ func TestScanTurnDirectivesRecordsImperatives(t *testing.T) {
 		t.Errorf("texts = %v, want the two imperative turns verbatim", texts)
 	}
 	// A rescan writes nothing new: the ledger is deduplicated by exact text.
-	if again := scanTurnDirectives(sess); again != 0 {
+	if again, _ := scanTurnDirectives(sess); again != 0 {
 		t.Errorf("rescan added %d, want 0", again)
 	}
 }
@@ -107,7 +108,7 @@ func TestScanTurnDirectivesThroughRecallBlock(t *testing.T) {
 		{Role: llm.RoleUser, Content: "<related-memory>\n- earlier work on the parser\n</related-memory>\n\nnever push without a test run"},
 		{Role: llm.RoleUser, Content: "never push without a test run"},
 	}}
-	if added := scanTurnDirectives(sess); added != 1 {
+	if added, _ := scanTurnDirectives(sess); added != 1 {
 		t.Fatalf("added = %d, want 1", added)
 	}
 	if len(sess.Directives) != 1 {
@@ -115,5 +116,99 @@ func TestScanTurnDirectivesThroughRecallBlock(t *testing.T) {
 	}
 	if sess.Directives[0].Text != "never push without a test run" {
 		t.Fatalf("text = %q, want the operator's words without the block", sess.Directives[0].Text)
+	}
+}
+
+// A bare rejection of the artifact in front of the conversation is state, not
+// policy: it must not become a permanent session-wide standing directive.
+func TestScanTurnDirectivesSkipsTransientRejection(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s", Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "No, don't use that. Go back to the Serena no tick version"},
+	}}
+	added, superseded := scanTurnDirectives(sess)
+	if added != 0 || superseded != 0 {
+		t.Fatalf("added = %d, superseded = %d, want 0, 0", added, superseded)
+	}
+	if len(sess.Directives) != 0 {
+		t.Fatalf("directives = %d, want none", len(sess.Directives))
+	}
+}
+
+// An explicit update retires the prior set: the ledger keeps the history with
+// its supersession time, and the active block shows only what is in force.
+func TestOverrideSupersedesPriorDirectives(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s", Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "do not commit and push yet"},
+		{Role: llm.RoleUser, Content: "go ahead and apply it to the BONJ 2 audio"},
+	}}
+	added, superseded := scanTurnDirectives(sess)
+	if added != 2 || superseded != 1 {
+		t.Fatalf("added = %d, superseded = %d, want 2, 1", added, superseded)
+	}
+	if len(sess.Directives) != 2 {
+		t.Fatalf("directives = %d, want the rule and the update", len(sess.Directives))
+	}
+	for _, entry := range sess.Directives {
+		if entry.SupersededAt.IsZero() {
+			t.Errorf("%q was not superseded", entry.Text)
+		}
+	}
+	if block := directiveBlock(sess.Directives); block != "" {
+		t.Errorf("block = %q, want nothing active", block)
+	}
+}
+
+// An update that carries the new rules keeps them active and retires what
+// came before; a rescan of history must not re-supersede the new rules.
+func TestOverrideWithRulesRetiresOnlyTheOld(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s", Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "do not commit and push yet"},
+		{Role: llm.RoleUser, Content: "Now follow this new directives\nThere must be no synthetic noise in any master"},
+		{Role: llm.RoleUser, Content: "always verify both floor readings"},
+	}}
+	added, superseded := scanTurnDirectives(sess)
+	if added != 3 || superseded != 1 {
+		t.Fatalf("added = %d, superseded = %d, want 3, 1", added, superseded)
+	}
+	var active []string
+	for _, entry := range sess.Directives {
+		if entry.SupersededAt.IsZero() {
+			active = append(active, entry.Text)
+		}
+	}
+	if len(active) != 2 {
+		t.Fatalf("active = %v, want the update and the later rule", active)
+	}
+	if !strings.Contains(active[0], "no synthetic noise") {
+		t.Errorf("the update carrying the new rules did not stay active: %v", active)
+	}
+	// A rescan adds nothing and must not re-supersede the new rules.
+	added, superseded = scanTurnDirectives(sess)
+	if added != 0 || superseded != 0 {
+		t.Fatalf("rescan added = %d, superseded = %d, want 0, 0", added, superseded)
+	}
+	block := directiveBlock(sess.Directives)
+	if !strings.Contains(block, "always verify both floor readings") || strings.Contains(block, "do not commit and push yet") {
+		t.Errorf("block = %q", block)
+	}
+}
+
+// The block stamps each entry with its recorded time, and a superseded entry
+// no longer rides the request even when the ledger holds few entries.
+func TestDirectiveBlockTimestampsAndSuperseded(t *testing.T) {
+	at := time.Date(2026, 11, 30, 3, 59, 0, 0, time.UTC)
+	entries := []sessionstore.Directive{
+		{At: at, Text: "old rule", SupersededAt: at},
+		{At: at, Text: "live rule"},
+	}
+	block := directiveBlock(entries)
+	if !strings.Contains(block, "[2026-11-30 03:59 UTC]") {
+		t.Errorf("the timestamp is missing from:\n%s", block)
+	}
+	if strings.Contains(block, "old rule") {
+		t.Error("a superseded entry rode the block")
+	}
+	if !strings.Contains(block, "live rule") {
+		t.Error("the active entry is missing")
 	}
 }

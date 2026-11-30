@@ -255,10 +255,10 @@ type Runner struct {
 	// Persisted copies kept instructing every later turn long after the
 	// condition that produced them had passed, and one continuation per step
 	// piled a hundred user turns into a session's history.
-	promptMu      sync.Mutex
-	promptTail    []llm.Item
-	goalTail      []llm.Item
-	directiveTail []llm.Item
+	promptMu       sync.Mutex
+	promptTail     []llm.Item
+	goalTail       []llm.Item
+	directiveBlock string
 }
 
 // Launcher is the coordinator-owned execution seam used by transports that
@@ -902,7 +902,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// comes off the assembly limit instead of pushing the finished
 		// request past the window.
 		r.refreshGoalTail()
-		if r.refreshDirectivesTail(sess) {
+		if r.refreshDirectives(sess) {
 			if err := r.store.Save(sess); err != nil {
 				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, fmt.Errorf("save directive ledger: %w", err)
 			}
@@ -912,7 +912,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if len(promptTail) > 0 {
 			tailTokens = llm.EstimateTokenBreakdownFor(promptTail, nil, false).Total()
 		}
-		baseMessages := r.messages(sess, toolDefs, tailTokens)
+		baseMessages := r.messages(sess, toolDefs, tailTokens+r.directiveBlockTokens())
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
 			// only the system prompt. Sending that
@@ -1420,8 +1420,10 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 				}
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: text})
 				// A steer is by construction a mid-run instruction or correction, so it
-				// enters the verbatim directive ledger with the same save.
-				recordDirective(sess, text, "steer")
+				// enters the verbatim directive ledger with the same save. An explicit
+				// update retires the prior set; a bare rejection of the artifact in
+				// front of the run is state, not policy, and records nothing.
+				recordDirectiveTurn(sess, text, "steer")
 				if err := r.store.Save(sess); err != nil {
 					return err
 				}
@@ -1501,7 +1503,8 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef, tailT
 	// provider for exceeding it. TestAssemblyTrimThresholdHoldsFivePercentBack
 	// pins the ratio so the simplification cannot pass quietly.
 	// tailTokens is the run's own per-request suffix (goal block, run
-	// nudges, directive ledger) that rides AFTER the assembled history. It
+	// nudges) plus the directive ledger's weight, which now rides the stable
+	// prefix but is paid from the same reserve. It
 	// comes off the limit here rather than being appended past it, so near
 	// a full window the trim pays for the tail instead of the provider
 	// seeing the request overflow.
@@ -1549,6 +1552,12 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef, tailT
 	// is a cache hit by construction, and every earlier message stays
 	// byte-identical forever.
 
+	// The standing-directive ledger rides the stable prefix, immediately
+	// after the leading system and checkpoint items and before any
+	// conversation turn, so the newest user message and the active goal
+	// stay the last things the model sees.
+	request.Messages = r.withDirectivePrefix(request.Messages)
+
 	return request.Messages
 }
 
@@ -1569,7 +1578,7 @@ func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	// turn, and the compactor bumps the count itself when it appends its
 	// instruction.
 	return llm.StreamRequest{
-		Messages:           r.messages(sess, tools, 0),
+		Messages:           r.messages(sess, tools, r.directiveBlockTokens()),
 		Tools:              tools,
 		PromptCacheKey:     sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID),
 		SystemCacheSeam:    r.systemCacheSeam(),
@@ -3251,17 +3260,56 @@ func (r *Runner) setPromptTail(items ...llm.Item) {
 // the active-goal block first, then the run's own nudges. The two are
 // stored separately so neither erases the other: a budget notice must not
 // drop the goal's facts, and the goal's facts must not drop a stop notice.
+// The directive ledger is not here: it rides the stable prefix, after the
+// checkpoints, where old ledger entries cannot read as a live user turn.
 func (r *Runner) promptTailItems() []llm.Item {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
-	if len(r.goalTail) == 0 && len(r.promptTail) == 0 && len(r.directiveTail) == 0 {
+	if len(r.goalTail) == 0 && len(r.promptTail) == 0 {
 		return nil
 	}
-	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail)+len(r.directiveTail))
+	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail))
 	merged = append(merged, r.goalTail...)
 	merged = append(merged, r.promptTail...)
-	merged = append(merged, r.directiveTail...)
 	return merged
+}
+
+// withDirectivePrefix inserts the standing-directive ledger into the stable
+// prefix, immediately after the leading system and checkpoint items and
+// before any conversation turn. The ledger is historical state, not a live
+// turn: riding after the newest user message made the model read old ledger
+// entries as a fresh user interruption, and the newest turn and the active
+// goal must stay the last things it sees. An empty block changes nothing.
+func (r *Runner) withDirectivePrefix(items []llm.Item) []llm.Item {
+	r.promptMu.Lock()
+	block := r.directiveBlock
+	r.promptMu.Unlock()
+	if block == "" || len(items) == 0 {
+		return items
+	}
+	end := 0
+	for end < len(items) && items[end].Role == llm.RoleSystem {
+		end++
+	}
+	inserted := make([]llm.Item, 0, len(items)+1)
+	inserted = append(inserted, items[:end]...)
+	inserted = append(inserted, llm.Item{Kind: "text", Role: llm.RoleSystem, Text: block})
+	inserted = append(inserted, items[end:]...)
+	return inserted
+}
+
+// directiveBlockTokens estimates the directive ledger's weight so the
+// assembly limit pays for it before history is trimmed, the same way the
+// per-request tail is paid for.
+func (r *Runner) directiveBlockTokens() int {
+	r.promptMu.Lock()
+	block := r.directiveBlock
+	r.promptMu.Unlock()
+	if block == "" {
+		return 0
+	}
+	item := llm.Item{Kind: "text", Role: llm.RoleSystem, Text: block}
+	return llm.EstimateTokenBreakdownFor([]llm.Item{item}, nil, false).Total()
 }
 
 // setGoalTail sets the active-goal block riding every request while a goal
@@ -3305,7 +3353,6 @@ func (r *Runner) clearPromptTail() {
 	defer r.promptMu.Unlock()
 	r.promptTail = nil
 	r.goalTail = nil
-	r.directiveTail = nil
 }
 
 // resetTrimmedIfFolded clears the repeat dedup when a compaction has
