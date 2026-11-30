@@ -60,6 +60,20 @@ func (i *InspectTool) Schema() map[string]any {
 
 func (i *InspectTool) Translate(args map[string]any) (operation.Spec, error) {
 	specArgs := map[string]any{}
+	// The flat form a model sometimes sends: the search keys at the top
+	// level instead of under "search". Same meaning, promoted so the nested
+	// handling below does the work once.
+	if _, nested := args["search"].(map[string]any); !nested {
+		if p, _ := args["pattern"].(string); p != "" {
+			search := map[string]any{}
+			for _, key := range []string{"pattern", "path", "glob", "ignore_case", "max_results", "context"} {
+				if v, ok := args[key]; ok {
+					search[key] = v
+				}
+			}
+			args["search"] = search
+		}
+	}
 	if search, ok := args["search"].(map[string]any); ok && len(search) > 0 {
 		pattern, ok := search["pattern"].(string)
 		if !ok || pattern == "" {

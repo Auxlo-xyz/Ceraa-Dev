@@ -55,3 +55,24 @@ func TestInspectTranslateCapsReads(t *testing.T) {
 		t.Fatalf("nine reads: %v", err)
 	}
 }
+
+// A model that sends the search keys flat instead of under "search" still
+// gets the search: the arguments are promoted, not rejected.
+func TestInspectTranslatePromotesFlatSearchArgs(t *testing.T) {
+	var i InspectTool
+	spec, err := i.Translate(map[string]any{
+		"pattern": "goalSetupAfter",
+		"path":    "harness/coordinator",
+		"glob":    "*.go",
+	})
+	if err != nil {
+		t.Fatalf("translate: %s", err)
+	}
+	search, ok := spec.Args["search"].(map[string]any)
+	if !ok {
+		t.Fatalf("the flat args were not promoted into a search: %#v", spec.Args)
+	}
+	if search["pattern"] != "goalSetupAfter" || search["path"] != "harness/coordinator" || search["glob"] != "*.go" {
+		t.Errorf("search = %#v, want the flat keys carried over", search)
+	}
+}

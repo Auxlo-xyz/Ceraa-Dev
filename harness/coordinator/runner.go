@@ -3004,7 +3004,9 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string, colla
 	// trimmed window had already shown, each chase a full round trip that
 	// re-sends the whole conversation. Three times the base cap lands most
 	// files whole while the offload still catches the giants.
-	if specType == "read" && limit > 0 {
+	// inspect's batch of file reads rides the same arithmetic: one call that
+	// replaced three reads is three reads of output.
+	if (specType == "read" || specType == "inspect") && limit > 0 {
 		limit *= 3
 	}
 	if limit <= 0 || len(output) <= limit {
