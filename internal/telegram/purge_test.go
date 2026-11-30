@@ -75,7 +75,7 @@ func TestAutomaticRepublishSendsNoMessage(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	t.Cleanup(func() { telegramAPIBase = previousBase })
 
-	republishMiniAppAddress("t", nil, "https://fresh.trycloudflare.com")
+	republishMiniAppAddress("t", "https://fresh.trycloudflare.com")
 
 	if menuCalls != 1 {
 		t.Errorf("menu button set %d time(s), want 1", menuCalls)
