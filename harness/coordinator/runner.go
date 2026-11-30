@@ -810,6 +810,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// so a cap placed at the call site would miss them.
 	soft, yieldAt, hardAt := r.budgetPoints()
 	thrash := newThrashTracker()
+	// This run starts a rollback window: everything it mutates through the
+	// write and edit tools is restorable until the next goal boundary or run.
+	_ = operation.MarkRollbackBoundary()
 	// The skill recommender's slot for this run. A create_goal arms it; the
 	// next tool result carries whatever it matched. Nil until then, so the
 	// common path with no goal costs nothing.
@@ -1379,7 +1382,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						thrashErr = cmd + "\n" + thrashErr
 					}
 				}
-				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPath(sess, result.OpID), expensiveTurn(sess)) + skillNote
+				observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPath(sess, result.OpID), expensiveTurn(sess))
+				if tripped {
+					observeNote = appendThrashRollback(observeNote)
+				}
+				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
 				if err := r.persistResult(sess, runID, result); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
@@ -2468,6 +2475,38 @@ func (r *Runner) noteFileMutation(sess *sessionstore.Session, result operation.R
 
 // editedPath returns the file path a completed call mutated, or "" when the
 // call did not touch a file. The same lookup noteFileMutation makes; the
+// appendThrashRollback is the first-class rollback path: when a thrash
+// breaker fires, the workspace edits this run made through the write and edit
+// tools since the last boundary are restored, and the model reads exactly
+// what was undone. Bash-side mutations are outside the journal, so the note
+// names the restored files rather than claiming the tree is pristine.
+func appendThrashRollback(note string) string {
+	restored, err := operation.RollbackRecent()
+	if err != nil {
+		if note == "" {
+			note = "<rollback_failed> " + err.Error()
+		} else {
+			note += "\n<rollback_failed> " + err.Error()
+		}
+		return note
+	}
+	if len(restored) == 0 {
+		return note
+	}
+	names := make([]string, 0, len(restored))
+	for _, path := range restored {
+		names = append(names, filepath.Base(path))
+	}
+	if len(names) > 5 {
+		names = append(names[:5], fmt.Sprintf("+%d more", len(restored)-5))
+	}
+	line := fmt.Sprintf("<rollback> workspace edits since the last boundary were rolled back (%d files restored to their pre-edit content): %s", len(restored), strings.Join(names, ", "))
+	if note == "" {
+		return line
+	}
+	return note + "\n" + line
+}
+
 // thrash tracker needs it too, to count repeated edits of one file.
 func (r *Runner) editedPath(sess *sessionstore.Session, opID string) string {
 	for _, op := range sess.Operations {

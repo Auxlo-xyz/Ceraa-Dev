@@ -37,11 +37,19 @@ func New(dir string) (*Store, error) {
 
 // Capture saves current file state before mutation
 func (s *Store) Capture(path string) (*Entry, error) {
+	entry, _, err := s.CaptureNamed(path)
+	return entry, err
+}
+
+// CaptureNamed captures the file's current state and also returns the name of
+// the snapshot file it was written to, so a journal can record which capture
+// belongs to which mutation. Capture is the same work with the name discarded.
+func (s *Store) CaptureNamed(path string) (*Entry, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	data, err := os.ReadFile(abs)
 	exists := err == nil
@@ -60,12 +68,12 @@ func (s *Store) Capture(path string) (*Entry, error) {
 	name := fmt.Sprintf("%s-%d.snap", filepath.Base(abs), time.Now().UnixNano())
 	encoded, err := json.Marshal(entry)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := os.WriteFile(filepath.Join(s.dir, name), encoded, 0o600); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return entry, nil
+	return entry, name, nil
 }
 
 // Revert restores file to entry state
