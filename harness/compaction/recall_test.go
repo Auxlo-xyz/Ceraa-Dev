@@ -312,3 +312,38 @@ func TestSearchAllArchivesStopsAtTheHitCap(t *testing.T) {
 		t.Errorf("cap note missing: %s", out)
 	}
 }
+
+func TestSearchAllArchivesStreamsNewestFirstViaFaze(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	c.writeArchive("tg-old", ArchiveEntry{
+		Seq:       1,
+		At:        time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC),
+		Memory:    "Old aurora deployment checklist.",
+		Discarded: []sessionstore.Message{{Role: "user", Content: "check aurora rollouts"}},
+	})
+	c.writeArchive("tg-new", ArchiveEntry{
+		Seq:       2,
+		At:        time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC),
+		Memory:    "New aurora verification pass.",
+		Discarded: []sessionstore.Message{{Role: "tool", ToolName: "bash", ToolResult: "aurora health ok"}},
+	})
+	listed, err := ListArchives(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Index(listed, "tg-new") > strings.Index(listed, "tg-old") {
+		t.Fatalf("expected tg-new listed before tg-old: %q", listed)
+	}
+	found, err := SearchAllArchives(dir, "aurora")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(found, "tg-new entry 0") || !strings.Contains(found, "tg-old entry 0") {
+		t.Fatalf("expected hits from both sessions: %q", found)
+	}
+	if strings.Index(found, "tg-new") > strings.Index(found, "tg-old") {
+		t.Fatalf("expected tg-new hits before tg-old: %q", found)
+	}
+}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"math"
+	"math/bits"
 	"sort"
 	"strings"
 	"time"
@@ -20,10 +21,13 @@ import (
 
 // MemoryDoc is one compacted entry offered to the matcher.
 type MemoryDoc struct {
-	SessionID string    // archive (session) the entry came from
-	Seq       int       // entry sequence inside that archive
-	At        time.Time // when the fold happened
-	Memory    string
+	SessionID  string    // archive (session) the entry came from
+	Seq        int       // entry sequence inside that archive
+	EntryIndex int       // zero-based entry position inside the session's archive
+	HasEntry   bool      // whether EntryIndex was populated from an archive
+	At         time.Time // when the fold happened
+	WorkDir    string    // workspace base name where the fold was created
+	Memory     string
 	// Discarded is the compact extract of the chat the fold dropped away:
 	// user turns and the nouns of what was done, not the tool chatter. A
 	// hit here says the work touched the topic, not that the memory says it,
@@ -36,21 +40,22 @@ type MemoryDoc struct {
 // title, the active goal's objective, the working directory's name) at a
 // lower one, so a short follow-up like "human check" still carries the
 // entities of the conversation it belongs to instead of matching every
-// unrelated session that shares its words. CurrentSession, when set, lifts
-// memories folded in the session that is asking.
+// unrelated session that shares its words. CurrentSession and WorkDir, when
+// set, lift memories folded in the asking session or workspace.
 type MemoryQuery struct {
 	Primary        string
 	Secondary      string
 	CurrentSession string
+	WorkDir        string
 }
 
 // MemoryMatch is one scored memory.
 type MemoryMatch struct {
 	Doc MemoryDoc
 	// Score is the adjusted relevance: the weighted field scores plus the
-	// same-session and recency multipliers. The confidence floor is read on
-	// the raw score before those multipliers, so a boost lifts the ranking,
-	// never a coincidence over the line.
+	// same-session, same-workdir, and recency multipliers. The confidence
+	// floor is read on the raw score before those multipliers, so a boost
+	// lifts the ranking, never a coincidence over the line.
 	Score float64
 	// Topic is the memory's best-matching line, trimmed to a block-line
 	// length, so the related-memory note can name what matched without
@@ -81,6 +86,9 @@ const (
 
 	// memorySameSessionBoost lifts an entry folded in the asking session.
 	memorySameSessionBoost = 1.3
+
+	// memorySameWorkDirBoost lifts an entry created in the same workspace.
+	memorySameWorkDirBoost = 1.2
 )
 
 // memoryRecencyWeight is the age decay: a fold from this hour ranks at the
@@ -110,17 +118,17 @@ var memorySynonymClusters = [][]string{
 // memorySynonymSiblings maps each cluster term to its siblings, flattened once.
 var memorySynonymSiblings = buildSynonymSiblings(memorySynonymClusters)
 
-// MemoryIndex is the built corpus: two bm25 fields over the memories (the
-// memory text and the discarded extract), so a session's per-message
-// matches do no rework. Build once, invalidate when the archives change,
-// and every query after that is a scan over one small field.
+// MemoryIndex is the built corpus: two inverted bm25 fields over the
+// memories (the memory text and the discarded extract), so a session's
+// per-message matches touch only postings of matching terms.
 type MemoryIndex struct {
 	docs []MemoryDoc
 	mem  *bm25Index
 	disc *bm25Index
 }
 
-// BuildMemoryIndex tokenizes every memory and discarded extract once.
+// BuildMemoryIndex builds the inverted indexes over every memory and
+// discarded extract once.
 func BuildMemoryIndex(docs []MemoryDoc) *MemoryIndex {
 	mem := make([]string, len(docs))
 	disc := make([]string, len(docs))
@@ -131,13 +139,29 @@ func BuildMemoryIndex(docs []MemoryDoc) *MemoryIndex {
 	return &MemoryIndex{docs: docs, mem: newBM25Index(mem), disc: newBM25Index(disc)}
 }
 
+type memoryCandidate struct {
+	doc            uint32
+	primaryScore   float64
+	secondaryScore float64
+	primaryMask    uint64
+	primaryExtra   []int
+	primaryBigram  bool
+	secondaryMask  uint64
+	secondaryExtra []int
+}
+
+type scoredMemory struct {
+	docIdx int
+	score  float64
+}
+
 // Match scores the query against the corpus and returns the fits, highest
 // first, capped at maxMemoryMatches with at most maxMemoryMatchesPerSession
 // per archive, and cut at the confidence floor. An empty result means
-// nothing fit well enough to surface. A match passes the evidence gate when
-// it shows a query bigram intact, two or more distinct terms, or one rare
-// term at full query weight: a lone identifier or filename is a memory
-// coming back, a lone common word or synonym never is.
+// nothing fit well enough to surface. Primary and secondary evidence are
+// tracked separately so boilerplate context words cannot combine with a
+// single common primary word to pass the gate, while a rich secondary
+// context still carries short follow-up prompts.
 func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 	if ix == nil || len(ix.docs) == 0 {
 		return nil
@@ -146,53 +170,134 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 	if len(primary) == 0 {
 		return nil
 	}
+	primaryWeights := queryWeights(primary, memorySynonymSiblings)
+	primaryQuery := newBM25Query(primaryWeights, bigramsOf(primary))
+
 	secondary := tokenizeText(q.Secondary)
+	var secondaryWeights map[string]float64
+	var secondaryQuery bm25Query
+	if len(secondary) > 0 {
+		secondaryWeights = queryWeights(secondary, nil)
+		secondaryQuery = newBM25Query(secondaryWeights, nil)
+	}
 
-	weights := queryWeights(primary, memorySynonymSiblings)
-	contextWeights := queryWeights(secondary, nil)
-	bigrams := bigramsOf(primary)
+	pos := make([]int32, len(ix.docs))
+	var candidates []memoryCandidate
+	candFor := func(doc uint32) *memoryCandidate {
+		idx := pos[doc] - 1
+		if idx < 0 {
+			idx = int32(len(candidates))
+			pos[doc] = idx + 1
+			candidates = append(candidates, memoryCandidate{doc: doc})
+		}
+		return &candidates[idx]
+	}
 
+	for _, h := range ix.mem.scoreQuery(primaryQuery) {
+		c := candFor(h.doc)
+		c.primaryScore += memoryFieldWeightMemory * h.score
+		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
+		if h.bigram {
+			c.primaryBigram = true
+		}
+	}
+	for _, h := range ix.disc.scoreQuery(primaryQuery) {
+		c := candFor(h.doc)
+		c.primaryScore += memoryFieldWeightDiscarded * h.score
+		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
+		if h.bigram {
+			c.primaryBigram = true
+		}
+	}
+	if len(secondary) > 0 {
+		for _, h := range ix.mem.scoreQuery(secondaryQuery) {
+			c := candFor(h.doc)
+			c.secondaryScore += memoryFieldWeightMemory * memoryContextWeight * h.score
+			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
+		}
+		for _, h := range ix.disc.scoreQuery(secondaryQuery) {
+			c := candFor(h.doc)
+			c.secondaryScore += memoryFieldWeightDiscarded * memoryContextWeight * h.score
+			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	primaryGrams := newQueryTrigrams(primary)
 	now := time.Now()
-	matches := []MemoryMatch{}
-	for i, doc := range ix.docs {
-		ev := newEvidence()
-		score := memoryFieldWeightMemory * (ix.mem.scoreDoc(i, weights, bigrams, &ev) +
-			memoryContextWeight*ix.mem.scoreDoc(i, contextWeights, nil, &ev))
-		score += memoryFieldWeightDiscarded * (ix.disc.scoreDoc(i, weights, bigrams, &ev) +
-			memoryContextWeight*ix.disc.scoreDoc(i, contextWeights, nil, &ev))
-		if score <= 0 {
+	var scored []scoredMemory
+	for i := range candidates {
+		c := &candidates[i]
+		rawScore := c.primaryScore + c.secondaryScore
+		if rawScore <= 0 || rawScore+textTrigramWeight < textMinMatchScore {
 			continue
 		}
-		score += textTrigramWeight * trigramOverlap(primary, doc.Memory, doc.Discarded)
-		if score < textMinMatchScore || (!ev.bigram && len(ev.terms) < 2 && !singleRareTerm(ix, ev, weights)) {
+		primaryOK := c.primaryBigram ||
+			evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
+			singleRareTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms)
+		secondaryCarry := len(secondary) > 0 &&
+			(evidenceTermCount(c.secondaryMask, c.secondaryExtra) >= 2 ||
+				singleRareTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms))
+		if !primaryOK && !secondaryCarry {
+			continue
+		}
+		docIdx := int(c.doc)
+		doc := ix.docs[docIdx]
+		score := rawScore + textTrigramWeight*trigramOverlapPrepared(primaryGrams, doc.Memory, doc.Discarded)
+		if score < textMinMatchScore {
 			continue
 		}
 		adjusted := score
 		if q.CurrentSession != "" && doc.SessionID == q.CurrentSession {
 			adjusted *= memorySameSessionBoost
 		}
+		if q.WorkDir != "" && doc.WorkDir != "" && doc.WorkDir == q.WorkDir {
+			adjusted *= memorySameWorkDirBoost
+		}
 		if !doc.At.IsZero() {
 			adjusted *= memoryRecencyWeight(now.Sub(doc.At))
 		}
-		matches = append(matches, MemoryMatch{Doc: doc, Score: adjusted, Topic: memoryTopic(doc, weights)})
+		scored = append(scored, scoredMemory{docIdx: docIdx, score: adjusted})
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].Score != matches[j].Score {
-			return matches[i].Score > matches[j].Score
+	if len(scored) == 0 {
+		return nil
+	}
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
 		}
-		if !matches[i].Doc.At.Equal(matches[j].Doc.At) {
-			return matches[i].Doc.At.After(matches[j].Doc.At)
+		di, dj := ix.docs[scored[i].docIdx], ix.docs[scored[j].docIdx]
+		if !di.At.Equal(dj.At) {
+			return di.At.After(dj.At)
 		}
-		return matches[i].Doc.Seq > matches[j].Doc.Seq
+		return di.Seq > dj.Seq
 	})
 	kept := make([]MemoryMatch, 0, maxMemoryMatches)
 	perSession := map[string]int{}
-	for _, match := range matches {
-		if perSession[match.Doc.SessionID] >= maxMemoryMatchesPerSession {
+	for _, s := range scored {
+		doc := ix.docs[s.docIdx]
+		if perSession[doc.SessionID] >= maxMemoryMatchesPerSession {
 			continue
 		}
-		perSession[match.Doc.SessionID]++
-		kept = append(kept, match)
+		perSession[doc.SessionID]++
+		topic := ""
+		if best := bestScoringLine(doc, primaryWeights); best != "" {
+			topic = trimMemoryTopic(best)
+		} else if len(secondaryWeights) > 0 {
+			if best := bestScoringLine(doc, secondaryWeights); best != "" {
+				topic = trimMemoryTopic(best)
+			}
+		}
+		if topic == "" {
+			topic = memoryTopic(doc, nil)
+		}
+		kept = append(kept, MemoryMatch{
+			Doc:   doc,
+			Score: s.score,
+			Topic: topic,
+		})
 		if len(kept) == maxMemoryMatches {
 			break
 		}
@@ -200,21 +305,28 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 	return kept
 }
 
-// singleRareTerm is the evidence gate's escape hatch: with exactly one
+// singleRareTermMasked is the evidence gate's escape hatch: with exactly one
 // matched term, the match passes only when that term is rare across the
 // corpus (a lone identifier or filename, not a shared word) and entered the
 // query at full weight, not as a synonym's softer sibling.
-func singleRareTerm(ix *MemoryIndex, ev matchEvidence, weights map[string]float64) bool {
-	if len(ev.terms) != 1 {
+func singleRareTermMasked(ix *MemoryIndex, mask uint64, extra []int, terms []queryTerm) bool {
+	if evidenceTermCount(mask, extra) != 1 {
 		return false
 	}
-	for term := range ev.terms {
-		if weights[term] < 1.0 {
-			return false
-		}
-		return ix.mem.idf(term) >= textRareTermIDF || ix.disc.idf(term) >= textRareTermIDF
+	var idx int
+	if mask != 0 {
+		idx = bits.TrailingZeros64(mask)
+	} else {
+		idx = extra[0]
 	}
-	return false
+	if idx < 0 || idx >= len(terms) {
+		return false
+	}
+	qt := terms[idx]
+	if qt.weight < 1.0 {
+		return false
+	}
+	return ix.mem.idf(qt.term) >= textRareTermIDF || ix.disc.idf(qt.term) >= textRareTermIDF
 }
 
 // memoryTopic condenses a memory to the line that carries the match: the
@@ -223,7 +335,10 @@ func singleRareTerm(ix *MemoryIndex, ev matchEvidence, weights map[string]float6
 // first line under ## Progress, then ## Decisions, then the memory's own
 // first line, never the objective section's instruction line, which is what
 // a plain first-line rule used to surface.
-func memoryTopic(doc MemoryDoc, weights map[string]float64) string {
+func bestScoringLine(doc MemoryDoc, weights map[string]float64) string {
+	if len(weights) == 0 {
+		return ""
+	}
 	best, bestScore := "", 0.0
 	scan := func(text string) {
 		for _, line := range strings.Split(text, "\n") {
@@ -232,9 +347,9 @@ func memoryTopic(doc MemoryDoc, weights map[string]float64) string {
 				continue
 			}
 			s := 0.0
-			for _, tok := range tokenizeText(line) {
+			scanTokens(line, func(tok string) {
 				s += weights[tok]
-			}
+			})
 			if s > bestScore {
 				best, bestScore = line, s
 			}
@@ -242,7 +357,11 @@ func memoryTopic(doc MemoryDoc, weights map[string]float64) string {
 	}
 	scan(doc.Memory)
 	scan(doc.Discarded)
-	if best != "" {
+	return best
+}
+
+func memoryTopic(doc MemoryDoc, weights map[string]float64) string {
+	if best := bestScoringLine(doc, weights); best != "" {
 		return trimMemoryTopic(best)
 	}
 	for _, heading := range []string{"progress", "decisions"} {

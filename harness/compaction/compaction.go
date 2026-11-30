@@ -737,6 +737,10 @@ type Compactor struct {
 	// This is a diagnostic and never an input: nothing read back from here reaches
 	// the model, so turning it on cannot change what the agent does.
 	ArchiveDir string
+
+	// WorkDir is the workspace base name recorded on new archive entries so
+	// cross-session memory recall can prefer entries from the same project.
+	WorkDir string
 	// Learn, if set, is asked to mine the discarded head for durable preferences
 	// immediately after the head is archived. It receives the raw discarded
 	// messages and the memory that was produced from them, never the compacted

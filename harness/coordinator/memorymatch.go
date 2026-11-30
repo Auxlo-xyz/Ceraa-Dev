@@ -56,6 +56,9 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	kept := make([]config.MemoryMatch, 0, len(matches))
 	for _, match := range matches {
 		key := match.Doc.SessionID + "/" + fmt.Sprint(match.Doc.Seq)
+		if match.Doc.HasEntry {
+			key = fmt.Sprintf("%s/%d/%d", match.Doc.SessionID, match.Doc.Seq, match.Doc.EntryIndex)
+		}
 		if last, ok := m.seen[key]; ok && m.turn-last < memoryCooldownTurns {
 			continue
 		}
@@ -78,6 +81,9 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		}
 		if match.Topic != "" {
 			line += ": " + match.Topic
+		}
+		if match.Doc.HasEntry {
+			line += fmt.Sprintf(" (entry %d)", match.Doc.EntryIndex)
 		}
 		lines = append(lines, line)
 	}

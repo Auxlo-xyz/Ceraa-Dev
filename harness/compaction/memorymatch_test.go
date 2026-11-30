@@ -9,6 +9,7 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
+	"ceraa/internal/sessiondb"
 )
 
 func TestMatchMemoriesBuildsAndInvalidates(t *testing.T) {
@@ -68,5 +69,46 @@ func TestDiscardedExtractKeepsUserTurnsAndToolNouns(t *testing.T) {
 	}
 	if !strings.Contains(got, "/ceraa/skills/x.md") || strings.Contains(got, "went well") {
 		t.Fatalf("extract must keep commands and paths, not assistant prose: %q", got)
+	}
+}
+
+func TestMatchMemoriesUsesMemidxIncrementalAndBackfills(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	c1 := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir, WorkDir: "ceraa"}
+	c1.writeArchive("ses-a", ArchiveEntry{
+		Seq:       1,
+		At:        time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC),
+		Memory:    "First entry about streamleap cutover orchestration.",
+		Discarded: []sessionstore.Message{{Role: llm.RoleUser, Content: "check streamleap cutover"}},
+	})
+	c1.writeArchive("ses-b", ArchiveEntry{
+		Seq:    2,
+		At:     time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC),
+		Memory: "Second session about faze document retention and compaction.",
+	})
+	// memidx should exist alongside archive without touching legacy JSON files.
+	if raw, ok, err := sessiondb.DocGet(archiveIndexDocName(dir, "ses-a")); err != nil || !ok || len(raw) == 0 {
+		t.Fatalf("expected memidx to be written for ses-a: ok=%v err=%v", ok, err)
+	}
+	matches := MatchMemories(dir, config.MemoryQuery{Primary: "streamleap cutover", WorkDir: "ceraa"})
+	if len(matches) == 0 || !matches[0].Doc.HasEntry || matches[0].Doc.EntryIndex != 0 || matches[0].Doc.WorkDir != "ceraa" {
+		t.Fatalf("expected EntryIndex/WorkDir populated from memidx: %+v", matches)
+	}
+	// Removing memidx and updating ses-a must fall back cleanly to ReadArchive
+	// and backfill memidx while preserving unchanged ses-b from incremental cache.
+	_ = sessiondb.DocDelete(archiveIndexDocName(dir, "ses-a"))
+	c1.writeArchive("ses-a", ArchiveEntry{
+		Seq:    3,
+		At:     time.Now().UTC(),
+		Memory: "Second entry covering inverted index recall optimization.",
+	})
+	matches = MatchMemories(dir, config.MemoryQuery{Primary: "inverted index recall optimization", WorkDir: "ceraa"})
+	if len(matches) == 0 || matches[0].Doc.Seq != 3 || !matches[0].Doc.HasEntry || matches[0].Doc.EntryIndex != 1 {
+		t.Fatalf("expected entry index 1 on incremental rebuild: %+v", matches)
+	}
+	matchesB := MatchMemories(dir, config.MemoryQuery{Primary: "faze document retention compaction"})
+	if len(matchesB) == 0 || matchesB[0].Doc.SessionID != "ses-b" {
+		t.Fatalf("expected unchanged ses-b to remain matched after incremental rebuild: %+v", matchesB)
 	}
 }

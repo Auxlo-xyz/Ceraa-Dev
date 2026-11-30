@@ -60,3 +60,27 @@ func TestMemoryBlockSilentWithoutMatches(t *testing.T) {
 		t.Fatalf("expected silence, got %q", got)
 	}
 }
+
+func TestMemoryBlockIncludesEntryIndexWhenSet(t *testing.T) {
+	m := newMemoryMatcher()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{
+			{
+				Doc: config.MemoryDoc{
+					SessionID:  "tg-a",
+					Seq:        7,
+					EntryIndex: 2,
+					HasEntry:   true,
+					At:         time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC),
+					Memory:     "s",
+				},
+				Score: 2,
+				Topic: "streamleap cutover",
+			},
+		}
+	}
+	got := m.blockFor("dir", config.MemoryQuery{Primary: "streamleap cutover"})
+	if !strings.Contains(got, "- tg-a 2026-11-18: streamleap cutover (entry 2)") {
+		t.Fatalf("expected entry index in block line: %q", got)
+	}
+}

@@ -103,6 +103,7 @@ type ArchiveEntry struct {
 	Kind      string                 `json:"kind,omitempty"`
 	Seq       int                    `json:"seq"`
 	At        time.Time              `json:"at"`
+	WorkDir   string                 `json:"work_dir,omitempty"`
 	Memory    string                 `json:"memory"`
 	Discarded []sessionstore.Message `json:"discarded,omitempty"`
 	// Absorbed is a merge's contribution: the memories a tier merge folded
@@ -140,6 +141,9 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	}
 	if entry.At.IsZero() {
 		entry.At = time.Now().UTC()
+	}
+	if entry.WorkDir == "" && c.WorkDir != "" {
+		entry.WorkDir = c.WorkDir
 	}
 	// Only redact a set that is actually there: redactArchiveMessages returns an
 	// empty non-nil slice, which would rewrite an absent field as an empty list.
@@ -187,6 +191,19 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	docName := sessiondb.DocName("archive", c.ArchiveDir) + "/" + sessionID
 	path := archivePath(c.ArchiveDir, sessionID)
 	raw, loaded, lerr := sessiondb.DocLoad(docName, path)
+	idxName := archiveIndexDocName(c.ArchiveDir, sessionID)
+	var prevIdxRaw []byte
+	canAppendIdx := false
+	if lerr == nil && loaded {
+		if archAt, aerr := sessiondb.DocMtime(docName); aerr == nil {
+			if idxAt, ierr := sessiondb.DocMtime(idxName); ierr == nil && !idxAt.Before(archAt) {
+				if existing, ok, gerr := sessiondb.DocGet(idxName); gerr == nil && ok && json.Valid(existing) && bytes.HasSuffix(bytes.TrimRight(existing, " \t\r\n"), []byte("]}")) {
+					prevIdxRaw = existing
+					canAppendIdx = true
+				}
+			}
+		}
+	}
 	var out []byte
 	if lerr == nil && loaded && json.Valid(raw) && bytes.HasSuffix(bytes.TrimRight(raw, " \t\r\n"), []byte("]}")) {
 		// Fast append. The stored archive is this marshaler's own output,
@@ -226,9 +243,140 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	// so there is no second copy to drift or leak. Best effort by design, the
 	// fold having already succeeded, and a lost diagnostic says so instead of
 	// leaving a hole nobody will notice.
-	if err := sessiondb.DocPut(docName, out); err != nil {
+	now := time.Now()
+	if err := sessiondb.DocPutAt(docName, out, now); err != nil {
 		c.logf("archive: could not store %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
+		return
 	}
+	c.updateArchiveIndex(sessionID, entry, out, now, lerr == nil && loaded, canAppendIdx, prevIdxRaw)
+}
+
+// archiveIndexEntry is the compact per-entry index stored under memidx in
+// faze alongside the full archive: stripped memory prose, metadata, and the
+// 4 KB discarded extract, with zero raw Discarded message slices so
+// memory-match rebuilds and recall listing do not load megabytes of transcripts.
+type archiveIndexEntry struct {
+	Kind      string    `json:"kind,omitempty"`
+	Seq       int       `json:"seq"`
+	At        time.Time `json:"at"`
+	WorkDir   string    `json:"work_dir,omitempty"`
+	Memory    string    `json:"memory"`
+	Discarded string    `json:"discarded,omitempty"`
+}
+
+type archiveIndexFile struct {
+	SessionID string              `json:"session_id"`
+	Entries   []archiveIndexEntry `json:"entries"`
+}
+
+func archiveIndexDocName(dir, sessionID string) string {
+	return sessiondb.DocName("memidx", dir) + "/" + sessionID
+}
+
+func toArchiveIndexEntry(entry ArchiveEntry) archiveIndexEntry {
+	return archiveIndexEntry{
+		Kind:      entry.Kind,
+		Seq:       entry.Seq,
+		At:        entry.At,
+		WorkDir:   entry.WorkDir,
+		Memory:    strings.TrimSpace(stripMemoryBoilerplate(entry.Memory)),
+		Discarded: discardedExtract(entry.Discarded),
+	}
+}
+
+func archiveFileToIndex(af ArchiveFile) archiveIndexFile {
+	entries := make([]archiveIndexEntry, len(af.Entries))
+	for i, e := range af.Entries {
+		entries[i] = toArchiveIndexEntry(e)
+	}
+	return archiveIndexFile{SessionID: af.SessionID, Entries: entries}
+}
+
+func (c *Compactor) updateArchiveIndex(sessionID string, entry ArchiveEntry, archiveRaw []byte, at time.Time, hadPrev, canAppend bool, prevIdxRaw []byte) {
+	idxName := archiveIndexDocName(c.ArchiveDir, sessionID)
+	idxEntry := toArchiveIndexEntry(entry)
+	var idxOut []byte
+	switch {
+	case !hadPrev:
+		raw, err := json.Marshal(archiveIndexFile{
+			SessionID: sessionID,
+			Entries:   []archiveIndexEntry{idxEntry},
+		})
+		if err != nil {
+			return
+		}
+		idxOut = raw
+	case canAppend:
+		encEntry, err := json.Marshal(idxEntry)
+		if err != nil {
+			return
+		}
+		base := bytes.TrimRight(prevIdxRaw, " \t\r\n")
+		idxOut = make([]byte, 0, len(base)+len(encEntry)+4)
+		idxOut = append(idxOut, base[:len(base)-2]...)
+		idxOut = append(idxOut, ',')
+		idxOut = append(idxOut, encEntry...)
+		idxOut = append(idxOut, ']', '}')
+	default:
+		var af ArchiveFile
+		if err := json.Unmarshal(archiveRaw, &af); err != nil {
+			return
+		}
+		raw, err := json.Marshal(archiveFileToIndex(af))
+		if err != nil {
+			return
+		}
+		idxOut = raw
+	}
+	_ = sessiondb.DocPutAt(idxName, idxOut, at)
+}
+
+// readArchiveIndex returns the compact index for sessionID when present and
+// at least as fresh as both the archive document and any legacy sidecar.
+func readArchiveIndex(dir, sessionID string) (archiveIndexFile, bool) {
+	var idx archiveIndexFile
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
+		return idx, false
+	}
+	idxName := archiveIndexDocName(dir, sessionID)
+	raw, ok, err := sessiondb.DocGet(idxName)
+	if err != nil || !ok {
+		return idx, false
+	}
+	idxAt, ierr := sessiondb.DocMtime(idxName)
+	archName := sessiondb.DocName("archive", dir) + "/" + sessionID
+	if archAt, aerr := sessiondb.DocMtime(archName); aerr == nil {
+		if ierr != nil || idxAt.Before(archAt) {
+			return idx, false
+		}
+	}
+	if fi, serr := os.Stat(archivePath(dir, sessionID)); serr == nil {
+		if ierr != nil || fi.ModTime().After(idxAt) {
+			return idx, false
+		}
+	}
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		return idx, false
+	}
+	return idx, true
+}
+
+func backfillArchiveIndex(dir, sessionID string, af ArchiveFile, stamp time.Time) {
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	raw, err := json.Marshal(archiveFileToIndex(af))
+	if err != nil {
+		return
+	}
+	if stamp.IsZero() {
+		if archAt, aerr := sessiondb.DocMtime(sessiondb.DocName("archive", dir) + "/" + sessionID); aerr == nil && !archAt.IsZero() {
+			stamp = archAt
+		} else {
+			stamp = time.Now()
+		}
+	}
+	_ = sessiondb.DocPutAt(archiveIndexDocName(dir, sessionID), raw, stamp)
 }
 
 // archiveStats reads what the turn being folded cost off the session's last run.
