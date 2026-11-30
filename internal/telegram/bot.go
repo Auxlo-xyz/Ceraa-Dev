@@ -1168,6 +1168,9 @@ func Run() error {
 				send(token, u.Message.Chat.ID, "Unauthorized.")
 				continue
 			}
+			// The newest authorised user message is what tg_react's reply
+			// target resolves to.
+			chatReactionTargets.rememberUser(int64(u.Message.Chat.ID), int64(u.Message.MessageID))
 			// A pending question takes precedence over a new task: the user was
 			// asked something, so their next message is the answer.
 			if text := strings.TrimSpace(u.Message.Text); text != "" {
