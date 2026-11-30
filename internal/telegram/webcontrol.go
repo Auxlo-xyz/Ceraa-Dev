@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"errors"
 	"context"
 	"fmt"
 	"os"
@@ -75,6 +76,7 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.Files = webFiles
 	cfg.ReadFile = webReadFile
 	cfg.WriteFile = webWriteFile
+	cfg.Suggest = webSuggest
 	cfg.Status = webStatus(tunnelAddr)
 	cfg.Snapshots = webSnapshots
 	cfg.Todos = webTodos
@@ -1347,4 +1349,76 @@ func webSetProject(root string) error {
 	defaultState.SessionProjects[miniapp.WebSessionID] = abs
 	defaultState.mu.Unlock()
 	return defaultState.save()
+}
+// webSuggest predicts the next few lines at the dashboard editor's caret. It
+// runs one streaming call against the active provider: the same provider and
+// key the runs use, loaded fresh per request so a provider switched
+// mid-session is the one the next suggestion rides. The prompt stays small
+// on purpose: a line-aligned tail before the caret and a short head after
+// it, a tight output cap, no reasoning, because a completion that thinks is
+// a completion nobody waits for. A provider with no endpoint or key refuses
+// instead of guessing, and a provider error surfaces as the page's cleared
+// strip rather than an error card, which is what a best-effort affordance
+// owes its user.
+func webSuggest(path, before, after string) (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", fmt.Errorf("config unavailable: %w", err)
+	}
+	provider := activeProviderConfig(cfg, cfg.EffectiveProviderID())
+	if provider.URL == "" || provider.APIKey == "" {
+		return "", errors.New("no provider is configured for completions")
+	}
+	// The caret context is a line-aligned tail of the buffer and a short
+	// head after the caret, so the model reads whole lines on either side.
+	tail := before
+	if len(tail) > 6000 {
+		tail = tail[len(tail)-6000:]
+		if nl := strings.IndexByte(tail, '\n'); nl >= 0 {
+			tail = tail[nl+1:]
+		}
+	}
+	head := after
+	if len(head) > 600 {
+		if nl := strings.LastIndexByte(head[:600], '\n'); nl >= 0 {
+			head = head[:nl]
+		} else {
+			head = head[:600]
+		}
+	}
+	reason := llm.ReasonLevel(provider.Reasoning)
+	if reason == "" {
+		reason = llm.ReasonOff
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req := llm.StreamRequest{
+		Messages: []llm.Item{
+			{Kind: "text", Role: llm.RoleSystem, Text: "You are a code completion engine. Predict the code that comes next at the caret in the named file. Reply with ONLY the code to insert, no explanations, no markdown fences."},
+			{Kind: "text", Role: llm.RoleUser, Text: "File: " + path + "\n\nBefore the caret:\n" + tail + "\n\nAfter the caret:\n" + head + "\n\nReply with only the code to insert at the caret."},
+		},
+		Reason:    reason,
+		MaxTokens: 160,
+	}
+	var out []byte
+	client := llm.New(llm.FromProvider(provider.URL, provider.APIKey, provider.Model))
+	if err := client.Stream(ctx, req, func(delta llm.ProviderResponse) {
+		if len(out) < 1200 {
+			out = append(out, delta.Content...)
+		}
+	}); err != nil {
+		return "", err
+	}
+	suggestion := strings.TrimRight(string(out), "\n")
+	// A model that answers in a code fence despite the instruction still
+	// gets used: strip the fence rather than showing the markup as code.
+	if strings.HasPrefix(suggestion, "```") {
+		suggestion = strings.TrimPrefix(suggestion, "```")
+		suggestion = strings.TrimPrefix(suggestion, "\n")
+		if end := strings.Index(suggestion, "```"); end >= 0 {
+			suggestion = suggestion[:end]
+		}
+		suggestion = strings.TrimRight(suggestion, "\n")
+	}
+	return suggestion, nil
 }
