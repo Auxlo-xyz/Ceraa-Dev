@@ -115,12 +115,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 		cmd.Dir = workDir
 	}
 	output := newBoundedOutput(4096, 4096)
-	var file *os.File
-	var fileErr error
-	file, fileErr = os.CreateTemp("", "ceraa-shell-*.log")
-	if fileErr == nil {
-		defer file.Close()
-	}
+	file, _ := os.CreateTemp("", "ceraa-shell-*.log")
 	var writer io.Writer = output
 	if file != nil {
 		writer = io.MultiWriter(file, output)
@@ -144,7 +139,19 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 			os.Remove(name)
 		}
 	}
-	result := PrimitiveResult{Content: content, OutputPath: filePath(file)}
+	// Only keep the temp log file and expose OutputPath when output exceeded
+	// the bounded buffer; short commands already return complete stdout/stderr.
+	outputPath := ""
+	if file != nil {
+		logPath := file.Name()
+		_ = file.Close()
+		if output.Truncated() {
+			outputPath = logPath
+		} else {
+			_ = os.Remove(logPath)
+		}
+	}
+	result := PrimitiveResult{Content: content, OutputPath: outputPath}
 	if err != nil {
 		result.Error = explainMissingBinary(content, err.Error())
 	}
@@ -382,8 +389,12 @@ func (b *boundedOutput) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+func (b *boundedOutput) Truncated() bool {
+	return b.total > b.headLimit
+}
+
 func (b *boundedOutput) String() string {
-	if b.total <= b.headLimit {
+	if !b.Truncated() {
 		return string(b.head)
 	}
 	var out strings.Builder
@@ -391,13 +402,6 @@ func (b *boundedOutput) String() string {
 	out.WriteString("\n...[output truncated]...\n")
 	out.Write(b.tail)
 	return out.String()
-}
-
-func filePath(file *os.File) string {
-	if file == nil {
-		return ""
-	}
-	return file.Name()
 }
 
 // ReadFile reads a file from disk, limited to 5MB.

@@ -84,3 +84,56 @@ func TestMemoryBlockIncludesEntryIndexWhenSet(t *testing.T) {
 		t.Fatalf("expected entry index in block line: %q", got)
 	}
 }
+
+func TestMemoryBlockIncludesNotesAndDedupes(t *testing.T) {
+	m := newMemoryMatcher()
+	m.notesDir = t.TempDir()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch { return nil }
+	m.noteMatchFn = func(dir string, q config.MemoryQuery) []config.NoteMatch {
+		return []config.NoteMatch{
+			{
+				Note: config.NoteDoc{
+					Slug:      "streamleap",
+					Path:      "/workspace/ceraa/notes/streamleap.md",
+					UpdatedAt: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC),
+				},
+				Score: 2.5,
+				Topic: "Run bun install inside workers/api before npx wrangler deploy",
+			},
+		}
+	}
+	got := m.blockFor("dir", config.MemoryQuery{Primary: "wrangler deploy"})
+	if !strings.Contains(got, "1 note match. use read to see full details:") {
+		t.Fatalf("unexpected note-only header: %q", got)
+	}
+	if !strings.Contains(got, "- note /workspace/ceraa/notes/streamleap.md 2026-11-29: Run bun install inside workers/api") {
+		t.Fatalf("missing note line: %q", got)
+	}
+	if repeat := m.blockFor("dir", config.MemoryQuery{Primary: "wrangler deploy again"}); repeat != "" {
+		t.Fatalf("expected cooldown to suppress note repeat, got %q", repeat)
+	}
+}
+
+func TestMemoryBlockCombinesSessionAndNoteMatches(t *testing.T) {
+	m := newMemoryMatcher()
+	m.notesDir = t.TempDir()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{
+			{Doc: config.MemoryDoc{SessionID: "tg-1", Seq: 1, At: time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)}, Score: 2, Topic: "cutover check"},
+			{Doc: config.MemoryDoc{SessionID: "tg-2", Seq: 2}, Score: 1.5, Topic: "second"},
+			{Doc: config.MemoryDoc{SessionID: "tg-3", Seq: 3}, Score: 1.0, Topic: "third"},
+		}
+	}
+	m.noteMatchFn = func(dir string, q config.MemoryQuery) []config.NoteMatch {
+		return []config.NoteMatch{
+			{Note: config.NoteDoc{Slug: "ceraa", Path: "/workspace/ceraa/notes/ceraa.md"}, Score: 3, Topic: "Use go test ./..."},
+		}
+	}
+	got := m.blockFor("dir", config.MemoryQuery{Primary: "cutover test"})
+	if !strings.Contains(got, "3 memories match. use recall for sessions or read for notes:") {
+		t.Fatalf("unexpected combined header: %q", got)
+	}
+	if strings.Contains(got, "tg-3") {
+		t.Fatalf("combined cap failed to bound session lines alongside notes: %q", got)
+	}
+}
