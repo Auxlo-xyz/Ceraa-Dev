@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ import (
 
 	"ceraa/harness/tool"
 	"ceraa/internal/agentnote"
+	"ceraa/internal/envs"
 	"ceraa/internal/logger"
 )
 
@@ -714,6 +716,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		}
 	}
 
+	// The step horizon and the thrash trip count belong to the run record,
+	// so both are declared here and filled by the step loop below: finish
+	// closes over them and stamps them into the run and the evaluation store.
+	step := 0
+	thrash := newThrashTracker()
 	finish := func(status sessionstore.RunStatus, runErr error) error {
 		for i := range sess.Runs {
 			if sess.Runs[i].ID == runID {
@@ -738,11 +745,17 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		}
 		if r.evaluation != nil {
 			requests := 0
+			var startedAt time.Time
 			for _, run := range sess.Runs {
 				if run.ID == runID {
 					requests = run.Requests
+					startedAt = run.CreatedAt
 					break
 				}
+			}
+			var wallClock int64
+			if !startedAt.IsZero() {
+				wallClock = time.Since(startedAt).Milliseconds()
 			}
 			_ = r.evaluation.Record(evaluation.RunMetrics{
 				ID:        runID,
@@ -751,10 +764,28 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				Requests:  requests,
 				Cost:      runCost.TotalUSD,
 				CostKnown: runCost.Known,
+				// What a bare success flag hides: how hard the run fought the
+				// harness, how long it held the session, and whether the
+				// token figures behind the cost are trustworthy at all.
+				ThrashTrips: thrash.Trips(),
+				Steps:       step,
+				WallClockMS: wallClock,
+				Untrusted:   !runTrust.Trusted,
 			})
 			if runCost.Known {
 				if _, err := r.evaluation.Baseline("default"); errors.Is(err, evaluation.ErrBaselineNotFound) {
 					_ = r.evaluation.SetBaselineFromRuns("default")
+				}
+			}
+			// The quality guard finally runs in production: with
+			// CERAA_EVAL_MAX_COST_PER_TASK set, every recorded run is checked
+			// against the default baseline and a regression is logged loudly
+			// instead of only being discoverable by hand later.
+			if threshold, err := strconv.ParseFloat(strings.TrimSpace(envs.Get("EVAL_MAX_COST_PER_TASK")), 64); err == nil && threshold > 0 {
+				if summary, err := r.evaluation.Summary(); err == nil {
+					if err := r.evaluation.Guard("default", summary, threshold); err != nil && !errors.Is(err, evaluation.ErrBaselineNotFound) {
+						logger.Warn(fmt.Sprintf("evalguard run=%s %v", runID, err))
+					}
 				}
 			}
 		}
@@ -804,12 +835,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		return runErr
 	}
 
-	step := 0
 	// Graduated request budget. Counted here because this is the one place every
 	// turn passes through, including turns after compaction and goal continuations,
 	// so a cap placed at the call site would miss them.
 	soft, yieldAt, hardAt := r.budgetPoints()
-	thrash := newThrashTracker()
 	// This run starts a rollback window: everything it mutates through the
 	// write and edit tools is restorable until the next goal boundary or run.
 	_ = operation.MarkRollbackBoundary()

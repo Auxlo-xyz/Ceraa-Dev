@@ -32,6 +32,14 @@ func RecordTurn(providerHost, model string, reported UsageInfo, localEstimate in
 		return
 	}
 	hit := cacheHitPercent(reported)
+	// Fail loudly rather than print a healthy-looking percentage: cached
+	// tokens are a subset of the prompt, so a cached figure larger than our
+	// own estimate of that prompt means the provider's counts do not describe
+	// this request.
+	unreliable := ""
+	if localEstimate > 0 && reported.CachedInputTokens > localEstimate {
+		unreliable = " UNRELIABLE(cached>local)"
+	}
 	func() {
 		defer func() {
 			_ = recover()
@@ -39,6 +47,6 @@ func RecordTurn(providerHost, model string, reported UsageInfo, localEstimate in
 		logger.Info(fmt.Sprintf(
 			"cacheacct host=%s model=%s input=%d cached=%d output=%d hit=%.1f%% local_estimate=%d",
 			providerHost, model, reported.InputTokens, reported.CachedInputTokens,
-			reported.OutputTokens, hit, localEstimate))
+			reported.OutputTokens, hit, localEstimate) + unreliable)
 	}()
 }
