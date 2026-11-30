@@ -2,10 +2,12 @@ package telegram
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -79,4 +81,60 @@ func isEmoji(r rune) bool {
 		return true
 	}
 	return false
+}
+
+// A failed boot handshake must not be the last word on the button. The boot
+// path clears the button to a provisional "Web (starting)" before the tunnel
+// handshake; when the handshake fails, the button is re-pointed to a plain
+// default-type button rather than left advertising a surface that will never
+// arrive, and it is never pointed back at the dead quick-tunnel URL a
+// previous boot minted.
+func TestBootTunnelFailureRepointsTheButton(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	defer server.Close()
+	oldBase := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = oldBase }()
+
+	settleBootMiniAppButton("t", failingBootTunnel{})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 1 {
+		t.Fatalf("setChatMenuButton calls = %d, want exactly one re-point (%v)", len(bodies), bodies)
+	}
+	var sent struct {
+		MenuButton struct {
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			WebApp any    `json:"web_app"`
+		} `json:"menu_button"`
+	}
+	if err := json.Unmarshal([]byte(bodies[0]), &sent); err != nil {
+		t.Fatalf("body %s: %s", bodies[0], err)
+	}
+	if sent.MenuButton.Type != "default" {
+		t.Errorf("menu_button type = %q, want default", sent.MenuButton.Type)
+	}
+	if sent.MenuButton.WebApp != nil {
+		t.Errorf("a failed handshake still pointed the button at a web app: %v", sent.MenuButton.WebApp)
+	}
+	if strings.Contains(sent.MenuButton.Text, "starting") {
+		t.Errorf("the button settled on the provisional label %q", sent.MenuButton.Text)
+	}
+}
+
+type failingBootTunnel struct{}
+
+func (failingBootTunnel) StartTunnel() (string, error) {
+	return "", errors.New("cloudflared exited before announcing a hostname")
 }
