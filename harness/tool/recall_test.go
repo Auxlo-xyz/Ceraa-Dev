@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ceraa/harness/compaction"
 	"ceraa/harness/operation"
 )
 
@@ -132,5 +133,70 @@ func TestRecallArchiveAllSessionsListAndSearch(t *testing.T) {
 	}
 	if !strings.Contains(out, "tg-1 entry 0") {
 		t.Errorf("the all-sessions search does not name sessions: %q", out)
+	}
+}
+
+func writeListArchive(t *testing.T, dir, session string) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"session_id": session,
+		"entries": []any{
+			map[string]any{"seq": 10, "summary": "## Objective\nFix the index."},
+			map[string]any{"seq": 11, "summary": "## Progress\nShipped the cutover."},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, session+".compacted.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecallBareCallRidesTheBlockTopMatch(t *testing.T) {
+	compaction.NoteRecallSuggestion("ses-9", 2, true)
+	defer compaction.ClearRecallSuggestion()
+	tool := &RecallArchiveTool{}
+	spec, err := tool.Translate(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Args["session"] != "ses-9" || spec.Args["entry"] != 2 {
+		t.Fatalf("bare call did not ride the block's top match: %+v", spec.Args)
+	}
+}
+
+func TestRecallBareCallWithoutAMatchStillFails(t *testing.T) {
+	compaction.ClearRecallSuggestion()
+	tool := &RecallArchiveTool{}
+	if _, err := tool.Translate(map[string]any{}); err == nil {
+		t.Error("a bare call with no block suggestion was accepted")
+	}
+}
+
+func TestRecallSessionWithoutAPatternListsMemories(t *testing.T) {
+	tool := &RecallArchiveTool{}
+	spec, err := tool.Translate(map[string]any{"session": "tg-x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Args["list"] != true || spec.Args["session"] != "tg-x" {
+		t.Fatalf("unexpected list spec: %+v", spec.Args)
+	}
+	dir := t.TempDir()
+	writeListArchive(t, dir, "tg-x")
+	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{"archive_dir": dir, "session": "tg-x", "list": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := strings.Index(out, "entry 1"), strings.Index(out, "entry 0")
+	if first < 0 || second < 0 || first > second {
+		t.Fatalf("list is not newest entry first: %q", out)
+	}
+	if !strings.Contains(out, "entry 1 (seq 11") || !strings.Contains(out, "entry 0 (seq 10") {
+		t.Fatalf("list lines lost their entry and seq labels: %q", out)
+	}
+	if !strings.Contains(out, "Shipped the cutover.") || strings.Contains(out, "Fix the index.") && strings.Index(out, "Fix the index.") < strings.Index(out, "Shipped the cutover.") {
+		t.Fatalf("headlines did not follow the newest-first order: %q", out)
 	}
 }

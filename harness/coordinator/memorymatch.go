@@ -81,6 +81,12 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		keptMemories = append(keptMemories, match)
 	}
 
+	// Two entries can carry the same topic line for one session, and a block
+	// that prints the line twice reads as two facts. First wins; the ranking
+	// already ordered them.
+	rankedMemories := keptMemories
+	keptMemories = dedupMemoryMatches(keptMemories)
+
 	// Keep the combined block bounded when both notes and session archives fit.
 	if len(keptNotes) > 0 && len(keptMemories) > 2 {
 		keptMemories = keptMemories[:2]
@@ -93,13 +99,21 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	for _, match := range keptNotes {
 		m.seen[noteSeenKey(match.Note)] = m.turn
 	}
-	for _, match := range keptMemories {
+	for _, match := range rankedMemories {
 		m.seen[memorySeenKey(match.Doc)] = m.turn
 	}
 	for key, last := range m.seen {
 		if m.turn-last >= 2*memoryCooldownTurns {
 			delete(m.seen, key)
 		}
+	}
+
+	// The block's top memory is what a bare recall call opens, so the model
+	// never re-types the session id or entry number from this text. A memory
+	// without an entry suggests the session's list instead.
+	if len(keptMemories) > 0 {
+		top := keptMemories[0]
+		compaction.NoteRecallSuggestion(top.Doc.SessionID, top.Doc.EntryIndex, top.Doc.HasEntry)
 	}
 
 	lines := make([]string, 0, len(keptNotes)+len(keptMemories))
@@ -118,15 +132,15 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		lines = append(lines, line)
 	}
 	for _, match := range keptMemories {
-		line := "- " + match.Doc.SessionID
+		line := "- session:" + match.Doc.SessionID
+		if match.Doc.HasEntry {
+			line += fmt.Sprintf(" [entry %d]", match.Doc.EntryIndex)
+		}
 		if !match.Doc.At.IsZero() {
-			line += " " + formatDate(match.Doc.At)
+			line += " (" + formatDate(match.Doc.At) + ")"
 		}
 		if match.Topic != "" {
 			line += ": " + match.Topic
-		}
-		if match.Doc.HasEntry {
-			line += fmt.Sprintf(" (entry %d)", match.Doc.EntryIndex)
 		}
 		lines = append(lines, line)
 	}
@@ -151,6 +165,25 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	}
 
 	return "<related-memory>\n" + header + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
+}
+
+// dedupMemoryMatches drops repeat (session, topic) lines, keeping the first
+// of each pair the ranking put first. A memory with no topic line never
+// collides and stays.
+func dedupMemoryMatches(in []config.MemoryMatch) []config.MemoryMatch {
+	out := make([]config.MemoryMatch, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, match := range in {
+		if match.Topic != "" {
+			key := match.Doc.SessionID + "\x00" + match.Topic
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		out = append(out, match)
+	}
+	return out
 }
 
 func memorySeenKey(doc config.MemoryDoc) string {

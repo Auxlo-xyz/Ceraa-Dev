@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"ceraa/harness/compaction"
 	"ceraa/internal/config"
 )
 
@@ -19,11 +20,14 @@ func TestMemoryBlockDedupsAndAgesBackIn(t *testing.T) {
 	if !strings.Contains(first, "<related-memory>") || !strings.Contains(first, "1 memory match") {
 		t.Fatalf("bad block: %q", first)
 	}
-	if !strings.Contains(first, "- tg-a 2026-11-18: streamleap cutover") {
+	if !strings.Contains(first, "- session:tg-a (2026-11-18): streamleap cutover") {
 		t.Fatalf("missing topic line: %q", first)
 	}
 	if !strings.Contains(first, "use recall to see full details") {
 		t.Fatalf("missing recall pointer: %q", first)
+	}
+	if sID, _, hasEntry, ok := compaction.RecallSuggestion(); !ok || sID != "tg-a" || hasEntry {
+		t.Fatalf("block with no entry did not suggest the session list: %q %v %v", sID, hasEntry, ok)
 	}
 	for i := 0; i < memoryCooldownTurns-1; i++ {
 		if got := m.blockFor("dir", config.MemoryQuery{Primary: "similar again"}); got != "" {
@@ -80,7 +84,7 @@ func TestMemoryBlockIncludesEntryIndexWhenSet(t *testing.T) {
 		}
 	}
 	got := m.blockFor("dir", config.MemoryQuery{Primary: "streamleap cutover"})
-	if !strings.Contains(got, "- tg-a 2026-11-18: streamleap cutover (entry 2)") {
+	if !strings.Contains(got, "- session:tg-a [entry 2] (2026-11-18): streamleap cutover") {
 		t.Fatalf("expected entry index in block line: %q", got)
 	}
 }
@@ -135,5 +139,30 @@ func TestMemoryBlockCombinesSessionAndNoteMatches(t *testing.T) {
 	}
 	if strings.Contains(got, "tg-3") {
 		t.Fatalf("combined cap failed to bound session lines alongside notes: %q", got)
+	}
+}
+
+func TestMemoryBlockDedupsIdenticalLinesAndNamesTheTopMatch(t *testing.T) {
+	m := newMemoryMatcher()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{
+			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 3, EntryIndex: 0, HasEntry: true, At: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Memory: "s"}, Score: 2, Topic: "streamleap cutover"},
+			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 4, EntryIndex: 1, HasEntry: true, At: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC), Memory: "s"}, Score: 1.5, Topic: "streamleap cutover"},
+			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 5}, Score: 1, Topic: "second"},
+		}
+	}
+	got := m.blockFor("dir", config.MemoryQuery{Primary: "cutover"})
+	if strings.Count(got, "streamleap cutover") != 1 {
+		t.Fatalf("identical (session, topic) lines were not deduplicated: %q", got)
+	}
+	if !strings.Contains(got, "2 memories match") {
+		t.Fatalf("deduplicated count not reported: %q", got)
+	}
+	if !strings.Contains(got, "- session:tg-a [entry 0] (2026-11-28): streamleap cutover") {
+		t.Fatalf("top match line missing or mislabeled: %q", got)
+	}
+	session, entry, hasEntry, ok := compaction.RecallSuggestion()
+	if !ok || session != "tg-a" || !hasEntry || entry != 0 {
+		t.Fatalf("unexpected suggestion: %q %d %v %v", session, entry, hasEntry, ok)
 	}
 }
