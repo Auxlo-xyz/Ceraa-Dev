@@ -2,11 +2,13 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"ceraa/harness/tool"
 )
@@ -106,5 +108,105 @@ func TestSilentToolsCoverOnlyReactions(t *testing.T) {
 	}
 	if len(silentTools) != 1 {
 		t.Errorf("silentTools = %v, want only tg_react", silentTools)
+	}
+}
+
+func TestReactionNoteQueueBoundsAndDrains(t *testing.T) {
+	q := &reactionNoteQueue{notes: map[int64][]reactionNote{}}
+	for i := 0; i < maxReactionNotes+3; i++ {
+		q.add(1, reactionNote{at: time.Now(), emoji: "👍"})
+	}
+	if got := len(q.drain(1)); got != maxReactionNotes {
+		t.Errorf("drained %d, want %d", got, maxReactionNotes)
+	}
+	if got := len(q.drain(1)); got != 0 {
+		t.Errorf("second drain returned %d, want 0", got)
+	}
+
+	// Notes past the TTL never drain.
+	stale := time.Now().Add(-2 * reactionNoteTTL)
+	q.add(2, reactionNote{at: stale, emoji: "🔥"})
+	q.add(2, reactionNote{at: time.Now(), emoji: "🔥"})
+	notes := q.drain(2)
+	if len(notes) != 1 {
+		t.Errorf("drained %d, want 1", len(notes))
+	}
+}
+
+func TestRecordIncomingReaction(t *testing.T) {
+	oldQueue := pendingReactionNotes
+	pendingReactionNotes = &reactionNoteQueue{notes: map[int64][]reactionNote{}}
+	defer func() { pendingReactionNotes = oldQueue }()
+
+	chatReactionTargets.rememberBot(9, 500)
+
+	recordIncomingReaction(incomingReaction{chatID: 9, messageID: 500, newEmoji: "🔥"})
+	notes := pendingReactionNotes.drain(9)
+	if len(notes) != 1 || notes[0].emoji != "🔥" || notes[0].removed {
+		t.Fatalf("add: got %+v", notes)
+	}
+	if notes[0].target != "your last message" {
+		t.Errorf("target = %q, want your last message", notes[0].target)
+	}
+
+	recordIncomingReaction(incomingReaction{chatID: 9, messageID: 500, oldEmoji: "👍"})
+	notes = pendingReactionNotes.drain(9)
+	if len(notes) != 1 || !notes[0].removed || notes[0].emoji != "👍" {
+		t.Fatalf("remove: got %+v", notes)
+	}
+
+	// A custom-emoji change carries no plain emoji and says nothing.
+	recordIncomingReaction(incomingReaction{chatID: 9, messageID: 500})
+	if got := len(pendingReactionNotes.drain(9)); got != 0 {
+		t.Errorf("custom emoji: drained %d, want 0", got)
+	}
+
+	recordIncomingReaction(incomingReaction{chatID: 9, messageID: 501, newEmoji: "🤔"})
+	notes = pendingReactionNotes.drain(9)
+	if len(notes) != 1 || notes[0].target != "one of your messages" {
+		t.Fatalf("other message: got %+v", notes)
+	}
+}
+
+func TestWithReactionNotes(t *testing.T) {
+	oldQueue := pendingReactionNotes
+	pendingReactionNotes = &reactionNoteQueue{notes: map[int64][]reactionNote{}}
+	defer func() { pendingReactionNotes = oldQueue }()
+
+	if got := withReactionNotes(3, "do the thing"); got != "do the thing" {
+		t.Errorf("empty queue: %q", got)
+	}
+
+	chatReactionTargets.rememberBot(3, 7)
+	pendingReactionNotes.add(3, reactionNote{at: time.Now(), emoji: "👍", target: "your last message"})
+	pendingReactionNotes.add(3, reactionNote{at: time.Now(), emoji: "👍", target: "your last message"})
+	pendingReactionNotes.add(3, reactionNote{at: time.Now(), emoji: "🔥", target: "your last message", removed: true})
+
+	got := withReactionNotes(3, "do the thing")
+	want := "do the thing\n\n[reaction note]\nThe user reacted 👍 to your last message.\nThe user removed their 🔥 reaction."
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := withReactionNotes(3, "again"); got != "again" {
+		t.Errorf("notes not drained: %q", got)
+	}
+}
+
+func TestUpdateDecodesMessageReaction(t *testing.T) {
+	raw := []byte(`{"update_id":9,"message_reaction":{"chat":{"id":42},"from":{"id":42},"message_id":77,` +
+		`"old_reaction":[{"type":"emoji","emoji":"👍"}],` +
+		`"new_reaction":[{"type":"custom_emoji","custom_emoji_id":"x"},{"type":"emoji","emoji":"🔥"}]}}`)
+	var u update
+	if err := json.Unmarshal(raw, &u); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if u.MessageReaction == nil || u.MessageReaction.Chat.ID != 42 || u.MessageReaction.MessageID != 77 {
+		t.Fatalf("decoded %+v", u.MessageReaction)
+	}
+	if got := firstEmojiType(u.MessageReaction.OldReaction); got != "👍" {
+		t.Errorf("old = %q, want 👍", got)
+	}
+	if got := firstEmojiType(u.MessageReaction.NewReaction); got != "🔥" {
+		t.Errorf("new = %q, want 🔥 (custom emoji skipped)", got)
 	}
 }

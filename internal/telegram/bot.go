@@ -100,7 +100,24 @@ type update struct {
 			FileSize int64  `json:"file_size"`
 		} `json:"animation"`
 	} `json:"message"`
-	CallbackQuery *callbackQuery `json:"callback_query"`
+	CallbackQuery   *callbackQuery `json:"callback_query"`
+	MessageReaction *struct {
+		Chat struct {
+			ID int64 `json:"id"`
+		} `json:"chat"`
+		From struct {
+			ID int64 `json:"id"`
+		} `json:"from"`
+		MessageID   int `json:"message_id"`
+		OldReaction []struct {
+			Type  string `json:"type"`
+			Emoji string `json:"emoji"`
+		} `json:"old_reaction"`
+		NewReaction []struct {
+			Type  string `json:"type"`
+			Emoji string `json:"emoji"`
+		} `json:"new_reaction"`
+	} `json:"message_reaction"`
 }
 
 var telegramAPIBase = "https://api.telegram.org/bot"
@@ -1070,7 +1087,7 @@ func Run() error {
 			fmt.Printf("poll tick offset=%d\n", offset)
 		}
 		req, reqErr := getUpdatesRequest(shutdown,
-			api(fmt.Sprintf("getUpdates?timeout=30&offset=%d&allowed_updates=%s", offset, "%5B%22message%22%2C%22callback_query%22%5D"), token))
+			api(fmt.Sprintf("getUpdates?timeout=30&offset=%d&allowed_updates=%s", offset, "%5B%22message%22%2C%22callback_query%22%2C%22message_reaction%22%5D"), token))
 		var resp *http.Response
 		var err error
 		if reqErr != nil {
@@ -1157,6 +1174,21 @@ func Run() error {
 				handleCallback(token, u.CallbackQuery)
 				if configured := defaultState.allowedUserID(); configured > 0 {
 					allowID = configured
+				}
+				continue
+			}
+			if u.MessageReaction != nil {
+				GetDefaultInbox().CheckAndRecord(u.UpdateID)
+				chatID := u.MessageReaction.Chat.ID
+				// A reaction is not chat: an unauthorised one is skipped in
+				// silence rather than answered, and nothing starts a run.
+				if authorized(allowID, u.MessageReaction.From.ID, chatID) {
+					recordIncomingReaction(incomingReaction{
+						chatID:    chatID,
+						messageID: int64(u.MessageReaction.MessageID),
+						oldEmoji:  firstEmojiType(u.MessageReaction.OldReaction),
+						newEmoji:  firstEmojiType(u.MessageReaction.NewReaction),
+					})
 				}
 				continue
 			}
@@ -1526,6 +1558,7 @@ func handlePrompt(token string, chatID int64, prompt string, updateID int) {
 	}
 	sessionID := currentSessionID(chatID)
 	prompt = withUploadContext(chatID, prompt)
+	prompt = withReactionNotes(chatID, prompt)
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	renderer := newRunRenderer(token, chatID)
 	renderer.setCancel(cancelRun)
@@ -1764,7 +1797,7 @@ func steerPrompt(chatID int64, prompt string) bool {
 }
 
 func getInitialOffset(token string) int {
-	resp, err := telegramClient.Get(api("getUpdates?timeout=0&offset=-1&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D", token))
+	resp, err := telegramClient.Get(api("getUpdates?timeout=0&offset=-1&allowed_updates=%5B%22message%22%2C%22callback_query%22%2C%22message_reaction%22%5D", token))
 	if err != nil {
 		return 0
 	}
