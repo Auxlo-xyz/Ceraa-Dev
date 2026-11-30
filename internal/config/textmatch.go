@@ -38,6 +38,12 @@ const (
 	// textMinMatchScore is the confidence floor. Below it the match is a
 	// coincidence of boilerplate, and silence beats a wrong match.
 	textMinMatchScore = 0.35
+
+	// textRareTermIDF is the rarity bar the evidence gate's single-term
+	// escape reads: a term this rare across the corpus (roughly one
+	// document in twelve or fewer) is an identifier or filename, and a
+	// lone hit on it can be a match. A lone hit on a common word never is.
+	textRareTermIDF = 2.0
 )
 
 // matchEvidence is what a document matched with, kept beside the score
@@ -103,6 +109,17 @@ func (ix *bm25Index) size() int {
 	return len(ix.tokens)
 }
 
+// idf is the term's inverse document frequency, the rarity statistic both
+// the BM25 scoring and the evidence gate's single-term escape read, so the
+// two can never disagree about how rare a term is.
+func (ix *bm25Index) idf(term string) float64 {
+	df := ix.df[term]
+	if df == 0 || ix.size() == 0 {
+		return 0
+	}
+	return math.Log(1 + (float64(ix.size())-float64(df)+0.5)/(float64(df)+0.5))
+}
+
 // scoreDoc scores one document against the weighted query vocabulary: the
 // BM25 term pass, then the bigram boost when a query bigram is found intact.
 // Terms and bigram hits land in ev so the caller can apply its evidence
@@ -126,11 +143,10 @@ func (ix *bm25Index) scoreDoc(docIdx int, weights map[string]float64, bigrams ma
 		if count == 0 {
 			continue
 		}
-		df := ix.df[term]
-		if df == 0 {
+		idf := ix.idf(term)
+		if idf == 0 {
 			continue
 		}
-		idf := math.Log(1 + (float64(ix.size())-float64(df)+0.5)/(float64(df)+0.5))
 		score += qw * idf * float64(count) * (textBM25K1 + 1) / (float64(count) + denorm)
 	}
 	if score <= 0 {
@@ -222,11 +238,11 @@ func charTrigrams(tok string) []string {
 // ("create a", "build me a", "set up") that says nothing about what fits.
 var textStopwords = map[string]bool{
 	"a": true, "an": true, "add": true, "and": true, "be": true, "build": true,
-	"create": true, "for": true, "get": true, "help": true, "i": true,
-	"in": true, "is": true, "it": true, "make": true, "me": true, "my": true,
-	"need": true, "new": true, "of": true, "on": true, "or": true, "please": true,
+	"create": true, "do": true, "for": true, "get": true, "help": true, "i": true,
+	"in": true, "is": true, "it": true, "just": true, "make": true, "me": true, "my": true,
+	"need": true, "new": true, "now": true, "of": true, "on": true, "or": true, "please": true, "run": true,
 	"set": true, "should": true, "that": true, "the": true, "this": true,
-	"to": true, "up": true, "use": true, "using": true, "want": true, "with": true,
+	"to": true, "try": true, "up": true, "use": true, "using": true, "want": true, "with": true,
 }
 
 // foldSuffix folds the common plural and verb endings so "pages", "page" and
