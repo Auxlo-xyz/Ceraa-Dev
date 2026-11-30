@@ -52,7 +52,10 @@ func TestTheHeadIsPaidForOutOfUnusedCapNotTheTail(t *testing.T) {
 		t.Fatalf("no tail:\n%s", got[:200])
 	}
 	tail := got[strings.LastIndex(got, "Tail:"):]
-	if len(tail) < 12000/3 {
+	// The seam now prefers whole lines, so the one partial line the cut lands
+	// inside is shed: at most one buildLog line of slack, and the tail must
+	// still open on a line boundary.
+	if len(tail) < 12000/3-64 {
 		t.Errorf("tail is %d bytes, under the %d it must keep", len(tail), 12000/3)
 	}
 	if len(got) > 12000 {
@@ -166,7 +169,9 @@ func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 	for _, spec := range []string{"shell", "bash"} {
 		r := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: t.TempDir()}}
 		got := r.formatOutput("run1", "call1", spec, body, true)
-		if len(got) > 5200 {
+		// The fatter shell head window (1,500-2,000 bytes) rides on top of
+		// the unchanged 3,333-byte tail, so the ceiling moves with the budget.
+		if len(got) > 5600 {
 			t.Fatalf("%s result not budgeted: %d chars", spec, len(got))
 		}
 		if !strings.Contains(got, "Tail:") {
@@ -179,5 +184,78 @@ func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 	got := r.formatOutput("run1", "call1", "read", body, true)
 	if len(got) <= 12000 {
 		t.Fatalf("read budget wrongly tightened: %d chars", len(got))
+	}
+}
+
+// The shell tool bounds its own inline content at 4,096 + 4,096 bytes before
+// the runner ever sees it, so a bash result arrives at ~8.2 KB with the full
+// log already kept at the tool's own path. The old 4,000 budget spooled that
+// blob back off a 72-byte overrun and showed it through a ~411-byte head
+// window, three to sixteen head lines hiding the diagnostic and costing a
+// blind retry. The budget now sits above the tool's own bound, so the blob
+// lands inline whole and the runner never spools a second, already truncated
+// copy of it.
+func TestBashResultsInlineWholeWithoutASpool(t *testing.T) {
+	if perToolResultBudget("bash") != 10000 || perToolResultBudget("shell") != 10000 {
+		t.Fatalf("shell budget = %d, want 10000", perToolResultBudget("bash"))
+	}
+	dir := t.TempDir()
+	r := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
+	// A primitives-shaped blob: 4,096 head bytes, the truncation marker, a
+	// 4,096-ish tail, and the status line the diagnostic needed at the end.
+	// 8,197 bytes is exactly the D8/M44/M68 case: 72 bytes of headroom over
+	// the old cap, a guaranteed spool before this change.
+	head := strings.Repeat("compiling package\n", 250)[:4096]
+	tail := strings.Repeat("linking object\n", 270)
+	body := head + "\n...[output truncated]...\n" + tail + "error: manifest missing\n"
+	if len(body) < 8190 || len(body) > 10000 {
+		t.Fatalf("fixture is %d bytes, want the 8.2 KB primitives blob", len(body))
+	}
+	got := r.formatOutput("run1", "call1", "bash", body, true)
+	if got != body {
+		t.Errorf("an 8.2 KB bash result did not land inline whole (%d bytes back of %d)", len(got), len(body))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "run1", "call1.txt")); !os.IsNotExist(err) {
+		t.Errorf("bash spooled a second copy of its own bounded blob")
+	}
+}
+
+// When a bash result still outgrows the budget, the spooled view must stay
+// diagnosable: the head window is fat enough for real log lines, and both
+// ends sit on whole lines.
+func TestBashSpoolKeepsAFatWholeLineHead(t *testing.T) {
+	dir := t.TempDir()
+	r := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
+	var b strings.Builder
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&b, "step %04d ok\n", i)
+	}
+	b.WriteString("error: the failing step is here\n")
+	body := b.String()
+	got := r.formatOutput("run1", "call2", "bash", body, true)
+	if !strings.Contains(got, "Large tool output saved to") {
+		t.Fatalf("expected a spool, got inline: %q", got[:120])
+	}
+	if len(got) > 10000 {
+		t.Errorf("spooled bash view is %d bytes, over its own budget", len(got))
+	}
+	head := headWindow(body, 10000)
+	if n := len(head); n < 1500 || n > 2000 {
+		t.Errorf("head window is %d bytes, outside the 1500-2000 band", n)
+	}
+	if !strings.HasSuffix(head, "\n") {
+		t.Error("head window ends mid-line")
+	}
+	tail := tailWindow(body, 10000)
+	if !strings.HasSuffix(body, tail) {
+		t.Fatal("tail is not a suffix of the output")
+	}
+	if !strings.HasSuffix(tail, "error: the failing step is here\n") {
+		t.Error("tail lost the error line")
+	}
+	// The tail opens on a whole line: the byte before it in the source is a
+	// newline.
+	if idx := len(body) - len(tail); idx > 0 && body[idx-1] != '\n' {
+		t.Error("tail opens mid-line")
 	}
 }

@@ -2968,10 +2968,19 @@ func (r *Runner) instructionTrigger(sess *sessionstore.Session, result operation
 // perToolResultBudget returns the tighter cap the noisy tools carry, 0 for
 // everything else. "bash" is the tool-side name and "shell" the
 // operation-side one, so both appear at this call site depending on the path.
+//
+// The shell bound must sit above the tool's own: primitives bounds a shell
+// call's inline content at 4,096 + 4,096 bytes (~8.2 KB, middle truncated,
+// the full log kept at its own temp path and surfaced as "Full output:").
+// The old 4,000 cap spooled that already-bounded blob back off a 72-byte
+// overrun and showed it through a ~411-byte head window, three to sixteen
+// head lines hiding the diagnostic and costing a blind retry. At 10,000 the
+// blob lands inline whole, so the runner never spools a second, already
+// truncated copy of what the tool itself bounded.
 func perToolResultBudget(specType string) int {
 	switch specType {
 	case "bash", "shell":
-		return 4000
+		return 10000
 	}
 	return 0
 }
@@ -3197,7 +3206,9 @@ func countLines(s string) int {
 // headWindow returns the opening bytes of a blob, funded from the cap the tail
 // was not already using.
 //
-// Sized as an eighth of the cap and not a share of the tail. Two earlier layouts
+// Sized as a quarter of the spare (about a sixth of the cap) and not a share
+// of the tail; at the 10,000 shell budget that lands a ~1,600-byte head, real
+// log lines instead of three. Two earlier layouts
 // took bytes from the tail and were reverted with measurements: halving between
 // the ends weakens the end, which is the answer for log output, and filling the
 // cap sent 2.9x the content and cost more than collapsing repeated reads saves.
@@ -3205,12 +3216,12 @@ func countLines(s string) int {
 func headWindow(output string, limit int) string {
 	used := len(offloadNotice("", len(output)))
 	budget := limit - (limit / 3) - used
-	n := budget / 6
+	n := budget / 4
 	if n < 256 {
 		n = 256
 	}
-	if n > 1600 {
-		n = 1600
+	if n > 2000 {
+		n = 2000
 	}
 	if len(output) <= n*2 {
 		// Short enough that head and tail would overlap and read as the same
@@ -3261,7 +3272,16 @@ func tailWindow(output string, limit int) string {
 	if n > len(output) {
 		n = len(output)
 	}
-	return runeSafe(output[len(output)-n:])
+	cut := output[len(output)-n:]
+	// Prefer whole lines at the seam: a tail that opens mid-line reads as a
+	// corrupt fragment, and the broken line belongs to the middle this window
+	// does not carry. The head snaps the same way at its far end.
+	if n < len(output) && output[len(output)-n-1] != '\n' {
+		if i := strings.IndexByte(cut, '\n'); i >= 0 {
+			cut = cut[i+1:]
+		}
+	}
+	return runeSafe(cut)
 }
 
 // runeSafe backs a cut back to a rune boundary.

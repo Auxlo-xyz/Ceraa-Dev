@@ -932,7 +932,10 @@ func TestTheTailWindowIsNotShrunkToMakeRoomForAHead(t *testing.T) {
 		t.Fatalf("the tail label is gone:\n%s", head(t, got))
 	}
 	window := got[strings.LastIndex(got, "Tail:"):]
-	if len(window) < 12000/3 {
+	// The seam now prefers whole lines, so the one partial line the cut lands
+	// inside is shed: at most one line of these 23-byte lines of slack, and
+	// the tail still keeps every whole line it had.
+	if len(window) < 12000/3-32 {
 		t.Errorf("the tail window is %d bytes, under the %d it should keep", len(window), 12000/3)
 	}
 	if len(got) > 12000 {
