@@ -725,6 +725,17 @@
     .editor-hl { pointer-events: none; color: var(--ink); z-index: 0; overflow: hidden; }
     .editor-input { background: transparent; color: transparent; caret-color: var(--ink); resize: none; outline: none; z-index: 1; overflow: auto; }
     .editor-input::selection { background: rgba(42, 166, 242, 0.30); }
+    .editor-suggest { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 6px 14px; border-bottom: 1px solid var(--rule); background: var(--well); cursor: pointer; min-width: 0; }
+    .editor-suggest-code { margin: 0; flex: 1 1 auto; min-width: 0; max-height: 54px; overflow: hidden; font: 400 12px/18px var(--mono); color: var(--ink-2); white-space: pre; }
+    .editor-suggest-hint { flex: 0 0 auto; font-size: 11px; color: var(--ink-3); }
+    .editor-diff { flex: 1; overflow: auto; padding: 10px 14px 40px; }
+    .diff-hunk { margin: 0 0 12px; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
+    .diff-hunk-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--well); border-bottom: 1px solid var(--rule); font-size: 11px; color: var(--ink-2); }
+    .diff-line { font: 400 12px/18px var(--mono); white-space: pre; padding: 0 10px; }
+    .diff-del { background: rgba(220, 70, 70, 0.16); }
+    .diff-add { background: rgba(60, 180, 90, 0.16); }
+    .diff-empty { color: var(--ink-2); font-size: 12px; padding: 12px 2px; }
+    .diff-actions { display: flex; gap: 10px; padding: 4px 0 16px; }
     .tok-k { color: #0b62a4; font-weight: 600; }
     .tok-s { color: #a3541f; }
     .tok-c { color: var(--ink-3); font-style: italic; }
@@ -2556,6 +2567,16 @@
         () => (editorBase === null ? "" : highlightEditor(editorContent, editorLang)),
         [editorContent, editorLang, editorBase]
       );
+      // Review panel: the hunks between the saved file and this buffer, one
+      // keep/drop choice per hunk; save-selected writes only the kept ones.
+      const [editorReview, setEditorReview] = useState(null);
+      const [editorReviewSel, setEditorReviewSel] = useState([]);
+      // Completion strip: one predictive suggestion at the caret. Tab or a
+      // tap inserts it, anything else clears it, and it is best-effort.
+      const [editorSuggest, setEditorSuggest] = useState(null);
+      const suggestTimer = useRef(null);
+      const editorContentRef = useRef("");
+      useEffect(() => { editorContentRef.current = editorContent; }, [editorContent]);
 
       const [lastCompactionStatus, setLastCompactionStatus] = useState("Not compacted from here yet");
 
@@ -2877,6 +2898,9 @@ contextLimit: p.context_limit || 0,
         setEditorPath(path);
         setEditorError(null);
         setEditorLang(editorLangFor(path));
+        setEditorReview(null);
+        setEditorSuggest(null);
+        if (suggestTimer.current) { clearTimeout(suggestTimer.current); suggestTimer.current = null; }
         const draft = editorDrafts.current[path];
         if (draft !== undefined) {
           setEditorContent(draft);
@@ -2902,6 +2926,8 @@ contextLimit: p.context_limit || 0,
           editorDrafts.current[editorPath] = editorContent;
         }
         setEditorPath(null);
+        setEditorSuggest(null);
+        if (suggestTimer.current) { clearTimeout(suggestTimer.current); suggestTimer.current = null; }
       }
 
       async function saveEditor() {
@@ -2913,6 +2939,8 @@ contextLimit: p.context_limit || 0,
           delete editorDrafts.current[editorPath];
           setEditorBase(editorContent);
           loadFiles(fileScope).catch(() => {});
+          setEditorReview(null);
+          setEditorSuggest(null);
         } catch (err) {
           setEditorError("Save failed: " + (err.message || err));
         } finally {
@@ -2921,6 +2949,18 @@ contextLimit: p.context_limit || 0,
       }
 
       function editorKeyDown(e) {
+        // A pending suggestion wins the Tab: the strip is visible exactly
+        // when the suggestion still matches the buffer and the caret.
+        if (e.key === "Tab" && editorSuggest && editorSuggest.text) {
+          e.preventDefault();
+          acceptSuggest();
+          return;
+        }
+        if (e.key === "Escape" && editorSuggest) {
+          e.preventDefault();
+          setEditorSuggest(null);
+          return;
+        }
         if (e.key !== "Tab") return;
         e.preventDefault();
         const ta = e.target;
@@ -2940,6 +2980,122 @@ contextLimit: p.context_limit || 0,
         if (gutRef.current) gutRef.current.style.transform = "translateY(" + (-ta.scrollTop) + "px)";
       }
       useEffect(syncEditorScroll);
+
+      // One predictive suggestion at the caret. The request carries the text
+      // either side of the caret rather than an offset, so byte and UTF-16
+      // index units never meet. Anything that moves the buffer or caret while
+      // the call is out drops the answer; completions are best-effort.
+      function queueSuggest() {
+        if (suggestTimer.current) clearTimeout(suggestTimer.current);
+        suggestTimer.current = null;
+        setEditorSuggest(null);
+        if (editorBase === null) return;
+        suggestTimer.current = setTimeout(async () => {
+          suggestTimer.current = null;
+          const ta = taRef.current;
+          if (!ta || editorPath === null || editorSaving || editorReview) return;
+          const content = editorContentRef.current;
+          const at = ta.selectionStart;
+          const before = content.slice(0, at);
+          const after = content.slice(ta.selectionEnd);
+          if (before.length < 8 || before.length > 60000) return;
+          setEditorSuggest({ busy: true, request: content, at });
+          try {
+            const body = await Api.call("/api/files/suggest", "POST", { path: editorPath, before, after });
+            const text = ((body && body.suggestion) || "").replace(/\s+$/, "");
+            if (!text || editorContentRef.current !== content || taRef.current === null || taRef.current.selectionStart !== at) {
+              setEditorSuggest(null);
+              return;
+            }
+            setEditorSuggest({ text, request: content, at });
+          } catch (err) {
+            setEditorSuggest(null);
+          }
+        }, 900);
+      }
+
+      function acceptSuggest() {
+        const ta = taRef.current;
+        if (!ta || !editorSuggest || !editorSuggest.text) return;
+        if (ta.value !== editorSuggest.request || ta.selectionStart !== editorSuggest.at) {
+          setEditorSuggest(null);
+          return;
+        }
+        const at = ta.selectionStart, end = ta.selectionEnd;
+        const text = editorSuggest.text;
+        setEditorContent(ta.value.slice(0, at) + text + ta.value.slice(end));
+        setEditorSuggest(null);
+        requestAnimationFrame(() => { if (taRef.current) taRef.current.selectionStart = taRef.current.selectionEnd = at + text.length; });
+      }
+
+      // Review: the saved file against this buffer, one hunk at a time, with
+      // a keep/drop choice per hunk. Save-selected merges the kept hunks into
+      // the base server-side answer; revert-all only resets the buffer.
+      function toggleEditorReview() {
+        if (editorReview) {
+          setEditorReview(null);
+          return;
+        }
+        openEditorReview();
+      }
+
+      async function openEditorReview() {
+        setEditorSuggest(null);
+        if (editorBase === null || editorSaving) return;
+        setEditorReview({ loading: true });
+        try {
+          const body = await Api.call("/api/files/diff", "POST", { path: editorPath, content: editorContent });
+          const hunks = (body && body.hunks) || [];
+          setEditorReview({ hunks, base: (body && body.base) || editorBase });
+          setEditorReviewSel(hunks.map(() => true));
+        } catch (err) {
+          setEditorReview(null);
+          setEditorError("Review failed: " + (err.message || err));
+        }
+      }
+
+      function mergeHunks(base, hunks, keep) {
+        const baseLines = base.split("\n");
+        const out = [];
+        let i = 0;
+        hunks.forEach((h, idx) => {
+          const start = (h.old_start || 1) - 1;
+          while (i < start && i < baseLines.length) out.push(baseLines[i++]);
+          if (keep[idx]) (h.new_lines || []).forEach((l) => out.push(l));
+          else (h.old_lines || []).forEach((l) => out.push(l));
+          i += h.old_count || 0;
+        });
+        while (i < baseLines.length) out.push(baseLines[i++]);
+        return out.join("\n");
+      }
+
+      async function saveSelectedHunks() {
+        if (editorSaving || !editorReview || editorReview.loading) return;
+        const merged = mergeHunks(editorReview.base, editorReview.hunks, editorReviewSel);
+        setEditorSaving(true);
+        setEditorError(null);
+        try {
+          await Api.call("/api/files/write", "POST", { path: editorPath, content: merged });
+          delete editorDrafts.current[editorPath];
+          setEditorContent(merged);
+          setEditorBase(merged);
+          setEditorReview(null);
+          loadFiles(fileScope).catch(() => {});
+        } catch (err) {
+          setEditorError("Save failed: " + (err.message || err));
+        } finally {
+          setEditorSaving(false);
+        }
+      }
+
+      function revertAllHunks() {
+        if (!editorReview || editorReview.loading) return;
+        setEditorContent(editorReview.base);
+        setEditorBase(editorReview.base);
+        delete editorDrafts.current[editorPath];
+        setEditorReview(null);
+        loadFiles(fileScope).catch(() => {});
+      }
 
       async function refreshAll() {
         setApiError(null);
@@ -5303,6 +5459,11 @@ contextLimit: p.context_limit || 0,
               <div className="editor-head">
                 <button type="button" className="editor-back" onClick={closeEditor}>&larr; Files</button>
                 <span className="editor-path t-mono">{editorPath}</span>
+                {editorBase !== null && editorContent !== editorBase && (
+                  <button type="button" className="editor-back" onClick={toggleEditorReview}>
+                    {editorReview ? "Editing" : "Review changes"}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn-solid"
@@ -5317,24 +5478,80 @@ contextLimit: p.context_limit || 0,
               ) : editorBase === null ? (
                 <div className="editor-error editor-note">Loading\u2026</div>
               ) : null}
-              <div className="editor-body">
-                <pre className="editor-gutter" ref={gutRef} aria-hidden="true">
-                  {editorContent.split("\n").map((_, i) => i + 1).join("\n")}
-                </pre>
-                <div className="editor-code">
-                  <pre className="editor-hl" ref={hlRef} aria-hidden="true" dangerouslySetInnerHTML={{ __html: editorHighlighted }} />
-                  <textarea
-                    ref={taRef}
-                    className="editor-input"
-                    value={editorContent}
-                    spellCheck={false}
-                    wrap="off"
-                    onChange={(e) => setEditorContent(e.target.value)}
-                    onScroll={syncEditorScroll}
-                    onKeyDown={editorKeyDown}
-                  />
+              {editorSuggest && editorBase !== null && !editorReview && (
+                <div className="editor-suggest" onClick={acceptSuggest}>
+                  {editorSuggest.busy ? (
+                    <span className="editor-suggest-hint">thinking\u2026</span>
+                  ) : (
+                    <>
+                      <pre className="editor-suggest-code">{editorSuggest.text}</pre>
+                      <span className="editor-suggest-hint">Tab or tap to insert</span>
+                    </>
+                  )}
                 </div>
-              </div>
+              )}
+              {editorReview ? (
+                <div className="editor-diff">
+                  {editorReview.loading ? (
+                    <div className="diff-empty">Diffing\u2026</div>
+                  ) : editorReview.hunks.length === 0 ? (
+                    <div className="diff-empty">No changes against the saved file.</div>
+                  ) : (
+                    <>
+                      {editorReview.hunks.map((h, i) => (
+                        <div className="diff-hunk" key={i}>
+                          <label className="diff-hunk-head">
+                            <input
+                              type="checkbox"
+                              checked={!!editorReviewSel[i]}
+                              onChange={(e) => setEditorReviewSel(editorReviewSel.map((v, j) => (j === i ? e.target.checked : v)))}
+                            />
+                            <span>{"lines " + h.old_start + " \u2192 " + h.new_start}</span>
+                          </label>
+                          <div className="diff-lines">
+                            {(h.old_lines || []).map((l, k) => (
+                              <div className="diff-line diff-del" key={"o" + k}>{"-" + l}</div>
+                            ))}
+                            {(h.new_lines || []).map((l, k) => (
+                              <div className="diff-line diff-add" key={"n" + k}>{"+" + l}</div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                      <div className="diff-actions">
+                        <button
+                          type="button"
+                          className="btn-solid"
+                          onClick={saveSelectedHunks}
+                          disabled={editorSaving || editorReviewSel.every((v) => !v)}
+                        >
+                          {editorSaving ? "Saving\u2026" : "Save " + editorReviewSel.filter(Boolean).length + " of " + editorReview.hunks.length + " hunks"}
+                        </button>
+                        <button type="button" className="editor-back" onClick={revertAllHunks}>Revert all</button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="editor-body">
+                  <pre className="editor-gutter" ref={gutRef} aria-hidden="true">
+                    {editorContent.split("\n").map((_, i) => i + 1).join("\n")}
+                  </pre>
+                  <div className="editor-code">
+                    <pre className="editor-hl" ref={hlRef} aria-hidden="true" dangerouslySetInnerHTML={{ __html: editorHighlighted }} />
+                    <textarea
+                      ref={taRef}
+                      className="editor-input"
+                      value={editorContent}
+                      spellCheck={false}
+                      wrap="off"
+                      onChange={(e) => { setEditorContent(e.target.value); queueSuggest(); }}
+                      onScroll={syncEditorScroll}
+                      onKeyDown={editorKeyDown}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {/* One dialog for every chooser field, rendered last and outside the
