@@ -18,7 +18,7 @@ import (
 const (
 	DefaultBuffer      = 20000
 	DefaultKeepTokens  = 8000
-	MemoryOutputTokens = 8192
+	MemoryOutputTokens = 16384
 	// MemoryRollOutputTokens is the output budget a consolidation fold writes
 	// within. It is the provider's shared cap, not a raise over a plain fold,
 	// even though the reply must cover the fold range AND the content of every
@@ -26,7 +26,12 @@ const (
 	// truncation at 4,096 tokens cut the template's final section out of the
 	// reply. When the standing chain cannot fit one capped write, the fold
 	// falls back to merging the two oldest checkpoints and folding as a carry.
-	MemoryRollOutputTokens = 8192
+	//
+	// Raised from 8,192 to 16,384 on 2026-11-30: Nous served a full 16,384
+	// output tokens live (finish_reason=length at exactly 16,384 for a
+	// 16,384-token request), so the request-side 8,192 ceiling no longer
+	// binds and one summary no longer dies mid-template at it.
+	MemoryRollOutputTokens = 16384
 	// MaxTotalTokens is the fallback budget when no model-specific limit has been
 	// supplied. It is the shared conservative default, not a per-model figure: a
 	// real limit arrives from the catalog via the runner, and DefaultContextLimit
@@ -886,6 +891,10 @@ func (c *Compactor) outputReserve() int {
 // so writeMemoryInBand refuses and the turn fails on the very compaction meant to
 // save it. At 90% of a 200k window, 20k of headroom remains, which is the
 // reserve and the memory together and nothing spare.
+// foldRoomNeed is the room a fold must always find, even at the trigger
+// floor: the compaction instruction plus a full memory write.
+var foldRoomNeed = EstimateTokens(compactionInstruction(1, nil, "")) + MemoryOutputTokens
+
 func (c *Compactor) compactAtPercent() int {
 	percent := c.Settings.CompactAtPercent
 	if percent <= 0 {
@@ -910,6 +919,17 @@ func (c *Compactor) compactAt() int {
 		// compact, forever, with nothing gained. Fall back to half the window,
 		// which at least leaves the turn room to happen.
 		if floor := window / 2; absolute < floor {
+			// The floor bows to the fold: when half the window cannot hold the
+			// instruction plus a full memory write, trigger at the fold's edge
+			// instead, so writeMemoryInBand never refuses for lack of room. A
+			// window too small to hold the fold at all keeps the half-window
+			// floor: the trigger still fires, and the write's own refusal
+			// explains the rest.
+			if foldRoomNeed > floor {
+				if room := window - foldRoomNeed; room > 0 {
+					floor = room
+				}
+			}
 			return floor
 		}
 		return absolute
@@ -925,6 +945,12 @@ func (c *Compactor) reserve() int {
 	}
 	if output := c.outputReserve(); reserve < output {
 		reserve = output
+	}
+	if floor := 2 * MemoryOutputTokens; reserve < floor {
+		// The clamp is where the reserve and a fold's fill coincide: below
+		// twice the memory the fill lands with no slack, the shape that once
+		// truncated a template mid-write.
+		reserve = floor
 	}
 	return reserve
 }
