@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"ceraa/harness/sessionstore"
-
 	"ceraa/internal/sessiondb"
 )
 
@@ -54,6 +53,7 @@ func ReadArchive(dir, sessionID string) (ArchiveFile, bool, error) {
 // The archive was written redacted, so reading it is no more exposing than
 // reading the session it came from. What it is not is current: an entry is a
 // photograph of a conversation as it was, and the repo may have moved since.
+//
 // archiveGuide names the sessions that do have archives when this one has
 // none of its own. A fresh session searching its own history dead-ends on
 // "nothing archived" unless it is told the archives exist elsewhere and how
@@ -145,21 +145,23 @@ func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, 
 		if opts.BeforeSeq > 0 && entry.Seq >= opts.BeforeSeq {
 			continue
 		}
-		for _, line := range strings.Split(entry.Memory, "\n") {
+		day := entry.At.Format(time.DateOnly)
+		scanTextLines(entry.Memory, func(line string) bool {
 			if !expr.MatchString(line) || !opts.memoryMatches() {
-				continue
+				return true
 			}
 			if skipped < opts.Skip {
 				skipped++
-				continue
+				return true
 			}
-			fmt.Fprintf(&b, "entry %d (memory, seq %d, %s): %s\n", e, entry.Seq, entry.At.Format(time.DateOnly), truncateRecallLine(line))
+			fmt.Fprintf(&b, "entry %d (memory, seq %d, %s): %s\n", e, entry.Seq, day, truncateRecallLine(line))
 			hits++
 			if hits >= recallHits {
 				full = true
-				break
+				return false
 			}
-		}
+			return true
+		})
 		if full {
 			break
 		}
@@ -167,21 +169,22 @@ func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, 
 			if full {
 				break
 			}
-			for _, line := range recallMessageLines(m) {
+			scanMessageLines(m, func(line string) bool {
 				if !expr.MatchString(line) || !opts.roleMatches(line) {
-					continue
+					return true
 				}
 				if skipped < opts.Skip {
 					skipped++
-					continue
+					return true
 				}
-				fmt.Fprintf(&b, "entry %d (seq %d, %s): %s\n", e, entry.Seq, entry.At.Format(time.DateOnly), truncateRecallLine(line))
+				fmt.Fprintf(&b, "entry %d (seq %d, %s): %s\n", e, entry.Seq, day, truncateRecallLine(line))
 				hits++
 				if hits >= recallHits {
 					full = true
-					break
+					return false
 				}
-			}
+				return true
+			})
 		}
 	}
 	if hits == 0 && skipped == 0 {
@@ -219,48 +222,77 @@ func OpenArchive(dir, sessionID string, entry int) (string, error) {
 		b.WriteString("[the discarded head was dropped for size; the memory above is the whole record]")
 		return b.String(), nil
 	}
+	capped := false
 	for _, m := range e.Discarded {
-		for _, line := range recallMessageLines(m) {
-			b.WriteString(line + "\n")
+		if capped {
+			break
+		}
+		scanMessageLines(m, func(line string) bool {
+			b.WriteString(line)
+			b.WriteByte('\n')
 			if b.Len() >= recallOpenChars {
 				b.WriteString("[capped: narrow with search instead of opening whole]")
-				return strings.TrimSpace(b.String()), nil
+				capped = true
+				return false
 			}
-		}
+			return true
+		})
 	}
 	return strings.TrimSpace(b.String()), nil
 }
 
-// recallMessageLines renders one archived message as searchable lines. Roles
-// travel with their lines, because a match without its speaker is a quote
-// without attribution, and tool results travel whole: matching happens here,
-// and the cap is applied by the caller that prints.
-func recallMessageLines(m sessionstore.Message) []string {
+// scanTextLines iterates newline-delimited lines of s without allocating a
+// backing slice.
+func scanTextLines(s string, yield func(string) bool) bool {
+	for {
+		nl := strings.IndexByte(s, '\n')
+		if nl < 0 {
+			return yield(s)
+		}
+		if !yield(s[:nl]) {
+			return false
+		}
+		s = s[nl+1:]
+	}
+}
+
+// scanMessageLines streams one archived message's searchable lines without
+// allocating intermediate line slices. Roles travel with their lines, because a
+// match without its speaker is a quote without attribution, and tool results
+// travel whole: matching happens here, and the cap is applied by the caller
+// that prints.
+func scanMessageLines(m sessionstore.Message, yield func(string) bool) bool {
 	role := string(m.Role)
 	if role == "" {
 		role = "message"
 	}
-	var lines []string
 	if strings.TrimSpace(m.Content) != "" {
-		for _, line := range strings.Split(m.Content, "\n") {
-			if strings.TrimSpace(line) != "" {
-				lines = append(lines, "["+role+"] "+line)
+		stopped := !scanTextLines(m.Content, func(line string) bool {
+			if strings.TrimSpace(line) == "" {
+				return true
 			}
+			return yield("[" + role + "] " + line)
+		})
+		if stopped {
+			return false
 		}
 	}
 	for _, call := range m.AllToolCalls() {
 		if call.Name != "" {
-			lines = append(lines, "["+role+" tool call] "+call.Name+"("+call.Args+")")
-		}
-	}
-	if strings.TrimSpace(m.ToolResult) != "" {
-		for _, line := range strings.Split(m.ToolResult, "\n") {
-			if strings.TrimSpace(line) != "" {
-				lines = append(lines, "[tool result] "+line)
+			if !yield("[" + role + " tool call] " + call.Name + "(" + call.Args + ")") {
+				return false
 			}
 		}
 	}
-	return lines
+	if strings.TrimSpace(m.ToolResult) != "" {
+		return scanTextLines(m.ToolResult, func(line string) bool {
+			if strings.TrimSpace(line) == "" {
+				return true
+			}
+			return yield("[tool result] " + line)
+		})
+	}
+	return true
 }
 
 func truncateRecallLine(line string) string {
@@ -287,17 +319,21 @@ func archiveDay(at time.Time) string {
 	return at.Format(time.DateOnly)
 }
 
-// archivedSessions loads every archive in dir that holds entries, newest
-// activity first. A missing or unreadable directory is an empty list, not an
-// error, so a fresh install lists nothing rather than failing recall.
-func archivedSessions(dir string) []ArchiveFile {
+type archiveSummary struct {
+	id      string
+	count   int
+	firstAt time.Time
+	lastAt  time.Time
+}
+
+func archiveSessionIDs(dir string) []string {
 	// The faze store is the home; legacy sidecars on disk are merged in so a
 	// not-yet-imported file is still listable.
-	ids := map[string]struct{}{}
+	seen := map[string]struct{}{}
 	if listed, err := sessiondb.DocList("archive", dir); err == nil {
 		for _, id := range listed {
 			if strings.TrimSpace(id) != "" {
-				ids[id] = struct{}{}
+				seen[id] = struct{}{}
 			}
 		}
 	}
@@ -307,32 +343,66 @@ func archivedSessions(dir string) []ArchiveFile {
 			if item.IsDir() || !strings.HasSuffix(name, archiveSuffix) {
 				continue
 			}
-			ids[strings.TrimSuffix(name, archiveSuffix)] = struct{}{}
+			seen[strings.TrimSuffix(name, archiveSuffix)] = struct{}{}
 		}
 	}
-	type dated struct {
-		archive ArchiveFile
-		at      time.Time
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
 	}
-	var found []dated
-	for id := range ids {
-		archive, exists, err := ReadArchive(dir, id)
-		if err != nil || !exists || len(archive.Entries) == 0 {
-			continue
+	return ids
+}
+
+type archiveMetaOnly struct {
+	Entries []struct {
+		At time.Time `json:"at"`
+	} `json:"entries"`
+}
+
+func loadArchiveSummary(dir, id string) (archiveSummary, bool) {
+	if idx, ok := readArchiveIndex(dir, id); ok {
+		if len(idx.Entries) == 0 {
+			return archiveSummary{}, false
 		}
-		found = append(found, dated{archive: archive, at: archive.Entries[len(archive.Entries)-1].At})
+		return archiveSummary{
+			id:      id,
+			count:   len(idx.Entries),
+			firstAt: idx.Entries[0].At,
+			lastAt:  idx.Entries[len(idx.Entries)-1].At,
+		}, true
+	}
+	docName := sessiondb.DocName("archive", dir) + "/" + id
+	raw, loaded, err := sessiondb.DocLoad(docName, archivePath(dir, id))
+	if err != nil || !loaded {
+		return archiveSummary{}, false
+	}
+	var meta archiveMetaOnly
+	if err := json.Unmarshal(raw, &meta); err != nil || len(meta.Entries) == 0 {
+		return archiveSummary{}, false
+	}
+	return archiveSummary{
+		id:      id,
+		count:   len(meta.Entries),
+		firstAt: meta.Entries[0].At,
+		lastAt:  meta.Entries[len(meta.Entries)-1].At,
+	}, true
+}
+
+func archiveSummariesNewestFirst(dir string) []archiveSummary {
+	ids := archiveSessionIDs(dir)
+	found := make([]archiveSummary, 0, len(ids))
+	for _, id := range ids {
+		if s, ok := loadArchiveSummary(dir, id); ok {
+			found = append(found, s)
+		}
 	}
 	sort.Slice(found, func(i, j int) bool {
-		if !found[i].at.Equal(found[j].at) {
-			return found[i].at.After(found[j].at)
+		if !found[i].lastAt.Equal(found[j].lastAt) {
+			return found[i].lastAt.After(found[j].lastAt)
 		}
-		return found[i].archive.SessionID < found[j].archive.SessionID
+		return found[i].id < found[j].id
 	})
-	out := make([]ArchiveFile, 0, len(found))
-	for _, d := range found {
-		out = append(out, d.archive)
-	}
-	return out
+	return found
 }
 
 // ListArchives names every session with a stored compaction archive, newest
@@ -340,10 +410,9 @@ func archivedSessions(dir string) []ArchiveFile {
 // is the way it finds which archives recall can open.
 func ListArchives(dir string) (string, error) {
 	var b strings.Builder
-	for _, archive := range archivedSessions(dir) {
+	for _, s := range archiveSummariesNewestFirst(dir) {
 		fmt.Fprintf(&b, "%s: %d entries, %s to %s\n",
-			archive.SessionID, len(archive.Entries),
-			archiveDay(archive.Entries[0].At), archiveDay(archive.Entries[len(archive.Entries)-1].At))
+			s.id, s.count, archiveDay(s.firstAt), archiveDay(s.lastAt))
 	}
 	if b.Len() == 0 {
 		return "No compaction archives stored.", nil
@@ -351,10 +420,9 @@ func ListArchives(dir string) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-// SearchAllArchives searches every archived session, newest session first.
-// Each hit names its session so OpenArchive can be aimed at it with the
-// session argument. The hit cap is shared across sessions, so a wall of hits
-// in one old session cannot starve the rest.
+// SearchAllArchives searches every archived session, newest session first,
+// decoding one archive at a time and stopping immediately once recallHits
+// matches are collected so untouched sessions stay off the heap.
 func SearchAllArchives(dir, pattern string) (string, error) {
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
 	if err != nil {
@@ -363,39 +431,45 @@ func SearchAllArchives(dir, pattern string) (string, error) {
 	var b strings.Builder
 	hits := 0
 	full := false
-	for _, archive := range archivedSessions(dir) {
+	for _, s := range archiveSummariesNewestFirst(dir) {
 		if full {
 			break
+		}
+		archive, exists, err := ReadArchive(dir, s.id)
+		if err != nil || !exists || len(archive.Entries) == 0 {
+			continue
 		}
 		for e := len(archive.Entries) - 1; e >= 0 && !full; e-- {
 			entry := archive.Entries[e]
 			day := archiveDay(entry.At)
-			for _, line := range strings.Split(entry.Memory, "\n") {
+			scanTextLines(entry.Memory, func(line string) bool {
 				if !expr.MatchString(line) {
-					continue
+					return true
 				}
 				fmt.Fprintf(&b, "%s entry %d (memory, seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
 				hits++
 				if hits >= recallHits {
 					full = true
-					break
+					return false
 				}
-			}
+				return true
+			})
 			for _, m := range entry.Discarded {
 				if full {
 					break
 				}
-				for _, line := range recallMessageLines(m) {
+				scanMessageLines(m, func(line string) bool {
 					if !expr.MatchString(line) {
-						continue
+						return true
 					}
 					fmt.Fprintf(&b, "%s entry %d (seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
 					hits++
 					if hits >= recallHits {
 						full = true
-						break
+						return false
 					}
-				}
+					return true
+				})
 			}
 		}
 	}
