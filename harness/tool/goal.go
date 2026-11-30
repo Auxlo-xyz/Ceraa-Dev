@@ -16,6 +16,41 @@ func (t *CreateGoalTool) Name() string { return "create_goal" }
 func (t *CreateGoalTool) Description() string {
 	return "Create a persistent active goal."
 }
+
+// goalTodoItems, goalInvariantItems and goalDecisionItems build the plan and
+// lock schemas create_goal and update_goal share, so both tools accept the
+// same shapes and a plan can ride the create call instead of a second turn.
+func goalTodoItems() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"content":         map[string]any{"type": "string"},
+			"status":          map[string]any{"type": "string", "enum": []string{goal.TodoPending, goal.TodoInProgress, goal.TodoCompleted, goal.TodoCancelled}},
+			"priority":        map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
+			"critical_path":   map[string]any{"type": "boolean", "description": "True when the rest of the plan waits on this item."},
+			"blocked_by":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Other plan items this one waits on."},
+			"timebox_minutes": map[string]any{"type": "integer", "minimum": 0, "description": "Minutes this item should take at most."},
+		},
+		"required": []string{"content", "status", "priority"},
+	}
+}
+
+func goalInvariantItems() map[string]any {
+	return map[string]any{"type": "string", "minLength": 1}
+}
+
+func goalDecisionItems() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"choice":   map[string]any{"type": "string", "minLength": 1},
+			"rejected": map[string]any{"type": "string"},
+			"why":      map[string]any{"type": "string"},
+		},
+		"required": []string{"choice"},
+	}
+}
+
 func (t *CreateGoalTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
@@ -24,6 +59,21 @@ func (t *CreateGoalTool) Schema() map[string]any {
 			"reset": map[string]any{
 				"type":        "boolean",
 				"description": "When the objective differs from the standing one, wipes its plan, invariants and decisions instead of carrying them forward. Leave unset to keep them; the result note says when they were kept.",
+			},
+			"todos": map[string]any{
+				"type":        "array",
+				"description": "The opening plan, written in this same call so no follow-up update_goal is needed. Replaces any plan the previous objective left.",
+				"items":       goalTodoItems(),
+			},
+			"invariants": map[string]any{
+				"type":        "array",
+				"description": "The non-negotiable constraints this goal holds to, written in this same call.",
+				"items":       goalInvariantItems(),
+			},
+			"decisions": map[string]any{
+				"type":        "array",
+				"description": "The settled architecture choices with the alternative they beat, written in this same call.",
+				"items":       goalDecisionItems(),
 			},
 		},
 		"required": []string{"objective"},
@@ -34,7 +84,13 @@ func (t *CreateGoalTool) Translate(args map[string]any) (operation.Spec, error) 
 	if strings.TrimSpace(objective) == "" {
 		return operation.Spec{}, fmt.Errorf("objective is required")
 	}
-	return operation.Spec{Type: "create_goal", Args: map[string]any{"objective": objective, "reset": args["reset"]}}, nil
+	specArgs := map[string]any{"objective": objective, "reset": args["reset"]}
+	for _, field := range []string{"todos", "invariants", "decisions"} {
+		if raw, ok := args[field]; ok {
+			specArgs[field] = raw
+		}
+	}
+	return operation.Spec{Type: "create_goal", Args: specArgs}, nil
 }
 func (t *CreateGoalTool) TranslateResult(op operation.Operation) string { return op.Output }
 
@@ -72,36 +128,17 @@ func (t *UpdateGoalTool) Schema() map[string]any {
 			"todos": map[string]any{
 				"type":        "array",
 				"description": "Replaces the plan.",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"content":         map[string]any{"type": "string"},
-						"status":          map[string]any{"type": "string", "enum": []string{goal.TodoPending, goal.TodoInProgress, goal.TodoCompleted, goal.TodoCancelled}},
-						"priority":        map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
-						"critical_path":   map[string]any{"type": "boolean", "description": "True when the rest of the plan waits on this item."},
-						"blocked_by":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Other plan items this one waits on."},
-						"timebox_minutes": map[string]any{"type": "integer", "minimum": 0, "description": "Minutes this item should take at most."},
-					},
-					"required": []string{"content", "status", "priority"},
-				},
+				"items":       goalTodoItems(),
 			},
 			"invariants": map[string]any{
 				"type":        "array",
 				"description": "Replaces the locked invariants: non-negotiable constraints the goal holds to.",
-				"items":       map[string]any{"type": "string", "minLength": 1},
+				"items":       goalInvariantItems(),
 			},
 			"decisions": map[string]any{
 				"type":        "array",
 				"description": "Replaces the locked decisions: settled architecture choices with the alternative they beat.",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"choice":   map[string]any{"type": "string", "minLength": 1},
-						"rejected": map[string]any{"type": "string"},
-						"why":      map[string]any{"type": "string"},
-					},
-					"required": []string{"choice"},
-				},
+				"items":       goalDecisionItems(),
 			},
 			"deadline": map[string]any{
 				"type":        "string",
@@ -211,11 +248,38 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 			current.Invariants = nil
 			current.Decisions = nil
 		}
+		// A create that carries its own plan, invariants or decisions writes
+		// them in this same call: the ceremony no longer needs a second
+		// update_goal turn, and what the caller passed outranks what the
+		// previous objective left behind.
+		carriedPlan := false
+		if raw, ok := spec.Args["todos"]; ok {
+			todos, err := goal.ParseTodos(raw)
+			if err != nil {
+				return "", fmt.Errorf("todos: %w", err)
+			}
+			current.Todos = todos
+			carriedPlan = true
+		}
+		if raw, ok := spec.Args["invariants"]; ok {
+			invariants, err := goal.ParseInvariants(raw)
+			if err != nil {
+				return "", fmt.Errorf("invariants: %w", err)
+			}
+			current.Invariants = invariants
+		}
+		if raw, ok := spec.Args["decisions"]; ok {
+			decisions, err := goal.ParseDecisions(raw)
+			if err != nil {
+				return "", fmt.Errorf("decisions: %w", err)
+			}
+			current.Decisions = decisions
+		}
 		saved, err := store.Save(key, current)
 		if err != nil {
 			return "", err
 		}
-		if changed && wasActive && !resetPlan {
+		if changed && wasActive && !resetPlan && !carriedPlan {
 			return encodeGoalWithNote(saved, fmt.Sprintf(
 				"objective changed; the previous objective's plan (%d items), invariants and decisions were kept. Pass reset:true on create_goal to start clean.",
 				len(previousPlan))), nil
