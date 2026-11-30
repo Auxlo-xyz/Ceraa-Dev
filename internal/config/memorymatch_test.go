@@ -178,3 +178,47 @@ func TestMemoryTopicTruncatesAndSkipsHeadings(t *testing.T) {
 		t.Fatalf("wrong topic line: %q", got)
 	}
 }
+
+func TestMemoryMatchSeparatesPrimaryAndSecondaryEvidence(t *testing.T) {
+	docs := []MemoryDoc{
+		memoryDoc("s1", 1, "ceraa workspace routine check"),
+		memoryDoc("s2", 1, "ceraa workspace routine deploy"),
+		memoryDoc("s3", 1, "ceraa workspace routine status"),
+	}
+	ix := BuildMemoryIndex(docs)
+	// One common primary term ("check") + one common secondary term ("ceraa")
+	// must not fake a two-term match across primary and secondary evidence.
+	if got := ix.Match(MemoryQuery{Primary: "check", Secondary: "ceraa"}); len(got) != 0 {
+		t.Fatalf("common primary + common secondary must stay gated: %+v", got)
+	}
+}
+
+func TestMemoryMatchWorkDirBoostPrefersSameWorkspace(t *testing.T) {
+	now := time.Now()
+	dOther := MemoryDoc{SessionID: "s-other", Seq: 1, At: now, WorkDir: "otherproj", Memory: "streamleap cutover checklist and deploy verification"}
+	dSame := MemoryDoc{SessionID: "s-same", Seq: 1, At: now, WorkDir: "ceraa", Memory: "streamleap cutover checklist and deploy verification"}
+	ix := BuildMemoryIndex([]MemoryDoc{dOther, dSame})
+	got := ix.Match(MemoryQuery{Primary: "streamleap cutover verification", WorkDir: "ceraa"})
+	if len(got) != 2 {
+		t.Fatalf("expected both docs, got %+v", got)
+	}
+	if got[0].Doc.SessionID != "s-same" {
+		t.Fatalf("expected same-workdir doc to rank first, got %+v", got)
+	}
+}
+
+func TestMemoryMatchOverflowTermsAndTrigrams(t *testing.T) {
+	var extra []string
+	for i := 0; i < 80; i++ {
+		extra = append(extra, fmt.Sprintf("uniqueterm%02d", i))
+	}
+	docs := []MemoryDoc{
+		memoryDoc("s-hit", 1, "alpha beta "+strings.Join(extra[:75], " ")),
+		memoryDoc("s-other", 1, "routine unrelated notes"),
+	}
+	ix := BuildMemoryIndex(docs)
+	got := ix.Match(MemoryQuery{Primary: strings.Join(extra, " ")})
+	if len(got) == 0 || got[0].Doc.SessionID != "s-hit" {
+		t.Fatalf("overflow query (>64 terms) failed to match: %+v", got)
+	}
+}

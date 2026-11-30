@@ -639,10 +639,15 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// above the newest user message would vanish from the projection
 			// on the next run and die the provider's cached prefix from that
 			// point on. Same trap the once-per-run memory tail documents.
+			var workDir string
+			if r.cfg.WorkDir != "" {
+				workDir = filepath.Base(r.cfg.WorkDir)
+			}
 			if block := r.memory.blockFor(r.store.Dir(), config.MemoryQuery{
 				Primary:        user,
 				Secondary:      r.memoryContext(sess),
 				CurrentSession: r.cfg.SessionID,
+				WorkDir:        workDir,
 			}); block != "" {
 				content = block + "\n\n" + user
 			}
@@ -1637,7 +1642,13 @@ func LiveRequestFor(cfg RunnerConfig, reg *tool.Registry, store *sessionstore.St
 // that config into requests. A caller that already installed a builder keeps
 // it, which is what lets a caller wrap or replace the default.
 func (r *Runner) attachLiveRequest() {
-	if r.cfg.Compactor == nil || r.cfg.Compactor.LiveRequest != nil {
+	if r.cfg.Compactor == nil {
+		return
+	}
+	if r.cfg.Compactor.WorkDir == "" && r.cfg.WorkDir != "" {
+		r.cfg.Compactor.WorkDir = filepath.Base(r.cfg.WorkDir)
+	}
+	if r.cfg.Compactor.LiveRequest != nil {
 		return
 	}
 	r.cfg.Compactor.LiveRequest = func(_ context.Context, sess *sessionstore.Session) llm.StreamRequest {

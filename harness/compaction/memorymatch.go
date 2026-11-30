@@ -2,6 +2,7 @@ package compaction
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,15 +17,22 @@ import (
 // every archived entry: the fold's memory text at the higher field weight,
 // and a compact extract of the discarded chat (user turns, tool names,
 // commands, paths) at a lower one, since the nouns a short follow-up names
-// often live in what was thrown away. The built index is cached per
-// sessions dir and invalidated on the archive documents' mtimes, so a
-// steady conversation pays only the query, sub-millisecond work, with a
-// rebuild, tens of milliseconds over a few megabytes of memories, only
-// when an archive actually changed.
+// often live in what was thrown away.
+//
+// Each session's summary index lives in a tiny memidx document in faze, and
+// the cache keeps parsed docs per session keyed by mtime: when one session
+// compacts, only that session's memidx is read and the rest are reused
+// without touching full Discarded message arrays.
+
+type cachedSessionMemories struct {
+	stamp time.Time
+	docs  []config.MemoryDoc
+}
 
 type memoryCacheEntry struct {
-	stamps map[string]time.Time
-	index  *config.MemoryIndex
+	stamps   map[string]time.Time
+	sessions map[string]cachedSessionMemories
+	index    *config.MemoryIndex
 }
 
 var (
@@ -40,6 +48,7 @@ func memoryStamps(dir string) (map[string]time.Time, []string) {
 	if err != nil || len(ids) == 0 {
 		return nil, nil
 	}
+	sort.Strings(ids)
 	base := sessiondb.DocName("archive", dir)
 	stamps := make(map[string]time.Time, len(ids))
 	for _, id := range ids {
@@ -68,40 +77,85 @@ func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 		}
 		return cached.index.Match(q)
 	}
-
-	// Rebuild outside the lock: two concurrent rebuilds are harmless, and
-	// the readers behind them wait one extra query rather than each other.
+	// Rebuild outside the lock: unchanged sessions are reused verbatim from
+	// cached.sessions and only modified or new sessions read memidx (falling
+	// back to ReadArchive only when an archive predates memidx).
+	nextSessions := make(map[string]cachedSessionMemories, len(ids))
 	var docs []config.MemoryDoc
 	for _, id := range ids {
-		af, ok, err := ReadArchive(dir, id)
-		if err != nil || !ok {
-			continue
-		}
-		for _, entry := range af.Entries {
-			memory := strings.TrimSpace(stripMemoryBoilerplate(entry.Memory))
-			if memory == "" {
+		stamp := stamps[id]
+		if ok && !stamp.IsZero() {
+			if prev, exists := cached.sessions[id]; exists && prev.stamp.Equal(stamp) {
+				nextSessions[id] = prev
+				docs = append(docs, prev.docs...)
 				continue
 			}
-			docs = append(docs, config.MemoryDoc{
-				SessionID: id,
-				Seq:       entry.Seq,
-				At:        entry.At,
-				Memory:    memory,
-				Discarded: discardedExtract(entry.Discarded),
-			})
 		}
+		sessionDocs := loadSessionMemoryDocs(dir, id, stamp)
+		nextSessions[id] = cachedSessionMemories{stamp: stamp, docs: sessionDocs}
+		docs = append(docs, sessionDocs...)
 	}
 	var index *config.MemoryIndex
 	if len(docs) > 0 {
 		index = config.BuildMemoryIndex(docs)
 	}
 	memoryCacheMu.Lock()
-	memoryCache[dir] = memoryCacheEntry{stamps: stamps, index: index}
+	memoryCache[dir] = memoryCacheEntry{
+		stamps:   stamps,
+		sessions: nextSessions,
+		index:    index,
+	}
 	memoryCacheMu.Unlock()
 	if index == nil {
 		return nil
 	}
 	return index.Match(q)
+}
+
+func loadSessionMemoryDocs(dir, id string, stamp time.Time) []config.MemoryDoc {
+	if idx, ok := readArchiveIndex(dir, id); ok {
+		docs := make([]config.MemoryDoc, 0, len(idx.Entries))
+		for e, entry := range idx.Entries {
+			memory := strings.TrimSpace(stripMemoryBoilerplate(entry.Memory))
+			if memory == "" {
+				continue
+			}
+			docs = append(docs, config.MemoryDoc{
+				SessionID:  id,
+				Seq:        entry.Seq,
+				EntryIndex: e,
+				HasEntry:   true,
+				At:         entry.At,
+				WorkDir:    entry.WorkDir,
+				Memory:     memory,
+				Discarded:  entry.Discarded,
+			})
+		}
+		return docs
+	}
+	af, exists, err := ReadArchive(dir, id)
+	if err != nil || !exists {
+		return nil
+	}
+	backfillArchiveIndex(dir, id, af, stamp)
+	docs := make([]config.MemoryDoc, 0, len(af.Entries))
+	for e, entry := range af.Entries {
+		memory := strings.TrimSpace(stripMemoryBoilerplate(entry.Memory))
+		if memory == "" {
+			continue
+		}
+		docs = append(docs, config.MemoryDoc{
+			SessionID:  id,
+			Seq:        entry.Seq,
+			EntryIndex: e,
+			HasEntry:   true,
+			At:         entry.At,
+			WorkDir:    entry.WorkDir,
+			Memory:     memory,
+			Discarded:  discardedExtract(entry.Discarded),
+		})
+	}
+	return docs
 }
 
 func sameMemoryStamps(a, b map[string]time.Time) bool {

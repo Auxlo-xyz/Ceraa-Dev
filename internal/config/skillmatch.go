@@ -231,10 +231,9 @@ func ScoreSkills(objective string, docs []SkillDoc) []SkillMatch {
 	if len(query) == 0 || len(docs) == 0 {
 		return nil
 	}
-
 	weights := queryWeights(query, skillSynonymSiblings)
 	bigrams := bigramsOf(query)
-
+	q := newBM25Query(weights, bigrams)
 	newField := func(weight float64, isName bool, pick func(SkillDoc) string) *skillFieldIndex {
 		texts := make([]string, len(docs))
 		for i, doc := range docs {
@@ -251,30 +250,50 @@ func ScoreSkills(objective string, docs []SkillDoc) []SkillMatch {
 	bodyField := newField(skillFieldWeightBody, false, func(d SkillDoc) string {
 		return d.Body
 	})
-
-	// bm25 scores one field and folds what it matched into the doc's
-	// evidence; a name-field hit sets inName, the highest-precision gate.
-	bm25 := func(f *skillFieldIndex, docIdx int, ev *matchEvidence) float64 {
-		fieldEv := newEvidence()
-		score := f.scoreDoc(docIdx, weights, bigrams, &fieldEv)
-		if f.isName && len(fieldEv.terms) > 0 {
-			ev.inName = true
-		}
-		ev.absorb(fieldEv)
-		return score
+	type skillCand struct {
+		doc        uint32
+		score      float64
+		termMask   uint64
+		extraTerms []int
+		bigram     bool
+		inName     bool
 	}
-
+	pos := make([]int32, len(docs))
+	var cands []skillCand
+	foldField := func(f *skillFieldIndex) {
+		for _, h := range f.scoreQuery(q) {
+			idx := pos[h.doc] - 1
+			if idx < 0 {
+				idx = int32(len(cands))
+				pos[h.doc] = idx + 1
+				cands = append(cands, skillCand{doc: h.doc})
+			}
+			c := &cands[idx]
+			c.score += f.weight * h.score
+			mergeTermEvidence(&c.termMask, &c.extraTerms, h.termMask, h.extraTerms)
+			if h.bigram {
+				c.bigram = true
+			}
+			if f.isName && (h.termMask != 0 || len(h.extraTerms) > 0) {
+				c.inName = true
+			}
+		}
+	}
+	foldField(nameField)
+	foldField(aboutField)
+	foldField(bodyField)
+	qGrams := newQueryTrigrams(query)
 	matches := []SkillMatch{}
-	for i, doc := range docs {
-		ev := newEvidence()
-		score := nameField.weight*bm25(nameField, i, &ev) +
-			aboutField.weight*bm25(aboutField, i, &ev) +
-			bodyField.weight*bm25(bodyField, i, &ev)
-		if score <= 0 {
+	for _, c := range cands {
+		if c.score <= 0 || c.score+textTrigramWeight < textMinMatchScore {
 			continue
 		}
-		score += textTrigramWeight * trigramOverlap(query, doc.Name, doc.About, doc.Body)
-		if score >= textMinMatchScore && (ev.bigram || ev.inName || len(ev.terms) >= 2) {
+		if !c.bigram && !c.inName && evidenceTermCount(c.termMask, c.extraTerms) < 2 {
+			continue
+		}
+		doc := docs[c.doc]
+		score := c.score + textTrigramWeight*trigramOverlapPrepared(qGrams, doc.Name, doc.About, doc.Body)
+		if score >= textMinMatchScore {
 			matches = append(matches, SkillMatch{Skill: doc, Score: score})
 		}
 	}
