@@ -79,3 +79,57 @@ func TestIsImperativeListMarkers(t *testing.T) {
 		}
 	}
 }
+
+// Sentence-level judgment: a directive buried mid-line still counts, and chat
+// without a marker still does not.
+func TestIsImperativeSentenceScan(t *testing.T) {
+	yes := []string{
+		"Now follow this new directives\nThere must be no synthetic noise",
+		"for this task, always run the gate",
+		"there must be no synthetic noise",
+	}
+	for _, text := range yes {
+		if !IsImperative(text) {
+			t.Errorf("missed: %q", text)
+		}
+	}
+	no := []string{
+		"the build is red again, look at these logs",
+	}
+	for _, text := range no {
+		if IsImperative(text) {
+			t.Errorf("captured: %q", text)
+		}
+	}
+}
+
+// A bare rejection of the artifact in front of the conversation is not a
+// standing rule; a message mixing the rejection with a rule still is.
+func TestIsStandingDirectiveSkipsTransientRejection(t *testing.T) {
+	if IsStandingDirective("No, don't use that. Go back to the Serena no tick version") {
+		t.Fatal("a bare rejection was called a standing directive")
+	}
+	if !IsStandingDirective("No, don't use that; always keep the raw take") {
+		t.Fatal("a rejection mixed with a rule was dropped")
+	}
+	if !IsStandingDirective("do not use my personal logins for tokens") {
+		t.Fatal("a real rule was dropped")
+	}
+}
+
+// The explicit-update phrases an override is detected by.
+func TestIsOverrideInstruction(t *testing.T) {
+	yes := []string{
+		"I told you before, go ahead and apply it to the BONJ 2 audio",
+		"Let's start afresh on the mastering",
+		"follow this new directives",
+	}
+	for _, text := range yes {
+		if !IsOverrideInstruction(text) {
+			t.Errorf("missed: %q", text)
+		}
+	}
+	if IsOverrideInstruction("hey what did you find?") {
+		t.Error("chat was called an override")
+	}
+}

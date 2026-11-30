@@ -37,21 +37,12 @@ const VolumeWarn = 400
 // a classifier that lived beside the deleted memory store; with the store gone
 // this list is the only copy, and a directive vocabulary that disagrees with
 // itself is how a rule fires for one consumer and silently not for another.
-var imperativePrefixes = []string{
-	"never ", "always ", "do not ", "don't ", "must ", "avoid ", "stop ",
-}
+// imperativeMarker is the standing-directive vocabulary: the words a standing
+// rule arrives phrased with. It matches at a word boundary anywhere in a
+// sentence, because a directive does not always open with the marker: "There
+// must be no synthetic noise" buries it after the subject.
+var imperativeMarker = regexp.MustCompile(`\b(never|always|do not|don't|must|avoid|stop)\b`)
 
-// isImperative reports whether a statement is phrased as a standing directive.
-//
-// Anywhere in the statement, not only at the front, for the reason the original
-// records: "for this task, always run the gate" is a one-off phrase followed by a
-// standing rule, and the rule is the part that decides how it binds.
-//
-// The comparison is case-folded. Rules in a document do not start lower case,
-// and this repository's own AGENTS.md opens bullets with "Never", "Do not" and
-// "Always" throughout. A case-sensitive test reads every one of them as
-// ordinary advice, which is the classification those sentences most obviously
-// do not want.
 // IsImperative reports whether a statement is phrased as a standing
 // directive, the exported face of the one directive vocabulary this package
 // keeps. Consumers that must decide "is this a standing instruction?" share
@@ -61,30 +52,118 @@ func IsImperative(text string) bool {
 	return isImperative(text)
 }
 
+// isImperative reports whether a statement is phrased as a standing directive.
+//
+// The judgment is per sentence, not per whole message. A directive often
+// arrives wrapped in prose: "Now follow this new directives\nThere must be no
+// synthetic noise" was missed whole-message because no line opened with a
+// marker. Each line is stripped of its list marker, split into sentences, and
+// a sentence carrying an imperative marker counts. The comparison is
+// case-folded: rules in a document do not start lower case, and this
+// repository's own AGENTS.md opens bullets with "Never", "Do not" and "Always"
+// throughout.
 func isImperative(text string) bool {
-	folded := strings.ToLower(TrimRecallBlock(text))
-	trimmed := strings.TrimSpace(folded)
-	for _, prefix := range imperativePrefixes {
-		if strings.HasPrefix(trimmed, prefix) {
-			return true
+	for _, line := range imperativeLines(text) {
+		for _, sentence := range splitSentences(line) {
+			if imperativeMarker.MatchString(sentence) {
+				return true
+			}
 		}
-		if strings.Contains(trimmed, ", "+prefix) {
+	}
+	return false
+}
+
+// imperativeLines folds the text and strips one list marker per line, so a
+// rule arriving as a bullet or a numbered item is judged on its words.
+func imperativeLines(text string) []string {
+	folded := strings.ToLower(TrimRecallBlock(text))
+	lines := strings.Split(folded, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimLeft(strings.TrimSpace(line), "-*\u2022\u00b7)0123456789. \t")
+	}
+	return lines
+}
+
+// splitSentences cuts one folded line into sentences on the terminators a
+// typed message actually uses. A semicolon counts: a rule after one is still
+// a rule.
+func splitSentences(line string) []string {
+	return strings.FieldsFunc(line, func(r rune) bool {
+		return r == '.' || r == '!' || r == '?' || r == ';'
+	})
+}
+
+// overridePhrases are the words a user uses to retire the directive set in
+// force and put a new one over the work: naming the update as an update,
+// opening a fresh task, or approving an approach they had earlier refused.
+var overridePhrases = []string{
+	"follow this new directive",
+	"start afresh",
+	"go ahead and apply",
+}
+
+// IsOverrideInstruction reports whether the message carries an explicit
+// directive update. Such a turn supersedes the captured ledger rather than
+// appending to it; see coordinator.recordDirectiveTurn.
+func IsOverrideInstruction(text string) bool {
+	folded := strings.ToLower(TrimRecallBlock(text))
+	for _, phrase := range overridePhrases {
+		if strings.Contains(folded, phrase) {
 			return true
 		}
 	}
-	// Standing rules arrive as bullets and numbered lines as often as prose,
-	// and it is the marker, not the rule, that defeats a prefix match: "-
-	// always push after tests" starts with a dash. Each line is judged on
-	// its own with the list markers stripped.
-	for _, line := range strings.Split(trimmed, "\n") {
-		line = strings.TrimLeft(strings.TrimSpace(line), "-*\u2022\u00b7)0123456789. \t")
-		if line == "" {
-			continue
-		}
-		for _, prefix := range imperativePrefixes {
-			if strings.HasPrefix(line, prefix) {
-				return true
+	return false
+}
+
+// IsStandingDirective reports whether a turn both is phrased as a directive
+// and says something durable. A bare rejection of the artifact in front of
+// the conversation ("No, don't use that", "stop that") is phrased as an
+// imperative but is not policy: recording it as a permanent session-wide
+// standing directive made every later build re-litigate a choice the user
+// had already moved past.
+func IsStandingDirective(text string) bool {
+	return isImperative(text) && !isTransientRejection(text)
+}
+
+// isTransientRejection reports whether every imperative-bearing sentence in
+// the text is a bare refusal of what is on the table rather than a rule for
+// later work. A message mixing a rejection with a rule ("No, don't use that;
+// always keep the raw take") is not transient: the rule dominates.
+func isTransientRejection(text string) bool {
+	sawMarker := false
+	for _, line := range imperativeLines(text) {
+		for _, sentence := range splitSentences(line) {
+			sentence = strings.TrimSpace(sentence)
+			if sentence == "" || !imperativeMarker.MatchString(sentence) {
+				continue
 			}
+			sawMarker = true
+			if !transientSentence(sentence) {
+				return false
+			}
+		}
+	}
+	return sawMarker
+}
+
+// bareNoRe matches a sentence that opens with a bare negative.
+var bareNoRe = regexp.MustCompile(`^(no|nope|nah|not that)\b`)
+
+// transientSentence reports whether one imperative-bearing sentence only
+// refuses the thing just shown: it opens with a bare negative, or it is short
+// and points at a demonstrative instead of naming a practice.
+func transientSentence(sentence string) bool {
+	if bareNoRe.MatchString(sentence) {
+		return true
+	}
+	words := strings.Fields(sentence)
+	if len(words) > 6 {
+		return false
+	}
+	for _, word := range words {
+		switch strings.Trim(word, ".,!?;:'\"()") {
+		case "that", "this", "it":
+			return true
 		}
 	}
 	return false
