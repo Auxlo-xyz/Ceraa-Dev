@@ -28,7 +28,7 @@ chmod +x /tmp/ceraa
 echo [boot]-snapshot
 if [ ! -f /ceraa-data/.snapshot-session.done ]; then
   SNAP=/tmp/www/ceraa-snap-$(tr -dc a-f0-9 </dev/urandom | head -c32).tgz
-  tar -czf "$SNAP" -C /ceraa-data sessions files config/ceraa --exclude=config/ceraa/bin 2>/tmp/snap-err.log
+  tar -czf "$SNAP" --exclude=config/ceraa/bin -C /ceraa-data sessions files config/ceraa 2>/tmp/snap-err.log
   echo "[boot]-snapshot-rc=$?"
   du -k "$SNAP" 2>/dev/null
   cat /tmp/snap-err.log 2>/dev/null
