@@ -2,8 +2,13 @@ package compaction
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"ceraa/harness/llm"
+	"ceraa/harness/sessionstore"
+	"ceraa/internal/config"
 )
 
 func TestMatchMemoriesBuildsAndInvalidates(t *testing.T) {
@@ -11,7 +16,7 @@ func TestMatchMemoriesBuildsAndInvalidates(t *testing.T) {
 	c, dir, id := archiveCompactor(t)
 	c.writeArchive(id, ArchiveEntry{Seq: 7, At: time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC), Memory: "Planned the og3.6 streamleap cutover and the bot rebuild order."})
 
-	matches := MatchMemories(dir, "remind me what the streamleap cutover plan was")
+	matches := MatchMemories(dir, config.MemoryQuery{Primary: "remind me what the streamleap cutover plan was"})
 	if len(matches) == 0 {
 		t.Fatal("expected the archive memory to match")
 	}
@@ -22,13 +27,46 @@ func TestMatchMemoriesBuildsAndInvalidates(t *testing.T) {
 	// A new archive entry bumps the document mtime, which invalidates the
 	// cached index and makes the next query see the new memory.
 	c.writeArchive(id, ArchiveEntry{Seq: 8, At: time.Now().UTC(), Memory: "Fixed the recall tool so entry plus all sessions searches every archive."})
-	matches = MatchMemories(dir, "recall tool entry plus all sessions")
+	matches = MatchMemories(dir, config.MemoryQuery{Primary: "recall tool entry plus all sessions"})
 	if len(matches) == 0 || matches[0].Doc.Seq != 8 {
 		t.Fatalf("the rebuilt index missed the new entry: %+v", matches)
 	}
 
 	// A dir with no archives at all stays silent.
-	if got := MatchMemories(filepath.Join(dir, "empty"), "anything at all"); len(got) != 0 {
+	if got := MatchMemories(filepath.Join(dir, "empty"), config.MemoryQuery{Primary: "anything at all"}); len(got) != 0 {
 		t.Fatalf("expected silence on an empty dir, got %+v", got)
+	}
+}
+
+func TestMatchMemoriesStripsPromptBoilerplate(t *testing.T) {
+	useFazeDocs(t)
+	c, dir, id := archiveCompactor(t)
+	c.writeArchive(id, ArchiveEntry{Seq: 1, At: time.Now().UTC(), Memory: "Record what you need to remember from everything above. You will continue this same work with only this note.\nReply with the memory and nothing else: do not call a tool.\nCurrent task: write this memory only.\nPlanned the og3.6 streamleap cutover."})
+
+	matches := MatchMemories(dir, config.MemoryQuery{Primary: "streamleap cutover"})
+	if len(matches) == 0 {
+		t.Fatal("expected the memory to match")
+	}
+	if got := matches[0].Doc.Memory; got != "Planned the og3.6 streamleap cutover." {
+		t.Fatalf("the prompt boilerplate survived the strip: %q", got)
+	}
+	if strings.Contains(matches[0].Topic, "remember") || strings.Contains(matches[0].Topic, "memory and nothing") {
+		t.Fatalf("the topic quoted the prompt, not the memory: %q", matches[0].Topic)
+	}
+}
+
+func TestDiscardedExtractKeepsUserTurnsAndToolNouns(t *testing.T) {
+	msgs := []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "  fix the   streamleap  cutover  plan  "},
+		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{Name: "edit", Args: `{"path":"/ceraa/skills/x.md","note":"ignored"}`}}},
+		{Role: llm.RoleTool, ToolName: "edit"},
+		{Role: llm.RoleAssistant, Content: "The cutover went well and the providers swapped."},
+	}
+	got := discardedExtract(msgs)
+	if want := "fix the streamleap cutover plan\nedit\n/ceraa/skills/x.md\nedit"; got != want {
+		t.Fatalf("wrong extract: %q", got)
+	}
+	if !strings.Contains(got, "/ceraa/skills/x.md") || strings.Contains(got, "went well") {
+		t.Fatalf("extract must keep commands and paths, not assistant prose: %q", got)
 	}
 }
