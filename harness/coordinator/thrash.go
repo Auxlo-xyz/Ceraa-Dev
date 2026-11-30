@@ -24,6 +24,9 @@ const editRepeatLimit = 3
 // visible from inside a single step, so the harness names it on the result the
 // model reads next, once per streak.
 type thrashTracker struct {
+	// trips counts every breaker fire this run, so evaluation can record
+	// the thrash/stall trip rate rather than only run success.
+	trips      int
 	lastSig    string
 	streak     int
 	nudgedSig  string
@@ -34,6 +37,9 @@ type thrashTracker struct {
 func newThrashTracker() *thrashTracker {
 	return &thrashTracker{edits: map[string]int{}, nudgedFile: map[string]bool{}}
 }
+
+// Trips reports how many breakers fired so far this run.
+func (t *thrashTracker) Trips() int { return t.trips }
 
 // sigFor normalises a failure into a comparable signature: the tool name plus
 // the first line of its error, whitespace collapsed and length-capped, so a
@@ -81,6 +87,7 @@ func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool
 			t.nudgedFile[editedPath] = true
 			notes = append(notes, fmt.Sprintf(editRepeatNudge, editedPath, t.edits[editedPath]))
 			tripped = true
+			t.trips++
 		}
 	}
 	if errText == "" {
@@ -106,10 +113,12 @@ func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool
 		t.nudgedSig = sig
 		notes = append(notes, fmt.Sprintf(thrashNudge, t.streak, sig))
 		tripped = true
+		t.trips++
 	} else if expensive && t.streak >= expensiveThrashLimit && t.nudgedSig != sig {
 		t.nudgedSig = sig
 		notes = append(notes, fmt.Sprintf(expensiveThrashNudge, t.streak, sig))
 		tripped = true
+		t.trips++
 	}
 	return strings.Join(notes, "\n"), tripped
 }
