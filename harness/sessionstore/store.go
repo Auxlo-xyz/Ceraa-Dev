@@ -244,6 +244,12 @@ type Directive struct {
 	At     time.Time `json:"at,omitempty"`
 	Text   string    `json:"text"`
 	Source string    `json:"source,omitempty"` // "steer" (a mid-run prompt) or "turn" (a run-opening prompt)
+
+	// SupersededAt is when an explicit later update ("follow this new
+	// directives", "start afresh", approving an approach earlier refused)
+	// retired the entry. A superseded entry stays in the ledger for history
+	// but stops riding the request.
+	SupersededAt time.Time `json:"superseded_at,omitempty"`
 }
 
 type Session struct {
