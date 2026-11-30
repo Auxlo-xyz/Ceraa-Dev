@@ -2,6 +2,7 @@ package primitives
 
 import (
 	"ceraa/internal/envs"
+	"encoding/json"
 	"context"
 	"io"
 	"os"
@@ -48,6 +49,31 @@ type shellState struct {
 // the last argument of the previous command.
 var volatileEnvNames = map[string]bool{"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true}
 
+// shellState's fields are unexported, so a plain json.Marshal would silently
+// write an empty object and a restart would load nothing. The codec carries
+// the state through an exported shadow.
+type shellStateJSON struct {
+	Cwd    string   `json:"cwd"`
+	Delta  []string `json:"delta,omitempty"`
+	Unsets []string `json:"unsets,omitempty"`
+}
+
+func (s *shellState) MarshalJSON() ([]byte, error) {
+	if s == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(shellStateJSON{Cwd: s.cwd, Delta: s.delta, Unsets: s.unsets})
+}
+
+func (s *shellState) UnmarshalJSON(data []byte) error {
+	var shadow shellStateJSON
+	if err := json.Unmarshal(data, &shadow); err != nil {
+		return err
+	}
+	s.cwd, s.delta, s.unsets = shadow.Cwd, shadow.Delta, shadow.Unsets
+	return nil
+}
+
 // shellStateStore keeps one state per key, a session id in practice. Calls from
 // different sessions never share a shell, and two concurrent calls on one key
 // each see the same starting state; whichever snapshots last wins.
@@ -55,6 +81,69 @@ var shellStateStore = struct {
 	sync.Mutex
 	m map[string]*shellState
 }{m: map[string]*shellState{}}
+
+// shellStateDir returns the directory shell state persists to across process
+// restarts, or "" when persistence is off: without CERAA_SHELLSTATE_DIR the
+// in-memory map still carries state within a process, but a restart starts
+// the shell fresh, silently dropping the cwd and exported variables a
+// long-running session had built up.
+func shellStateDir() string {
+	return strings.TrimSpace(os.Getenv("CERAA_SHELLSTATE_DIR"))
+}
+
+// shellStatePath maps a state key to its file. State keys are session ids in
+// practice; any character outside a filename-safe set collapses so a hostile
+// id cannot write outside the directory.
+func shellStatePath(key string) (string, bool) {
+	dir := shellStateDir()
+	if dir == "" {
+		return "", false
+	}
+	clean := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, key)
+	return filepath.Join(dir, "shellstate", clean+".json"), true
+}
+
+func loadShellState(key string) *shellState {
+	path, ok := shellStatePath(key)
+	if !ok {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var st shellState
+	if json.Unmarshal(data, &st) != nil {
+		return nil
+	}
+	return &st
+}
+
+func saveShellState(key string, st *shellState) {
+	path, ok := shellStatePath(key)
+	if !ok || st == nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+	}
+}
 
 // maxDeltaLines caps how much one session's exported-state delta may grow. A
 // command that exports hundreds of variables is not carrying state, it is
@@ -103,6 +192,20 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 		shellStateStore.Lock()
 		state = shellStateStore.m[stateKey]
 		shellStateStore.Unlock()
+		// A fresh process has no in-memory state; the persisted copy from the
+		// previous life of this session takes over where it left off.
+		if state == nil {
+			if persisted := loadShellState(stateKey); persisted != nil {
+				shellStateStore.Lock()
+				if existing, ok := shellStateStore.m[stateKey]; ok {
+					state = existing
+				} else {
+					state = persisted
+					shellStateStore.m[stateKey] = persisted
+				}
+				shellStateStore.Unlock()
+			}
+		}
 		baseFile, _ = os.CreateTemp("", "ceraa-shell-base-*.snap")
 		snapFile, _ = os.CreateTemp("", "ceraa-shell-snap-*.snap")
 		if baseFile != nil && snapFile != nil {
@@ -129,6 +232,9 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 			shellStateStore.Lock()
 			shellStateStore.m[stateKey] = next
 			shellStateStore.Unlock()
+			// Persist the delta so a restart inherits it; best effort, a
+			// failed write only loses the next restart's warm start.
+			saveShellState(stateKey, next)
 			content = statelessOutput(content)
 			if next.cwd != "" && !sameCwd(next.cwd, workDir) {
 				content = strings.TrimRight(content, "\n") + "\n[cwd: " + next.cwd + "]"
@@ -181,16 +287,13 @@ func buildShellWrapper(command, workDir string, state *shellState, basePath, sna
 				b.WriteString("unset " + shQuote(name) + " 2>/dev/null\n")
 			}
 		}
-		if len(state.delta) > 0 {
-			deltaFile, derr := os.CreateTemp("", "ceraa-shell-delta-*.sh")
-			if derr == nil {
-				_, werr := deltaFile.WriteString(strings.Join(state.delta, "\n") + "\n")
-				deltaFile.Close()
-				if werr == nil {
-					b.WriteString(". " + shQuote(deltaFile.Name()) + " 2>/dev/null || true\n")
-				}
-				defer os.Remove(deltaFile.Name())
-			}
+		// The delta replays inline: the lines come straight from `export -p`,
+		// one `declare -x ...` each, and sourcing them through a temp file
+		// deleted the file before the command ever ran (the remove was
+		// deferred to this function's return), so exported variables never
+		// actually carried between calls.
+		for _, line := range state.delta {
+			b.WriteString(line + "\n")
 		}
 	}
 	b.WriteString("export -p > \"$__ceraa_base\" 2>/dev/null\n")

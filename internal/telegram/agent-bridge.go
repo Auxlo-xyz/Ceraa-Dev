@@ -345,6 +345,29 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 // steerLabel renders a steered prompt as the short line the chat sees. The
 // full text goes into the conversation itself; the first line, trimmed, is
 // what confirms it landed.
+// telegramSessionControls holds the session-control service for each live
+// telegram session, so sessioncontrol's full surface (Status, PendingDecisions,
+// Resume, AddAttempt, AddEvidence) is reachable from the surfaces that talk to
+// the bridge, not only from the CLI inspector.
+var telegramSessionControls = struct {
+	sync.Mutex
+	m map[string]sessioncontrol.Service
+}{m: map[string]sessioncontrol.Service{}}
+
+func telegramSessionControl(sessionID string, store *sessionstore.Store, launch sessioncontrol.LaunchFunc) sessioncontrol.Service {
+	telegramSessionControls.Lock()
+	defer telegramSessionControls.Unlock()
+	if existing, ok := telegramSessionControls.m[sessionID]; ok {
+		return existing
+	}
+	control, err := sessioncontrol.New(sessioncontrol.Dependencies{Store: store, Launch: launch})
+	if err != nil {
+		return nil
+	}
+	telegramSessionControls.m[sessionID] = control
+	return control
+}
+
 func steerLabel(text string) string {
 	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(text), "\n", 2)[0])
 	runes := []rune(line)
@@ -506,6 +529,21 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	if inboxErr != nil {
 		return inboxErr
 	}
+	// Session control rides the same store and prompt queue this bridge
+	// already owns: a Resume submitted against this session launches by
+	// queueing a continuation note, the exact path a user message takes, so
+	// an interrupted long-horizon run can be picked back up through the
+	// structured control surface instead of only by retyping to the bot.
+	telegramSessionControl(sessionID, store, func(_ context.Context, req sessioncontrol.LaunchRequest) (sessioncontrol.LaunchResult, error) {
+		if chatID, ok := telegramRunOwner(parent); ok {
+			promptQueue.mu.Lock()
+			promptQueue.queue[chatID] = append(promptQueue.queue[chatID],
+				fmt.Sprintf("Resume the interrupted run %s: pick the work up where it stopped and finish it, or report what remains.", req.ParentRunID))
+			promptQueue.mu.Unlock()
+			return sessioncontrol.LaunchResult{}, nil
+		}
+		return sessioncontrol.LaunchResult{}, sessioncontrol.ErrNoLauncher
+	})
 	runConfig.Inbox = runInbox
 	inbox.RegisterActive(sessionID, runInbox)
 	runner := coordinator.New(runConfig, store, registry)
