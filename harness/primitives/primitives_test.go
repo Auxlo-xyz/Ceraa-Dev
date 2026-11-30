@@ -9,7 +9,7 @@ import (
 )
 
 func TestRunShellOmitsOutputPathWhenUntruncated(t *testing.T) {
-	res, err := RunShellWithEnv(context.Background(), "printf 'hello\\n'", "", 5*time.Second, nil)
+	res, err := RunShellContextWithEnv(context.Background(), "printf 'hello\\n'", "", 5*time.Second, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -22,7 +22,7 @@ func TestRunShellOmitsOutputPathWhenUntruncated(t *testing.T) {
 }
 
 func TestRunShellStatefulOmitsOutputPathWhenUntruncated(t *testing.T) {
-	res, err := RunShellStateful(context.Background(), "printf 'stateful-ok\\n'", t.TempDir(), 5*time.Second, nil, "test-stateful-untruncated")
+	res, err := RunShellState(context.Background(), "printf 'stateful-ok\\n'", t.TempDir(), 5*time.Second, nil, "test-stateful-untruncated")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestRunShellStatefulOmitsOutputPathWhenUntruncated(t *testing.T) {
 
 func TestRunShellKeepsOutputPathWhenTruncated(t *testing.T) {
 	cmd := `i=0; while [ $i -lt 220 ]; do echo "line-$i-0123456789abcdef0123456789"; i=$((i+1)); done`
-	res, err := RunShellWithEnv(context.Background(), cmd, "", 5*time.Second, nil)
+	res, err := RunShellContextWithEnv(context.Background(), cmd, "", 5*time.Second, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
