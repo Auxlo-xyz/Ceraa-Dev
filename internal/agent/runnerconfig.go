@@ -62,6 +62,7 @@ func BuildSessionRunner(d SessionRunnerDeps) coordinator.RunnerConfig {
 		MaxToolResultChars:  d.Cfg.MaxToolResultChars,
 		MaxConcurrentTools:  d.Cfg.MaxConcurrentTools,
 		GoalDir:             d.Cfg.SessionFile,
+		NotesDir:            config.NotesDir(),
 		ModelCatalogURL:     d.Cfg.ModelCatalogURL,
 		ModelCatalogCache:   d.Cfg.ModelCatalogCache,
 		ModelCatalogRefresh: time.Duration(d.Cfg.ModelCatalogRefreshHours) * time.Hour,

@@ -4,35 +4,36 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"ceraa/harness/compaction"
 	"ceraa/internal/config"
 )
 
 // The related-memory block. Every incoming user message is scored against
-// the compacted summaries, and what matches rides above the message as a
-// <related-memory> note: the count, one topic line per memory, and the
-// pointer to recall for the details. The matcher is deterministic lexical
-// scoring over a cached index, so the check adds no latency worth noticing.
+// the compacted summaries and durable Markdown notes, and what matches rides
+// above the message as a <related-memory> block: the count, one topic line
+// per match, and the pointer to recall or read for full details.
 //
-// Deduplication is per session in process memory: a memory surfaced within
+// Deduplication is per session in process memory: an item surfaced within
 // the last memoryCooldownTurns user messages is dropped from the block, and
 // a block with nothing new in it is silence. Losing the set to a restart
 // costs at most one repeat block, so it is not persisted.
-
 const (
 	memoryCooldownTurns = 10
 	memoryNotePrefix    = "[system note]"
 )
 
 // memoryMatcher holds the per-session dedup state and builds the block. The
-// match function is a seam so tests can pin the behavior without a faze
-// store; production uses compaction.MatchMemories.
+// match functions are seams so tests can pin the behavior without disk stores;
+// production uses compaction.MatchMemories and config.MatchNotes.
 type memoryMatcher struct {
-	mu      sync.Mutex
-	turn    int
-	seen    map[string]int
-	matchFn func(dir string, q config.MemoryQuery) []config.MemoryMatch
+	mu          sync.Mutex
+	turn        int
+	seen        map[string]int
+	notesDir    string
+	matchFn     func(dir string, q config.MemoryQuery) []config.MemoryMatch
+	noteMatchFn func(dir string, q config.MemoryQuery) []config.NoteMatch
 }
 
 func newMemoryMatcher() *memoryMatcher {
@@ -50,34 +51,76 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		m.matchFn = compaction.MatchMemories
 	}
 	matches := m.matchFn(dir, q)
-	if len(matches) == 0 {
+
+	var noteMatches []config.NoteMatch
+	if m.noteMatchFn != nil {
+		noteMatches = m.noteMatchFn(m.notesDir, q)
+	} else if m.notesDir != "" {
+		noteMatches = config.MatchNotes(m.notesDir, q)
+	}
+
+	if len(matches) == 0 && len(noteMatches) == 0 {
 		return ""
 	}
-	kept := make([]config.MemoryMatch, 0, len(matches))
-	for _, match := range matches {
-		key := match.Doc.SessionID + "/" + fmt.Sprint(match.Doc.Seq)
-		if match.Doc.HasEntry {
-			key = fmt.Sprintf("%s/%d/%d", match.Doc.SessionID, match.Doc.Seq, match.Doc.EntryIndex)
-		}
+
+	keptNotes := make([]config.NoteMatch, 0, len(noteMatches))
+	for _, match := range noteMatches {
+		key := noteSeenKey(match.Note)
 		if last, ok := m.seen[key]; ok && m.turn-last < memoryCooldownTurns {
 			continue
 		}
-		m.seen[key] = m.turn
-		kept = append(kept, match)
+		keptNotes = append(keptNotes, match)
 	}
-	if len(kept) == 0 {
+
+	keptMemories := make([]config.MemoryMatch, 0, len(matches))
+	for _, match := range matches {
+		key := memorySeenKey(match.Doc)
+		if last, ok := m.seen[key]; ok && m.turn-last < memoryCooldownTurns {
+			continue
+		}
+		keptMemories = append(keptMemories, match)
+	}
+
+	// Keep the combined block bounded when both notes and session archives fit.
+	if len(keptNotes) > 0 && len(keptMemories) > 2 {
+		keptMemories = keptMemories[:2]
+	}
+
+	if len(keptNotes) == 0 && len(keptMemories) == 0 {
 		return ""
+	}
+
+	for _, match := range keptNotes {
+		m.seen[noteSeenKey(match.Note)] = m.turn
+	}
+	for _, match := range keptMemories {
+		m.seen[memorySeenKey(match.Doc)] = m.turn
 	}
 	for key, last := range m.seen {
 		if m.turn-last >= 2*memoryCooldownTurns {
 			delete(m.seen, key)
 		}
 	}
-	lines := make([]string, 0, len(kept))
-	for _, match := range kept {
+
+	lines := make([]string, 0, len(keptNotes)+len(keptMemories))
+	for _, match := range keptNotes {
+		ref := match.Note.Path
+		if ref == "" {
+			ref = match.Note.Slug
+		}
+		line := "- note " + ref
+		if !match.Note.UpdatedAt.IsZero() {
+			line += " " + formatDate(match.Note.UpdatedAt)
+		}
+		if match.Topic != "" {
+			line += ": " + match.Topic
+		}
+		lines = append(lines, line)
+	}
+	for _, match := range keptMemories {
 		line := "- " + match.Doc.SessionID
 		if !match.Doc.At.IsZero() {
-			line += " " + match.Doc.At.Format("2006-01-02")
+			line += " " + formatDate(match.Doc.At)
 		}
 		if match.Topic != "" {
 			line += ": " + match.Topic
@@ -87,11 +130,43 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		}
 		lines = append(lines, line)
 	}
-	noun := "memories match"
-	if len(kept) == 1 {
-		noun = "memory match"
+
+	total := len(keptNotes) + len(keptMemories)
+	var header string
+	switch {
+	case len(keptNotes) > 0 && len(keptMemories) > 0:
+		header = fmt.Sprintf("%d memories match. use recall for sessions or read for notes:", total)
+	case len(keptNotes) > 0:
+		noun := "note matches"
+		if total == 1 {
+			noun = "note match"
+		}
+		header = fmt.Sprintf("%d %s. use read to see full details:", total, noun)
+	default:
+		noun := "memories match"
+		if total == 1 {
+			noun = "memory match"
+		}
+		header = fmt.Sprintf("%d %s. use recall to see full details:", total, noun)
 	}
-	return "<related-memory>\n" +
-		fmt.Sprintf("%d %s. use recall to see full details:", len(kept), noun) + "\n" +
-		strings.Join(lines, "\n") + "\n</related-memory>"
+
+	return "<related-memory>\n" + header + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
+}
+
+func memorySeenKey(doc config.MemoryDoc) string {
+	if doc.HasEntry {
+		return fmt.Sprintf("%s/%d/%d", doc.SessionID, doc.Seq, doc.EntryIndex)
+	}
+	return doc.SessionID + "/" + fmt.Sprint(doc.Seq)
+}
+
+func noteSeenKey(doc config.NoteDoc) string {
+	if doc.Path != "" {
+		return "note:" + doc.Path
+	}
+	return "note:" + doc.Slug
+}
+
+func formatDate(ts time.Time) string {
+	return ts.Format("2006-01-02")
 }

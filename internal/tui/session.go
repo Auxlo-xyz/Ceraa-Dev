@@ -176,6 +176,11 @@ func (s *Session) build() error {
 		return resolveProviderModel(ctx, provider)
 	}
 	compactor.ResolveModel = resolveModel
+	compactor.Learn = compaction.ChainLearn(compactor.Learn, internal.NoteLearner(internal.NoteLearnConfig{
+		Main:     modelConfig,
+		NotesDir: config.NotesDir(),
+		WorkDir:  s.workDir,
+	}))
 	s.resolver = func() (llm.ProviderConfig, config.LLMProvider, error) {
 		return modelConfig, provider, nil
 	}

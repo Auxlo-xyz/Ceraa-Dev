@@ -66,7 +66,7 @@ func TestSkillRecommendationRidesTheNextToolResult(t *testing.T) {
 	dir := writeSkillDir(t)
 	calls := []scriptedCall{
 		{name: "create_goal", args: `{"objective":"design a landing page"}`},
-		{name: "bash", args: `{"command":"true"}`},
+		{name: "bash", args: `{"command":"echo probe-output"}`},
 	}
 	results, sess := goalSetupSeamRun(t, "skill-rec", calls)
 
@@ -75,8 +75,11 @@ func TestSkillRecommendationRidesTheNextToolResult(t *testing.T) {
 		t.Fatalf("no tool result the model read carries the recommendation: %#v", results)
 	}
 	for _, text := range blocks {
-		if !strings.Contains(text, "Full output") {
+		if strings.Contains(text, goalOutputJSON) || !strings.Contains(text, "probe-output") {
 			t.Errorf("the recommendation rode something other than the next tool result: %q", text)
+		}
+		if strings.Contains(text, "Full output") {
+			t.Errorf("untruncated bash result unexpectedly included Full output path: %q", text)
 		}
 	}
 	for _, text := range results {
@@ -134,13 +137,13 @@ func TestSkillRecommendationNeverOnCreateGoalItself(t *testing.T) {
 
 // Delivered once: the distinct contents that carry the block are the distinct
 // tool results it rode. Two deliveries would show up as two different bash
-// results (each shell call logs to its own file) carrying the block.
+// results carrying the block.
 func TestSkillRecommendationDeliveredOnce(t *testing.T) {
 	writeSkillDir(t)
 	calls := []scriptedCall{
 		{name: "create_goal", args: `{"objective":"design a landing page"}`},
-		{name: "bash", args: `{"command":"true"}`},
-		{name: "bash", args: `{"command":"true"}`},
+		{name: "bash", args: `{"command":"echo first-probe"}`},
+		{name: "bash", args: `{"command":"echo second-probe"}`},
 	}
 	results, _ := goalSetupSeamRun(t, "skill-rec-once", calls)
 	blocks := blockEntries(t, results)
