@@ -169,7 +169,7 @@ func setMyCommandsBody() ([]byte, error) {
 // So it is checked rather than trusted. A dead client is replaced, and a changed
 // origin is published. The chat is not told, because a repair that sent a message
 // every few minutes would be worse than the fault it fixes; the log records it.
-func watchMiniAppButton(srv *miniapp.Server, token string) {
+func watchMiniAppButton(srv miniAppWatcher, token string) {
 	ticker := time.NewTicker(miniAppWatchInterval)
 	defer ticker.Stop()
 	for {
@@ -178,24 +178,40 @@ func watchMiniAppButton(srv *miniapp.Server, token string) {
 			return
 		case <-ticker.C:
 		}
-		if srv.TunnelAddress() == "" {
-			// Nothing published and nothing to repair. Starting one unasked is
-			// /web's decision, not this loop's.
-			continue
-		}
-		origin, err := srv.EnsureTunnel()
-		if err != nil {
-			logger.Warn("Mini App watchdog: " + err.Error())
-			continue
-		}
-		if origin == "" || origin == miniAppPublishedOrigin() {
-			continue
-		}
-		// The tunnel moved. The button is moved to match and a fresh tap-time
-		// link is pushed, because the client holding the old one is already
-		// answering 1033 and no API call makes it refetch.
-		republishMiniAppAddress(token, srv, origin)
+		sweepMiniAppTunnel(srv, token)
 	}
+}
+
+// miniAppWatcher is the slice of the Mini App server the watchdog needs, so
+// the sweep can be driven in a test without a live server behind it.
+type miniAppWatcher interface {
+	TunnelAddress() string
+	EnsureTunnel() (string, error)
+}
+
+// sweepMiniAppTunnel is one pass of the watchdog over the tunnel's state.
+func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
+	if srv.TunnelAddress() == "" && !bootTunnelWanted.Load() {
+		// Nothing published and the boot path did not ask for a public
+		// surface. Starting one unasked is /web's decision, not this
+		// loop's.
+		return
+	}
+	// A failed boot handshake lands here with no tunnel at all: the want
+	// recorded by the boot path is what makes this sweep keep trying rather
+	// than leaving the surface dark until someone runs /web.
+	origin, err := srv.EnsureTunnel()
+	if err != nil {
+		logger.Warn("Mini App watchdog: " + err.Error())
+		return
+	}
+	if origin == "" || origin == miniAppPublishedOrigin() {
+		return
+	}
+	// The tunnel moved, or a failed boot handshake just came back. The
+	// button is moved to match, because the client holding the old one is
+	// already answering 1033 and no API call makes it refetch.
+	republishMiniAppAddress(token, origin)
 }
 
 // miniAppState is the one surface this process runs, and the address its menu
@@ -227,6 +243,14 @@ func noteMiniAppPublished(origin string) {
 	defer miniappMu.Unlock()
 	miniappPublished = origin
 }
+
+// bootTunnelWanted records that the boot path declared the Mini App public:
+// the TunnelEnabled branch cleared the button and opened a handshake. When
+// that handshake fails it leaves no tunnel behind, and the watchdog's rule is
+// to never start one unasked. This is the ask: it turns a failed boot tunnel
+// into something the watchdog retries, instead of a surface that stays dark
+// until someone runs /web.
+var bootTunnelWanted atomic.Bool
 
 // miniAppWatchInterval is how often the tunnel is checked for having died.
 //
@@ -348,8 +372,9 @@ type bootTunnel interface {
 // handshake; whichever way the handshake ends, that label must not be the
 // last word. A success points the button at the real address. A failure
 // takes it back to a plain default-type button: a quick tunnel's hostname is
-// minted per boot, so nothing here can resurrect a dead one, and a later
-// /web share sets a real address when there is one.
+// minted per boot, so nothing here can resurrect a dead one. The failed
+// handshake is recorded, and the watchdog retries it until a tunnel
+// announces, then publishes the address on its own.
 func settleBootMiniAppButton(token string, srv bootTunnel) {
 	address, err := srv.StartTunnel()
 	if err != nil {
@@ -357,6 +382,10 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 		if cerr := clearChatMenuButton(token, "Web"); cerr != nil {
 			logger.Warn("Mini App menu button not cleared: " + cerr.Error())
 		}
+		// The boot path asked for a public surface, so the failed handshake
+		// is not the end of it: the watchdog now owns the retry and moves
+		// the button to the address of whichever tunnel comes back.
+		bootTunnelWanted.Store(true)
 		return
 	}
 	logger.Info("Mini App shared at " + address)

@@ -138,3 +138,107 @@ type failingBootTunnel struct{}
 func (failingBootTunnel) StartTunnel() (string, error) {
 	return "", errors.New("cloudflared exited before announcing a hostname")
 }
+
+// A failed boot tunnel is not left dark. The boot path declared the surface
+// public, so the watchdog's sweep opens the tunnel itself and moves the
+// button to whatever announces, with no /web share needed.
+func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
+	bootTunnelWanted.Store(false)
+	defer bootTunnelWanted.Store(false)
+	noteMiniAppPublished("")
+	defer noteMiniAppPublished("")
+
+	var mu sync.Mutex
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	defer server.Close()
+	oldBase := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = oldBase }()
+
+	const origin = "https://fresh-tunnel.trycloudflare.com"
+	bootTunnelWanted.Store(true)
+	sweepMiniAppTunnel(&stubWatcher{ensureOrigin: origin}, "t")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 1 {
+		t.Fatalf("setChatMenuButton calls = %d, want exactly one re-point (%v)", len(bodies), bodies)
+	}
+	var sent struct {
+		MenuButton struct {
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			WebApp struct {
+				URL string `json:"url"`
+			} `json:"web_app"`
+		} `json:"menu_button"`
+	}
+	if err := json.Unmarshal([]byte(bodies[0]), &sent); err != nil {
+		t.Fatalf("body %s: %s", bodies[0], err)
+	}
+	if sent.MenuButton.Type != "web_app" {
+		t.Errorf("menu_button type = %q, want web_app", sent.MenuButton.Type)
+	}
+	if sent.MenuButton.WebApp.URL != origin {
+		t.Errorf("button url = %q, want the recovered origin %q", sent.MenuButton.WebApp.URL, origin)
+	}
+	if got := miniAppPublishedOrigin(); got != origin {
+		t.Errorf("published origin = %q, want %q", got, origin)
+	}
+}
+
+// The unasked rule holds. With no published tunnel and no boot-declared want,
+// the sweep opens nothing and touches nothing.
+func TestTheWatchdogStillStartsNoTunnelUnasked(t *testing.T) {
+	bootTunnelWanted.Store(false)
+	defer bootTunnelWanted.Store(false)
+
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	defer server.Close()
+	oldBase := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = oldBase }()
+
+	w := &stubWatcher{}
+	sweepMiniAppTunnel(w, "t")
+
+	if w.ensureCalls != 0 {
+		t.Errorf("EnsureTunnel calls = %d, want none: the sweep started a tunnel nobody asked for", w.ensureCalls)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 0 {
+		t.Errorf("telegram API calls = %d, want none", requests)
+	}
+}
+
+// stubWatcher stands in for the slice of the Mini App server the sweep needs.
+type stubWatcher struct {
+	addr         string
+	ensureCalls  int
+	ensureOrigin string
+	ensureErr    error
+}
+
+func (w *stubWatcher) TunnelAddress() string { return w.addr }
+
+func (w *stubWatcher) EnsureTunnel() (string, error) {
+	w.ensureCalls++
+	return w.ensureOrigin, w.ensureErr
+}
