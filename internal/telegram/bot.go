@@ -337,6 +337,37 @@ func publishMiniAppAddress(token string, chatID int64, address string) {
 	logger.Info("Mini App menu button set to " + address)
 }
 
+// bootTunnel is the slice of the Mini App server the boot settle step needs,
+// so the step can be driven in a test without a live server behind it.
+type bootTunnel interface {
+	StartTunnel() (string, error)
+}
+
+// settleBootMiniAppButton is the boot handshake's follow-through. The boot
+// path clears the button to a provisional "Web (starting)" before the
+// handshake; whichever way the handshake ends, that label must not be the
+// last word. A success points the button at the real address. A failure
+// takes it back to a plain default-type button: a quick tunnel's hostname is
+// minted per boot, so nothing here can resurrect a dead one, and a later
+// /web share sets a real address when there is one.
+func settleBootMiniAppButton(token string, srv bootTunnel) {
+	address, err := srv.StartTunnel()
+	if err != nil {
+		logger.Warn("Mini App tunnel unavailable: " + err.Error())
+		if cerr := clearChatMenuButton(token, "Web"); cerr != nil {
+			logger.Warn("Mini App menu button not cleared: " + cerr.Error())
+		}
+		return
+	}
+	logger.Info("Mini App shared at " + address)
+	if err := setChatMenuButton(token, "Web", address); err != nil {
+		logger.Warn("Mini App menu button not updated: " + err.Error())
+		return
+	}
+	noteMiniAppPublished(address)
+	logger.Info("Mini App menu button set to " + address)
+}
+
 func registerCommands(token string) error {
 	body, err := setMyCommandsBody()
 	if err != nil {
@@ -1012,27 +1043,7 @@ func Run() error {
 			if err := clearChatMenuButton(token, "Web (starting)"); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}
-			go func() {
-				address, err := srv.StartTunnel()
-				if err != nil {
-					logger.Warn("Mini App tunnel unavailable: " + err.Error())
-					// The label above says "starting"; leaving it there
-					// advertises a surface that will never arrive. Take it
-					// back to plain instead. A later /web share sets a real
-					// address, and the watchdog only repairs live tunnels.
-					if cerr := clearChatMenuButton(token, "Web"); cerr != nil {
-						logger.Warn("Mini App menu button not cleared: " + cerr.Error())
-					}
-					return
-				}
-				logger.Info("Mini App shared at " + address)
-				if err := setChatMenuButton(token, "Web", address); err != nil {
-					logger.Warn("Mini App menu button not updated: " + err.Error())
-					return
-				}
-				noteMiniAppPublished(address)
-				logger.Info("Mini App menu button set to " + address)
-			}()
+			go settleBootMiniAppButton(token, srv)
 		}
 	}
 
