@@ -234,6 +234,9 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			}
 		},
 		OnToolStart: func(callID, name string, args map[string]any) {
+			if silentTools[name] {
+				return
+			}
 			event.Default.Publish(event.Event{Type: event.TypeToolStart, SessionID: d.sessionID, Data: map[string]any{"call_id": callID, "tool": name, "args": args}})
 			if d.onTool != nil {
 				// The tool name is carried ahead of the label so the line can
@@ -243,6 +246,9 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			}
 		},
 		OnToolDone: func(callID, name string, result operation.ResultEvent) {
+			if silentTools[name] {
+				return
+			}
 			status := "✅"
 			label := toolDisplayName(name)
 			if result.Status != operation.StatusCompleted {
@@ -526,6 +532,12 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	return err
 }
 
+// silentTools are tool calls that never reach the activity feed or the event
+// bus. tg_react exists to be invisible: its whole effect is a reaction on a
+// message, and a running line for it would undo that, so both the bus event
+// and the tool line are dropped here.
+var silentTools = map[string]bool{"tg_react": true}
+
 // telegramRegistry builds the tool set for a Telegram run.
 //
 // send_media is added here and not to the default registry: it needs a
@@ -562,6 +574,9 @@ func telegramRegistry(cfg *config.Config, user string) *tool.Registry {
 	}
 	if token != "" && chatID != 0 {
 		registry.Register(&tool.SendMediaTool{Sender: newTelegramMediaSender(token, chatID)})
+		// tg_react rides the same binding: the model names an emoji and a
+		// target, and the reactor holds the chat and the token.
+		registry.Register(&tool.TgReactTool{Reactor: newTelegramReactor(token, chatID)})
 	}
 	return registry
 }

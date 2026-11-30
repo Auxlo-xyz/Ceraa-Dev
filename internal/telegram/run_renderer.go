@@ -1148,6 +1148,12 @@ func (r *runRenderer) publishThoughtMessage(text string, messageID int) bool {
 }
 
 func (r *runRenderer) publishRichMessage(markdown string, messageID int) bool {
+	// The answer message is what tg_react's self target resolves to: the
+	// newest thing the bot published in this chat, stream message included,
+	// since that is the message the user is looking at when they react.
+	if messageID != 0 {
+		chatReactionTargets.rememberBot(r.chatID, int64(messageID))
+	}
 	if messageID != 0 {
 		// The streaming preview may already show exactly this text, because the
 		// message was created carrying it and the creation was recorded as
