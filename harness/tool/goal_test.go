@@ -553,3 +553,25 @@ func TestCreateGoalRejectsAnUndecodablePlan(t *testing.T) {
 		t.Error("a todos value that is not a list was accepted")
 	}
 }
+
+func TestUpdateGoalRejectsGoalStatusOnTodoItems(t *testing.T) {
+	tool := &UpdateGoalTool{}
+	err := ValidateArguments(tool.Schema(), map[string]any{
+		"status": "blocked",
+		"todos": []any{
+			map[string]any{"content": "wait on captcha", "status": "blocked", "priority": "high"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected blocked todo status to be rejected")
+	}
+	if !strings.Contains(err.Error(), `"blocked"`) || !strings.Contains(err.Error(), "pending, in_progress, completed, cancelled") {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+	if err := ValidateArguments(tool.Schema(), map[string]any{
+		"status": "blocked",
+		"reason": "captcha required",
+	}); err != nil {
+		t.Fatalf("status-only blocked update should validate without todos: %v", err)
+	}
+}

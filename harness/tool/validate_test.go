@@ -2,6 +2,7 @@ package tool
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -82,6 +83,8 @@ func TestValidateArgumentsWireShapes(t *testing.T) {
 	}
 	if err := ValidateArguments(mode, map[string]any{"mode": "turbo"}); err == nil {
 		t.Fatal("expected a wire-carried enum to reject turbo")
+	} else if !strings.Contains(err.Error(), `"turbo"`) || !strings.Contains(err.Error(), "must be one of fast, slow") {
+		t.Fatalf("unexpected enum error: %v", err)
 	}
 
 	optional := decode(t, `{"type":"object","properties":{"maybe":{"type":["string","null"]},"either":{"anyOf":[{"type":"string"},{"type":"integer"}]}}}`)
