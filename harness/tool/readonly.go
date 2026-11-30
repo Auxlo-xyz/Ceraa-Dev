@@ -17,6 +17,8 @@ package tool
 
 var readOnly = map[string]bool{
 	"read":      true,
+	"recall":    true,
+	"inspect":   true,
 	"webfetch":  true,
 	"websearch": true,
 
