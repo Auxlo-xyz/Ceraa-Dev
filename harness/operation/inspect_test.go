@@ -118,3 +118,25 @@ func TestRunInspectEmpty(t *testing.T) {
 		t.Fatalf("empty args produced %q", out)
 	}
 }
+
+// The tool layer hands the spec reads as []map[string]any while arguments
+// decoded straight from JSON carry []any, and Go converts between the two
+// never. The assertion that only knew []any silently dropped the whole
+// batch, so a reads-only call answered "inspect produced no output".
+func TestInspectReadsSurviveTheToolLayerType(t *testing.T) {
+	dir := t.TempDir()
+	body := "package a\n\nfunc A() {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInspect(map[string]any{
+		"reads": []map[string]any{{"path": filepath.Join(dir, "a.go")}},
+	}, dir)
+	if strings.Contains(out, "no output") {
+		t.Fatalf("the tool-layer reads shape was dropped: %q", out)
+	}
+	if !strings.Contains(out, "READS") {
+		t.Errorf("output = %q, want the reads section", out)
+	}
+}

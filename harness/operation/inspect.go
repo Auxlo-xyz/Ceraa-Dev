@@ -39,7 +39,8 @@ func runInspect(args map[string]any, workDir string) string {
 	if search, ok := inspectSearchArgs(args["search"]); ok {
 		runInspectSearch(&b, search, workDir)
 	}
-	if raw, ok := args["reads"].([]any); ok && len(raw) > 0 {
+	raw := inspectReadArgs(args["reads"])
+	if len(raw) > 0 {
 		if len(raw) > inspectMaxReads {
 			raw = raw[:inspectMaxReads]
 			fmt.Fprintf(&b, "READS capped at %d entries, the rest ignored\n", inspectMaxReads)
@@ -54,6 +55,25 @@ func runInspect(args map[string]any, workDir string) string {
 		out = out[:inspectMaxOutputChars] + "\n... (truncated; narrow the search or read smaller ranges)"
 	}
 	return out
+}
+
+// inspectReadArgs accepts the reads batch in both shapes it can arrive in.
+// Arguments translated by the tool layer carry []map[string]any, while the
+// same batch decoded straight from JSON carries []any; Go converts between
+// the two never, and an assertion that only knew []any silently dropped the
+// whole batch, leaving "inspect produced no output" on a reads-only call.
+func inspectReadArgs(raw any) []any {
+	switch v := raw.(type) {
+	case []any:
+		return v
+	case []map[string]any:
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			out = append(out, item)
+		}
+		return out
+	}
+	return nil
 }
 
 // inspectSearch is the normalized search half of an inspect call.
