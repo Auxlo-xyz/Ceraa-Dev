@@ -7,31 +7,31 @@ import (
 
 func TestThrashNudgesOnRepeatedSignature(t *testing.T) {
 	tr := newThrashTracker()
-	if n := tr.observe("bash", "build failed\n more detail", "", false); n != "" {
+	if n, _ := tr.observe("bash", "build failed\n more detail", "", false); n != "" {
 		t.Fatalf("first failure must not nudge: %s", n)
 	}
-	if n := tr.observe("bash", "build failed\n other", "", false); n != "" {
+	if n, _ := tr.observe("bash", "build failed\n other", "", false); n != "" {
 		t.Fatalf("second failure must not nudge: %s", n)
 	}
-	n := tr.observe("bash", "build failed\n again", "", false)
+	n, _ := tr.observe("bash", "build failed\n again", "", false)
 	if !strings.Contains(n, "3 in a row") {
 		t.Fatalf("third failure must nudge: %s", n)
 	}
 	// The same streak does not nudge twice.
-	if n := tr.observe("bash", "build failed", "", false); strings.Contains(n, "in a row") {
+	if n, _ := tr.observe("bash", "build failed", "", false); strings.Contains(n, "in a row") {
 		t.Fatalf("re-nudge on the same streak: %s", n)
 	}
 	// A success resets the streak.
-	if n := tr.observe("bash", "", "", false); n != "" {
+	if n, _ := tr.observe("bash", "", "", false); n != "" {
 		t.Fatalf("success must not nudge: %s", n)
 	}
-	if n := tr.observe("bash", "build failed", "", false); n != "" {
+	if n, _ := tr.observe("bash", "build failed", "", false); n != "" {
 		t.Fatalf("streak should restart after success: %s", n)
 	}
 	// A different signature restarts the streak.
 	tr.observe("bash", "build failed", "", false)
 	tr.observe("bash", "build failed", "", false)
-	if n := tr.observe("edit_file", "permission denied", "", false); strings.Contains(n, "in a row") {
+	if n, _ := tr.observe("edit_file", "permission denied", "", false); strings.Contains(n, "in a row") {
 		t.Fatalf("a different signature must not carry the streak: %s", n)
 	}
 }
@@ -39,20 +39,20 @@ func TestThrashNudgesOnRepeatedSignature(t *testing.T) {
 func TestThrashNudgesOnRepeatedFileEdits(t *testing.T) {
 	tr := newThrashTracker()
 	for i := 0; i < editRepeatLimit-1; i++ {
-		if n := tr.observe("edit_file", "", "/tmp/main.go", false); n != "" {
+		if n, _ := tr.observe("edit_file", "", "/tmp/main.go", false); n != "" {
 			t.Fatalf("edit %d must not nudge: %s", i+1, n)
 		}
 	}
-	n := tr.observe("edit_file", "", "/tmp/main.go", false)
+	n, _ := tr.observe("edit_file", "", "/tmp/main.go", false)
 	if !strings.Contains(n, "/tmp/main.go") || !strings.Contains(n, "3 times") {
 		t.Fatalf("the third edit must nudge: %s", n)
 	}
 	// Once per file.
-	if n := tr.observe("edit_file", "", "/tmp/main.go", false); n != "" {
+	if n, _ := tr.observe("edit_file", "", "/tmp/main.go", false); n != "" {
 		t.Fatalf("re-nudge on the same file: %s", n)
 	}
 	// Other files are unaffected.
-	if n := tr.observe("edit_file", "", "/tmp/other.go", false); n != "" {
+	if n, _ := tr.observe("edit_file", "", "/tmp/other.go", false); n != "" {
 		t.Fatalf("other file must not nudge: %s", n)
 	}
 }
@@ -62,20 +62,20 @@ func TestThrashNudgesOnRepeatedFileEdits(t *testing.T) {
 func TestThrashBashSuccessClearsEditGrind(t *testing.T) {
 	tr := newThrashTracker()
 	for i := 0; i < editRepeatLimit; i++ {
-		if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); i < editRepeatLimit-1 && n != "" {
+		if n, _ := tr.observe("bash", "exit status 1\nboom", "core.go", false); i < editRepeatLimit-1 && n != "" {
 			t.Fatalf("edit %d must not nudge yet: %s", i+1, n)
 		}
 	}
-	if n := tr.observe("bash", "", "", false); n != "" {
+	if n, _ := tr.observe("bash", "", "", false); n != "" {
 		t.Fatalf("the passing check itself must not nudge: %s", n)
 	}
-	if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); n != "" {
+	if n, _ := tr.observe("bash", "exit status 1\nboom", "core.go", false); n != "" {
 		t.Fatalf("a post-check edit starts fresh, got: %s", n)
 	}
-	if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); n != "" {
+	if n, _ := tr.observe("bash", "exit status 1\nboom", "core.go", false); n != "" {
 		t.Fatalf("still under the limit after the reset, got: %s", n)
 	}
-	if n := tr.observe("bash", "exit status 1\nboom", "core.go", false); !strings.Contains(n, "without a passing check") {
+	if n, _ := tr.observe("bash", "exit status 1\nboom", "core.go", false); !strings.Contains(n, "without a passing check") {
 		t.Fatalf("third post-check edit must nudge again: %s", n)
 	}
 }
@@ -98,7 +98,8 @@ func TestThrashBashCommandsDoNotCollide(t *testing.T) {
 // the bare error.
 func trObserveCmd(cmd, errText string, expensive bool) string {
 	tr := newThrashTracker()
-	return tr.observe("bash", cmd+"\n"+errText, "", expensive)
+	note, _ := tr.observe("bash", cmd+"\n"+errText, "", expensive)
+	return note
 }
 
 func TestSigForNormalisesNoise(t *testing.T) {
@@ -114,14 +115,14 @@ func TestSigForNormalisesNoise(t *testing.T) {
 
 func TestThrashNudgesEarlierOnExpensiveTurns(t *testing.T) {
 	tr := newThrashTracker()
-	if n := tr.observe("bash", "build failed", "", true); n != "" {
+	if n, _ := tr.observe("bash", "build failed", "", true); n != "" {
 		t.Fatalf("first failure must not nudge: %s", n)
 	}
-	n := tr.observe("bash", "build failed", "", true)
+	n, _ := tr.observe("bash", "build failed", "", true)
 	if !strings.Contains(n, "large context") {
 		t.Fatalf("second failure on an expensive turn must nudge: %s", n)
 	}
-	if n := tr.observe("bash", "build failed", "", true); strings.Contains(n, "in a row") {
+	if n, _ := tr.observe("bash", "build failed", "", true); strings.Contains(n, "in a row") {
 		t.Fatalf("re-nudge on the same streak: %s", n)
 	}
 }
@@ -129,7 +130,7 @@ func TestThrashNudgesEarlierOnExpensiveTurns(t *testing.T) {
 func TestThrashCheapTurnKeepsThreeStreak(t *testing.T) {
 	tr := newThrashTracker()
 	tr.observe("bash", "build failed", "", false)
-	if n := tr.observe("bash", "build failed", "", false); n != "" {
+	if n, _ := tr.observe("bash", "build failed", "", false); n != "" {
 		t.Fatalf("cheap turn must not nudge at two: %s", n)
 	}
 }

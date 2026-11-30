@@ -22,7 +22,6 @@ import (
 	"ceraa/harness/primitives"
 	"ceraa/harness/question"
 	"ceraa/harness/redact"
-	"ceraa/harness/snapshot"
 	"ceraa/harness/todo"
 	"ceraa/internal/secret"
 )
@@ -604,9 +603,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 								return err
 							}
 						}
-						if snapStore, snapshotErr := newSnapshotStore(); snapshotErr == nil {
-							_, _ = snapStore.Capture(fp)
-						}
+						captureForRollback(fp)
 						return os.WriteFile(fp, []byte(updated), 0o644)
 					})
 					if writeErr != nil {
@@ -666,9 +663,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 						return err
 					}
 				}
-				if snapStore, snapshotErr := newSnapshotStore(); snapshotErr == nil {
-					_, _ = snapStore.Capture(p)
-				}
+				captureForRollback(p)
 				return os.WriteFile(p, []byte(updated), 0o644)
 			})
 			if err != nil {
@@ -699,9 +694,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				if existing, readErr := os.ReadFile(p); readErr == nil {
 					previous = string(existing)
 				}
-				if snapStore, snapshotErr := newSnapshotStore(); snapshotErr == nil {
-					_, _ = snapStore.Capture(p)
-				}
+				captureForRollback(p)
 				return os.WriteFile(p, []byte(c), 0o644)
 			})
 			if err != nil {
@@ -741,9 +734,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				if reason != "" {
 					return errors.New(reason)
 				}
-				if snapStore, snapshotErr := newSnapshotStore(); snapshotErr == nil {
-					_, _ = snapStore.Capture(p)
-				}
+				captureForRollback(p)
 				// Cut at the resolved offset rather than Replace, so an explicit
 				// occurrence replaces the one that was asked for instead of
 				// whichever happens to be first.
@@ -921,14 +912,6 @@ func operationPath(path, workDir string) string {
 		return path
 	}
 	return filepath.Join(workDir, path)
-}
-
-func newSnapshotStore() (*snapshot.Store, error) {
-	dir := envs.Get("SESSION_FILE")
-	if dir == "" {
-		dir = "sessions"
-	}
-	return snapshot.New(filepath.Join(dir, ".snapshots"))
 }
 
 func todoStoreDir() (string, error) {
