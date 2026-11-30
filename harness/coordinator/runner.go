@@ -2862,8 +2862,9 @@ const goalSetupAfter = 6
 // then pursue the guess.
 const goalSetupNudge = "<goal_reminder>\n" +
 	"This run has made %d tool calls and has no active goal, so it is a multi-step task. " +
-	"Before the next step, call create_goal with a one-sentence objective, then update_goal with the remaining work as todos. " +
+	"Before the next step, call create_goal once with the objective and the opening todos; invariants and decisions ride that same call, so no separate update_goal turn is needed. " +
 	"The goal is what survives this run: it is read back on later turns, continued automatically while active, and closed with a reason when done. " +
+	"Later goal updates ride alongside the work: batch update_goal into the same turn as the calls that deliver the work (write, send_media), never as a turn of its own. " +
 	"If the task is already finished, report that instead of creating a goal.\n" +
 	"</goal_reminder>"
 

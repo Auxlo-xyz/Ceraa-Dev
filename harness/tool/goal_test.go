@@ -444,3 +444,112 @@ func TestLegacyGlobalRecordIsAdoptedThenRetired(t *testing.T) {
 		t.Fatalf("session record holds %q", saved.Objective)
 	}
 }
+
+// The goal ceremony used to cost two turns: create_goal for the objective,
+// then update_goal for the plan. A create that carries the plan, the
+// invariants and the decisions writes all of it in the one call.
+func TestCreateGoalCarriesThePlanInOneCall(t *testing.T) {
+	dir := t.TempDir()
+	tool := &CreateGoalTool{}
+	spec, err := tool.Translate(map[string]any{
+		"objective": "ship the cutover",
+		"todos": []map[string]any{
+			{"content": "wire it", "status": "in_progress", "priority": "high"},
+			{"content": "test it", "status": "pending", "priority": "medium"},
+		},
+		"invariants": []string{"packed binary on size-capped deploys"},
+		"decisions":  []map[string]any{{"choice": "BM25 over embeddings", "rejected": "embeddings", "why": "deterministic and offline"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"todos", "invariants", "decisions"} {
+		if _, ok := spec.Args[field]; !ok {
+			t.Fatalf("create_goal dropped %s on the way to the spec: %+v", field, spec.Args)
+		}
+	}
+	for _, field := range []string{"todos", "invariants", "decisions"} {
+		if _, ok := tool.Schema()["properties"].(map[string]any)[field]; !ok {
+			t.Fatalf("create_goal schema has no %s", field)
+		}
+	}
+	spec.Args["goal_dir"] = dir
+	spec.Args["session_id"] = "s"
+	if _, err := runGoal(spec, "create"); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := runGoal(operation.Spec{Type: "get_goal", Args: map[string]any{"goal_dir": dir, "session_id": "s"}}, "get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got goal.Goal
+	if err := json.Unmarshal([]byte(reply), &got); err != nil {
+		t.Fatalf("get_goal reply is not a goal: %v (%s)", err, reply)
+	}
+	if len(got.Todos) != 2 || got.Todos[0].Content != "wire it" {
+		t.Errorf("the plan did not ride the create call: %+v", got.Todos)
+	}
+	if len(got.Invariants) != 1 || got.Invariants[0] != "packed binary on size-capped deploys" {
+		t.Errorf("invariants did not ride the create call: %+v", got.Invariants)
+	}
+	if len(got.Decisions) != 1 || got.Decisions[0].Choice != "BM25 over embeddings" {
+		t.Errorf("decisions did not ride the create call: %+v", got.Decisions)
+	}
+}
+
+// A reworded objective normally keeps the old plan and says so; when the
+// caller hands create_goal its own plan, that plan wins and the keep note
+// would only confuse.
+func TestCreateGoalRewordWithExplicitTodosReplacesAndStaysQuiet(t *testing.T) {
+	dir := t.TempDir()
+	args := func(extra map[string]any) map[string]any {
+		base := map[string]any{"goal_dir": dir, "session_id": "s"}
+		for key, value := range extra {
+			base[key] = value
+		}
+		return base
+	}
+	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: args(map[string]any{"objective": "ship it"})}, "create"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGoal(operation.Spec{Type: "update_goal", Args: args(map[string]any{"todos": []map[string]any{
+		{"content": "old work", "status": "pending", "priority": "low"},
+	}})}, "update"); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := runGoal(operation.Spec{Type: "create_goal", Args: args(map[string]any{
+		"objective": "ship it faster",
+		"todos": []map[string]any{
+			{"content": "new work", "status": "pending", "priority": "high"},
+		},
+	})}, "create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(reply, "objective changed") {
+		t.Errorf("a create with its own plan still told the caller the old one was kept: %q", reply)
+	}
+	var got goal.Goal
+	if err := json.Unmarshal([]byte(reply), &got); err != nil {
+		t.Fatalf("create reply is not a goal: %v (%s)", err, reply)
+	}
+	if len(got.Todos) != 1 || got.Todos[0].Content != "new work" {
+		t.Errorf("the explicit plan did not replace the inherited one: %+v", got.Todos)
+	}
+}
+
+// A plan shape that cannot decode refuses the create instead of silently
+// dropping it; item-level fields are decoded leniently, the same way the
+// update path has always decoded them.
+func TestCreateGoalRejectsAnUndecodablePlan(t *testing.T) {
+	dir := t.TempDir()
+	spec := operation.Spec{Type: "create_goal", Args: map[string]any{
+		"goal_dir":   dir,
+		"session_id": "s",
+		"objective":  "ship it",
+		"todos":      "wire it, test it",
+	}}
+	if _, err := runGoal(spec, "create"); err == nil {
+		t.Error("a todos value that is not a list was accepted")
+	}
+}
