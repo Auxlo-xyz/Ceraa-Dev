@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,6 +134,48 @@ func RollbackRecent() ([]string, error) {
 	_ = appendJournal(dir, journalLine{At: time.Now().UnixNano(), Kind: journalBoundary})
 	return restored, nil
 }
+
+// CaptureForTest journals a capture like the write and edit tools do. It is
+// for tests and for callers outside the mutation paths that still want their
+// pre-write state on the rollback record.
+func CaptureForTest(path string) {
+	captureForRollback(path)
+}
+
+// MarkWorkspaceVerified stamps the moment a verification command last
+// passed. The goal completion gate reads it against LastMutationAt: a goal
+// cannot complete while the workspace has been edited past the last verified
+// pass.
+func MarkWorkspaceVerified() error {
+	dir, err := snapshotDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, verifyStampName), []byte(strconv.FormatInt(time.Now().UnixNano(), 10)), 0o600)
+}
+
+// LastVerifiedAt reports when the newest verify stamp was written, or zero
+// when none is on file.
+func LastVerifiedAt() time.Time {
+	dir, err := snapshotDir()
+	if err != nil {
+		return time.Time{}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, verifyStampName))
+	if err != nil {
+		return time.Time{}
+	}
+	nanos, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(0, nanos)
+}
+
+const verifyStampName = "verify.stamp"
 
 // LastMutationAt reports when the newest journaled capture was taken, or zero
 // when the journal holds none. The goal completion gate reads it as "the

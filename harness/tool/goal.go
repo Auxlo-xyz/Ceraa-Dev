@@ -1,13 +1,16 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 
 	"ceraa/harness/goal"
 	"ceraa/harness/operation"
+	"ceraa/internal/envs"
 )
 
 type CreateGoalTool struct{}
@@ -117,7 +120,7 @@ type UpdateGoalTool struct{}
 
 func (t *UpdateGoalTool) Name() string { return "update_goal" }
 func (t *UpdateGoalTool) Description() string {
-	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim."
+	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim. status completed is refused while any todo is open, or while a configured verification command has not passed since the last file edit; the gate runs that command itself and reports its output."
 }
 func (t *UpdateGoalTool) Schema() map[string]any {
 	return map[string]any{
@@ -172,6 +175,13 @@ func (t *UpdateGoalTool) Translate(args map[string]any) (operation.Spec, error) 
 		return operation.Spec{}, fmt.Errorf("status, todos, invariants, decisions, deadline, target_end_at or run_budget_duration is required")
 	}
 	spec := operation.Spec{Type: "update_goal", Args: map[string]any{"status": status, "reason": args["reason"]}}
+	// A completion that must run the verification command is not a wire call:
+	// it can hold a full build. The gate's own cap is verifyTimeout; this
+	// keeps the operation from being reaped at the default wire timeout
+	// underneath it.
+	if status == "completed" && strings.TrimSpace(envs.Get("VERIFY_COMMAND")) != "" {
+		spec.Args["timeout"] = verifySpecTimeout
+	}
 	if hasTodos {
 		spec.Args["todos"] = todos
 	}
@@ -336,6 +346,14 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 			}
 			current.Decisions = decisions
 		}
+		// The completion gate reads the merged state, so a call that closes
+		// its own todos and declares the goal done in one breath is judged on
+		// what the record would say, not on what it carried in.
+		if requested, _ := spec.Args["status"].(string); requested == string(goal.StatusCompleted) {
+			if err := gateCompletion(current); err != nil {
+				return "", err
+			}
+		}
 		if raw, ok := spec.Args["deadline"].(string); ok {
 			at, err := parseGoalTime("deadline", raw)
 			if err != nil {
@@ -368,6 +386,68 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown goal action")
 	}
+}
+
+// gateCompletion refuses status completed while plan items remain open or
+// the workspace has been edited past the last verified pass. With
+// CERAA_VERIFY_COMMAND configured the gate runs that command itself and
+// stamps a pass, so a legitimate completion is one update_goal call rather
+// than a verify-then-update ceremony; a failing check returns the command's
+// output tail instead of the goal.
+func gateCompletion(current goal.Goal) error {
+	open := 0
+	var first []string
+	for _, todo := range current.Todos {
+		if todo.Status == goal.TodoPending || todo.Status == goal.TodoInProgress {
+			open++
+			if len(first) < 3 {
+				first = append(first, todo.Content)
+			}
+		}
+	}
+	if open > 0 {
+		return fmt.Errorf("goal cannot be completed: %d todo(s) still open (%s). Complete or cancel them first, or keep the goal active and say what remains.",
+			open, strings.Join(first, "; "))
+	}
+	cmd := strings.TrimSpace(envs.Get("VERIFY_COMMAND"))
+	if cmd == "" {
+		return nil
+	}
+	if !operation.LastMutationAt().After(operation.LastVerifiedAt()) {
+		return nil
+	}
+	return runVerification(cmd)
+}
+
+const (
+	// verifyTimeout bounds the gate's verification command. Builds are slow
+	// on a low-memory box, so this sits above a full Ceraa build, but it is
+	// not unbounded: a hung command must not pin the goal tool forever.
+	verifyTimeout     = 30 * time.Minute
+	verifyOutputTail  = 1500
+	verifySpecTimeout = 1800
+)
+
+func runVerification(cmd string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), verifyTimeout)
+	defer cancel()
+	c := exec.CommandContext(ctx, "sh", "-c", cmd)
+	if root := envs.Get("WORKSPACE_ROOT"); root != "" {
+		c.Dir = root
+	}
+	out, err := c.CombinedOutput()
+	if err == nil {
+		_ = operation.MarkWorkspaceVerified()
+		return nil
+	}
+	tail := string(out)
+	if len(tail) > verifyOutputTail {
+		tail = "..." + tail[len(tail)-verifyOutputTail:]
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("goal cannot be completed: verification command timed out after %s. Last output:\n%s", verifyTimeout, tail)
+	}
+	return fmt.Errorf("goal cannot be completed: verification command failed (%s). Last output:\n%s", err, tail)
 }
 
 // markGoalBoundary draws a rollback boundary after a saved goal checkpoint:
