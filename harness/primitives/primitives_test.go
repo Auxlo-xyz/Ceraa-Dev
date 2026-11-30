@@ -3,6 +3,7 @@ package primitives
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,5 +54,63 @@ func TestRunShellKeepsOutputPathWhenTruncated(t *testing.T) {
 	}
 	if !strings.Contains(string(full), "line-219-0123456789abcdef0123456789") {
 		t.Fatalf("log file missing tail output")
+	}
+}
+
+// A directory the shell sits in that is not the call's workDir is exactly the
+// state a model loses track of: D7 cd'd into a project, D13 cd'd into it
+// again and failed on the missing directory, D15 spent a turn on pwd to find
+// out why. The one-line tag makes the persistent shell's position visible on
+// every result that ends somewhere other than the declared workDir.
+func TestShellTagsTheCwdWhenItLeavesTheWorkDir(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	r, err := RunShellState(ctx, "cd sub && echo hi", base, 10*time.Second, nil, "cwdtag-leave")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Content, "[cwd: "+filepath.Join(base, "sub")+"]") {
+		t.Errorf("a shell left outside its workDir carries no cwd tag:\n%s", r.Content)
+	}
+
+	r, err = RunShellState(ctx, "echo x", base, 10*time.Second, nil, "cwdtag-stay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.Content, "[cwd:") {
+		t.Errorf("a shell at its workDir was tagged anyway:\n%s", r.Content)
+	}
+
+	// cwd persists between calls under one key, so the next call still sits in
+	// sub even though this command never cd'd. The tag is what keeps the model
+	// from running cd sub again and failing on the missing directory.
+	r, err = RunShellState(ctx, "echo next", base, 10*time.Second, nil, "cwdtag-leave")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Content, "[cwd: "+filepath.Join(base, "sub")+"]") {
+		t.Errorf("a persisted cwd from an earlier call lost its tag:\n%s", r.Content)
+	}
+
+	r, err = RunShellState(ctx, "cd ..", base, 10*time.Second, nil, "cwdtag-leave")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.Content, "[cwd:") {
+		t.Errorf("returning to the workDir left the tag up:\n%s", r.Content)
+	}
+
+	// With no declared workDir the baseline is the process cwd, so a shell
+	// anywhere else is still tagged.
+	r, err = RunShellState(ctx, "cd /tmp", "", 10*time.Second, nil, "cwdtag-noroot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Content, "[cwd: /tmp]") {
+		t.Errorf("a moved shell with no declared workDir carries no tag:\n%s", r.Content)
 	}
 }
