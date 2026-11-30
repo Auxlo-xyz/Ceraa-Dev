@@ -659,6 +659,18 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: content})
 	}
 	runID := fmt.Sprintf("run_%d", time.Now().UnixNano())
+	// Attempt lineage: every run opens a pending attempt on the session and
+	// closes it at finish with its outcome and a transcript evidence ref, so
+	// an interrupted long-horizon run leaves a structured record of what it
+	// was doing and what remains, not just a status field.
+	_ = sess.AddAttempt(sessionstore.Attempt{
+		ID:        fmt.Sprintf("attempt-%s", runID),
+		RunID:     runID,
+		Kind:      "run",
+		Outcome:   sessionstore.OutcomePending,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	})
 	now := time.Now()
 	sess.Runs = append(sess.Runs, sessionstore.Run{ID: runID, User: user, Status: sessionstore.RunRunning, CreatedAt: now, UpdatedAt: now})
 	sess.AppendRunEvent(sessionstore.RunEvent{Type: sessionstore.RunEventStarted, RunID: runID, Status: sessionstore.RunRunning, CreatedAt: now})
@@ -736,6 +748,27 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				sess.Runs[i].PricingFetchedAt = pricingMetadata.PricingFetchedAt
 				if runErr != nil {
 					sess.Runs[i].Error = runErr.Error()
+				}
+				for j := range sess.Attempts {
+					attempt := &sess.Attempts[j]
+					if attempt.RunID != runID || attempt.Outcome != sessionstore.OutcomePending {
+						continue
+					}
+					switch status {
+					case sessionstore.RunCompleted:
+						attempt.Outcome = sessionstore.OutcomeSucceeded
+					case sessionstore.RunFailed:
+						attempt.Outcome = sessionstore.OutcomeFailed
+						attempt.ActionRequired = sessionstore.ActionRetry
+					case sessionstore.RunInterrupted:
+						attempt.Outcome = sessionstore.OutcomeInconclusive
+						attempt.ActionRequired = sessionstore.ActionRetry
+					default:
+						attempt.Outcome = sessionstore.OutcomeInconclusive
+					}
+					attempt.Evidence = append(attempt.Evidence, sessionstore.NewEvidenceRef(
+						"run:"+runID, "transcript", "session://"+sess.ID+"/runs/"+runID, "", time.Now()))
+					attempt.UpdatedAt = time.Now()
 				}
 				// Recorded here rather than at start, because the counts are only
 				// final once the run has finished delivering.

@@ -145,6 +145,9 @@ func (f *Factory) NewSubagent(kind string) (tool.Subagent, string, error) {
 		ID:       id,
 		ParentID: f.ParentSession,
 		Version:  2,
+		// The kind rides on the child's own record, so a restarted process
+		// can rebuild the registry entry from disk without a second store.
+		Kind:     kind,
 		Messages: []sessionstore.Message{},
 	}); err != nil {
 		f.mu.Lock()
@@ -165,12 +168,45 @@ func (f *Factory) SubagentFor(id string) (tool.Subagent, error) {
 	f.mu.Lock()
 	child, known := f.children[id]
 	f.mu.Unlock()
-	if !known {
-		return nil, fmt.Errorf("no subagent with that id")
-	}
-	sess, err := f.Store.Load(id)
-	if err != nil {
-		return nil, fmt.Errorf("load child session: %w", err)
+	var sess *sessionstore.Session
+	var err error
+	if known {
+		sess, err = f.Store.Load(id)
+		if err != nil {
+			return nil, fmt.Errorf("load child session: %w", err)
+		}
+	} else {
+		// After a restart the in-memory registry is empty while the child
+		// session persists on disk with its kind recorded, so a resume that
+		// passes the same parent gate reconstructs the entry instead of
+		// failing with "no subagent with that id".
+		sess, err = f.Store.Load(id)
+		if err != nil {
+			return nil, fmt.Errorf("no subagent with that id")
+		}
+		// A task id is not a capability. Without this a parent could name
+		// another session's child and read its transcript through the brief
+		// it supplies.
+		if sess.ParentID != f.ParentSession {
+			return nil, fmt.Errorf("that task belongs to a different session")
+		}
+		kind := sess.Kind
+		if kind == "" {
+			// Children saved before the kind was recorded resume as
+			// general-purpose, the kind a plain task always got.
+			kind = "general"
+		}
+		f.mu.Lock()
+		if f.children == nil {
+			f.children = make(map[string]*childRun)
+		}
+		if existing, ok := f.children[id]; ok {
+			child = existing
+		} else {
+			child = &childRun{id: id, kind: kind}
+			f.children[id] = child
+		}
+		f.mu.Unlock()
 	}
 	// A task id is not a capability. Without this a parent could name another
 	// session's child and read its transcript through the brief it supplies.
