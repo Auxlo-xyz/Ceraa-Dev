@@ -1213,6 +1213,13 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(status, err)
 		}
 
+		if !budgetYielded {
+			// Budget yield is the only sticky within-run tail; continuation and
+			// corrective nudges are one-shot for the single turn that needed them,
+			// otherwise every later tool result ends with a synthetic user turn
+			// telling the model to keep going.
+			r.setPromptTail()
+		}
 		if forceFinalResponse {
 			calls = nil
 			if llm.ContainsTextToolCall(content.String()) {
@@ -1272,7 +1279,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 				answer = r.emptyFinalFallback(sess, runID)
 			}
+			forcedFinal := forceFinalResponse
 			forceFinalResponse = false
+			if !forcedFinal {
+				correctiveToolRetryUsed = false
+			}
 			messageReasoning := reasoning.String()
 			if rescued {
 				messageReasoning = ""
@@ -1282,9 +1293,13 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// The goal continuation decision is made before the answer is saved,
 			// because the pause case has to travel with the answer the owner reads.
 			//
-			// Two refusals sit ahead of the continuation, each a case where
-			// continuing would spend without progress:
+			// Refusals sit ahead of continuation where continuing would spend without
+			// progress or override a stop the harness itself enforced:
 			//
+			//   - forcedFinal / budgetYielded, where tool calls were disabled after
+			//     repeated corrective failures, empty-content recovery, or budget yield;
+			//     re-arming continuation after forbidding update_goal trapped failed
+			//     tool calls in an autonomous loop;
 			//   - plan mode, which touches no files by definition, so every
 			//     continuation can only produce more plan text;
 			//   - a question still holding its channel open, where the run is
@@ -1296,7 +1311,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// objectives mid-flight; a goal is a long-haul task and the owner
 			// decides when it is done, not a counter.
 			continueGoal := false
-			if !r.cfg.StopWhenIdle && goalContinuations < 100 {
+			if !r.cfg.StopWhenIdle && !forcedFinal && !budgetYielded && goalContinuations < 100 {
 				if goalStore, goalErr := goal.New(r.cfg.GoalDir); goalErr == nil {
 					// The goal is the owner's one goal; this run continues it
 					// wherever it was created, so no session id enters the key.
@@ -1329,7 +1344,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if continueGoal {
 				goalContinuations++
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal when it is completed or blocked."})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal when it is completed, paused, or blocked (paused or blocked only needs status and reason, not todos)."})
 				step++
 				continue
 			}
@@ -1364,6 +1379,20 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				forceFinalResponse = true
 			} else {
 				correctiveToolRetryUsed = true
+			}
+		} else {
+			// Reset on a clean turn so one early schema typo does not permanently
+			// arm forceFinalResponse for an unrelated failure dozens of steps later.
+			correctiveToolRetryUsed = false
+		}
+		for _, call := range calls {
+			if msg := results[call.ID]; msg != "" {
+				if note, tripped := thrash.observe(canonicalToolName(r.reg, call.Name), msg, "", expensiveTurn(sess)); note != "" {
+					if tripped {
+						note = appendThrashRollback(note)
+					}
+					results[call.ID] = msg + "\n" + note
+				}
 			}
 		}
 		pending := make(map[string]struct{}, len(prepared))
@@ -1448,8 +1477,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if tripped {
 					observeNote = appendThrashRollback(observeNote)
 				}
-				results[result.OpID] = r.resultText(sess, runID, result) + r.instructionNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
-				if err := r.persistResult(sess, runID, result); err != nil {
+				baseResult := r.resultText(sess, runID, result)
+				results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
+				if err := r.persistResult(sess, runID, result, baseResult); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
 				r.recordGoalNotes(sess, result)
@@ -2351,6 +2381,9 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if err := tool.ValidateArguments(t.Schema(), args); err != nil {
 			corrective = true
 			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; use arguments " + toolCatalogArguments(t.Schema())
+			if toolName == "update_goal" && strings.Contains(err.Error(), ".todos") && strings.Contains(err.Error(), ".status") {
+				message += " (to pause or block a goal, pass only status and reason without todos)"
+			}
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, err.Error()); err != nil {
 				return nil, nil, false, err
@@ -2598,6 +2631,8 @@ func (r *Runner) notifyToolDone(sess *sessionstore.Session, result operation.Res
 func (r *Runner) persistPreparedFailure(sess *sessionstore.Session, runID, id, output, errorText string) error {
 	for i := range sess.Operations {
 		if sess.Operations[i].ID == id {
+			recordToolCall(sess.Operations[i].Tool)
+			recordToolError(sess.Operations[i].Tool, errorText)
 			sess.Operations[i].Status = sessionstore.StatusFailed
 			sess.Operations[i].Output = output
 			sess.Operations[i].Error = errorText
@@ -2612,12 +2647,12 @@ func (r *Runner) persistPreparedFailure(sess *sessionstore.Session, runID, id, o
 	return fmt.Errorf("operation %s not found", id)
 }
 
-func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result operation.ResultEvent) error {
+func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result operation.ResultEvent, output string) error {
 	for i := range sess.Operations {
 		if sess.Operations[i].ID != result.OpID {
 			continue
 		}
-		sess.Operations[i].Output = r.resultText(sess, runID, result)
+		sess.Operations[i].Output = output
 		sess.Operations[i].Error = result.Error
 		sess.Operations[i].ResultPresent = true
 		if len(result.Images) > 0 && r.store != nil {

@@ -164,3 +164,365 @@ func TestAnActiveGoalWithNoBlockerStillContinues(t *testing.T) {
 		t.Errorf("goal status = %q, want active: nothing paused a goal that was making progress", g.Status)
 	}
 }
+
+// Reproduces the Nemotron loop: an active goal plus repeated invalid
+// update_goal calls exhausts the corrective retry and forces tool_choice="none".
+// Once tool calls are forbidden to finish cleanly, re-arming continueGoal traps
+// the run in an autonomous loop because the model is barred from closing the goal.
+func TestForcedFinalAfterInvalidUpdateGoalDoesNotContinueActiveGoal(t *testing.T) {
+	sessionID := "forced-final-active-goal"
+	goalDir := t.TempDir()
+	gs, err := goal.New(goalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := gs.Save(goal.SessionKey(sessionID), goal.Goal{
+		Objective: "finish signup",
+		Status:    goal.StatusActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var reqCount int
+	var sawToolsNoneOnThird bool
+	var sawPausedHint bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		reqCount++
+		if reqCount == 2 {
+			msgs, _ := body["messages"].([]any)
+			for _, rawMsg := range msgs {
+				msgMap, _ := rawMsg.(map[string]any)
+				if content, _ := msgMap["content"].(string); strings.Contains(content, `"blocked"`) && strings.Contains(content, "without todos") {
+					sawPausedHint = true
+				}
+			}
+		}
+		if reqCount == 3 && body["tool_choice"] == "none" {
+			sawToolsNoneOnThird = true
+		}
+		var payload map[string]any
+		if reqCount <= 2 {
+			payload = map[string]any{
+				"choices": []any{map[string]any{
+					"delta": map[string]any{
+						"tool_calls": []any{map[string]any{
+							"index": 0,
+							"id":    fmt.Sprintf("call-%d", reqCount),
+							"function": map[string]any{
+								"name":      "update_goal",
+								"arguments": `{"status":"blocked","todos":[{"content":"signup","status":"blocked","priority":"high"}]}`,
+							},
+						}},
+					},
+				}},
+			}
+		} else {
+			payload = map[string]any{
+				"choices": []any{map[string]any{"delta": map[string]any{"content": "blocked at signup"}}},
+			}
+		}
+		encoded, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", encoded)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := New(RunnerConfig{
+		SessionID:       sessionID,
+		SystemPrompt:    "test",
+		Model:           llm.FromProvider(server.URL, "test", "test"),
+		ModelCatalogURL: "http://127.0.0.1:1",
+		WorkDir:         t.TempDir(),
+		GoalDir:         goalDir,
+	}, store, tool.DefaultRegistry()).Run(context.Background(), "go")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !sawPausedHint {
+		t.Error("invalid update_goal result did not tell the model it can pause/block without todos")
+	}
+	if !sawToolsNoneOnThird {
+		t.Error("expected third request to force tool_choice=none")
+	}
+	if reqCount != 3 {
+		t.Fatalf("requests = %d, want 3 (active goal continued past forced final)", reqCount)
+	}
+	if res.Final != "blocked at signup" {
+		t.Fatalf("final = %q, want blocked at signup", res.Final)
+	}
+	loaded, exists, err := gs.Load(goal.SessionKey(sessionID))
+	if err != nil || !exists {
+		t.Fatalf("goal reload: exists=%v err=%v", exists, err)
+	}
+	if loaded.Iterations != 0 {
+		t.Errorf("goal iterations = %d, want 0 after forced final", loaded.Iterations)
+	}
+	sess, err := store.Load(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasContinuationMessage(sess) {
+		t.Error("goal continuation fired after forced final response")
+	}
+}
+
+// Once a run hits yieldAt and orders "Do not call more tools", continueGoal
+// must not override the budget stop and restart autonomous work up to hardAt.
+func TestBudgetYieldedDoesNotContinueActiveGoal(t *testing.T) {
+	sessionID := "budget-yield-active-goal"
+	goalDir := t.TempDir()
+	gs, err := goal.New(goalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := gs.Save(goal.SessionKey(sessionID), goal.Goal{
+		Objective: "finish work",
+		Status:    goal.StatusActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var reqCount int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		reqCount++
+		var payload map[string]any
+		if body["tool_choice"] == "none" {
+			payload = map[string]any{
+				"choices": []any{map[string]any{"delta": map[string]any{"content": "partial summary"}}},
+			}
+		} else {
+			payload = map[string]any{
+				"choices": []any{map[string]any{
+					"delta": map[string]any{
+						"tool_calls": []any{map[string]any{
+							"index":    0,
+							"id":       fmt.Sprintf("call-%d", reqCount),
+							"function": map[string]any{"name": "get_goal", "arguments": `{}`},
+						}},
+					},
+				}},
+			}
+		}
+		encoded, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", encoded)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := New(RunnerConfig{
+		SessionID:       sessionID,
+		SystemPrompt:    "test",
+		Model:           llm.FromProvider(server.URL, "test", "test"),
+		ModelCatalogURL: "http://127.0.0.1:1",
+		WorkDir:         t.TempDir(),
+		GoalDir:         goalDir,
+		MaxRequests:     1,
+		YieldAt:         2,
+		HardGrace:       4,
+	}, store, tool.DefaultRegistry()).Run(context.Background(), "go")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if reqCount != 3 {
+		t.Fatalf("requests = %d, want 3 (yieldAt=2 -> final on step 2)", reqCount)
+	}
+	if res.Final != "partial summary" {
+		t.Fatalf("final = %q, want partial summary", res.Final)
+	}
+	loaded, exists, err := gs.Load(goal.SessionKey(sessionID))
+	if err != nil || !exists {
+		t.Fatalf("goal reload: exists=%v err=%v", exists, err)
+	}
+	if loaded.Iterations != 0 {
+		t.Errorf("goal iterations = %d, want 0 after budget yield", loaded.Iterations)
+	}
+}
+
+// One early schema error in a long run must not permanently disarm the
+// corrective retry for an unrelated schema error many turns later.
+func TestCorrectiveRetryResetsAfterValidToolTurn(t *testing.T) {
+	sessionID := "corrective-retry-reset"
+	goalDir := t.TempDir()
+	gs, err := goal.New(goalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := gs.Save(goal.SessionKey(sessionID), goal.Goal{
+		Objective: "pause cleanly later",
+		Status:    goal.StatusActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var reqCount int
+	var fourthToolsDisabled bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		reqCount++
+		if reqCount == 4 && body["tool_choice"] == "none" {
+			fourthToolsDisabled = true
+		}
+		var payload map[string]any
+		switch reqCount {
+		case 1:
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "c1", "function": map[string]any{"name": "update_goal", "arguments": `{"status":"paused","todos":[{"content":"x","status":"paused","priority":"high"}]}`},
+			}}}}}}
+		case 2:
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "c2", "function": map[string]any{"name": "get_goal", "arguments": `{}`},
+			}}}}}}
+		case 3:
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "c3", "function": map[string]any{"name": "update_goal", "arguments": `{"status":"paused","todos":[{"content":"x","status":"paused","priority":"high"}]}`},
+			}}}}}}
+		case 4:
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "c4", "function": map[string]any{"name": "update_goal", "arguments": `{"status":"paused","reason":"done for now"}`},
+			}}}}}}
+		default:
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "paused cleanly"}}}}
+		}
+		encoded, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", encoded)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := New(RunnerConfig{
+		SessionID:       sessionID,
+		SystemPrompt:    "test",
+		Model:           llm.FromProvider(server.URL, "test", "test"),
+		ModelCatalogURL: "http://127.0.0.1:1",
+		WorkDir:         t.TempDir(),
+		GoalDir:         goalDir,
+	}, store, tool.DefaultRegistry()).Run(context.Background(), "go")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if fourthToolsDisabled {
+		t.Fatal("stale correctiveToolRetryUsed disabled tools on turn 4 even after valid turn 2")
+	}
+	if res.Final != "paused cleanly" {
+		t.Fatalf("final = %q, want paused cleanly", res.Final)
+	}
+	loaded, exists, err := gs.Load(goal.SessionKey(sessionID))
+	if err != nil || !exists {
+		t.Fatalf("goal reload: exists=%v err=%v", exists, err)
+	}
+	if loaded.Status != goal.StatusPaused {
+		t.Errorf("goal status = %q, want paused", loaded.Status)
+	}
+}
+
+// The continuation nudge is one-shot for the resumed turn. Leaving it in
+// promptTail after the model starts calling tools again repeats a synthetic user
+// "continue" after every tool result for the rest of the run.
+func TestContinueGoalNudgeDoesNotStickAcrossLaterToolTurns(t *testing.T) {
+	sessionID := "continue-nudge-oneshot"
+	goalDir := t.TempDir()
+	gs, err := goal.New(goalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := gs.Save(goal.SessionKey(sessionID), goal.Goal{
+		Objective: "finish check",
+		Status:    goal.StatusActive,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var reqCount int
+	var tailFlags [4]bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		msgs, _ := body["messages"].([]any)
+		if len(msgs) > 0 {
+			last, _ := msgs[len(msgs)-1].(map[string]any)
+			if text, _ := last["content"].(string); strings.Contains(text, "Continue working autonomously") {
+				if reqCount < len(tailFlags) {
+					tailFlags[reqCount] = true
+				}
+			}
+		}
+		reqCount++
+		var payload map[string]any
+		switch reqCount {
+		case 1:
+			// Idle text triggers continueGoal.
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "thinking through next step"}}}}
+		case 2:
+			// Resumes with a valid tool call.
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "c1", "function": map[string]any{"name": "get_goal", "arguments": `{}`},
+			}}}}}}
+		case 3:
+			// Receives tool result; closes the goal.
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "c2", "function": map[string]any{"name": "update_goal", "arguments": `{"status":"paused","reason":"done"}`},
+			}}}}}}
+		default:
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "all done"}}}}
+		}
+		encoded, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", encoded)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := New(RunnerConfig{
+		SessionID:       sessionID,
+		SystemPrompt:    "test",
+		Model:           llm.FromProvider(server.URL, "test", "test"),
+		ModelCatalogURL: "http://127.0.0.1:1",
+		WorkDir:         t.TempDir(),
+		GoalDir:         goalDir,
+	}, store, tool.DefaultRegistry()).Run(context.Background(), "go")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if res.Final != "all done" {
+		t.Fatalf("final = %q, want all done", res.Final)
+	}
+	if tailFlags[0] || !tailFlags[1] || tailFlags[2] {
+		t.Fatalf("continue tail presence by request = %v, want [false true false ...]", tailFlags)
+	}
+}

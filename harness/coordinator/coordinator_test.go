@@ -1212,3 +1212,67 @@ func TestSpoolReadsNeverCollapse(t *testing.T) {
 		t.Fatalf("expected both spool reads to pass through whole, got %.120q then %.120q", first, second)
 	}
 }
+
+// waitResults used to call resultText once for the model-facing map and a
+// second time inside persistResult, so any unsplit output >= 1000 bytes hit
+// alreadySent on the second call and persisted "Identical to a tool result
+// earlier in this run..." as the first operation's own Output.
+func TestPersistResultDoesNotFalseCollapseFirstLargeOutput(t *testing.T) {
+	dir := t.TempDir()
+	workDir := t.TempDir()
+	largeText := strings.Repeat("alpha-beta-gamma-line\n", 60)
+	if err := os.WriteFile(filepath.Join(workDir, "large.txt"), []byte(largeText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reqCount int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		reqCount++
+		var payload map[string]any
+		if reqCount == 1 {
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "call-large-1", "function": map[string]any{"name": "read", "arguments": `{"path":"large.txt"}`},
+			}}}}}}
+		} else {
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "done"}}}}
+		}
+		encoded, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", encoded)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := New(RunnerConfig{
+		SessionID:          "persist-no-double-resulttext",
+		SystemPrompt:       "test",
+		Model:              llm.FromProvider(server.URL, "test", "test"),
+		ModelCatalogURL:    "http://127.0.0.1:1",
+		WorkDir:            workDir,
+		GoalDir:            t.TempDir(),
+		ToolOutputDir:      dir,
+		MaxToolResultChars: 12000,
+	}, store, tool.DefaultRegistry()).Run(context.Background(), "read large.txt")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if res.Final != "done" {
+		t.Fatalf("final = %q, want done", res.Final)
+	}
+	sess, err := store.Load("persist-no-double-resulttext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sess.Operations) != 1 {
+		t.Fatalf("operations = %d, want 1", len(sess.Operations))
+	}
+	if strings.Contains(sess.Operations[0].Output, "Identical to a tool result") {
+		t.Fatalf("first operation output was falsely collapsed on persist: %q", sess.Operations[0].Output)
+	}
+	if !strings.Contains(sess.Operations[0].Output, "alpha-beta-gamma-line") {
+		t.Fatalf("operation output missing real content: %q", sess.Operations[0].Output)
+	}
+}

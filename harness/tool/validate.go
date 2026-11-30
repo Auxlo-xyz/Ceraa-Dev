@@ -210,7 +210,7 @@ func validateEnum(path string, value any, schema map[string]any) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s must be one of %s", path, strings.Join(candidates, ", "))
+	return fmt.Errorf("%s value %q must be one of %s", path, text, strings.Join(candidates, ", "))
 }
 
 func requiredFields(schema map[string]any) []string {

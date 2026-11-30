@@ -120,7 +120,7 @@ type UpdateGoalTool struct{}
 
 func (t *UpdateGoalTool) Name() string { return "update_goal" }
 func (t *UpdateGoalTool) Description() string {
-	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim. status completed is refused while any todo is open, or while a configured verification command has not passed since the last file edit; the gate runs that command itself and reports its output."
+	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim. status completed is refused while any todo is open, or while a configured verification command has not passed since the last file edit; the gate runs that command itself and reports its output. status paused or blocked requires only status (and reason) and leaves todos unchanged."
 }
 func (t *UpdateGoalTool) Schema() map[string]any {
 	return map[string]any{
@@ -130,7 +130,7 @@ func (t *UpdateGoalTool) Schema() map[string]any {
 			"reason": map[string]any{"type": "string"},
 			"todos": map[string]any{
 				"type":        "array",
-				"description": "Replaces the plan.",
+				"description": "Replaces the plan (omit for paused/blocked status updates; item status accepts pending, in_progress, completed, cancelled).",
 				"items":       goalTodoItems(),
 			},
 			"invariants": map[string]any{
