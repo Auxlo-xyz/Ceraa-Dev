@@ -130,6 +130,9 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 			shellStateStore.m[stateKey] = next
 			shellStateStore.Unlock()
 			content = statelessOutput(content)
+			if next.cwd != "" && !sameCwd(next.cwd, workDir) {
+				content = strings.TrimRight(content, "\n") + "\n[cwd: " + next.cwd + "]"
+			}
 		}
 	}
 	for _, f := range []*os.File{baseFile, snapFile} {
@@ -348,6 +351,15 @@ func envNames(extraEnv []string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// sameCwd reports whether the shell's working directory is the one the call
+// declared. A relative workDir resolves from the process cwd, which is also
+// how the wrapper's own cd resolves it, so Abs is the comparison the shell
+// itself performs; an empty workDir means the process cwd.
+func sameCwd(cwd, workDir string) bool {
+	root, _ := filepath.Abs(workDir)
+	return cwd == root
 }
 
 // statelessOutput strips the state markers captureShellState added, so the
