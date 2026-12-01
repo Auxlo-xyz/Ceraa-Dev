@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -192,5 +193,41 @@ func TestShortValuesAreNotRegistered(t *testing.T) {
 	}
 	if got := SecretsInText("abc is fine"); got != "abc is fine" {
 		t.Errorf("unrelated text was rewritten: %q", got)
+	}
+}
+
+// December bug #3 (Trey, 2026-12-01): SecretsInText masked the whole match
+// of every shape, so archived tool-call JSON came back unparseable
+// ("«redacted 22 chars»,"env_var":"GITLAB_TOKEN") and a credential-in-URL
+// lost its scheme and userinfo delimiters. The scrub now masks only the
+// credential span, and a value that is a shell variable reference ($VAR,
+// ${VAR}) is not a literal secret at all.
+func TestSecretsInTextKeepsStructure(t *testing.T) {
+	scrubbed := SecretsInText(`{"secret":"GITLAB_TOKEN","env_var":"GITLAB_TOKEN","cmd":"git push"}`)
+	if !json.Valid([]byte(scrubbed)) {
+		t.Fatalf("tool-call args came back unparseable: %s", scrubbed)
+	}
+	if !strings.Contains(scrubbed, `"secret":"«redacted 12 chars»"`) {
+		t.Fatalf("the named secret was not masked in place: %s", scrubbed)
+	}
+	if !strings.Contains(scrubbed, `"env_var":"GITLAB_TOKEN"`) {
+		t.Fatalf("a variable name that is not a value was touched: %s", scrubbed)
+	}
+	if !strings.Contains(scrubbed, `"cmd":"git push"`) {
+		t.Fatalf("unrelated args were touched: %s", scrubbed)
+	}
+
+	url := "https://oauth2:$GITLAB_TOKEN@gitlab.com/emperormk01/ceraa.git"
+	if got := SecretsInText(url); got != url {
+		t.Fatalf("a shell variable reference was masked: %s", got)
+	}
+
+	const real = "postgres://user:secretpass@localhost:5432/db"
+	const want = "postgres://user:«redacted 10 chars»@localhost:5432/db"
+	if got := SecretsInText(real); got != want {
+		t.Fatalf("a real url password must still mask, in place: %s", got)
+	}
+	if got := SecretsInText(want); got != want {
+		t.Fatalf("scrubbing is not idempotent over its own output: %s", got)
 	}
 }
