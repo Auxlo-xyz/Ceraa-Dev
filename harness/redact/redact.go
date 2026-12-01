@@ -198,13 +198,27 @@ func MaskAll(text string) string {
 	}
 	out := text
 	for _, pattern := range defaultPatterns {
-		out = maskPattern(pattern, out)
+		out = maskPattern(pattern, out, true)
 	}
 	return out
 }
 
-// maskPattern replaces the credential in every match of one shape.
-func maskPattern(pattern Pattern, text string) string {
+// isVariableRef reports whether a candidate value is a shell variable
+// reference: $VAR or ${VAR}, nothing else around it. Such a reference names
+// a secret a caller injects later; it is not a literal value, and masking
+// it erases the URL userinfo delimiters around it for nothing.
+var variableRefRe = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$|^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
+
+func isVariableRef(value string) bool {
+	return variableRefRe.MatchString(value)
+}
+
+// maskPattern replaces the credential in every match of one shape, masking
+// only the credential span (the pattern's secret group) so the structure
+// around it survives. exemptRefs skips shell variable references; the
+// noMarkerRecheck shapes skip a span that is already a redaction marker,
+// so scrubbing never masks its own output.
+func maskPattern(pattern Pattern, text string, exemptRefs bool) string {
 	indexes := pattern.RE.FindAllStringSubmatchIndex(text, -1)
 	if len(indexes) == 0 {
 		return text
@@ -216,20 +230,29 @@ func maskPattern(pattern Pattern, text string) string {
 		if start < 0 || start < last {
 			continue
 		}
+		value := text[start:end]
+		if exemptRefs && isVariableRef(value) {
+			continue
+		}
+		if pattern.noMarkerRecheck && strings.HasPrefix(value, redactionMarker) {
+			continue
+		}
 		b.WriteString(text[last:start])
-		b.WriteString(Mask(text[start:end]))
+		b.WriteString(Mask(value))
 		last = end
 	}
 	b.WriteString(text[last:])
 	return b.String()
 }
 
-// SecretsInText scrubs credential-shaped values and every registered exact value
-// from arbitrary text.
-// SecretsInText scrubs credential-shaped values and every registered exact value
-// from arbitrary text. Each shape masks the whole match it found, so the
-// context around a credential goes with it; MaskAll is the variant that
-// keeps the context for a reader.
+// SecretsInText scrubs credential-shaped values and every registered exact
+// value from arbitrary text. Each shape masks only the credential span (the
+// pattern's secret group), the same spans MaskAll masks, so the structure
+// around a credential survives: archived tool-call arguments stay parseable
+// ("secret":"«redacted N chars»" instead of a marker swallowing the key,
+// colon and quotes) and a credential in a URL keeps its scheme and
+// userinfo delimiters. A value that is a shell variable reference is left
+// whole: it names a secret, it is not one.
 func SecretsInText(text string) string {
 	if len(text) < 8 {
 		return text
@@ -239,12 +262,7 @@ func SecretsInText(text string) string {
 	out := scrubLiterals(text)
 
 	for _, pattern := range defaultPatterns {
-		out = pattern.RE.ReplaceAllStringFunc(out, func(m string) string {
-			if pattern.noMarkerRecheck && strings.HasPrefix(m, redactionMarker) {
-				return m
-			}
-			return Mask(m)
-		})
+		out = maskPattern(pattern, out, true)
 	}
 
 	return out
