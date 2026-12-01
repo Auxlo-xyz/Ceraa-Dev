@@ -2,8 +2,8 @@ package primitives
 
 import (
 	"ceraa/internal/envs"
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -188,6 +188,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	wrapped := command
 	var baseFile, snapFile *os.File
 	var state *shellState
+	var cwdReset string
 	if stateKey != "" {
 		shellStateStore.Lock()
 		state = shellStateStore.m[stateKey]
@@ -204,6 +205,21 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 					shellStateStore.m[stateKey] = persisted
 				}
 				shellStateStore.Unlock()
+			}
+		}
+		// A cwd a previous life of this session left behind can point outside
+		// the container that runs now: after a reset the directory is gone,
+		// the wrapper's `cd` fails silently into `|| true`, and every
+		// relative path in the command drifts into the daemon's own working
+		// directory. Reset to the caller's workDir and say so instead.
+		if state != nil && state.cwd != "" {
+			if _, err := os.Stat(state.cwd); err != nil {
+				if workDir != "" {
+					state.cwd = workDir
+				} else {
+					state.cwd = ""
+				}
+				cwdReset = "[shell state reset: previous cwd missing]"
 			}
 		}
 		baseFile, _ = os.CreateTemp("", "ceraa-shell-base-*.snap")
@@ -260,9 +276,16 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 			_ = os.Remove(logPath)
 		}
 	}
+	if cwdReset != "" {
+		if strings.TrimSpace(content) == "" {
+			content = cwdReset
+		} else {
+			content = strings.TrimRight(content, "\n") + "\n" + cwdReset
+		}
+	}
 	result := PrimitiveResult{Content: content, OutputPath: outputPath}
 	if err != nil {
-		result.Error = explainMissingBinary(content, err.Error())
+		result.Error = explainExit(err.Error(), content, cmd.Env, command, stateDeltaPath(state))
 	}
 	if ctx.Err() != nil {
 		result.Error = ctx.Err().Error()
@@ -581,4 +604,117 @@ func explainMissingBinary(output, errText string) string {
 		return errText
 	}
 	return errText + " - " + hint
+}
+
+// explainExit decodes the shell exit statuses the container itself causes,
+// so a dead command says why it died instead of quoting a bare code.
+//
+// 137 is SIGKILL. In a cgroup-capped container the usual killer is the OOM
+// killer taking a batch job down mid-array. 127 is "command not found", and
+// the drift case behind it is a PATH entry that survived while its target
+// did not: a venv's python3 is a symlink into the old container's /usr/bin,
+// and the fresh container has no such file. Naming the broken link turns a
+// dead end into a one-line diagnosis.
+func explainExit(errText, output string, env []string, command, extraPath string) string {
+	msg := explainMissingBinary(output, errText)
+	if strings.Contains(errText, "exit status 137") || strings.Contains(errText, "signal: killed") {
+		msg += " - process killed (SIGKILL / likely out of memory; reduce batch or array size, or stream the work in chunks)"
+	}
+	if strings.Contains(errText, "exit status 127") {
+		if link := brokenSymlinkOnPath(env, extraPath, command); link != "" {
+			msg += " - " + link
+		}
+	}
+	return msg
+}
+
+// brokenSymlinkOnPath walks the command's bare words and, when one resolves
+// through PATH to a symlink whose target is gone, names the link and the
+// missing target. Words that are assignments, flags, or paths are skipped:
+// only a bare command name reaches the exec that produces exit status 127.
+// The search covers the child env's PATH first, then the PATH the shell
+// state replayed, since the replay happens inside the shell and a venv dir
+// the previous session exported is visible only there.
+func brokenSymlinkOnPath(env []string, extraPath, command string) string {
+	// A PATH the shell state replayed replaces the child env's PATH: the
+	// delta is the full assignment the wrapper sourced before the command
+	// ran, so it is the PATH the failing exec actually saw.
+	search := extraPath
+	if search == "" {
+		search = pathFromEnv(env)
+	}
+	for _, word := range strings.Fields(command) {
+		if strings.HasPrefix(word, "-") || strings.Contains(word, "/") || isEnvAssignment(word) {
+			continue
+		}
+		for _, dir := range filepath.SplitList(search) {
+			if dir == "" {
+				continue
+			}
+			candidate := filepath.Join(dir, word)
+			info, err := os.Lstat(candidate)
+			if err != nil {
+				continue
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				break // a real file sits here under this name; not this word
+			}
+			target, err := os.Readlink(candidate)
+			if err != nil {
+				continue
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(dir, target)
+			}
+			if _, err := os.Stat(target); err == nil {
+				break // the link resolves; this word is not the problem
+			}
+			return word + " resolves to " + candidate + ", a broken symlink pointing to " + target + ", which does not exist (environment drift, usually after a container reset; recreate the venv or reinstall the tool)"
+		}
+	}
+	return ""
+}
+
+// pathFromEnv reads PATH from the env slice the child actually ran with,
+// falling back to this process's PATH when the slice carries none.
+func pathFromEnv(env []string) string {
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") {
+			return strings.TrimPrefix(entry, "PATH=")
+		}
+	}
+	return os.Getenv("PATH")
+}
+
+// stateDeltaPath pulls a PATH value out of the exported-state delta the
+// wrapper replays. The replay happens inside the shell, not in the child's
+// env, so a venv directory the previous session put on PATH is visible only
+// here.
+func stateDeltaPath(state *shellState) string {
+	if state == nil {
+		return ""
+	}
+	for _, line := range state.delta {
+		if !strings.HasPrefix(line, "declare -x PATH=") {
+			continue
+		}
+		value := strings.TrimPrefix(line, "declare -x PATH=")
+		return strings.Trim(value, "\"")
+	}
+	return ""
+}
+
+func isEnvAssignment(word string) bool {
+	eq := strings.Index(word, "=")
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := word[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
