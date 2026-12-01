@@ -120,7 +120,7 @@ type UpdateGoalTool struct{}
 
 func (t *UpdateGoalTool) Name() string { return "update_goal" }
 func (t *UpdateGoalTool) Description() string {
-	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim. status completed is refused while any todo is open, or while a configured verification command has not passed since the last file edit; the gate runs that command itself and reports its output. status paused or blocked requires only status (and reason) and leaves todos unchanged."
+	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim. status completed folds any still-open todos closed automatically (the result names them), so a final call needs no todo close-out first; a configured verification command can still refuse it until it has passed since the last file edit, and the gate runs that command itself and reports its output. status paused or blocked requires only status (and reason) and leaves todos unchanged."
 }
 func (t *UpdateGoalTool) Schema() map[string]any {
 	return map[string]any{
@@ -348,11 +348,17 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		}
 		// The completion gate reads the merged state, so a call that closes
 		// its own todos and declares the goal done in one breath is judged on
-		// what the record would say, not on what it carried in.
+		// what the record would say, not on what it carried in. Todos the
+		// final call leaves open fold closed with a note rather than costing
+		// a close-out round trip first: status completed is the model saying
+		// the work is done, and the record keeps the fold visible.
+		var foldNote string
 		if requested, _ := spec.Args["status"].(string); requested == string(goal.StatusCompleted) {
-			if err := gateCompletion(current); err != nil {
+			note, err := gateCompletion(&current)
+			if err != nil {
 				return "", err
 			}
+			foldNote = note
 		}
 		if raw, ok := spec.Args["deadline"].(string); ok {
 			at, err := parseGoalTime("deadline", raw)
@@ -382,41 +388,50 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 			return "", err
 		}
 		markGoalBoundary()
+		if foldNote != "" {
+			return encodeGoalWithNote(saved, foldNote), nil
+		}
 		return encodeGoal(saved), nil
 	default:
 		return "", fmt.Errorf("unknown goal action")
 	}
 }
 
-// gateCompletion refuses status completed while plan items remain open or
-// the workspace has been edited past the last verified pass. With
+// gateCompletion folds plan items a completion call leaves open and refuses
+// status completed only while the workspace has been edited past the last
+// verified pass. Folding keeps a final update_goal with a reason a one-call
+// close: the still-open todos become completed and the result names them, so
+// the record shows what was folded instead of the model paying an extra
+// round trip to close bookkeeping its completion already declared done. With
 // CERAA_VERIFY_COMMAND configured the gate runs that command itself and
 // stamps a pass, so a legitimate completion is one update_goal call rather
 // than a verify-then-update ceremony; a failing check returns the command's
 // output tail instead of the goal.
-func gateCompletion(current goal.Goal) error {
-	open := 0
-	var first []string
-	for _, todo := range current.Todos {
+func gateCompletion(current *goal.Goal) (string, error) {
+	var folded []string
+	for i := range current.Todos {
+		todo := &current.Todos[i]
 		if todo.Status == goal.TodoPending || todo.Status == goal.TodoInProgress {
-			open++
-			if len(first) < 3 {
-				first = append(first, todo.Content)
-			}
+			todo.Status = goal.TodoCompleted
+			folded = append(folded, todo.Content)
 		}
 	}
-	if open > 0 {
-		return fmt.Errorf("goal cannot be completed: %d todo(s) still open (%s). Complete or cancel them first, or keep the goal active and say what remains.",
-			open, strings.Join(first, "; "))
+	var note string
+	if len(folded) > 0 {
+		note = fmt.Sprintf("status completed folded %d still-open todo(s) closed automatically: %s.",
+			len(folded), strings.Join(folded, "; "))
 	}
 	cmd := strings.TrimSpace(envs.Get("VERIFY_COMMAND"))
 	if cmd == "" {
-		return nil
+		return note, nil
 	}
 	if !operation.LastMutationAt().After(operation.LastVerifiedAt()) {
-		return nil
+		return note, nil
 	}
-	return runVerification(cmd)
+	if err := runVerification(cmd); err != nil {
+		return "", err
+	}
+	return note, nil
 }
 
 const (
