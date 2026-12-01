@@ -93,6 +93,15 @@ type Message struct {
 	ReasoningNormalized bool            `json:"reasoning_normalized,omitempty"`
 	Usage               llm.UsageInfo   `json:"usage,omitempty"`
 	Compaction          *CompactionInfo `json:"compaction,omitempty"`
+	// At is the wall-clock instant the message was written to the store,
+	// stamped in saveUnlocked: one instant per save, the same way attempts
+	// and events carry created_at/updated_at. A pointer because omitempty
+	// never omits a value time.Time, so an unstamped legacy message would
+	// marshal a zero-epoch key into every line of a transcript that has not
+	// been written since the upgrade. Nil means predates the field: the
+	// message stamps once on its first post-upgrade save and a transcript
+	// whose head shares one stamp is that backfill, not a burst of activity.
+	At *time.Time `json:"at,omitempty"`
 }
 
 // UnmarshalJSON accepts the legacy "summary" key beside "memory": records
@@ -253,8 +262,8 @@ type Directive struct {
 }
 
 type Session struct {
-	ID               string           `json:"id"`
-	Title            string           `json:"title,omitempty"`
+	ID    string `json:"id"`
+	Title string `json:"title,omitempty"`
 	// Kind records what a session is when it is not a main chat: the task
 	// tool's child sessions carry their "explore"/"general" kind here, so a
 	// restarted process can resume a child it no longer holds in memory.
@@ -605,6 +614,18 @@ func (s *Store) saveUnlocked(sess *Session) error {
 		}
 		sess.Messages[i].ReasoningDetails = llm.NormalizeReasoningDetails(sess.Messages[i].ReasoningDetails)
 		sess.Messages[i].ReasoningNormalized = len(sess.Messages[i].ReasoningDetails) > 0
+	}
+	// Stamp the write instant. Call sites append messages and save right
+	// behind the append, so the save time is the write time to within the
+	// save's own latency, and stamping here keeps the runner and both
+	// bridges free of per-call-site churn. A zero At stamps once on the
+	// first save that sees it and never moves after that.
+	stamp := time.Now()
+	for i := range sess.Messages {
+		if sess.Messages[i].At == nil {
+			at := stamp
+			sess.Messages[i].At = &at
+		}
 	}
 	if ds, ok := s.st.(directStore); ok {
 		var memory []byte
