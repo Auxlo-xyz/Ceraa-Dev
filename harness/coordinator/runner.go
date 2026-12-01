@@ -606,6 +606,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			return Result{}, fmt.Errorf("recover session: %w", err)
 		}
 	}
+	// A /tool-output/ pointer only resolves inside the container that wrote
+	// it. After a reset the file is gone; say so up front instead of spending
+	// the model's next read on discovering the ENOENT.
+	annotateStaleToolOutputPoints(sess)
 	if len(sess.Messages) == 0 {
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleSystem, Content: r.systemPrompt()})
 	} else if sess.Messages[0].Role == llm.RoleSystem && sess.Messages[0].Compaction == nil {
@@ -3546,20 +3550,106 @@ func (r *Runner) safeResultName(operationID string) string {
 	return safe
 }
 
+// stalePointerMarker prefixes the correction a dead tool-output pointer
+// carries, and doubles as the idempotence check: a second pass over an
+// already-annotated message adds nothing.
+const stalePointerMarker = "[stale pointer:"
+
+// annotateStaleToolOutputPoints marks the tool-output pointers a loaded
+// session carries when the files they name no longer exist.
+//
+// repeatNotice and offloadNotice both point at /tool-output/ paths that
+// resolve only inside the container that wrote them. A session resumed in a
+// fresh container keeps quoting a path whose next read turns into ENOENT,
+// which spends a full round trip learning what the annotation says in
+// place: the container was recycled since the run that wrote the file, so
+// the content is gone and re-running the command is the only way back to
+// it. The walk covers tool results only, runs on the in-memory copy after
+// load so the stored record keeps the pointer as written, and leaves a
+// pointer whose file still exists alone.
+func annotateStaleToolOutputPoints(sess *sessionstore.Session) {
+	for i := range sess.Messages {
+		msg := &sess.Messages[i]
+		if msg.Role != llm.RoleTool {
+			continue
+		}
+		msg.ToolResult = annotateStaleToolOutputText(msg.ToolResult)
+		msg.Content = annotateStaleToolOutputText(msg.Content)
+	}
+}
+
+func annotateStaleToolOutputText(text string) string {
+	if text == "" || !strings.Contains(text, "/tool-output/") || strings.Contains(text, stalePointerMarker) {
+		return text
+	}
+	seen := map[string]bool{}
+	note := strings.Builder{}
+	note.WriteString(text)
+	for _, path := range toolOutputPaths(text) {
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		if _, err := os.Stat(path); err == nil {
+			continue
+		}
+		fmt.Fprintf(&note, " %s %s no longer exists on disk; the container was recycled since the run that wrote it, so re-run the command that produced it if you need this content.]", stalePointerMarker, path)
+	}
+	return note.String()
+}
+
+// toolOutputPaths extracts the absolute paths under a tool-output directory
+// that a notice quotes. A path runs back from the /tool-output/ segment to
+// the previous delimiter and forward to the next one: repeatNotice ends the
+// line at the path, and offloadNotice follows it with " (N bytes)".
+func toolOutputPaths(text string) []string {
+	const marker = "/tool-output/"
+	var out []string
+	for pos := 0; pos < len(text); {
+		i := strings.Index(text[pos:], marker)
+		if i < 0 {
+			break
+		}
+		abs := pos + i
+		start := abs
+		for start > 0 && !isToolOutputPathBoundary(text[start-1]) {
+			start--
+		}
+		end := abs + len(marker)
+		for end < len(text) && !isToolOutputPathBoundary(text[end]) {
+			end++
+		}
+		out = append(out, text[start:end])
+		pos = abs + len(marker)
+	}
+	return out
+}
+
+func isToolOutputPathBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '"', '\'', '`', '(', ')', ',':
+		return true
+	}
+	return false
+}
+
 // alreadySent reports whether this exact content has already gone to the model in
 // this run, recording it the first time.
 //
 // Keyed on content, not operation, because the repeat is the same file read twice
 // and the two calls carry different IDs.
 //
-// The floor keeps short results out of it. A model re-reading a 200-byte file is
+// The floor keeps short results out of it. A model re-reading a small file is
 // usually checking something specific, and collapsing that would trade real
-// information for a few hundred bytes. A thousand bytes is where a repeat starts
-// costing more than the certainty is worth.
+// information for a few hundred bytes. 4096 is where a repeat starts costing
+// more than the certainty is worth: collapsing a 1.2 KB repeat saves almost
+// nothing in context, while the pointer it leaves behind can go stale across
+// a container reset, turning the saving into a failed read plus the very
+// follow-up round trip the pointer was meant to spare.
 //
 // Bounded because a long run keeps adding to this and it holds strings.
 func (r *Runner) alreadySent(output string) bool {
-	const minRepeatWorthCollapsing = 1000
+	const minRepeatWorthCollapsing = 4096
 	if len(output) < minRepeatWorthCollapsing {
 		return false
 	}

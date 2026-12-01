@@ -1182,7 +1182,7 @@ func TestRepeatCollapseStartsOverAfterAFold(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	sess := &sessionstore.Session{}
-	output := strings.Repeat("body\n", 400)
+	output := strings.Repeat("body\n", 900) // 4,500 B, past the collapse floor
 	runner.formatOutput("run1", "call1", "bash", output, true)
 	second := runner.formatOutput("run1", "call2", "bash", output, true)
 	if !strings.Contains(second, "Identical") {
@@ -1214,13 +1214,13 @@ func TestSpoolReadsNeverCollapse(t *testing.T) {
 }
 
 // waitResults used to call resultText once for the model-facing map and a
-// second time inside persistResult, so any unsplit output >= 1000 bytes hit
-// alreadySent on the second call and persisted "Identical to a tool result
-// earlier in this run..." as the first operation's own Output.
+// second time inside persistResult, so any unsplit output >= the collapse
+// floor hit alreadySent on the second call and persisted "Identical to a
+// tool result earlier in this run..." as the first operation's own Output.
 func TestPersistResultDoesNotFalseCollapseFirstLargeOutput(t *testing.T) {
 	dir := t.TempDir()
 	workDir := t.TempDir()
-	largeText := strings.Repeat("alpha-beta-gamma-line\n", 60)
+	largeText := strings.Repeat("alpha-beta-gamma-line\n", 200) // 4,400 B, past the 4096 floor
 	if err := os.WriteFile(filepath.Join(workDir, "large.txt"), []byte(largeText), 0o600); err != nil {
 		t.Fatal(err)
 	}
