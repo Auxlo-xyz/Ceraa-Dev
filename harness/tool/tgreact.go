@@ -65,7 +65,8 @@ func (s *TgReactTool) Name() string { return "tg_react" }
 
 func (s *TgReactTool) Description() string {
 	return "Silently react to a message in the chat with one emoji. The user sees a tapback on the message, never a new message. " +
-		"Target is reply (the message you are answering) or self (your last reply)."
+		"Target is reply (the message you are answering) or self (your last reply). " +
+		"Reach for it on your own when a reaction says it better than words: a thanks, good news, a joke, something that lands. You never need to be asked."
 }
 
 func (s *TgReactTool) Schema() map[string]any {
