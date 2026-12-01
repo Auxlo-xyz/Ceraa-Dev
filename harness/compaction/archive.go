@@ -477,19 +477,66 @@ func redactArchiveMessages(messages []sessionstore.Message) []sessionstore.Messa
 		if len(copied.ToolCalls) > 0 {
 			calls := make([]sessionstore.ToolCallRef, 0, len(copied.ToolCalls))
 			for _, call := range copied.ToolCalls {
-				call.Args = redact.SecretsInText(call.Args)
+				call.Args = redactToolCallArgs(call.Args)
 				calls = append(calls, call)
 			}
 			copied.ToolCalls = calls
 		}
 		if copied.ToolCall != nil {
 			call := *copied.ToolCall
-			call.Args = redact.SecretsInText(call.Args)
+			call.Args = redactToolCallArgs(call.Args)
 			copied.ToolCall = &call
 		}
 		out = append(out, copied)
 	}
 	return out
+}
+
+// secretRefKeys are argument keys whose value names a stored secret rather
+// than carrying one: run_command_with_secret's schema defines "secret" as
+// the name of the stored secret to inject and "env_var" as the environment
+// variable to inject it as. The secret store resolves both at run time, so
+// the archive keeps them whole: the name is what memory retrieval and an
+// audit need to know which secret a call used, and masking it protects
+// nothing. Top-level only, because the reference keys are schema fields.
+var secretRefKeys = map[string]bool{"secret": true, "env_var": true}
+
+// redactToolCallArgs scrubs one tool call's args without breaking their
+// shape. Args decode as JSON; the reference keys are lifted out whole,
+// everything else scrubs as structured data (redact.Secrets), and the
+// result re-marshals so the archived copy stays parseable. Args that do
+// not decode fall back to the text scrub, which masks only the credential
+// span.
+func redactToolCallArgs(raw string) string {
+	var obj any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+		return redact.SecretsInText(raw)
+	}
+	var refs map[string]any
+	if m, ok := obj.(map[string]any); ok {
+		for key := range secretRefKeys {
+			if v, exists := m[key]; exists {
+				if refs == nil {
+					refs = map[string]any{}
+				}
+				refs[key] = v
+				delete(m, key)
+			}
+		}
+	}
+	scrubbed := redact.Secrets(obj)
+	if refs != nil {
+		if m, ok := scrubbed.(map[string]any); ok {
+			for key, v := range refs {
+				m[key] = v
+			}
+		}
+	}
+	out, err := json.Marshal(scrubbed)
+	if err != nil {
+		return redact.SecretsInText(raw)
+	}
+	return string(out)
 }
 
 // MigrateArchiveMemoryKeys rewrites stored archive documents that still carry
