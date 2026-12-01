@@ -2174,9 +2174,19 @@ var canonicalToolAliases = map[string]string{
 }
 
 var canonicalToolArgumentAliases = map[string]map[string]string{
-	"read":            {"file": "path", "filename": "path", "file_path": "path"},
-	"write":           {"file": "path", "filename": "path", "file_path": "path"},
-	"edit_line":       {"file": "path", "filename": "path", "file_path": "path"},
+	"read":  {"file": "path", "filename": "path", "file_path": "path"},
+	"write": {"file": "path", "filename": "path", "file_path": "path"},
+	// edit_line's schema says old_text/new_text, but models carry the
+	// old_string/new_string spelling over from sibling tools: 13/13
+	// edit_line calls in one session failed validation on $.old_text
+	// before these aliases existed. editTextAliases mirrors the text
+	// pairs here for batch_edit_file's nested records; keep in sync.
+	"edit_line": map[string]string{
+		"file": "path", "filename": "path", "file_path": "path",
+		"old_string": "old_text", "new_string": "new_text",
+		"old": "old_text", "new": "new_text",
+		"search": "old_text", "replace": "new_text",
+	},
 	"batch_edit_file": {"file": "path", "filename": "path", "file_path": "path"},
 	"bash":            {"cmd": "command", "script": "command", "shell_command": "command"},
 	"webfetch":        {"uri": "url", "link": "url"},
@@ -2225,11 +2235,62 @@ func canonicalToolName(reg *tool.Registry, requested string) string {
 	return requested
 }
 
+// editTextAliases normalizes the old/new spellings models pick up from
+// sibling tools to the schema's old_text/new_text. Used flat on edit_line
+// (whose table entry mirrors it, keep in sync) and nested inside
+// batch_edit_file's edit records.
+var editTextAliases = map[string]string{
+	"old_string": "old_text",
+	"new_string": "new_text",
+	"old":        "old_text",
+	"new":        "new_text",
+	"search":     "old_text",
+	"replace":    "new_text",
+}
+
 func repairToolArguments(toolName string, args map[string]any) bool {
 	aliases, ok := canonicalToolArgumentAliases[toolName]
 	if !ok {
 		return false
 	}
+	changed := applyArgumentAliases(args, aliases)
+	// batch_edit_file nests the same edit records one and two levels down:
+	// edits[], and files[].edits[]. A model that picked up old_string/
+	// new_string from a sibling tool sends the alias inside the batch, and
+	// ValidateArguments rejects it a level deeper than the flat pass
+	// reaches. The file entries themselves carry a path, so they get the
+	// path aliases too.
+	if toolName != "batch_edit_file" {
+		return changed
+	}
+	if raw, exists := args["edits"]; exists {
+		for _, entry := range objectArrayEntries(raw) {
+			if applyArgumentAliases(entry, editTextAliases) {
+				changed = true
+			}
+		}
+	}
+	if raw, exists := args["files"]; exists {
+		for _, file := range objectArrayEntries(raw) {
+			if applyArgumentAliases(file, aliases) {
+				changed = true
+			}
+			if rawEdits, exists := file["edits"]; exists {
+				for _, entry := range objectArrayEntries(rawEdits) {
+					if applyArgumentAliases(entry, editTextAliases) {
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// applyArgumentAliases copies each alias key's value onto its canonical
+// name (never overwriting a canonical the call already carries) and drops
+// the alias. Deterministic order so repair is idempotent across retries.
+func applyArgumentAliases(args map[string]any, aliases map[string]string) bool {
 	changed := false
 	keys := make([]string, 0, len(aliases))
 	for alias := range aliases {
@@ -2249,6 +2310,22 @@ func repairToolArguments(toolName string, args map[string]any) bool {
 		changed = true
 	}
 	return changed
+}
+
+// objectArrayEntries returns the map objects of a decoded JSON array,
+// skipping anything that is not an object.
+func objectArrayEntries(raw any) []map[string]any {
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func activeToolNames(reg *tool.Registry) string {
