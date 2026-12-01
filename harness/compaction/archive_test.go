@@ -1,6 +1,7 @@
 package compaction
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -428,5 +429,48 @@ func TestWriteArchiveShrinksTheHeadBeforeDroppingIt(t *testing.T) {
 	}
 	if !found {
 		t.Error("the user's directive did not survive the shrink")
+	}
+}
+
+// December bug #3, part B (Trey, 2026-12-01): the archived copy of
+// tool-call args keeps the NAME of a stored secret visible —
+// run_command_with_secret's "secret"/"env_var" carry references the secret
+// store resolves at run time, and memory retrieval needs to know which
+// secret a call used. Real credential values still scrub, in place.
+func TestArchiveKeepsSecretReferenceNames(t *testing.T) {
+	msgs := []sessionstore.Message{{
+		Role: llm.RoleAssistant,
+		ToolCalls: []sessionstore.ToolCallRef{{
+			ID:   "call-1",
+			Name: "run_command_with_secret",
+			Args: `{"command":"git push","secret":"GITLAB_TOKEN","env_var":"GITLAB_TOKEN"}`,
+		}},
+	}}
+	out := redactArchiveMessages(msgs)
+	got := out[0].ToolCalls[0].Args
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatalf("archived args came back unparseable: %s", got)
+	}
+	if parsed["secret"] != "GITLAB_TOKEN" || parsed["env_var"] != "GITLAB_TOKEN" {
+		t.Fatalf("secret reference names were redacted: %s", got)
+	}
+	if parsed["command"] != "git push" {
+		t.Fatalf("unrelated args were touched: %s", got)
+	}
+
+	msgs[0].ToolCalls[0].Args = `{"path":"a.go","token":"ghp_123456789012345678901234567890"}`
+	got = redactArchiveMessages(msgs)[0].ToolCalls[0].Args
+	if strings.Contains(got, "ghp_123456789012345678901234567890") {
+		t.Fatalf("a real credential value survived in archived args: %s", got)
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("scrubbed args came back unparseable: %s", got)
+	}
+
+	msgs[0].ToolCalls[0].Args = `url=https://oauth2:$GL_TOKEN@gitlab.com cmd=push`
+	got = redactArchiveMessages(msgs)[0].ToolCalls[0].Args
+	if !strings.Contains(got, "https://oauth2:$GL_TOKEN@gitlab.com") {
+		t.Fatalf("a $VAR reference was masked in non-JSON args: %s", got)
 	}
 }
