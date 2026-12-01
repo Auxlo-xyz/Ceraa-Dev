@@ -1233,12 +1233,12 @@ Three faces, loaded from Google Fonts at the top of the page.
 
 | Token | Family | Use | Weights loaded |
 |---|---|---|---|
-| `--sf` | Bricolage Grotesque | Display and UI: headings, names, body copy | 400 / 600 / 800 |
+| `--sf` | Inter | Display and UI: headings, names, body copy | 400 / 600 / 800 |
 | `--mono` | JetBrains Mono | Everything technical: labels, paths, IDs, tool text, the uppercase eyebrows | 400 / 600 / 700 |
 | `--serif` | Newsreader | Italic accent only | 400 / 600, plus italic |
 
 `--serif` is a seasoning, not a fourth voice. One italic line against
-Bricolage Grotesque works; a serif paragraph does not.
+Inter works; a serif paragraph does not.
 
 ### Palette
 
@@ -1300,7 +1300,7 @@ Two exceptions worth knowing before "fixing" them:
 
 **The Telegram bot sets no font.** It sends `Markdown` and `HTML` parse modes
 only, so a `<b>` renders in whatever the reader's client uses - never
-Bricolage Grotesque. Bold is the only emphasis Telegram offers, which is why the
+Inter. Bold is the only emphasis Telegram offers, which is why the
 run trail uses it to separate the verbs of a run from its nouns and nothing
 else.
 
