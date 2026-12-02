@@ -4945,7 +4945,6 @@ contextLimit: p.context_limit || 0,
                     <path d="M12 12l8-4.5M12 12L4 7.5M12 12v9" />
                   </svg>
                 </div>
-                <div className="card-desc">mcp companions serving this bot. Config entries come from plugins.yaml; auto installs are the model's own, sandboxed and digest-pinned.</div>
                 <div className="hairline-list">
                   {plugins.length === 0 && (
                     <div className="h-row">
@@ -5060,10 +5059,10 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="sec-head">
-                  <h2 className="t-sec">AlwaysAllow Toggles</h2>
-                  <span className="t-mono">PERMISSION MENU</span>
+                  <h2 className="t-sec">Tools</h2>
                 </div>
 
+                <div className="card">
                 <div className="hairline-list">
                   {toolInventory.map((tool) => {
                     const allowed = alwaysAllow.includes(tool.id);
@@ -5087,6 +5086,7 @@ contextLimit: p.context_limit || 0,
                     );
                   })}
                 </div>
+                </div>
               </section>
 
               {/* COLUMN 3: 7. SCHEDULED JOBS LIST & DELETE */}
@@ -5096,7 +5096,8 @@ contextLimit: p.context_limit || 0,
                   <span className="t-mono">CRON DISPATCHER</span>
                 </div>
 
-                <div className="hero-band">
+                <div className="card">
+                <div className="hero-band flush">
                   <div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={scheduledJobs.length} padStart={2} />
@@ -5108,6 +5109,7 @@ contextLimit: p.context_limit || 0,
                       {addingJob ? "Cancel" : "+ New schedule"}
                     </button>
                   </div>
+                </div>
                 </div>
 
                 {addingJob && (
