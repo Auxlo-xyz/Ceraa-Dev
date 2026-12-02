@@ -745,3 +745,38 @@ func TestWebFileEditorKeepsExistingMode(t *testing.T) {
 		t.Fatalf("mode after write = %v, want 0600 kept", info.Mode().Perm())
 	}
 }
+
+// The activity board's git fold: two days of records, one binary file (the
+// "-" numstat row counts as a file but adds no lines), and a record without
+// numstat lines that still counts its commit.
+func TestParseGitActivityAggregatesByDay(t *testing.T) {
+	rec := func(hash, day, at, subject string, numstat ...string) string {
+		lines := append([]string{hash + "\x1f" + day + "\x1f" + at + "\x1f" + subject}, numstat...)
+		return "\x1e" + strings.Join(lines, "\n") + "\n"
+	}
+	log := rec("aaaaaaaa", "2026-12-02", "2026-12-02T10:00:00+01:00", "first", "10\t2\ta.go", "5\t0\tb.go") +
+		rec("bbbbbbbb", "2026-12-01", "2026-12-01T09:00:00+01:00", "second", "-\t-\tbin.dat", "0\t3\tc.go") +
+		rec("cccccccc", "2026-12-02", "2026-12-02T11:00:00+01:00", "no numstat line")
+	dayList, recent, commits, added, removed := parseGitActivity(log)
+	if commits != 3 || added != 15 || removed != 5 {
+		t.Fatalf("totals = (%d, %d, %d), want (3, 15, 5)", commits, added, removed)
+	}
+	if len(dayList) != 2 {
+		t.Fatalf("%d days, want 2", len(dayList))
+	}
+	if dayList[0]["date"] != "2026-12-01" || dayList[0]["commits"] != 1 || dayList[0]["added"] != 0 || dayList[0]["removed"] != 3 {
+		t.Errorf("first day = %v, want 2026-12-01 with (1, 0, 3)", dayList[0])
+	}
+	if dayList[1]["date"] != "2026-12-02" || dayList[1]["commits"] != 2 || dayList[1]["added"] != 15 || dayList[1]["removed"] != 2 {
+		t.Errorf("second day = %v, want 2026-12-02 with (2, 15, 2)", dayList[1])
+	}
+	if len(recent) != 3 {
+		t.Fatalf("%d recent commits, want 3", len(recent))
+	}
+	if recent[0]["hash"] != "aaaaaaaa" || recent[0]["files"] != 2 {
+		t.Errorf("first recent = %v, want aaaaaaaa with 2 files", recent[0])
+	}
+	if recent[2]["files"] != 0 {
+		t.Errorf("numstat-less commit counted %v files, want 0", recent[2]["files"])
+	}
+}

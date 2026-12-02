@@ -443,6 +443,22 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"stats": stats})
 }
 
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Activity == nil {
+		http.Error(w, "activity is not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	activity, err := s.cfg.Activity()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if activity == nil {
+		activity = map[string]any{}
+	}
+	writeJSON(w, map[string]any{"activity": activity})
+}
+
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Files == nil {
 		http.Error(w, "files are not exposed on this surface", http.StatusServiceUnavailable)
@@ -527,9 +543,9 @@ type DiffHunk struct {
 }
 
 const (
-	diffEqual   = 0
-	diffDelete  = 1
-	diffAdd     = 2
+	diffEqual  = 0
+	diffDelete = 1
+	diffAdd    = 2
 	// Two runs of changes separated by at most this many shared lines stay
 	// one hunk, so a tight cluster reads as one edit instead of three.
 	hunkGapLines = 3
