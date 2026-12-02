@@ -4741,22 +4741,14 @@ contextLimit: p.context_limit || 0,
                       <span className="hero-unit">ROOTS</span>
                     </div>
                   </div>
-                  <div>
-                    <span className="t-mono" style={{ color: "var(--accent)" }}>ENV-PINNED</span>
-                    <div className="t-body">Source tree protected</div>
-                  </div>
                 </div>
                 </div>
 
                 <div className="sec-head">
                   <h2 className="t-sec">Workspace Root (Env-Pinned)</h2>
-                  <span className="t-mono">READ-ONLY</span>
                 </div>
                 <div className="path-well">
                   {envWorkspaceRoot}
-                </div>
-                <div className="t-body" style={{ marginTop: 8 }}>
-                  Pinned via <code>CERAA_WORKSPACE_ROOT</code>. Roots must live inside it, which keeps them out of Ceraa's own source tree.
                 </div>
 
                 {/* Project Roots Picker */}
@@ -4788,6 +4780,7 @@ contextLimit: p.context_limit || 0,
                   </div>
                 )}
 
+                <div className="card">
                 <div className="hairline-list">
                   {projectRoots.map((rootPath) => (
                     <div key={rootPath} className="h-row stack-mobile">
@@ -4802,6 +4795,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
+                </div>
                 </div>
 
                 {/* File Browser for workspace & files/ */}
@@ -4825,6 +4819,7 @@ contextLimit: p.context_limit || 0,
                   </div>
                 </div>
 
+                <div className="card">
                 <div className="hairline-list">
                   {fileScope !== "files/" && fileScope !== "workspace/" && (
                     <div
@@ -4877,6 +4872,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   )}
+                </div>
                 </div>
               </section>
 
