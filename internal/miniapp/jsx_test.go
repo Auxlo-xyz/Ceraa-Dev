@@ -560,3 +560,80 @@ func TestTokenCountsScaleToMillionsAndBillions(t *testing.T) {
 		t.Errorf("%d readouts opt into scaling, want 3 (total, cache read, in/out)", got)
 	}
 }
+
+func TestStatusCopyIsLean(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %s", err)
+	}
+	markup := string(page)
+	// The corrections pass of Dec 2: no QUEUE counter beside Live Runs, no
+	// CACHE REPORT tag, the polling row says just Long-polling, the tunnel
+	// row says just TUNNEL UP.
+	if strings.Contains(markup, "CACHE REPORT") {
+		t.Error("CACHE REPORT tag survived")
+	}
+	if strings.Contains(markup, `>QUEUE `) {
+		t.Error("the QUEUE counter survived")
+	}
+	if strings.Contains(markup, "Long-polling (OK)") {
+		t.Error(`the polling row still reads "Long-polling (OK)"`)
+	}
+	if !strings.Contains(markup, `"Long-polling"`) {
+		t.Error(`the polling row lost its "Long-polling" label`)
+	}
+	if strings.Contains(markup, "TLS TUNNEL UP") {
+		t.Error(`the tunnel row still reads "TLS TUNNEL UP"`)
+	}
+	if !strings.Contains(markup, `"TUNNEL UP"`) {
+		t.Error(`the tunnel row lost its "TUNNEL UP" label`)
+	}
+	if strings.Contains(markup, "promptQueueDepth") {
+		t.Error("the dead promptQueueDepth state survived")
+	}
+	// The endpoint dials and the Todos/Snapshots/Run History inspector each
+	// sit inside their own layout card instead of floating on the aurora.
+	for _, want := range []string{
+		`<div className="card" style={{ marginTop: 12 }}>
+                <div className="hairline-list">
+                  {endpointCacheStats.map((ep) => {`,
+		`<div className="card" style={{ marginTop: 24 }}>
+                <div className="filter-bar" style={{ marginTop: 0 }}>`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("a section lost its layout card: %q", want[:60])
+		}
+	}
+	// The inspector tab labels ride the Sessions heading font, sizing kept.
+	item := cssRule(t, markup, "filter-item")
+	if !strings.Contains(item, "font-family: var(--sf)") {
+		t.Error(".filter-item lost the Sessions heading font")
+	}
+	if strings.Contains(item, "font-family: var(--mono)") {
+		t.Error(".filter-item still carries the mono font")
+	}
+	// The Token Spend card: no INCLUDES EST. tag, the USD and cache hit read
+	// centered and big, and the cache-hit line is white.
+	if strings.Contains(markup, "INCLUDES EST.") {
+		t.Error("the INCLUDES EST. tag survived")
+	}
+	if strings.Contains(markup, "hasEstimate") {
+		t.Error("the dead hasEstimate state survived")
+	}
+	if !strings.Contains(markup, `suffix="% CACHE HIT" />
+                    </div>
+                  </div>
+                </div>
+                </div>`) {
+		t.Error("the spend band lost its shape")
+	}
+	if !strings.Contains(markup, `<div className="hero-band" style={{ justifyContent: "center" }}>`) {
+		t.Error("the spend band is not centered")
+	}
+	if !strings.Contains(markup, `{ marginTop: 8, color: "#FFFFFF", fontSize: 15 }`) {
+		t.Error("the cache-hit line is not white")
+	}
+	if !strings.Contains(markup, `color: "var(--accent)", fontSize: 32, fontWeight: 700`) {
+		t.Error("the USD readout is not enlarged")
+	}
+}
