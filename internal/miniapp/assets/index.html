@@ -1191,7 +1191,7 @@
       flex-wrap: wrap;
     }
     .filter-item {
-      font-family: var(--mono);
+      font-family: var(--sf);
       font-size: 12px;
       font-weight: 600;
       color: var(--ink-3);
@@ -2552,8 +2552,7 @@
         updateCheckEnabled: true,
         updateStatus: "",
         miniAppEndpoint: "",
-        tunnelState: "",
-        promptQueueDepth: 0
+        tunnelState: ""
       });
 
       // The Stop button stops the run the page is displaying, which is a Telegram
@@ -2947,8 +2946,7 @@
         const runs = sessions.reduce((acc, s) => acc + s.runs, 0);
         const tools = sessions.reduce((acc, s) => acc + s.toolCalls, 0);
         const errors = sessions.reduce((acc, s) => acc + s.errors, 0);
-        const hasEstimate = sessions.some((s) => !s.pricingUsable);
-        return { spend: spend.toFixed(2), runs, tools, errors, hasEstimate };
+        return { spend: spend.toFixed(2), runs, tools, errors };
       }, [sessions]);
 
       // =======================================================================
@@ -2977,10 +2975,9 @@
         const first = runs[0] || null;
         // The hero counts live runs, not queued prompts: a big 0 beside the
         // word RUNNING is a contradiction, and it was showing exactly that.
-        // Queue depth rides underneath as its own line.
         setBotStatus({
           running: st.running !== false,
-          pollingState: "Long-polling (OK)",
+          pollingState: "Long-polling",
           runCount: runs.length,
           // The chat id travels with the run because it is what a stop is addressed to:
           // one user can have a run in more than one chat, and the card shows one
@@ -2994,8 +2991,7 @@
             ? "Update available: " + (st.update_latest || "")
             : "Up to date",
           miniAppEndpoint: st.tunnel || "",
-          tunnelState: st.tunnel ? "TLS TUNNEL UP" : "NO TUNNEL",
-          promptQueueDepth: st.queued_prompts || 0,
+          tunnelState: st.tunnel ? "TUNNEL UP" : "NO TUNNEL",
           updateCheckPin: !!st.update_check_pin
         });
         if (st.workspace) setEnvWorkspaceRoot(st.workspace);
@@ -3426,8 +3422,8 @@ contextLimit: p.context_limit || 0,
         if (denied) return;
         refreshAll();
         // Status on a short tick, because it is the only thing that moves while
-        // a run is in flight: the run count, the active run and the queue depth
-        // all change second to second.
+        // a run is in flight: the run count and the active run change second
+        // to second.
         const statusTimer = setInterval(() => { refreshStatus().catch(() => {}); }, 20000);
         // Everything else on a slow tick. Sessions, schedules,
         // secrets and the tool inventory are written by Telegram, so a dashboard
@@ -4184,7 +4180,6 @@ contextLimit: p.context_limit || 0,
                 </div>
                 <div className="sec-head">
                   <h2 className="t-sec">Live Runs</h2>
-                  <span className="t-mono">QUEUE {botStatus.promptQueueDepth}</span>
                 </div>
 
                 <div className="card">
@@ -4520,7 +4515,8 @@ contextLimit: p.context_limit || 0,
                 )}
 
                 {/* Selected Session Inspector: Todos, Snapshots, Run History */}
-                <div className="filter-bar" style={{ marginTop: 24 }}>
+                <div className="card" style={{ marginTop: 24 }}>
+                <div className="filter-bar" style={{ marginTop: 0 }}>
                   <div className="filter-group">
                     {[
                       { id: "todos", label: `TODOS (${activeSession.todos.length})` },
@@ -4626,19 +4622,19 @@ contextLimit: p.context_limit || 0,
                     ))}
                     </div>}
                 </div>
+                </div>
               </section>
 
               {/* COLUMN 3: 8. STATS (Spend, Interactive Token Chart 1d/7d/30d/All, Cache Hit Dials) */}
               <section className="col col-right">
                 <div className="sec-head">
                   <h2 className="t-sec">Token Spend</h2>
-                  <span className="t-mono">{totals.hasEstimate ? "INCLUDES EST." : "VERIFIED"}</span>
                 </div>
 
                 <div className="card">
-                <div className="hero-band">
-                  <div>
-                    <div className="t-mono tnum" style={{ color: "var(--accent)" }}>
+                <div className="hero-band" style={{ justifyContent: "center" }}>
+                  <div style={{ textAlign: "center", width: "100%" }}>
+                    <div className="tnum" style={{ color: "var(--accent)", fontSize: 32, fontWeight: 700, lineHeight: 1.1 }}>
                       <AnimatedNumber
                         value={chartBuckets.spend}
                         decimals={2}
@@ -4646,7 +4642,7 @@ contextLimit: p.context_limit || 0,
                       />
                       <span className="hero-unit">USD</span>
                     </div>
-                    <div className="t-body tnum" style={{ marginTop: 4 }}>
+                    <div className="tnum" style={{ marginTop: 8, color: "#FFFFFF", fontSize: 15 }}>
                       <AnimatedNumber value={chartBuckets.hitRate} suffix="% CACHE HIT" />
                     </div>
                   </div>
@@ -4670,12 +4666,9 @@ contextLimit: p.context_limit || 0,
                 {/* Per-Endpoint Cache Hit Rate Dials */}
                 <div className="sec-head">
                   <h2 className="t-sec">Cache Hit Rate Dials by Endpoint</h2>
-                  <span className="t-mono">CACHE REPORT</span>
                 </div>
 
                 <div className="card" style={{ marginTop: 12 }}>
-                </div>
-
                 <div className="hairline-list">
                   {endpointCacheStats.map((ep) => {
                     const radius = 16;
@@ -4726,6 +4719,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     );
                   })}
+                </div>
                 </div>
 
                 {/* Selected Session Token Split (Animated when switching sessions) */}
