@@ -1776,6 +1776,11 @@ func ocellusInvocation(tool, command string) (label, rest string, ok bool) {
 var ocellusActions = map[string]bool{
 	"open": true, "snapshot": true, "text": true, "html": true, "click": true,
 	"type": true, "eval": true, "shot": true, "viewport": true,
+	"upload": true, "verify": true, "flow": true, "batch": true,
+	"download": true, "reload": true, "back": true, "forward": true,
+	"scroll": true, "hover": true, "select": true, "press": true,
+	"wait": true, "extract": true, "clickat": true, "locate": true,
+	"frame": true, "auth": true, "login": true,
 	"status": true, "close": true, "version": true,
 }
 

@@ -184,4 +184,14 @@ func TestOcellusCallsRenderTheirInvocation(t *testing.T) {
 	if got, want := formatToolActivity(bare.tools), "<b>ocellus close</b>"; got != want {
 		t.Fatalf("bare ocellus = %q, want %q", got, want)
 	}
+	uploader := &runRenderer{messageID: 1}
+	uploader.tool("call-5", "🔄 "+toolNameToken("bash")+toolDisplayName("bash")+" · ocellus upload #8 doc.txt --submit @9")
+	if got, want := formatToolActivity(uploader.tools), "<b>ocellus upload</b> #8 doc.txt --submit @9"; got != want {
+		t.Fatalf("ocellus upload = %q, want %q", got, want)
+	}
+	flow := &runRenderer{messageID: 1}
+	flow.tool("call-6", "🔄 "+toolNameToken("bash")+toolDisplayName("bash")+" · ocellus flow \"open ; snapshot\"")
+	if got, want := formatToolActivity(flow.tools), "<b>ocellus flow</b> \"open ; snapshot\""; got != want {
+		t.Fatalf("ocellus flow = %q, want %q", got, want)
+	}
 }

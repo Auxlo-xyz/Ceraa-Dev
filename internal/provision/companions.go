@@ -36,7 +36,7 @@ import (
 // property. The digests are the published SHA256SUMS of each dist branch,
 // pinned here so a swapped or truncated asset is caught before it is run.
 const (
-	ocellusVersion = "0.1.4"
+	ocellusVersion = "0.2.0"
 	anomisVersion  = "0.1.2"
 
 	companionBudget   = 90 * time.Second
@@ -61,8 +61,8 @@ var companions = []companion{
 		version:     ocellusVersion,
 		repo:        "https://gitlab.com/emperormk01/ocellus",
 		asset:       "ocellus-" + ocellusVersion + "-linux-amd64",
-		wantSHA256:  "bcf99361c6d1a91302fe45b9bba080cd6dc1dda0feaadc12931482034aadfab6",
-		wantSize:    11219572,
+		wantSHA256:  "1879349ecd050682639f4c10aa4923dcc66e7cd8ae95dbc4f854701cd88b93eb",
+		wantSize:    971496,
 		versionNeed: "ocellus " + ocellusVersion,
 	},
 	{
