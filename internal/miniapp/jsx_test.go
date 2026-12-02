@@ -416,6 +416,44 @@ func TestWhiteModeGetsItsOwnAurora(t *testing.T) {
 	if !strings.Contains(lightSVG, `fill="#FFFFFF"`) {
 		t.Error("the light aurora lost its white base")
 	}
+	// The white aurora is Trey's mira_bg_v2_white verbatim. Any watering
+	// down of his palette is a regression, so pin the exact stops.
+	for _, want := range []string{
+		`stop-color="#0062FF"`, `stop-color="#046CFF"`, `stop-color="#128AFF"`,
+		`stop-color="#1E9CFF"`, `stop-color="#22BCFF"`, `stop-color="#22CFFF"`,
+		`stop-color="#5FDEFF"`, `stop-color="#9CF1FF"`, `stop-color="#CBF8FF"`,
+		`stop-color="#EAFCFF"`, `stop-color="#FAFEFF"`,
+		`<stop offset="0"    stop-color="#22DBFF" stop-opacity="1"/>`,
+		`<stop offset="0.35" stop-color="#1FA8FF" stop-opacity="0.8"/>`,
+		`<stop offset="0" stop-color="#2A9CFF" stop-opacity="0.7"/>`,
+		`<stop offset="0"   stop-color="#22DBFF" stop-opacity="0.6"/>`,
+		`<stop offset="0"   stop-color="#22C8FF" stop-opacity="0.3"/>`,
+		`<rect width="720" height="1612" fill="#FFFFFF"/>`,
+		`<rect width="720" height="1150" fill="url(#bgVW)"/>`,
+		`id="bgVW"`, `id="bgGlowW"`, `id="bgTopW"`, `id="bgCyanW"`,
+		`id="bgSkyW"`, `id="bgAquaW"`,
+	} {
+		if !strings.Contains(lightSVG, want) {
+			t.Errorf("Trey's white aurora lost %q", want)
+		}
+	}
+	// The old watered-down pastel palette must stay gone.
+	for _, banned := range []string{"#5FC8FF", "#D6F4FF", "#35C8FF", "#3FD2FF", "#45B5FF", "#4CC2FF"} {
+		if strings.Contains(lightSVG, banned) {
+			t.Errorf("the light aurora carries the old pastel token %q", banned)
+		}
+	}
+	// svg url(#id) is document-wide: the white svg must reference only its
+	// W-suffixed ids so the dark svg's same-named gradients cannot paint it.
+	if strings.Contains(lightSVG, `url(#bgV)`) || strings.Contains(lightSVG, `url(#bgGlow)`) ||
+		strings.Contains(lightSVG, `url(#bgTop)`) || strings.Contains(lightSVG, `url(#bgCyan)`) ||
+		strings.Contains(lightSVG, `url(#bgSky)`) || strings.Contains(lightSVG, `url(#bgAqua)`) {
+		t.Error("the light aurora references the dark svg's gradient ids")
+	}
+	darkSVG := markup[strings.Index(markup, `class="dark-bg"`):strings.Index(markup, `class="light-bg"`)]
+	if !strings.Contains(darkSVG, `id="bgV"`) {
+		t.Error("the dark aurora's own gradient ids changed")
+	}
 }
 
 // The context window is deliberately left unset in config so the runner asks the
