@@ -54,6 +54,12 @@ func controlFixture(t *testing.T) *Server {
 	cfg.Stats = func() (map[string]any, error) {
 		return map[string]any{"totals": map[string]any{"runs": 3}}, nil
 	}
+	cfg.Activity = func() (map[string]any, error) {
+		return map[string]any{
+			"git":  true,
+			"days": []map[string]any{{"date": "2026-12-02", "commits": 2, "added": 10, "removed": 1}},
+		}, nil
+	}
 	cfg.Files = func(rel string) ([]FileEntry, error) {
 		return []FileEntry{{Name: "a.txt", Size: 3}}, nil
 	}
@@ -100,6 +106,7 @@ func TestControlReadsEverySurface(t *testing.T) {
 		"/api/tools":     "inventory",
 		"/api/schedules": "jobs",
 		"/api/stats":     "stats",
+		"/api/activity":  "activity",
 		"/api/files":     "files",
 		"/api/status":    "status",
 		"/api/catalog":   "catalog",
@@ -162,7 +169,7 @@ func TestControlWithoutWiringReportsItself(t *testing.T) {
 	initData := initDataFor(t, testToken, testUser, 0)
 	for _, target := range []string{
 		"/api/meta", "/api/providers", "/api/runparams", "/api/tools",
-		"/api/schedules", "/api/stats",
+		"/api/schedules", "/api/stats", "/api/activity",
 		"/api/files", "/api/status", "/api/subscriptions", "/api/catalog",
 		"/api/snapshots", "/api/todos",
 	} {

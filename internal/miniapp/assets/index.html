@@ -792,6 +792,42 @@
     .board-tools {
       grid-template-columns: minmax(0, 1fr) 390px;
     }
+
+    /* Activity board: heatmap cells step the azure accent five ways, the
+       legend reads the same steps, and the day rows stay card-quiet. */
+    .heat-grid {
+      display: grid;
+      grid-auto-flow: column;
+      grid-template-rows: repeat(7, 13px);
+      gap: 3px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+    .heat-cell {
+      flex: none;
+      width: 13px;
+      height: 13px;
+      border-radius: 3px;
+      background: rgba(127, 127, 127, 0.25);
+      cursor: pointer;
+    }
+    .heat-cell.sel { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .heat-l1 { background: rgba(42, 166, 242, 0.25); }
+    .heat-l2 { background: rgba(42, 166, 242, 0.45); }
+    .heat-l3 { background: rgba(42, 166, 242, 0.68); }
+    .heat-l4 { background: var(--accent); }
+    .heat-legend { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }
+    .heat-legend .heat-cell { cursor: default; width: 11px; height: 11px; }
+    .split-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(127, 127, 127, 0.18);
+    }
+    .split-row:last-child { border-bottom: none; }
+    .split-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+    .split-count { margin-left: auto; font-variant-numeric: tabular-nums; }
       flex: 1;
     }
 
@@ -2367,6 +2403,15 @@
               <path d="M6 19.5v-1.2A3.8 3.8 0 0 1 9.8 14.5h4.4a3.8 3.8 0 0 1 3.8 3.8v1.2" />
             </svg>
           )
+        },
+        {
+          id: "Activity",
+          label: "Activity & Usage",
+          icon: (
+            <svg {...s}>
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+            </svg>
+          )
         }
       ];
     }
@@ -2532,6 +2577,9 @@
       const [forbiddenSourceTreePrefix, setForbiddenSourceTreePrefix] = useState("/workspace/development/ceraa");
       const [toolInventory, setToolInventory] = useState([]);
       const [snapshots, setSnapshots] = useState([]);
+      const [activity, setActivity] = useState(null);
+      const [activityLoaded, setActivityLoaded] = useState(false);
+      const [activityDay, setActivityDay] = useState(null);
       const [inspect, setInspect] = useState({});
       const [chartPoints, setChartPoints] = useState([]);
       // No web chat. There was a prompt composer, an event poller and permission
@@ -2802,6 +2850,28 @@
       // Six sessions per page; the page clamps itself when the list shrinks
       // (a delete on the last page) instead of rendering an empty page.
       const [sessionPage, setSessionPage] = useState(0);
+
+      // The activity board splits main chats from subagent sessions on the
+      // kind the store records, and totals tokens per priced model from the
+      // runs, so both cards read against one scale.
+      const activitySplit = useMemo(() => {
+        let main = 0, sub = 0;
+        sessions.forEach((s) => {
+          const n = (s.inputTok || 0) + (s.outputTok || 0) + (s.cacheReadTok || 0) + (s.cacheWriteTok || 0);
+          if (s.kind) sub += n; else main += n;
+        });
+        return { main, sub, total: main + sub };
+      }, [sessions]);
+
+      const activityModels = useMemo(() => {
+        const totals = {};
+        sessions.forEach((s) => {
+          Object.keys(s.models || {}).forEach((m) => {
+            totals[m] = (totals[m] || 0) + (s.models[m] || 0);
+          });
+        });
+        return Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 5);
+      }, [sessions]);
       const [renamingSessionId, setRenamingSessionId] = useState(null);
       const [renameValue, setRenameValue] = useState("");
       const [sessionInspectorTab, setSessionInspectorTab] = useState("todos");
@@ -3080,9 +3150,61 @@ contextLimit: p.context_limit || 0,
           runs: x.runs || 0, toolCalls: x.tool_calls || 0, errors: x.errors || 0,
           inputTok: x.input_tokens || 0, outputTok: x.output_tokens || 0,
           cacheReadTok: x.cache_read_tokens || 0, cacheWriteTok: x.cache_write_tokens || 0,
-          spend: x.spend_usd || 0, pricingUsable: !x.has_estimate
+          spend: x.spend_usd || 0, pricingUsable: !x.has_estimate,
+          kind: x.kind || "", models: x.models || {}
         };
       }
+
+      function fmtInt(n) {
+        return (n || 0).toLocaleString("en-US");
+      }
+
+      // Eighteen Monday-aligned week columns of seven cells, keyed by local
+      // date so the grid agrees with the git log's short dates on the box.
+      function activityWeeks(data) {
+        const byDay = {};
+        ((data && data.days) || []).forEach((d) => { byDay[d.date] = d; });
+        const end = new Date(); end.setHours(0, 0, 0, 0);
+        const start = new Date(end);
+        start.setDate(start.getDate() - 125);
+        while (start.getDay() !== 1) start.setDate(start.getDate() - 1);
+        const pad = (n) => String(n).padStart(2, "0");
+        const today = end.getFullYear() + "-" + pad(end.getMonth() + 1) + "-" + pad(end.getDate());
+        const weeks = [];
+        for (let w = 0; w < 18; w++) {
+          const col = [];
+          for (let i = 0; i < 7; i++) {
+            const d = new Date(start);
+            d.setDate(start.getDate() + w * 7 + i);
+            const key = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+            const day = byDay[key] || {};
+            const n = day.commits || 0;
+            col.push({
+              date: key, commits: n,
+              added: day.added || 0, removed: day.removed || 0,
+              future: key > today,
+              level: n === 0 ? 0 : n < 3 ? 1 : n < 6 ? 2 : n < 10 ? 3 : 4
+            });
+          }
+          weeks.push(col);
+        }
+        return weeks;
+      }
+
+      async function loadActivity(force) {
+        if (activityLoaded && !force) return;
+        try {
+          const body = await Api.call("/api/activity");
+          setActivity((body && body.activity) || null);
+        } catch (err) {
+          setActivity(null);
+        }
+        setActivityLoaded(true);
+      }
+
+      useEffect(() => {
+        if (activeTab === "Activity") loadActivity();
+      }, [activeTab, activityLoaded]);
 
       async function refreshStats() {
         const body = await Api.call("/api/stats");
@@ -5660,6 +5782,177 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
+                  </div>
+                </div>
+              </section>
+            </main>
+          )}
+
+          {activeTab === "Activity" && (
+            <main className="board" key="board-activity">
+              {apiError && (
+                <div className="notice-bar">
+                  <div className="t-body" style={{ color: "var(--fault)", fontWeight: 600 }}>{apiError}</div>
+                </div>
+              )}
+              {/* COLUMN 1: DAILY ACTIVITY — the mounted project's own git history */}
+              <section className="col col-left">
+                <div className="sec-head">
+                  <h2 className="t-sec">Daily Activity</h2>
+                </div>
+
+                <div className="card">
+                  {!activityLoaded ? (
+                    <div className="t-body">Loading…</div>
+                  ) : !activity ? (
+                    <div className="t-body">Activity feed unavailable on this surface.</div>
+                  ) : !activity.git ? (
+                    <div className="t-body">{(activity.root || "This project") + " has no local git history to read."}</div>
+                  ) : (
+                    <div style={{ padding: "4px 16px 14px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
+                        <span className="t-mono">LAST 18 WEEKS</span>
+                        <button className="action-link" onClick={() => loadActivity(true)}>Refresh</button>
+                      </div>
+                      <div className="heat-grid">
+                        {activityWeeks(activity).map((week, wi) =>
+                          week.map((cell, ci) => (
+                            <div
+                              key={wi + ":" + ci}
+                              className={"heat-cell heat-l" + cell.level + (activityDay === cell.date ? " sel" : "")}
+                              title={cell.date + ": " + cell.commits + " commit" + (cell.commits === 1 ? "" : "s") + ", +" + cell.added + " -" + cell.removed}
+                              onClick={cell.future ? undefined : () => setActivityDay(activityDay === cell.date ? null : cell.date)}
+                              style={cell.future ? { cursor: "default", opacity: 0.5 } : undefined}
+                            />
+                          ))
+                        )}
+                      </div>
+                      <div className="heat-legend" style={{ marginTop: 10 }}>
+                        <span className="t-body">Less</span>
+                        <div className="heat-cell" />
+                        <div className="heat-cell heat-l1" />
+                        <div className="heat-cell heat-l2" />
+                        <div className="heat-cell heat-l3" />
+                        <div className="heat-cell heat-l4" />
+                        <span className="t-body">More</span>
+                      </div>
+                      {activityDay ? (
+                        <div style={{ marginTop: 14 }}>
+                          <div className="t-mono" style={{ marginBottom: 6 }}>{activityDay}</div>
+                          {(activity.recent || []).filter((c) => c.date === activityDay).map((c) => (
+                            <div key={c.hash} className="split-row">
+                              <span className="card-desc" style={{ flex: 1, minWidth: 0 }}>{c.subject}</span>
+                              <span className="t-mono split-count">+{c.added} −{c.removed}</span>
+                            </div>
+                          ))}
+                          {!(activity.recent || []).some((c) => c.date === activityDay) && (
+                            <div className="t-body">No commits on this day.</div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="t-body" style={{ marginTop: 10, opacity: 0.7 }}>Click a day to filter</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* COLUMN 2: AGENT SPLIT + TOP MODELS — from the session store */}
+              <section className="col col-center">
+                <div className="sec-head">
+                  <h2 className="t-sec">Agent Split</h2>
+                </div>
+
+                <div className="card">
+                <div className="hero-band flush">
+                  <div>
+                    <div className="t-hero tnum">
+                      {fmtInt(activitySplit.total)}
+                      <span className="hero-unit">TOKENS</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t-body">across {sessions.length} session{sessions.length === 1 ? "" : "s"}</div>
+                  </div>
+                </div>
+                <div style={{ padding: "0 16px 14px" }}>
+                  <div className="split-row">
+                    <div className="split-dot" style={{ background: "var(--accent)" }} />
+                    <span className="t-body">Main agent</span>
+                    <span className="t-mono split-count">{fmtInt(activitySplit.main)}</span>
+                  </div>
+                  <div className="split-row">
+                    <div className="split-dot" style={{ background: "rgba(127, 127, 127, 0.6)" }} />
+                    <span className="t-body">Subagents</span>
+                    <span className="t-mono split-count">{fmtInt(activitySplit.sub)}</span>
+                  </div>
+                </div>
+                </div>
+
+                <div className="sec-head">
+                  <h2 className="t-sec">Top Models</h2>
+                </div>
+
+                <div className="card">
+                  <div style={{ padding: "4px 16px 12px" }}>
+                    {activityModels.length === 0 && (
+                      <div className="t-body">No priced runs recorded yet.</div>
+                    )}
+                    {activityModels.map(([name, tokens], i) => (
+                      <div key={name} className="split-row">
+                        <div className="split-dot" style={{ background: i === 0 ? "var(--accent)" : "rgba(127, 127, 127, 0.6)" }} />
+                        <span className="t-mono" style={{ fontSize: 13 }}>{name}</span>
+                        <span className="t-mono split-count">{fmtInt(tokens)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              {/* COLUMN 3: CODE CHURN + THE REPO THE BOARD READS */}
+              <section className="col col-right">
+                <div className="sec-head">
+                  <h2 className="t-sec">Code Churn</h2>
+                </div>
+
+                <div className="card">
+                <div className="hero-band flush">
+                  <div>
+                    <div className="t-hero tnum">
+                      {fmtInt((activity && activity.total && activity.total.added) || 0)}
+                      <span className="hero-unit">ADDED</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t-hero tnum">
+                      {fmtInt((activity && activity.total && activity.total.removed) || 0)}
+                      <span className="hero-unit">REMOVED</span>
+                    </div>
+                  </div>
+                </div>
+                <div style={{ padding: "0 16px 14px" }}>
+                  <div className="t-body">Lines across the last 18 weeks of local commits.</div>
+                </div>
+                </div>
+
+                <div className="sec-head">
+                  <h2 className="t-sec">Repository</h2>
+                </div>
+
+                <div className="card">
+                  <div style={{ padding: "4px 16px 12px" }}>
+                    <div className="split-row">
+                      <span className="t-body" style={{ flex: "none" }}>Root</span>
+                      <span className="t-mono" style={{ marginLeft: "auto", fontSize: 12, textAlign: "right", wordBreak: "break-all" }}>{(activity && activity.root) || "—"}</span>
+                    </div>
+                    <div className="split-row">
+                      <span className="t-body">Commits</span>
+                      <span className="t-mono split-count">{fmtInt((activity && activity.total && activity.total.commits) || 0)}</span>
+                    </div>
+                    <div className="split-row">
+                      <span className="t-body">Window</span>
+                      <span className="t-mono split-count">18 weeks</span>
+                    </div>
                   </div>
                 </div>
               </section>

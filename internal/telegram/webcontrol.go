@@ -2,12 +2,14 @@ package telegram
 
 import (
 	"bytes"
-	"errors"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,6 +75,7 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.AddSchedule = webAddSchedule
 	cfg.DeleteSchedule = webDeleteSchedule
 	cfg.Stats = webStats
+	cfg.Activity = webActivity
 	cfg.Files = webFiles
 	cfg.ReadFile = webReadFile
 	cfg.WriteFile = webWriteFile
@@ -897,6 +900,10 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 		"input_tokens": 0, "output_tokens": 0,
 		"cache_read_tokens": 0, "cache_write_tokens": 0,
 		"spend_usd": 0.0, "has_estimate": false, "updated_at": "",
+		// The activity board splits main chats from subagent sessions on
+		// this field and totals tokens per priced model from the runs.
+		"kind":   strings.TrimSpace(sess.Kind),
+		"models": map[string]int{},
 	}
 	add := func(key string, n int) {
 		summary[key] = summary[key].(int) + n
@@ -911,6 +918,13 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 		add("output_tokens", run.Usage.OutputTokens)
 		add("cache_read_tokens", run.Usage.CachedInputTokens)
 		add("cache_write_tokens", run.Usage.CacheWriteTokens)
+		if model := strings.TrimSpace(run.PricingModel); model != "" {
+			// Total tokens in the same unit the agent split uses, so the
+			// board's top models and its split read against one scale.
+			summary["models"].(map[string]int)[model] += run.Usage.InputTokens +
+				run.Usage.OutputTokens + run.Usage.CachedInputTokens +
+				run.Usage.CacheWriteTokens
+		}
 		if run.Cost.Known {
 			summary["spend_usd"] = summary["spend_usd"].(float64) + run.Cost.TotalUSD
 		} else {
@@ -962,6 +976,116 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 		}
 	}
 	return summary, runPoints
+}
+
+// webActivity feeds the dashboard's activity board from the mounted
+// project's own git history, never a remote username. One git invocation
+// per request reads the commit log over an eighteen-week window: per-day
+// commit counts and churn from --numstat, plus the recent commits the day
+// filter lists. The root is this surface's own project mount, falling back
+// to the workspace root, so the board describes the project the dashboard
+// is running against. A directory without git history is a quiet state the
+// page renders as an empty grid, not a fault bar; anything else surfaces as
+// the error it is.
+func webActivity() (map[string]any, error) {
+	root := configuredWorkspaceRoot()
+	defaultState.mu.RLock()
+	if current := strings.TrimSpace(defaultState.SessionProjects[miniapp.WebSessionID]); current != "" {
+		root = current
+	}
+	defaultState.mu.RUnlock()
+	out := map[string]any{
+		"root":   root,
+		"git":    false,
+		"days":   []map[string]any{},
+		"recent": []map[string]any{},
+		"total":  map[string]any{"commits": 0, "added": 0, "removed": 0},
+	}
+	cmd := exec.Command("git", "-C", root, "log",
+		"--since=18 weeks ago", "--date=short", "--no-renames",
+		"--pretty=format:%x1e%H%x1f%ad%x1f%aI%x1f%s", "--numstat")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := stderr.String()
+		if strings.Contains(msg, "not a git repository") ||
+			strings.Contains(msg, "does not have any commits yet") {
+			return out, nil
+		}
+		return nil, fmt.Errorf("git log failed: %s", strings.TrimSpace(msg))
+	}
+	dayList, recent, commits, added, removed := parseGitActivity(stdout.String())
+	out["git"] = true
+	out["days"] = dayList
+	out["recent"] = recent
+	out["total"] = map[string]any{"commits": commits, "added": added, "removed": removed}
+	return out, nil
+}
+
+// parseGitActivity folds one git log's records (separated by \x1e, each
+// headed %H\x1f%ad\x1f%aI\x1f%s and followed by --numstat lines) into the
+// per-day and window totals the activity board renders. A malformed record
+// is skipped, never guessed into a day.
+func parseGitActivity(log string) ([]map[string]any, []map[string]any, int, int, int) {
+	type dayCount struct{ commits, added, removed int }
+	days := map[string]*dayCount{}
+	recent := []map[string]any{}
+	commits, added, removed := 0, 0, 0
+	for _, record := range strings.Split(log, "\x1e") {
+		record = strings.TrimPrefix(record, "\n")
+		if strings.TrimSpace(record) == "" {
+			continue
+		}
+		lines := strings.Split(record, "\n")
+		head := strings.SplitN(lines[0], "\x1f", 4)
+		if len(head) != 4 {
+			continue
+		}
+		day, subject := head[1], head[3]
+		files, cAdded, cRemoved := 0, 0, 0
+		for _, line := range lines[1:] {
+			parts := strings.Split(line, "\t")
+			if len(parts) < 3 {
+				continue
+			}
+			files++
+			if n, err := strconv.Atoi(parts[0]); err == nil {
+				cAdded += n
+			}
+			if n, err := strconv.Atoi(parts[1]); err == nil {
+				cRemoved += n
+			}
+		}
+		d := days[day]
+		if d == nil {
+			d = &dayCount{}
+			days[day] = d
+		}
+		d.commits++
+		d.added += cAdded
+		d.removed += cRemoved
+		commits++
+		added += cAdded
+		removed += cRemoved
+		if len(recent) < 400 {
+			recent = append(recent, map[string]any{
+				"hash": head[0][:min(8, len(head[0]))], "date": day,
+				"subject": subject, "added": cAdded, "removed": cRemoved,
+				"files": files, "at": head[2],
+			})
+		}
+	}
+	dayList := []map[string]any{}
+	for day, d := range days {
+		dayList = append(dayList, map[string]any{
+			"date": day, "commits": d.commits, "added": d.added, "removed": d.removed,
+		})
+	}
+	sort.Slice(dayList, func(i, j int) bool {
+		return dayList[i]["date"].(string) < dayList[j]["date"].(string)
+	})
+	return dayList, recent, commits, added, removed
 }
 
 // webSnapshots lists recent file snapshots, newest first. They are
@@ -1357,6 +1481,7 @@ func webSetProject(root string) error {
 	defaultState.mu.Unlock()
 	return defaultState.save()
 }
+
 // webSuggest predicts the next few lines at the dashboard editor's caret. It
 // runs one streaming call against the active provider: the same provider and
 // key the runs use, loaded fresh per request so a provider switched

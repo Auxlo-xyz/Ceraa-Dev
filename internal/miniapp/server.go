@@ -164,7 +164,13 @@ type Config struct {
 	AddSchedule       func(job map[string]any) (string, error)
 	DeleteSchedule    func(id string) error
 	Stats             func() (map[string]any, error)
-	Files             func(rel string) ([]FileEntry, error)
+	// Activity feeds the dashboard's activity board from the mounted
+	// project's own git history: per-day commits and churn, plus the recent
+	// commits the day filter lists. The wiring owns the git root, so the
+	// page server never runs git itself. Nil answers 503 like the other
+	// injected concerns.
+	Activity func() (map[string]any, error)
+	Files    func(rel string) ([]FileEntry, error)
 	// ReadFile returns one file's text for the dashboard editor. The wiring
 	// layer owns the roots and the size cap; a nil function answers 503 like
 	// the other injected concerns, so a build without the wiring says so.
@@ -172,13 +178,13 @@ type Config struct {
 	// WriteFile stores one file's text under the same roots ReadFile reads.
 	// It is the dashboard's only route into the workspace, and the wiring
 	// applies the same confinement the file browser lists under.
-	WriteFile     func(rel string, content string) error
+	WriteFile func(rel string, content string) error
 	// Suggest predicts the next few lines at the editor's caret. It receives
 	// the file's path, the text before the caret and the text after it, and
 	// returns the code to insert. The model call lives with the wiring, so
 	// the page server never reaches a provider. Nil answers 503 like the
 	// other injected concerns.
-	Suggest func(path, before, after string) (string, error)
+	Suggest       func(path, before, after string) (string, error)
 	Status        func() (map[string]any, error)
 	Snapshots     func() ([]SnapshotEntry, error)
 	Todos         func(sessionID string) ([]TodoEntry, error)
@@ -279,6 +285,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/schedules", s.handleAddSchedule)
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleDeleteSchedule)
 	mux.HandleFunc("GET /api/stats", s.handleStats)
+	mux.HandleFunc("GET /api/activity", s.handleActivity)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
 	mux.HandleFunc("GET /api/files/read", s.handleFileRead)
 	mux.HandleFunc("POST /api/files/write", s.handleFileWrite)
