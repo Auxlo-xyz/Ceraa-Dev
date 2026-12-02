@@ -4866,7 +4866,8 @@ contextLimit: p.context_limit || 0,
                   <h2 className="t-sec">Context</h2>
                 </div>
 
-                <div className="hero-band">
+                <div className="card">
+                  <div className="hero-band flush">
                   <div>
                     <div className="t-hero tnum">
                       <AnimatedNumber
@@ -4883,7 +4884,8 @@ contextLimit: p.context_limit || 0,
                     </button>
                     <div className="t-body" style={{ marginTop: 6 }}>{lastCompactionStatus}</div>
                   </div>
-                </div>
+                  </div>
+</div>
 
               </section>
 
@@ -4891,26 +4893,21 @@ contextLimit: p.context_limit || 0,
               <section className="col col-right">
                 <div className="sec-head">
                   <h2 className="t-sec">Saved Skills</h2>
-                  <span className="t-mono">READ FROM DISK</span>
                 </div>
 
-                <div className="hero-band">
+                <div className="card">
+                  <div className="hero-band flush">
                   <div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={skills.length} padStart={2} />
                       <span className="hero-unit">SAVED</span>
                     </div>
                   </div>
-                  <div>
-                    <div className="t-body">One folder per skill under /workspace/ceraa/skills</div>
                   </div>
-                </div>
+</div>
 
                 <div className="card-list">
-                  {skills.length === 0 ? (
-                    <div className="t-body">No skills saved yet. Skills are folders with a SKILL.md inside.</div>
-                  ) : null}
-                  {skills.map((sk) => (
+                                    {skills.map((sk) => (
                     <div key={sk.name} className="card">
                       <div className="card-top">
                         <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -5618,13 +5615,10 @@ contextLimit: p.context_limit || 0,
 
                 <div className="sec-head">
                   <h2 className="t-sec">Stored Secrets (SecretsMenu)</h2>
-                  <span className="t-mono">NO VALUE IN DOM</span>
-                </div>
-                <div className="t-body" style={{ marginBottom: 12 }}>
-                  Values are encrypted at rest and wiped from the input buffer on save. Reserved prefixes are blocked by <code>IsInternal</code> on the server; the page mirrors the same list for early feedback.
                 </div>
 
-                <div className="hairline-list">
+                <div className="card">
+                  <div className="hairline-list">
                   {secrets.map((sec) => (
                     <div key={sec.name} className="h-row">
                       <div className="h-left">
@@ -5666,6 +5660,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
+                  </div>
                 </div>
               </section>
             </main>
