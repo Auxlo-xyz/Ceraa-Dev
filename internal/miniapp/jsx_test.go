@@ -568,19 +568,22 @@ func TestStatusCopyIsLean(t *testing.T) {
 	}
 	markup := string(page)
 	// The corrections pass of Dec 2: no QUEUE counter beside Live Runs, no
-	// CACHE REPORT tag, the polling row says just Long-polling, the tunnel
-	// row says just TUNNEL UP.
+	// CACHE REPORT tag, no polling label at all on the Status row, and the
+	// tunnel row says just TUNNEL UP.
 	if strings.Contains(markup, "CACHE REPORT") {
 		t.Error("CACHE REPORT tag survived")
 	}
 	if strings.Contains(markup, `>QUEUE `) {
 		t.Error("the QUEUE counter survived")
 	}
-	if strings.Contains(markup, "Long-polling (OK)") {
-		t.Error(`the polling row still reads "Long-polling (OK)"`)
+	if strings.Contains(markup, "Long-polling") {
+		t.Error("the polling label survived")
 	}
-	if !strings.Contains(markup, `"Long-polling"`) {
-		t.Error(`the polling row lost its "Long-polling" label`)
+	if strings.Contains(markup, "pollingState") {
+		t.Error("the dead pollingState state survived")
+	}
+	if strings.Contains(markup, "Connecting…") {
+		t.Error("the dead Connecting… state survived")
 	}
 	if strings.Contains(markup, "TLS TUNNEL UP") {
 		t.Error(`the tunnel row still reads "TLS TUNNEL UP"`)
@@ -590,6 +593,18 @@ func TestStatusCopyIsLean(t *testing.T) {
 	}
 	if strings.Contains(markup, "promptQueueDepth") {
 		t.Error("the dead promptQueueDepth state survived")
+	}
+	// White mode: layout cards lighten to #F6F6F6 and the Dashboard wordmark
+	// renders white on the aurora; dark mode keeps its own ink.
+	css := pageCSS(t, page)
+	if got := cssValue(cssRule(t, css, "card"), "background"); got != "#F6F6F6" {
+		t.Errorf(".card background = %q, want #F6F6F6", got)
+	}
+	if got := cssValue(cssSelector(t, css, ".brand-title .brand-sans"), "color"); got != "#FFFFFF" {
+		t.Errorf(".brand-sans color = %q, want #FFFFFF", got)
+	}
+	if got := cssValue(cssSelector(t, css, "html.dark .brand-title .brand-sans"), "color"); got != "var(--ink)" {
+		t.Errorf("dark .brand-sans color = %q, want var(--ink)", got)
 	}
 	// The endpoint dials and the Todos/Snapshots/Run History inspector each
 	// sit inside their own layout card instead of floating on the aurora.
