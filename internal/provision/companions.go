@@ -325,7 +325,28 @@ func ensureLibrary(c companion) (bool, string) {
 	st := companionStates[c.name]
 	st.once.Do(func() {
 		url := c.repo + "/-/raw/dist-v" + c.version + "/" + c.asset
-		if err := downloadCompanion(url, path, c, 0o644); err != nil {
+		err := downloadCompanion(url, path, c, 0o644)
+		if err != nil {
+			// The pinned URL is one file on one branch, and a missing branch
+			// is a boot-killing outage, not an inconvenience: the Dec 1 2026
+			// aux mirror rebuild dropped the pinned dist branch, every fresh
+			// boot fetched a GitLab error page instead of the library, and
+			// ceraa could not open its session database. The dist branch the
+			// running binary itself came from carries the library this exact
+			// binary was linked against, so that URL is the fallback. It
+			// cannot carry the pinned digest (it is the branch's own copy),
+			// so it is checked the way a file is checked before anything can
+			// load it: it must be a real ELF object, not an error page.
+			if ref := binaryDistRef(); ref != "" && ref != "dist-v"+c.version {
+				fallback := c.repo + "/-/raw/" + ref + "/" + c.asset
+				if ferr := downloadLibraryFallback(fallback, path); ferr != nil {
+					st.note = fmt.Sprintf("could not provision %s (%v; fallback %v)", c.name, err, ferr)
+					return
+				}
+				st.note = fmt.Sprintf("provisioned %s from the %s fallback (pinned URL unavailable)", c.onDiskName(), ref)
+				st.ok = true
+				return
+			}
 			// Not fatal: ReportCompanions carries the reason, and ceraa
 			// without the library fails at its own open with the same story.
 			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
@@ -340,6 +361,60 @@ func ensureLibrary(c companion) (bool, string) {
 		st.ok = true
 	})
 	return st.ok, st.note
+}
+
+// binaryDistRef names the dist branch the running binary came from, when the
+// environment carries it (Railway deployments set CERAA_BIN_URL; bare
+// installs do not need it, because install.sh lands the library beside the
+// binary in the first place). The URL's shape is
+// <repo>/-/raw/<ref>/<asset>, and only the ref is wanted here.
+func binaryDistRef() string {
+	url := os.Getenv("CERAA_BIN_URL")
+	i := strings.Index(url, "/-/raw/")
+	if i < 0 {
+		return ""
+	}
+	rest := url[i+len("/-/raw/"):]
+	if j := strings.Index(rest, "/"); j > 0 {
+		return rest[:j]
+	}
+	return ""
+}
+
+// downloadLibraryFallback fetches the library from a non-pinned URL and lands
+// it with the same atomic rename as the pinned path. It refuses anything that
+// is not an ELF object of plausible size, so a GitLab error page, an empty
+// response or an HTML stub can never end up where dlopen looks.
+func downloadLibraryFallback(url, target string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fallback fetch got HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCompanionBytes))
+	if err != nil {
+		return err
+	}
+	if len(body) < 1024 {
+		return fmt.Errorf("fallback asset is only %d bytes", len(body))
+	}
+	if string(body[:4]) != "\x7fELF" {
+		return fmt.Errorf("fallback asset is not an ELF object (starts %q)", body[:4])
+	}
+	tmp := target + ".download"
+	if err := os.WriteFile(tmp, body, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
 }
 
 // onDiskName is the file name on disk: the companion's own name unless it
