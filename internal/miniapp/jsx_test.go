@@ -628,7 +628,8 @@ func TestStatusCopyIsLean(t *testing.T) {
 		t.Error(".filter-item still carries the mono font")
 	}
 	// The Token Spend card: no INCLUDES EST. tag, the USD and cache hit read
-	// centered and big, and the cache-hit line is white.
+	// centered and big, and the cache-hit line follows the ink (white on the
+	// dark skin, black on the light one).
 	if strings.Contains(markup, "INCLUDES EST.") {
 		t.Error("the INCLUDES EST. tag survived")
 	}
@@ -645,8 +646,8 @@ func TestStatusCopyIsLean(t *testing.T) {
 	if !strings.Contains(markup, `<div className="hero-band" style={{ justifyContent: "center" }}>`) {
 		t.Error("the spend band is not centered")
 	}
-	if !strings.Contains(markup, `{ marginTop: 8, color: "#FFFFFF", fontSize: 15 }`) {
-		t.Error("the cache-hit line is not white")
+	if !strings.Contains(markup, `{ marginTop: 8, color: "var(--ink)", fontSize: 15 }`) {
+		t.Error("the cache-hit line no longer follows the ink")
 	}
 	if !strings.Contains(markup, `color: "var(--accent)", fontSize: 32, fontWeight: 700`) {
 		t.Error("the USD readout is not enlarged")
