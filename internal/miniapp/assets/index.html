@@ -65,6 +65,12 @@
       pointer-events: none;
     }
     .app-bg svg { width: 100%; height: 100%; display: block; }
+    /* White mode gets its own aurora: same drift, same breathing, an airy
+       palette that keeps the light cards and dark ink readable. The dark svg
+       is for dark mode only. */
+    .app-bg svg.dark-bg { display: none; }
+    html.dark .app-bg svg.dark-bg { display: block; }
+    html.dark .app-bg svg.light-bg { display: none; }
     #root { position: relative; z-index: 1; }
 
     button, input, select {
@@ -354,8 +360,6 @@
       align-items: baseline;
       justify-content: space-between;
       gap: 12px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid var(--rule);
       margin-bottom: 12px;
     }
     .pick-title {
@@ -788,7 +792,6 @@
       grid-template-columns: minmax(0, 1fr) 390px;
     }
       flex: 1;
-      border-bottom: 1px solid var(--rule);
     }
 
     @media (max-width: 1220px) {
@@ -797,14 +800,10 @@
       }
       .col-left {
         padding-right: 28px !important;
-        border-right: 1px solid var(--rule);
-        border-bottom: 1px solid var(--rule);
       }
       .col-center {
         padding-left: 28px !important;
         padding-right: 0 !important;
-        border-right: none !important;
-        border-bottom: 1px solid var(--rule);
       }
       .col-right {
         grid-column: 1 / -1;
@@ -818,11 +817,6 @@
       }
       .col, .col-left, .col-center, .col-right {
         padding: 28px 0 !important;
-        border-right: none !important;
-        border-bottom: 1px solid var(--rule);
-      }
-      .col:last-child {
-        border-bottom: none;
       }
     }
 
@@ -834,12 +828,10 @@
     }
     .col-left {
       padding-right: 38px;
-      border-right: 1px solid var(--rule);
     }
     .col-center {
       padding-left: 42px;
       padding-right: 42px;
-      border-right: 1px solid var(--rule);
     }
     .col-right {
       padding-left: 38px;
@@ -851,19 +843,16 @@
       align-items: flex-end;
       justify-content: space-between;
       padding-bottom: 26px;
-      border-bottom: 1px solid var(--rule);
       min-height: 112px;
       gap: 16px;
       flex-wrap: wrap;
     }
-    /* The rule belongs to a band that separates a header from a body below it.
-       On the four cards that open a tab it separated nothing: the band holds the
-       whole card, so the line ran across the card with content on only one side
-       of it and read as a stray rule. The card's own border already closes the
-       shape. So the band drops the rule, and the padding that existed to clear
-       it goes with it rather than leaving a gap where the line used to be. */
+    /* No band draws a rule any more: every band's stat row is closed by the
+       card's own border, or by nothing at all when it sits bare in a column.
+       A band holding the whole card hugs that bottom edge, so the flush variant
+       only drops the base band's bottom padding rather than leaving a gap
+       under the stat row. */
     .hero-band.flush {
-      border-bottom: none;
       padding-bottom: 4px;
       min-height: 0;
     }
@@ -885,6 +874,9 @@
       margin-bottom: 12px;
       gap: 12px;
       flex-wrap: wrap;
+    }
+    .col > .sec-head:first-child {
+      margin-top: 0;
     }
     .sec-head:first-of-type {
       margin-top: 26px;
@@ -943,30 +935,13 @@
     .hairline-list {
       display: flex;
       flex-direction: column;
-      border-top: 1px solid var(--rule);
     }
-    /* A list outside a card. The dividers here separate rows *within* something,
-       and a list with no card around it has nothing to divide: its top rule read
-       as the bottom edge of the header card above it and its last row's rule read
-       as the top edge of the card below, so one stray element drew a line at both
-       ends of a gap.
-       Matched to the background rather than removed, because a dropped border
-       shifts everything above it by a pixel and these two lines are the only
-       thing separating those surfaces. */
-    .hairline-list.bare {
-      border-top-color: var(--ground);
-    }
-    .hairline-list.bare > .h-row:last-child {
-      border-bottom-color: var(--ground);
-    }
-
     .h-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       min-height: 54px;
       padding: 13px 8px;
-      border-bottom: 1px solid var(--rule);
       gap: 14px;
       transition: background 0.14s ease;
     }
@@ -1015,8 +990,6 @@
       border-bottom: none;
     }
     .card .telem-grid {
-      border-top: none;
-      border-bottom: none;
       margin-top: 12px;
     }
     .card-top {
@@ -1208,7 +1181,6 @@
       align-items: center;
       justify-content: space-between;
       padding: 14px 0;
-      border-bottom: 1px solid var(--rule);
       gap: 12px;
       flex-wrap: wrap;
     }
@@ -1334,7 +1306,6 @@
       display: flex;
       gap: 8px;
       padding: 14px 0;
-      border-bottom: 1px solid var(--rule);
       align-items: center;
       flex-wrap: wrap;
     }
@@ -1357,8 +1328,6 @@
     .telem-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      border-top: 1px solid var(--rule);
-      border-bottom: 1px solid var(--rule);
       margin-top: 18px;
     }
     .telem-cell {
@@ -1367,15 +1336,11 @@
     }
     .telem-cell:nth-child(odd) {
       padding-right: 16px;
-      border-right: 1px solid var(--rule);
     }
     .telem-cell:nth-child(even) {
       padding-left: 16px;
     }
-    .telem-cell:nth-child(1),
-    .telem-cell:nth-child(2) {
-      border-bottom: 1px solid var(--rule);
-    }
+
 
     /* Segmented Pill Selector for 3-way choices */
     .seg-group {
@@ -1476,8 +1441,6 @@
     /* Interactive Token Consumption Chart */
     .token-chart-card {
       padding: 16px 0 18px;
-      border-top: 1px solid var(--rule);
-      border-bottom: 1px solid var(--rule);
       margin-top: 14px;
     }
     .token-chart-header {
@@ -1598,7 +1561,7 @@
 </head>
 <body>
   <div class="app-bg" aria-hidden="true">
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1612" preserveAspectRatio="xMidYMid slice" xmlns:c2pa="http://c2pa.org/manifest">
+    <svg class="dark-bg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1612" preserveAspectRatio="xMidYMid slice" xmlns:c2pa="http://c2pa.org/manifest">
       <defs>
         <linearGradient id="bgV" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1150">
           <stop offset="0"    stop-color="#0062FF"/>
@@ -1667,6 +1630,74 @@
       <g>
         <animateTransform attributeName="transform" type="translate" values="0 0; -40 -18; 30 10; 0 0" dur="20s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.4; 0.75; 1"/>
         <rect x="-200" y="700" width="1120" height="700" fill="url(#bgAqua)"/>
+      </g>
+    </svg>
+    <svg class="light-bg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1612" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <linearGradient id="bgVL" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1150">
+          <stop offset="0"    stop-color="#5FC8FF"/>
+          <stop offset="0.14" stop-color="#7ED6FF"/>
+          <stop offset="0.28" stop-color="#A4E4FF"/>
+          <stop offset="0.40" stop-color="#C2EDFF"/>
+          <stop offset="0.50" stop-color="#D6F4FF"/>
+          <stop offset="0.60" stop-color="#E4F8FF"/>
+          <stop offset="0.70" stop-color="#EFFBFF"/>
+          <stop offset="0.80" stop-color="#F7FDFF"/>
+          <stop offset="1"    stop-color="#FFFFFF"/>
+        </linearGradient>
+        <radialGradient id="bgGlowL" gradientUnits="userSpaceOnUse" cx="360" cy="700" r="380" gradientTransform="translate(360 700) scale(1 0.62) translate(-360 -700)">
+          <animate attributeName="r" values="380;410;380" dur="9s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.5; 1"/>
+          <stop offset="0"    stop-color="#35C8FF" stop-opacity="0.45"/>
+          <stop offset="0.35" stop-color="#3FD2FF" stop-opacity="0.3"/>
+          <stop offset="0.7"  stop-color="#45B5FF" stop-opacity="0.14"/>
+          <stop offset="1"    stop-color="#5FC8FF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgTopL" gradientUnits="userSpaceOnUse" cx="360" cy="90" r="430">
+          <stop offset="0" stop-color="#4CC2FF" stop-opacity="0.5"/>
+          <stop offset="1" stop-color="#4CC2FF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgCyanL" gradientUnits="userSpaceOnUse" cx="40" cy="470" r="420">
+          <stop offset="0"   stop-color="#35D5FF" stop-opacity="0.38"/>
+          <stop offset="0.5" stop-color="#3FC9FF" stop-opacity="0.18"/>
+          <stop offset="1"   stop-color="#45B5FF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgSkyL" gradientUnits="userSpaceOnUse" cx="670" cy="330" r="300">
+          <stop offset="0" stop-color="#45B5FF" stop-opacity="0.42"/>
+          <stop offset="1" stop-color="#5FC8FF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgAquaL" gradientUnits="userSpaceOnUse" cx="360" cy="930" r="440" gradientTransform="translate(360 930) scale(1 0.45) translate(-360 -930)">
+          <stop offset="0"   stop-color="#38C0FF" stop-opacity="0.26"/>
+          <stop offset="0.5" stop-color="#45B5FF" stop-opacity="0.12"/>
+          <stop offset="1"   stop-color="#3E8FFF" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+
+      <rect width="720" height="1612" fill="#FFFFFF"/>
+      <rect width="720" height="1150" fill="url(#bgVL)"/>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; 60 18; -40 8; 0 0" dur="22s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.35; 0.7; 1"/>
+        <rect x="-200" y="-300" width="1120" height="900" fill="url(#bgTopL)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; 35 25; -10 -20; 0 0" dur="17s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.4; 0.75; 1"/>
+        <rect x="-300" y="100" width="720" height="760" fill="url(#bgCyanL)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; -30 30; 15 -15; 0 0" dur="19s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.35; 0.7; 1"/>
+        <rect x="300" y="0" width="700" height="700" fill="url(#bgSkyL)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; 28 -14; -26 10; 0 0" dur="14s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.33; 0.7; 1"/>
+        <rect x="-200" y="200" width="1120" height="1000" fill="url(#bgGlowL)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; -40 -18; 30 10; 0 0" dur="20s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.4; 0.75; 1"/>
+        <rect x="-200" y="700" width="1120" height="700" fill="url(#bgAquaL)"/>
       </g>
     </svg>
   </div>
@@ -4108,13 +4139,16 @@ contextLimit: p.context_limit || 0,
               )}
               {/* COLUMN 1: 9. STATUS AND CONTROL + QUICK RUN LEVERS */}
               <section className="col col-left">
+                <div className="sec-head">
+                  <h2 className="t-sec">MCP Plugins</h2>
+                </div>
+
                 <div className="card">
                 <div className="card-top">
                   <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" />
                     <path d="M12 12l8-4.5M12 12L4 7.5M12 12v9" />
                   </svg>
-                  <span className="card-title">MCP plugins</span>
                 </div>
                 <div className="card-desc">mcp companions serving this bot. Config entries come from plugins.yaml; auto installs are the model's own, sandboxed and digest-pinned.</div>
                 <div className="hairline-list">
@@ -4144,10 +4178,14 @@ contextLimit: p.context_limit || 0,
                   ))}
                 </div>
                 </div>
+                <div className="sec-head">
+                  <h2 className="t-sec">Live Runs</h2>
+                  <span className="t-mono">QUEUE {botStatus.promptQueueDepth}</span>
+                </div>
+
                 <div className="card">
                 <div className="hero-band flush">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>LIVE RUNS · QUEUE {botStatus.promptQueueDepth}</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={botStatus.runCount || 0} />
                       <span className="hero-unit">
@@ -4175,13 +4213,14 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 {/* Active Run & Bot Control Rows */}
-                <div className="card">
                 <div className="sec-head">
                   <h2 className="t-sec">Status</h2>
                   <span className="t-mono" style={{ color: botStatus.activeRun.active ? "var(--accent)" : "var(--ink-2)" }}>
                     {botStatus.pollingState}
                   </span>
                 </div>
+
+                <div className="card">
 
                 <div className="hairline-list">
                   <div className="h-row">
@@ -4248,10 +4287,11 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 {/* Reasoning Effort Rotary Dial */}
-                <div className="card">
                 <div className="sec-head">
                   <h2 className="t-sec">Reasoning Effort</h2>
                 </div>
+
+                <div className="card">
 
                 <div
                   style={{
@@ -4259,8 +4299,6 @@ contextLimit: p.context_limit || 0,
                     alignItems: "center",
                     justifyContent: "space-between",
                     padding: "16px 0",
-                    borderTop: "1px solid var(--rule)",
-                    borderBottom: "1px solid var(--rule)",
                     gap: 16
                   }}
                 >
@@ -4318,10 +4356,13 @@ contextLimit: p.context_limit || 0,
 
               {/* COLUMN 2: 5. SESSIONS LEDGER + SNAPSHOTS, TODOS & RUN HISTORY */}
               <section className="col col-center">
+                <div className="sec-head">
+                  <h2 className="t-sec">Active Sessions</h2>
+                </div>
+
                 <div className="card">
                 <div className="hero-band">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>ACTIVE SESSIONS</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={sessions.length} padStart={2} />
                       <span className="hero-unit">SESSIONS</span>
@@ -4494,7 +4535,7 @@ contextLimit: p.context_limit || 0,
                   <span className="t-mono">{activeSession.title}</span>
                 </div>
 
-                <div className="hairline-list" style={{ borderTop: "none" }}>
+                <div className="hairline-list">
                   {sessionInspectorTab === "todos" &&
                     activeSession.todos.map((td) => (
                     <div
@@ -4585,12 +4626,14 @@ contextLimit: p.context_limit || 0,
 
               {/* COLUMN 3: 8. STATS (Spend, Interactive Token Chart 1d/7d/30d/All, Cache Hit Dials) */}
               <section className="col col-right">
+                <div className="sec-head">
+                  <h2 className="t-sec">Token Spend</h2>
+                  <span className="t-mono">{totals.hasEstimate ? "INCLUDES EST." : "VERIFIED"}</span>
+                </div>
+
                 <div className="card">
                 <div className="hero-band">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>
-                      {tokenTimeframe.toUpperCase()} SPEND {totals.hasEstimate ? "(INCLUDES EST.)" : "(VERIFIED)"}
-                    </div>
                     <div className="t-mono tnum" style={{ color: "var(--accent)" }}>
                       <AnimatedNumber
                         value={chartBuckets.spend}
@@ -4621,14 +4664,15 @@ contextLimit: p.context_limit || 0,
                 />
 
                 {/* Per-Endpoint Cache Hit Rate Dials */}
-                <div className="card" style={{ marginTop: 12 }}>
                 <div className="sec-head">
                   <h2 className="t-sec">Cache Hit Rate Dials by Endpoint</h2>
                   <span className="t-mono">CACHE REPORT</span>
                 </div>
+
+                <div className="card" style={{ marginTop: 12 }}>
                 </div>
 
-                <div className="hairline-list bare">
+                <div className="hairline-list">
                   {endpointCacheStats.map((ep) => {
                     const radius = 16;
                     const circum = 2 * Math.PI * radius;
@@ -4681,11 +4725,12 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 {/* Selected Session Token Split (Animated when switching sessions) */}
-                <div className="card">
                 <div className="sec-head">
                   <h2 className="t-sec">Session Token Split</h2>
                   <span className="t-mono">{activeSession.title}</span>
                 </div>
+
+                <div className="card">
 
                 <div className="telem-grid">
                   <div className="telem-cell">
@@ -4729,10 +4774,13 @@ contextLimit: p.context_limit || 0,
             <main className="board" key="board-context">
               {/* COLUMN 1: WORKSPACE ROOT (ENV-PINNED) + PROJECT ROOTS + FILE BROWSER */}
               <section className="col col-left">
+                <div className="sec-head">
+                  <h2 className="t-sec">Mounted Project Roots</h2>
+                </div>
+
                 <div className="card">
                 <div className="hero-band flush">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>MOUNTED PROJECT ROOTS</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={projectRoots.length} padStart={2} />
                       <span className="hero-unit">ROOTS</span>
@@ -4881,9 +4929,12 @@ contextLimit: p.context_limit || 0,
 
               {/* COLUMN 2: 6. COMPACTION */}
               <section className="col col-center">
+                <div className="sec-head">
+                  <h2 className="t-sec">Context</h2>
+                </div>
+
                 <div className="hero-band">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>CONTEXT</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber
                         value={(runParams.contextLimitEffective || runParams.contextLimit) / 1000}
@@ -4905,9 +4956,13 @@ contextLimit: p.context_limit || 0,
 
               {/* COLUMN 3: 7. SAVED SKILLS */}
               <section className="col col-right">
+                <div className="sec-head">
+                  <h2 className="t-sec">Saved Skills</h2>
+                  <span className="t-mono">READ FROM DISK</span>
+                </div>
+
                 <div className="hero-band">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>SAVED SKILLS</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={skills.length} padStart={2} />
                       <span className="hero-unit">SAVED</span>
@@ -4916,11 +4971,6 @@ contextLimit: p.context_limit || 0,
                   <div>
                     <div className="t-body">One folder per skill under /workspace/ceraa/skills</div>
                   </div>
-                </div>
-
-                <div className="sec-head">
-                  <h2 className="t-sec">Saved Skills</h2>
-                  <span className="t-mono">READ FROM DISK</span>
                 </div>
 
                 <div className="card-list">
@@ -5014,10 +5064,13 @@ contextLimit: p.context_limit || 0,
                   </div>
                 )}
                 </div>
+                <div className="sec-head">
+                  <h2 className="t-sec">Always-Allow List</h2>
+                </div>
+
                 <div className="card">
                 <div className="hero-band flush">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>ALWAYS-ALLOW LIST</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={alwaysAllow.length} padStart={2} />
                       <span className="hero-unit">/ {toolInventory.length}</span>
@@ -5062,9 +5115,13 @@ contextLimit: p.context_limit || 0,
 
               {/* COLUMN 3: 7. SCHEDULED JOBS LIST & DELETE */}
               <section className="col col-right">
+                <div className="sec-head">
+                  <h2 className="t-sec">Scheduled Jobs</h2>
+                  <span className="t-mono">CRON DISPATCHER</span>
+                </div>
+
                 <div className="hero-band">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>SCHEDULED CRON JOBS</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={scheduledJobs.length} padStart={2} />
                       <span className="hero-unit">ACTIVE</span>
@@ -5099,11 +5156,6 @@ contextLimit: p.context_limit || 0,
                     <button type="submit" className="btn-solid">Add</button>
                   </form>
                 )}
-
-                <div className="sec-head">
-                  <h2 className="t-sec">Scheduled Jobs</h2>
-                  <span className="t-mono">CRON DISPATCHER</span>
-                </div>
 
                 <div className="card-list">
                   {scheduledJobs.map((job) => (
@@ -5141,10 +5193,13 @@ contextLimit: p.context_limit || 0,
             <main className="board" key="board-agents">
               {/* COLUMN 1: 1. PROVIDER PROFILES, SUBSCRIPTION AUTH & MODEL CATALOG */}
               <section className="col col-left">
+                <div className="sec-head">
+                  <h2 className="t-sec">Provider Profiles</h2>
+                </div>
+
                 <div className="card">
                 <div className="hero-band flush">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>PROVIDER PROFILES</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={providerProfiles.length} padStart={2} />
                       <span className="hero-unit">PROFILES</span>
@@ -5350,7 +5405,7 @@ contextLimit: p.context_limit || 0,
                     ↻ Refresh now
                   </button>
                 </div>
-                <div className="hairline-list bare">
+                <div className="hairline-list">
                   <div className="h-row stack-mobile">
                     <div className="h-left">
                       <div>
@@ -5368,10 +5423,13 @@ contextLimit: p.context_limit || 0,
 
               {/* COLUMN 2: 2. GROUNDED RUN PARAMETERS */}
               <section className="col col-center">
+                <div className="sec-head">
+                  <h2 className="t-sec">Reasoning Effort Lever</h2>
+                </div>
+
                 <div className="card">
                 <div className="hero-band flush">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>REASONING EFFORT LEVER</div>
                     <div className="t-hero" style={{ textTransform: "uppercase" }}>
                       {runParams.reasoningEffort || "default"}
                     </div>
@@ -5387,7 +5445,7 @@ contextLimit: p.context_limit || 0,
                   <span className="t-mono">RUNTIME CONFIG</span>
                 </div>
 
-                <div className="hairline-list bare">
+                <div className="hairline-list">
                   {/* Reasoning Effort Selector */}
                   <div className="h-row">
                     <div className="h-left">
@@ -5558,10 +5616,13 @@ contextLimit: p.context_limit || 0,
 
               {/* COLUMN 3: 4. ENCRYPTED SECRETS STORE */}
               <section className="col col-right">
+                <div className="sec-head">
+                  <h2 className="t-sec">AES-256 Secret Store</h2>
+                </div>
+
                 <div className="card">
                 <div className="hero-band flush">
                   <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>AES-256 SECRET STORE</div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={secrets.length} padStart={2} />
                       <span className="hero-unit">KEYS</span>
