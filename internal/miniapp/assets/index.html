@@ -2596,7 +2596,7 @@
       };
 
       // =======================================================================
-      // 1. PROVIDER AND MODEL (ActiveProvider, profiles, subscriptions, catalog)
+      // 1. PROVIDER AND MODEL (ActiveProvider, profiles, subscriptions)
       // =======================================================================
       const [activeProviderId, setActiveProviderId] = useState("");
       const [providerProfiles, setProviderProfiles] = useState([]);
@@ -2631,12 +2631,6 @@
           ? activeProfile.name + " (" + activeProfile.model + ")"
           : activeProfile.name
         : "Not configured";
-
-      const [modelCatalog, setModelCatalog] = useState({
-        sourceUrl: "",
-        lastRefresh: "—",
-        refreshHours: 0
-      });
 
       // =======================================================================
       // 2. RUN PARAMETERS (Bound to Reasoning Effort + real Ceraa parameters)
@@ -3038,18 +3032,6 @@
         })));
       }
 
-      async function refreshCatalog() {
-        const body = await Api.call("/api/catalog");
-        const c = (body && body.catalog) || {};
-        setModelCatalog({
-          sourceUrl: c.source_url || "",
-          lastRefresh: c.models >= 0
-            ? Api.relTime(c.last_refresh) + " (" + c.models + " models indexed)"
-            : "—",
-          refreshHours: c.refresh_hours || 0
-        });
-      }
-
       async function refreshRunParams() {
         const body = await Api.call("/api/runparams");
         const p = (body && body.params) || {};
@@ -3400,7 +3382,7 @@ contextLimit: p.context_limit || 0,
         setApiError(null);
         const steps = [
           refreshMeta, refreshStatus, refreshProviders, refreshSubscriptions,
-          refreshCatalog, refreshRunParams, refreshSecrets, refreshProjects,
+          refreshRunParams, refreshSecrets, refreshProjects,
           refreshStats, refreshSkills, refreshSchedules, refreshPlugins,
           refreshSnapshots, loadChatSession
         ];
@@ -5374,45 +5356,6 @@ contextLimit: p.context_limit || 0,
                   ))}
                 </div>
 
-                {/* Model Catalog */}
-                <div className="sec-head">
-                  <h2 className="t-sec">Model Catalog</h2>
-                  <button
-                    type="button"
-                    className="action-link"
-                    onClick={async () => {
-                      try {
-                        const body = await Api.call("/api/catalog/refresh", "POST");
-                        const c = (body && body.catalog) || {};
-                        setModelCatalog({
-                          sourceUrl: c.source_url || "",
-                          lastRefresh: (c.models >= 0
-                            ? Api.relTime(c.last_refresh) + " (" + c.models + " models indexed)"
-                            : "—") + (c.refresh_error ? " · refresh failed, serving cache" : ""),
-                          refreshHours: c.refresh_hours || 0
-                        });
-                      } catch (err) {
-                        setApiError("Catalog refresh failed: " + (err.message || err));
-                      }
-                    }}
-                  >
-                    ↻ Refresh now
-                  </button>
-                </div>
-                <div className="hairline-list">
-                  <div className="h-row stack-mobile">
-                    <div className="h-left">
-                      <div>
-                        <div className="t-row">Catalog Source & Refresh Interval</div>
-                        <div className="t-body" style={{ wordBreak: "break-all" }}>{modelCatalog.sourceUrl}</div>
-                        <div className="t-mono" style={{ marginTop: 4 }}>{modelCatalog.lastRefresh}</div>
-                      </div>
-                    </div>
-                    <div className="h-right">
-                      <span className="t-mono tnum">Every {modelCatalog.refreshHours}h</span>
-                    </div>
-                  </div>
-                </div>
               </section>
 
               {/* COLUMN 2: 2. GROUNDED RUN PARAMETERS */}
