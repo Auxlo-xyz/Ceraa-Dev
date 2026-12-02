@@ -58,6 +58,15 @@
       -webkit-tap-highlight-color: transparent;
     }
 
+    .app-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+    }
+    .app-bg svg { width: 100%; height: 100%; display: block; }
+    #root { position: relative; z-index: 1; }
+
     button, input, select {
       font: inherit;
       color: inherit;
@@ -1564,6 +1573,7 @@
     html.dark .pick-row { background: #1B1B20; }
     html.dark .pick-row.is-active { background: #26262C; }
     html.dark .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.96); }
+    html.dark .app-bg svg [fill="#000000"] { fill: #000208; }
   </style>
 <script>
     (function () {
@@ -1586,6 +1596,79 @@
   </script>
 </head>
 <body>
+  <div class="app-bg" aria-hidden="true">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1612" preserveAspectRatio="xMidYMid slice" xmlns:c2pa="http://c2pa.org/manifest">
+      <defs>
+        <linearGradient id="bgV" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1150">
+          <stop offset="0"    stop-color="#0062FF"/>
+          <stop offset="0.14" stop-color="#046CFF"/>
+          <stop offset="0.28" stop-color="#128AFF"/>
+          <stop offset="0.40" stop-color="#1E9CFF"/>
+          <stop offset="0.50" stop-color="#22BCFF"/>
+          <stop offset="0.58" stop-color="#22CFFF"/>
+          <stop offset="0.64" stop-color="#1496E0"/>
+          <stop offset="0.72" stop-color="#0A5FB4"/>
+          <stop offset="0.80" stop-color="#063A7C"/>
+          <stop offset="0.89" stop-color="#021A3E"/>
+          <stop offset="0.96" stop-color="#000A1A"/>
+          <stop offset="1"    stop-color="#000000"/>
+        </linearGradient>
+        <radialGradient id="bgGlow" gradientUnits="userSpaceOnUse" cx="360" cy="700" r="380" gradientTransform="translate(360 700) scale(1 0.62) translate(-360 -700)">
+          <animate attributeName="r" values="380;410;380" dur="9s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.5; 1"/>
+          <stop offset="0"    stop-color="#22DBFF" stop-opacity="1"/>
+          <stop offset="0.35" stop-color="#1FA8FF" stop-opacity="0.8"/>
+          <stop offset="0.7"  stop-color="#1E90FF" stop-opacity="0.35"/>
+          <stop offset="1"    stop-color="#1E9CFF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgTop" gradientUnits="userSpaceOnUse" cx="360" cy="90" r="430">
+          <stop offset="0" stop-color="#0062FF" stop-opacity="1"/>
+          <stop offset="1" stop-color="#0062FF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgCyan" gradientUnits="userSpaceOnUse" cx="40" cy="470" r="420">
+          <stop offset="0"   stop-color="#22DBFF" stop-opacity="0.6"/>
+          <stop offset="0.5" stop-color="#1FB5FF" stop-opacity="0.3"/>
+          <stop offset="1"   stop-color="#1E90FF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgSky" gradientUnits="userSpaceOnUse" cx="670" cy="330" r="300">
+          <stop offset="0" stop-color="#2A9CFF" stop-opacity="0.7"/>
+          <stop offset="1" stop-color="#0062FF" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="bgAqua" gradientUnits="userSpaceOnUse" cx="360" cy="930" r="440" gradientTransform="translate(360 930) scale(1 0.45) translate(-360 -930)">
+          <stop offset="0"   stop-color="#22C8FF" stop-opacity="0.3"/>
+          <stop offset="0.5" stop-color="#1E90FF" stop-opacity="0.15"/>
+          <stop offset="1"   stop-color="#1E60FF" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+
+      <rect width="720" height="1612" fill="#000000"/>
+      <rect width="720" height="1150" fill="url(#bgV)"/>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; 60 18; -40 8; 0 0" dur="22s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.35; 0.7; 1"/>
+        <rect x="-200" y="-300" width="1120" height="900" fill="url(#bgTop)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; 35 25; -10 -20; 0 0" dur="17s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.4; 0.75; 1"/>
+        <rect x="-300" y="100" width="720" height="760" fill="url(#bgCyan)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; -30 30; 15 -15; 0 0" dur="19s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.35; 0.7; 1"/>
+        <rect x="300" y="0" width="700" height="700" fill="url(#bgSky)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; 28 -14; -26 10; 0 0" dur="14s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.33; 0.7; 1"/>
+        <rect x="-200" y="200" width="1120" height="1000" fill="url(#bgGlow)"/>
+      </g>
+
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0 0; -40 -18; 30 10; 0 0" dur="20s" repeatCount="indefinite" calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1; 0.45 0 0.55 1" keyTimes="0; 0.4; 0.75; 1"/>
+        <rect x="-200" y="700" width="1120" height="700" fill="url(#bgAqua)"/>
+      </g>
+    </svg>
+  </div>
   <div id="root"></div>
 
   <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
