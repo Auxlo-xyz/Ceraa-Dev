@@ -207,12 +207,12 @@
       color: var(--accent);
     }
     /* The Dashboard wordmark: same 28px box as the serif title, but set in
-       the Bricolage Grotesque sans at 600 in ink black to match the IDLE hero
-       unit beside the run count. */
+       the Bricolage Grotesque sans at 600 in white so it reads on the
+       aurora's blue band in light mode; dark keeps its own ink below. */
     .brand-title .brand-sans {
       font-family: var(--sf);
       font-weight: 600;
-      color: var(--ink);
+      color: #FFFFFF;
       letter-spacing: -0.02em;
     }
 
@@ -968,7 +968,7 @@
       gap: 12px;
     }
     .card {
-      background: #F1F1F1;
+      background: #F6F6F6;
       border: 1px solid var(--rule);
       border-radius: 16px;
       padding: 16px 18px;
@@ -1536,6 +1536,7 @@
     html.dark .card { background: #1B1B20; }
     html.dark .pick-row { background: #1B1B20; }
     html.dark .pick-row.is-active { background: #26262C; }
+    html.dark .brand-title .brand-sans { color: var(--ink); }
     html.dark .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.96); }
     html.dark .app-bg svg [fill="#000000"] { fill: #000208; }
     html.dark svg[viewBox="0 0 1254 1254"] [fill="#000000"] { fill: #121110; }
@@ -2545,7 +2546,6 @@
       // =======================================================================
       const [botStatus, setBotStatus] = useState({
         running: true,
-        pollingState: "Connecting…",
         runCount: 0,
         activeRun: { active: false, chat: 0, sessionTitle: "", step: "", elapsed: "" },
         version: "",
@@ -2977,7 +2977,6 @@
         // word RUNNING is a contradiction, and it was showing exactly that.
         setBotStatus({
           running: st.running !== false,
-          pollingState: "Long-polling",
           runCount: runs.length,
           // The chat id travels with the run because it is what a stop is addressed to:
           // one user can have a run in more than one chat, and the card shows one
@@ -4214,9 +4213,6 @@ contextLimit: p.context_limit || 0,
                 {/* Active Run & Bot Control Rows */}
                 <div className="sec-head">
                   <h2 className="t-sec">Status</h2>
-                  <span className="t-mono" style={{ color: botStatus.activeRun.active ? "var(--accent)" : "var(--ink-2)" }}>
-                    {botStatus.pollingState}
-                  </span>
                 </div>
 
                 <div className="card">
