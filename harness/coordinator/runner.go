@@ -3202,6 +3202,16 @@ func perToolResultBudget(specType string) int {
 	return 0
 }
 
+// statefulSpec reports whether the spec type drives a live browser session.
+//
+// A browser command can re-run byte-identical while the page underneath moved
+// between the runs, so a fresh click or snapshot collapsed to "identical to a
+// tool result earlier" hides a real re-execution. Browser results never
+// collapse; the read-heavy surfaces keep the dedupe.
+func statefulSpec(specType string) bool {
+	return strings.HasPrefix(specType, "browser")
+}
+
 func (r *Runner) formatOutput(runID, operationID, specType, output string, collapseRepeats bool) string {
 	// Repeated content is collapsed before the cap is consulted, because the
 	// repeats that actually cost anything are not the trimmed ones.
@@ -3211,7 +3221,7 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string, colla
 	// re-sends it. Measured on a real session: one file read five times, its
 	// identical 4,145-byte notice sent seven times, 25k of context for content
 	// the model already had. Gating this on the trim branch missed all of it.
-	if collapseRepeats && r.alreadySent(output) {
+	if collapseRepeats && !statefulSpec(specType) && r.alreadySent(output) {
 		notice := r.repeatNotice(runID, operationID, output)
 		recordToolOutput(len(output), len(notice))
 		return notice
