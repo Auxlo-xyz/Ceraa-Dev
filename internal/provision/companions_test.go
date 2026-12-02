@@ -142,3 +142,89 @@ func TestEnsureLibraryUsesTheCopyNextToTheBinary(t *testing.T) {
 		t.Fatalf("ok=%v note=%q, want found-with-empty-note", ok, note)
 	}
 }
+
+// binaryDistRef parses the ref out of CERAA_BIN_URL and comes back empty when
+// the variable carries nothing it understands.
+func TestBinaryDistRefParsesTheRunningBinaryURL(t *testing.T) {
+	t.Setenv("CERAA_BIN_URL", "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-v1.3.9/dist/ceraa-linux-amd64.upx")
+	if got := binaryDistRef(); got != "dist-v1.3.9" {
+		t.Fatalf("binaryDistRef = %q, want dist-v1.3.9", got)
+	}
+	t.Setenv("CERAA_BIN_URL", "")
+	if got := binaryDistRef(); got != "" {
+		t.Fatalf("binaryDistRef with no URL = %q, want empty", got)
+	}
+	t.Setenv("CERAA_BIN_URL", "https://example.com/no-raw-marker")
+	if got := binaryDistRef(); got != "" {
+		t.Fatalf("binaryDistRef with a foreign URL = %q, want empty", got)
+	}
+}
+
+// When the pinned URL is gone, ensureLibrary heals from the dist branch the
+// running binary came from (CERAA_BIN_URL), accepting a real ELF object
+// without the pinned digest, and says so in the note.
+func TestEnsureLibraryFallsBackToTheBinaryDistBranch(t *testing.T) {
+	oldSelf := selfDir
+	dir := t.TempDir()
+	selfDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { selfDir = oldSelf })
+
+	lib := append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 2048)...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(lib)
+	}))
+	defer srv.Close()
+	t.Setenv("CERAA_BIN_URL", srv.URL+"/-/raw/dist-v1.3.9/dist/ceraa-linux-amd64.upx")
+	c := companion{
+		name: "test-lib3", library: true, version: "9.9.9",
+		repo: srv.URL, asset: "dist/libtest3.so",
+		wantSHA256: strings.Repeat("0", 64), wantSize: 1,
+	}
+	companionStates["test-lib3"] = &companionState{}
+	defer delete(companionStates, "test-lib3")
+
+	ok, note := ensureLibrary(c)
+	if !ok {
+		t.Fatalf("ensureLibrary fallback: %v", note)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "test-lib3"))
+	if err != nil || string(got) != string(lib) {
+		t.Fatalf("the fallback copy is wrong: %v", err)
+	}
+	if !strings.Contains(note, "dist-v1.3.9 fallback") {
+		t.Errorf("note = %q, want it to name the fallback branch", note)
+	}
+}
+
+// A fallback that serves an error page instead of a library is refused: the
+// note carries both failures and nothing lands beside the binary.
+func TestEnsureLibraryRefusesANonElfFallback(t *testing.T) {
+	oldSelf := selfDir
+	dir := t.TempDir()
+	selfDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { selfDir = oldSelf })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("<html>404 Not Found</html>"))
+	}))
+	defer srv.Close()
+	t.Setenv("CERAA_BIN_URL", srv.URL+"/-/raw/dist-v1.3.9/dist/ceraa-linux-amd64.upx")
+	c := companion{
+		name: "test-lib4", library: true, version: "9.9.9",
+		repo: srv.URL, asset: "dist/libtest4.so",
+		wantSHA256: strings.Repeat("0", 64), wantSize: 1,
+	}
+	companionStates["test-lib4"] = &companionState{}
+	defer delete(companionStates, "test-lib4")
+
+	ok, note := ensureLibrary(c)
+	if ok {
+		t.Fatalf("ensureLibrary accepted a non-ELF fallback")
+	}
+	if !strings.Contains(note, "could not provision") || !strings.Contains(note, "fallback") {
+		t.Errorf("note = %q, want both failures named", note)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "test-lib4")); !os.IsNotExist(err) {
+		t.Errorf("a file landed beside the binary anyway: %v", err)
+	}
+}
