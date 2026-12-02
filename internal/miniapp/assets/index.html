@@ -14,7 +14,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@400;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&family=JetBrains+Mono:wght@400;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
   <style>
     /* =========================================================================
      * CERAA FOLIO DESIGN SYSTEM (Daylight Architectural / Swiss Broadsheet)
@@ -23,7 +23,7 @@
      * ========================================================================= */
     :root {
   color-scheme: light dark;
-      --sf: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --sf: "Bricolage Grotesque", -apple-system, BlinkMacSystemFont, sans-serif;
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
       --serif: "Newsreader", Georgia, serif;
 
@@ -191,7 +191,7 @@
       color: var(--accent);
     }
     /* The Dashboard wordmark: same 28px box as the serif title, but set in
-       the Inter sans at 600 in ink black to match the IDLE hero
+       the Bricolage Grotesque sans at 600 in ink black to match the IDLE hero
        unit beside the run count. */
     .brand-title .brand-sans {
       font-family: var(--sf);
@@ -460,12 +460,12 @@
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      background: rgba(253, 251, 247, 0.55);
+      background: rgba(253, 251, 247, 0.4);
       padding: 7px 10px;
       border-radius: 999px;
       border: 1px solid rgba(18, 17, 16, 0.08);
-      backdrop-filter: blur(40px) saturate(180%);
-      -webkit-backdrop-filter: blur(40px) saturate(180%);
+      backdrop-filter: blur(64px) saturate(200%);
+      -webkit-backdrop-filter: blur(64px) saturate(200%);
       box-shadow: 0 12px 32px rgba(18, 17, 16, 0.08), 0 2px 6px rgba(18, 17, 16, 0.04);
     }
     .capsule-nav-item {
@@ -510,9 +510,9 @@
         pointer-events: auto;
         width: min(316px, calc(100vw - 40px));
         padding: 8px 12px;
-        background: rgba(255, 255, 255, 0.55);
-        backdrop-filter: blur(40px) saturate(180%);
-        -webkit-backdrop-filter: blur(40px) saturate(180%);
+        background: rgba(255, 255, 255, 0.4);
+        backdrop-filter: blur(64px) saturate(200%);
+        -webkit-backdrop-filter: blur(64px) saturate(200%);
           transform: translateZ(0);
           -webkit-transform: translateZ(0);
         box-shadow: 0 16px 40px rgba(18, 17, 16, 0.14), 0 3px 10px rgba(18, 17, 16, 0.06);
@@ -1357,12 +1357,12 @@
         --rule-strong: #F0EFEC;
       }
       svg [fill="#000000"], svg [fill="#121110"] { fill: var(--ink); }
-      .capsule-dock { background: rgba(23, 23, 27, 0.55); border-color: rgba(255, 255, 255, 0.09); }
+      .capsule-dock { background: rgba(23, 23, 27, 0.4); border-color: rgba(255, 255, 255, 0.09); }
       .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
       .card { background: #1B1B20; }
       .pick-row { background: #1B1B20; }
       .pick-row.is-active { background: #26262C; }
-      .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.55); }
+      .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.4); }
     }
     html.dark {
       --ground: #101013;
@@ -1375,12 +1375,12 @@
       --rule-strong: #F0EFEC;
     }
     html.dark svg [fill="#000000"], html.dark svg [fill="#121110"] { fill: var(--ink); }
-    html.dark .capsule-dock { background: rgba(23, 23, 27, 0.55); border-color: rgba(255, 255, 255, 0.09); }
+    html.dark .capsule-dock { background: rgba(23, 23, 27, 0.4); border-color: rgba(255, 255, 255, 0.09); }
     html.dark .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
     html.dark .card { background: #1B1B20; }
     html.dark .pick-row { background: #1B1B20; }
     html.dark .pick-row.is-active { background: #26262C; }
-    html.dark .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.55); }
+    html.dark .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.4); }
   </style>
 <script>
     (function () {
