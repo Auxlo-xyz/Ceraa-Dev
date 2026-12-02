@@ -1276,3 +1276,21 @@ func TestPersistResultDoesNotFalseCollapseFirstLargeOutput(t *testing.T) {
 		t.Fatalf("operation output missing real content: %q", sess.Operations[0].Output)
 	}
 }
+
+// A browser command can re-run byte-identical while the page underneath has
+// moved between the runs, so a repeat must reach the model in full: the
+// collapsed notice told a driver its click or snapshot had not run again when
+// it had.
+func TestABrowserResultIsNeverCollapsed(t *testing.T) {
+	dir := t.TempDir()
+	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
+	output := strings.Repeat("snapshot line\n", 1500) // 21,000 B
+	runner.formatOutput("run1", "call1", "browser", output, true)
+	second := runner.formatOutput("run1", "call2", "browser", output, true)
+	if !strings.Contains(second, "snapshot line") {
+		t.Errorf("a browser repeat lost its content: %.200q", second)
+	}
+	if strings.Contains(second, "Identical to a tool result earlier in this run") {
+		t.Errorf("a browser repeat collapsed to a notice: %.120q", second)
+	}
+}
