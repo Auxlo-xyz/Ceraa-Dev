@@ -270,13 +270,14 @@ func TestABandThatHoldsTheWholeCardDropsTheRule(t *testing.T) {
 
 	total := strings.Count(markup, `className="hero-band"`)
 	flush := strings.Count(markup, `className="hero-band flush"`)
-	// Twelve bands exist across the four tabs: six hold a whole card, six divide
-	// a body beneath them.
+	// Eleven bands exist across the four tabs: six hold a whole card, five divide
+	// a body beneath them. (The read-only tool inventory band left with the
+	// REGISTERED HARNESS TOOLS section it titled.)
 	if flush != 6 {
 		t.Errorf("%d bands are flush, want the 6 that hold a whole card", flush)
 	}
-	if total+flush != 12 {
-		t.Errorf("found %d bands total (%d plain, %d flush), want 12; a card was added or lost", total, flush, total+flush)
+	if total+flush != 11 {
+		t.Errorf("found %d bands total (%d plain, %d flush), want 11; a card was added or lost", total, flush, total+flush)
 	}
 
 	lines := strings.Split(markup, "\n")

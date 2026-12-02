@@ -460,12 +460,10 @@
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      background: rgba(253, 251, 247, 0.4);
+      background: #FDFBF7;
       padding: 7px 10px;
       border-radius: 999px;
-      border: 1px solid rgba(18, 17, 16, 0.08);
-      backdrop-filter: blur(64px) saturate(200%);
-      -webkit-backdrop-filter: blur(64px) saturate(200%);
+      border: 1px solid rgba(18, 17, 16, 0.12);
       box-shadow: 0 12px 32px rgba(18, 17, 16, 0.08), 0 2px 6px rgba(18, 17, 16, 0.04);
     }
     .capsule-nav-item {
@@ -490,6 +488,187 @@
     .capsule-nav-item:active {
       transform: scale(0.94);
     }
+    /* BorderBeam on the nav bar edges: faithful inline port of border-beam@1.4.1
+       (MIT, Jakub Antalik, libraries.dev/beam.html), md rotate preset, colorVariant
+       "colorful", theme dark, strength 0.7. One block serves both capsule docks; the
+       beam rides each nav's 999px capsule edge. The page compiles its JSX with Babel
+       and ships no npm pipeline, so the package is ported rather than imported. */
+    @property --beam-angle-navbeam {
+      syntax: "<angle>";
+      initial-value: 0deg;
+      inherits: true;
+    }
+    @property --beam-opacity-navbeam {
+      syntax: "<number>";
+      initial-value: 0;
+      inherits: true;
+    }
+    [data-beam="navbeam"] {
+      position: relative;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    [data-beam="navbeam"][data-active] {
+      animation:
+        beam-spin-navbeam 1.96s linear infinite,
+        beam-fade-in-navbeam 0.6s ease forwards;
+    }
+    [data-beam="navbeam"][data-active]::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 998px;
+      padding: 1px;
+      clip-path: inset(0 round 999px);
+      background:
+        conic-gradient(
+          from var(--beam-angle-navbeam),
+          transparent 0%, transparent 54%,
+          rgba(255, 255, 255, 0.1) 57%,
+          rgba(255, 255, 255, 0.3) 60%,
+          rgba(255, 255, 255, 0.6) 63%,
+          rgba(255, 255, 255, 0.75) 66%,
+          rgba(255, 255, 255, 0.6) 69%,
+          rgba(255, 255, 255, 0.3) 72%,
+          rgba(255, 255, 255, 0.1) 75%,
+          transparent 78%, transparent 100%
+        ),
+        radial-gradient(ellipse 70px 40px at 33% -7.4%, rgb(255, 50, 100), transparent),
+        radial-gradient(ellipse 60px 35px at 12% -5%, rgb(40, 140, 255), transparent),
+        radial-gradient(ellipse 40px 70px at 2.1% 68.3%, rgb(50, 200, 80), transparent),
+        radial-gradient(ellipse 20px 35px at 2.1% 68.3%, rgb(30, 185, 170), transparent),
+        radial-gradient(ellipse 180px 32px at 74.4% 100%, rgb(100, 70, 255), transparent),
+        radial-gradient(ellipse 85px 26px at 55% 100%, rgb(40, 140, 255), transparent),
+        radial-gradient(ellipse 74px 32px at 93.9% 0%, rgb(255, 120, 40), transparent),
+        radial-gradient(ellipse 26px 42px at 100% 27.1%, rgb(240, 50, 180), transparent),
+        radial-gradient(ellipse 52px 48px at 100% 27.1%, rgb(180, 40, 240), transparent);
+      -webkit-mask:
+        conic-gradient(
+          from var(--beam-angle-navbeam),
+          transparent 0%, transparent 30%,
+          rgba(255, 255, 255, 0.1) 36%, rgba(255, 255, 255, 0.35) 44%,
+          white 52%, white 80%,
+          rgba(255, 255, 255, 0.35) 86%, rgba(255, 255, 255, 0.1) 92%,
+          transparent 95%, transparent 100%
+        ),
+        linear-gradient(#fff 0 0) content-box,
+        linear-gradient(#fff 0 0);
+      -webkit-mask-composite: source-in, xor;
+      mask:
+        conic-gradient(
+          from var(--beam-angle-navbeam),
+          transparent 0%, transparent 30%,
+          rgba(255, 255, 255, 0.1) 36%, rgba(255, 255, 255, 0.35) 44%,
+          white 52%, white 80%,
+          rgba(255, 255, 255, 0.35) 86%, rgba(255, 255, 255, 0.1) 92%,
+          transparent 95%, transparent 100%
+        ),
+        linear-gradient(#fff 0 0) content-box,
+        linear-gradient(#fff 0 0);
+      mask-composite: intersect, exclude;
+      pointer-events: none;
+      z-index: 2;
+      opacity: calc(var(--beam-opacity-navbeam) * 0.18);
+      animation: beam-hue-shift-navbeam 12s ease-in-out infinite;
+    }
+    [data-beam="navbeam"][data-active]::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      background:
+        radial-gradient(ellipse 63px 36px at 33% -7.4%, rgba(255, 50, 100, 0.45), transparent),
+        radial-gradient(ellipse 54px 32px at 12% -5%, rgba(40, 140, 255, 0.45), transparent),
+        radial-gradient(ellipse 36px 63px at 2.1% 68.3%, rgba(50, 200, 80, 0.45), transparent),
+        radial-gradient(ellipse 18px 32px at 2.1% 68.3%, rgba(30, 185, 170, 0.45), transparent),
+        radial-gradient(ellipse 162px 29px at 74.4% 100%, rgba(100, 70, 255, 0.45), transparent),
+        radial-gradient(ellipse 77px 23px at 55% 100%, rgba(40, 140, 255, 0.45), transparent),
+        radial-gradient(ellipse 67px 29px at 93.9% 0%, rgba(255, 120, 40, 0.45), transparent),
+        radial-gradient(ellipse 23px 38px at 100% 27.1%, rgba(240, 50, 180, 0.45), transparent),
+        radial-gradient(ellipse 47px 43px at 100% 27.1%, rgba(180, 40, 240, 0.45), transparent);
+      box-shadow: inset 0 0 9px 1px rgba(255, 255, 255, 0.27);
+      -webkit-mask-image:
+        conic-gradient(
+          from var(--beam-angle-navbeam),
+          transparent 0%, transparent 30%,
+          rgba(255, 255, 255, 0.1) 36%, rgba(255, 255, 255, 0.35) 44%,
+          white 52%, white 80%,
+          rgba(255, 255, 255, 0.35) 86%, rgba(255, 255, 255, 0.1) 92%,
+          transparent 95%, transparent 100%
+        ),
+        linear-gradient(white, transparent 28px, transparent calc(100% - 28px), white),
+        linear-gradient(to right, white, transparent 28px, transparent calc(100% - 28px), white);
+      -webkit-mask-composite: source-in, source-over;
+      mask-image:
+        conic-gradient(
+          from var(--beam-angle-navbeam),
+          transparent 0%, transparent 30%,
+          rgba(255, 255, 255, 0.1) 36%, rgba(255, 255, 255, 0.35) 44%,
+          white 52%, white 80%,
+          rgba(255, 255, 255, 0.35) 86%, rgba(255, 255, 255, 0.1) 92%,
+          transparent 95%, transparent 100%
+        ),
+        linear-gradient(white, transparent 28px, transparent calc(100% - 28px), white),
+        linear-gradient(to right, white, transparent 28px, transparent calc(100% - 28px), white);
+      mask-composite: intersect, add;
+      pointer-events: none;
+      z-index: 1;
+      opacity: calc(var(--beam-opacity-navbeam) * 0.29);
+      clip-path: inset(0 round 999px);
+      animation: beam-hue-shift-navbeam 12s ease-in-out infinite;
+    }
+    [data-beam="navbeam"] [data-beam-bloom] {
+      display: none;
+      position: absolute;
+      inset: 0;
+      border-radius: 998px;
+      clip-path: inset(0 round 999px);
+      background:
+        conic-gradient(
+          from var(--beam-angle-navbeam),
+          transparent 0%, transparent 58%,
+          rgba(255, 255, 255, 0.03) 62%,
+          rgba(255, 255, 255, 0.08) 65%,
+          rgba(255, 255, 255, 0.2) 67%,
+          rgba(255, 255, 255, 0.45) 69%,
+          rgba(255, 255, 255, 0.85) 70%,
+          rgba(255, 255, 255, 0.85) 70.5%,
+          rgba(255, 255, 255, 0.45) 71.5%,
+          rgba(255, 255, 255, 0.2) 73%,
+          rgba(255, 255, 255, 0.08) 75%,
+          rgba(255, 255, 255, 0.03) 78%,
+          transparent 82%
+        );
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      mask-composite: exclude;
+      padding: 1px;
+      filter: blur(8px) brightness(1.3) saturate(1.2);
+      pointer-events: none;
+      z-index: 3;
+      opacity: 0;
+    }
+    [data-beam="navbeam"][data-active] [data-beam-bloom] {
+      display: block;
+      opacity: calc(var(--beam-opacity-navbeam) * 0.17);
+    }
+    @keyframes beam-spin-navbeam { to { --beam-angle-navbeam: 360deg; } }
+    @keyframes beam-fade-in-navbeam { to { --beam-opacity-navbeam: 1; } }
+    @keyframes beam-hue-shift-navbeam {
+      0% { filter: hue-rotate(calc(var(--beam-hue-base, 0deg) - 30deg)) brightness(1.3) saturate(1.2); }
+      50% { filter: hue-rotate(calc(var(--beam-hue-base, 0deg) + 30deg)) brightness(1.3) saturate(1.2); }
+      100% { filter: hue-rotate(calc(var(--beam-hue-base, 0deg) - 30deg)) brightness(1.3) saturate(1.2); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      [data-beam="navbeam"][data-active],
+      [data-beam="navbeam"][data-active]::after,
+      [data-beam="navbeam"][data-active]::before,
+      [data-beam="navbeam"][data-active] [data-beam-bloom] {
+        animation: none !important;
+      }
+    }
+
 
     /* Fixed Bottom Floating Capsule Dock for Mobile & Tablet (<768px) */
     .mobile-capsule-wrapper {
@@ -510,9 +689,9 @@
         pointer-events: auto;
         width: min(316px, calc(100vw - 40px));
         padding: 8px 12px;
-        background: rgba(255, 255, 255, 0.4);
-        backdrop-filter: blur(64px) saturate(200%);
-        -webkit-backdrop-filter: blur(64px) saturate(200%);
+        background: rgba(255, 255, 255, 0.96);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
           transform: translateZ(0);
           -webkit-transform: translateZ(0);
         box-shadow: 0 16px 40px rgba(18, 17, 16, 0.14), 0 3px 10px rgba(18, 17, 16, 0.06);
@@ -595,6 +774,10 @@
     .board {
       display: grid;
       grid-template-columns: 360px minmax(0, 1fr) 390px;
+    /* Tools board runs two columns after the read-only tool inventory left */
+    .board-tools {
+      grid-template-columns: minmax(0, 1fr) 390px;
+    }
       flex: 1;
       border-bottom: 1px solid var(--rule);
     }
@@ -1357,12 +1540,12 @@
         --rule-strong: #F0EFEC;
       }
       svg [fill="#000000"], svg [fill="#121110"] { fill: var(--ink); }
-      .capsule-dock { background: rgba(23, 23, 27, 0.4); border-color: rgba(255, 255, 255, 0.09); }
+      .capsule-dock { background: rgba(23, 23, 27, 0.96); border-color: rgba(255, 255, 255, 0.09); }
       .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
       .card { background: #1B1B20; }
       .pick-row { background: #1B1B20; }
       .pick-row.is-active { background: #26262C; }
-      .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.4); }
+      .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.96); }
     }
     html.dark {
       --ground: #101013;
@@ -1375,12 +1558,12 @@
       --rule-strong: #F0EFEC;
     }
     html.dark svg [fill="#000000"], html.dark svg [fill="#121110"] { fill: var(--ink); }
-    html.dark .capsule-dock { background: rgba(23, 23, 27, 0.4); border-color: rgba(255, 255, 255, 0.09); }
+    html.dark .capsule-dock { background: rgba(23, 23, 27, 0.96); border-color: rgba(255, 255, 255, 0.09); }
     html.dark .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
     html.dark .card { background: #1B1B20; }
     html.dark .pick-row { background: #1B1B20; }
     html.dark .pick-row.is-active { background: #26262C; }
-    html.dark .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.4); }
+    html.dark .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.96); }
   </style>
 <script>
     (function () {
@@ -3757,7 +3940,7 @@ contextLimit: p.context_limit || 0,
 
             <div className="masthead-controls">
               {/* Desktop Floating Capsule Icon Dock */}
-              <nav className="capsule-dock desktop-tabs" role="tablist" aria-label="Ceraa boards">
+              <nav className="capsule-dock desktop-tabs" role="tablist" aria-label="Ceraa boards" data-beam="navbeam" data-active="">
                 {boardTabs(22).map((item) => (
                   <button
                     key={item.id}
@@ -3772,6 +3955,7 @@ contextLimit: p.context_limit || 0,
                     {item.icon}
                   </button>
                 ))}
+                              <div data-beam-bloom="" />
               </nav>
 
               {/* ActiveProvider. Carries more than the dropdown it replaced: endpoint,
@@ -3811,7 +3995,7 @@ contextLimit: p.context_limit || 0,
 
           {/* Floating Capsule Icon Navbar for Mobile (<768px) */}
           <div className="mobile-capsule-wrapper">
-            <nav className="capsule-dock" aria-label="Mobile board navigation">
+            <nav className="capsule-dock" aria-label="Mobile board navigation" data-beam="navbeam" data-active="">
               {boardTabs(24).map((item) => (
                 <button
                   key={item.id}
@@ -3824,6 +4008,7 @@ contextLimit: p.context_limit || 0,
                   {item.icon}
                 </button>
               ))}
+                          <div data-beam-bloom="" />
             </nav>
           </div>
 
@@ -4676,10 +4861,10 @@ contextLimit: p.context_limit || 0,
           )}
 
           {/* =================================================================
-              TAB 3: "Tools" — ALWAYSAIIOW PERMISSIONS, READ-ONLY TOOL INVENTORY, SCHEDULED JOBS
+              TAB 3: "Tools" — ALWAYSAIIOW PERMISSIONS, SCHEDULED JOBS
               ================================================================= */}
           {activeTab === "Tools" && (
-            <main className="board" key="board-tools">
+            <main className="board board-tools" key="board-tools">
               {/* COLUMN 1: 3. ALWAYSAIIOW TOOL PERMISSIONS */}
               <section className="col col-left">
                 <div className="card">
@@ -4784,57 +4969,6 @@ contextLimit: p.context_limit || 0,
                         </div>
                         <div className="h-right">
                           <div className={`switch ${allowed ? "on" : ""}`} />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* COLUMN 2: READ-ONLY TOOL INVENTORY */}
-              <section className="col col-center">
-                <div className="hero-band">
-                  <div>
-                    <div className="t-mono" style={{ marginBottom: 8 }}>REGISTERED HARNESS TOOLS</div>
-                    <div className="t-hero tnum">
-                      {toolInventory.length}
-                      <span className="hero-unit">TOOLS</span>
-                    </div>
-                  </div>
-                  <div>
-                    <div className="t-display">
-                      Max <em style={{ fontStyle: "italic", color: "var(--accent)" }}>{runParams.maxConcurrentTools} parallel</em> calls
-                    </div>
-                    <div className="t-body tnum">
-                      Truncated at {runParams.maxToolResultChars.toLocaleString()} chars per tool output
-                    </div>
-                  </div>
-                </div>
-
-                <div className="sec-head">
-                  <h2 className="t-sec">Read-Only Tool Inventory</h2>
-                  <span className="t-mono">INSPECT BEFORE ALLOWING</span>
-                </div>
-
-                <div className="hairline-list">
-                  {toolInventory.map((tool) => {
-                    const isAllowed = alwaysAllow.includes(tool.id);
-                    return (
-                      <div key={tool.id} className="h-row">
-                        <div className="h-left">
-                          <span className={`dot ${isAllowed ? "" : "done"}`} />
-                          <div>
-                            <div className="t-row">
-                              {tool.id}{" "}
-                              <span className="t-mono" style={{ marginLeft: 8 }}>{tool.category.toUpperCase()}</span>
-                            </div>
-                            <div className="t-body">{tool.desc}</div>
-                          </div>
-                        </div>
-                        <div className="h-right">
-                          <span className="t-mono" style={{ color: isAllowed ? "var(--accent)" : "var(--ink-3)" }}>
-                            {isAllowed ? "ALWAYS ALLOW" : "ASK FIRST"}
-                          </span>
                         </div>
                       </div>
                     );
