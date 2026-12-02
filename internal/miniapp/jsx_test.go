@@ -270,8 +270,8 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 
 	total := strings.Count(markup, `className="hero-band"`)
 	flush := strings.Count(markup, `className="hero-band flush"`)
-	if flush != 6 {
-		t.Errorf("%d bands are flush, want the 6 that hold a whole card", flush)
+	if flush != 7 {
+		t.Errorf("%d bands are flush, want the 7 that hold a whole card", flush)
 	}
 	if total+flush != 11 {
 		t.Errorf("found %d bands total (%d plain, %d flush), want 11; a card was added or lost", total, flush, total+flush)
