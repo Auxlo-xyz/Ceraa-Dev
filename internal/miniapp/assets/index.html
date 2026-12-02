@@ -4981,7 +4981,6 @@ contextLimit: p.context_limit || 0,
                     <path d="M21 3v6h-6" />
                   </svg>
                 </div>
-                <div className="card-desc">Which session your Telegram chat opens next. Tap a row to switch it, live.</div>
                 <div className="hairline-list">
                   {sessions.slice(shownChatSessionPage * 8, shownChatSessionPage * 8 + 8).map((s) => {
                     const active = chatSession.session_id === s.id;
@@ -5377,10 +5376,10 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="sec-head">
-                  <h2 className="t-sec">Run Parameters</h2>
-                  <span className="t-mono">RUNTIME CONFIG</span>
+                  <h2 className="t-sec">Run Config</h2>
                 </div>
 
+                <div className="card">
                 <div className="hairline-list">
                   {/* Reasoning Effort Selector */}
                   <div className="h-row">
@@ -5547,6 +5546,7 @@ contextLimit: p.context_limit || 0,
                       </button>
                     </div>
                   </div>
+                </div>
                 </div>
               </section>
 
