@@ -61,13 +61,8 @@ var companions = []companion{
 		version:     ocellusVersion,
 		repo:        "https://gitlab.com/emperormk01/ocellus",
 		asset:       "ocellus-" + ocellusVersion + "-linux-amd64",
-<<<<<<< HEAD
-		wantSHA256:  "bcf99361c6d1a91302fe45b9bba080cd6dc1dda0feaadc12931482034aadfab6",
-		wantSize:    11219572,
-=======
 		wantSHA256:  "4cec25a2c5d2ec3065aa3a6b77db92fce94d3193df8143862aee90f3f2ac6b74",
 		wantSize:    1034152,
->>>>>>> 39dfc690 (provision: ocellus 0.2.0 pin follows the rebuilt dist (preflight, timeouts, ~id, console/net))
 		versionNeed: "ocellus " + ocellusVersion,
 	},
 	{
