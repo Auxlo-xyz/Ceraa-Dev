@@ -247,32 +247,29 @@ func stripComments(s string) string {
 	return s
 }
 
-// The band under a card header exists to separate a header from a body. A band
-// that holds the whole card separates nothing, so the rule runs across the card
-// with content on one side only and reads as a stray line; those bands are flush
-// and the card's own border closes the shape. A band that does divide a body
-// keeps its rule.
-//
-// Six bands hold a whole card and are flush: the four that open a tab (Overview,
-// Context, Tools, Agents) plus the reasoning-effort lever and the secret store,
-// which were bare section bands until they were given the tab-card layout.
-//
-// The flush count alone would not catch the dangerous half of this rule, so the
-// card membership is checked too. flush on a band that is NOT inside a card is a
-// section header that lost both its rule and its card, and it looks like nothing
-// is wrong.
-func TestABandThatHoldsTheWholeCardDropsTheRule(t *testing.T) {
+// Every layout card hands its heading to a section head, the way Status always
+// did: a .sec-head above the card carries the t-sec title and its right-hand
+// meta, while the card itself holds only its body. Before the split, the band
+// inside the card drew its own small t-mono kicker, so the cards read as titled
+// boxes wearing a second, smaller title inside. The kicker is the regression:
+// if it comes back, or a band loses its heading, the cards have slipped again.
+// The MCP plugins card is held to the same shape through its h2: it has no
+// band, its icon row stays, and only its title span moved out.
+func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
-		t.Fatalf("read the dashboard: %s", err)
+		t.Fatalf("read the dashboard: %v", err)
 	}
 	markup := stripComments(string(page))
+	if got := strings.Count(markup, `t-mono" style={{ marginBottom: 8 }}`); got != 0 {
+		t.Errorf("%d t-mono kickers are back inside the bands", got)
+	}
+	if !strings.Contains(markup, `<h2 className="t-sec">MCP Plugins</h2>`) {
+		t.Error("the MCP plugins card lost its section-head heading")
+	}
 
 	total := strings.Count(markup, `className="hero-band"`)
 	flush := strings.Count(markup, `className="hero-band flush"`)
-	// Eleven bands exist across the four tabs: six hold a whole card, five divide
-	// a body beneath them. (The read-only tool inventory band left with the
-	// REGISTERED HARNESS TOOLS section it titled.)
 	if flush != 6 {
 		t.Errorf("%d bands are flush, want the 6 that hold a whole card", flush)
 	}
@@ -286,18 +283,32 @@ func TestABandThatHoldsTheWholeCardDropsTheRule(t *testing.T) {
 			continue
 		}
 		if !opensACardAbove(lines, i) {
-			t.Errorf("line %d flushes the band but no card opens above it; a section header would lose both its rule and its card", i+1)
+			t.Errorf("line %d flushes the band but no card opens above it", i+1)
 		}
 	}
-
-	css := pageCSS(t, page)
-	rule := cssRule(t, css, "hero-band")
-	if !strings.Contains(rule, "border-bottom: 1px") {
-		t.Error("the base band lost its rule, which the six dividing bands still need")
-	}
-	flushed := cssSelector(t, css, ".hero-band.flush")
-	if !strings.Contains(flushed, "border-bottom: none") {
-		t.Error("the flush variant does not remove the rule, so the six whole-card bands still draw it")
+	for i, line := range lines {
+		if !strings.Contains(line, `className="hero-band`) {
+			continue
+		}
+		found := false
+		seen := 0
+		for j := i - 1; j >= 0 && seen < 10; j-- {
+			l := strings.TrimSpace(lines[j])
+			if l == "" {
+				continue
+			}
+			seen++
+			if strings.Contains(l, `className="sec-head"`) {
+				found = true
+				break
+			}
+			if strings.HasPrefix(l, "<section") || strings.HasPrefix(l, "</section") {
+				break
+			}
+		}
+		if !found {
+			t.Errorf("line %d: no section-head heading above the band", i+1)
+		}
 	}
 }
 
@@ -323,35 +334,87 @@ func opensACardAbove(lines []string, index int) bool {
 	return false
 }
 
-// A hairline-list that sits outside a card draws its top rule just under the
-// card above and its last row's rule just above the card below, so one stray
-// element put a line at both ends of the gap. Three lists sit outside a card:
-// the cache dials, and the model-catalog and run-parameters lists, whose sections
-// are each followed by a card. The rules are matched to the background rather
-// than dropped, because removing them shifts everything above by a pixel.
-func TestOnlyTheUncardedHairlineListIsBare(t *testing.T) {
+// No separator line survives the dashboard: not on the layout cards, not
+// between the columns, not under headings, not in the lists. The direction was
+// blunt, both on the layout cards and off them, because a card already
+// outlined by its own border reads twice-ruled with a hairline crossing it.
+// What stays is what is not a separator: the cards' own outlines, the editor
+// and diff chrome (a header bar over code, a gutter beside it), dial and chart
+// strokes, and the notice bar's accent edge.
+func TestNoSeparatorLineSurvives(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
-		t.Fatalf("read the dashboard: %s", err)
-	}
-	markup := stripComments(string(page))
-	if got := strings.Count(markup, "hairline-list bare"); got != 3 {
-		t.Errorf("%d lists are marked bare, want the 3 that sit outside a card", got)
+		t.Fatalf("read the dashboard: %v", err)
 	}
 	css := pageCSS(t, page)
-	bare := cssSelector(t, css, ".hairline-list.bare")
-	if !strings.Contains(bare, "var(--ground)") {
-		t.Error("the bare list does not match its dividers to the background")
+	for _, pair := range [][2]string{
+		{"hero-band", "border-bottom"},
+		{"h-row", "border-bottom"},
+		{"hairline-list", "border-top"},
+		{"filter-bar", "border-bottom"},
+		{"pick-head", "border-bottom"},
+		{"drawer-form", "border-bottom"},
+		{"telem-grid", "border"},
+	} {
+		if strings.Contains(cssRule(t, css, pair[0]), pair[1]) {
+			t.Errorf(".%s still draws %s", pair[0], pair[1])
+		}
 	}
-	last := cssSelector(t, css, ".hairline-list.bare > .h-row:last-child")
-	if !strings.Contains(last, "var(--ground)") {
-		t.Error("the bare list still rules a line under its last row")
+	for _, sel := range []string{
+		".hairline-list.bare",
+		".hairline-list.bare > .h-row:last-child",
+	} {
+		if strings.Contains(css, sel) {
+			t.Errorf("%s is back", sel)
+		}
 	}
-	// Every other list is inside a card, where those rules are suppressed and the
-	// row dividers are what the reader relies on.
-	base := cssRule(t, css, "hairline-list")
-	if !strings.Contains(base, "border-top: 1px solid var(--rule)") {
-		t.Error("the base list lost its divider, which the in-card lists still need")
+	for _, class := range []string{"col-left", "col-center"} {
+		re := regexp.MustCompile(`(?s)\.` + class + `\s*\{([^}]*)\}`)
+		for _, m := range re.FindAllStringSubmatch(css, -1) {
+			if strings.Contains(m[1], "border-right") || strings.Contains(m[1], "border-bottom") {
+				t.Errorf(".%s draws a rule again", class)
+			}
+		}
+	}
+	m := regexp.MustCompile(`(?s)\.col, \.col-left, \.col-center, \.col-right \{(.*?)\}`)
+	if mm := m.FindStringSubmatch(css); mm != nil && strings.Contains(mm[1], "border") {
+		t.Error("the stacked mobile columns draw a border again")
+	}
+}
+
+// White mode gets its own aurora. The dark svg (black base, saturated blues)
+// shows in dark mode; a light sibling (white base, pastel washes) shows in
+// light mode. If the theme switch breaks, white mode falls back on the dark
+// gradient with light cards floating on it.
+func TestWhiteModeGetsItsOwnAurora(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{`class="light-bg"`, `class="dark-bg"`} {
+		if got := strings.Count(markup, want); got != 1 {
+			t.Errorf("%q appears %d times, want exactly 1", want, got)
+		}
+	}
+	css := pageCSS(t, page)
+	for _, want := range []string{
+		".app-bg svg.dark-bg { display: none; }",
+		"html.dark .app-bg svg.dark-bg { display: block; }",
+		"html.dark .app-bg svg.light-bg { display: none; }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("the theme switch is missing %q", want)
+		}
+	}
+	start := strings.Index(markup, `class="light-bg"`)
+	end := strings.Index(markup[start:], "</svg>")
+	lightSVG := markup[start : start+end]
+	if strings.Contains(lightSVG, `fill="#000000"`) {
+		t.Error("the light aurora carries black fills the recolor rule would repaint")
+	}
+	if !strings.Contains(lightSVG, `fill="#FFFFFF"`) {
+		t.Error("the light aurora lost its white base")
 	}
 }
 
