@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -616,8 +617,34 @@ func (r *runRenderer) thoughtTextLocked() string {
 // the reader that the message below it is reasoning rather than an answer.
 const thoughtHeader = "<b>Thought</b>"
 
+// encryptedThoughtPattern matches an encrypted reasoning envelope the way some
+// providers ship it inside a thought block: an "rt<major>.<minor>." version
+// stamp followed by one long base64 run with no whitespace in it. The payload
+// is ciphertext by design, so the reader would only ever see a wall of letters
+// and numbers; the renderer drops it instead of publishing it.
+var encryptedThoughtPattern = regexp.MustCompile(`rt[0-9]+\.[0-9]+\.[A-Za-z0-9+/=]{256,}`)
+
+// encryptedThoughtOpening matches the head of such an envelope at the start of
+// a chunk, even while its base64 run is still short, so a stream that splits
+// the envelope across chunks never publishes its head either.
+var encryptedThoughtOpening = regexp.MustCompile(`^\s*rt[0-9]+\.[0-9]+\.[A-Za-z0-9+/=]{64,}`)
+
+// stripEncryptedThought removes encrypted reasoning envelopes from thought
+// text. A chunk that was only ciphertext comes back empty, which the callers
+// treat as nothing to render.
+func stripEncryptedThought(value string) string {
+	if encryptedThoughtOpening.MatchString(value) {
+		return ""
+	}
+	return encryptedThoughtPattern.ReplaceAllString(value, "")
+}
+
 func formatThought(value string, streaming bool) string {
 	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	value = strings.TrimSpace(stripEncryptedThought(value))
 	if value == "" {
 		return ""
 	}
@@ -678,7 +705,7 @@ func (r *runRenderer) endThoughtBlock() {
 	r.mu.Lock()
 	thoughtID := r.thoughtID
 	thought := r.thought
-	empty := strings.TrimSpace(thought) == ""
+	empty := strings.TrimSpace(thought) == "" || strings.TrimSpace(stripEncryptedThought(thought)) == ""
 	r.thoughtID = 0
 	r.thought = ""
 	r.sentThought = ""
@@ -756,6 +783,10 @@ func (r *runRenderer) streamRestart() {
 }
 
 func (r *runRenderer) reasoning(value string) {
+	value = stripEncryptedThought(value)
+	if strings.TrimSpace(value) == "" {
+		return
+	}
 	now := time.Now()
 	r.mu.Lock()
 	if r.stopped {

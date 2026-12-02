@@ -1477,3 +1477,51 @@ func TestStreamRestartDropsWhatTheDroppedConnectionLeftBehind(t *testing.T) {
 		t.Errorf("restarted preview = %q, want the resent answer", bodies[1])
 	}
 }
+
+func TestEncryptedThoughtBlocksNeverRender(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":12}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer server.Close()
+	oldBase := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = oldBase }()
+
+	renderer := newRunRenderer("token", 42)
+	defer renderer.close()
+
+	envelope := "rt1.0." + strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk+", 6)
+
+	// A block that is only ciphertext never reaches Telegram at all.
+	renderer.reasoning(envelope)
+	if got := renderer.thoughtTextLocked(); got != "" {
+		t.Fatalf("an encrypted thought block rendered: %q", got)
+	}
+	mu.Lock()
+	calls := len(paths)
+	mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("an encrypted thought block reached Telegram: %v", paths)
+	}
+
+	// Ciphertext riding inside a readable thought is stripped, the rest stays.
+	renderer.reasoning("checking the ports first. " + envelope)
+	if got := renderer.thoughtTextLocked(); strings.Contains(got, "rt1.0.") {
+		t.Fatalf("the envelope survived the strip: %q", got)
+	}
+	if got := renderer.thoughtTextLocked(); !strings.Contains(got, "checking the ports first.") {
+		t.Fatalf("the readable thought was lost: %q", got)
+	}
+	if got := formatThought(envelope, false); got != "" {
+		t.Fatalf("formatThought published an encrypted envelope: %q", got)
+	}
+}
