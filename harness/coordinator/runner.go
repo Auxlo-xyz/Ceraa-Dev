@@ -891,6 +891,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	toolCalls := 0
 	correctiveToolRetryUsed := false
 	finalContentRetryUsed := false
+	goalEmptyRetries := 0
 	refusalNudged := false
 	forceFinalResponse := false
 	for {
@@ -1275,6 +1276,16 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if strings.TrimSpace(answer) == "" {
 				if !finalContentRetryUsed {
+					// In a goal run an empty final is a dropped step, not an
+					// answer: purely retry with tools still live so the goal
+					// keeps moving, instead of forcing a text-only report that
+					// ends the run and stalls the goal. Bounded so a model that
+					// keeps emitting nothing still lands somewhere.
+					if goalEmptyRetries < 3 && r.activeGoalRunning() {
+						goalEmptyRetries++
+						step++
+						continue
+					}
 					finalContentRetryUsed = true
 					forceFinalResponse = true
 					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous response contained reasoning but no final answer. Return the final answer only. Do not call tools or include reasoning."})
@@ -1302,8 +1313,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			//
 			//   - forcedFinal / budgetYielded, where tool calls were disabled after
 			//     repeated corrective failures, empty-content recovery, or budget yield;
-			//     re-arming continuation after forbidding update_goal trapped failed
-			//     tool calls in an autonomous loop;
+			//     repeated corrective failures or budget yield; a goal-run empty
+			//     final now purely retries with tools live before ever arming
+			//     forcedFinal, so only the bounded leftover reaches here.
+			//     Re-arming continuation after forbidding update_goal trapped
+			//     failed tool calls in an autonomous loop;
 			//   - plan mode, which touches no files by definition, so every
 			//     continuation can only produce more plan text;
 			//   - a question still holding its channel open, where the run is
@@ -2347,6 +2361,23 @@ func activeToolNames(reg *tool.Registry) string {
 // reads as the agent dying mid-task. The fallback names the completed calls
 // and carries the latest result excerpt; a run with no completed calls keeps
 // the honest nothing-happened line.
+// activeGoalRunning reports whether this session carries a live goal the run
+// should keep working autonomously, so an empty final reads as a dropped step
+// rather than an answer. Interactive runs and plan mode never count: the user
+// is waiting in the first, and plan-mode continuations only produce more plan
+// text in the second.
+func (r *Runner) activeGoalRunning() bool {
+	if r.cfg.StopWhenIdle || r.cfg.PlanMode {
+		return false
+	}
+	goalStore, err := goal.New(r.cfg.GoalDir)
+	if err != nil {
+		return false
+	}
+	current, exists, loadErr := goalStore.Load(goal.SessionKey(r.cfg.SessionID))
+	return loadErr == nil && exists && current.Status == goal.StatusActive && strings.TrimSpace(current.Objective) != ""
+}
+
 func (r *Runner) emptyFinalFallback(sess *sessionstore.Session, runID string) string {
 	var names []string
 	seen := map[string]bool{}
