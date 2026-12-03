@@ -126,3 +126,11 @@ func SessMetaKey(id string) []byte {
 func SessMetaBounds() (start, end []byte) {
 	return []byte("smt\x00"), []byte("smt\x01")
 }
+
+// DeletedStatsKey builds the deleted-stats tally key: dstats\x00v1. It lives
+// in its own namespace so session and metadata scans never pick it up: the
+// delete path folds a deleted session's final totals into this one record
+// before erasing the session, and the activity board adds it to its totals.
+func DeletedStatsKey() []byte {
+	return []byte("dstats\x00v1")
+}

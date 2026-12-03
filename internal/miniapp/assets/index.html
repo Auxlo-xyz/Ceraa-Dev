@@ -2568,6 +2568,7 @@
       const [choice, setChoice] = useState(null);
       const openChoice = (cfg) => setChoice(cfg);
       const [tokenTimeframe, setTokenTimeframe] = useState("7d");
+      const [deletedStats, setDeletedStats] = useState(null);
       const [meta, setMeta] = useState(null);
       const [apiError, setApiError] = useState(null);
       // denied replaces the whole dashboard: without Telegram credentials every
@@ -3015,8 +3016,12 @@
         const runs = sessions.reduce((acc, s) => acc + s.runs, 0);
         const tools = sessions.reduce((acc, s) => acc + s.toolCalls, 0);
         const errors = sessions.reduce((acc, s) => acc + s.errors, 0);
-        return { spend: spend.toFixed(2), runs, tools, errors };
-      }, [sessions]);
+        // Deleted sessions keep their stats on the books: the backend folds
+        // each deleted session's final totals into one tally before erasing
+        // its context, and the headline numbers count that tally too.
+        const d = deletedStats || {};
+        return { spend: (spend + (d.spend_usd || 0)).toFixed(2), runs: runs + (d.runs || 0), tools: tools + (d.tool_calls || 0), errors, deleted: d.sessions || 0 };
+      }, [sessions, deletedStats]);
 
       // =======================================================================
       // LIVE DATA LAYER: every read below hits the control surface. Nothing
@@ -3216,6 +3221,7 @@ contextLimit: p.context_limit || 0,
         const st = (body && body.stats) || {};
         const list = (st.sessions || []).map(mapSessionStat);
         setSessions(list);
+        setDeletedStats(st.deleted || null);
         setSelectedSessionId((prev) => {
           if (prev && list.some((x) => x.id === prev)) return prev;
           return list.length ? list[0].id : null;
@@ -4439,6 +4445,7 @@ contextLimit: p.context_limit || 0,
                       <AnimatedNumber value={totals.runs} /> runs ·{" "}
                       <span>
                         <AnimatedNumber value={totals.tools} /> tool calls
+                        {totals.deleted ? <span style={{ opacity: 0.65 }}> · {totals.deleted} deleted</span> : null}
                       </span>
                     </div>
                     <div className="t-body" style={{ marginTop: 4 }}>
