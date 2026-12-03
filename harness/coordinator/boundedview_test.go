@@ -178,12 +178,15 @@ func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 			t.Fatalf("%s result lost its tail view: %q", spec, got[:120])
 		}
 	}
-	// The generic cap still governs everything else: a read keeps its fatter
-	// budget, so the same body passes through whole.
+	// The generic cap governs everything else now: the 3x read budget is
+	// gone, so the same body trims like any other tool's.
 	r := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: t.TempDir()}}
 	got := r.formatOutput("run1", "call1", "read", body, true)
-	if len(got) <= 12000 {
-		t.Fatalf("read budget wrongly tightened: %d chars", len(got))
+	if len(got) > 12000 {
+		t.Fatalf("read budget not capped: %d chars", len(got))
+	}
+	if !strings.Contains(got, "Tail:") {
+		t.Fatalf("read result lost its tail view: %q", got[:120])
 	}
 }
 

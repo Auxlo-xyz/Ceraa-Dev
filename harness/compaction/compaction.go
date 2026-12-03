@@ -2,6 +2,7 @@ package compaction
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -124,6 +125,13 @@ func estimateMessage(m sessionstore.Message, replayReasoning bool) int {
 		n += EstimateTokens(m.Compaction.Memory) + EstimateTokens(m.Compaction.Recent)
 	}
 	return n + 10 // overhead
+}
+
+// messageWeight weighs one message for the fold's keep-recent guard. It is
+// the same estimator the context budget replays with, so what the guard keeps
+// by weight is what the window will actually pay for.
+func (c *Compactor) messageWeight(m sessionstore.Message) int {
+	return estimateMessage(m, c.replaysReasoning())
 }
 
 func estimateSession(sess *sessionstore.Session, replayReasoning bool) int {
@@ -275,10 +283,14 @@ func tailTokens(units []messageUnit) int {
 const maxRecentExchanges = 2
 
 // FoldKeepRecentPercent is the share of the history that folding never touches.
-// The newest forty percent of messages stay verbatim, so a compaction folds
-// only the oldest sixty percent. The structural tail from selectMessageUnits (the
-// open exchange and the one before it) is also kept, and the fold is the part of
-// the head that is older than both guards.
+// The newest forty percent of the candidate history's token weight stays
+// verbatim, counted from the newest message back, so a compaction folds only
+// the token-weight remainder. The share is of weight, not message count: a
+// count share let a kept window of fat tool results pin the context near the
+// ceiling while skinny one-liners folded (the 2026-12-03 box session held 85%
+// through five "successful" folds). The structural tail from
+// selectMessageUnits (the open exchange and the one before it) is also kept,
+// and the fold is the part of the head that is older than both guards.
 const FoldKeepRecentPercent = 40
 
 // maxFoldLedgerEntries caps the in memory fold ledger. Each entry is a few dozen
@@ -374,24 +386,54 @@ func firstUserIndex(messages []sessionstore.Message) int {
 
 // splitFoldRange bounds one fold to the oldest slice of the head.
 //
-// totalCandidates is the number of candidate messages the head came from. The
-// newest FoldKeepRecentPercent of those stay verbatim by age, and the head
-// already excludes the structural tail, so the fold is the overlap: the part of
-// the head that is also older than the age guard. What is left over (the middle)
-// stays in place beside the recent tail. An empty fold means there is nothing
-// old enough to fold into a memory, which is how the newest messages survive.
-func splitFoldRange(head []sessionstore.Message, totalCandidates int) (fold, rest []sessionstore.Message) {
-	if len(head) == 0 || totalCandidates <= 0 {
+// candidate is the full candidate list the head came from: the head excludes
+// the structural tail, which is kept verbatim no matter what. The guard that
+// keeps a recent share of the history is token-weighted: walking the
+// candidates newest to oldest, the suffix that carries
+// FoldKeepRecentPercent of the total token weight stays verbatim, and the
+// head's overlap with everything older is the fold. Weight comes from the
+// same estimateMessage the context budget uses, so a window stacked with fat
+// tool results folds the fat results instead of a crowd of one-line
+// messages. With no weight function, or a candidate list that weighs
+// nothing, the guard falls back to the old share-by-count arithmetic. What
+// is left over (the middle) stays in place beside the recent tail. An empty
+// fold means there is nothing old enough to fold into a memory, which is how
+// the newest messages survive.
+func splitFoldRange(head, candidate []sessionstore.Message, weight func(sessionstore.Message) int) (fold, rest []sessionstore.Message) {
+	if len(head) == 0 || len(candidate) <= 0 {
 		return nil, head
 	}
-	keep := (totalCandidates*FoldKeepRecentPercent + 99) / 100
-	if keep < 1 {
-		keep = 1
+	keep := 0
+	if weight != nil {
+		total := 0
+		for i := range candidate {
+			total += weight(candidate[i])
+		}
+		if total > 0 {
+			// Walk the kept suffix until it carries the share. The newest
+			// candidate is always kept, so the loop ends with keep >= 1 and
+			// the boundary inside the candidate range.
+			target := (total*FoldKeepRecentPercent + 99) / 100
+			acc := 0
+			for i := len(candidate) - 1; i >= 0; i-- {
+				acc += weight(candidate[i])
+				keep++
+				if acc >= target {
+					break
+				}
+			}
+		}
 	}
-	if keep > totalCandidates {
-		keep = totalCandidates
+	if keep <= 0 {
+		keep = (len(candidate)*FoldKeepRecentPercent + 99) / 100
+		if keep < 1 {
+			keep = 1
+		}
+		if keep > len(candidate) {
+			keep = len(candidate)
+		}
 	}
-	ageFoldEnd := totalCandidates - keep
+	ageFoldEnd := len(candidate) - keep
 	if ageFoldEnd < 0 {
 		ageFoldEnd = 0
 	}
@@ -1196,6 +1238,12 @@ const (
 	// rejects empty text, so it arrives as an error rather than as an empty
 	// string.
 	FoldFailed FoldOutcome = "failed"
+	// FoldInterrupted means the fold lost its own context mid-write: the run
+	// that fired it ended, or a newer message preempted the idle fold. The
+	// memory writer is not broken, so no cooldown arms and the next idle
+	// attempt runs at once. Distinct from FoldCooldown, which reports that a
+	// real failure is still benching compaction.
+	FoldInterrupted FoldOutcome = "interrupted_by_cancel"
 )
 
 // logf forwards to Logf when one is set.
@@ -1285,7 +1333,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	if len(headMessages) == 0 && previousMemory == "" {
 		return false, nil
 	}
-	foldMessages, middleMessages := splitFoldRange(headMessages, len(candidate))
+	foldMessages, middleMessages := splitFoldRange(headMessages, candidate, c.messageWeight)
 	if len(foldMessages) == 0 {
 		return false, nil
 	}
@@ -1347,6 +1395,18 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		// nothing.
 		if rollDue && c.mergeOldestPair(ctx, sess) {
 			return c.compact(ctx, sess)
+		}
+		// A canceled stream is an interrupted fold, not a broken memory
+		// writer: the idle fold lost its context to the run that preempted
+		// it. Arming the cooldown here benches compaction for five minutes
+		// through exactly the active stretch that needs it (the 2026-12-03
+		// box log armed cooldown_after_failure on "read provider stream:
+		// context canceled" while the session kept writing), so the
+		// interruption is recorded and the next idle attempt runs at once.
+		// A real provider failure keeps the cooldown exactly as before.
+		if interruptedFold(err, ctx) {
+			c.LastOutcome = FoldInterrupted
+			return false, err
 		}
 		c.noteMemoryFailure()
 		c.LastOutcome = FoldFailed
@@ -1674,6 +1734,15 @@ func (c *Compactor) noteMemoryFailure() {
 	c.failureMu.Lock()
 	defer c.failureMu.Unlock()
 	c.lastFailure = time.Now()
+}
+
+// interruptedFold reports whether err and ctx describe a fold whose own
+// context went away, rather than a memory write that failed on its merits. A
+// canceled provider stream unwraps through the StreamError wrapper, so the
+// check sees the cancel through "read provider stream: context canceled"; an
+// already-canceled context is the same case without the wrapper.
+func interruptedFold(err error, ctx context.Context) bool {
+	return errors.Is(err, context.Canceled) || ctx.Err() != nil
 }
 
 // ChainLearn returns one hook that runs both, in order.
