@@ -691,13 +691,113 @@ func (s *fazeStorage) saveWithMtime(id string, data []byte, mtime time.Time) err
 	return s.saveCore(id, data, mtimeBytes(mtime))
 }
 
+// DeletedStats is the tally the delete path folds a session's final totals
+// into before erasing the session: only the stats stay recorded, the context
+// itself is deleted as always. The activity board adds this tally to its
+// totals, so deleting a session never rewrites its history.
+type DeletedStats struct {
+	Sessions         int64            `json:"sessions"`
+	Runs             int64            `json:"runs,omitempty"`
+	ToolCalls        int64            `json:"tool_calls,omitempty"`
+	InputTokens      int64            `json:"input_tokens,omitempty"`
+	OutputTokens     int64            `json:"output_tokens,omitempty"`
+	CacheReadTokens  int64            `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64            `json:"cache_write_tokens,omitempty"`
+	SpendUSD         float64          `json:"spend_usd,omitempty"`
+	Models           map[string]int64 `json:"models,omitempty"`
+	UpdatedAt        time.Time        `json:"updated_at,omitempty"`
+}
+
+// mergeDeletedStatsInto decodes the tally's current bytes and adds one
+// session's final totals, returning the new encoding. A nil or empty current
+// starts a fresh tally.
+func mergeDeletedStatsInto(current []byte, add LifetimeStats) ([]byte, error) {
+	var tally DeletedStats
+	if len(current) > 0 {
+		if err := json.Unmarshal(current, &tally); err != nil {
+			return nil, fmt.Errorf("decode deleted-stats tally: %w", err)
+		}
+	}
+	tally.Sessions++
+	tally.Runs += add.Runs
+	tally.ToolCalls += add.ToolCalls
+	tally.InputTokens += add.InputTokens
+	tally.OutputTokens += add.OutputTokens
+	tally.CacheReadTokens += add.CacheReadTokens
+	tally.CacheWriteTokens += add.CacheWriteTokens
+	tally.SpendUSD += add.SpendUSD
+	for model, n := range add.Models {
+		if tally.Models == nil {
+			tally.Models = map[string]int64{}
+		}
+		tally.Models[model] += n
+	}
+	tally.UpdatedAt = time.Now().UTC()
+	return json.Marshal(tally)
+}
+
+// deletedStatsFor reads a session's record and returns the new deleted-stats
+// tally bytes with the session's final totals folded in, or nil when there
+// is nothing to fold: no record, an unreadable payload (the legacy zstd form
+// has no read path), or an existing tally that cannot be decoded. The delete
+// itself must always proceed, so the fold is best-effort and never blocks it.
+func deletedStatsFor(db *faze.DB, id string) []byte {
+	raw, err := db.Get(sessiondb.SessKey(id))
+	if err != nil {
+		return nil
+	}
+	plain, err := decodePayload(raw)
+	if err != nil {
+		return nil
+	}
+	var sess Session
+	if err := json.Unmarshal(plain, &sess); err != nil {
+		return nil
+	}
+	cur, err := db.Get(sessiondb.DeletedStatsKey())
+	if err != nil && !errors.Is(err, faze.ErrNotFound) {
+		return nil
+	}
+	next, err := mergeDeletedStatsInto(cur, sess.FinalTotals())
+	if err != nil {
+		return nil
+	}
+	return next
+}
+
+// DeletedStats reads the deleted-stats tally. ok is false when nothing has
+// been deleted since the tally began.
+func DeletedStatsTally() (DeletedStats, bool, error) {
+	db, err := sessiondb.DB()
+	if err != nil {
+		return DeletedStats{}, false, err
+	}
+	raw, err := db.Get(sessiondb.DeletedStatsKey())
+	if errors.Is(err, faze.ErrNotFound) {
+		return DeletedStats{}, false, nil
+	}
+	if err != nil {
+		return DeletedStats{}, false, err
+	}
+	var tally DeletedStats
+	if err := json.Unmarshal(raw, &tally); err != nil {
+		return DeletedStats{}, false, fmt.Errorf("decode deleted-stats tally: %w", err)
+	}
+	return tally, true, nil
+}
+
 // Delete removes the record, its metadata, and every message record it owns.
+// Inside the same transaction the session's final totals first fold into the
+// deleted-stats tally, so its stats survive while its context does not.
 func (s *fazeStorage) Delete(id string) error {
 	db, err := sessiondb.DB()
 	if err != nil {
 		return err
 	}
 	txn := db.NewTxn()
+	if tally := deletedStatsFor(db, id); tally != nil {
+		txn.Set(sessiondb.DeletedStatsKey(), tally)
+	}
 	txn.Delete(sessiondb.SessKey(id))
 	txn.Delete(sessiondb.SessMetaKey(id))
 	start, end := msgLogBounds(id)

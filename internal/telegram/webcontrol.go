@@ -810,6 +810,7 @@ func webStats() (map[string]any, error) {
 	sessions := []map[string]any{}
 	endpoints := map[string]*endpointAggregate{}
 	points := []map[string]any{}
+	var deletedTally map[string]any
 	totals := map[string]any{
 		"runs": 0, "tool_calls": 0, "errors": 0,
 		"input_tokens": 0, "output_tokens": 0,
@@ -837,6 +838,26 @@ func webStats() (map[string]any, error) {
 		totals["spend_usd"] = totals["spend_usd"].(float64) + summary["spend_usd"].(float64)
 		if summary["has_estimate"].(bool) {
 			totals["has_estimate"] = true
+		}
+	}
+	// Deleted sessions keep their stats on the books: the storage layer
+	// folds a session's final totals into the deleted tally inside the
+	// delete transaction, before its context is erased. Per-endpoint and
+	// per-run chart points stay window-based on purpose.
+	if ds, ok, err := sessionstore.DeletedStatsTally(); err == nil && ok {
+		addInt("runs", int(ds.Runs))
+		addInt("tool_calls", int(ds.ToolCalls))
+		addInt("input_tokens", int(ds.InputTokens))
+		addInt("output_tokens", int(ds.OutputTokens))
+		addInt("cache_read_tokens", int(ds.CacheReadTokens))
+		addInt("cache_write_tokens", int(ds.CacheWriteTokens))
+		totals["spend_usd"] = totals["spend_usd"].(float64) + ds.SpendUSD
+		totals["deleted_sessions"] = int(ds.Sessions)
+		deletedTally = map[string]any{
+			"sessions": ds.Sessions, "runs": ds.Runs, "tool_calls": ds.ToolCalls,
+			"input_tokens": ds.InputTokens, "output_tokens": ds.OutputTokens,
+			"cache_read_tokens": ds.CacheReadTokens, "cache_write_tokens": ds.CacheWriteTokens,
+			"spend_usd": ds.SpendUSD, "models": ds.Models,
 		}
 	}
 	endpointList := []map[string]any{}
@@ -881,6 +902,7 @@ func webStats() (map[string]any, error) {
 		"endpoints": endpointList,
 		"totals":    totals,
 		"points":    points,
+		"deleted":   deletedTally,
 	}, nil
 }
 
@@ -904,6 +926,22 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 		// this field and totals tokens per priced model from the runs.
 		"kind":   strings.TrimSpace(sess.Kind),
 		"models": map[string]int{},
+	}
+	// The lifetime block carries what pruneRunHistory folded off the tail,
+	// so the summary shows everything the session ever did, not just the
+	// kept window. Errors stay window-only: they describe current health.
+	if lt := sess.Lifetime; lt != nil {
+		summary["runs"] = int(lt.Runs)
+		summary["tool_calls"] = len(sess.Operations) + int(lt.ToolCalls)
+		summary["input_tokens"] = int(lt.InputTokens)
+		summary["output_tokens"] = int(lt.OutputTokens)
+		summary["cache_read_tokens"] = int(lt.CacheReadTokens)
+		summary["cache_write_tokens"] = int(lt.CacheWriteTokens)
+		summary["spend_usd"] = lt.SpendUSD
+		models := summary["models"].(map[string]int)
+		for model, n := range lt.Models {
+			models[model] += int(n)
+		}
 	}
 	add := func(key string, n int) {
 		summary[key] = summary[key].(int) + n
