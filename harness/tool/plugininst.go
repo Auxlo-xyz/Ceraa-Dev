@@ -42,11 +42,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"ceraa/internal/httppool"
 	"ceraa/harness/operation"
 	"ceraa/harness/tool/mcp"
 	"ceraa/internal/build"
+	"ceraa/internal/httppool"
 	"ceraa/internal/paths"
+	"ceraa/internal/pellicle"
 	"ceraa/internal/secret"
 )
 
@@ -800,6 +801,7 @@ func sandboxEnv(dir string, extra map[string]string) []string {
 			env = append(env, key+"="+v)
 		}
 	}
+	env = append(env, pellicle.FromEnv().Env()...)
 	env = append(env, "HOME="+dir, "TMPDIR="+filepath.Join(dir, "tmp"))
 	keys := make([]string, 0, len(extra))
 	for k := range extra {
@@ -844,7 +846,9 @@ func buildAutoClient(e pluginEntry) (*mcp.Client, error) {
 			return nil, fmt.Errorf("%s: %s is not on PATH: %w", e.Name, e.Command, err)
 		}
 	}
-	client := mcp.New(e.Command, e.Args...)
+	pc := pellicle.FromEnv()
+	bin, args := pc.WrapMCPCommand(e.Name, e.Command, e.Args)
+	client := mcp.New(bin, args...)
 	client.Dir = pdir
 	client.Env = sandboxEnv(pdir, e.Env)
 	client.Sandbox = sandboxProfile
