@@ -42,6 +42,7 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/tool/mcp"
 	"ceraa/internal/paths"
+	"ceraa/internal/pellicle"
 	"ceraa/internal/secret"
 )
 
@@ -221,9 +222,12 @@ func pluginSpawn(dir string, e pluginEntry) func() (*mcp.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		client := mcp.New(path, e.Args...)
-		if e.Env != nil {
+		pc := pellicle.FromEnv()
+		bin, args := pc.WrapMCPCommand(e.Name, path, e.Args)
+		client := mcp.New(bin, args...)
+		if e.Env != nil || pc.Enabled() {
 			env := os.Environ()
+			env = append(env, pc.Env()...)
 			for k, v := range e.Env {
 				env = append(env, k+"="+v)
 			}
