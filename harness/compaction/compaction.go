@@ -1460,14 +1460,21 @@ func pruneRunHistory(sess *sessionstore.Session) {
 		return
 	}
 	if len(sess.Runs) > runKeep {
-		sess.Runs = append([]sessionstore.Run(nil), sess.Runs[len(sess.Runs)-runKeep:]...)
+		cut := len(sess.Runs) - runKeep
+		// The dropped head leaves its totals behind first: runs, tokens and
+		// spend fold into the session's Lifetime block, so the board's
+		// headline numbers never shrink when the window rolls.
+		sess.FoldRuns(sess.Runs[:cut])
+		sess.Runs = append([]sessionstore.Run(nil), sess.Runs[cut:]...)
 	}
 	if len(sess.Operations) > opKeep {
 		// The dropped head leaves with its recorded file paths merged into
 		// the session's persisted sets first, so the grounding a fold appends
 		// stays cumulative instead of shrinking to the kept tail's files.
-		mergeRecordedInto(sess, sess.Operations[:len(sess.Operations)-opKeep])
-		sess.Operations = append([]sessionstore.Operation(nil), sess.Operations[len(sess.Operations)-opKeep:]...)
+		cut := len(sess.Operations) - opKeep
+		mergeRecordedInto(sess, sess.Operations[:cut])
+		sess.FoldOps(sess.Operations[:cut])
+		sess.Operations = append([]sessionstore.Operation(nil), sess.Operations[cut:]...)
 	}
 }
 

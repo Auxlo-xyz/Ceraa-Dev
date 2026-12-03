@@ -296,6 +296,14 @@ type Session struct {
 	RecordedReads  []string `json:"recorded_reads,omitempty"`
 	RecordedWrites []string `json:"recorded_writes,omitempty"`
 
+	// Lifetime carries the totals pruneRunHistory has folded off the tail:
+	// the runs, tool calls, tokens and spend the kept window no longer
+	// shows. The board adds these to the kept window, so its headline
+	// numbers stay lifetime totals instead of capping at runKeep/opKeep.
+	// nil for records written before it existed; applyDefaults seeds it.
+	// Errors stay window-only on purpose: they are a current-health signal.
+	Lifetime *LifetimeStats `json:"lifetime,omitempty"`
+
 	// PrefixRewrites counts how many times this session has rewritten the front
 	// of the prompt: a fold, a tier merge, or a checkpoint-chain roll.
 	//
@@ -371,6 +379,94 @@ func (s *Session) DisplayTitle() string {
 func truncateTitle(value string) string {
 	value = strings.Join(strings.Fields(value), " ")
 	return textutil.TruncateRunes(value, 56, "...")
+}
+
+// LifetimeStats is a session's cumulative work past the kept run and
+// operation window. pruneRunHistory folds each entry it drops in, so the
+// numbers only ever grow; the board adds them to the kept window for the
+// lifetime view.
+type LifetimeStats struct {
+	Runs             int64            `json:"runs,omitempty"`
+	ToolCalls        int64            `json:"tool_calls,omitempty"`
+	InputTokens      int64            `json:"input_tokens,omitempty"`
+	OutputTokens     int64            `json:"output_tokens,omitempty"`
+	CacheReadTokens  int64            `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64            `json:"cache_write_tokens,omitempty"`
+	SpendUSD         float64          `json:"spend_usd,omitempty"`
+	Models           map[string]int64 `json:"models,omitempty"`
+}
+
+// EnsureLifetime gives the session a lifetime block, so folds can write
+// into it without every caller nil-checking first.
+func (s *Session) EnsureLifetime() {
+	if s.Lifetime == nil {
+		s.Lifetime = &LifetimeStats{}
+	}
+	if s.Lifetime.Models == nil {
+		s.Lifetime.Models = map[string]int64{}
+	}
+}
+
+// foldRun accumulates one run into a lifetime block, in the same unit the
+// activity board sums its window from: usage tokens, known-cost spend only,
+// and total tokens per priced model.
+func foldRun(lt *LifetimeStats, run *Run) {
+	lt.InputTokens += int64(run.Usage.InputTokens)
+	lt.OutputTokens += int64(run.Usage.OutputTokens)
+	lt.CacheReadTokens += int64(run.Usage.CachedInputTokens)
+	lt.CacheWriteTokens += int64(run.Usage.CacheWriteTokens)
+	if run.Cost.Known {
+		lt.SpendUSD += run.Cost.TotalUSD
+	}
+	if model := strings.TrimSpace(run.PricingModel); model != "" {
+		if lt.Models == nil {
+			lt.Models = map[string]int64{}
+		}
+		lt.Models[model] += int64(run.Usage.InputTokens + run.Usage.OutputTokens +
+			run.Usage.CachedInputTokens + run.Usage.CacheWriteTokens)
+	}
+}
+
+// FoldRuns folds runs the kept window no longer holds into Lifetime.
+func (s *Session) FoldRuns(runs []Run) {
+	if len(runs) == 0 {
+		return
+	}
+	s.EnsureLifetime()
+	s.Lifetime.Runs += int64(len(runs))
+	for i := range runs {
+		foldRun(s.Lifetime, &runs[i])
+	}
+}
+
+// FoldOps folds tool operations the kept window no longer holds into
+// Lifetime's tool-call count.
+func (s *Session) FoldOps(ops []Operation) {
+	if len(ops) == 0 {
+		return
+	}
+	s.EnsureLifetime()
+	s.Lifetime.ToolCalls += int64(len(ops))
+}
+
+// FinalTotals returns everything the record still accounts for: the folded
+// lifetime plus the kept window. The delete path folds this into the
+// deleted-stats tally before erasing the session, so a deleted session's
+// stats stay on the books while its context goes.
+func (s *Session) FinalTotals() LifetimeStats {
+	var out LifetimeStats
+	if s.Lifetime != nil {
+		out = *s.Lifetime
+	}
+	if out.Models == nil {
+		out.Models = map[string]int64{}
+	}
+	out.Runs += int64(len(s.Runs))
+	out.ToolCalls += int64(len(s.Operations))
+	for i := range s.Runs {
+		foldRun(&out, &s.Runs[i])
+	}
+	return out
 }
 
 func (s *Store) Delete(id string) error {
@@ -556,6 +652,9 @@ func (s *Store) applyDefaults(sess *Session) {
 	}
 	if sess.ExternalActions == nil {
 		sess.ExternalActions = []ExternalAction{}
+	}
+	if sess.Lifetime == nil {
+		sess.Lifetime = &LifetimeStats{}
 	}
 }
 

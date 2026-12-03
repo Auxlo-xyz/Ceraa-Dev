@@ -520,3 +520,47 @@ func TestInBandRefusalIsMeasuredAgainstWhatTheTransportSends(t *testing.T) {
 		t.Fatalf("a Codex compactor estimated %d, want %d", got, honest)
 	}
 }
+
+// Pruning must leave the dropped history behind as lifetime totals, so the
+// board's headline numbers keep counting work the kept window no longer
+// shows: runs, tool calls, tokens, spend and per-model splits.
+func TestPruneFoldsDroppedHistoryIntoLifetime(t *testing.T) {
+	sess := &sessionstore.Session{}
+	for i := 0; i < 30; i++ {
+		sess.Runs = append(sess.Runs, sessionstore.Run{
+			ID: fmt.Sprintf("run-%02d", i), Status: sessionstore.RunCompleted,
+			Usage: llm.UsageInfo{InputTokens: 100, OutputTokens: 10, CachedInputTokens: 5, CacheWriteTokens: 1},
+			Cost:  llm.CostInfo{Known: true, TotalUSD: 0.01}, PricingModel: "test-model",
+		})
+	}
+	for i := 0; i < 60; i++ {
+		sess.Operations = append(sess.Operations, sessionstore.Operation{ID: fmt.Sprintf("op-%02d", i), Tool: "read", Status: sessionstore.StatusCompleted})
+	}
+	pruneRunHistory(sess)
+	if len(sess.Runs) != runKeep || len(sess.Operations) != opKeep {
+		t.Fatalf("window sizes runs=%d ops=%d", len(sess.Runs), len(sess.Operations))
+	}
+	lt := sess.Lifetime
+	if lt == nil {
+		t.Fatal("no lifetime block after prune")
+	}
+	if lt.Runs != 5 || lt.ToolCalls != 10 {
+		t.Errorf("lifetime runs=%d tool_calls=%d, want 5/10", lt.Runs, lt.ToolCalls)
+	}
+	if lt.InputTokens != 500 || lt.OutputTokens != 50 || lt.CacheReadTokens != 25 || lt.CacheWriteTokens != 5 {
+		t.Errorf("lifetime tokens in=%d out=%d read=%d write=%d, want 500/50/25/5", lt.InputTokens, lt.OutputTokens, lt.CacheReadTokens, lt.CacheWriteTokens)
+	}
+	if lt.SpendUSD < 0.049 || lt.SpendUSD > 0.051 {
+		t.Errorf("lifetime spend=%v, want ~0.05", lt.SpendUSD)
+	}
+	if lt.Models["test-model"] != 580 {
+		t.Errorf("lifetime model tokens=%d, want 580", lt.Models["test-model"])
+	}
+	// A second prune over the kept window folds nothing: the lifetime total
+	// only grows when the window actually rolls.
+	before := *lt
+	pruneRunHistory(sess)
+	if sess.Lifetime.Runs != before.Runs || sess.Lifetime.ToolCalls != before.ToolCalls {
+		t.Errorf("second prune folded again: runs %d->%d tool_calls %d->%d", before.Runs, sess.Lifetime.Runs, before.ToolCalls, before.ToolCalls)
+	}
+}
