@@ -3213,6 +3213,12 @@ func (r *Runner) instructionTrigger(sess *sessionstore.Session, result operation
 	return InstructionTrigger(op.SpecType, op.SpecArgs, op.Tool, r.cfg.WorkDir, result.Status != operation.StatusCompleted)
 }
 
+// outputTokens estimates a result's token cost the way the context budget
+// does: one token per four bytes.
+func outputTokens(s string) int {
+	return len(s) / 4
+}
+
 // perToolResultBudget returns the tighter cap the noisy tools carry, 0 for
 // everything else. "bash" is the tool-side name and "shell" the
 // operation-side one, so both appear at this call site depending on the path.
@@ -3266,24 +3272,35 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string, colla
 	if b := perToolResultBudget(specType); b > 0 && (limit <= 0 || b < limit) {
 		limit = b
 	}
-	// A read earns a fatter budget than the generic cap. The whole point of
-	// the read tool is to land a file in one call: an audit of 6,176 real tool
-	// calls found 301 of 451 read calls chasing an offset the previous call's
-	// trimmed window had already shown, each chase a full round trip that
-	// re-sends the whole conversation. Three times the base cap lands most
-	// files whole while the offload still catches the giants.
-	// inspect's batch of file reads rides the same arithmetic: one call that
-	// replaced three reads is three reads of output.
-	if (specType == "read" || specType == "inspect") && limit > 0 {
-		limit *= 3
-	}
-	if limit <= 0 || len(output) <= limit {
+	// The cap is token-aware now. The window pays tokens, not chars, so the
+	// pass-through compares the chars/4 estimate the context budget uses
+	// against a token ceiling derived from the char cap and tightened by the
+	// context window: one 64th of the window per result. The reads' old 3x
+	// multiplier is gone: its 36k-char budget landed ~9k tokens per read, and
+	// a goal run stacking dozens of them pinned the kept share past the
+	// fold's reach (the 2026-12-03 box session sat at 85% on the kept window
+	// alone).
+	if limit <= 0 {
 		// Counted here rather than after the trim, so the denominator is every
 		// result that reached the model, not only the ones that were cut. A trim
 		// rate measured only over trimmed results is 100% by construction.
 		recordToolOutput(len(output), len(output))
 		return output
 	}
+	tokenCeiling := limit / 4
+	if r.cfg.ContextLimit > 0 {
+		if share := r.cfg.ContextLimit / 64; share < tokenCeiling {
+			tokenCeiling = share
+		}
+	}
+	if tokenCeiling < 1 {
+		tokenCeiling = 1
+	}
+	if outputTokens(output) <= tokenCeiling {
+		recordToolOutput(len(output), len(output))
+		return output
+	}
+	limit = tokenCeiling * 4
 	dir := r.cfg.ToolOutputDir
 	if dir == "" {
 		dir = defaultToolOutputDir(r.cfg.GoalDir)
