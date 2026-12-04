@@ -636,7 +636,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	}
 	if user != "" {
 		content := user
-		if !strings.HasPrefix(user, memoryNotePrefix) {
+		if !strings.HasPrefix(user, memoryNotePrefix) && !strings.HasPrefix(user, "<related-memory>") {
 			if r.memory == nil {
 				r.memory = newMemoryMatcher()
 			}

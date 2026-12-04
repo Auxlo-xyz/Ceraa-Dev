@@ -47,9 +47,11 @@ type cachedNoteDoc struct {
 }
 
 type noteCacheEntry struct {
-	stamps map[string]noteFileStamp
-	docs   map[string]cachedNoteDoc
-	index  *NoteIndex
+	dirStamp time.Time
+	stamps   map[string]noteFileStamp
+	docs     map[string]cachedNoteDoc
+	paths    []string
+	index    *NoteIndex
 }
 
 var (
@@ -89,7 +91,24 @@ func loadNoteCacheEntry(dir string) (*NoteIndex, []NoteDoc) {
 	if dir == "" {
 		return nil, nil
 	}
-	stamps, paths := scanNoteStamps(dir)
+	info, statErr := os.Stat(dir)
+	if statErr != nil {
+		return nil, nil
+	}
+	dirStamp := info.ModTime()
+	noteCacheMu.Lock()
+	cached, ok := noteCache[dir]
+	noteCacheMu.Unlock()
+	var stamps map[string]noteFileStamp
+	var paths []string
+	if ok && !cached.dirStamp.IsZero() && cached.dirStamp.Equal(dirStamp) && len(cached.paths) > 0 {
+		// The directory stamp only moves when the file set does, so an
+		// unchanged one skips the walk; the files are still stated because
+		// an in-place edit changes a file without touching its directory.
+		stamps, paths = statNotePaths(dir, cached.paths)
+	} else {
+		stamps, paths = scanNoteStamps(dir)
+	}
 	if len(paths) == 0 {
 		noteCacheMu.Lock()
 		delete(noteCache, dir)
@@ -97,9 +116,6 @@ func loadNoteCacheEntry(dir string) (*NoteIndex, []NoteDoc) {
 		return nil, nil
 	}
 
-	noteCacheMu.Lock()
-	cached, ok := noteCache[dir]
-	noteCacheMu.Unlock()
 	if ok && sameNoteStamps(cached.stamps, stamps) {
 		docs := make([]NoteDoc, 0, len(paths))
 		for _, rel := range paths {
@@ -137,12 +153,30 @@ func loadNoteCacheEntry(dir string) (*NoteIndex, []NoteDoc) {
 	}
 	noteCacheMu.Lock()
 	noteCache[dir] = noteCacheEntry{
-		stamps: stamps,
-		docs:   nextDocsMap,
-		index:  index,
+		dirStamp: dirStamp,
+		stamps:   stamps,
+		docs:     nextDocsMap,
+		paths:    paths,
+		index:    index,
 	}
 	noteCacheMu.Unlock()
 	return index, docs
+}
+
+// statNotePaths re-reads the stamps of a known file set without walking the
+// directory again.
+func statNotePaths(dir string, paths []string) (map[string]noteFileStamp, []string) {
+	stamps := make(map[string]noteFileStamp, len(paths))
+	kept := make([]string, 0, len(paths))
+	for _, rel := range paths {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		stamps[rel] = noteFileStamp{modTime: info.ModTime(), size: info.Size()}
+		kept = append(kept, rel)
+	}
+	return stamps, kept
 }
 
 func scanNoteStamps(dir string) (map[string]noteFileStamp, []string) {
@@ -291,17 +325,17 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		return nil
 	}
 	primary := tokenizeText(q.Primary)
-	if len(primary) == 0 {
+	secondary := tokenizeText(q.Secondary)
+	if len(primary) == 0 && len(secondary) == 0 {
 		return nil
 	}
 	primaryWeights := queryWeights(primary, memorySynonymSiblings)
 	primaryQuery := newBM25Query(primaryWeights, bigramsOf(primary))
 
-	secondary := tokenizeText(q.Secondary)
 	var secondaryWeights map[string]float64
 	var secondaryQuery bm25Query
 	if len(secondary) > 0 {
-		secondaryWeights = queryWeights(secondary, nil)
+		secondaryWeights = queryWeights(secondary, memorySynonymSiblings)
 		secondaryQuery = newBM25Query(secondaryWeights, nil)
 	}
 
@@ -369,10 +403,12 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		primaryOK := c.primaryBigram ||
 			c.primaryInMeta ||
 			evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
-			singleRareNoteTerm(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms)
+			singleRareNoteTerm(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms) ||
+			singleStrongNoteTerm(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms, c.primaryScore)
 		secondaryCarry := len(secondary) > 0 &&
 			(evidenceTermCount(c.secondaryMask, c.secondaryExtra) >= 2 ||
-				singleRareNoteTerm(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms))
+				singleRareNoteTerm(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms) ||
+				singleStrongNoteTerm(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms, c.secondaryScore))
 		if !primaryOK && !secondaryCarry {
 			continue
 		}
@@ -441,6 +477,28 @@ func hasExactPrimaryHit(mask uint64, extra []int, terms []queryTerm) bool {
 		}
 	}
 	return false
+}
+
+// singleStrongNoteTerm mirrors singleStrongTermMasked for notes: one
+// full-weight term, uncommon rather than boilerplate, whose own field score
+// is decisive.
+func singleStrongNoteTerm(ix *NoteIndex, mask uint64, extra []int, terms []queryTerm, score float64) bool {
+	if evidenceTermCount(mask, extra) != 1 || score < 2*textMinMatchScore {
+		return false
+	}
+	idx := firstEvidenceTermIndex(mask, extra)
+	if idx < 0 || idx >= len(terms) {
+		return false
+	}
+	qt := terms[idx]
+	if qt.weight < 1.0 {
+		return false
+	}
+	idf := ix.meta.idf(qt.term)
+	if body := ix.body.idf(qt.term); body > idf {
+		idf = body
+	}
+	return idf >= textStrongTermIDF
 }
 
 func singleRareNoteTerm(ix *NoteIndex, mask uint64, extra []int, terms []queryTerm) bool {

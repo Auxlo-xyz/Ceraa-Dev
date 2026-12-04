@@ -187,6 +187,37 @@ func DocLoad(name, legacyPath string) ([]byte, bool, error) {
 	return fb, true, nil
 }
 
+// DocStamps returns each document's write time under base with the given
+// identity in one metadata range scan, instead of a Get per document. Callers
+// that only need to know what changed pay one range call, not one round trip
+// per document.
+func DocStamps(base, identity string) (map[string]time.Time, error) {
+	if docsDisabled.Load() {
+		return nil, ErrDocsDisabled
+	}
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	prefix := docMetaKey(DocName(base, identity) + "/")
+	start := prefix
+	end := append([]byte(nil), start...)
+	end[len(end)-1]++
+	entries, err := db.Scan(start, end)
+	if err != nil {
+		return nil, err
+	}
+	stamps := make(map[string]time.Time, len(entries))
+	for _, entry := range entries {
+		id, ok := strings.CutPrefix(string(entry.Key), string(prefix))
+		if !ok || len(entry.Value) != 8 {
+			continue
+		}
+		stamps[id] = time.Unix(0, int64(binary.BigEndian.Uint64(entry.Value)))
+	}
+	return stamps, nil
+}
+
 func fileModTime(path string) time.Time {
 	if info, err := os.Stat(path); err == nil {
 		return info.ModTime()
