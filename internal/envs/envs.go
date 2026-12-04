@@ -36,19 +36,34 @@ func Set(name, value string) error {
 	return os.Setenv(Prefix+name, value)
 }
 
-// Sanitized returns the process environment with GODEBUG dropped. The bot
-// itself may run under GODEBUG=gctrace=1 for memory diagnostics; a child
-// shell that inherits it makes every Go binary it launches print gc traces
-// into tool output, which once buried real payloads under ten truncated
-// 8 kb results in a row. One diagnostic var in the parent is not worth
-// that in children.
+// Sanitized returns the process environment with GODEBUG dropped and the go
+// build cache pointed at container-local scratch. The bot itself may run
+// under GODEBUG=gctrace=1 for memory diagnostics; a child shell that inherits
+// it makes every Go binary it launches print gc traces into tool output,
+// which once buried real payloads under ten truncated 8 kb results in a row.
+// One diagnostic var in the parent is not worth that in children.
+//
+// GOCACHE gets pinned to /tmp/gocache because the bot rebuilds itself in
+// place, and go's default cache lives under $HOME: on a deployment whose
+// home IS a small persistent volume (the Railway box, HOME=/ceraa-data) the
+// default put a 175 MB go-build cache on that volume, which filled it to
+// 100% twice in one day (2026-12-04). /tmp dies with the container instead,
+// and an explicit GOCACHE in the environment still wins.
 func Sanitized() []string {
 	env := os.Environ()
 	kept := env[:0]
+	hasGoCache := false
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, "GODEBUG=") {
-			kept = append(kept, kv)
+		if strings.HasPrefix(kv, "GODEBUG=") {
+			continue
 		}
+		if strings.HasPrefix(kv, "GOCACHE=") {
+			hasGoCache = true
+		}
+		kept = append(kept, kv)
+	}
+	if !hasGoCache {
+		kept = append(kept, "GOCACHE=/tmp/gocache")
 	}
 	return kept
 }
