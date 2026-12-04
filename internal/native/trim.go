@@ -1,4 +1,4 @@
-//go:build cgo
+//go:build cgo && linux
 
 // Package native holds small cgo-backed process-level helpers.
 //
