@@ -28,11 +28,86 @@ type Store struct {
 	dir string
 }
 
+// DefaultMaxAge is how long a captured snapshot is kept before a sweep may
+// remove it. Undo and rollback are recent-work tools: a day-old capture is
+// history, and without a window the directory grows without bound.
+const DefaultMaxAge = 24 * time.Hour
+
+// MaxAgeFromEnv is the retention window: CERAA_SNAPSHOT_MAX_AGE as a duration,
+// 24h by default. A zero or negative value disables pruning; an unparsable one
+// falls back to the default rather than keeping everything forever.
+func MaxAgeFromEnv() time.Duration {
+	raw := os.Getenv("CERAA_SNAPSHOT_MAX_AGE")
+	if raw == "" {
+		return DefaultMaxAge
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return DefaultMaxAge
+	}
+	if d <= 0 {
+		return 0
+	}
+	return d
+}
+
+// The automatic sweep is rate-limited: captures happen per edited file, and a
+// directory walk on every one would be quadratic over a long run. The interval
+// is a variable so tests can reset it.
+var (
+	pruneMu       sync.Mutex
+	lastPrune     time.Time
+	pruneInterval = time.Hour
+)
+
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir}, nil
+	s := &Store{dir: dir}
+	s.pruneIfDue(MaxAgeFromEnv())
+	return s, nil
+}
+
+func (s *Store) pruneIfDue(maxAge time.Duration) {
+	if maxAge <= 0 {
+		return
+	}
+	pruneMu.Lock()
+	defer pruneMu.Unlock()
+	if time.Since(lastPrune) < pruneInterval {
+		return
+	}
+	lastPrune = time.Now()
+	_, _ = s.Prune(maxAge)
+}
+
+// Prune removes snapshots older than maxAge and returns how many went. A
+// non-positive window disables it. Removal is best effort: a file that cannot
+// be removed is kept, and a lost snapshot only narrows what a later rollback
+// can restore, so the caller never has to handle its failure.
+func (s *Store) Prune(maxAge time.Duration) (int, error) {
+	if maxAge <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	matches, err := filepath.Glob(filepath.Join(s.dir, "*.snap"))
+	if err != nil {
+		return 0, err
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, match := range matches {
+		info, err := os.Stat(match)
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if os.Remove(match) == nil {
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 // Capture saves current file state before mutation
