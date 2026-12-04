@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 )
 
@@ -105,6 +106,36 @@ func cacheReport(sess *sessionstore.Session) string {
 		totalRejected += stat.Rejected
 	}
 	fmt.Fprintf(&b, "\n%d of %d runs measured, %d rejected\n", totalTrusted, totalTrusted+totalRejected, totalRejected)
+
+	// Where the input went, from Ceraa's own counts rather than the
+	// provider's: the sections are attributed at assembly time, so the
+	// table stays meaningful even on a run whose provider counts were
+	// rejected.
+	var sections llm.TokenBreakdown
+	for i := range sess.Runs {
+		sections.Add(sess.Runs[i].InputBreakdown)
+	}
+	if total := sections.Total(); total > 0 {
+		b.WriteString("\nInput by section (Ceraa's estimate)\n")
+		for _, row := range []struct {
+			name  string
+			value int
+		}{
+			{"system", sections.System},
+			{"tools", sections.Tools},
+			{"user", sections.User},
+			{"conversation", sections.Conversation},
+			{"tool output", sections.ToolOutput},
+			{"reasoning", sections.Reasoning},
+			{"compaction", sections.Compaction},
+			{"other", sections.Other},
+		} {
+			if row.value == 0 {
+				continue
+			}
+			fmt.Fprintf(&b, "  %-12s %6s  %3.0f%%\n", row.name, groupDigits(row.value), float64(row.value)/float64(total)*100)
+		}
+	}
 
 	for _, stat := range stats {
 		if stat.Trusted == 0 {

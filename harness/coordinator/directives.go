@@ -214,6 +214,19 @@ func directiveBlock(entries []sessionstore.Directive) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+// foldDirectiveGuidance is appended to the conversation after a fold. The
+// stable prefix already carries the ledger, but a fold is the moment the
+// model is most likely to treat the summary as the whole story; restating
+// the directives verbatim at that seam keeps them in front of it until the
+// next fold.
+func foldDirectiveGuidance(entries []sessionstore.Directive) string {
+	block := directiveBlock(entries)
+	if block == "" {
+		return ""
+	}
+	return "This conversation was just compacted into memory; the summary may have dropped details. These standing user directives still apply:\n" + block
+}
+
 // activeDirectives returns the ledger entries still in force, in recorded
 // order, newest last.
 func activeDirectives(entries []sessionstore.Directive) []sessionstore.Directive {

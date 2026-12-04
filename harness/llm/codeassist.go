@@ -422,9 +422,9 @@ func probeCodeAssistAccount(ctx context.Context, baseURL string, tokens CodexTok
 	}
 	payload, err := json.Marshal(map[string]any{
 		"metadata": map[string]string{
-			"ideType":    "IDE_UNSPECIFIED",
-			"platform":   "PLATFORM_UNSPECIFIED",
-			"pluginType": "GEMINI",
+			"ideType":  "IDE_UNSPECIFIED",
+			"platform": "PLATFORM_UNSPECIFIED",
+			"mcpType":  "GEMINI",
 		},
 	})
 	if err != nil {

@@ -15,19 +15,21 @@ type RecallArchiveTool struct{}
 func (t *RecallArchiveTool) Name() string { return "recall" }
 
 func (t *RecallArchiveTool) Description() string {
-	return "Search archived pre-compaction history, open one archived entry whole, or list a session's archived memories. A bare call opens the top match the related-memory block named."
+	return "Read archived history. action=search: find by regex. action=open: read one entry whole. action=list: one session's memories. A bare call opens the related-memory match. " +
+		`Example: {"action":"search","regex":"parser"} then {"action":"open","entry":3}.`
 }
 func (t *RecallArchiveTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"regex":      map[string]any{"type": "string", "description": "Case-insensitive pattern to search memories and discarded messages."},
-			"entry":      map[string]any{"type": "integer", "minimum": 0, "description": "Open one archived entry whole instead of searching. Search results name the number."},
-			"session":    map[string]any{"type": "string", "description": "Another session's archive, or \"all\" to list every archived session, or search them all with regex. A session with no regex or entry lists its memories. Defaults to this run's session."},
-			"skip":       map[string]any{"type": "integer", "minimum": 0, "description": "Skip the first N hits, then show the next page. A full result names the skip value for the next page."},
-			"before_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Only search entries with a seq lower than this. Zero means no bound."},
-			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "Only search entries with a seq higher than this. Zero means no bound."},
-			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}, "description": "Only hits from this speaker. Empty means all."},
+			"action":     map[string]any{"type": "string", "enum": []string{"search", "open", "list"}, "description": "search | open | list; omit to open the related-memory match."},
+			"regex":      map[string]any{"type": "string", "description": "search: case-insensitive pattern."},
+			"entry":      map[string]any{"type": "integer", "minimum": 0, "description": "open: entry number; search results name it."},
+			"session":    map[string]any{"type": "string", "description": "list: session id or \"all\". search or open: scope to it."},
+			"skip":       map[string]any{"type": "integer", "minimum": 0, "description": "search: skip N hits to page."},
+			"before_seq": map[string]any{"type": "integer", "minimum": 0, "description": "search: only entries with a lower seq."},
+			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "search: only entries with a higher seq."},
+			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}, "description": "search: only this speaker."},
 		},
 	}
 }
@@ -53,6 +55,32 @@ func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, erro
 	}
 	session, _ := args["session"].(string)
 	session = strings.TrimSpace(session)
+	// The explicit form names the mode; the flat form predates it and keeps
+	// the inference below. Explicit fields are checked against their action.
+	if action, _ := args["action"].(string); action != "" {
+		switch action {
+		case "search":
+			if strings.TrimSpace(regex) == "" {
+				return operation.Spec{}, fmt.Errorf("action=search requires regex")
+			}
+			if entry != nil {
+				return operation.Spec{}, fmt.Errorf("action=search takes no entry; use action=open to read one")
+			}
+		case "open":
+			if entry == nil {
+				return operation.Spec{}, fmt.Errorf("action=open requires entry, the number search results name")
+			}
+			regex = ""
+		case "list":
+			if session == "" {
+				return operation.Spec{}, fmt.Errorf("action=list requires session, or \"all\"")
+			}
+			regex = ""
+			entry = nil
+		default:
+			return operation.Spec{}, fmt.Errorf("unknown action %q: use search, open or list", action)
+		}
+	}
 	// A bare call rides the related-memory block: its top match is already
 	// named, so recall opens it directly instead of the model re-typing the
 	// session id and entry number from the block's text.

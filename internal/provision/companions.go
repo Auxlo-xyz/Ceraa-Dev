@@ -2,7 +2,7 @@ package provision
 
 // The two companion CLIs: ocellus for browsing (the inbuilt browser was
 // retired) and anomis for the security and recon set. ocellus is driven over
-// bash; anomis is driven as a plugin addon - ceraa spawns `anomis serve` and
+// bash; anomis is driven as a mcp addon - ceraa spawns `anomis serve` and
 // calls the tool set over mcp with typed arguments (harness/tool), with the
 // bash route kept as the fallback.
 // install.sh normally lands both next to ceraa (and the standalone repo

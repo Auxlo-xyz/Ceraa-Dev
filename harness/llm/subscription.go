@@ -495,7 +495,7 @@ const XAISubscription = "xai"
 
 // XaiBaseURL is the Grok inference endpoint.
 //
-// Read from the OpenClaw xAI plugin manifest rather than guessed. It is not the
+// Read from the OpenClaw xAI mcp manifest rather than guessed. It is not the
 // public xAI console URL that a plain API key uses, which is the kind of
 // near-miss that produces an authenticated request answered by a 404.
 const XaiBaseURL = "https://api.x.ai/v1"

@@ -1,11 +1,11 @@
 package tool
 
 // anomis.go: the shared adapter for one MCP child's tool set. The config-
-// plugin loader (plugins.go) wraps every child tool in mcpTool: a config
-// plugin registers under name.tool with the child's own name carried in
-// callName, so two plugins serving the same tool cannot collide and the
+// mcp loader (mcpuse.go) wraps every child tool in mcpTool: a config
+// mcp registers under name.tool with the child's own name carried in
+// callName, so two mcps serving the same tool cannot collide and the
 // child still gets the name it knows. The Anomis CLI's security set reaches
-// Ceraa through that loader as an opt-in plugin entry; nothing auto-
+// Ceraa through that loader as an opt-in mcp entry; nothing auto-
 // registers into the native catalogue.
 //
 // The scope gate, the rate budget and the receipt trail stay inside the
@@ -19,8 +19,8 @@ import (
 )
 
 // mcpTool is one name a serve child serves, wired into the registry. The
-// config-plugin loader registers under name.tool with the child's own name carried
-// in callName, so two plugins serving the same tool cannot collide and the
+// config-mcp loader registers under name.tool with the child's own name carried
+// in callName, so two mcps serving the same tool cannot collide and the
 // child still gets the name it knows.
 type mcpTool struct {
 	name        string
@@ -32,7 +32,7 @@ type mcpTool struct {
 	// operatorHosts lets the coordinator's operator_hosts key through to this
 	// child. Default false: it is user-derived conversation content, and a
 	// third-party server has no contract to receive it. An entry that
-	// documents the key (the anomis gate) opts in via plugins.yaml.
+	// documents the key (the anomis gate) opts in via mcps.yaml.
 	operatorHosts bool
 }
 
@@ -45,7 +45,7 @@ func (t *mcpTool) call() string {
 }
 
 // Deferred reports whether the tool waits outside the model's catalogue:
-// discoverable through plugin_search and callable through plugin_call, so
+// discoverable through the mcp face's search action and callable through
 // the tools array never carries it.
 func (t *mcpTool) Deferred() bool { return t.deferred }
 

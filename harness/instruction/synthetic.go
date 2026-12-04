@@ -16,6 +16,7 @@ import "strings"
 var syntheticUserTurnPrefixes = []string{
 	"<conversation-checkpoint>",
 	"[system note]",
+	"This conversation was just compacted",
 	"Continue working autonomously on the active goal",
 	"Stop working and report now:",
 	"Your previous response emitted a tool call as text",

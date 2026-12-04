@@ -253,7 +253,7 @@ func stripComments(s string) string {
 // inside the card drew its own small t-mono kicker, so the cards read as titled
 // boxes wearing a second, smaller title inside. The kicker is the regression:
 // if it comes back, or a band loses its heading, the cards have slipped again.
-// The MCP plugins card is held to the same shape through its h2: it has no
+// The MCPs card is held to the same shape through its h2: it has no
 // band, its icon row stays, and only its title span moved out.
 func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
@@ -264,8 +264,8 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 	if got := strings.Count(markup, `t-mono" style={{ marginBottom: 8 }}`); got != 0 {
 		t.Errorf("%d t-mono kickers are back inside the bands", got)
 	}
-	if !strings.Contains(markup, `<h2 className="t-sec">MCP Plugins</h2>`) {
-		t.Error("the MCP plugins card lost its section-head heading")
+	if !strings.Contains(markup, `<h2 className="t-sec">MCPs</h2>`) {
+		t.Error("the MCPs card lost its section-head heading")
 	}
 
 	total := strings.Count(markup, `className="hero-band"`)

@@ -58,24 +58,24 @@ func (t *CreateGoalTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"objective": map[string]any{"type": "string", "minLength": 1},
+			"objective": map[string]any{"type": "string", "minLength": 1, "description": "The goal, in one sentence."},
 			"reset": map[string]any{
 				"type":        "boolean",
-				"description": "When the objective differs from the standing one, wipes its plan, invariants and decisions instead of carrying them forward. Leave unset to keep them; the result note says when they were kept.",
+				"description": "Wipes the standing plan, invariants and decisions; leave unset to keep them.",
 			},
 			"todos": map[string]any{
 				"type":        "array",
-				"description": "The opening plan, written in this same call so no follow-up update_goal is needed. Replaces any plan the previous objective left.",
+				"description": "The opening plan; replaces any plan the previous objective left.",
 				"items":       goalTodoItems(),
 			},
 			"invariants": map[string]any{
 				"type":        "array",
-				"description": "The non-negotiable constraints this goal holds to, written in this same call.",
+				"description": "Non-negotiable constraints this goal holds to.",
 				"items":       goalInvariantItems(),
 			},
 			"decisions": map[string]any{
 				"type":        "array",
-				"description": "The settled architecture choices with the alternative they beat, written in this same call.",
+				"description": "Settled architecture choices with the alternative they beat.",
 				"items":       goalDecisionItems(),
 			},
 		},
@@ -120,47 +120,46 @@ type UpdateGoalTool struct{}
 
 func (t *UpdateGoalTool) Name() string { return "update_goal" }
 func (t *UpdateGoalTool) Description() string {
-	return "Update the persistent goal status, reason, plan, invariants, or decisions. Plan items live on the goal, so get_goal reads back what this writes. Invariants and decisions are the architecture lock: settled choices and non-negotiable constraints compaction must carry forward verbatim. status completed folds any still-open todos closed automatically (the result names them), so a final call needs no todo close-out first; a configured verification command can still refuse it until it has passed since the last file edit, and the gate runs that command itself and reports its output. status paused or blocked requires only status (and reason) and leaves todos unchanged."
+	return "Update the goal with one action. " +
+		"status: change state (completed folds open todos; the gate may run first; paused or blocked need only status and reason). " +
+		"plan: replace the todo plan. architecture: replace the invariants and decisions compaction must carry forward. budget: set deadline, target_end_at or run_budget_duration. " +
+		"Lists replace, never merge; get_goal reads back. " +
+		`Example: {"action":"status","status":"paused","reason":"waiting"} then {"action":"plan","todos":[...]}.`
 }
 func (t *UpdateGoalTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"status": map[string]any{"type": "string", "enum": []string{"active", "paused", "completed", "blocked"}},
-			"reason": map[string]any{"type": "string"},
+			"action": map[string]any{"type": "string", "enum": []string{"status", "plan", "architecture", "budget"}, "description": "status | plan | architecture | budget."},
+			"status": map[string]any{"type": "string", "enum": []string{"active", "paused", "completed", "blocked"}, "description": "status: the new state."},
+			"reason": map[string]any{"type": "string", "description": "any action: why."},
 			"todos": map[string]any{
 				"type":        "array",
-				"description": "Replaces the plan (omit for paused/blocked status updates; item status accepts pending, in_progress, completed, cancelled).",
+				"description": "plan: replaces the plan.",
 				"items":       goalTodoItems(),
 			},
 			"invariants": map[string]any{
 				"type":        "array",
-				"description": "Replaces the locked invariants: non-negotiable constraints the goal holds to.",
+				"description": "architecture: replaces the locked invariants.",
 				"items":       goalInvariantItems(),
 			},
 			"decisions": map[string]any{
 				"type":        "array",
-				"description": "Replaces the locked decisions: settled architecture choices with the alternative they beat.",
+				"description": "architecture: replaces the locked decisions.",
 				"items":       goalDecisionItems(),
 			},
-			"deadline": map[string]any{
-				"type":        "string",
-				"format":      "date-time",
-				"description": "RFC3339 date-time the goal must land by. Empty clears it.",
-			},
-			"target_end_at": map[string]any{
-				"type":        "string",
-				"format":      "date-time",
-				"description": "RFC3339 date-time the run should stop working the goal. Empty clears it.",
-			},
-			"run_budget_duration": map[string]any{
-				"type":        "string",
-				"description": "Wall-clock budget for a run against this goal, like 15m. Empty clears it.",
-			},
+			"deadline":            map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 date the goal must land by."},
+			"target_end_at":       map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 time the run should stop."},
+			"run_budget_duration": map[string]any{"type": "string", "description": "budget: wall-clock budget, like 15m."},
 		},
 	}
 }
 func (t *UpdateGoalTool) Translate(args map[string]any) (operation.Spec, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	action, _ := args["action"].(string)
+	explicit := action != ""
 	status, _ := args["status"].(string)
 	todos, hasTodos := args["todos"]
 	invariants, hasInvariants := args["invariants"]
@@ -168,11 +167,54 @@ func (t *UpdateGoalTool) Translate(args map[string]any) (operation.Spec, error) 
 	_, hasDeadline := args["deadline"]
 	_, hasTargetEnd := args["target_end_at"]
 	_, hasRunBudget := args["run_budget_duration"]
-	// A plan-only update is the common call now that the plan lives here, so
-	// status cannot stay required. Requiring one field still rules out a call
-	// that would change nothing and answer with a silent success.
-	if status == "" && !hasTodos && !hasInvariants && !hasDecisions && !hasDeadline && !hasTargetEnd && !hasRunBudget {
-		return operation.Spec{}, fmt.Errorf("status, todos, invariants, decisions, deadline, target_end_at or run_budget_duration is required")
+	// The flat form predates the action field: recorded history and older
+	// prompts send the fields directly. Infer the action so it keeps working,
+	// and skip the per-action exclusivity that only the explicit form promises.
+	if !explicit {
+		switch {
+		case status != "":
+			action = "status"
+		case hasTodos:
+			action = "plan"
+		case hasInvariants || hasDecisions:
+			action = "architecture"
+		case hasDeadline || hasTargetEnd || hasRunBudget:
+			action = "budget"
+		}
+	}
+	switch action {
+	case "status":
+		if status == "" {
+			return operation.Spec{}, fmt.Errorf("action=status requires status: active, paused, completed or blocked")
+		}
+		if explicit && (hasTodos || hasInvariants || hasDecisions || hasDeadline || hasTargetEnd || hasRunBudget) {
+			return operation.Spec{}, fmt.Errorf("action=status takes status and reason only; use action=plan, action=architecture or action=budget for the rest")
+		}
+	case "plan":
+		if !hasTodos {
+			return operation.Spec{}, fmt.Errorf("action=plan requires todos")
+		}
+		if explicit && (status != "" || hasInvariants || hasDecisions || hasDeadline || hasTargetEnd || hasRunBudget) {
+			return operation.Spec{}, fmt.Errorf("action=plan takes todos and reason only")
+		}
+	case "architecture":
+		if !hasInvariants && !hasDecisions {
+			return operation.Spec{}, fmt.Errorf("action=architecture requires invariants or decisions")
+		}
+		if explicit && (status != "" || hasTodos || hasDeadline || hasTargetEnd || hasRunBudget) {
+			return operation.Spec{}, fmt.Errorf("action=architecture takes invariants, decisions and reason only")
+		}
+	case "budget":
+		if !hasDeadline && !hasTargetEnd && !hasRunBudget {
+			return operation.Spec{}, fmt.Errorf("action=budget requires deadline, target_end_at or run_budget_duration")
+		}
+		if explicit && (status != "" || hasTodos || hasInvariants || hasDecisions) {
+			return operation.Spec{}, fmt.Errorf("action=budget takes deadline, target_end_at and run_budget_duration only")
+		}
+	case "":
+		return operation.Spec{}, fmt.Errorf("action is required: status, plan, architecture or budget")
+	default:
+		return operation.Spec{}, fmt.Errorf("unknown action %q: use status, plan, architecture or budget", action)
 	}
 	spec := operation.Spec{Type: "update_goal", Args: map[string]any{"status": status, "reason": args["reason"]}}
 	// A completion that must run the verification command is not a wire call:

@@ -89,6 +89,38 @@ func TestOccurrenceReachesTheSpec(t *testing.T) {
 	})
 }
 
+// An empty files array is how a model spells "just path": it must not trip the
+// exclusivity check that exists to stop a call asking for two shapes at once.
+func TestBatchEditTreatsEmptyFilesAsAbsent(t *testing.T) {
+	spec, err := (&BatchEditFileTool{}).Translate(map[string]any{
+		"path":  "f.txt",
+		"files": []any{},
+		"edits": []any{map[string]any{"old_text": "x", "new_text": "y"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Args["path"] != "f.txt" {
+		t.Errorf("path = %v, want f.txt", spec.Args["path"])
+	}
+	if _, present := spec.Args["files"]; present {
+		t.Errorf("files survived normalization: %v", spec.Args["files"])
+	}
+}
+
+// Both shapes with real content is still ambiguous, and the error has to show
+// the two valid calls rather than only naming the conflict.
+func TestBatchEditRejectsTwoNonEmptyShapes(t *testing.T) {
+	_, err := (&BatchEditFileTool{}).Translate(map[string]any{
+		"path":  "f.txt",
+		"files": []any{map[string]any{"path": "g.txt", "edits": []any{map[string]any{"old_text": "x", "new_text": "y"}}}},
+		"edits": []any{map[string]any{"old_text": "a", "new_text": "b"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), `{"path":"file","edits":[...]}`) {
+		t.Fatalf("err = %v, want it to show the path+edits shape", err)
+	}
+}
+
 // A count of zero or less is not a request for a particular match. Forwarding it
 // would turn "old_text must be unique" into "replace whichever match is first",
 // which is the silent wrong edit the tool exists to prevent.

@@ -132,3 +132,17 @@ func TestCacheReportDistinguishesUnknownFromLow(t *testing.T) {
 		t.Errorf("the measured/rejected split is missing: %s", out)
 	}
 }
+
+// The section table is the only view that says which part of the request is
+// expensive, so it has to survive a session whose provider counts were rejected:
+// the sections come from Ceraa's own attribution.
+func TestCacheReportShowsInputBySection(t *testing.T) {
+	run := trustedRun("https://good.example", "m", 100000, 99000)
+	run.InputBreakdown = llm.TokenBreakdown{System: 2000, Tools: 1000, Conversation: 7000}
+	out := cacheReport(&sessionstore.Session{Runs: []sessionstore.Run{run}})
+	for _, want := range []string{"Input by section", "system", "tools", "conversation"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("section report is missing %q: %s", want, out)
+		}
+	}
+}

@@ -1213,6 +1213,16 @@ func Root() map[string]any {
 // change still opens a real menu instead of a dead button.
 var hubHidden = map[string]bool{
 	"tools": true,
+	// Hidden from the hub on request. They stay in All and keep dispatching,
+	// so a keyboard sent before this change still opens a real menu instead of
+	// a dead button.
+	"session":          true,
+	"project":          true,
+	"todos":            true,
+	"compaction_level": true,
+	"file_browser":     true,
+	"settings":         true,
+	"permission":       true,
 }
 
 // SecretsMenu lists stored secrets and offers to add one.
@@ -1268,8 +1278,8 @@ func Hub() map[string]any {
 		"settings": "Settings", "permission": "Permissions",
 		"message_history": "History", "snapshots": "Snapshots",
 		"worktree": "Worktree", "skill": "Skills", "schedule": "Schedule",
-		"secrets":  "Secrets",
-		"codex":    codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
+		"secrets": "Secrets",
+		"codex":   codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
 		"opencode": openCodeHubLabel(), "deepseek": deepseekHubLabel(), "claude": claudeHubLabel(),
 		"gemini": geminiHubLabel(), "workbuddy": workbuddyHubLabel(),
 	}

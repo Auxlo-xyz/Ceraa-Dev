@@ -78,10 +78,10 @@ func bashCommand(sess *sessionstore.Session, opID string) string {
 // says whether a breaker fired on THIS call: a thrash streak or an unverified
 // edit repeat tripped, which is when the runner rolls the workspace back to
 // the last boundary.
-func (t *thrashTracker) observe(tool, errText, editedPath string, expensive bool) (string, bool) {
+func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expensive bool) (string, bool) {
 	var notes []string
 	tripped := false
-	if editedPath != "" {
+	for _, editedPath := range editedPaths {
 		t.edits[editedPath]++
 		if t.edits[editedPath] >= editRepeatLimit && !t.nudgedFile[editedPath] {
 			t.nudgedFile[editedPath] = true

@@ -93,6 +93,7 @@ func TestFileWriteHandler(t *testing.T) {
 		t.Fatalf("write refusal = (%d, %q)", rec.Code, rec.Body.String())
 	}
 }
+
 // fileDiff is the review panel's brain, so its grouping and its merge
 // contract with the page get direct coverage: identical text yields nothing,
 // add, delete and modify each yield the one hunk they should, changes more

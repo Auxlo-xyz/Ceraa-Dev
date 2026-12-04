@@ -6,7 +6,7 @@ The durable run-event pilot is complete for the narrow run lifecycle. Session re
 
 ## 1. Overview
 
-Soraacode is a full Effect-based headless agent with SSE server, Drizzle SQLite, 12 tools, 8 LLM protocols, plugin/MCP/LSP/PTY, scheduled tasks, compaction/revert. Ceraa is minimal async harness with 6 tools, JSON sessionstore, OpenAI-only streaming, raw net/http Telegram poll.
+Soraacode is a full Effect-based headless agent with SSE server, Drizzle SQLite, 12 tools, 8 LLM protocols, mcp/MCP/LSP/PTY, scheduled tasks, compaction/revert. Ceraa is minimal async harness with 6 tools, JSON sessionstore, OpenAI-only streaming, raw net/http Telegram poll.
 
 Gap is largest in bridge sync: soraacode bridge is 120+ compiled modules vs Ceraa `internal/telegram` 8 files. Harness, session, LLM, config are all richer in soraacode.
 
@@ -226,9 +226,9 @@ The implementation record now states that the prompt is embedded in the binary,
 that `prompt/system.txt` is the build-time source, and that no runtime prompt
 override exists because prompt consistency is performance-critical.
 
-### 3.7 Permissions/Skills/Plugins/MCP/LSP/PTY
+### 3.7 Permissions/Skills/Mcps/MCP/LSP/PTY
 
-Soraacode: `permission.ts` `Ruleset deny/allow`, `question.ts` interview, `skill.ts` discovery, `plugin.ts` host `github-copilot/openai codex`, `lsp/client.ts`, `pty.ts` tickets, `catalog.ts` slash commands.
+Soraacode: `permission.ts` `Ruleset deny/allow`, `question.ts` interview, `skill.ts` discovery, `mcp.ts` host `github-copilot/openai codex`, `lsp/client.ts`, `pty.ts` tickets, `catalog.ts` slash commands.
 
 Ceraa: none.
 

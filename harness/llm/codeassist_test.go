@@ -530,7 +530,7 @@ func TestProbeCodeAssistAccountReportsValidation(t *testing.T) {
 		t.Errorf("authorization = %q", auth)
 	}
 	metadata, _ := body["metadata"].(map[string]any)
-	if metadata["pluginType"] != "GEMINI" {
+	if metadata["mcpType"] != "GEMINI" {
 		t.Errorf("metadata = %v, want the reference client metadata", metadata)
 	}
 }
