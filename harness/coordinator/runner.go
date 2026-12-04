@@ -3087,11 +3087,11 @@ func (r *Runner) notesDir() string {
 	return ""
 }
 
-// goalCloseTurnsBeforeScripting is the run length past which the close note
+// goalCloseTurnsBeforeScripting is the run length at which the close note
 // also asks for the process to be saved as a reusable script. A long run is
 // the one whose process is expensive to rediscover; a short one is better
 // served by its findings alone.
-const goalCloseTurnsBeforeScripting = 25
+const goalCloseTurnsBeforeScripting = 15
 
 // goalCloseNudge is the harness's own reminder on the one call that ends a
 // goal. It names the notes path on purpose: a note written into the workspace
@@ -3107,7 +3107,7 @@ func goalCloseNudge(notesDir string, turns int) string {
 	b.WriteString(": append to the project's note if it exists, otherwise create one there. " +
 		"Never write notes into the workspace or the user's repositories. " +
 		"Keep it concise - the findings, not the process.\n")
-	if turns > goalCloseTurnsBeforeScripting {
+	if turns >= goalCloseTurnsBeforeScripting {
 		fmt.Fprintf(&b, "This run took %d turns: also save the complete process as a one-tap "+
 			"plug-and-play script if multiple code changes were involved, but only if it "+
 			"will save future sessions time, and document the guidance in the notes path.\n", turns)
