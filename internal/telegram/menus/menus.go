@@ -1223,6 +1223,10 @@ var hubHidden = map[string]bool{
 	"file_browser":     true,
 	"settings":         true,
 	"permission":       true,
+	"snapshots":        true,
+	"message_history":  true,
+	"worktree":         true,
+	"secrets":          true,
 }
 
 // SecretsMenu lists stored secrets and offers to add one.
