@@ -109,6 +109,38 @@ func Init(keyFile, secretFile string) error {
 	return nil
 }
 
+// initOnce backs Ensure, the lazy path surfaces take when nobody upstream
+// called Init: the daemon and setup wire the store at boot, but a bare CLI
+// invocation must still be able to read and write secrets.
+var (
+	initOnce sync.Once
+	initErr  error
+)
+
+// Ensure initializes the default store once per process with the standard
+// paths. Explicit Init calls elsewhere keep working: Ensure's once only fills
+// the gap for surfaces that never reach one.
+func Ensure() error {
+	initOnce.Do(func() {
+		initErr = Init(filepath.Join(paths.DataDir(), "secret.key"), filepath.Join(paths.DataDir(), "secrets.json"))
+	})
+	return initErr
+}
+
+// Lookup resolves one secret by name as (value, ok). It is the adapter config
+// resolution wants: a missing name or a closed store is not an error, it is
+// just an unresolved reference.
+func Lookup(name string) (string, bool) {
+	if err := Ensure(); err != nil {
+		return "", false
+	}
+	value, err := Get(name)
+	if err != nil {
+		return "", false
+	}
+	return value, true
+}
+
 // fazeDir returns the database directory for a secrets.json path.
 func fazeDir(secretFile string) string {
 	return filepath.Join(filepath.Dir(secretFile), "faze-secrets")
