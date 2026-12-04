@@ -1247,13 +1247,15 @@ func Run() error {
 			// asked something, so their next message is the answer.
 			if text := strings.TrimSpace(u.Message.Text); text != "" {
 				if requestID, waiting := defaultState.takeAnswer(u.Message.Chat.ID); waiting {
-					GetDefaultInbox().CheckAndRecord(u.UpdateID)
 					if question.Default.Answer(currentSessionID(u.Message.Chat.ID), requestID, text) {
+						GetDefaultInbox().CheckAndRecord(u.UpdateID)
 						send(token, u.Message.Chat.ID, "✓ Answered: "+text)
-					} else {
-						send(token, u.Message.Chat.ID, "That question already expired.")
+						continue
 					}
-					continue
+					// The expectation was stale - the question was answered by a
+					// button, or it timed out - so this message is a task, not an
+					// answer. Falling through beats swallowing it and claiming the
+					// question expired.
 				}
 			}
 			// media handlers -> map to soraacode app/services/file-browser-service + document-extractor + stt-service
@@ -1276,10 +1278,9 @@ func Run() error {
 						answer += "\n[photo attached: saved at " + path + ", read the file to see it]"
 						if question.Default.Answer(currentSessionID(u.Message.Chat.ID), requestID, answer) {
 							send(token, u.Message.Chat.ID, "\u2705 Answered with the photo")
-						} else {
-							send(token, u.Message.Chat.ID, "That question already expired.")
+							continue
 						}
-						continue
+						// Stale expectation: fall through to the normal photo prompt.
 					}
 					defaultState.noteUpload(u.Message.Chat.ID, "photo", path, "")
 					// A photo is a prompt, not a file waiting for one. The caption

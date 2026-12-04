@@ -502,6 +502,16 @@ func (s *bridgeState) expectAnswer(requestID string, chatID int64) {
 	s.answerRequests[requestID] = chatID
 }
 
+// clearAnswer forgets the typed-answer expectation for one request. A
+// question can be resolved without a typed reply - a button tap, a timeout,
+// /stop - and the expectation would otherwise linger and eat the next plain
+// message as a stale answer.
+func (s *bridgeState) clearAnswer(requestID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.answerRequests, requestID)
+}
+
 // takeAnswer returns the chat a typed answer belongs to, and clears it so a
 // second message is treated as a task again.
 func (s *bridgeState) takeAnswer(chatID int64) (string, bool) {

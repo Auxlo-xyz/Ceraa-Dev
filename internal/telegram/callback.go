@@ -868,6 +868,9 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		takeCallbackToken(ref)
+		// The answer landed by button, so a typed reply must not be expected:
+		// the next plain message is a task again.
+		defaultState.clearAnswer(pending.RequestID)
 		editCallback(token, chatID, q.Message.MessageID, "✓ Answered: "+pending.Answer, nil)
 		return
 	}
