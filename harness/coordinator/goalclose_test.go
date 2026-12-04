@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
@@ -29,6 +30,12 @@ type scriptedCall struct {
 // actually read plus the persisted session.
 func goalCloseSeamRun(t *testing.T, sessionID, notesDir string, calls []scriptedCall) ([]string, *sessionstore.Session, string) {
 	t.Helper()
+	// The session store is the process-wide faze database, keyed by session
+	// id, and it outlives one test binary. A fixed id would make this run
+	// resume the transcript of an earlier one - the previous subtest's tool
+	// messages would then ride in this run's request history and every
+	// assertion about "what this run emitted" would read them.
+	sessionID = fmt.Sprintf("%s-%d", sessionID, time.Now().UnixNano())
 	work := t.TempDir()
 	var (
 		mu         sync.Mutex
@@ -106,27 +113,62 @@ var (
 	pauseGoalCall  = scriptedCall{name: "update_goal", args: `{"status":"paused","reason":"waiting on the owner"}`}
 )
 
-func TestClosingAGoalAsCompletedDoesNotEmitGoalCompleteNudge(t *testing.T) {
+// The seam: closing a goal has to reach the model with the reminder attached to
+// the very result that closed it, so it is read while the findings are still in
+// context and before the answer that ends the run. The reminder names the notes
+// path and never asks for a note in the workspace.
+func TestClosingAGoalAsCompletedNudgesTheModelToRecordFindings(t *testing.T) {
 	notesDir := t.TempDir()
 	results, sess, _ := goalCloseSeamRun(t, "goal-close", notesDir, []scriptedCall{createGoalCall, lockGoalCall})
-	if len(results) == 0 {
-		t.Fatal("no tool result reached the model")
-	}
-	sawCompleted := false
+	carrying := 0
 	for _, text := range results {
-		if strings.Contains(text, "<goal_complete>") {
-			t.Fatalf("unexpected <goal_complete> nudge in tool result: %q", text)
+		if !strings.Contains(text, "<goal_complete>") {
+			continue
 		}
-		if strings.Contains(text, `"status":"completed"`) {
-			sawCompleted = true
+		carrying++
+		for _, want := range []string{"Goal closed as completed", notesDir, "Never write notes into the workspace", "concise"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the nudge is missing %q: %q", want, text)
+			}
+		}
+		// A short run gets the findings request only: the script note is
+		// reserved for runs long enough to be worth replaying.
+		if strings.Contains(text, "one-tap") {
+			t.Errorf("the script note fired on a short run: %q", text)
+		}
+		// The tool's own answer has to survive: a reminder that replaces the
+		// result hides the goal record the model just wrote.
+		if !strings.Contains(text, `"status":"completed"`) {
+			t.Errorf("the nudge replaced the tool result rather than accompanying it: %q", text)
 		}
 	}
-	if !sawCompleted {
-		t.Fatalf("closing tool result missing completed status: %#v", results)
+	if carrying == 0 {
+		t.Fatalf("no tool result the model reads carries the nudge: %#v", results)
 	}
+	// The other half of the same seam: the session record keeps what the tool
+	// returned, so a later reader is not told which reminders fired at the time.
 	for _, op := range sess.Operations {
 		if strings.Contains(op.Output, "<goal_complete>") {
-			t.Errorf("nudge leaked into operation record: %q", op.Output)
+			t.Errorf("the nudge leaked into the stored operation record: %q", op.Output)
+		}
+	}
+}
+
+// The script request is the one part of the nudge that depends on run length:
+// at the threshold the note stays findings-only, past it the note asks for the
+// process to be saved and its guidance documented in the notes path.
+func TestGoalCloseNudgeAsksForAScriptOnlyAfterALongRun(t *testing.T) {
+	short := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting)
+	if strings.Contains(short, "one-tap") {
+		t.Errorf("at the threshold the note already asks for a script: %q", short)
+	}
+	long := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting+1)
+	for _, want := range []string{
+		"one-tap", "plug-and-play", "multiple code changes",
+		"save future sessions time", "document the guidance in the notes path", "26 turns",
+	} {
+		if !strings.Contains(long, want) {
+			t.Errorf("the long-run note is missing %q: %q", want, long)
 		}
 	}
 }
@@ -159,12 +201,15 @@ func TestClosingATrivialOrUnfinishedGoalWritesNoNote(t *testing.T) {
 	cases := []struct {
 		name  string
 		calls []scriptedCall
+		nudge bool
 	}{
-		{"create only", []scriptedCall{createGoalCall}},
-		{"plan-only update", []scriptedCall{createGoalCall, planOnlyCall}},
-		{"paused instead of completed", []scriptedCall{createGoalCall, pauseGoalCall}},
-		{"trivial completed without decisions or invariants", []scriptedCall{createGoalCall, closeGoalCall}},
-		{"failed close", []scriptedCall{closeGoalCall}},
+		{"create only", []scriptedCall{createGoalCall}, false},
+		{"plan-only update", []scriptedCall{createGoalCall, planOnlyCall}, false},
+		{"paused instead of completed", []scriptedCall{createGoalCall, pauseGoalCall}, false},
+		// A completed close always nudges; with nothing settled it still
+		// writes no note file.
+		{"trivial completed without decisions or invariants", []scriptedCall{createGoalCall, closeGoalCall}, true},
+		{"failed close", []scriptedCall{closeGoalCall}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,7 +219,7 @@ func TestClosingATrivialOrUnfinishedGoalWritesNoNote(t *testing.T) {
 				t.Fatal("no tool result reached the model")
 			}
 			for _, text := range results {
-				if strings.Contains(text, "<goal_complete>") {
+				if !tc.nudge && strings.Contains(text, "<goal_complete>") {
 					t.Errorf("unexpected <goal_complete> on %q: %q", tc.name, text)
 				}
 			}
@@ -194,6 +239,7 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 	work := t.TempDir()
 
 	// Run 1: settle a decision and close the goal.
+	stamp := time.Now().UnixNano()
 	store1, err := sessionstore.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +271,7 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 	defer srv1.Close()
 
 	r1 := New(RunnerConfig{
-		SessionID:       "note-loop-1",
+		SessionID:       fmt.Sprintf("note-loop-1-%d", stamp),
 		SystemPrompt:    "STATIC",
 		Model:           llm.FromProvider(srv1.URL, "test", "test"),
 		ModelCatalogURL: "http://127.0.0.1:1",
@@ -270,7 +316,7 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 	defer srv2.Close()
 
 	r2 := New(RunnerConfig{
-		SessionID:       "note-loop-2",
+		SessionID:       fmt.Sprintf("note-loop-2-%d", stamp),
 		SystemPrompt:    "STATIC",
 		Model:           llm.FromProvider(srv2.URL, "test", "test"),
 		ModelCatalogURL: "http://127.0.0.1:1",
