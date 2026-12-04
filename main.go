@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"ceraa/cmd"
+	"ceraa/internal/config"
+	"ceraa/internal/secret"
 )
 
 func main() {
@@ -29,5 +31,9 @@ func main() {
 			log.Printf("pprof server stopped: %v", srv.ListenAndServe())
 		}()
 	}
+	// Config files carry "$secret:<name>" references instead of plaintext
+	// secrets; values live encrypted in the secret store (internal/secret),
+	// whose key file sits beside the data it protects.
+	config.SecretResolver = secret.Lookup
 	cmd.Execute()
 }

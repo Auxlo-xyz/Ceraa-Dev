@@ -378,6 +378,15 @@ func (c *Config) RemoveProviderProfile(id string) error {
 // ordering also means adding a config.json provider later takes effect immediately,
 // without having to remember to clear the runtime selection.
 func (c *Config) ActiveLLM() LLMProvider {
+	provider := c.activeLLM()
+	// The resolved key is the only plaintext that ever leaves this package:
+	// everything the file holds, this function returns it already resolved,
+	// and the file itself keeps the reference.
+	provider.APIKey = Secret(provider.APIKey)
+	return provider
+}
+
+func (c *Config) activeLLM() LLMProvider {
 	id := c.ActiveProvider
 	if id == "" {
 		id = "default"
@@ -453,10 +462,14 @@ func (c *Config) withRuntimeSelection(base LLMProvider) LLMProvider {
 
 func (c *Config) ProviderProfile(id string) (ProviderProfile, bool) {
 	if profile, ok := c.ProviderProfiles[id]; ok {
+		// A stored "$faze:<name>" reference resolves here, at the read
+		// boundary: the struct the file holds keeps the reference, so a Save
+		// round-trip never writes the plaintext back into config.json.
+		profile.APIKey = Secret(profile.APIKey)
 		return profile, true
 	}
 	if id == "default" {
-		return ProviderProfile{URL: c.LLM.URL, APIKey: c.LLM.APIKey, Model: c.LLM.Model, ContextLimit: c.LLM.ContextLimit, MaxOutputTokens: c.LLM.MaxOutputTokens, PromptCacheMode: c.LLM.PromptCacheMode, PromptCacheTTL: c.LLM.PromptCacheTTL, Subscription: c.LLM.Subscription, HermesProvider: c.LLM.HermesProvider}, true
+		return ProviderProfile{URL: c.LLM.URL, APIKey: Secret(c.LLM.APIKey), Model: c.LLM.Model, ContextLimit: c.LLM.ContextLimit, MaxOutputTokens: c.LLM.MaxOutputTokens, PromptCacheMode: c.LLM.PromptCacheMode, PromptCacheTTL: c.LLM.PromptCacheTTL, Subscription: c.LLM.Subscription, HermesProvider: c.LLM.HermesProvider}, true
 	}
 	return ProviderProfile{}, false
 }

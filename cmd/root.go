@@ -312,7 +312,7 @@ var configCmd = &cobra.Command{
 		if state, err := config.LoadRuntimeState(); err == nil && state.Provider != "" {
 			fmt.Printf("Runtime:      %s (set from the Telegram menu)\n", state.Provider)
 		}
-		fmt.Printf("Telegram:     %s\n", maskToken(cfg.Telegram.BotToken))
+		fmt.Printf("Telegram:     %s\n", maskToken(config.Secret(cfg.Telegram.BotToken)))
 		fmt.Printf("User ID:      %d\n", cfg.Telegram.AllowedUserID)
 		fmt.Printf("Session File: %s\n", cfg.SessionFile)
 		fmt.Printf("Workspace:    %s\n", cfg.WorkspaceRootPath())
@@ -415,6 +415,7 @@ func registerSubcommands() {
 	attach(reconCmd)
 	attach(mcpCmd)
 	attach(memigrateCmd)
+	attach(secretCmd)
 	attach(ReportCommand())
 }
 

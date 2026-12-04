@@ -273,7 +273,7 @@ func codexExpirySuffix() string {
 func checkTelegram(cfg *config.Config, timeout time.Duration) doctorCheck {
 	token := os.Getenv("TELEGRAM_BOT_TOKEN")
 	if token == "" {
-		token = cfg.Telegram.BotToken
+		token = config.Secret(cfg.Telegram.BotToken)
 	}
 	if token == "" {
 		return doctorCheck{"telegram", "FAIL", "TELEGRAM_BOT_TOKEN is missing"}

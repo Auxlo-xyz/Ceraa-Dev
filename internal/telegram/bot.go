@@ -797,7 +797,7 @@ type telegramStartup struct {
 func resolveTelegramStartup(cfg *config.Config) (telegramStartup, error) {
 	token := os.Getenv("TELEGRAM_BOT_TOKEN")
 	if token == "" {
-		token = cfg.Telegram.BotToken
+		token = config.Secret(cfg.Telegram.BotToken)
 	}
 	if token == "" {
 		return telegramStartup{}, fmt.Errorf("TELEGRAM_BOT_TOKEN required")
