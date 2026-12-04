@@ -1314,6 +1314,47 @@ func webFileRoot(rel string) (base, rest string, err error) {
 	return base, rest, nil
 }
 
+// webResolveWithin resolves target's real path and refuses it unless it lies
+// under base's real path. String comparison of the unresolved path is not
+// confinement: a symlink inside a root can name anything outside it, and
+// os.Stat/os.ReadFile would follow it. Missing path components are allowed -
+// the deepest existing ancestor is resolved and the missing suffix appended
+// unchanged - so a write can still create subdirectories without following a
+// symlink out of the roots.
+func webResolveWithin(base, target string) (string, error) {
+	root, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", err
+	}
+	existing := target
+	var suffix []string
+	for {
+		if _, err := os.Lstat(existing); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return "", fmt.Errorf("no such path")
+		}
+		suffix = append([]string{filepath.Base(existing)}, suffix...)
+		existing = parent
+	}
+	real, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes the file roots")
+	}
+	for _, part := range suffix {
+		real = filepath.Join(real, part)
+	}
+	return real, nil
+}
+
 // webFiles lists one directory for the file browser. Only the uploads dir and
 // the workspace root are reachable: anything else, including ".." escapes and
 // absolute paths, is refused. The browser shows user files, not a shell.
@@ -1323,6 +1364,13 @@ func webFiles(rel string) ([]miniapp.FileEntry, error) {
 		return nil, err
 	}
 	target := filepath.Join(base, filepath.FromSlash(rest))
+	target, err = webResolveWithin(base, target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("no such directory")
+		}
+		return nil, err
+	}
 	info, err := os.Stat(target)
 	if err != nil {
 		return nil, fmt.Errorf("no such directory")
@@ -1345,7 +1393,11 @@ func webFiles(rel string) ([]miniapp.FileEntry, error) {
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		stat, err := os.Stat(filepath.Join(target, name))
+		entryPath, err := webResolveWithin(base, filepath.Join(target, name))
+		if err != nil {
+			continue
+		}
+		stat, err := os.Stat(entryPath)
 		if err != nil {
 			continue
 		}
@@ -1373,6 +1425,13 @@ func webReadFile(rel string) (string, error) {
 		return "", fmt.Errorf("not a file")
 	}
 	target := filepath.Join(base, filepath.FromSlash(rest))
+	target, err = webResolveWithin(base, target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("no such file")
+		}
+		return "", err
+	}
 	info, err := os.Stat(target)
 	if err != nil {
 		return "", fmt.Errorf("no such file")
@@ -1418,6 +1477,10 @@ func webWriteFile(rel, content string) error {
 		if info.IsDir() {
 			return fmt.Errorf("not a file")
 		}
+	}
+	target, err = webResolveWithin(base, target)
+	if err != nil {
+		return err
 	}
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(target); err == nil {

@@ -26,10 +26,22 @@ import (
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/secret"
 	"ceraa/internal/telegram/menus"
+	"ceraa/internal/textutil"
 )
 
 func commandCatalog() []menus.CommandSpec {
 	return menus.Commands()
+}
+
+// truncateRunes is the rune-safe form of text[:limit] + suffix. The limit
+// counts content runes, so a multibyte character is never split in half, and
+// the suffix is appended only when something was actually cut.
+func truncateRunesSuffix(text string, limit int, suffix string) string {
+	head := textutil.TruncateRunes(text, limit, "")
+	if head == text {
+		return text
+	}
+	return head + suffix
 }
 
 type providerDraft struct {
@@ -234,10 +246,7 @@ func handleProjectCommand(token string, chatID int64, text string) {
 func handleToolsCommand(token string, chatID int64) {
 	var lines []string
 	for _, registered := range tool.DefaultRegistry().All() {
-		description := registered.Description()
-		if len(description) > 140 {
-			description = description[:140] + "..."
-		}
+		description := truncateRunesSuffix(registered.Description(), 140, "...")
 		lines = append(lines, fmt.Sprintf("🔧 `%s` — %s", registered.Name(), description))
 	}
 	if len(lines) == 0 {
@@ -701,15 +710,9 @@ func handleMessages(token string, chatID int64) {
 		} else if m.ToolCallID != "" {
 			role = "tool_result"
 		}
-		preview := m.Content
-		if len(preview) > 120 {
-			preview = preview[:120] + "..."
-		}
+		preview := truncateRunesSuffix(m.Content, 120, "...")
 		if preview == "" && m.ToolResult != "" {
-			preview = m.ToolResult
-			if len(preview) > 120 {
-				preview = preview[:120] + "..."
-			}
+			preview = truncateRunesSuffix(m.ToolResult, 120, "...")
 		}
 		lines = append(lines, fmt.Sprintf("**%s**: %s", role, preview))
 	}
@@ -732,10 +735,7 @@ func handleListFiles(token string, chatID int64, text string) {
 			send(token, chatID, "Read failed: "+err.Error())
 			return
 		}
-		content := string(data)
-		if len(content) > 3500 {
-			content = content[:3500] + "...[truncated]"
-		}
+		content := truncateRunesSuffix(string(data), 3500, "...[truncated]")
 		send(token, chatID, "```\n"+content+"\n```")
 		return
 	}

@@ -385,8 +385,11 @@ func (s *Server) servesShell(r *http.Request) bool {
 // query string.
 //
 // The query form exists because the first request is a page navigation, and a
-// navigation cannot carry a header the page has not loaded yet. Every later
-// call goes through Authorization, which is the form the served page uses.
+// navigation cannot carry a header the page has not loaded yet. That is the
+// only request it is justified for, so it is honoured only when the request is
+// the shell navigation; every API route must present Authorization, which is
+// the form the served page uses. Anything else would accept a 24-hour bearer
+// credential from a URL, where it leaks through history, logs and Referer.
 func (s *Server) identify(r *http.Request) (*User, error) {
 	initData := ""
 	if header := r.Header.Get("Authorization"); header != "" {
@@ -394,7 +397,7 @@ func (s *Server) identify(r *http.Request) (*User, error) {
 			initData = strings.TrimSpace(parts[1])
 		}
 	}
-	if initData == "" {
+	if initData == "" && s.servesShell(r) {
 		initData = r.URL.Query().Get("initData")
 	}
 	if initData == "" {
@@ -1046,6 +1049,24 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 // enough that a quiet session costs one request rather than one a second.
 const maxPollWait = 25 * time.Second
 
+// pollWait turns a requested wait in milliseconds into a duration no longer
+// than maxPollWait.
+//
+// The clamp happens on the millisecond value before the conversion. A
+// time.Duration is int64 nanoseconds, so a large ms (9223372036855 is enough)
+// multiplied by time.Millisecond overflows and wraps negative; the poll then
+// sees a non-positive wait and answers an empty 200 at once instead of holding
+// the connection open. Capping first keeps every input positive and bounded.
+func pollWait(ms int) time.Duration {
+	if ms < 0 {
+		return 0
+	}
+	if limit := int64(maxPollWait / time.Millisecond); int64(ms) > limit {
+		return maxPollWait
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // handlePoll answers with what a reader has not seen, and then ends.
 //
 // It exists because a proxy between the browser and this process can hold a
@@ -1071,7 +1092,7 @@ func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad wait", http.StatusBadRequest)
 			return
 		}
-		if asked := time.Duration(ms) * time.Millisecond; asked < wait {
+		if asked := pollWait(ms); asked < wait {
 			wait = asked
 		}
 	}

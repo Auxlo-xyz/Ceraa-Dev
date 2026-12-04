@@ -299,10 +299,7 @@ func handleCallback(token string, q *callbackQuery) {
 			send(token, chatID, "Skill not found: "+name)
 			return
 		}
-		text := string(body)
-		if len(text) > 3500 {
-			text = text[:3500] + "\n\n... (truncated)"
-		}
+		text := truncateRunesSuffix(string(body), 3500, "\n\n... (truncated)")
 		send(token, chatID, "\U0001F9E9 "+name+"\n\n"+text)
 		return
 	}
@@ -764,9 +761,7 @@ func handleCallback(token string, q *callbackQuery) {
 			if preview == "" {
 				preview = message.ToolResult
 			}
-			if len(preview) > 120 {
-				preview = preview[:120] + "..."
-			}
+			preview = truncateRunesSuffix(preview, 120, "...")
 			lines = append(lines, string(message.Role)+": "+preview)
 		}
 		send(token, chatID, strings.Join(lines, "\n"))
@@ -1096,10 +1091,7 @@ func handleBrowseCallback(token string, chatID int64, messageID int, path string
 		send(token, chatID, "Read failed: "+err.Error())
 		return
 	}
-	content := string(data)
-	if len(content) > 3500 {
-		content = content[:3500] + "...[truncated]"
-	}
+	content := truncateRunesSuffix(string(data), 3500, "...[truncated]")
 	send(token, chatID, "```\n"+content+"\n```")
 }
 
