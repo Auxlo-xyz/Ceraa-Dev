@@ -609,17 +609,23 @@ func isTelegramParseError(err error) bool {
 	return strings.Contains(message, "parse entities") || strings.Contains(message, "can't parse")
 }
 
+// sendChunksForKeyboard returns the pieces sendWithKeyboard sends one at a
+// time. Each piece fits sendMessage's 4096 UTF-16 code unit cap, so an emoji
+// (two units) cannot push a chunk over the limit; a text that already fits is
+// returned as a single piece.
+func sendChunksForKeyboard(text string) []string {
+	return chunkTelegramPlain(text, 4000)
+}
+
 func sendWithKeyboard(token string, chatID int64, text string, kb map[string]any) int {
-	runes := []rune(text)
-	if len(runes) > 4000 {
-		for len(runes) > 4000 {
-			chunk := string(runes[:4000])
-			runes = runes[4000:]
+	chunks := sendChunksForKeyboard(text)
+	if len(chunks) > 1 {
+		for _, chunk := range chunks[:len(chunks)-1] {
 			if sendWithKeyboard(token, chatID, chunk, nil) == 0 {
 				return 0
 			}
 		}
-		text = string(runes)
+		text = chunks[len(chunks)-1]
 	}
 	messageID, err := sendMessagePayload(token, chatID, text, "Markdown", kb)
 	if err == nil {

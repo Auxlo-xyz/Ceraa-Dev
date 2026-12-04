@@ -1032,9 +1032,13 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 					if err := editTelegramMessage(r.token, r.chatID, messageID, answer); err != nil {
 						logger.Warn("Telegram final message fallback failed: " + err.Error())
 						// The edit failed, so nothing is carrying the keyboard. Fall
-						// back to a fresh send, which does.
+						// back to a fresh send, which does. Once that lands the
+						// preview is stale: it still shows the truncated fragment,
+						// so leaving it would have the user reading both.
 						if sendPlainFallback(r.token, r.chatID, answer) == 0 {
 							logger.Warn("Telegram final answer could not be delivered")
+						} else if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
+							logger.Warn("Telegram preview cleanup failed: " + err.Error())
 						}
 					}
 					// An edit that succeeds leaves the content in place. No
@@ -1056,6 +1060,16 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 				if !r.publishRichMessage(first, messageID) {
 					if err := editTelegramMessage(r.token, r.chatID, messageID, first); err != nil {
 						logger.Warn("Telegram long message fallback failed: " + err.Error())
+						// A byte-bounded chunk can still exceed the edit cap in
+						// UTF-16 units, and the rich path already refused it.
+						// Deliver it as plain messages instead of dropping it,
+						// then retire the preview so the chat keeps neither the
+						// stale fragment nor a duplicate of this chunk.
+						if sendPlainFallback(r.token, r.chatID, first) > 0 {
+							if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
+								logger.Warn("Telegram preview cleanup failed: " + err.Error())
+							}
+						}
 					}
 				}
 				for _, chunk := range chunks[1:] {
@@ -1558,10 +1572,13 @@ func deleteTelegramMessage(token string, chatID int64, messageID int) error {
 	return nil
 }
 
-// streamPreviewLimit is the ceiling on one rendered body.
+// streamPreviewLimit is the ceiling on one rendered body, in UTF-16 code
+// units.
 //
-// Telegram caps editMessageText at 4096 characters and the blockquote wrapper
-// around a thought eats part of that, so nothing is sent over 4000 runes.
+// Telegram caps editMessageText at 4096 UTF-16 code units, not runes: an emoji
+// is two units, so a rune-counted budget let an emoji-heavy preview through at
+// twice its real size and the API rejected it. The blockquote wrapper around a
+// thought eats part of the 4096 too, so nothing is sent over 4000.
 const streamPreviewLimit = 4000
 
 // truncateStream keeps the newest text of a live preview.
@@ -1569,13 +1586,30 @@ const streamPreviewLimit = 4000
 // A streamed message has no append: the whole buffer is re-sent on every tick,
 // so the limit has to cut somewhere. The tail is the part the reader has not
 // reached yet, so the head goes, and the leading ellipsis says so instead of
-// letting a truncated answer open as though it had started there.
+// letting a truncated answer open as though it had started there. The budget is
+// counted in UTF-16 code units to match the API's cap.
 func truncateStream(value string) string {
-	runes := []rune(value)
-	if len(runes) <= streamPreviewLimit {
+	if utf16Units(value) <= streamPreviewLimit {
 		return value
 	}
-	return "..." + string(runes[len(runes)-(streamPreviewLimit-3):])
+	// Reserve three units for the leading ellipsis, then take runes from the
+	// tail while they fit.
+	budget := streamPreviewLimit - 3
+	runes := []rune(value)
+	units := 0
+	start := len(runes)
+	for start > 0 {
+		width := 1
+		if runes[start-1] >= 0x10000 {
+			width = 2
+		}
+		if units+width > budget {
+			break
+		}
+		units += width
+		start--
+	}
+	return "..." + string(runes[start:])
 }
 
 // truncateThought keeps the opening of a completed thought.
@@ -1586,13 +1620,27 @@ func truncateStream(value string) string {
 // truncateThought keeps the start of a finished thought within the same ceiling
 // as a live one, counting the header that is added around it afterwards.
 func truncateThought(value string) string {
-	runes := []rune(value)
-	// The header, the blank line after it, and the ellipsis that marks a cut.
-	room := streamPreviewLimit - len([]rune(thoughtHeader)) - 2 - 3
-	if len(runes) <= room {
+	// The header, the blank line after it, and the ellipsis that marks a cut,
+	// all counted in UTF-16 units like the ceiling itself.
+	room := streamPreviewLimit - utf16Units(thoughtHeader) - 2 - 3
+	if utf16Units(value) <= room {
 		return value
 	}
-	return string(runes[:room]) + "..."
+	runes := []rune(value)
+	units := 0
+	end := 0
+	for end < len(runes) {
+		width := 1
+		if runes[end] >= 0x10000 {
+			width = 2
+		}
+		if units+width > room {
+			break
+		}
+		units += width
+		end++
+	}
+	return string(runes[:end]) + "..."
 }
 
 func toolArgsSummary(name string, args map[string]any) string {
