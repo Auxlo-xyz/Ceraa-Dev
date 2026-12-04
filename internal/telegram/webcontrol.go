@@ -924,8 +924,9 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 		"spend_usd": 0.0, "has_estimate": false, "updated_at": "",
 		// The activity board splits main chats from subagent sessions on
 		// this field and totals tokens per priced model from the runs.
-		"kind":   strings.TrimSpace(sess.Kind),
-		"models": map[string]int{},
+		"kind":      strings.TrimSpace(sess.Kind),
+		"parent_id": strings.TrimSpace(sess.ParentID),
+		"models":    map[string]int{},
 	}
 	// The lifetime block carries what pruneRunHistory folded off the tail,
 	// so the summary shows everything the session ever did, not just the

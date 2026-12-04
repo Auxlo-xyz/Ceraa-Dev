@@ -1071,6 +1071,55 @@
       background: var(--fault);
       color: var(--ground);
     }
+    .subagent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 10px;
+      padding-left: 12px;
+      border-left: 2px solid var(--line, rgba(255, 255, 255, 0.12));
+    }
+    .subagent-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      padding: 4px 6px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .subagent-row:hover {
+      background: var(--well);
+    }
+    .subagent-row.active-row {
+      background: var(--well);
+    }
+    .subagent-tag {
+      flex: none;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--well);
+      color: var(--ink-2);
+    }
+    .subagent-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 13px;
+    }
+    .subagent-meta {
+      flex: none;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-2);
+    }
     .card-desc {
       color: var(--ink-2);
       font-size: 14px;
@@ -2869,6 +2918,25 @@
         return { main, sub, total: main + sub };
       }, [sessions]);
 
+      // Subagent sessions are children of the session that spawned them.
+      // Group them under their parent so the board shows one session per
+      // conversation, with the children demarcated by kind, instead of a
+      // separate top-level row for every subagent run.
+      const sessionTree = useMemo(() => {
+        const byId = new Map(sessions.map((s) => [s.id, s]));
+        const kids = new Map();
+        const roots = [];
+        sessions.forEach((s) => {
+          if (s.parentId && byId.has(s.parentId)) {
+            if (!kids.has(s.parentId)) kids.set(s.parentId, []);
+            kids.get(s.parentId).push(s);
+          } else {
+            roots.push(s);
+          }
+        });
+        return roots.map((s) => ({ ...s, subagents: kids.get(s.id) || [] }));
+      }, [sessions]);
+
       const activityModels = useMemo(() => {
         const totals = {};
         sessions.forEach((s) => {
@@ -2917,9 +2985,9 @@
         const extra = inspect[found.id] || { todos: [], history: [] };
         return { ...found, todos: extra.todos, history: extra.history, snapshots };
       }, [sessions, selectedSessionId, inspect, snapshots]);
-      const maxSessionPage = Math.max(0, Math.ceil(sessions.length / 6) - 1);
+      const maxSessionPage = Math.max(0, Math.ceil(sessionTree.length / 6) - 1);
       const shownSessionPage = Math.min(sessionPage, maxSessionPage);
-      const maxChatSessionPage = Math.max(0, Math.ceil(sessions.length / 8) - 1);
+      const maxChatSessionPage = Math.max(0, Math.ceil(sessionTree.length / 8) - 1);
       const shownChatSessionPage = Math.min(chatSessionPage, maxChatSessionPage);
 
       const [fileScope, setFileScope] = useState("files/");
@@ -3161,7 +3229,7 @@ contextLimit: p.context_limit || 0,
           inputTok: x.input_tokens || 0, outputTok: x.output_tokens || 0,
           cacheReadTok: x.cache_read_tokens || 0, cacheWriteTok: x.cache_write_tokens || 0,
           spend: x.spend_usd || 0, pricingUsable: !x.has_estimate,
-          kind: x.kind || "", models: x.models || {}
+          kind: x.kind || "", parentId: x.parent_id || "", models: x.models || {}
         };
       }
 
@@ -4460,7 +4528,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card-list">
-                  {sessions.slice(shownSessionPage * 6, shownSessionPage * 6 + 6).map((sess) => {
+                  {sessionTree.slice(shownSessionPage * 6, shownSessionPage * 6 + 6).map((sess) => {
                     const isSelected = sess.id === activeSession.id;
                     return (
                       <div
@@ -4505,6 +4573,21 @@ contextLimit: p.context_limit || 0,
                             <span className="card-pill hot">ACTIVE</span>
                           ) : null}
                         </div>
+                        {sess.subagents.length ? (
+                          <div className="subagent-list">
+                            {sess.subagents.map((sub) => (
+                              <div
+                                key={sub.id}
+                                className={`subagent-row ${sub.id === activeSession.id ? "active-row" : ""}`}
+                                onClick={(e) => { e.stopPropagation(); setSelectedSessionId(sub.id); }}
+                              >
+                                <span className="subagent-tag">{sub.kind || "subagent"}</span>
+                                <span className="subagent-title">{sub.title}</span>
+                                <span className="subagent-meta">{sub.runs} runs</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
                         <div className="card-actions" style={{ justifyContent: "space-between", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
                           <div style={{ display: "flex", gap: 8 }}>
                             <button
@@ -5116,7 +5199,7 @@ contextLimit: p.context_limit || 0,
                   </svg>
                 </div>
                 <div className="hairline-list">
-                  {sessions.slice(shownChatSessionPage * 8, shownChatSessionPage * 8 + 8).map((s) => {
+                  {sessionTree.slice(shownChatSessionPage * 8, shownChatSessionPage * 8 + 8).map((s) => {
                     const active = chatSession.session_id === s.id;
                     return (
                       <div
