@@ -820,6 +820,10 @@ func webStats() (map[string]any, error) {
 	addInt := func(key string, n int) {
 		totals[key] = totals[key].(int) + n
 	}
+	// The decode rate is summed from the sessions rather than from the
+	// lifetime totals: only kept runs carry durations, so a lifetime token
+	// count over a window's seconds would report a speed nothing ran at.
+	decode := throughput{}
 	for _, id := range ids {
 		sess, err := store.Load(id)
 		if err != nil {
@@ -828,6 +832,9 @@ func webStats() (map[string]any, error) {
 		summary, runPoints := webSessionStats(sess, endpoints)
 		points = append(points, runPoints...)
 		sessions = append(sessions, summary)
+		decode.Runs += summary["tps_runs"].(int)
+		decode.Output += summary["tps_output"].(int)
+		decode.Seconds += summary["tps_seconds"].(float64)
 		addInt("runs", summary["runs"].(int))
 		addInt("tool_calls", summary["tool_calls"].(int))
 		addInt("errors", summary["errors"].(int))
@@ -840,6 +847,10 @@ func webStats() (map[string]any, error) {
 			totals["has_estimate"] = true
 		}
 	}
+	totals["tps"] = decode.Rate()
+	totals["tps_output"] = decode.Output
+	totals["tps_seconds"] = decode.Seconds
+	totals["tps_runs"] = decode.Runs
 	// Deleted sessions keep their stats on the books: the storage layer
 	// folds a session's final totals into the deleted tally inside the
 	// delete transaction, before its context is erased. Per-endpoint and
@@ -1014,6 +1025,11 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 			summary["updated_at"] = stamp.UTC().Format(time.RFC3339)
 		}
 	}
+	tp := measureThroughput(sess.Runs)
+	summary["tps"] = tp.Rate()
+	summary["tps_output"] = tp.Output
+	summary["tps_seconds"] = tp.Seconds
+	summary["tps_runs"] = tp.Runs
 	return summary, runPoints
 }
 
