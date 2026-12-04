@@ -531,6 +531,7 @@ func DefaultRegistry() *Registry {
 	// Registered without a factory and attached later by whoever knows how to build a
 	// runner: the tool layer cannot import the coordinator, which imports this one.
 	r.Register(NewTaskTool())
+	r.Register(NewResearchTool())
 	r.Register(&QuestionTool{})
 	r.Register(&CreateGoalTool{})
 	r.Register(&GetGoalTool{})
