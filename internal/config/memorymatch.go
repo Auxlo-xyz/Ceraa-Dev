@@ -167,17 +167,17 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		return nil
 	}
 	primary := tokenizeText(q.Primary)
-	if len(primary) == 0 {
+	secondary := tokenizeText(q.Secondary)
+	if len(primary) == 0 && len(secondary) == 0 {
 		return nil
 	}
 	primaryWeights := queryWeights(primary, memorySynonymSiblings)
 	primaryQuery := newBM25Query(primaryWeights, bigramsOf(primary))
 
-	secondary := tokenizeText(q.Secondary)
 	var secondaryWeights map[string]float64
 	var secondaryQuery bm25Query
 	if len(secondary) > 0 {
-		secondaryWeights = queryWeights(secondary, nil)
+		secondaryWeights = queryWeights(secondary, memorySynonymSiblings)
 		secondaryQuery = newBM25Query(secondaryWeights, nil)
 	}
 
@@ -236,10 +236,12 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		}
 		primaryOK := c.primaryBigram ||
 			evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
-			singleRareTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms)
+			singleRareTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms) ||
+			singleStrongTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms, c.primaryScore)
 		secondaryCarry := len(secondary) > 0 &&
 			(evidenceTermCount(c.secondaryMask, c.secondaryExtra) >= 2 ||
-				singleRareTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms))
+				singleRareTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms) ||
+				singleStrongTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms, c.secondaryScore))
 		if !primaryOK && !secondaryCarry {
 			continue
 		}
@@ -303,6 +305,30 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		}
 	}
 	return kept
+}
+
+// singleStrongTermMasked is the gate's middle escape: one full-weight term
+// that is not rare enough for the identifier bar still names the memory when
+// its own field score is decisive and the term is uncommon rather than
+// boilerplate. The tiny-corpus case stays silent because a word shared by a
+// handful of documents never clears textStrongTermIDF there.
+func singleStrongTermMasked(ix *MemoryIndex, mask uint64, extra []int, terms []queryTerm, score float64) bool {
+	if evidenceTermCount(mask, extra) != 1 || score < 2*textMinMatchScore {
+		return false
+	}
+	idx := firstEvidenceTermIndex(mask, extra)
+	if idx < 0 || idx >= len(terms) {
+		return false
+	}
+	qt := terms[idx]
+	if qt.weight < 1.0 {
+		return false
+	}
+	idf := ix.mem.idf(qt.term)
+	if disc := ix.disc.idf(qt.term); disc > idf {
+		idf = disc
+	}
+	return idf >= textStrongTermIDF
 }
 
 // singleRareTermMasked is the evidence gate's escape hatch: with exactly one

@@ -166,3 +166,42 @@ func TestMemoryBlockDedupsIdenticalLinesAndNamesTheTopMatch(t *testing.T) {
 		t.Fatalf("unexpected suggestion: %q %d %v %v", session, entry, hasEntry, ok)
 	}
 }
+
+func TestMemoryBlockOnlyCoolsDownWhatItShows(t *testing.T) {
+	m := newMemoryMatcher()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{
+			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 1, Memory: "one"}, Score: 3, Topic: "one"},
+			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 2, Memory: "two"}, Score: 2, Topic: "two"},
+			{Doc: config.MemoryDoc{SessionID: "tg-c", Seq: 3, Memory: "three"}, Score: 1, Topic: "three"},
+		}
+	}
+	m.noteMatchFn = func(dir string, q config.MemoryQuery) []config.NoteMatch {
+		return []config.NoteMatch{{Note: config.NoteDoc{Slug: "n", Path: "n.md"}, Score: 1, Topic: "note"}}
+	}
+	first := m.blockFor("dir", config.MemoryQuery{Primary: "anything"})
+	if strings.Contains(first, "session:tg-c") {
+		t.Fatalf("the cap must drop the third memory: %q", first)
+	}
+	second := m.blockFor("dir", config.MemoryQuery{Primary: "anything"})
+	if !strings.Contains(second, "session:tg-c") {
+		t.Fatalf("a memory the cap dropped was never shown and must not cool down: %q", second)
+	}
+}
+
+func TestMemoryBlockCooldownSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	match := func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 1, Memory: "s"}, Score: 2, Topic: "streamleap"}}
+	}
+	first := newMemoryMatcher()
+	first.matchFn = match
+	if got := first.blockFor(dir, config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-1"}); got == "" {
+		t.Fatal("expected the first block")
+	}
+	second := newMemoryMatcher()
+	second.matchFn = match
+	if got := second.blockFor(dir, config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-1"}); got != "" {
+		t.Fatalf("the cooldown must survive a restart, got %q", got)
+	}
+}

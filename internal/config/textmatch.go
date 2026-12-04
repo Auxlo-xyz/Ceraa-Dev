@@ -46,6 +46,12 @@ const (
 	// document in twelve or fewer) is an identifier or filename, and a
 	// lone hit on it can be a match. A lone hit on a common word never is.
 	textRareTermIDF = 2.0
+
+	// textStrongTermIDF is the middle bar a lone full-weight term must also
+	// clear: uncommon enough to name something, and its own field score over
+	// twice the confidence floor. Between it and textRareTermIDF a shared
+	// but specific word can still surface its document.
+	textStrongTermIDF = 1.5
 )
 
 // bm25Posting is one occurrence of a term in a document: its doc index and
