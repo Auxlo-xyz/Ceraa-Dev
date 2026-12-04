@@ -3,6 +3,7 @@ package miniapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -379,5 +380,92 @@ func TestEnsureTunnelReplacesAClientThatExited(t *testing.T) {
 	// failing is the correct answer. Returning the dead origin would not be.
 	if got, err := srv.EnsureTunnel(); err == nil && got == dead {
 		t.Fatalf("EnsureTunnel answered with the origin of a client that exited: %q", got)
+	}
+}
+
+// lastError is what a failure message carries: the client's final line, not
+// the whole wall of output.
+func TestLineSinkKeepsTheLastError(t *testing.T) {
+	sink := &lineSink{}
+	if _, err := sink.Write([]byte("INF starting\nERR dial tcp: connection refused\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.lastError(); got != "ERR dial tcp: connection refused" {
+		t.Fatalf("lastError = %q", got)
+	}
+}
+
+func TestTunnelFailureCarriesTheLastLine(t *testing.T) {
+	sink := &lineSink{}
+	_, _ = sink.Write([]byte("one\nthe edge refused the request\n"))
+	err := tunnelFailure("the tunnel client exited before announcing an address", sink)
+	if !strings.Contains(err.Error(), "the edge refused the request") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// The retry exists because a refusal at the far end is usually transient: the
+// second and third attempts must actually be made.
+func TestRetryTunnelKeepsTrying(t *testing.T) {
+	calls := 0
+	want := &Tunnel{}
+	got, err := retryTunnelWithin(context.Background(), func() (*Tunnel, error) {
+		calls++
+		if calls < 3 {
+			return nil, errors.New("refused")
+		}
+		return want, nil
+	}, 5, time.Second, time.Millisecond)
+	if err != nil {
+		t.Fatalf("retryTunnelWithin: %v", err)
+	}
+	if got != want || calls != 3 {
+		t.Fatalf("got %p after %d calls", got, calls)
+	}
+}
+
+func TestRetryTunnelGivesUpWithinTheBudget(t *testing.T) {
+	calls := 0
+	_, err := retryTunnelWithin(context.Background(), func() (*Tunnel, error) {
+		calls++
+		return nil, errors.New("still refused")
+	}, 3, 50*time.Millisecond, time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "still refused") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls < 2 || calls > 3 {
+		t.Fatalf("calls = %d", calls)
+	}
+}
+
+func TestRetryTunnelStopsWhenTheSurfaceCloses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	_, err := retryTunnelWithin(ctx, func() (*Tunnel, error) {
+		calls++
+		cancel()
+		return nil, errors.New("refused")
+	}, 5, time.Minute, time.Millisecond)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d", calls)
+	}
+}
+
+// The stderr capture is the half a person reads after the fact: the message
+// carries one line, the file keeps everything the client said.
+func TestTunnelClientStderrLandsInTheLog(t *testing.T) {
+	client := fakeClient(t, `echo "ERR no route to the edge" >&2; exit 1`)
+	if _, err := startTunnel(context.Background(), client, "http://127.0.0.1:0"); err == nil {
+		t.Fatal("startTunnel succeeded for a client that never announced an address")
+	}
+	data, err := os.ReadFile(tunnelLogPath())
+	if err != nil {
+		t.Fatalf("read tunnel log: %v", err)
+	}
+	if !strings.Contains(string(data), "ERR no route to the edge") {
+		t.Fatalf("tunnel log missing the client's stderr:\n%s", data)
 	}
 }
