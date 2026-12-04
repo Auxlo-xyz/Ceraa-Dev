@@ -1,7 +1,12 @@
 package coordinator
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +20,11 @@ import (
 // above the message as a <related-memory> block: the count, one topic line
 // per match, and the pointer to recall or read for full details.
 //
-// Deduplication is per session in process memory: an item surfaced within
-// the last memoryCooldownTurns user messages is dropped from the block, and
-// a block with nothing new in it is silence. Losing the set to a restart
-// costs at most one repeat block, so it is not persisted.
+// Deduplication is per session: an item surfaced within the last
+// memoryCooldownTurns user messages is dropped from the block, and a block
+// with nothing new in it is silence. The set is kept in process memory and
+// mirrored to a sidecar beside the session store, so a restart does not
+// repeat what the last process already showed.
 const (
 	memoryCooldownTurns = 10
 	memoryNotePrefix    = "[system note]"
@@ -31,6 +37,8 @@ type memoryMatcher struct {
 	mu          sync.Mutex
 	turn        int
 	seen        map[string]int
+	statePath   string // where the cooldown set is mirrored; "" disables it
+	dirty       bool
 	notesDir    string
 	matchFn     func(dir string, q config.MemoryQuery) []config.MemoryMatch
 	noteMatchFn func(dir string, q config.MemoryQuery) []config.NoteMatch
@@ -47,6 +55,10 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.turn++
+	if path := memorySeenPath(dir, q.CurrentSession); path != "" && path != m.statePath {
+		m.statePath = path
+		m.loadSeen()
+	}
 	if m.matchFn == nil {
 		m.matchFn = compaction.MatchMemories
 	}
@@ -98,15 +110,35 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 
 	for _, match := range keptNotes {
 		m.seen[noteSeenKey(match.Note)] = m.turn
+		m.dirty = true
+	}
+	// Only what the block shows goes on cooldown, plus repeats of a shown
+	// topic: a memory dropped by the cap was never read, and hiding it for
+	// ten turns would be silent censorship. Duplicates share a printed line,
+	// so they cool down with it.
+	shown := make(map[string]bool, len(keptMemories))
+	shownTopics := make(map[string]bool, len(keptMemories))
+	for _, match := range keptMemories {
+		shown[memorySeenKey(match.Doc)] = true
+		if match.Topic != "" {
+			shownTopics[memoryTopicKey(match.Doc, match.Topic)] = true
+		}
 	}
 	for _, match := range rankedMemories {
-		m.seen[memorySeenKey(match.Doc)] = m.turn
+		key := memorySeenKey(match.Doc)
+		dup := match.Topic != "" && shownTopics[memoryTopicKey(match.Doc, match.Topic)]
+		if shown[key] || dup {
+			m.seen[key] = m.turn
+			m.dirty = true
+		}
 	}
 	for key, last := range m.seen {
 		if m.turn-last >= 2*memoryCooldownTurns {
 			delete(m.seen, key)
+			m.dirty = true
 		}
 	}
+	m.saveSeen()
 
 	// The block's top memory is what a bare recall call opens, so the model
 	// never re-types the session id or entry number from this text. A memory
@@ -184,6 +216,66 @@ func dedupMemoryMatches(in []config.MemoryMatch) []config.MemoryMatch {
 		out = append(out, match)
 	}
 	return out
+}
+
+// memoryTopicKey identifies the line a memory prints, so a duplicate can
+// share its cooldown with the entry that was actually shown.
+func memoryTopicKey(doc config.MemoryDoc, topic string) string {
+	return doc.SessionID + "\x00" + topic
+}
+
+// memorySeenPath is the cooldown sidecar for a session, named by a hash so
+// an id with separators cannot escape the store directory. Empty when there
+// is no session to key on.
+func memorySeenPath(dir, sessionID string) string {
+	if dir == "" || sessionID == "" {
+		return ""
+	}
+	hash := sha256.Sum256([]byte(sessionID))
+	return filepath.Join(dir, ".memory-seen-"+hex.EncodeToString(hash[:])+".json")
+}
+
+// loadSeen restores the remaining cooldown of each key as turns, so the
+// countdown survives a restart even though turn numbers do not.
+func (m *memoryMatcher) loadSeen() {
+	if m.statePath == "" {
+		return
+	}
+	data, err := os.ReadFile(m.statePath)
+	if err != nil {
+		return
+	}
+	var remaining map[string]int
+	if json.Unmarshal(data, &remaining) != nil {
+		return
+	}
+	for key, left := range remaining {
+		if left <= 0 || left > memoryCooldownTurns {
+			continue
+		}
+		m.seen[key] = m.turn - (memoryCooldownTurns - left)
+	}
+}
+
+// saveSeen mirrors the keys still cooling down. Best effort: losing it costs
+// at most one repeated block.
+func (m *memoryMatcher) saveSeen() {
+	if m.statePath == "" || !m.dirty {
+		return
+	}
+	remaining := make(map[string]int, len(m.seen))
+	for key, last := range m.seen {
+		if left := memoryCooldownTurns - (m.turn - last); left > 0 {
+			remaining[key] = left
+		}
+	}
+	data, err := json.Marshal(remaining)
+	if err != nil {
+		return
+	}
+	if os.WriteFile(m.statePath, data, 0o600) == nil {
+		m.dirty = false
+	}
 }
 
 func memorySeenKey(doc config.MemoryDoc) string {

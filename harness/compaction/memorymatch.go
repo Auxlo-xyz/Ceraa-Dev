@@ -41,24 +41,25 @@ var (
 )
 
 // memoryStamps reads the archive documents' mtimes, the cheap invalidation
-// signal. A document that fails to report reads as zero, so its first real
-// write always looks like a change.
+// signal. The ids come from the document list and all write times from one
+// metadata range scan, so a message costs two range calls instead of a Get
+// per archive. A document that fails to report reads as zero, so its first
+// real write always looks like a change.
 func memoryStamps(dir string) (map[string]time.Time, []string) {
 	ids, err := sessiondb.DocList("archive", dir)
 	if err != nil || len(ids) == 0 {
 		return nil, nil
 	}
 	sort.Strings(ids)
-	base := sessiondb.DocName("archive", dir)
-	stamps := make(map[string]time.Time, len(ids))
-	for _, id := range ids {
-		mt, err := sessiondb.DocMtime(base + "/" + id)
-		if err != nil {
-			mt = time.Time{}
-		}
-		stamps[id] = mt
+	stamps, serr := sessiondb.DocStamps("archive", dir)
+	if serr != nil {
+		stamps = map[string]time.Time{}
 	}
-	return stamps, ids
+	out := make(map[string]time.Time, len(ids))
+	for _, id := range ids {
+		out[id] = stamps[id]
+	}
+	return out, ids
 }
 
 // MatchMemories scores the query against every archived memory. Nil when

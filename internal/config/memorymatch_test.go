@@ -222,3 +222,44 @@ func TestMemoryMatchOverflowTermsAndTrigrams(t *testing.T) {
 		t.Fatalf("overflow query (>64 terms) failed to match: %+v", got)
 	}
 }
+
+func TestMemoryMatchSecondaryOnlyQuery(t *testing.T) {
+	docs := []MemoryDoc{
+		memoryDoc("tg-a", 1, "Master BONJ 2 audio mastering session: loudness targets and the chain order."),
+		memoryDoc("tg-b", 2, "A storage layer retention policy discussion."),
+	}
+	for i := 0; i < 10; i++ {
+		docs = append(docs, memoryDoc(fmt.Sprintf("f%d", i), i, "routine notes about deploys builds and notes"))
+	}
+	ix := BuildMemoryIndex(docs)
+	// Every term is boilerplate: the message carries no query of its own.
+	if got := ix.Match(MemoryQuery{Primary: "do it now please"}); len(got) != 0 {
+		t.Fatalf("a boilerplate-only message without context must stay silent: %+v", got)
+	}
+	// With no primary terms the context is the whole query, not a weaker
+	// echo of one, so it must still carry the match.
+	got := ix.Match(MemoryQuery{Primary: "do it now please", Secondary: "Master BONJ 2 audio"})
+	if len(got) == 0 || got[0].Doc.SessionID != "tg-a" {
+		t.Fatalf("context alone must carry a boilerplate-only message: %+v", got)
+	}
+}
+
+func TestMemoryMatchSingleStrongTermSurfaces(t *testing.T) {
+	var docs []MemoryDoc
+	for i := 0; i < 8; i++ {
+		docs = append(docs, memoryDoc(fmt.Sprintf("s%d", i), i, "routine filler about deploys and builds and checks and notes"))
+	}
+	docs = append(docs, memoryDoc("tg-target", 99, "zorbish pipeline audit notes and routine filler"))
+	ix := BuildMemoryIndex(docs)
+	// df=1 of 9 docs: idf ~1.9, under the identifier bar (2.0) but over the
+	// strong-term bar, and the term's own score clears twice the floor.
+	got := ix.Match(MemoryQuery{Primary: "zorbish"})
+	if len(got) == 0 || got[0].Doc.SessionID != "tg-target" {
+		t.Fatalf("an uncommon decisive term must surface its memory: %+v", got)
+	}
+	// The same word in a tiny corpus is not evidence: idf stays low there.
+	tiny := BuildMemoryIndex([]MemoryDoc{memoryDoc("tg-a", 1, "The kern deploy plan and its build steps.")})
+	if got := tiny.Match(MemoryQuery{Primary: "kern"}); len(got) != 0 {
+		t.Fatalf("a single shared word in a tiny corpus must stay silent: %+v", got)
+	}
+}
