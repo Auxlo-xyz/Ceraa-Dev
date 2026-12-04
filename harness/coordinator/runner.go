@@ -1514,7 +1514,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					observeNote = appendThrashRollback(observeNote)
 				}
 				baseResult := r.resultText(sess, runID, result)
-				results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
+				results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalCloseNote(sess, result, step) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
 				if err := r.persistResult(sess, runID, result, baseResult); err != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 				}
@@ -3083,6 +3083,68 @@ func (r *Runner) notesDir() string {
 	}
 	if dir := strings.TrimSpace(os.Getenv("CERAA_NOTES_DIR")); dir != "" {
 		return dir
+	}
+	return ""
+}
+
+// goalCloseTurnsBeforeScripting is the run length past which the close note
+// also asks for the process to be saved as a reusable script. A long run is
+// the one whose process is expensive to rediscover; a short one is better
+// served by its findings alone.
+const goalCloseTurnsBeforeScripting = 25
+
+// goalCloseNudge is the harness's own reminder on the one call that ends a
+// goal. It names the notes path on purpose: a note written into the workspace
+// drifts into the user's repositories, and the notes path is the one place the
+// memory index reads back.
+func goalCloseNudge(notesDir string, turns int) string {
+	var b strings.Builder
+	b.WriteString("<goal_complete>\n")
+	b.WriteString("Goal closed as completed. Document the findings in a Markdown file under the notes path")
+	if notesDir != "" {
+		b.WriteString(" (" + notesDir + ")")
+	}
+	b.WriteString(": append to the project's note if it exists, otherwise create one there. " +
+		"Never write notes into the workspace or the user's repositories. " +
+		"Keep it concise - the findings, not the process.\n")
+	if turns > goalCloseTurnsBeforeScripting {
+		fmt.Fprintf(&b, "This run took %d turns: also save the complete process as a one-tap "+
+			"plug-and-play script if multiple code changes were involved, but only if it "+
+			"will save future sessions time, and document the guidance in the notes path.\n", turns)
+	}
+	b.WriteString("</goal_complete>")
+	return b.String()
+}
+
+// goalCloseNote asks for the findings to be written down while they are still in
+// context. Closing is the only moment that works: the run ends with an answer, and
+// anything not recorded there leaves with the transcript.
+//
+// It rides the model-facing result for the same reason instructionNote does -
+// persistResult keeps the bare tool output in the session record, so the file
+// keeps what the tool returned and a later reader does not have to know which
+// reminders the harness chose to fire at the time.
+//
+// Only the closing call fires it: a plan-only update carries an empty status, any
+// other status is not a completion, and a failed close closed nothing. Turns is
+// the run's turn count at closure, which decides whether the note also asks for
+// the process to be saved as a script.
+func (r *Runner) goalCloseNote(sess *sessionstore.Session, result operation.ResultEvent, turns int) string {
+	if result.Status != operation.StatusCompleted || result.Error != "" {
+		return ""
+	}
+	for _, op := range sess.Operations {
+		if op.ID != result.OpID {
+			continue
+		}
+		if op.SpecType != "update_goal" {
+			return ""
+		}
+		status, _ := op.SpecArgs["status"].(string)
+		if strings.TrimSpace(status) != string(goal.StatusCompleted) {
+			return ""
+		}
+		return goalCloseNudge(r.notesDir(), turns)
 	}
 	return ""
 }
