@@ -136,6 +136,18 @@ func TestExpectAnswerRoutesTheNextMessageToTheQuestion(t *testing.T) {
 	}
 }
 
+// TestClearAnswerDropsAStaleExpectation pins the fix for a question answered
+// by a button: the typed-answer expectation must not survive it, or the next
+// plain message is eaten and misreported as an expired question.
+func TestClearAnswerDropsAStaleExpectation(t *testing.T) {
+	state := loadBridgeStateFromFile(filepath.Join(t.TempDir(), "bridge-state.json"))
+	state.expectAnswer("q-1", 4242)
+	state.clearAnswer("q-1")
+	if requestID, waiting := state.takeAnswer(4242); waiting {
+		t.Fatalf("a cleared expectation still claimed the message: %q", requestID)
+	}
+}
+
 // A file the user sends must reach the next run as context, or "check that
 // file out" resolves against stale conversation. This is the regression test
 // for a run that read "that file" as .gitignore minutes after a zip arrived,
