@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"ceraa/internal/envs"
+	"ceraa/internal/paths"
 	"ceraa/internal/provision"
 )
 
@@ -183,6 +186,48 @@ func (s *lineSink) report() string {
 	return strings.Join(s.tail, " | ")
 }
 
+// lastError is the final line the client wrote, which is normally the one
+// that says why it stopped.
+func (s *lineSink) lastError() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.tail) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(s.tail[i]); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// tunnelFailure names what went wrong and carries the client's own last words,
+// which are the part a person can act on.
+func tunnelFailure(reason string, sink *lineSink) error {
+	if last := sink.lastError(); last != "" {
+		return fmt.Errorf("%s: %s", reason, last)
+	}
+	return errors.New(reason)
+}
+
+// tunnelLogPath is where the client's stderr is kept between restarts.
+func tunnelLogPath() string {
+	return filepath.Join(paths.DataDir(), "logs", "tunnel.log")
+}
+
+// openTunnelLog appends to the tunnel log. A log that cannot be opened is not a
+// reason to refuse a tunnel, so a failure returns nil and the client's output
+// stays on the sink alone.
+func openTunnelLog() *os.File {
+	path := tunnelLogPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil
+	}
+	return file
+}
+
 // Tunnel is one running client and the origin it announced.
 type Tunnel struct {
 	origin string
@@ -302,11 +347,19 @@ func startTunnel(base context.Context, command, address string) (*Tunnel, error)
 		default:
 		}
 	}
+	logFile := openTunnelLog()
 	cmd.Stdout = sink
-	cmd.Stderr = sink
+	if logFile != nil {
+		cmd.Stderr = io.MultiWriter(sink, logFile)
+	} else {
+		cmd.Stderr = sink
+	}
 
 	if err := cmd.Start(); err != nil {
 		cancel()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		return nil, fmt.Errorf("start %s: %w", command, err)
 	}
 	// Started, so the child has to be reaped whether or not this wait
@@ -315,6 +368,9 @@ func startTunnel(base context.Context, command, address string) (*Tunnel, error)
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		close(done)
 	}()
 
@@ -330,12 +386,12 @@ func startTunnel(base context.Context, command, address string) (*Tunnel, error)
 	case <-done:
 		cancel()
 		reportTunnel(sink)
-		return nil, errors.New("the tunnel client exited before announcing an address")
+		return nil, tunnelFailure("the tunnel client exited before announcing an address", sink)
 	case <-timer.C:
 		cancel()
 		<-done
 		reportTunnel(sink)
-		return nil, errors.New("the tunnel client announced no address in time")
+		return nil, tunnelFailure("the tunnel client announced no address in time", sink)
 	}
 }
 
@@ -346,4 +402,58 @@ func reportTunnel(sink *lineSink) {
 	if tail := sink.report(); tail != "" {
 		warn("Mini App tunnel client said: " + tail)
 	}
+}
+
+const (
+	// tunnelAttempts, tunnelRetryBudget and tunnelRetryBase shape the retry of
+	// a start: five tries, a doubling pause between them, and no new try once
+	// the budget is spent. A refusal at the far end is usually transient, and a
+	// single attempt turned it into "could not start" for the user.
+	tunnelAttempts    = 5
+	tunnelRetryBudget = 2 * time.Minute
+	tunnelRetryBase   = 2 * time.Second
+)
+
+// TunnelStartWindow is the longest a StartTunnel call can take: the retry
+// budget plus one handshake. Callers that time it out use this rather than
+// their own guess.
+const TunnelStartWindow = tunnelRetryBudget + tunnelStartup
+
+// retryTunnel runs start until it succeeds, the attempts run out, or the
+// budget does.
+func retryTunnel(ctx context.Context, start func() (*Tunnel, error)) (*Tunnel, error) {
+	return retryTunnelWithin(ctx, start, tunnelAttempts, tunnelRetryBudget, tunnelRetryBase)
+}
+
+// retryTunnelWithin is retryTunnel with the limits as parameters, so a test can
+// run it without waiting out the real pauses.
+func retryTunnelWithin(ctx context.Context, start func() (*Tunnel, error), attempts int, budget, base time.Duration) (*Tunnel, error) {
+	started := time.Now()
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if attempt > 1 {
+			pause := base << (attempt - 2)
+			if time.Since(started)+pause > budget {
+				break
+			}
+			select {
+			case <-time.After(pause):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		tunnel, err := start()
+		if err == nil {
+			return tunnel, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if time.Since(started) >= budget {
+			break
+		}
+		warn(fmt.Sprintf("Mini App tunnel attempt %d/%d failed: %s", attempt, attempts, err.Error()))
+	}
+	return nil, lastErr
 }

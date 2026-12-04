@@ -218,14 +218,25 @@ func startTunnelProcess(base context.Context, command string, args []string, add
 		}
 	}
 	cmd.Stdout = sink
-	cmd.Stderr = sink
+	logFile := openTunnelLog()
+	if logFile != nil {
+		cmd.Stderr = io.MultiWriter(sink, logFile)
+	} else {
+		cmd.Stderr = sink
+	}
 	if err := cmd.Start(); err != nil {
 		cancel()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		return nil, fmt.Errorf("start %s: %w", command, err)
 	}
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		close(done)
 	}()
 	timer := time.NewTimer(startup)
@@ -240,12 +251,12 @@ func startTunnelProcess(base context.Context, command string, args []string, add
 	case <-done:
 		cancel()
 		reportTunnel(sink)
-		return nil, errors.New("the tunnel client exited before announcing an address")
+		return nil, tunnelFailure("the tunnel client exited before announcing an address", sink)
 	case <-timer.C:
 		cancel()
 		<-done
 		reportTunnel(sink)
-		return nil, errors.New("the tunnel client announced no address in time")
+		return nil, tunnelFailure("the tunnel client announced no address in time", sink)
 	}
 }
 
