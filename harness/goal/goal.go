@@ -387,7 +387,6 @@ func RenderTriageHeader(g Goal) string {
 	return strings.Join(parts, "; ")
 }
 
-
 // PacingVerdict says whether the goal's own pacing facts still leave room
 // for another autonomous continuation. Empty means yes; a non-empty string
 // names the fact that is spent, in the goal's own words. A run stops

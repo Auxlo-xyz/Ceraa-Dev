@@ -5,7 +5,7 @@
 // rather than a Console API key, which is why it sits beside codexauth, hermesauth
 // and xaiauth rather than in the plain custom provider.
 //
-// Every constant was read from the OpenClaw MiniMax plugin
+// Every constant was read from the OpenClaw MiniMax mcp
 // (extensions/minimax/oauth.ts) and then confirmed against the live service. The
 // device-code request was issued for real and returned 200 with a user code, and
 // the token endpoint answered {"status":"pending"} for an unapproved code, which is

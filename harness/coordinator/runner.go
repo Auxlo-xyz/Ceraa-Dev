@@ -976,6 +976,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 							sess.Runs[i].ProviderHost = r.cfg.Model.BaseURL
 						}
 					}
+					if note := foldDirectiveGuidance(sess.Directives); note != "" {
+						sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
+					}
 					if err := r.store.Save(sess); err != nil {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 					}
@@ -1145,6 +1148,18 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		stall.Stop()
 		cancelStream()
 		gate.release()
+		// Keep this request's provider-reported billing split beside its
+		// section estimate. Only trusted counts are stored: a running-total
+		// endpoint must leave the entry empty rather than write a wrong
+		// per-request number into the session file.
+		if n := len(runRequests); n > 0 {
+			if trust := llm.ReconcileUsage(usage, runRequests[n-1].Breakdown); trust.Trusted {
+				runRequests[n-1].PromptTokens = usage.InputTokens
+				runRequests[n-1].CachedTokens = usage.CachedInputTokens
+				runRequests[n-1].CacheWriteTokens = usage.CacheWriteTokens
+				runRequests[n-1].OutputTokens = usage.OutputTokens
+			}
+		}
 		// Replaces whatever the canceled request returned, because "context
 		// canceled" is true and useless: the owner needs to know the provider
 		// held the connection open and said nothing.
@@ -1204,6 +1219,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 							sess.Runs[i].UsageTrust = runTrust
 							sess.Runs[i].ProviderHost = r.cfg.Model.BaseURL
 						}
+					}
+					if note := foldDirectiveGuidance(sess.Directives); note != "" {
+						sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
 					}
 					if saveErr := r.store.Save(sess); saveErr != nil {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
@@ -1362,7 +1380,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if continueGoal {
 				goalContinuations++
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal when it is completed, paused, or blocked (paused or blocked only needs status and reason, not todos)."})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal with action=status when it is completed, paused, or blocked (paused or blocked only needs status and reason, not todos)."})
 				step++
 				continue
 			}
@@ -1405,7 +1423,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		}
 		for _, call := range calls {
 			if msg := results[call.ID]; msg != "" {
-				if note, tripped := thrash.observe(canonicalToolName(r.reg, call.Name), msg, "", expensiveTurn(sess)); note != "" {
+				if note, tripped := thrash.observe(canonicalToolName(r.reg, call.Name), msg, nil, expensiveTurn(sess)); note != "" {
 					if tripped {
 						note = appendThrashRollback(note)
 					}
@@ -1491,7 +1509,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						thrashErr = cmd + "\n" + thrashErr
 					}
 				}
-				observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPath(sess, result.OpID), expensiveTurn(sess))
+				observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPaths(sess, result.OpID, result.Status), expensiveTurn(sess))
 				if tripped {
 					observeNote = appendThrashRollback(observeNote)
 				}
@@ -2130,7 +2148,40 @@ func toolCatalogArguments(schema map[string]any) string {
 		}
 		arguments = append(arguments, key+": "+argumentType)
 	}
-	return "{" + strings.Join(arguments, ", ") + "}"
+	base := "{" + strings.Join(arguments, ", ") + "}"
+	if shapes := schemaOneOfShapes(schema); len(shapes) > 0 {
+		return base + " (one of: " + strings.Join(shapes, " or ") + ")"
+	}
+	return base
+}
+
+// schemaOneOfShapes renders each oneOf branch's required keys as a shape, so a
+// tool with mutually exclusive call forms tells the model which combinations
+// are valid instead of listing every property as if they were interchangeable.
+func schemaOneOfShapes(schema map[string]any) []string {
+	branches, _ := schema["oneOf"].([]any)
+	shapes := make([]string, 0, len(branches))
+	for _, raw := range branches {
+		branch, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		var keys []string
+		switch required := branch["required"].(type) {
+		case []string:
+			keys = append(keys, required...)
+		case []any:
+			for _, value := range required {
+				if key, ok := value.(string); ok {
+					keys = append(keys, key)
+				}
+			}
+		}
+		if len(keys) > 0 {
+			shapes = append(shapes, "{"+strings.Join(keys, ", ")+"}")
+		}
+	}
+	return shapes
 }
 
 type preparedTool struct {
@@ -2672,10 +2723,7 @@ func (r *Runner) noteFileMutation(sess *sessionstore.Session, result operation.R
 	if r.cfg.OnFileMutated == nil {
 		return
 	}
-	if result.Status != operation.StatusCompleted {
-		return
-	}
-	if path := r.editedPath(sess, result.OpID); path != "" {
+	for _, path := range r.editedPaths(sess, result.OpID, result.Status) {
 		r.cfg.OnFileMutated(path)
 	}
 }
@@ -2714,16 +2762,40 @@ func appendThrashRollback(note string) string {
 	return note + "\n" + line
 }
 
-// thrash tracker needs it too, to count repeated edits of one file.
-func (r *Runner) editedPath(sess *sessionstore.Session, opID string) string {
+// editedPaths returns every file path a completed call mutated, or nil when
+// the call did not touch a file. A failed edit changed nothing, so counting it
+// toward the unverified-edit repeat would nudge for work that never landed; a
+// multi-file batch lists each path, which the single-path lookup could not see.
+func (r *Runner) editedPaths(sess *sessionstore.Session, opID string, status operation.Status) []string {
+	if status != operation.StatusCompleted {
+		return nil
+	}
 	for _, op := range sess.Operations {
 		if op.ID != opID || !fileMutatingSpecs[op.SpecType] {
 			continue
 		}
-		path, _ := op.SpecArgs["path"].(string)
-		return strings.TrimSpace(path)
+		var paths []string
+		add := func(raw any) {
+			if path, _ := raw.(string); strings.TrimSpace(path) != "" {
+				paths = append(paths, strings.TrimSpace(path))
+			}
+		}
+		add(op.SpecArgs["path"])
+		switch files := op.SpecArgs["files"].(type) {
+		case []map[string]any:
+			for _, file := range files {
+				add(file["path"])
+			}
+		case []any:
+			for _, raw := range files {
+				if file, ok := raw.(map[string]any); ok {
+					add(file["path"])
+				}
+			}
+		}
+		return paths
 	}
-	return ""
+	return nil
 }
 
 func (r *Runner) notifyToolDone(sess *sessionstore.Session, result operation.ResultEvent) {

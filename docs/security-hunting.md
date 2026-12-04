@@ -272,7 +272,7 @@ own PoC* and refused to let it become a safety claim: "That is an implementation
 detail, **not a supported mitigation**." Same for WAFs and forced auto-updates.
 
 **Stopping at authority, not at impact.** "The final step is intentionally
-ordinary" - having crossed to administrator, uploading a plugin is designed
+ordinary" - having crossed to administrator, uploading a mcp is designed
 behaviour, so the search stops.
 
 Their chain also shows the highest-value bug *shape*, which transfers directly:
@@ -286,7 +286,7 @@ Read directly from the tree, with the gaps that matter for this feature.
 
 ### What already exists, and is genuinely useful
 
-**Subagents.** `harness/tool/task.go` gives `explore`, `general`, `review`, with
+**Subagents.** `harness/tool/subagent.go` gives `explore`, `general`, `review`, with
 graduated budgets (soft 20, yield at 30, abandon at 35), depth 1, five
 concurrent. Children are full coordinator runs with no history, no `task` tool,
 and no ability to ask permission. This is the natural host for a hunting

@@ -87,8 +87,8 @@ func (a *runAccounting) Add(delta llm.UsageInfo, local llm.TokenBreakdown, raw *
 	}
 	if traceCache {
 		logger.Info(fmt.Sprintf(
-			"cache req=%d input=%d cached=%d hit=%.1f%% local_total=%d sys=%d tools=%d conv=%d toolout=%d reasoning=%d",
-			a.requests, delta.InputTokens, delta.CachedInputTokens,
+			"cache req=%d input=%d cached=%d cachewrite=%d out=%d hit=%.1f%% local_total=%d sys=%d tools=%d conv=%d toolout=%d reasoning=%d",
+			a.requests, delta.InputTokens, delta.CachedInputTokens, delta.CacheWriteTokens, delta.OutputTokens,
 			ratio(delta.CachedInputTokens, delta.InputTokens),
 			local.System+local.Tools+local.User+local.Conversation+local.ToolOutput+local.Reasoning+local.Compaction+local.Other, local.System, local.Tools, local.Conversation, local.ToolOutput, local.Reasoning))
 	}

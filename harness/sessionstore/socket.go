@@ -188,7 +188,7 @@ func answerSock(req *sockRequest, data []byte, st storage) (sockResponse, []byte
 }
 
 // docStorage is the optional document side-door. Documents in the session
-// database (plugin state, goals, the rest of the doc namespace) are not
+// database (mcp state, goals, the rest of the doc namespace) are not
 // session records, so only a backend that holds the faze database answers
 // them. They are served over the socket so a caller that cannot open the
 // database while this process holds it still reaches the same bytes.

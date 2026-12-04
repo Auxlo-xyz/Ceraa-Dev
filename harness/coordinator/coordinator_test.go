@@ -191,7 +191,7 @@ func TestDispatcherDefinitionsStayCompact(t *testing.T) {
 
 // TestTheCatalogueCarriesNoSecurityTools pins the move: the twelve security
 // schemas live in the Anomis CLI, never in Ceraa's native catalogue. Anomis
-// reaches Ceraa as an opt-in config plugin behind plugin_search/plugin_call,
+// reaches Ceraa as an opt-in config mcp behind the mcp face,
 // so the catalogue costs no tokens for them under any toolset, and nothing
 // resolves the old native faces.
 func TestTheCatalogueCarriesNoSecurityTools(t *testing.T) {

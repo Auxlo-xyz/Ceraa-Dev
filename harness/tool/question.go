@@ -25,13 +25,13 @@ func (q *QuestionTool) Schema() map[string]any {
 			"options": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "Answer options (2-4) offered as buttons. Omit, or pass free_form, when the user should be able to answer in their own words. The user can always type their own answer instead via the Type-an-answer button, so options are suggestions, never the only allowed answers.",
+				"description": "2-4 suggested answers as buttons; the user can always type their own, so these are never the only allowed answers.",
 			},
 			"free_form": map[string]any{
 				"type":        "boolean",
-				"description": "Let the user type any answer instead of choosing one of the options. The options, if any, are then offered as suggestions.",
+				"description": "Let the user type any answer; options become suggestions.",
 			},
-			"header": map[string]any{"type": "string", "description": "Header for question"},
+			"header": map[string]any{"type": "string", "description": "Short header."},
 		},
 		"required": []string{"question"},
 	}

@@ -1,4 +1,4 @@
-// Package pellicle wires third-party plugin and MCP children into a local
+// Package pellicle wires third-party mcp and MCP children into a local
 // Pellicle proxy: placeholder credentials on the wire, CA trust for the
 // MITM, and the MCP wrapper that enforces capability leases.
 //

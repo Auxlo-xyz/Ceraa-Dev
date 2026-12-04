@@ -326,7 +326,7 @@ func (w *WebFetchTool) currentScope() string {
 
 func (w *WebFetchTool) Name() string { return "webfetch" }
 func (w *WebFetchTool) Description() string {
-	return "Fetch content from an HTTP or HTTPS URL and return it as text or markdown. Markdown is the default. A URL fetched recently in this session returns a short cached note unless refresh is set. Keyless sources are wired in: X post, profile, profile tabs (with_replies, media, highlights) and search? URLs (f=live means Latest) go through the FxTwitter API with X's syndication endpoint as fallback; reddit thread links through the Arctic Shift archive; news.ycombinator.com/item links through the Algolia HN API; apps.apple.com app links through the iTunes lookup API. To search, fetch these URLs directly: api.fxtwitter.com/2/search?q=...&feed=latest|top&count=100, hn.algolia.com/api/v1/search?query=...&tags=story, itunes.apple.com/search?term=...&entity=software."
+	return "Fetch an HTTP(S) URL and return text, markdown (default) or html. A recently fetched URL returns a cached note unless refresh is set. Keyless sources: X post, profile, profile tabs and search URLs (f=live means Latest) via the FxTwitter API, with X syndication as fallback; reddit thread links via the Arctic Shift archive; news.ycombinator.com/item links via Algolia HN; apps.apple.com app links via iTunes lookup. To search, fetch: api.fxtwitter.com/2/search?q=...&feed=latest|top&count=100, hn.algolia.com/api/v1/search?query=...&tags=story, itunes.apple.com/search?term=...&entity=software."
 }
 
 func (w *WebFetchTool) Schema() map[string]any {

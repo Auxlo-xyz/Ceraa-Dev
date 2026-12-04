@@ -14,20 +14,20 @@ import (
 	"ceraa/harness/tool/mcp"
 )
 
-// resetPluginState clears the package-level loader state between tests:
+// resetMcpState clears the package-level loader state between tests:
 // comps persist across registry builds by design, tests start clean.
-func resetPluginState(t *testing.T) {
+func resetMcpState(t *testing.T) {
 	t.Helper()
-	pluginsMu.Lock()
-	defer pluginsMu.Unlock()
-	pluginComps = nil
-	pluginsLoaded = false
-	pluginsLoadErr = nil
-	pluginsAutoErr = nil
-	pluginsDataDir = ""
+	mcpsMu.Lock()
+	defer mcpsMu.Unlock()
+	mcpComps = nil
+	mcpsLoaded = false
+	mcpsLoadErr = nil
+	mcpsAutoErr = nil
+	mcpsDataDir = ""
 }
 
-func writePluginFile(t *testing.T, dir, name, content string) string {
+func writeMcpFile(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
@@ -36,11 +36,11 @@ func writePluginFile(t *testing.T, dir, name, content string) string {
 	return path
 }
 
-func TestPluginConfigParses(t *testing.T) {
+func TestMcpConfigParses(t *testing.T) {
 	raw := `
-plugins:
-  - name: echo-plugin
-    command: /usr/local/bin/echo-plugin
+mcps:
+  - name: echo-mcp
+    command: /usr/local/bin/echo-mcp
     args: ["serve", "--verbose"]
     version: "1.2"
     sha256: ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789
@@ -52,7 +52,7 @@ plugins:
   - name: plain
     command: plain
 `
-	entries, err := parsePlugins([]byte(raw))
+	entries, err := parseMcps([]byte(raw))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -60,7 +60,7 @@ plugins:
 		t.Fatalf("entries: %d", len(entries))
 	}
 	first := entries[0]
-	if first.Command != "/usr/local/bin/echo-plugin" || len(first.Args) != 2 || first.Version != "1.2" {
+	if first.Command != "/usr/local/bin/echo-mcp" || len(first.Args) != 2 || first.Version != "1.2" {
 		t.Fatalf("fields: %+v", first)
 	}
 	if first.Env["TOKEN"] != "from-config" || !first.isEnabled() {
@@ -77,19 +77,19 @@ plugins:
 	}
 }
 
-func TestPluginConfigRefuses(t *testing.T) {
+func TestMcpConfigRefuses(t *testing.T) {
 	cases := map[string]string{
 		"bad name": `
-plugins:
+mcps:
   - name: "9bad"
     command: x
 `,
 		"no command": `
-plugins:
+mcps:
   - name: ok
 `,
 		"duplicate": `
-plugins:
+mcps:
   - name: ok
     command: x
   - name: ok
@@ -97,7 +97,7 @@ plugins:
 `,
 	}
 	for label, raw := range cases {
-		if _, err := parsePlugins([]byte(raw)); err == nil {
+		if _, err := parseMcps([]byte(raw)); err == nil {
 			t.Fatalf("%s: expected a refusal", label)
 		}
 	}
@@ -106,20 +106,20 @@ plugins:
 	absent := t.TempDir()
 	t.Setenv("CERAA_HOME", absent)
 	t.Cleanup(func() { _ = sessiondb.Close() })
-	entries, err := loadPlugins()
+	entries, err := loadMcps()
 	if err != nil || entries != nil {
 		t.Fatalf("missing config: %v, %v", entries, err)
 	}
 }
 
-func TestPluginGateTrust(t *testing.T) {
+func TestMcpGateTrust(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	bin := writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
-	entry := pluginEntry{Name: "echoer", Command: bin}
+	mcpStoreTest(t, dir)
+	bin := writeMcpFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
+	entry := mcpEntry{Name: "echoer", Command: bin}
 
 	// No approval on file: the gate refuses with the pending marker.
-	if _, err := pluginGate(dir, entry); !errors.Is(err, errPluginUntrusted) {
+	if _, err := mcpGate(dir, entry); !errors.Is(err, errMcpUntrusted) {
 		t.Fatalf("unapproved: %v", err)
 	}
 
@@ -128,41 +128,41 @@ func TestPluginGateTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeTrust(map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]mcpTrustEntry{
 		"echoer": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	path, err := pluginGate(dir, entry)
+	path, err := mcpGate(dir, entry)
 	if err != nil || path != bin {
 		t.Fatalf("approved gate: %q, %v", path, err)
 	}
 
 	// The binary changes: the approval lapses.
-	writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 1\n")
-	if _, err := pluginGate(dir, entry); !errors.Is(err, errPluginUntrusted) {
+	writeMcpFile(t, dir, "child.sh", "#!/bin/sh\nexit 1\n")
+	if _, err := mcpGate(dir, entry); !errors.Is(err, errMcpUntrusted) {
 		t.Fatalf("changed binary: %v", err)
 	}
 }
 
-func TestPluginGatePin(t *testing.T) {
+func TestMcpGatePin(t *testing.T) {
 	dir := t.TempDir()
-	bin := writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
-	entry := pluginEntry{Name: "echoer", Command: bin, SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}
-	if _, err := pluginGate(dir, entry); err == nil || errors.Is(err, errPluginUntrusted) {
+	bin := writeMcpFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
+	entry := mcpEntry{Name: "echoer", Command: bin, SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}
+	if _, err := mcpGate(dir, entry); err == nil || errors.Is(err, errMcpUntrusted) {
 		t.Fatalf("pin mismatch: %v", err)
 	}
 }
 
-func TestPluginApproveRecords(t *testing.T) {
+func TestMcpApproveRecords(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	bin := writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
-	raw := "plugins:\n  - name: echoer\n    command: " + bin + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	mcpStoreTest(t, dir)
+	bin := writeMcpFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
+	raw := "mcps:\n  - name: echoer\n    command: " + bin + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := PluginApprove("echoer")
+	digest, err := McpApprove("echoer")
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
@@ -178,20 +178,20 @@ func TestPluginApproveRecords(t *testing.T) {
 		t.Fatalf("record: %+v", rec)
 	}
 	// An unknown name refuses without writing anything.
-	if _, err := PluginApprove("absent"); err == nil {
+	if _, err := McpApprove("absent"); err == nil {
 		t.Fatalf("unknown name approved")
 	}
 }
 
-func TestPluginListRenders(t *testing.T) {
+func TestMcpListRenders(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	bin := writePluginFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
-	raw := "plugins:\n  - name: echoer\n    command: " + bin + "\n  - name: quiet\n    command: " + bin + "\n    enabled: false\n"
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	mcpStoreTest(t, dir)
+	bin := writeMcpFile(t, dir, "child.sh", "#!/bin/sh\nexit 0\n")
+	raw := "mcps:\n  - name: echoer\n    command: " + bin + "\n  - name: quiet\n    command: " + bin + "\n    enabled: false\n"
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lines, err := PluginList()
+	lines, err := McpList()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,20 +208,20 @@ func TestPluginListRenders(t *testing.T) {
 	}
 }
 
-// TestPluginToolsEndToEnd drives the whole loop against the same helper
+// TestMcpToolsEndToEnd drives the whole loop against the same helper
 // server the anomis adapter tests use: config file, trust gate, spawn,
 // namespaced registration, and a real call through the namespaced tool.
-func TestPluginToolsEndToEnd(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+func TestMcpToolsEndToEnd(t *testing.T) {
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw := `
-plugins:
+mcps:
   - name: plug
     command: ` + exe + `
     args: ["-test.run=TestAnomisHelperProcess"]
@@ -233,20 +233,20 @@ plugins:
     env:
       CERAA_ANOMIS_HELPER: "1"
 `
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// First build: only the approved plugin loads; the gate holds the other.
+	// First build: only the approved mcp loads; the gate holds the other.
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]mcpTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tools := PluginTools()
+	tools := McpTools()
 	if len(tools) != 3 {
-		t.Fatalf("approved plugin tools: %d", len(tools))
+		t.Fatalf("approved mcp tools: %d", len(tools))
 	}
 	var names []string
 	for _, tl := range tools {
@@ -279,12 +279,12 @@ plugins:
 		t.Fatalf("run output: %q", out)
 	}
 
-	// Approving the held plugin picks it up on the next build, no restart:
+	// Approving the held mcp picks it up on the next build, no restart:
 	// the gate is re-read, never backed off.
-	if _, err := PluginApprove("gate"); err != nil {
+	if _, err := McpApprove("gate"); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
-	again := PluginTools()
+	again := McpTools()
 	if len(again) != 6 {
 		t.Fatalf("after approval: %d tools", len(again))
 	}
@@ -297,17 +297,17 @@ plugins:
 	}
 }
 
-func TestPluginReportLines(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+func TestMcpReportLines(t *testing.T) {
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw := `
-plugins:
+mcps:
   - name: plug
     command: ` + exe + `
     args: ["-test.run=TestAnomisHelperProcess"]
@@ -316,22 +316,22 @@ plugins:
   - name: held
     command: /bin/false
 `
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]mcpTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var b strings.Builder
-	ReportPlugins(&b)
+	ReportMcps(&b)
 	text := b.String()
-	if !strings.Contains(text, "plugin plug ready (3 tools") {
+	if !strings.Contains(text, "mcp plug ready (3 tools") {
 		t.Fatalf("ready line: %q", text)
 	}
-	if !strings.Contains(text, "plugin held NOT available") || !strings.Contains(text, "not approved yet") {
+	if !strings.Contains(text, "mcp held NOT available") || !strings.Contains(text, "not approved yet") {
 		t.Fatalf("pending line: %q", text)
 	}
 }
@@ -378,16 +378,16 @@ func contains(list []string, want string) bool {
 
 // ---------- the deferred catalogue ----------
 
-func TestPluginDeferredConfig(t *testing.T) {
+func TestMcpDeferredConfig(t *testing.T) {
 	dir := t.TempDir()
-	raw := "plugins:\n  - name: a\n    command: /bin/true\n  - name: b\n    command: /bin/true\n    deferred: false\n"
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	raw := "mcps:\n  - name: a\n    command: /bin/true\n  - name: b\n    command: /bin/true\n    deferred: false\n"
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// The file is the legacy path here: present on disk, no stored document
 	// yet, so this exercises the one-shot import.
-	pluginStoreTest(t, dir)
-	entries, err := loadPlugins()
+	mcpStoreTest(t, dir)
+	entries, err := loadMcps()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,9 +403,8 @@ func TestDeferredToolsStayOutOfCatalogue(t *testing.T) {
 	reg := NewRegistry()
 	deferred := &mcpTool{name: "plug.echo", callName: "echo", description: "echo", deferred: true}
 	eager := &mcpTool{name: "eager_probe", description: "probe"}
-	registerPluginTools(reg, []Tool{deferred, eager})
-	reg.Register(&pluginSearchTool{})
-	reg.Register(&pluginCallTool{})
+	registerMcpTools(reg, []Tool{deferred, eager})
+	reg.Register(&mcpUseTool{})
 	offered := map[string]bool{}
 	for _, tl := range reg.Offered() {
 		offered[tl.Name()] = true
@@ -413,7 +412,7 @@ func TestDeferredToolsStayOutOfCatalogue(t *testing.T) {
 	if offered["plug.echo"] {
 		t.Fatal("deferred tool leaked into the catalogue")
 	}
-	if !offered["eager_probe"] || !offered["plugin_call"] || !offered["plugin_search"] {
+	if !offered["eager_probe"] || !offered["mcp_use"] {
 		t.Fatalf("catalogue missing tools: %v", offered)
 	}
 	if _, ok := reg.Get("plug.echo"); !ok {
@@ -421,19 +420,19 @@ func TestDeferredToolsStayOutOfCatalogue(t *testing.T) {
 	}
 }
 
-func setPluginComps(t *testing.T, comps ...*pluginComp) {
+func setMcpComps(t *testing.T, comps ...*mcpComp) {
 	t.Helper()
-	resetPluginState(t)
-	pluginsMu.Lock()
-	pluginsLoaded = true
-	pluginsDataDir = t.TempDir()
-	pluginComps = comps
-	pluginsMu.Unlock()
+	resetMcpState(t)
+	mcpsMu.Lock()
+	mcpsLoaded = true
+	mcpsDataDir = t.TempDir()
+	mcpComps = comps
+	mcpsMu.Unlock()
 }
 
-func searchComp() *pluginComp {
-	return &pluginComp{
-		entry: pluginEntry{Name: "plug"},
+func searchComp() *mcpComp {
+	return &mcpComp{
+		entry: mcpEntry{Name: "plug"},
 		note:  "2 tools",
 		tools: []Tool{
 			&mcpTool{name: "plug.echo", callName: "echo", description: "Echo the text back.", schema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}}},
@@ -442,77 +441,77 @@ func searchComp() *pluginComp {
 	}
 }
 
-func TestPluginSearchView(t *testing.T) {
-	setPluginComps(t, searchComp(), &pluginComp{entry: pluginEntry{Name: "idle"}, note: "not approved yet"})
-	overview := pluginSearchView("", "")
+func TestMcpSearchView(t *testing.T) {
+	setMcpComps(t, searchComp(), &mcpComp{entry: mcpEntry{Name: "idle"}, note: "not approved yet"})
+	overview := mcpSearchView("", "")
 	if !strings.Contains(overview, "plug (2 tools): echo, boom") || !strings.Contains(overview, "idle: no tools available right now (not approved yet)") {
 		t.Fatalf("overview: %q", overview)
 	}
 	if strings.Contains(overview, "\"type\"") {
 		t.Fatalf("overview must not carry schemas: %q", overview)
 	}
-	match := pluginSearchView("echo", "")
-	if !strings.Contains(match, "plug.echo") || !strings.Contains(match, `plugin_call(plugin="plug", tool="echo")`) || !strings.Contains(match, "\"text\"") {
+	match := mcpSearchView("echo", "")
+	if !strings.Contains(match, "plug.echo") || !strings.Contains(match, `mcp_use(action="call", mcp="plug", tool="echo")`) || !strings.Contains(match, "\"text\"") {
 		t.Fatalf("match: %q", match)
 	}
-	if s := pluginSearchView("zzz", ""); !strings.Contains(s, "no plugin tool matches") {
+	if s := mcpSearchView("zzz", ""); !strings.Contains(s, "no mcp tool matches") {
 		t.Fatalf("no match: %q", s)
 	}
-	if s := pluginSearchView("", "nope"); !strings.Contains(s, "no plugin named nope") {
-		t.Fatalf("unknown plugin: %q", s)
+	if s := mcpSearchView("", "nope"); !strings.Contains(s, "no mcp named nope") {
+		t.Fatalf("unknown mcp: %q", s)
 	}
 }
 
-func TestPluginCallTranslate(t *testing.T) {
-	setPluginComps(t, searchComp(), &pluginComp{entry: pluginEntry{Name: "idle"}, note: "not approved yet"})
-	spec, err := pluginCallTranslate("plug", "echo", map[string]any{"text": "hi"})
+func TestMcpCallTranslate(t *testing.T) {
+	setMcpComps(t, searchComp(), &mcpComp{entry: mcpEntry{Name: "idle"}, note: "not approved yet"})
+	spec, err := mcpCallTranslate("plug", "echo", map[string]any{"text": "hi"})
 	if err != nil {
 		t.Fatalf("translate: %v", err)
 	}
 	if spec.Type != "plug.echo" || spec.Args["text"] != "hi" {
 		t.Fatalf("spec: %+v", spec)
 	}
-	if _, err := pluginCallTranslate("nope", "echo", nil); err == nil || !strings.Contains(err.Error(), "no plugin named nope") {
-		t.Fatalf("unknown plugin: %v", err)
+	if _, err := mcpCallTranslate("nope", "echo", nil); err == nil || !strings.Contains(err.Error(), "no mcp named nope") {
+		t.Fatalf("unknown mcp: %v", err)
 	}
-	if _, err := pluginCallTranslate("idle", "echo", nil); err == nil || !strings.Contains(err.Error(), "no tools loaded right now") || !strings.Contains(err.Error(), "not approved yet") {
-		t.Fatalf("unloaded plugin: %v", err)
+	if _, err := mcpCallTranslate("idle", "echo", nil); err == nil || !strings.Contains(err.Error(), "no tools loaded right now") || !strings.Contains(err.Error(), "not approved yet") {
+		t.Fatalf("unloaded mcp: %v", err)
 	}
-	if _, err := pluginCallTranslate("plug", "nope", nil); err == nil || !strings.Contains(err.Error(), "echo, boom") {
+	if _, err := mcpCallTranslate("plug", "nope", nil); err == nil || !strings.Contains(err.Error(), "echo, boom") {
 		t.Fatalf("missing tool: %v", err)
 	}
-	if _, err := pluginCallTranslate("plug", "echo", map[string]any{}); err == nil || !strings.Contains(err.Error(), "plugin_search") {
+	if _, err := mcpCallTranslate("plug", "echo", map[string]any{}); err == nil || !strings.Contains(err.Error(), "action=search") {
 		t.Fatalf("schema violation: %v", err)
 	}
 }
 
-// TestPluginFaceEndToEnd drives the dispatcher against the helper child:
-// deferred tools stay out of the catalogue, plugin_search reads the real
-// schemas into the conversation, and a plugin_call resolves to the hidden
+// TestMcpFaceEndToEnd drives the dispatcher against the helper child:
+// deferred tools stay out of the catalogue, the mcp face reads the real
+// schemas into the conversation, and action=call resolves to the hidden
 // tool and runs it, with a schema violation refused before the child spins.
-func TestPluginFaceEndToEnd(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+func TestMcpFaceEndToEnd(t *testing.T) {
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := "\nplugins:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	raw := "\nmcps:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]mcpTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	reg := NewRegistry()
-	registerPluginTools(reg, PluginTools())
-	faces := PluginFaceTools()
-	if len(faces) != 4 {
+	registerMcpTools(reg, McpTools())
+	faces := McpFaceTools()
+	if len(faces) != 1 {
 		t.Fatalf("faces: %d", len(faces))
 	}
 	for _, tl := range faces {
@@ -522,20 +521,20 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	for _, tl := range reg.Offered() {
 		offered[tl.Name()] = true
 	}
-	if offered["plug.echo"] || !offered["plugin_call"] || !offered["plugin_search"] || !offered[pluginInstallName] || !offered[pluginRemoveName] {
+	if offered["plug.echo"] || !offered["mcp_use"] {
 		t.Fatalf("catalogue wrong: %v", offered)
 	}
-	face, ok := reg.Get("plugin_call")
+	face, ok := reg.Get("mcp_use")
 	if !ok {
-		t.Fatal("plugin_call missing")
+		t.Fatal("mcp missing")
 	}
 	// The helper's echo schema declares additionalProperties:false, so any
 	// named argument is refused here exactly as the direct call path would
 	// refuse it, and the empty call goes through.
-	if _, err := face.Translate(map[string]any{"plugin": "plug", "tool": "echo", "args": map[string]any{"text": "x"}}); err == nil || !strings.Contains(err.Error(), "plugin_search") {
+	if _, err := face.Translate(map[string]any{"action": "call", "mcp": "plug", "tool": "echo", "args": map[string]any{"text": "x"}}); err == nil || !strings.Contains(err.Error(), "action=search") {
 		t.Fatalf("schema violation not refused: %v", err)
 	}
-	spec, err := face.Translate(map[string]any{"plugin": "plug", "tool": "echo"})
+	spec, err := face.Translate(map[string]any{"action": "call", "mcp": "plug", "tool": "echo"})
 	if err != nil {
 		t.Fatalf("translate: %v", err)
 	}
@@ -557,9 +556,9 @@ func TestPluginFaceEndToEnd(t *testing.T) {
 	if !strings.Contains(out, "{}") {
 		t.Fatalf("run output: %q", out)
 	}
-	search, _ := reg.Get("plugin_search")
+	search, _ := reg.Get("mcp_use")
 	searchRunner := search.(operation.ContextRunner)
-	view, err := searchRunner.RunContext(context.Background(), operation.Spec{Type: "plugin_search", Args: map[string]any{}})
+	view, err := searchRunner.RunContext(context.Background(), operation.Spec{Type: "mcp_use", Args: map[string]any{"action": "search"}})
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}

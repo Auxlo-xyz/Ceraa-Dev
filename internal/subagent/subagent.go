@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"ceraa/harness/coordinator"
 	"ceraa/harness/compaction"
+	"ceraa/harness/coordinator"
 	"ceraa/harness/evaluation"
 	"ceraa/harness/goal"
 	"ceraa/harness/instruction"
