@@ -62,7 +62,7 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.DeleteProvider = webDeleteProvider
 	cfg.Subscriptions = webSubscriptions
 	cfg.Catalog = webCatalog
-	cfg.Plugins = webPlugins
+	cfg.Mcps = webMcps
 	cfg.RefreshCatalog = webRefreshCatalog
 	cfg.RunParams = webRunParams
 	cfg.SetRunParams = webSetRunParams
@@ -281,13 +281,13 @@ func webSubscriptions() ([]miniapp.SubscriptionEntry, error) {
 	return entries, nil
 }
 
-// webPlugins snapshots the plugin roster for the Tools board. Read-only and
+// webMcps snapshots the mcp roster for the Tools board. Read-only and
 // cheap: the roster is already in memory, so the page pays no spawn.
-func webPlugins() []miniapp.PluginEntry {
-	roster := tool.PluginRoster()
-	out := make([]miniapp.PluginEntry, 0, len(roster))
+func webMcps() []miniapp.McpEntry {
+	roster := tool.McpRoster()
+	out := make([]miniapp.McpEntry, 0, len(roster))
 	for _, p := range roster {
-		out = append(out, miniapp.PluginEntry{
+		out = append(out, miniapp.McpEntry{
 			Name:     p.Name,
 			Auto:     p.Auto,
 			Enabled:  p.Enabled,
@@ -1039,26 +1039,74 @@ func webActivity() (map[string]any, error) {
 		"recent": []map[string]any{},
 		"total":  map[string]any{"commits": 0, "added": 0, "removed": 0},
 	}
-	cmd := exec.Command("git", "-C", root, "log",
-		"--since=18 weeks ago", "--date=short", "--no-renames",
-		"--pretty=format:%x1e%H%x1f%ad%x1f%aI%x1f%s", "--numstat")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := stderr.String()
-		if strings.Contains(msg, "not a git repository") ||
-			strings.Contains(msg, "does not have any commits yet") {
-			return out, nil
-		}
-		return nil, fmt.Errorf("git log failed: %s", strings.TrimSpace(msg))
+	repos := activityGitRoots(root)
+	if len(repos) == 0 {
+		return out, nil
 	}
-	dayList, recent, commits, added, removed := parseGitActivity(stdout.String())
+	var logs strings.Builder
+	read := 0
+	for _, repo := range repos {
+		cmd := exec.Command("git", "-C", repo, "log",
+			"--since=18 weeks ago", "--date=short", "--no-renames",
+			"--pretty=format:%x1e%H%x1f%ad%x1f%aI%x1f%s", "--numstat")
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			msg := stderr.String()
+			if strings.Contains(msg, "not a git repository") ||
+				strings.Contains(msg, "does not have any commits yet") {
+				continue
+			}
+			return nil, fmt.Errorf("git log failed in %s: %s", repo, strings.TrimSpace(msg))
+		}
+		// Records are separated by \x1e, so concatenating logs from several
+		// repositories is safe: parseGitActivity folds them into one board.
+		logs.WriteString(stdout.String())
+		read++
+	}
+	if read == 0 {
+		return out, nil
+	}
+	dayList, recent, commits, added, removed := parseGitActivity(logs.String())
 	out["git"] = true
+	out["repos"] = read
 	out["days"] = dayList
 	out["recent"] = recent
 	out["total"] = map[string]any{"commits": commits, "added": added, "removed": removed}
 	return out, nil
+}
+
+// activityGitRoots lists the repositories the activity board may read: the
+// root itself when it is a repository, otherwise every repository directly
+// under it. The workspace root is normally a plain directory holding several
+// project checkouts, so reading only the root showed no history at all.
+func activityGitRoots(root string) []string {
+	if isGitRepo(root) {
+		return []string{root}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var repos []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		path := filepath.Join(root, entry.Name())
+		if isGitRepo(path) {
+			repos = append(repos, path)
+		}
+	}
+	sort.Strings(repos)
+	return repos
+}
+
+// isGitRepo accepts a .git directory or a .git file, so worktrees count too.
+func isGitRepo(path string) bool {
+	_, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil
 }
 
 // parseGitActivity folds one git log's records (separated by \x1e, each

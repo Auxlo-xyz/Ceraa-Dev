@@ -1,8 +1,8 @@
 package tool
 
-// pluginstate.go: where plugin state lives.
+// mcpstate.go: where mcp state lives.
 //
-// One source of truth: the session database. The operator's plugins.yaml,
+// One source of truth: the session database. The operator's mcps.yaml,
 // the trust decisions and the auto lane's manifest are documents in the faze
 // store's doc namespace, the same home goals, evaluations and archives use.
 // The files under the data dir survive only as legacy import paths: a file
@@ -30,9 +30,9 @@ import (
 )
 
 const (
-	docPluginsConfig = "plugins/config"
-	docPluginsTrust  = "plugins/trust"
-	docPluginsAuto   = "plugins/auto"
+	docMcpsConfig = "mcps/config"
+	docMcpsTrust  = "mcps/trust"
+	docMcpsAuto   = "mcps/auto"
 )
 
 // sockDocReq mirrors the session socket's request header for the document
@@ -111,25 +111,25 @@ func docViaSocket(op, name, legacyPath string, payload []byte) ([]byte, bool, er
 	return data, resp.Found, nil
 }
 
-// pluginStateLoad reads a plugin document, the socket first so a CLI call
+// mcpStateLoad reads an mcp document, the socket first so a CLI call
 // lands on the daemon's copy, the database direct when no daemon serves.
-func pluginStateLoad(name, legacyPath string) ([]byte, bool, error) {
+func mcpStateLoad(name, legacyPath string) ([]byte, bool, error) {
 	if raw, ok, err := docViaSocket("doc-get", name, legacyPath, nil); err == nil {
 		return raw, ok, nil
 	}
 	return sessiondb.DocLoad(name, legacyPath)
 }
 
-// pluginStateSave writes a plugin document the same way.
-func pluginStateSave(name string, raw []byte) error {
+// mcpStateSave writes an mcp document the same way.
+func mcpStateSave(name string, raw []byte) error {
 	if _, _, err := docViaSocket("doc-put", name, "", raw); err == nil {
 		return nil
 	}
 	return sessiondb.DocPut(name, raw)
 }
 
-// pluginStateDelete removes a plugin document the same way.
-func pluginStateDelete(name string) error {
+// mcpStateDelete removes an mcp document the same way.
+func mcpStateDelete(name string) error {
 	if _, _, err := docViaSocket("doc-delete", name, "", nil); err == nil {
 		return nil
 	}

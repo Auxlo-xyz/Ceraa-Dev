@@ -2,7 +2,7 @@
 
 package tool
 
-// plugininst_linux.go: the resource half of the auto lane's containment.
+// mcpinst_linux.go: the resource half of the auto lane's containment.
 // Go gives no pre-start rlimit hook on Linux, so the caps land with
 // prlimit64 on the fresh pid, milliseconds after spawn; the small window
 // before they land is the price of enforcing them in-process. A cap that

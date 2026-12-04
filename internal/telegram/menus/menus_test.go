@@ -88,13 +88,13 @@ func TestTheHubDoesNotShowTheToolRegistry(t *testing.T) {
 			}
 		}
 	}
-	// Every other entry is still there, so hiding two did not empty the hub.
+	// Every other entry is still there, so hiding did not empty the hub.
 	shown := 0
 	for _, row := range rows {
 		shown += len(row)
 	}
-	if shown < len(All)-1 {
-		t.Errorf("the hub shows %d buttons for %d entries; hiding one removed more", shown, len(All))
+	if shown < len(All)-len(hubHidden) {
+		t.Errorf("the hub shows %d buttons for %d entries; hiding %d removed more", shown, len(All), len(hubHidden))
 	}
 }
 

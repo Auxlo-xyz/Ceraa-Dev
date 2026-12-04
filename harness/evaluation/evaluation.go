@@ -76,29 +76,29 @@ type Summary struct {
 	CostPerTask   float64 `json:"cost_per_task"`
 
 	// Verified quality: pass rate over the runs a verifier actually ran.
-	VerifierPasses     int     `json:"verifier_passes,omitempty"`
-	VerifierKnownRuns  int     `json:"verifier_known_runs,omitempty"`
-	VerifierRate       float64 `json:"verifier_rate,omitempty"`
+	VerifierPasses    int     `json:"verifier_passes,omitempty"`
+	VerifierKnownRuns int     `json:"verifier_known_runs,omitempty"`
+	VerifierRate      float64 `json:"verifier_rate,omitempty"`
 	// Consistency: mean agreement across the runs that measured it.
-	ConsistencySum     float64 `json:"-"`
-	ConsistencyRuns    int     `json:"consistency_runs,omitempty"`
-	Consistency        float64 `json:"consistency,omitempty"`
+	ConsistencySum  float64 `json:"-"`
+	ConsistencyRuns int     `json:"consistency_runs,omitempty"`
+	Consistency     float64 `json:"consistency,omitempty"`
 	// Thrash and stall trip rate: trips per run, the harness-effort signal.
-	ThrashTrips        int     `json:"thrash_trips,omitempty"`
-	Stalls             int     `json:"stalls,omitempty"`
-	ThrashRate         float64 `json:"thrash_rate,omitempty"`
+	ThrashTrips int     `json:"thrash_trips,omitempty"`
+	Stalls      int     `json:"stalls,omitempty"`
+	ThrashRate  float64 `json:"thrash_rate,omitempty"`
 	// Compactions: how often the context folded across the recorded runs.
-	Compactions        int     `json:"compactions,omitempty"`
+	Compactions int `json:"compactions,omitempty"`
 	// Ground-truth recall: mean recall over the runs that probed it.
-	RecallSum          float64 `json:"-"`
-	RecallKnownRuns    int     `json:"recall_known_runs,omitempty"`
-	RecallAvg          float64 `json:"recall_avg,omitempty"`
+	RecallSum       float64 `json:"-"`
+	RecallKnownRuns int     `json:"recall_known_runs,omitempty"`
+	RecallAvg       float64 `json:"recall_avg,omitempty"`
 	// Telemetry honesty: how many runs' token figures failed reconciliation.
-	UntrustedRuns      int     `json:"untrusted_runs,omitempty"`
+	UntrustedRuns int `json:"untrusted_runs,omitempty"`
 	// Step horizon and wall clock.
-	Steps              int     `json:"steps,omitempty"`
-	TotalWallClockMS   int64   `json:"total_wall_clock_ms,omitempty"`
-	AvgWallClockMS     float64 `json:"avg_wall_clock_ms,omitempty"`
+	Steps            int     `json:"steps,omitempty"`
+	TotalWallClockMS int64   `json:"total_wall_clock_ms,omitempty"`
+	AvgWallClockMS   float64 `json:"avg_wall_clock_ms,omitempty"`
 }
 
 type state struct {

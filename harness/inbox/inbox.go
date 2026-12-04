@@ -96,9 +96,9 @@ func New(ctx context.Context, seenIDs []RequestID, capacity int32) (*Inbox, erro
 		// out is buffered, so a submission relayed at the moment a run
 		// finishes is not lost when the runner has stopped consuming: it
 		// waits in the buffer until the owner drains it.
-		out: make(chan Submission, 32),
-		seen:    make(map[RequestID]struct{}, len(seenIDs)),
-		cap:     capacity,
+		out:  make(chan Submission, 32),
+		seen: make(map[RequestID]struct{}, len(seenIDs)),
+		cap:  capacity,
 	}
 	for _, id := range seenIDs {
 		in.seen[id] = struct{}{}
@@ -232,12 +232,13 @@ func (in *Inbox) run() {
 		case sub := <-in.enqueue:
 			pending = append(pending, sub)
 		case out <- next:
-			pending[0] = Submission{}
-			pending = pending[:len(pending)-1] // shift
-			if len(pending) > 0 {
-				// rotate
-				pending = append(pending[1:], Submission{})[:len(pending)-1]
-			}
+			// Shift the queue correctly: after dropping the sent head, the
+			// old code sliced again (pending[1:]) and silently discarded the
+			// next submission, which lost steers whenever two were pending
+			// at once (TestSteerConcurrent: 3 of 5 delivered).
+			copy(pending, pending[1:])
+			pending[len(pending)-1] = Submission{}
+			pending = pending[:len(pending)-1]
 		case <-in.ctx.Done():
 			for _, sub := range pending {
 				select {

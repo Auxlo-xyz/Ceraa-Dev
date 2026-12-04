@@ -148,11 +148,11 @@ type Config struct {
 	SetRunParams      func(update map[string]any) error
 	Tools             func() ([]string, []ToolEntry, error)
 	SetToolAllowed    func(name string, allowed bool) error
-	// Plugins reports the plugin roster for the Tools board: what is
+	// Mcps reports the mcp roster for the Tools board: what is
 	// installed, which lane put it there (config or the model's own
 	// auto-install lane), and what each entry serves. Nil answers 503 like
 	// the other injected concerns.
-	Plugins func() []PluginEntry
+	Mcps    func() []McpEntry
 	Secrets func() ([]SecretEntry, error)
 
 	// Skills lists the saved skills for the Context tab. Injected like the
@@ -277,7 +277,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/runparams", s.handleRunParams)
 	mux.HandleFunc("POST /api/runparams", s.handleSetRunParams)
 	mux.HandleFunc("GET /api/tools", s.handleTools)
-	mux.HandleFunc("GET /api/plugins", s.handlePlugins)
+	mux.HandleFunc("GET /api/mcps", s.handleMcps)
 	mux.HandleFunc("POST /api/tools", s.handleSetToolAllowed)
 
 	mux.HandleFunc("POST /api/compaction", s.handleCompaction)
@@ -471,18 +471,26 @@ func (s *Server) StartTunnel() (string, error) {
 	if s.listener == nil {
 		return "", errors.New("the Mini App surface is not listening")
 	}
-	// Resolved here rather than inside startTunnel, so that the reason a client
-	// is missing reaches the caller that has somewhere to put it, and so that a
-	// copy fetched for this request is logged by something that knows it was
-	// this request that fetched it.
-	command, provisioning := resolveTunnelClient()
-	if command == "" {
-		return "", errors.New(provisioning)
+	var tunnel *Tunnel
+	var err error
+	if tunnelBackend() == "tunnl" {
+		tunnel, err = startTunnl(s.base, "http://"+s.Address())
+	} else if tunnelBackend() == "localhost.run" {
+		tunnel, err = startLocalhostRun(s.base, "http://"+s.Address())
+	} else {
+		// Resolved here rather than inside startTunnel, so that the reason a
+		// client is missing reaches the caller that has somewhere to put it, and
+		// so that a copy fetched for this request is logged by something that
+		// knows it was this request that fetched it.
+		command, provisioning := resolveTunnelClient()
+		if command == "" {
+			return "", errors.New(provisioning)
+		}
+		if provisioning != "" {
+			note("Mini App tunnel client: " + provisioning)
+		}
+		tunnel, err = startTunnel(s.base, command, "http://"+s.Address())
 	}
-	if provisioning != "" {
-		note("Mini App tunnel client: " + provisioning)
-	}
-	tunnel, err := startTunnel(s.base, command, "http://"+s.Address())
 	if err != nil {
 		return "", err
 	}

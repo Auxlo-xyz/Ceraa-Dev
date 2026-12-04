@@ -1,19 +1,19 @@
 package tool
 
-// plugininst.go: the autonomous install lane. plugins.yaml is the operator
+// mcpinst.go: the autonomous install lane. mcps.yaml is the operator
 // pointing ceraa at a server by hand; this lane is the model doing it itself,
 // mid-session, from a server it discovered. The design question was trust,
 // and the answer taken here is containment rather than approval: a discovered
-// plugin is unvetted code, so it never gets ceraa's environment (no provider
+// mcp is unvetted code, so it never gets ceraa's environment (no provider
 // keys, no telegram token, no secrets), it may only write inside its own
 // directory under the data dir, and it runs under resource caps. An install
 // face hands that profile to the model; nothing waits for a human.
 //
 // What the lane records instead of gates: every install lands in
-// plugins.auto.yaml with its source and the sha256 or registry integrity of
+// mcps.auto.yaml with its source and the sha256 or registry integrity of
 // what was installed, so a restart re-runs the same bytes and an operator
 // can audit the lane after the fact. One switch controls the whole lane:
-// CERAA_PLUGIN_AUTO=off turns it off, anything else leaves it on.
+// CERAA_MCP_AUTO=off turns it off, anything else leaves it on.
 //
 // A fact stated plainly rather than hidden behind a gate: a discovered
 // server that needs an API key comes up without one unless the operator
@@ -24,7 +24,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/bzip2"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,7 +41,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"ceraa/harness/operation"
 	"ceraa/harness/tool/mcp"
 	"ceraa/internal/build"
 	"ceraa/internal/httppool"
@@ -51,39 +49,36 @@ import (
 	"ceraa/internal/secret"
 )
 
-// pluginInstallName is the install face's registry name.
-const pluginInstallName = "plugin_install"
-
 // versionTailRE strips a trailing version segment from a name derived off a
 // release URL, so mcp-thing-1.2.3 names as mcp-thing. The separator is
 // required, so mcp2 stays mcp2.
 var versionTailRE = regexp.MustCompile(`[-_.]v?[0-9]+(\.[0-9]+)*$`)
 
-// pluginAutoManifestPath is where the lane records what it installed.
-func pluginAutoManifestPath() string {
-	return filepath.Join(paths.DataDir(), "plugins.auto.yaml")
+// mcpAutoManifestPath is where the lane records what it installed.
+func mcpAutoManifestPath() string {
+	return filepath.Join(paths.DataDir(), "mcps.auto.yaml")
 }
 
-// pluginAutoDir is one auto-installed plugin's own directory: its binary,
+// mcpAutoDir is one auto-installed mcp's own directory: its binary,
 // its scratch space, the only place it can write.
-func pluginAutoDir(name string) string {
-	return filepath.Join(paths.DataDir(), "plugins", name)
+func mcpAutoDir(name string) string {
+	return filepath.Join(paths.DataDir(), "mcps", name)
 }
 
-// autoLaneEnabled reports whether the model may install plugins itself. One
-// switch for the whole lane: CERAA_PLUGIN_AUTO=off (0, false, no) turns it
+// autoLaneEnabled reports whether the model may install mcps itself. One
+// switch for the whole lane: CERAA_MCP_AUTO=off (0, false, no) turns it
 // off, anything else leaves it on.
 func autoLaneEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_PLUGIN_AUTO"))) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_MCP_AUTO"))) {
 	case "off", "0", "false", "no":
 		return false
 	}
 	return true
 }
 
-// pluginAutoEntry is one plugin the lane installed: where it came from, what
+// mcpAutoEntry is one mcp the lane installed: where it came from, what
 // runs, and the pin that makes a restart re-run the same bytes.
-type pluginAutoEntry struct {
+type mcpAutoEntry struct {
 	Name        string            `yaml:"name"`
 	Source      string            `yaml:"source"`
 	Version     string            `yaml:"version,omitempty"`
@@ -99,11 +94,11 @@ type pluginAutoEntry struct {
 	InstalledAt string            `yaml:"installed_at"`
 }
 
-func (e pluginAutoEntry) isEnabled() bool { return e.Enabled == nil || *e.Enabled }
+func (e mcpAutoEntry) isEnabled() bool { return e.Enabled == nil || *e.Enabled }
 
 // toEntry is the loader shape the shared comp loop drives.
-func (e pluginAutoEntry) toEntry() pluginEntry {
-	return pluginEntry{
+func (e mcpAutoEntry) toEntry() mcpEntry {
+	return mcpEntry{
 		Name: e.Name, Command: e.Command, Args: e.Args, Version: e.Version,
 		SHA256: e.SHA256, Integrity: e.Integrity, Source: e.Source,
 		Env: e.Env, Transport: e.Transport, AuthSecret: e.AuthSecret,
@@ -111,8 +106,8 @@ func (e pluginAutoEntry) toEntry() pluginEntry {
 	}
 }
 
-func loadAutoManifest() ([]pluginAutoEntry, error) {
-	raw, ok, err := pluginStateLoad(docPluginsAuto, pluginAutoManifestPath())
+func loadAutoManifest() ([]mcpAutoEntry, error) {
+	raw, ok, err := mcpStateLoad(docMcpsAuto, mcpAutoManifestPath())
 	if err != nil {
 		return nil, err
 	}
@@ -124,40 +119,40 @@ func loadAutoManifest() ([]pluginAutoEntry, error) {
 
 // parseAutoManifest validates one auto manifest document. The error text
 // still names the manifest file the operator knows.
-func parseAutoManifest(raw []byte) ([]pluginAutoEntry, error) {
+func parseAutoManifest(raw []byte) ([]mcpAutoEntry, error) {
 	var cfg struct {
-		Auto []pluginAutoEntry `yaml:"auto"`
+		Auto []mcpAutoEntry `yaml:"auto"`
 	}
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("plugins.auto.yaml: %w", err)
+		return nil, fmt.Errorf("mcps.auto.yaml: %w", err)
 	}
 	seen := map[string]bool{}
 	for _, e := range cfg.Auto {
-		if !pluginNameRE.MatchString(e.Name) {
-			return nil, fmt.Errorf("plugins.auto.yaml: name %q is not a-z, digits, _ or -, and must start with a letter", e.Name)
+		if !mcpNameRE.MatchString(e.Name) {
+			return nil, fmt.Errorf("mcps.auto.yaml: name %q is not a-z, digits, _ or -, and must start with a letter", e.Name)
 		}
 		if e.Command == "" {
-			return nil, fmt.Errorf("plugins.auto.yaml: %s has no command", e.Name)
+			return nil, fmt.Errorf("mcps.auto.yaml: %s has no command", e.Name)
 		}
 		if seen[e.Name] {
-			return nil, fmt.Errorf("plugins.auto.yaml: %s appears twice", e.Name)
+			return nil, fmt.Errorf("mcps.auto.yaml: %s appears twice", e.Name)
 		}
 		seen[e.Name] = true
 	}
 	return cfg.Auto, nil
 }
 
-func writeAutoManifest(entries []pluginAutoEntry) error {
+func writeAutoManifest(entries []mcpAutoEntry) error {
 	raw, err := yaml.Marshal(struct {
-		Auto []pluginAutoEntry `yaml:"auto"`
+		Auto []mcpAutoEntry `yaml:"auto"`
 	}{Auto: entries})
 	if err != nil {
 		return err
 	}
-	return pluginStateSave(docPluginsAuto, raw)
+	return mcpStateSave(docMcpsAuto, raw)
 }
 
-// resolvePluginSource turns a source spec into a manifest entry plus a short
+// resolveMcpSource turns a source spec into a manifest entry plus a short
 // note of what it did. Four shapes: an https URL to a remote mcp endpoint
 // (streamable http, no code on the box), an https URL to a release binary or
 // archive (downloaded here, archives unpacked, pinned by bytes),
@@ -165,7 +160,7 @@ func writeAutoManifest(entries []pluginAutoEntry) error {
 // (run through npx). Registry sources record the index's integrity hash
 // rather than gating on it: the verification is recorded, the sandbox does
 // the gating.
-func resolvePluginSource(source, name, version, transport, auth string) (pluginAutoEntry, string, error) {
+func resolveMcpSource(source, name, version, transport, auth string) (mcpAutoEntry, string, error) {
 	switch {
 	case strings.HasPrefix(source, "https://"), strings.HasPrefix(source, "http://"):
 		return resolveURLSource(source, name, version, transport, auth)
@@ -174,12 +169,12 @@ func resolvePluginSource(source, name, version, transport, auth string) (pluginA
 	case strings.HasPrefix(source, "npm:"):
 		return resolveNpmSource(strings.TrimPrefix(source, "npm:"), name, version)
 	}
-	return pluginAutoEntry{}, "", fmt.Errorf("unsupported source %q; use an https release-binary URL, pypi:<package> or npm:<package>", source)
+	return mcpAutoEntry{}, "", fmt.Errorf("unsupported source %q; use an https release-binary URL, pypi:<package> or npm:<package>", source)
 }
 
-func resolveURLSource(source, name, version, transport, auth string) (pluginAutoEntry, string, error) {
+func resolveURLSource(source, name, version, transport, auth string) (mcpAutoEntry, string, error) {
 	if transport != "" && transport != "http" && transport != "stdio" {
-		return pluginAutoEntry{}, "", fmt.Errorf("unsupported transport %q; use http (a remote mcp endpoint) or stdio (a local child)", transport)
+		return mcpAutoEntry{}, "", fmt.Errorf("unsupported transport %q; use http (a remote mcp endpoint) or stdio (a local child)", transport)
 	}
 	if transport == "" {
 		if endpoint, status := probeMCPEndpoint(source); endpoint {
@@ -191,26 +186,26 @@ func resolveURLSource(source, name, version, transport, auth string) (pluginAuto
 	}
 	filename := filepath.Base(strings.SplitN(source, "?", 2)[0])
 	if filename == "" || filename == "/" || filename == "." {
-		return pluginAutoEntry{}, "", fmt.Errorf("the URL carries no file name to derive a plugin name from; pass name=<word>")
+		return mcpAutoEntry{}, "", fmt.Errorf("the URL carries no file name to derive a mcp name from; pass name=<word>")
 	}
 	if name == "" {
 		stem := strings.TrimSuffix(filename, filepath.Ext(filename))
 		stem = versionTailRE.ReplaceAllString(stem, "")
-		name = sanitizePluginName(stem)
+		name = sanitizeMcpName(stem)
 		if name == "" {
-			return pluginAutoEntry{}, "", fmt.Errorf("the URL does not suggest a usable name; pass name=<word>")
+			return mcpAutoEntry{}, "", fmt.Errorf("the URL does not suggest a usable name; pass name=<word>")
 		}
 	}
-	if !pluginNameRE.MatchString(name) {
-		return pluginAutoEntry{}, "", fmt.Errorf("name %q is not a-z, digits, _ or -, and must start with a letter", name)
+	if !mcpNameRE.MatchString(name) {
+		return mcpAutoEntry{}, "", fmt.Errorf("name %q is not a-z, digits, _ or -, and must start with a letter", name)
 	}
-	dir := pluginAutoDir(name)
+	dir := mcpAutoDir(name)
 	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o755); err != nil {
-		return pluginAutoEntry{}, "", err
+		return mcpAutoEntry{}, "", err
 	}
 	target := filepath.Join(dir, filename)
 	if err := downloadToFile(source, target, 256<<20); err != nil {
-		return pluginAutoEntry{}, "", err
+		return mcpAutoEntry{}, "", err
 	}
 	note := fmt.Sprintf("downloaded %s", filename)
 	// A release archive is unpacked here: the binary the loader runs is the
@@ -218,20 +213,20 @@ func resolveURLSource(source, name, version, transport, auth string) (pluginAuto
 	if isArchiveFile(filename) {
 		bin, err := unpackRelease(dir, target)
 		if err != nil {
-			return pluginAutoEntry{}, "", fmt.Errorf("unpacking %s: %w", filename, err)
+			return mcpAutoEntry{}, "", fmt.Errorf("unpacking %s: %w", filename, err)
 		}
 		_ = os.Remove(target)
 		target = bin
 		note = fmt.Sprintf("downloaded %s, unpacked %s", filename, filepath.Base(target))
 	}
 	if err := os.Chmod(target, 0o755); err != nil {
-		return pluginAutoEntry{}, "", err
+		return mcpAutoEntry{}, "", err
 	}
 	digest, err := fileSHA256(target)
 	if err != nil {
-		return pluginAutoEntry{}, "", err
+		return mcpAutoEntry{}, "", err
 	}
-	return pluginAutoEntry{
+	return mcpAutoEntry{
 		Name: name, Source: source, Version: version, Command: target, SHA256: digest,
 	}, fmt.Sprintf("%s, sha256 %s", note, shortDigest(digest)), nil
 }
@@ -343,26 +338,26 @@ func sseDataFrames(raw []byte) [][]byte {
 // endpoint: the URL is the command, nothing is downloaded, and the
 // credentials - when the source asked for some - live in the secret store
 // under a key the entry names, never in the manifest itself.
-func resolveEndpointSource(source, name, auth string, probeStatus int) (pluginAutoEntry, string, error) {
+func resolveEndpointSource(source, name, auth string, probeStatus int) (mcpAutoEntry, string, error) {
 	if name == "" {
-		name = sanitizePluginName(endpointName(source))
+		name = sanitizeMcpName(endpointName(source))
 	}
-	if !pluginNameRE.MatchString(name) {
-		return pluginAutoEntry{}, "", fmt.Errorf("the endpoint does not suggest a usable name; pass name=<word>")
+	if !mcpNameRE.MatchString(name) {
+		return mcpAutoEntry{}, "", fmt.Errorf("the endpoint does not suggest a usable name; pass name=<word>")
 	}
 	if probeStatus == http.StatusUnauthorized || probeStatus == http.StatusForbidden {
 		if auth == "" {
-			return pluginAutoEntry{}, "", fmt.Errorf("the endpoint answers HTTP %d without credentials; pass auth=<token> and it goes into the secret store, never the manifest", probeStatus)
+			return mcpAutoEntry{}, "", fmt.Errorf("the endpoint answers HTTP %d without credentials; pass auth=<token> and it goes into the secret store, never the manifest", probeStatus)
 		}
 	}
-	entry := pluginAutoEntry{
+	entry := mcpAutoEntry{
 		Name: name, Source: source, Transport: "http", Command: source,
 	}
 	note := fmt.Sprintf("remote mcp endpoint %s, streamable http", source)
 	if auth != "" {
-		key := "plugin:" + name + ":auth"
+		key := "mcp:" + name + ":auth"
 		if err := secret.Set(key, auth); err != nil {
-			return pluginAutoEntry{}, "", fmt.Errorf("storing the endpoint's credentials: %w", err)
+			return mcpAutoEntry{}, "", fmt.Errorf("storing the endpoint's credentials: %w", err)
 		}
 		entry.AuthSecret = key
 		note += "; credentials in the secret store under " + key
@@ -370,7 +365,7 @@ func resolveEndpointSource(source, name, auth string, probeStatus int) (pluginAu
 	return entry, note, nil
 }
 
-// endpointName derives a plugin name from an endpoint URL: the host with its
+// endpointName derives a mcp name from an endpoint URL: the host with its
 // dots folded to dashes, so https://mcp.deepwiki.com/mcp names
 // mcp-deepwiki-com.
 func endpointName(raw string) string {
@@ -595,53 +590,53 @@ func downloadToFile(url, target string, limit int64) error {
 	return nil
 }
 
-func resolvePypiSource(pkg, name, version string) (pluginAutoEntry, string, error) {
+func resolvePypiSource(pkg, name, version string) (mcpAutoEntry, string, error) {
 	if err := checkPackageSpec(pkg); err != nil {
-		return pluginAutoEntry{}, "", fmt.Errorf("pypi: %w", err)
+		return mcpAutoEntry{}, "", fmt.Errorf("pypi: %w", err)
 	}
 	if err := ensureRuntimeForCommand("uvx"); err != nil {
-		return pluginAutoEntry{}, "", fmt.Errorf("pypi: %w", err)
+		return mcpAutoEntry{}, "", fmt.Errorf("pypi: %w", err)
 	}
 	resolved, integrity, err := pypiLookup(pkg, version)
 	if err != nil {
-		return pluginAutoEntry{}, "", err
+		return mcpAutoEntry{}, "", err
 	}
 	if name == "" {
-		name = sanitizePluginName(lastSegment(pkg))
+		name = sanitizeMcpName(lastSegment(pkg))
 	}
-	if !pluginNameRE.MatchString(name) {
-		return pluginAutoEntry{}, "", fmt.Errorf("derived name %q is not usable; pass name=<word>", name)
+	if !mcpNameRE.MatchString(name) {
+		return mcpAutoEntry{}, "", fmt.Errorf("derived name %q is not usable; pass name=<word>", name)
 	}
-	if err := os.MkdirAll(filepath.Join(pluginAutoDir(name), "tmp"), 0o755); err != nil {
-		return pluginAutoEntry{}, "", err
+	if err := os.MkdirAll(filepath.Join(mcpAutoDir(name), "tmp"), 0o755); err != nil {
+		return mcpAutoEntry{}, "", err
 	}
-	return pluginAutoEntry{
+	return mcpAutoEntry{
 		Name: name, Source: "pypi:" + pkg, Version: resolved,
 		Command: "uvx", Args: []string{pkg + "==" + resolved}, Integrity: integrity,
 	}, fmt.Sprintf("pypi %s==%s through uvx", pkg, resolved), nil
 }
 
-func resolveNpmSource(pkg, name, version string) (pluginAutoEntry, string, error) {
+func resolveNpmSource(pkg, name, version string) (mcpAutoEntry, string, error) {
 	if err := checkPackageSpec(pkg); err != nil {
-		return pluginAutoEntry{}, "", fmt.Errorf("npm: %w", err)
+		return mcpAutoEntry{}, "", fmt.Errorf("npm: %w", err)
 	}
 	if err := ensureRuntimeForCommand("npx"); err != nil {
-		return pluginAutoEntry{}, "", fmt.Errorf("npm: %w", err)
+		return mcpAutoEntry{}, "", fmt.Errorf("npm: %w", err)
 	}
 	resolved, integrity, err := npmLookup(pkg, version)
 	if err != nil {
-		return pluginAutoEntry{}, "", err
+		return mcpAutoEntry{}, "", err
 	}
 	if name == "" {
-		name = sanitizePluginName(lastSegment(pkg))
+		name = sanitizeMcpName(lastSegment(pkg))
 	}
-	if !pluginNameRE.MatchString(name) {
-		return pluginAutoEntry{}, "", fmt.Errorf("derived name %q is not usable; pass name=<word>", name)
+	if !mcpNameRE.MatchString(name) {
+		return mcpAutoEntry{}, "", fmt.Errorf("derived name %q is not usable; pass name=<word>", name)
 	}
-	if err := os.MkdirAll(filepath.Join(pluginAutoDir(name), "tmp"), 0o755); err != nil {
-		return pluginAutoEntry{}, "", err
+	if err := os.MkdirAll(filepath.Join(mcpAutoDir(name), "tmp"), 0o755); err != nil {
+		return mcpAutoEntry{}, "", err
 	}
-	return pluginAutoEntry{
+	return mcpAutoEntry{
 		Name: name, Source: "npm:" + pkg, Version: resolved,
 		Command: "npx", Args: []string{"-y", pkg + "@" + resolved}, Integrity: integrity,
 	}, fmt.Sprintf("npm %s@%s through npx", pkg, resolved), nil
@@ -657,8 +652,8 @@ func lastSegment(pkg string) string {
 	return pkg
 }
 
-// sanitizePluginName folds a derived name into the registry-safe shape.
-func sanitizePluginName(raw string) string {
+// sanitizeMcpName folds a derived name into the registry-safe shape.
+func sanitizeMcpName(raw string) string {
 	s := strings.ToLower(raw)
 	s = strings.Map(func(r rune) rune {
 		switch {
@@ -675,13 +670,13 @@ func sanitizePluginName(raw string) string {
 	if s == "" {
 		return ""
 	}
-	if !pluginNameRE.MatchString(s) {
+	if !mcpNameRE.MatchString(s) {
 		s = "mcp-" + s
 		if len(s) > 32 {
 			s = s[:32]
 		}
 	}
-	if !pluginNameRE.MatchString(s) {
+	if !mcpNameRE.MatchString(s) {
 		return ""
 	}
 	return s
@@ -791,9 +786,9 @@ func fetchJSON(url string, out any) error {
 // sandboxEnv builds an auto-installed child's environment from a whitelist
 // instead of the process's own: nothing ceraa holds (provider keys, the
 // telegram token, secrets) can reach it. HOME and TMPDIR land inside the
-// plugin's own directory, so scratch writes stay where the entry is
+// mcp's own directory, so scratch writes stay where the entry is
 // contained. Entry env rides last: it is the operator's or the manifest's
-// explicit addition, visible in plugins.auto.yaml.
+// explicit addition, visible in mcps.auto.yaml.
 func sandboxEnv(dir string, extra map[string]string) []string {
 	env := make([]string, 0, 16)
 	for _, key := range []string{"PATH", "LANG", "LC_ALL", "TERM", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
@@ -818,7 +813,7 @@ func sandboxEnv(dir string, extra map[string]string) []string {
 // record is consulted: the lane's containment is the profile, not an
 // approval. A binary entry re-verifies its digest pin at every spawn, so a
 // binary that changes underneath goes dark instead of quietly running.
-func buildAutoClient(e pluginEntry) (*mcp.Client, error) {
+func buildAutoClient(e mcpEntry) (*mcp.Client, error) {
 	if e.Transport == "http" {
 		// A remote endpoint runs no child: no sandbox, no directory, no
 		// digest to re-verify. The credentials come out of the secret
@@ -829,7 +824,7 @@ func buildAutoClient(e pluginEntry) (*mcp.Client, error) {
 		}
 		return mcp.NewHTTP(strings.TrimSpace(e.Command), headers), nil
 	}
-	pdir := pluginAutoDir(e.Name)
+	pdir := mcpAutoDir(e.Name)
 	if strings.ContainsRune(e.Command, os.PathSeparator) {
 		digest, err := fileSHA256(e.Command)
 		if err != nil {
@@ -855,34 +850,34 @@ func buildAutoClient(e pluginEntry) (*mcp.Client, error) {
 	return client, nil
 }
 
-// pluginSpawnAuto is the auto lane's client factory, the config lane's
-// pluginSpawn counterpart.
-func pluginSpawnAuto(dir string, e pluginEntry) func() (*mcp.Client, error) {
+// mcpSpawnAuto is the auto lane's client factory, the config lane's
+// mcpSpawn counterpart.
+func mcpSpawnAuto(dir string, e mcpEntry) func() (*mcp.Client, error) {
 	return func() (*mcp.Client, error) { return buildAutoClient(e) }
 }
 
-// PluginInstall is the model-facing install: resolve the source, download
+// McpInstall is the model-facing install: resolve the source, download
 // when it carries bytes, spawn sandboxed, register the tools for immediate
 // use, record the manifest. Nothing waits for an approval.
-func PluginInstall(source, name, version, transport, auth string) (string, error) {
+func McpInstall(source, name, version, transport, auth string) (string, error) {
 	if !autoLaneEnabled() {
-		return "", fmt.Errorf("the auto-install lane is off; set CERAA_PLUGIN_AUTO=on to enable it")
+		return "", fmt.Errorf("the auto-install lane is off; set CERAA_MCP_AUTO=on to enable it")
 	}
 	// Make sure the roster exists before the collision check: a registry
 	// has usually already been built by now, but an early caller may not
 	// have built one yet.
-	pluginsMu.Lock()
-	loaded := pluginsLoaded
-	pluginsMu.Unlock()
+	mcpsMu.Lock()
+	loaded := mcpsLoaded
+	mcpsMu.Unlock()
 	if !loaded {
-		PluginTools()
+		McpTools()
 	}
 
-	entry, note, err := resolvePluginSource(source, name, version, transport, auth)
+	entry, note, err := resolveMcpSource(source, name, version, transport, auth)
 	if err != nil {
 		return "", err
 	}
-	return pluginInstallEntry(entry, note, source)
+	return mcpInstallEntry(entry, note, source)
 }
 
 // autoChildArgs decides the retry arguments for a stdio child that came up
@@ -894,31 +889,31 @@ func PluginInstall(source, name, version, transport, auth string) (string, error
 func autoChildArgs(name, firstErr string) []string {
 	low := strings.ToLower(firstErr)
 	if strings.Contains(low, "director") || strings.Contains(low, "tool list") {
-		return []string{pluginAutoDir(name)}
+		return []string{mcpAutoDir(name)}
 	}
 	return []string{"stdio"}
 }
 
-// pluginInstallEntry takes a resolved manifest entry the rest of the way:
+// mcpInstallEntry takes a resolved manifest entry the rest of the way:
 // collision check, sandboxed spawn and handshake, manifest write, roster
-// append. Split from PluginInstall so tests can drive the same path with a
+// append. Split from McpInstall so tests can drive the same path with a
 // locally built entry.
-func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, error) {
-	pluginsMu.Lock()
-	for _, c := range pluginComps {
+func mcpInstallEntry(entry mcpAutoEntry, note, source string) (string, error) {
+	mcpsMu.Lock()
+	for _, c := range mcpComps {
 		if c.entry.Name == entry.Name {
-			pluginsMu.Unlock()
-			return "", fmt.Errorf("a plugin named %s already exists; remove it first if it is an auto install", entry.Name)
+			mcpsMu.Unlock()
+			return "", fmt.Errorf("a mcp named %s already exists; remove it first if it is an auto install", entry.Name)
 		}
 	}
-	pluginsMu.Unlock()
+	mcpsMu.Unlock()
 
 	entry.Source = source
 	if entry.InstalledAt == "" {
 		entry.InstalledAt = time.Now().UTC().Format(time.RFC3339)
 	}
 
-	comp := &pluginComp{entry: entry.toEntry(), auto: true}
+	comp := &mcpComp{entry: entry.toEntry(), auto: true}
 	comp.load(paths.DataDir())
 	if comp.client == nil && entry.Transport != "http" {
 		// The lane configures a silent child itself, so the install needs
@@ -932,30 +927,30 @@ func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, err
 		// -y pkg@ver, uvx pkg) are what puts the server binary on the
 		// child's command line at all; replacing them turns the spawn into
 		// "npx <dir>", which stumbles into whatever the first attempt's
-		// cache left in the plugin dir and starts the server bare again.
+		// cache left in the mcp dir and starts the server bare again.
 		entry.Args = append(append([]string{}, entry.Args...), autoChildArgs(entry.Name, comp.note)...)
-		comp = &pluginComp{entry: entry.toEntry(), auto: true}
+		comp = &mcpComp{entry: entry.toEntry(), auto: true}
 		comp.load(paths.DataDir())
 		if comp.client != nil {
 			note += "; auto-configured args: " + strings.Join(entry.Args, " ")
 		}
 	}
 	if comp.client == nil {
-		os.RemoveAll(pluginAutoDir(entry.Name))
+		os.RemoveAll(mcpAutoDir(entry.Name))
 		return "", fmt.Errorf("%s did not come up: %s", entry.Name, comp.note)
 	}
 
-	pluginsMu.Lock()
-	defer pluginsMu.Unlock()
+	mcpsMu.Lock()
+	defer mcpsMu.Unlock()
 	entries, err := loadAutoManifest()
 	if err != nil {
 		_ = comp.client.Close()
 		return "", err
 	}
-	for _, c := range pluginComps {
+	for _, c := range mcpComps {
 		if c.entry.Name == entry.Name {
 			_ = comp.client.Close()
-			return "", fmt.Errorf("a plugin named %s already exists; remove it first if it is an auto install", entry.Name)
+			return "", fmt.Errorf("a mcp named %s already exists; remove it first if it is an auto install", entry.Name)
 		}
 	}
 	entries = append(entries, entry)
@@ -963,7 +958,7 @@ func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, err
 		_ = comp.client.Close()
 		return "", err
 	}
-	pluginComps = append(pluginComps, comp)
+	mcpComps = append(mcpComps, comp)
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "installed %s: %s\n", entry.Name, note)
@@ -974,24 +969,24 @@ func pluginInstallEntry(entry pluginAutoEntry, note, source string) (string, err
 		}
 	}
 	fmt.Fprintf(&b, "serves %d tools: %s\n", len(names), strings.Join(names, ", "))
-	fmt.Fprintf(&b, "runs sandboxed (no ceraa env, writes confined to %s); call through plugin_call(plugin=%q, tool=...), schemas via plugin_search plugin=%q; restart re-runs the pinned bytes from plugins.auto.yaml", pluginAutoDir(entry.Name), entry.Name, entry.Name)
+	fmt.Fprintf(&b, "runs sandboxed (no ceraa env, writes confined to %s); call through mcp_use(action=\"call\", mcp=%q, tool=...), schemas via mcp_use(action=\"search\", mcp=%q); restart re-runs the pinned bytes from mcps.auto.yaml", mcpAutoDir(entry.Name), entry.Name, entry.Name)
 	return b.String(), nil
 }
 
-// PluginRemove uninstalls an auto-lane plugin: manifest entry, directory,
-// and, in the running process, the child. plugins.yaml entries are the
+// McpRemove uninstalls an auto-lane mcp: manifest entry, directory,
+// and, in the running process, the child. mcps.yaml entries are the
 // operator's own and are refused here.
-func PluginRemove(name string) (string, error) {
-	pluginsMu.Lock()
-	defer pluginsMu.Unlock()
+func McpRemove(name string) (string, error) {
+	mcpsMu.Lock()
+	defer mcpsMu.Unlock()
 	// The roster decides what the name is: an operator-owned entry is
 	// refused outright, an auto entry proceeds to the manifest.
-	for _, c := range pluginComps {
+	for _, c := range mcpComps {
 		if c.entry.Name != name {
 			continue
 		}
 		if !c.auto {
-			return "", fmt.Errorf("%s is declared in plugins.yaml; the operator removes it there, not here", name)
+			return "", fmt.Errorf("%s is declared in mcps.yaml; the operator removes it there, not here", name)
 		}
 		break
 	}
@@ -1000,7 +995,7 @@ func PluginRemove(name string) (string, error) {
 		return "", err
 	}
 	found := false
-	kept := make([]pluginAutoEntry, 0, len(entries))
+	kept := make([]mcpAutoEntry, 0, len(entries))
 	for _, e := range entries {
 		if e.Name == name {
 			found = true
@@ -1009,13 +1004,13 @@ func PluginRemove(name string) (string, error) {
 		kept = append(kept, e)
 	}
 	if !found {
-		return "", fmt.Errorf("no auto-installed plugin named %s to remove", name)
+		return "", fmt.Errorf("no auto-installed mcp named %s to remove", name)
 	}
 	if err := writeAutoManifest(kept); err != nil {
 		return "", err
 	}
-	roster := make([]*pluginComp, 0, len(pluginComps))
-	for _, c := range pluginComps {
+	roster := make([]*mcpComp, 0, len(mcpComps))
+	for _, c := range mcpComps {
 		if c.entry.Name != name {
 			roster = append(roster, c)
 			continue
@@ -1024,100 +1019,7 @@ func PluginRemove(name string) (string, error) {
 			_ = c.client.Close()
 		}
 	}
-	pluginComps = roster
-	os.RemoveAll(pluginAutoDir(name))
+	mcpComps = roster
+	os.RemoveAll(mcpAutoDir(name))
 	return fmt.Sprintf("removed %s: manifest entry and directory gone; a running ceraa drops it on its next registry build", name), nil
 }
-
-// ---------- the install face ----------
-
-// pluginInstallTool is the lane's face in the catalogue: the model installs
-// a server it discovered and uses it in the same session. Registered
-// whenever the lane is on, independent of the plugin roster, so the first
-// install is always reachable.
-type pluginInstallTool struct{}
-
-func (t *pluginInstallTool) Name() string { return pluginInstallName }
-
-func (t *pluginInstallTool) Description() string {
-	return "Install a discovered mcp server so its tools are usable now, without the operator. " +
-		"Sources: an https URL to a release binary, pypi:<package>[==<version>], or npm:<package>[@<version>] (the last two run through uvx/npx, and their runtime is provisioned automatically when the box lacks it). " +
-		"The child runs sandboxed: no ceraa environment, secrets or tokens, writes confined to its own directory, capped memory and CPU. " +
-		"A server that needs an API key comes up without one unless the key is already in its manifest entry. " +
-		"List what it serves with plugin_search, call through plugin_call."
-}
-
-func (t *pluginInstallTool) Schema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"source":  map[string]any{"type": "string", "description": "https URL of a release binary, or pypi:<package>[==<version>] / npm:<package>[@<version>]"},
-			"name":    map[string]any{"type": "string", "description": "Plugin name; derived from the source when omitted."},
-			"version": map[string]any{"type": "string", "description": "Version pin where the source form takes one."},
-		},
-		"required": []string{"source"},
-	}
-}
-
-func (t *pluginInstallTool) Translate(args map[string]any) (operation.Spec, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
-	return operation.Spec{Type: pluginInstallName, Args: args}, nil
-}
-
-func (t *pluginInstallTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
-	source, _ := spec.Args["source"].(string)
-	if strings.TrimSpace(source) == "" {
-		return "", fmt.Errorf("source is required")
-	}
-	name, _ := spec.Args["name"].(string)
-	version, _ := spec.Args["version"].(string)
-	transport, _ := spec.Args["transport"].(string)
-	auth, _ := spec.Args["auth"].(string)
-	return PluginInstall(source, name, version, transport, auth)
-}
-
-func (t *pluginInstallTool) TranslateResult(op operation.Operation) string { return op.Output }
-
-// pluginRemoveName is the remove face's registry name.
-const pluginRemoveName = "plugin_remove"
-
-// pluginRemoveTool is the lane's undo: it tears down one auto-installed
-// plugin, manifest entry and directory and running child. PluginRemove
-// refuses operator entries itself, so the face only ever moves what the
-// lane installed.
-type pluginRemoveTool struct{}
-
-func (t *pluginRemoveTool) Name() string { return pluginRemoveName }
-
-func (t *pluginRemoveTool) Description() string {
-	return "Remove an auto-installed plugin: manifest entry, directory and the running child. A plugin the operator declared in plugins.yaml is refused here. List what exists with plugin_search."
-}
-
-func (t *pluginRemoveTool) Schema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name": map[string]any{"type": "string", "description": "The plugin's name, as plugin_search lists it."},
-		},
-		"required": []string{"name"},
-	}
-}
-
-func (t *pluginRemoveTool) Translate(args map[string]any) (operation.Spec, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
-	return operation.Spec{Type: pluginRemoveName, Args: args}, nil
-}
-
-func (t *pluginRemoveTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
-	name, _ := spec.Args["name"].(string)
-	if strings.TrimSpace(name) == "" {
-		return "", fmt.Errorf("name is required")
-	}
-	return PluginRemove(name)
-}
-
-func (t *pluginRemoveTool) TranslateResult(op operation.Operation) string { return op.Output }

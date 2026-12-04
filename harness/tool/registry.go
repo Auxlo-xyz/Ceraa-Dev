@@ -160,6 +160,13 @@ func (b *BashTool) Translate(args map[string]any) (operation.Spec, error) {
 	}, nil
 }
 func (b *BashTool) TranslateResult(op operation.Operation) string {
+	// A failed shell already comes back as a structured view in Output: the
+	// exit code on its own line, then the captured output (shellFailureView).
+	// Joining Error on top repeats the same status line, so fall back to it
+	// only when there is no view to carry it.
+	if op.Output != "" {
+		return op.Output
+	}
 	return outputWithErrors(op)
 }
 
@@ -338,7 +345,7 @@ type BatchEditFileTool struct{}
 
 func (b *BatchEditFileTool) Name() string { return "batch_edit_file" }
 func (b *BatchEditFileTool) Description() string {
-	return "Apply multiple exact region replacements atomically: one file via path+edits, or several via files. " +
+	return "Apply exact region replacements atomically: one file via path+edits, or several via files. " +
 		"A failing edit leaves that file unwritten."
 }
 func (b *BatchEditFileTool) Schema() map[string]any {
@@ -348,7 +355,7 @@ func (b *BatchEditFileTool) Schema() map[string]any {
 			"path": map[string]any{"type": "string"},
 			"files": map[string]any{
 				"type":        "array",
-				"description": "One {path, edits} per file; a failing file is skipped, the rest apply.",
+				"description": "One {path, edits} per file; a failing file is skipped.",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -365,7 +372,7 @@ func (b *BatchEditFileTool) Schema() map[string]any {
 			},
 			"edits": map[string]any{
 				"type":        "array",
-				"description": "applied in order, all or nothing",
+				"description": "in order, atomic",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -377,13 +384,26 @@ func (b *BatchEditFileTool) Schema() map[string]any {
 				},
 			},
 		},
+		"oneOf": []any{
+			map[string]any{"required": []string{"path", "edits"}},
+			map[string]any{"required": []string{"files"}},
+		},
 	}
 }
 
 func (b *BatchEditFileTool) Translate(args map[string]any) (operation.Spec, error) {
 	rawFiles, hasFiles := args["files"]
+	if hasFiles {
+		// An empty files array is not a request for a multi-file batch; it is
+		// what a model emits alongside path when it means the single-file
+		// shape. Treating the key as present made the exclusivity check reject
+		// the call it was actually trying to make.
+		if entries, ok := rawFiles.([]any); ok && len(entries) == 0 {
+			hasFiles = false
+		}
+	}
 	if hasFiles && args["path"] != nil {
-		return operation.Spec{}, errors.New("files and path are mutually exclusive; pass files for a multi-file batch, or path with edits for one file")
+		return operation.Spec{}, errors.New(`files and path are mutually exclusive; send {"path":"file","edits":[...]} or {"files":[{"path":"file","edits":[...]}]}`)
 	}
 	if hasFiles {
 		entries, ok := rawFiles.([]any)
@@ -474,12 +494,12 @@ func occurrenceFromAny(value any) int {
 	return 0
 }
 
-// registerPluginTools lands one mcp companion's tool set. A deferred tool
+// registerMcpTools lands one mcp companion's tool set. A deferred tool
 // registers hidden: it still executes under its registry name (a recorded
 // session that called it keeps running), but Offered, the catalogue the
 // model reads, leaves it out. Only deferred tools hide; eager entries ride
 // in the catalogue as builtins always have.
-func registerPluginTools(r *Registry, tools []Tool) {
+func registerMcpTools(r *Registry, tools []Tool) {
 	for _, t := range tools {
 		if d, ok := t.(interface{ Deferred() bool }); ok && d.Deferred() {
 			r.RegisterHidden(t)
@@ -494,7 +514,6 @@ func DefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.Register(&BashTool{})
 	r.Register(&ReadTool{})
-	r.Register(&InspectTool{})
 	r.Register(&WriteTool{})
 	r.Register(&EditTool{})
 	r.Register(&BatchEditFileTool{})
@@ -504,8 +523,8 @@ func DefaultRegistry() *Registry {
 	r.Register(&WebFetchTool{})
 	// The retired tool faces are dropped from the registry outright. The
 	// security and recon set lives in the Anomis CLI and reaches Ceraa as an
-	// opt-in config plugin through the loader below (deferred, behind
-	// plugin_search/plugin_call), the browser moved to the standalone ocellus CLI,
+	// opt-in config mcp through the loader below (deferred, behind the
+	// single mcp face), the browser moved to the standalone ocellus CLI,
 	// and todowrite's plan argument moved into update_goal.
 	// A recorded session that still calls one of those names fails fast with
 	// "unknown tool" instead of resolving against a dead shape.
@@ -521,11 +540,6 @@ func DefaultRegistry() *Registry {
 	// goals it resembles is honest about what it is.
 	r.Register(&RecallArchiveTool{})
 
-	// The directive block elides older entries to a count; this reads the
-	// ledger whole, so a standing instruction older than the block's window
-	// is looked up, not guessed at.
-	r.Register(&DirectivesTool{})
-
 	// WebSearch with config from env
 	provider := envs.Get("WEBSEARCH_PROVIDER")
 	apiKey := os.Getenv("EXA_API_KEY")
@@ -534,16 +548,16 @@ func DefaultRegistry() *Registry {
 	}
 	r.Register(NewWebSearchTool(apiKey, provider))
 
-	// Third-party plugins from plugins.yaml: the same spawn-and-register
+	// Third-party mcps from mcps.yaml: the same spawn-and-register
 	// loop pointed at operator-supplied servers, behind the trust gate,
 	// with their tools namespaced as name.tool.
-	registerPluginTools(r, PluginTools())
+	registerMcpTools(r, McpTools())
 
 	// The deferred-catalogue faces: the two stable tools the model drives
-	// deferred plugin tools through. Their schemas are tiny and constant, so
+	// deferred mcp tools through. Their schemas are tiny and constant, so
 	// the tools array they join never changes shape mid-session no matter
-	// what happens to the plugin roster behind them.
-	for _, t := range PluginFaceTools() {
+	// what happens to the mcp roster behind them.
+	for _, t := range McpFaceTools() {
 		r.Register(t)
 	}
 

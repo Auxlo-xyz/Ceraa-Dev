@@ -176,7 +176,7 @@ This replaces the "hard step ceiling" idea from the earlier design discussion.
 
 ### Built
 
-`harness/tool/task.go` (the tool, its guards and the budget), `internal/telegram/
+`harness/tool/subagent.go` (the tool, its guards and the budget), `internal/telegram/
 subagent.go` (the factory that builds children), `Registry.Remove`, and
 `RunnerConfig.MaxRequests` with graduated enforcement in the run loop.
 

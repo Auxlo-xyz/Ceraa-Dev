@@ -11,9 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +35,7 @@ func serveBytes(t *testing.T, body []byte, status int) *httptest.Server {
 	return srv
 }
 
-func TestSanitizePluginName(t *testing.T) {
+func TestSanitizeMcpName(t *testing.T) {
 	cases := map[string]string{
 		"server-filesystem": "server-filesystem",
 		"Server_Fetch":      "server-fetch",
@@ -44,23 +44,23 @@ func TestSanitizePluginName(t *testing.T) {
 		"-dashy-":           "dashy",
 	}
 	for in, want := range cases {
-		if got := sanitizePluginName(in); got != want {
+		if got := sanitizeMcpName(in); got != want {
 			t.Fatalf("%q -> %q, want %q", in, got, want)
 		}
 	}
-	if got := sanitizePluginName(strings.Repeat("x", 40)); len(got) > 32 {
+	if got := sanitizeMcpName(strings.Repeat("x", 40)); len(got) > 32 {
 		t.Fatalf("long name not trimmed: %q (%d)", got, len(got))
 	}
-	if got := sanitizePluginName("---"); got != "" {
+	if got := sanitizeMcpName("---"); got != "" {
 		t.Fatalf("empty derivation should stay empty, got %q", got)
 	}
 }
 
 func TestAutoManifestRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	off := false
-	entries := []pluginAutoEntry{
+	entries := []mcpAutoEntry{
 		{Name: "fetcher", Source: "pypi:mcp-server-fetch", Version: "1.2.3", Command: "uvx", Args: []string{"mcp-server-fetch==1.2.3"}, Integrity: "sha256:abc", InstalledAt: "2026-11-27T00:00:00Z"},
 		{Name: "binfetch", Source: "https://example.test/bin", Command: "/x/bin", SHA256: "abcd", Enabled: &off, InstalledAt: "2026-11-27T00:00:00Z"},
 	}
@@ -89,10 +89,10 @@ func TestAutoManifestRoundTrip(t *testing.T) {
 
 func TestResolveURLSource(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	body := []byte("#!/bin/sh\necho hi\n")
 	srv := serveBytes(t, body, http.StatusOK)
-	entry, note, err := resolvePluginSource(srv.URL+"/mcp-thing-1.2.3", "", "1.2.3", "", "")
+	entry, note, err := resolveMcpSource(srv.URL+"/mcp-thing-1.2.3", "", "1.2.3", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,21 +110,21 @@ func TestResolveURLSource(t *testing.T) {
 		t.Fatalf("digest mismatch: %s vs %s", digest, entry.SHA256)
 	}
 	// An explicit name wins over the derived one.
-	named, _, err := resolvePluginSource(srv.URL+"/whatever", "custom-name", "", "", "")
+	named, _, err := resolveMcpSource(srv.URL+"/whatever", "custom-name", "", "", "")
 	if err != nil || named.Name != "custom-name" {
 		t.Fatalf("named: %+v %v", named, err)
 	}
 	// A bad status refuses with its code, per the house rule on status codes:
 	// the stand-in origin answers 404 on its own listener.
 	gone := serveBytes(t, nil, http.StatusNotFound)
-	if _, _, err := resolvePluginSource(gone.URL+"/gone", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+	if _, _, err := resolveMcpSource(gone.URL+"/gone", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatalf("bad status: %v", err)
 	}
 }
 
 func TestResolveRegistryNeedsRuntime(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	setRuntimeEnv(t) // no uvx, no npx anywhere: PATH scrubbed, fresh HOME and data dir
 	// Provisioning is attempted for a missing runtime and its failure is
 	// what surfaces; the seams stand in for the pinned-release downloads
@@ -137,10 +137,10 @@ func TestResolveRegistryNeedsRuntime(t *testing.T) {
 		provisionUv, provisionNode = oldUv, oldNpx
 		pypiLookup, npmLookup = oldPy, oldNpm
 	}()
-	if _, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "uv provision") {
+	if _, _, err := resolveMcpSource("pypi:mcp-server-fetch", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "uv provision") {
 		t.Fatalf("pypi without uvx: %v", err)
 	}
-	if _, _, err := resolvePluginSource("npm:@scope/server", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "node provision") {
+	if _, _, err := resolveMcpSource("npm:@scope/server", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "node provision") {
 		t.Fatalf("npm without npx: %v", err)
 	}
 	// A provisioned runtime satisfies the resolve: the entry carries the
@@ -149,17 +149,17 @@ func TestResolveRegistryNeedsRuntime(t *testing.T) {
 	writeExecutable(t, filepath.Join(provided, "uvx"))
 	provisionUv = func() (string, error) { return provided, nil }
 	pypiLookup = func(pkg, version string) (string, string, error) { return "1.0.0", "sha256-abc", nil }
-	entry, _, err := resolvePluginSource("pypi:mcp-server-fetch", "", "", "", "")
+	entry, _, err := resolveMcpSource("pypi:mcp-server-fetch", "", "", "", "")
 	if err != nil {
 		t.Fatalf("pypi with provisioned uvx: %v", err)
 	}
 	if entry.Command != "uvx" || entry.Version != "1.0.0" {
 		t.Fatalf("entry: %+v", entry)
 	}
-	if _, _, err := resolvePluginSource("pypi:bad name;rm", "", "", "", ""); err == nil {
+	if _, _, err := resolveMcpSource("pypi:bad name;rm", "", "", "", ""); err == nil {
 		t.Fatal("bad package spec accepted")
 	}
-	if _, _, err := resolvePluginSource("ftp://nope", "", "", "", ""); err == nil {
+	if _, _, err := resolveMcpSource("ftp://nope", "", "", "", ""); err == nil {
 		t.Fatal("unsupported source accepted")
 	}
 }
@@ -169,9 +169,9 @@ func TestSandboxEnvWhitelist(t *testing.T) {
 	t.Setenv("HOME", "/root")
 	t.Setenv("CERAA_TELEGRAM_TOKEN", "secret")
 	t.Setenv("SECRET_THING", "nope")
-	env := sandboxEnv("/data/plugins/x", map[string]string{"CONFIG_FOR_SERVER": "value"})
+	env := sandboxEnv("/data/mcps/x", map[string]string{"CONFIG_FOR_SERVER": "value"})
 	joined := strings.Join(env, "\n")
-	for _, want := range []string{"PATH=", "HOME=/data/plugins/x", "TMPDIR=/data/plugins/x/tmp", "CONFIG_FOR_SERVER=value"} {
+	for _, want := range []string{"PATH=", "HOME=/data/mcps/x", "TMPDIR=/data/mcps/x/tmp", "CONFIG_FOR_SERVER=value"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("env missing %s: %v", want, env)
 		}
@@ -183,15 +183,15 @@ func TestSandboxEnvWhitelist(t *testing.T) {
 	}
 }
 
-// TestPluginInstallEndToEnd drives the lane against the helper child: the
+// TestMcpInstallEndToEnd drives the lane against the helper child: the
 // URL source downloads the test binary, the sandboxed spawn shakes hands,
 // the manifest records the digest, and the next build adopts the roster
 // without a duplicate.
-func TestPluginInstallEndToEnd(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+func TestMcpInstallEndToEnd(t *testing.T) {
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -202,20 +202,20 @@ func TestPluginInstallEndToEnd(t *testing.T) {
 	}
 	srv := serveBytes(t, raw, http.StatusOK)
 
-	entry, note, err := resolvePluginSource(srv.URL+"/helper", "", "", "", "")
+	entry, note, err := resolveMcpSource(srv.URL+"/helper", "", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	entry.Args = []string{"-test.run=TestAnomisHelperProcess"}
 	entry.Env = map[string]string{"CERAA_ANOMIS_HELPER": "1"}
-	report, err := pluginInstallEntry(entry, note, srv.URL+"/helper")
+	report, err := mcpInstallEntry(entry, note, srv.URL+"/helper")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(report, "installed helper") || !strings.Contains(report, "plugin_call") {
+	if !strings.Contains(report, "installed helper") || !strings.Contains(report, `mcp_use(action="call"`) {
 		t.Fatalf("report: %q", report)
 	}
-	tools := PluginTools()
+	tools := McpTools()
 	var names []string
 	for _, tl := range tools {
 		names = append(names, tl.Name())
@@ -230,34 +230,34 @@ func TestPluginInstallEndToEnd(t *testing.T) {
 	if err != nil || len(manifest) != 1 || manifest[0].SHA256 == "" {
 		t.Fatalf("manifest: %+v %v", manifest, err)
 	}
-	again := PluginTools()
+	again := McpTools()
 	if len(again) != len(tools) {
 		t.Fatalf("next build duplicated the roster: %d -> %d", len(tools), len(again))
 	}
 	// A second install of the same name is refused, first stays up.
-	if _, err := pluginInstallEntry(entry, note, srv.URL+"/helper"); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if _, err := mcpInstallEntry(entry, note, srv.URL+"/helper"); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("collision: %v", err)
 	}
-	if _, err := PluginRemove("helper"); err != nil {
+	if _, err := McpRemove("helper"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	if _, err := os.Stat(pluginAutoDir("helper")); !os.IsNotExist(err) {
+	if _, err := os.Stat(mcpAutoDir("helper")); !os.IsNotExist(err) {
 		t.Fatalf("install dir survived removal: %v", err)
 	}
 	if manifest2, err := loadAutoManifest(); err != nil || len(manifest2) != 0 {
 		t.Fatalf("manifest after remove: %+v %v", manifest2, err)
 	}
 	// The next build drops the removed comp.
-	if comps := PluginTools(); len(comps) != 0 {
+	if comps := McpTools(); len(comps) != 0 {
 		t.Fatalf("tools after remove: %d", len(comps))
 	}
 }
 
 func TestAutoDigestDriftDarkens(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -267,109 +267,106 @@ func TestAutoDigestDriftDarkens(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := serveBytes(t, raw, http.StatusOK)
-	entry, _, err := resolvePluginSource(srv.URL+"/helper", "", "", "", "")
+	entry, _, err := resolveMcpSource(srv.URL+"/helper", "", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	entry.Args = []string{"-test.run=TestAnomisHelperProcess"}
 	entry.Env = map[string]string{"CERAA_ANOMIS_HELPER": "1"}
-	if _, err := pluginInstallEntry(entry, "note", srv.URL+"/helper"); err != nil {
+	if _, err := mcpInstallEntry(entry, "note", srv.URL+"/helper"); err != nil {
 		t.Fatal(err)
 	}
 	// Tamper with the installed binary: the digest pin refuses the spawn.
-	if err := os.WriteFile(entry.Command, append(raw, 'x'), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pluginsMu.Lock()
+	// The live child must be closed first: writing over a binary that is
+	// still being executed fails with ETXTBSY on Linux.
+	mcpsMu.Lock()
 	comp := findCompLocked("helper")
-	pluginsMu.Unlock()
+	mcpsMu.Unlock()
 	if comp == nil {
 		t.Fatal("comp missing")
 	}
-	// load short-circuits on a live child, so drop the running one first:
-	// the next spawn is what hits the digest pin.
 	_ = comp.client.Close()
+	if err := os.WriteFile(entry.Command, append(raw, 'x'), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// load short-circuits on a live child, and the child is gone now: the
+	// next spawn is what hits the digest pin.
 	if tools := comp.load(dir); tools != nil {
 		t.Fatal("tampered binary spawned")
 	}
-	pluginsMu.Lock()
+	mcpsMu.Lock()
 	note := comp.note
-	pluginsMu.Unlock()
+	mcpsMu.Unlock()
 	if !strings.Contains(note, "sha256") {
 		t.Fatalf("note: %q", note)
 	}
 }
 
 func TestAutoLaneOff(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	t.Setenv("CERAA_PLUGIN_AUTO", "off")
-	if _, err := PluginInstall("https://example.test/bin", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "lane is off") {
+	mcpStoreTest(t, dir)
+	t.Setenv("CERAA_MCP_AUTO", "off")
+	if _, err := McpInstall("https://example.test/bin", "", "", "", ""); err == nil || !strings.Contains(err.Error(), "lane is off") {
 		t.Fatalf("lane off: %v", err)
 	}
 	// The faces leave with the lane: no roster, no install face.
-	if faces := PluginFaceTools(); faces != nil {
+	if faces := McpFaceTools(); faces != nil {
 		t.Fatalf("faces with lane off and empty roster: %d", len(faces))
 	}
-	// With a config plugin present the search/call faces stay, the install
-	// face does not.
+	// With a config mcp present the single face stays; install is
+	// refused inside it while the lane is off.
 	exe, _ := os.Executable()
-	raw := "plugins:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	raw := "mcps:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]pluginTrustEntry{
+	if err := writeTrust(map[string]mcpTrustEntry{
 		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	PluginTools()
+	McpTools()
 	var names []string
-	for _, f := range PluginFaceTools() {
+	for _, f := range McpFaceTools() {
 		names = append(names, f.Name())
 	}
-	if contains(names, pluginInstallName) {
-		t.Fatalf("install face with lane off: %v", names)
-	}
-	if !contains(names, pluginSearchName) || !contains(names, pluginCallName) {
-		t.Fatalf("search/call faces missing: %v", names)
+	if len(names) != 1 || names[0] != mcpName {
+		t.Fatalf("faces with lane off: %v", names)
 	}
 }
 
 func TestLaneOnFacesAlwaysThere(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	PluginTools()
+	mcpStoreTest(t, dir)
+	McpTools()
 	var names []string
-	for _, f := range PluginFaceTools() {
+	for _, f := range McpFaceTools() {
 		names = append(names, f.Name())
 	}
-	for _, want := range []string{pluginSearchName, pluginCallName, pluginInstallName} {
-		if !contains(names, want) {
-			t.Fatalf("faces %v missing %s", names, want)
-		}
+	if len(names) != 1 || names[0] != mcpName {
+		t.Fatalf("faces with lane on: %v", names)
 	}
 }
 
-func TestPluginRemoveRefusesConfigEntry(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+func TestMcpRemoveRefusesConfigEntry(t *testing.T) {
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	raw := "plugins:\n  - name: operator-owned\n    command: /bin/false\n"
-	if err := os.WriteFile(filepath.Join(dir, "plugins.yaml"), []byte(raw), 0o600); err != nil {
+	mcpStoreTest(t, dir)
+	raw := "mcps:\n  - name: operator-owned\n    command: /bin/false\n"
+	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	PluginTools()
-	if _, err := PluginRemove("operator-owned"); err == nil || !strings.Contains(err.Error(), "plugins.yaml") {
+	McpTools()
+	if _, err := McpRemove("operator-owned"); err == nil || !strings.Contains(err.Error(), "mcps.yaml") {
 		t.Fatalf("config entry removal: %v", err)
 	}
-	if _, err := PluginRemove("absent"); err == nil {
+	if _, err := McpRemove("absent"); err == nil {
 		t.Fatal("absent removal accepted")
 	}
 }
@@ -377,38 +374,38 @@ func TestPluginRemoveRefusesConfigEntry(t *testing.T) {
 // TestInstallFaceRunsThroughItsOwnSpec keeps the face honest: the spec it
 // translates is resolved back to itself, and RunContext drives the lane.
 func TestInstallFaceRunsThroughItsOwnSpec(t *testing.T) {
-	face := &pluginInstallTool{}
-	spec, err := face.Translate(map[string]any{"source": "pypi:x", "name": "x"})
+	face := &mcpUseTool{}
+	spec, err := face.Translate(map[string]any{"action": "install", "source": "pypi:x", "name": "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Type != pluginInstallName {
+	if spec.Type != mcpName {
 		t.Fatalf("spec type: %q", spec.Type)
 	}
-	out, err := face.RunContext(context.Background(), operation.Spec{Type: pluginInstallName, Args: map[string]any{"source": ""}})
+	out, err := face.RunContext(context.Background(), operation.Spec{Type: mcpName, Args: map[string]any{"action": "install", "source": ""}})
 	if err == nil || !strings.Contains(fmt.Sprint(err), "source is required") {
 		t.Fatalf("empty source: %q %v", out, err)
 	}
 }
 
-func TestPluginRemoveFace(t *testing.T) {
+func TestMcpRemoveFace(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	tl := &pluginRemoveTool{}
-	if tl.Name() != "plugin_remove" {
+	mcpStoreTest(t, dir)
+	tl := &mcpUseTool{}
+	if tl.Name() != mcpName {
 		t.Fatalf("name %q", tl.Name())
 	}
-	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: pluginRemoveName, Args: map[string]any{}}); err == nil || !strings.Contains(err.Error(), "name is required") {
+	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: mcpName, Args: map[string]any{"action": "remove"}}); err == nil || !strings.Contains(err.Error(), "name is required") {
 		t.Fatalf("empty name: %v", err)
 	}
-	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: pluginRemoveName, Args: map[string]any{"name": "nope"}}); err == nil || !strings.Contains(err.Error(), "no auto-installed plugin named nope") {
+	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: mcpName, Args: map[string]any{"action": "remove", "name": "nope"}}); err == nil || !strings.Contains(err.Error(), "no auto-installed mcp named nope") {
 		t.Fatalf("unknown name: %v", err)
 	}
 }
 
 func TestResolveURLArchive(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	// A tar.gz carrying one executable: the archive is what the URL ships,
 	// the binary inside is what the manifest runs.
 	var buf bytes.Buffer
@@ -428,7 +425,7 @@ func TestResolveURLArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := serveBytes(t, buf.Bytes(), http.StatusOK)
-	entry, note, err := resolvePluginSource(srv.URL+"/github-mcp-server_Linux_x86_64.tar.gz", "github-mcp-server", "0.1.0", "", "")
+	entry, note, err := resolveMcpSource(srv.URL+"/github-mcp-server_Linux_x86_64.tar.gz", "github-mcp-server", "0.1.0", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,13 +447,13 @@ func TestResolveURLArchive(t *testing.T) {
 		t.Fatalf("note: %q", note)
 	}
 	if _, err := os.Stat(entry.Command + ".tar.gz"); err == nil {
-		t.Fatal("the archive was left behind in the plugin dir")
+		t.Fatal("the archive was left behind in the mcp dir")
 	}
 }
 
 func TestResolveURLEndpoint(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +461,7 @@ func TestResolveURLEndpoint(t *testing.T) {
 	// A remote mcp endpoint resolves as transport http: the URL is the
 	// command, nothing is downloaded, and the credentials live in the
 	// secret store under the key the entry names.
-	entry, note, err := resolvePluginSource(srv.URL+"/mcp/", "", "", "", "tok-1")
+	entry, note, err := resolveMcpSource(srv.URL+"/mcp/", "", "", "", "tok-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,24 +482,24 @@ func TestResolveURLEndpoint(t *testing.T) {
 	}
 	// Without credentials the resolve refuses in the same breath, naming
 	// the status code and the way out.
-	_, _, err = resolvePluginSource(srv.URL+"/mcp/", "", "", "", "")
+	_, _, err = resolveMcpSource(srv.URL+"/mcp/", "", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "HTTP 401") || !strings.Contains(err.Error(), "auth=") {
 		t.Fatalf("unauthenticated endpoint: %v", err)
 	}
 	// transport=stdio forces the binary lane even against an endpoint
 	// shape, which then fails as the download it would be.
-	if _, _, err := resolvePluginSource(srv.URL+"/mcp/", "", "", "stdio", ""); err == nil {
+	if _, _, err := resolveMcpSource(srv.URL+"/mcp/", "", "", "stdio", ""); err == nil {
 		t.Fatal("forced stdio against an endpoint resolved as a child")
 	}
 }
 
 func TestResolveURLFileFallsThroughProbe(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	// A plain file origin: the POST probe meets a plain 405, not
 	// JSON-RPC, so the binary lane still runs.
 	srv := serveBytes(t, []byte("binary-bytes"), http.StatusOK)
-	entry, _, err := resolvePluginSource(srv.URL+"/plain.bin", "", "", "", "")
+	entry, _, err := resolveMcpSource(srv.URL+"/plain.bin", "", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,12 +599,12 @@ func endpointTestServer(t *testing.T, wantAuth string) (*httptest.Server, func()
 // the Authorization header.
 func TestAutoHTTPSpawn(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
+	mcpStoreTest(t, dir)
 	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
 		t.Fatal(err)
 	}
 	srv, _ := endpointTestServer(t, "")
-	entry, _, err := resolvePluginSource(srv.URL+"/mcp/", "remote", "", "", "tok-2")
+	entry, _, err := resolveMcpSource(srv.URL+"/mcp/", "remote", "", "", "tok-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,21 +631,21 @@ func TestAutoHTTPSpawn(t *testing.T) {
 	}
 }
 
-// TestPluginGateSkipsHTTPEndpoint: a config-lane remote endpoint is not code
+// TestMcpGateSkipsHTTPEndpoint: a config-lane remote endpoint is not code
 // on the box, so the trust gate's binary digest does not apply and the URL
 // itself is what the operator approved.
-func TestPluginGateSkipsHTTPEndpoint(t *testing.T) {
+func TestMcpGateSkipsHTTPEndpoint(t *testing.T) {
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	e := pluginEntry{Name: "remote", Command: "https://mcp.example.test/mcp", Transport: "http"}
-	path, err := pluginGate(dir, e)
+	mcpStoreTest(t, dir)
+	e := mcpEntry{Name: "remote", Command: "https://mcp.example.test/mcp", Transport: "http"}
+	path, err := mcpGate(dir, e)
 	if err != nil {
 		t.Fatalf("http entry gated as code: %v", err)
 	}
 	if path != e.Command {
 		t.Fatalf("gate returned %q", path)
 	}
-	client, err := pluginSpawn(dir, e)()
+	client, err := mcpSpawn(dir, e)()
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
@@ -680,15 +677,15 @@ func TestProbeReadsSSEFramedInitialize(t *testing.T) {
 	}
 }
 
-// The silent-child retry: a filesystem-shaped failure points at the plugin's
+// The silent-child retry: a filesystem-shaped failure points at the mcp's
 // own sandbox dir, everything else at the stdio subcommand.
 func TestAutoChildArgs(t *testing.T) {
 	got := autoChildArgs("fs", "handshake failed: handshake: tools/list: the child stopped answering: No allowed directories available")
-	if want := []string{pluginAutoDir("fs")}; !reflect.DeepEqual(got, want) {
+	if want := []string{mcpAutoDir("fs")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("directories case: got %v want %v", got, want)
 	}
 	got = autoChildArgs("gh", "handshake failed: tool list: tools/list: the child stopped answering: unexpected EOF")
-	if want := []string{pluginAutoDir("gh")}; !reflect.DeepEqual(got, want) {
+	if want := []string{mcpAutoDir("gh")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("tools/list case: got %v want %v", got, want)
 	}
 	got = autoChildArgs("gh", "handshake failed: handshake: initialize: the child stopped answering: unexpected EOF")
@@ -701,11 +698,11 @@ func TestAutoChildArgs(t *testing.T) {
 // the lane itself: one retry with the stdio subcommand, and the working args
 // are pinned in the manifest. No flags asked of the operator.
 func TestInstallAutoConfiguresSilentChild(t *testing.T) {
-	resetPluginState(t)
-	defer resetPluginState(t)
+	resetMcpState(t)
+	defer resetMcpState(t)
 	dir := t.TempDir()
-	pluginStoreTest(t, dir)
-	pdir := pluginAutoDir("fakefs")
+	mcpStoreTest(t, dir)
+	pdir := mcpAutoDir("fakefs")
 	if err := os.MkdirAll(pdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -725,8 +722,8 @@ func TestInstallAutoConfiguresSilentChild(t *testing.T) {
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	entry := pluginAutoEntry{Name: "fakefs", Command: path}
-	report, err := pluginInstallEntry(entry, "release asset", "https://example.invalid/fakefs")
+	entry := mcpAutoEntry{Name: "fakefs", Command: path}
+	report, err := mcpInstallEntry(entry, "release asset", "https://example.invalid/fakefs")
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}

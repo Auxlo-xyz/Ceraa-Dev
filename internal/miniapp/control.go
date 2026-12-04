@@ -39,10 +39,10 @@ type ToolEntry struct {
 	Description string `json:"description"`
 }
 
-// PluginEntry is one installed mcp plugin as the Tools board renders it:
+// McpEntry is one installed mcp as the Tools board renders it:
 // which lane put it there, whether its child is up, and what it serves.
 // Credentials and env values never ride along.
-type PluginEntry struct {
+type McpEntry struct {
 	Name     string   `json:"name"`
 	Auto     bool     `json:"auto"`
 	Enabled  bool     `json:"enabled"`
@@ -283,18 +283,18 @@ func (s *Server) handleSetRunParams(w http.ResponseWriter, r *http.Request) {
 	s.handleRunParams(w, r)
 }
 
-// handlePlugins serves the plugin roster for the Tools board. Read-only:
+// handleMcps serves the mcp roster for the Tools board. Read-only:
 // the roster names what runs, never what runs it with.
-func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Plugins == nil {
-		http.Error(w, "plugins are not exposed on this surface", http.StatusServiceUnavailable)
+func (s *Server) handleMcps(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Mcps == nil {
+		http.Error(w, "mcps are not exposed on this surface", http.StatusServiceUnavailable)
 		return
 	}
-	plugins := s.cfg.Plugins()
-	if plugins == nil {
-		plugins = []PluginEntry{}
+	mcps := s.cfg.Mcps()
+	if mcps == nil {
+		mcps = []McpEntry{}
 	}
-	writeJSON(w, map[string]any{"plugins": plugins})
+	writeJSON(w, map[string]any{"mcps": mcps})
 }
 
 func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {

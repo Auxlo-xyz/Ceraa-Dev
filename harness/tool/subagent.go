@@ -152,41 +152,45 @@ func (t *TaskTool) Name() string { return "subagent" }
 // what to do with the result all live in the prompt's toolrules section, per
 // TestDescriptionsCarryNoUsageGuidance.
 func (t *TaskTool) Description() string {
-	return "Delegate work to a child agent and get its report back. The child is a " +
-		"separate agent with its own context: it receives only the brief in prompt, " +
-		"never this conversation's history. It cannot delegate further. Returns the " +
-		"child's final report wrapped in a task envelope carrying the id needed to " +
-		"resume it."
+	return "Delegate to a child agent and get its report. " +
+		"action=start: spawn with subagent_type, description and prompt. action=resume: continue by task_id. " +
+		"The child sees only prompt, never this conversation, and cannot delegate further. The result carries the id to resume it. " +
+		`Example: {"action":"start","subagent_type":"explore","description":"scan auth","prompt":"..."}.`
 }
 
 func (t *TaskTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"start", "resume"},
+				"description": "start | resume; inferred from task_id when omitted.",
+			},
 			"subagent_type": map[string]any{
 				"type":        "string",
 				"enum":        SubagentTypes,
-				"description": "Which child role to run. explore reads and searches, general takes a self-contained job, review critiques something already written.",
+				"description": "start: explore reads and searches, general takes a job, review critiques a draft.",
 			},
 			"description": map[string]any{
 				"type":        "string",
-				"description": "A short label for the task, three to five words.",
+				"description": "start: a short label, three to five words.",
 			},
 			"prompt": map[string]any{
 				"type":        "string",
-				"description": "The brief for the child: the goal, the files or paths involved, and exactly what to report back. The child has no memory of this conversation, so be complete.",
+				"description": "start and resume: the brief; the child has no memory of this conversation, so be complete.",
 			},
 			"task_id": map[string]any{
 				"type":        "string",
-				"description": "Resume a previous child instead of starting a new one, by the task_id a previous result returned.",
+				"description": "resume: the id a previous result returned.",
 			},
 			"urgency": map[string]any{
 				"type":        "string",
 				"enum":        []string{"low", "normal", "high"},
-				"description": "How urgent the delegation is. high gives the child a larger request budget before it must yield; low a smaller one. Defaults to normal.",
+				"description": "any action: low, normal or high; high gives a bigger budget.",
 			},
 		},
-		"required": []string{"subagent_type", "description", "prompt"},
+		"required": []string{"prompt"},
 	}
 }
 
@@ -197,17 +201,37 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 	resume, _ := args["task_id"].(string)
 
 	kind = strings.TrimSpace(kind)
-	if kind == "" {
-		return operation.Spec{}, fmt.Errorf("subagent_type is required")
+	action, _ := args["action"].(string)
+	if action == "" {
+		if strings.TrimSpace(resume) != "" {
+			action = "resume"
+		} else {
+			action = "start"
+		}
 	}
-	if !validSubagentType(kind) {
-		return operation.Spec{}, fmt.Errorf("unknown subagent_type %q; use one of %s", kind, strings.Join(SubagentTypes, ", "))
-	}
-	if strings.TrimSpace(description) == "" {
-		return operation.Spec{}, fmt.Errorf("description is required")
-	}
-	if strings.TrimSpace(prompt) == "" {
-		return operation.Spec{}, fmt.Errorf("prompt is required; the child has no memory of this conversation")
+	switch action {
+	case "start":
+		if kind == "" {
+			return operation.Spec{}, fmt.Errorf("action=start requires subagent_type")
+		}
+		if !validSubagentType(kind) {
+			return operation.Spec{}, fmt.Errorf("unknown subagent_type %q; use one of %s", kind, strings.Join(SubagentTypes, ", "))
+		}
+		if strings.TrimSpace(description) == "" {
+			return operation.Spec{}, fmt.Errorf("action=start requires description")
+		}
+		if strings.TrimSpace(prompt) == "" {
+			return operation.Spec{}, fmt.Errorf("action=start requires prompt; the child has no memory of this conversation")
+		}
+	case "resume":
+		if strings.TrimSpace(resume) == "" {
+			return operation.Spec{}, fmt.Errorf("action=resume requires task_id, the id a previous result returned")
+		}
+		if strings.TrimSpace(prompt) == "" {
+			return operation.Spec{}, fmt.Errorf("action=resume requires prompt")
+		}
+	default:
+		return operation.Spec{}, fmt.Errorf("unknown action %q: use start or resume", action)
 	}
 	if depth, _ := args["_depth"].(int); depth > 0 {
 		return operation.Spec{}, fmt.Errorf("a child cannot delegate further; do this work in the parent")

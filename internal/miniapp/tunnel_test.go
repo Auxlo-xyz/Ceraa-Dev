@@ -264,6 +264,59 @@ func TestTunnelOriginFrom(t *testing.T) {
 	}
 }
 
+func TestTunnlOriginFrom(t *testing.T) {
+	for _, tc := range []struct{ line, want string }{
+		{"{\"event\":\"tunnel\",\"url\":\"https://json-fox-1234.tunnl.gg\",\"stable\":false}", "https://json-fox-1234.tunnl.gg"},
+		{"https://happy-tiger-a1b2c3d4.tunnl.gg", "https://happy-tiger-a1b2c3d4.tunnl.gg"},
+		{"URL: https://brave-fox-7c41e09b.tunnl.gg with QR code", "https://brave-fox-7c41e09b.tunnl.gg"},
+		{"https://tunnl.gg/docs", ""},
+		{"https://example.test", ""},
+		{"", ""},
+	} {
+		if got := tunnlOriginFrom(tc.line); got != tc.want {
+			t.Errorf("tunnlOriginFrom(%q) = %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestTunnelBackendDefaultsToCloudflared(t *testing.T) {
+	for value, want := range map[string]string{
+		"": "cloudflared", "cloudflared": "cloudflared", "tunnl": "tunnl", "tunnl.gg": "tunnl",
+	} {
+		t.Setenv("CERAA_MINIAPP_TUNNEL", value)
+		if got := tunnelBackend(); got != want {
+			t.Errorf("tunnelBackend() with %q = %q, want %q", value, got, want)
+		}
+	}
+}
+
+func TestLocalhostRunOriginFrom(t *testing.T) {
+	for _, tc := range []struct{ line, want string }{
+		{"Forwarding HTTPS traffic from https://admin.localhost.run", ""},
+		{"{\"type\":\"run.localhost.tunnel.registered\",\"data\":{\"address\":\"abc.app.lhr.life\",\"message\":\"https://abc.app.lhr.life\"}}", "https://abc.app.lhr.life"},
+		{"1234.lhrtunnel.link tunneled with tls termination, https://1234.lhrtunnel.link", "https://1234.lhrtunnel.link"},
+		{"https://blue-lion-1234.lhr.rocks", "https://blue-lion-1234.lhr.rocks"},
+		{"https://localhost.run", ""},
+		{"https://example.test", ""},
+		{"", ""},
+	} {
+		if got := localhostRunOriginFrom(tc.line); got != tc.want {
+			t.Errorf("localhostRunOriginFrom(%q) = %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestTunnelBackendSelection(t *testing.T) {
+	for value, want := range map[string]string{
+		"": "cloudflared", "cloudflared": "cloudflared", "tunnl": "tunnl", "localhost.run": "localhost.run", "localhost": "localhost.run",
+	} {
+		t.Setenv("CERAA_MINIAPP_TUNNEL", value)
+		if got := tunnelBackend(); got != want {
+			t.Errorf("tunnelBackend() with %q = %q, want %q", value, got, want)
+		}
+	}
+}
+
 func TestTunnelEnabledIsOnUnlessExplicitlyOff(t *testing.T) {
 	for value, want := range map[string]bool{
 		"":         true,

@@ -780,3 +780,46 @@ func TestParseGitActivityAggregatesByDay(t *testing.T) {
 		t.Errorf("numstat-less commit counted %v files, want 0", recent[2]["files"])
 	}
 }
+
+// The workspace root is a plain directory holding project checkouts, so the
+// board has to find the repositories below it instead of reading the root.
+func TestActivityGitRootsFindsNestedRepos(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		git  bool
+	}{
+		{"zeta", true},
+		{"alpha", true},
+		{"plain", false},
+	} {
+		dir := filepath.Join(root, tc.name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if tc.git {
+			if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got := activityGitRoots(root)
+	if len(got) != 2 || filepath.Base(got[0]) != "alpha" || filepath.Base(got[1]) != "zeta" {
+		t.Fatalf("roots = %v, want [alpha zeta]", got)
+	}
+}
+
+// A root that is itself a repository is read as one, not as a container.
+func TestActivityGitRootsPrefersTheRootRepo(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "child", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := activityGitRoots(root)
+	if len(got) != 1 || got[0] != root {
+		t.Fatalf("roots = %v, want just the root", got)
+	}
+}

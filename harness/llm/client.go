@@ -395,8 +395,12 @@ type RequestTokenBreakdown struct {
 	// CachedTokens is the cached part of PromptTokens. Present only when the
 	// provider distinguishes it, because the ratio is the number that decides
 	// whether a cache change worked.
-	CachedTokens int            `json:"cached_tokens,omitempty"`
-	Breakdown    TokenBreakdown `json:"breakdown"`
+	CachedTokens int `json:"cached_tokens,omitempty"`
+	// CacheWriteTokens and OutputTokens complete the billing split, so a
+	// request's cost can be reconstructed without the run aggregate.
+	CacheWriteTokens int            `json:"cache_write_tokens,omitempty"`
+	OutputTokens     int            `json:"output_tokens,omitempty"`
+	Breakdown        TokenBreakdown `json:"breakdown"`
 }
 
 type TokenBreakdown struct {

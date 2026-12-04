@@ -5,7 +5,7 @@
 // which needs no key at all. Only the OAuth path lives here, because the API-key
 // path is already covered by the generic custom provider.
 //
-// Every constant below was read from the OpenClaw xAI plugin
+// Every constant below was read from the OpenClaw xAI mcp
 // (extensions/xai/xai-oauth.ts) and then confirmed against the live xAI issuer, so
 // they are not guesses. The device-code request was issued for real and returned
 // 200, and the token endpoint returned the expected authorization_pending for an

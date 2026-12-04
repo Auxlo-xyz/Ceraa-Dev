@@ -26,6 +26,11 @@ var activeInboxes sync.Map
 // text sample so the next balloon names its source.
 var steerSubmits int64
 
+// steerSeq keeps concurrent steer IDs distinct. UnixNano alone can repeat when
+// several surfaces steer in the same clock tick, and the inbox deduplicates by
+// ID, so the loser was dropped without a word (TestSteerConcurrent saw 4 of 5).
+var steerSeq uint64
+
 // RegisterActive remembers the inbox of the run about to serve a session.
 func RegisterActive(sessionID string, in *Inbox) {
 	if sessionID == "" || in == nil {
@@ -80,7 +85,7 @@ func Steer(sessionID, text string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := in.Submit(ctx, Submission{
-		ID:       RequestID(fmt.Sprintf("steer:%s:%d", sessionID, time.Now().UnixNano())),
+		ID:       RequestID(fmt.Sprintf("steer:%s:%d:%d", sessionID, time.Now().UnixNano(), atomic.AddUint64(&steerSeq, 1))),
 		Kind:     KindSteer,
 		Payload:  payload,
 		Received: time.Now(),
