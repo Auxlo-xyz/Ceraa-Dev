@@ -600,7 +600,7 @@ func resolveMediaToken(cfg *config.Config) string {
 	if token := os.Getenv("TELEGRAM_BOT_TOKEN"); token != "" {
 		return token
 	}
-	return cfg.Telegram.BotToken
+	return config.Secret(cfg.Telegram.BotToken)
 }
 
 func telegramRegistry(cfg *config.Config, user string) *tool.Registry {
