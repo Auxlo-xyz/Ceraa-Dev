@@ -3244,12 +3244,13 @@ contextLimit: p.context_limit || 0,
         ((data && data.days) || []).forEach((d) => { byDay[d.date] = d; });
         const end = new Date(); end.setHours(0, 0, 0, 0);
         const start = new Date(end);
-        start.setDate(start.getDate() - 125);
-        while (start.getDay() !== 1) start.setDate(start.getDate() - 1);
+        // Monday of the current week, fifty-one weeks back: fifty-two full
+        // weeks ending with the week that holds today, a year of commits.
+        start.setDate(start.getDate() - ((end.getDay() + 6) % 7) - 51 * 7);
         const pad = (n) => String(n).padStart(2, "0");
         const today = end.getFullYear() + "-" + pad(end.getMonth() + 1) + "-" + pad(end.getDate());
         const weeks = [];
-        for (let w = 0; w < 18; w++) {
+        for (let w = 0; w < 52; w++) {
           const col = [];
           for (let i = 0; i < 7; i++) {
             const d = new Date(start);
@@ -5906,7 +5907,7 @@ contextLimit: p.context_limit || 0,
                   ) : (
                     <div style={{ padding: "4px 16px 14px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
-                        <span className="t-mono">LAST 18 WEEKS</span>
+                        <span className="t-mono">LAST 52 WEEKS</span>
                         <button className="action-link" onClick={() => loadActivity(true)}>Refresh</button>
                       </div>
                       <div className="heat-grid">
@@ -6026,7 +6027,7 @@ contextLimit: p.context_limit || 0,
                   </div>
                 </div>
                 <div style={{ padding: "0 16px 14px" }}>
-                  <div className="t-body">Lines across the last 18 weeks of local commits.</div>
+                  <div className="t-body">Lines across the last 52 weeks of local commits.</div>
                 </div>
                 </div>
 
@@ -6046,7 +6047,7 @@ contextLimit: p.context_limit || 0,
                     </div>
                     <div className="split-row">
                       <span className="t-body">Window</span>
-                      <span className="t-mono split-count">18 weeks</span>
+                      <span className="t-mono split-count">52 weeks</span>
                     </div>
                   </div>
                 </div>
