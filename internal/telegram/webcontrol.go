@@ -1019,7 +1019,7 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 
 // webActivity feeds the dashboard's activity board from the mounted
 // project's own git history, never a remote username. One git invocation
-// per request reads the commit log over an eighteen-week window: per-day
+// per request reads the commit log over a one-year window: per-day
 // commit counts and churn from --numstat, plus the recent commits the day
 // filter lists. The root is this surface's own project mount, falling back
 // to the workspace root, so the board describes the project the dashboard
@@ -1048,7 +1048,7 @@ func webActivity() (map[string]any, error) {
 	read := 0
 	for _, repo := range repos {
 		cmd := exec.Command("git", "-C", repo, "log",
-			"--since=18 weeks ago", "--date=short", "--no-renames",
+			"--since=52 weeks ago", "--date=short", "--no-renames",
 			"--pretty=format:%x1e%H%x1f%ad%x1f%aI%x1f%s", "--numstat")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
