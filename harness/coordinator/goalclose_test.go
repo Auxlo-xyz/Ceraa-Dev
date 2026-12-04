@@ -155,17 +155,17 @@ func TestClosingAGoalAsCompletedNudgesTheModelToRecordFindings(t *testing.T) {
 }
 
 // The script request is the one part of the nudge that depends on run length:
-// at the threshold the note stays findings-only, past it the note asks for the
-// process to be saved and its guidance documented in the notes path.
+// below the threshold the note stays findings-only, at or past it the note asks
+// for the process to be saved and its guidance documented in the notes path.
 func TestGoalCloseNudgeAsksForAScriptOnlyAfterALongRun(t *testing.T) {
-	short := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting)
+	short := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting-1)
 	if strings.Contains(short, "one-tap") {
-		t.Errorf("at the threshold the note already asks for a script: %q", short)
+		t.Errorf("below the threshold the note already asks for a script: %q", short)
 	}
-	long := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting+1)
+	long := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting)
 	for _, want := range []string{
 		"one-tap", "plug-and-play", "multiple code changes",
-		"save future sessions time", "document the guidance in the notes path", "26 turns",
+		"save future sessions time", "document the guidance in the notes path", "15 turns",
 	} {
 		if !strings.Contains(long, want) {
 			t.Errorf("the long-run note is missing %q: %q", want, long)
