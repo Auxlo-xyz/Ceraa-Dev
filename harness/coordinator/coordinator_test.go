@@ -1041,7 +1041,11 @@ func TestTheSystemPromptStaysSmall(t *testing.T) {
 	// session used three times in one task. That is a trade, so the number it was
 	// raised to is written down here rather than just moved.
 	//
-	const budget = 7400
+	// Raised from 7400 for the research tool's guidance: one line that says when
+	// a question is worth parallel cited research and how to split its angles,
+	// which retires the multi-turn serial websearch loop the tool exists to
+	// replace. Same trade, same record.
+	const budget = 7700
 	if len(raw) > budget {
 		t.Errorf("prompt/system.txt is %d bytes, over the %d budget; cut something before adding",
 			len(raw), budget)
