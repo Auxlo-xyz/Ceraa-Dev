@@ -469,4 +469,14 @@ func Attach(registry *tool.Registry, factory *Factory) {
 	if wired.WallClock == 0 {
 		wired.WallClock = factory.WallClock
 	}
+	// The research tool fans out through the same factory: its children are
+	// ordinary subagents, so one wiring point serves both.
+	if research, ok := registry.Get("research"); ok {
+		if rt, ok := research.(*tool.ResearchTool); ok {
+			rt.Factory = factory
+			if rt.WallClock == 0 {
+				rt.WallClock = factory.WallClock
+			}
+		}
+	}
 }
