@@ -2946,6 +2946,19 @@
         });
         return Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 5);
       }, [sessions]);
+
+      // The decode rate across every session: output tokens over the wall time
+      // their timed runs took. Summed before dividing, so a long run weighs more
+      // than a short one instead of every session counting equally.
+      const activityTps = useMemo(() => {
+        let output = 0, seconds = 0, runs = 0;
+        sessions.forEach((s) => {
+          output += s.tpsOutput || 0;
+          seconds += s.tpsSeconds || 0;
+          runs += s.tpsRuns || 0;
+        });
+        return { output, seconds, runs, rate: seconds > 0 ? output / seconds : 0 };
+      }, [sessions]);
       const [renamingSessionId, setRenamingSessionId] = useState(null);
       const [renameValue, setRenameValue] = useState("");
       const [sessionInspectorTab, setSessionInspectorTab] = useState("todos");
@@ -3229,12 +3242,28 @@ contextLimit: p.context_limit || 0,
           inputTok: x.input_tokens || 0, outputTok: x.output_tokens || 0,
           cacheReadTok: x.cache_read_tokens || 0, cacheWriteTok: x.cache_write_tokens || 0,
           spend: x.spend_usd || 0, pricingUsable: !x.has_estimate,
+          tps: x.tps || 0, tpsOutput: x.tps_output || 0, tpsSeconds: x.tps_seconds || 0, tpsRuns: x.tps_runs || 0,
           kind: x.kind || "", parentId: x.parent_id || "", models: x.models || {}
         };
       }
 
       function fmtInt(n) {
         return (n || 0).toLocaleString("en-US");
+      }
+
+      // One decimal is all a rate can honestly claim: the seconds behind it
+      // come from run timestamps, not from a timer around each request.
+      function fmtRate(n) {
+        return (n || 0).toFixed(1);
+      }
+
+      function fmtDuration(seconds) {
+        const s = Math.round(seconds || 0);
+        if (s < 60) return s + "s";
+        const m = Math.floor(s / 60);
+        const rest = s % 60;
+        if (m < 60) return m + "m " + rest + "s";
+        return Math.floor(m / 60) + "h " + (m % 60) + "m";
       }
 
       // Eighteen Monday-aligned week columns of seven cells, keyed by local
@@ -5981,6 +6010,38 @@ contextLimit: p.context_limit || 0,
                     <div className="split-dot" style={{ background: "rgba(127, 127, 127, 0.6)" }} />
                     <span className="t-body">Subagents</span>
                     <span className="t-mono split-count">{fmtInt(activitySplit.sub)}</span>
+                  </div>
+                </div>
+                </div>
+
+                <div className="sec-head">
+                  <h2 className="t-sec">Throughput</h2>
+                </div>
+
+                <div className="card">
+                <div className="hero-band flush">
+                  <div>
+                    <div className="t-hero tnum">
+                      {fmtRate(activityTps.rate)}
+                      <span className="hero-unit">TOKENS/S</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t-body">decoded across timed runs</div>
+                  </div>
+                </div>
+                <div style={{ padding: "0 16px 14px" }}>
+                  <div className="split-row">
+                    <span className="t-body">Output tokens</span>
+                    <span className="t-mono split-count">{fmtInt(activityTps.output)}</span>
+                  </div>
+                  <div className="split-row">
+                    <span className="t-body">Decode time</span>
+                    <span className="t-mono split-count">{fmtDuration(activityTps.seconds)}</span>
+                  </div>
+                  <div className="split-row">
+                    <span className="t-body">Timed runs</span>
+                    <span className="t-mono split-count">{fmtInt(activityTps.runs)}</span>
                   </div>
                 </div>
                 </div>
