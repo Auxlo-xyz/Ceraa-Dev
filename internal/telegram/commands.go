@@ -309,6 +309,10 @@ func statusReport(chatID int64) (string, error) {
 	// quietly presenting our own count as the provider's.
 	inputNote := ""
 	measuredRuns := 0
+	// tp is the kept runs' decode rate: output tokens over the wall time they
+	// took. Declared here so the report can say it even when the session block
+	// below is the only place it can be measured.
+	tp := throughput{}
 	if sess, err := store.Load(currentSessionID(chatID)); err == nil {
 		messages = len(sess.Messages)
 		sessionTitle = sess.DisplayTitle()
@@ -344,6 +348,7 @@ func statusReport(chatID int64) (string, error) {
 				cacheRead = fmt.Sprintf("%d%%", int(last.Usage.CacheReadRatioFor(last.UsageTrust)*100))
 			}
 		}
+		tp = measureThroughput(sess.Runs)
 	}
 	// The base config is not what is serving this session: a provider activated
 	// from the menu lives in a profile, so reading cfg.LLM here reported an empty
@@ -390,10 +395,15 @@ func statusReport(chatID int64) (string, error) {
 	if sess, err := store.Load(currentSessionID(chatID)); err == nil {
 		pending = pendingDecisionCount(store, sess.ID)
 	}
-	report := fmt.Sprintf("📊 Status\n~%s / %s tokens (%d%%) estimated\n%s uncached input / %s output / %s reasoning reported\nCache read: %s%s\nSession: %s\nPending decisions: %d\nProject: `%s`\nMessages: %d\nProvider: %s\nModel: `%s`\nEndpoint: %s\nAgent: %s",
+	throughputLine := ""
+	if tp.Runs > 0 {
+		throughputLine = fmt.Sprintf("\nThroughput: %s (%s output tokens over %s, %d timed runs)",
+			humanRate(tp), groupDigits(tp.Output), humanSeconds(tp.Seconds), tp.Runs)
+	}
+	report := fmt.Sprintf("📊 Status\n~%s / %s tokens (%d%%) estimated\n%s uncached input / %s output / %s reasoning reported\nCache read: %s%s%s\nSession: %s\nPending decisions: %d\nProject: `%s`\nMessages: %d\nProvider: %s\nModel: `%s`\nEndpoint: %s\nAgent: %s",
 		groupDigits(tokens), groupDigits(contextLimit), percent,
 		groupDigits(usageInput), groupDigits(usageOutput), groupDigits(usageReasoning),
-		cacheRead, inputNote, sessionTitle, pending, defaultState.project(chatID), messages, activeProvider, model,
+		cacheRead, inputNote, throughputLine, sessionTitle, pending, defaultState.project(chatID), messages, activeProvider, model,
 		endpoint, agent)
 	// The tool-output cap is the one cost control that can be tuned, so it is
 	// reported with the figure that chooses it: what a lower cap would have saved.
