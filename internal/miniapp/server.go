@@ -471,26 +471,32 @@ func (s *Server) StartTunnel() (string, error) {
 	if s.listener == nil {
 		return "", errors.New("the Mini App surface is not listening")
 	}
-	var tunnel *Tunnel
-	var err error
-	if tunnelBackend() == "tunnl" {
-		tunnel, err = startTunnl(s.base, "http://"+s.Address())
-	} else if tunnelBackend() == "localhost.run" {
-		tunnel, err = startLocalhostRun(s.base, "http://"+s.Address())
-	} else {
-		// Resolved here rather than inside startTunnel, so that the reason a
-		// client is missing reaches the caller that has somewhere to put it, and
-		// so that a copy fetched for this request is logged by something that
-		// knows it was this request that fetched it.
-		command, provisioning := resolveTunnelClient()
+	address := "http://" + s.Address()
+	backend := tunnelBackend()
+	command := ""
+	if backend != "tunnl" && backend != "localhost.run" {
+		// Resolved once rather than per attempt, so that a copy fetched for
+		// this request is logged by something that knows it was this request
+		// that fetched it.
+		var provisioning string
+		command, provisioning = resolveTunnelClient()
 		if command == "" {
 			return "", errors.New(provisioning)
 		}
 		if provisioning != "" {
 			note("Mini App tunnel client: " + provisioning)
 		}
-		tunnel, err = startTunnel(s.base, command, "http://"+s.Address())
 	}
+	start := func() (*Tunnel, error) {
+		switch backend {
+		case "tunnl":
+			return startTunnl(s.base, address)
+		case "localhost.run":
+			return startLocalhostRun(s.base, address)
+		}
+		return startTunnel(s.base, command, address)
+	}
+	tunnel, err := retryTunnel(s.base, start)
 	if err != nil {
 		return "", err
 	}

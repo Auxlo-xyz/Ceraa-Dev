@@ -11,10 +11,11 @@ import (
 // purgeNotice is how long the purge path waits for a fresh hostname before
 // giving up and reporting the failure.
 //
-// Long enough for the announcement to arrive on a connection that has to be
-// built from scratch, short enough that a wedged tunnel is reported rather than
-// left to be discovered by tapping a button that was just made worse.
-const purgeNotice = 20 * time.Second
+// It outlasts the tunnel client's own retry budget plus one handshake, so the
+// retries are never cut short by the caller's patience, and short enough that a
+// wedged tunnel is reported rather than left to be discovered by tapping a
+// button that was just made worse.
+const purgeNotice = miniapp.TunnelStartWindow + 5*time.Second
 
 // handlePurge retires the current tunnel and opens a new one.
 //
@@ -84,22 +85,25 @@ func handlePurge(token string, chatID int64, start func() (*miniapp.Server, erro
 	// The wait is bounded here rather than left to the caller's goroutine, so
 	// the chat is always told one way or the other. A silent purge is the thing
 	// this command exists to replace.
-	result := make(chan string, 1)
+	type purgeResult struct {
+		address string
+		err     error
+	}
+	result := make(chan purgeResult, 1)
 	go func() {
 		address, startErr := server.StartTunnel()
 		if startErr != nil {
-			result <- ""
 			logger.Warn("Mini App tunnel unavailable after purge: " + startErr.Error())
-			return
 		}
-		result <- address
+		result <- purgeResult{address: address, err: startErr}
 	}()
 	select {
-	case address := <-result:
-		if address == "" {
-			send(token, chatID, "No public address. The tunnel client could not start - see the log.")
+	case got := <-result:
+		if got.err != nil {
+			send(token, chatID, "No public address. The tunnel client could not start: "+got.err.Error())
 			return
 		}
+		address := got.address
 		publishMiniAppAddress(token, chatID, address)
 		// The inline button, which is the part that survives a stale menu
 		// button. Sent as its own message so it is the thing a thumb lands on.
