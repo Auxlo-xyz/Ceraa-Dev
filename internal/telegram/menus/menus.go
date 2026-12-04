@@ -946,6 +946,21 @@ func sessionMenu(active string, page int) map[string]any {
 	return map[string]any{"inline_keyboard": rows}
 }
 
+// tgCallbackLimit is Telegram's cap on callback_data, in bytes. A button over
+// the cap makes the whole message fail with BUTTON_DATA_INVALID, and the send
+// error is swallowed, so the menu would silently never appear. Every button is
+// measured before it is emitted.
+const tgCallbackLimit = 64
+
+func callbackDataFits(data string) bool { return len(data) <= tgCallbackLimit }
+
+// tooLongRow is the visible placeholder for entries that cannot be addressed
+// within the callback_data cap: the user sees that something was hidden
+// instead of the menu silently dropping it.
+func tooLongRow(hidden int) []map[string]string {
+	return []map[string]string{{"text": fmt.Sprintf("⚠ %d hidden: path too long", hidden), "callback_data": "noop"}}
+}
+
 func fileBrowserMenu(path string) map[string]any {
 	if strings.TrimSpace(path) == "" {
 		return simpleMenu("Files", "Choose a project before browsing files")
@@ -955,18 +970,29 @@ func fileBrowserMenu(path string) map[string]any {
 		return simpleMenu("Files", "Cannot read "+path)
 	}
 	rows := [][]map[string]string{}
+	hidden := 0
 	for i, entry := range entries {
 		if i >= 10 {
 			break
 		}
-		name := entry.Name()
+		label := entry.Name()
 		if entry.IsDir() {
-			name += "/"
+			label += "/"
 		}
-		rows = append(rows, []map[string]string{{"text": name, "callback_data": "browse:" + filepath.Join(path, entry.Name())}})
+		data := "browse:" + filepath.Join(path, entry.Name())
+		if !callbackDataFits(data) {
+			hidden++
+			continue
+		}
+		rows = append(rows, []map[string]string{{"text": label, "callback_data": data}})
 	}
 	if path != "." {
-		rows = append(rows, []map[string]string{{"text": "Up", "callback_data": "browse:" + filepath.Dir(path)}})
+		if data := "browse:" + filepath.Dir(path); callbackDataFits(data) {
+			rows = append(rows, []map[string]string{{"text": "Up", "callback_data": data}})
+		}
+	}
+	if hidden > 0 {
+		rows = append(rows, tooLongRow(hidden))
 	}
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
@@ -983,17 +1009,34 @@ func projectMenu(roots ...string) map[string]any {
 	rows := [][]map[string]string{}
 	entries, _ := os.ReadDir(root)
 	shown := 0
+	hidden := 0
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || shown >= 8 {
 			continue
 		}
-		rows = append(rows, []map[string]string{{"text": entry.Name(), "callback_data": "project:" + filepath.Join(root, entry.Name())}})
+		data := "project:" + filepath.Join(root, entry.Name())
+		if !callbackDataFits(data) {
+			hidden++
+			continue
+		}
+		rows = append(rows, []map[string]string{{"text": entry.Name(), "callback_data": data}})
 		shown++
 	}
-	if len(rows) == 0 {
+	rootData := "project:" + root
+	if !callbackDataFits(rootData) {
+		hidden++
+		rootData = ""
+	}
+	if len(rows) == 0 && hidden == 0 {
 		return simpleMenu("Projects", "Workspace root: "+root)
 	}
-	rows = append(rows, []map[string]string{{"text": "Workspace root", "callback_data": "project:" + root}, {"text": "✕ Close", "callback_data": "close"}})
+	if rootData != "" {
+		rows = append(rows, []map[string]string{{"text": "Workspace root", "callback_data": rootData}})
+	}
+	if hidden > 0 {
+		rows = append(rows, tooLongRow(hidden))
+	}
+	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 

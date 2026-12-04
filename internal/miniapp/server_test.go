@@ -251,13 +251,19 @@ func TestAnExpiredPayloadIsRefused(t *testing.T) {
 }
 
 // TestAcceptsInitDataFromTheQueryString covers the page load, which is a
-// navigation and cannot carry a header the page has not loaded yet.
+// navigation and cannot carry a header the page has not loaded yet. The query
+// form is honoured only there: an API route must present Authorization, since
+// a URL is a 24-hour bearer credential that leaks through history and logs.
 func TestAcceptsInitDataFromTheQueryString(t *testing.T) {
 	server, _, _ := newFixture(t, testUser)
 	initData := initDataFor(t, testToken, testUser, 0)
-	target := "/api/sessions?initData=" + url.QueryEscape(initData)
+	target := "/?initData=" + url.QueryEscape(initData)
 	if got := do(t, server.Handler(), http.MethodGet, target, ""); got.Code != http.StatusOK {
 		t.Fatalf("query-string init data = %d, want 200: %s", got.Code, got.Body.String())
+	}
+	api := "/api/sessions?initData=" + url.QueryEscape(initData)
+	if got := do(t, server.Handler(), http.MethodGet, api, ""); got.Code != http.StatusUnauthorized {
+		t.Fatalf("query-string init data on an API route = %d, want 401", got.Code)
 	}
 }
 
