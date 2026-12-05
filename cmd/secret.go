@@ -18,12 +18,16 @@ import (
 	"ceraa/internal/config"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
+	"ceraa/internal/undo"
 )
 
 var secretCmd = &cobra.Command{
-	Use:   "secret",
-	Short: "Store secrets in the encrypted store and migrate them out of config.json",
+	Use:     "secret",
+	Aliases: []string{"sec"},
+	Short:   "Store secrets in the encrypted store and migrate them out of config.json",
 }
+
+var secretPutOutput outputFlags
 
 var secretPutCmd = &cobra.Command{
 	Use:   "put <name>",
@@ -49,11 +53,13 @@ var secretPutCmd = &cobra.Command{
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("refusing to store an empty secret")
 		}
+		if _, err := undo.Take(paths.DataDir(), "secret put "+name, filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
+			return err
+		}
 		if err := secret.Set(name, value); err != nil {
 			return fmt.Errorf("store secret: %w", err)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "stored %s (reference: %s)\n", name, config.SecretRef(name))
-		return nil
+		return emitResult(cmd, &secretPutOutput, fmt.Sprintf("stored %s (reference: %s)", name, config.SecretRef(name)), secretListRow{Name: name, Reference: config.SecretRef(name)})
 	},
 }
 
@@ -101,6 +107,9 @@ var secretListCmd = &cobra.Command{
 	},
 }
 
+var secretDeleteMutation mutationFlags
+var secretDeleteOutput outputFlags
+
 var secretDeleteCmd = &cobra.Command{
 	Use:   "delete <name>",
 	Short: "Delete a stored secret",
@@ -113,13 +122,26 @@ var secretDeleteCmd = &cobra.Command{
 		if name == "" {
 			return fmt.Errorf("secret name is required")
 		}
+		if err := secretDeleteMutation.confirm(cmd, fmt.Sprintf("delete secret %q", name)); err != nil {
+			return err
+		}
+		if secretDeleteMutation.dryRun {
+			fmt.Fprintf(cmd.OutOrStdout(), "would delete %s\n", name)
+			return nil
+		}
+		if _, err := undo.Take(paths.DataDir(), "secret delete "+name, filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
+			return err
+		}
 		if err := secret.Delete(name); err != nil {
 			return fmt.Errorf("delete secret: %w", err)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "deleted %s\n", name)
-		return nil
+		return emitResult(cmd, &secretDeleteOutput, "deleted "+name, struct {
+			Deleted string `json:"deleted"`
+		}{name})
 	},
 }
+
+var secretMigrateMutation mutationFlags
 
 var secretMigrateCmd = &cobra.Command{
 	Use:   "migrate",
@@ -166,6 +188,20 @@ var secretMigrateCmd = &cobra.Command{
 			return nil
 		}
 
+		if err := secretMigrateMutation.confirm(cmd, "move plaintext secrets into the encrypted store"); err != nil {
+			return err
+		}
+		if secretMigrateMutation.dryRun {
+			for _, item := range moved {
+				fmt.Fprintf(cmd.OutOrStdout(), "would move %s -> %s\n", item.name, config.SecretRef(item.name))
+			}
+			return nil
+		}
+
+		configPath := filepath.Join(paths.DataDir(), "config.json")
+		if _, err := undo.Take(paths.DataDir(), "secret migrate", configPath, filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
+			return err
+		}
 		for _, item := range moved {
 			if err := secret.Set(item.name, item.value); err != nil {
 				return fmt.Errorf("store %s: %w", item.name, err)
@@ -174,7 +210,6 @@ var secretMigrateCmd = &cobra.Command{
 
 		// Back up the old file before the fields are rewritten, so the
 		// plaintext survives the migration on disk exactly once more.
-		configPath := filepath.Join(paths.DataDir(), "config.json")
 		raw, err := os.ReadFile(configPath)
 		if err != nil {
 			return fmt.Errorf("read %s for backup: %w", configPath, err)
@@ -208,4 +243,9 @@ func init() {
 	secretCmd.AddCommand(secretListCmd)
 	secretCmd.AddCommand(secretMigrateCmd)
 	secretCmd.AddCommand(secretDeleteCmd)
+	addOutputFlags(secretListCmd, &secretListOutput)
+	addOutputFlags(secretPutCmd, &secretPutOutput)
+	addOutputFlags(secretDeleteCmd, &secretDeleteOutput)
+	secretDeleteMutation.add(secretDeleteCmd)
+	secretMigrateMutation.add(secretMigrateCmd)
 }

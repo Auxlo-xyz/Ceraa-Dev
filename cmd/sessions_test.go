@@ -177,7 +177,7 @@ func TestSessionExportImportRoundTrip(t *testing.T) {
 
 	bundle := filepath.Join(t.TempDir(), "alpha.session.tar.gz")
 	var out bytes.Buffer
-	if err := runSessionExport(&out, &out, "alpha", bundle, true); err != nil {
+	if err := runSessionExport(&out, &out, "alpha", bundle, true, outputFlags{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(bundle); err != nil {
@@ -192,7 +192,7 @@ func TestSessionExportImportRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := runSessionImport(&out, bundle, false); err != nil {
+	if err := runSessionImport(&out, bundle, false, outputFlags{}); err != nil {
 		t.Fatal(err)
 	}
 	if !store.Exists("alpha") {

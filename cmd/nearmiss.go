@@ -107,17 +107,24 @@ func min3(a, b, c int) int {
 // actually registered.
 var knownSubcommands []string
 
-// recordSubcommand notes a name for the near-miss check.
-//
-// help and completion are excluded: they are cobra's own, and treating `ceraa hep`
-// as a typo of `help` would be more annoying than helpful for a word that is
-// almost certainly a prompt.
+// recordSubcommand notes a name for the near-miss check. Cobra's own help
+// and completion are recorded too: `ceraa hep` is a typo of help far more
+// often than it is a prompt, and treating it as a prompt spent a real
+// inference call on a one-word slip.
 func recordSubcommand(command *cobra.Command) {
-	switch command.Name() {
-	case "help", "completion":
-		return
+	recordSubcommandName(command.Name())
+}
+
+// recordSubcommandName appends a name once. registerSubcommands can run
+// more than once in a process (tests), and duplicates would only grow the
+// list the distance check scans.
+func recordSubcommandName(name string) {
+	for _, existing := range knownSubcommands {
+		if existing == name {
+			return
+		}
 	}
-	knownSubcommands = append(knownSubcommands, command.Name())
+	knownSubcommands = append(knownSubcommands, name)
 }
 
 // subcommandNames returns the recorded names.
