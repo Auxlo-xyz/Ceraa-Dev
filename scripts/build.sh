@@ -122,5 +122,5 @@ done
 # page now means rebuilding, which is the honest cost of a page that matches the
 # binary serving it.
 mkdir -p bin/miniapp
-cp -f internal/miniapp/assets/index.html bin/miniapp/index.html
+gzip -dc internal/miniapp/assets/index.html.gz > bin/miniapp/index.html
 cp -f internal/miniapp/assets/mascot.svg bin/miniapp/mascot.svg
