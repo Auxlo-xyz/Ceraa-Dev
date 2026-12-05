@@ -38,4 +38,4 @@ const (
 // announces its own release as an update, while any later tag still sorts
 // above it. It sat at 1.0.1-dev long after v1.4.2 shipped, which made the
 // dashboard and the Telegram status line understate the running code.
-var Version = "1.4.2+dev"
+var Version = "1.4.3+dev"
