@@ -110,6 +110,32 @@
       letter-spacing: -0.015em;
       color: var(--ink);
     }
+    /* In light mode the aurora's blue band is fixed to the top of the
+       viewport, so a section heading's place on screen says which color it
+       sits on: dark blue at the top, washing to white further down. A view
+       timeline maps exactly that position to the heading's color, so it
+       turns white while it is in the blue and back to ink on the white part,
+       in both scroll directions, with no listener and no per-frame script.
+       Only the ink flips: the type, size and spacing are untouched, and dark
+       mode keeps its single ink. Browsers without scroll-driven animations
+       simply keep the ink. */
+    @supports (animation-timeline: view()) {
+      html:not(.dark) .sec-head .t-sec {
+        animation: ink-over-aurora steps(1, end) both;
+        animation-timeline: view();
+        /* The flip sits just below the first section head of each board, at
+           ~43% of the viewport height (measured at 390x844: Status 355px,
+           Chat session 324px, Workspace Root 291px, Configured Profiles
+           295px). Above it the aurora is still blue enough that ink
+           disappears; below it the page has washed to white. A step, not a
+           fade, so a heading is never parked half-gray. */
+        animation-range: cover 55% cover 56%;
+      }
+    }
+    @keyframes ink-over-aurora {
+      from { color: var(--ink); }
+      to   { color: #FFFFFF; }
+    }
     .t-row {
       font-family: var(--sf);
       font-size: 15px;
