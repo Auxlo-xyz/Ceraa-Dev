@@ -20,8 +20,21 @@ import (
 	"ceraa/internal/procfile"
 	"ceraa/internal/telegram"
 
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
+
+// stdinIsTerminal is a variable so a test can claim a terminal without one.
+var stdinIsTerminal = func() bool {
+	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
+}
+
+// wantsChat reports whether a bare invocation should open the interactive
+// session: no arguments and a terminal on stdin, so a script or a CI step can
+// never be dropped into a REPL waiting on input.
+func wantsChat(args []string) bool {
+	return len(args) == 0 && stdinIsTerminal()
+}
 
 var root = &cobra.Command{
 	Use:   "ceraa [prompt]",
@@ -33,6 +46,12 @@ var root = &cobra.Command{
 	Args: cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
+			// A bare `ceraa` in a terminal opens the interactive session. With
+			// piped or redirected stdin the help text stays, so a script can
+			// never start a REPL that waits on input.
+			if wantsChat(args) {
+				return runChat("")
+			}
 			return cmd.Help()
 		}
 		// A near miss of a real subcommand is a typo, not a prompt. Without this,
