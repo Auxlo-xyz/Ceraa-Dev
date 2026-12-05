@@ -994,6 +994,13 @@ func fileBrowserMenu(path string) map[string]any {
 	if hidden > 0 {
 		rows = append(rows, tooLongRow(hidden))
 	}
+	if len(rows) == 0 {
+		// An empty folder (or one whose entries and parent all exceed the
+		// callback-data limit) used to render as a bare Close button, a dead end
+		// indistinguishable from a broken button. Offer the project picker: it is
+		// the screen that can change what this browser shows.
+		rows = append(rows, []map[string]string{{"text": "Projects", "callback_data": "menu:project"}})
+	}
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
