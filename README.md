@@ -20,6 +20,8 @@ ceraa doctor    # configuration, provider, Telegram, workspace, storage
 ceraa start     # run the Telegram bridge
 ```
 
+On Windows, run everything inside WSL2: no native build exists yet. See `docs/windows.md`.
+
 Or build from source. You need Go 1.27, a C compiler with `CGO_ENABLED=1` (the storage layer is a cgo dlopen of `libfaze_cdylib.so`), and a glibc-based Linux: the binary and the library are both glibc-dynamic and no musl/Alpine build ships yet. `libfaze_cdylib.so` must sit beside the binary; `CERAA_FAZE_SO` overrides the path. On a memory-limited box, follow the low-memory build recipe in `AGENTS.md` before linking: a plain link can die at the 3 GB linker ceiling.
 
 ```bash
