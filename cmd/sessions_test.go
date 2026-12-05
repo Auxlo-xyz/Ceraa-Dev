@@ -55,7 +55,7 @@ func TestRunSessionsListsRunsReadOnly(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := runSessions(&out, ""); err != nil {
+	if err := runSessions(&out, "", outputFlags{}); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()
@@ -98,7 +98,7 @@ func TestRunSessionsKeepsEachSessionOnLabeledLines(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := runSessions(&out, "multiline"); err != nil {
+	if err := runSessions(&out, "multiline", outputFlags{}); err != nil {
 		t.Fatal(err)
 	}
 	want := "Session: multiline\nStatus: idle\nTitle: First line second line\nRuns: none\n"
@@ -110,7 +110,7 @@ func TestRunSessionsKeepsEachSessionOnLabeledLines(t *testing.T) {
 func TestRunSessionsRejectsPathLikeSessionID(t *testing.T) {
 	for _, id := range []string{"../alpha", "alpha/beta", ".", ".."} {
 		var out bytes.Buffer
-		if err := runSessions(&out, id); err == nil {
+		if err := runSessions(&out, id, outputFlags{}); err == nil {
 			t.Errorf("runSessions(%q) succeeded", id)
 		}
 	}
@@ -134,7 +134,7 @@ func TestRunSessionsCanInspectOneSession(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if err := runSessions(&out, "beta"); err != nil {
+	if err := runSessions(&out, "beta", outputFlags{}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), "alpha") || !strings.Contains(out.String(), "beta") {
@@ -203,5 +203,56 @@ func TestSessionExportImportRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "alpha") {
 		t.Errorf("import output = %q", out.String())
+	}
+}
+
+// The read commands' machine-friendly views: --json is decodable and --quiet
+// is one id per line. Both are additions; the text output is covered above.
+func TestRunSessionsJSONAndQuiet(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.SessionFile = dir
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := sessionstore.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"alpha", "beta"} {
+		if err := store.Save(&sessionstore.Session{ID: id, Messages: []sessionstore.Message{}, Operations: []sessionstore.Operation{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var jsonOut bytes.Buffer
+	if err := runSessions(&jsonOut, "", outputFlags{json: true}); err != nil {
+		t.Fatal(err)
+	}
+	var rows []sessionRow
+	if err := json.Unmarshal(jsonOut.Bytes(), &rows); err != nil {
+		t.Fatalf("--json output does not decode: %v\n%s", err, jsonOut.String())
+	}
+	// The package's config cache can carry entries from earlier tests, so
+	// this asserts presence, not a count.
+	seenJSON := map[string]bool{}
+	for _, r := range rows {
+		seenJSON[r.ID] = true
+	}
+	if !seenJSON["alpha"] || !seenJSON["beta"] {
+		t.Fatalf("--json rows = %+v", rows)
+	}
+
+	var quietOut bytes.Buffer
+	if err := runSessions(&quietOut, "", outputFlags{quiet: true}); err != nil {
+		t.Fatal(err)
+	}
+	seenQuiet := map[string]bool{}
+	for _, id := range strings.Fields(quietOut.String()) {
+		seenQuiet[id] = true
+	}
+	if !seenQuiet["alpha"] || !seenQuiet["beta"] {
+		t.Fatalf("--quiet output = %q", quietOut.String())
 	}
 }
