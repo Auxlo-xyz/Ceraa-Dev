@@ -180,7 +180,7 @@ if [ "$os/$arch" = "linux/amd64" ]; then
   solib=libfaze_cdylib.so
   if curl -fsSL -o "$tmp/$solib" "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-$VERSION/dist/$solib"; then
     if curl -fsSL -o "$tmp/$solib.sum" "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-$VERSION/dist/SHA256SUMS"; then
-      sowant="$(awk -v f="$solib" '$2==f{print $1}' "$tmp/$solib.sum")"
+      sowant="$(awk -v f="$solib" '{n=$2; sub(/^\.\//,"",n)} n==f{print $1}' "$tmp/$solib.sum")"
       sogot="$(sha256sum "$tmp/$solib" | awk '{print $1}')"
       if [ "$sowant" = "$sogot" ] && [ -n "$sowant" ]; then
         if mv "$tmp/$solib" "$INSTALL_DIR/$solib"; then
@@ -242,7 +242,7 @@ companion() { # name repo note
     info "skipping $name: could not download its SHA256SUMS"
     return 0
   }
-  cwant="$(awk -v f="$cas" '$2==f{print $1}' "$tmp/$cas.sum")"
+  cwant="$(awk -v f="$cas" '{n=$2; sub(/^\.\//,"",n)} n==f{print $1}' "$tmp/$cas.sum")"
   cgot="$(sha256sum "$tmp/$cas" | awk '{print $1}')"
   if [ "$cwant" != "$cgot" ]; then
     info "skipping $name: checksum mismatch, do not trust the download"

@@ -228,3 +228,43 @@ func TestEnsureLibraryRefusesANonElfFallback(t *testing.T) {
 		t.Errorf("a file landed beside the binary anyway: %v", err)
 	}
 }
+
+// The newest release wins regardless of the order GitLab returns them in,
+// and tags that are not plain major.minor.patch are ignored rather than
+// sorting above a real release.
+func TestNewestTagPicksTheHighestRealRelease(t *testing.T) {
+	cases := []struct {
+		tags []string
+		want string
+	}{
+		{[]string{"v0.1.2", "v0.2.0", "v0.1.10"}, "v0.2.0"},
+		{[]string{"v0.2.0", "v0.10.0", "v0.9.9"}, "v0.10.0"},
+		{[]string{"v0.3.0-rc1", "v0.2.1"}, "v0.2.1"},
+		{[]string{"nightly", "v1.0.0"}, "v1.0.0"},
+		{[]string{"v1"}, ""},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		if got := newestTag(c.tags); got != c.want {
+			t.Errorf("newestTag(%v) = %q, want %q", c.tags, got, c.want)
+		}
+	}
+}
+
+// Proves the companion path resolves the newest release and installs it,
+// rather than only compiling. Gated: it hits the network and runs the
+// downloaded binary.
+func TestLiveProvisionOcellus(t *testing.T) {
+	if os.Getenv("CERAA_LIVE_PROVISION") != "1" {
+		t.Skip("set CERAA_LIVE_PROVISION=1; fetches the real release")
+	}
+	t.Setenv("CERAA_HOME", t.TempDir())
+	t.Setenv("PATH", "/nonexistent-for-this-test")
+	companionStates["ocellus"] = &companionState{}
+	defer delete(companionStates, "ocellus")
+	ok, note := ensureCompanion(companions[0])
+	if !ok {
+		t.Fatal("provisioning failed: " + note)
+	}
+	t.Log("ocellus: " + note)
+}
