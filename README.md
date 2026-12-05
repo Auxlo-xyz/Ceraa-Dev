@@ -72,6 +72,7 @@ binary.
 ```bash
 CGO_ENABLED=1 go build -o bin/ceraa .
 ./bin/ceraa setup
+./bin/ceraa quickstart        # the next step for this install
 ./bin/ceraa doctor
 ./bin/ceraa start
 ./bin/ceraa version
@@ -80,6 +81,8 @@ CGO_ENABLED=1 go build -o bin/ceraa .
 ```
 
 (When installed from a release, `bin/ceraa` above is just `ceraa`.)
+
+Short aliases exist for the common commands (`ceraa c` for chat, `ceraa s` for sessions, `ceraa cfg` for config, and so on). `ceraa undo` restores `config.json` and the secret store to their state before the last change, and `ceraa undo --list` shows what is available. Colour follows the terminal and can be forced with `--color=always|never` or disabled with `--no-color`.
 
 Shell completion is generated for bash, zsh, fish, and PowerShell:
 

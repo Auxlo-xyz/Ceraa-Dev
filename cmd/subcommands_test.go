@@ -95,14 +95,9 @@ func TestTranspositionCostsOneEdit(t *testing.T) {
 func TestKnownSubcommandsAreRecorded(t *testing.T) {
 	registerSubcommands()
 	recorded := subcommandNames()
-	for _, want := range []string{"version", "start", "stop", "setup", "doctor", "config", "config-init"} {
+	for _, want := range []string{"version", "start", "stop", "setup", "doctor", "config", "config-init", "help", "completion"} {
 		if !slices.Contains(recorded, want) {
 			t.Errorf("%q is not recorded for the near-miss guard: %v", want, recorded)
-		}
-	}
-	for _, unwanted := range []string{"help", "completion"} {
-		if slices.Contains(recorded, unwanted) {
-			t.Errorf("%q should be excluded from the near-miss guard: %v", unwanted, recorded)
 		}
 	}
 }
@@ -357,5 +352,24 @@ func TestNestedSubcommandTypoSuggests(t *testing.T) {
 	err := mcpCmd.Args(mcpCmd, []string{"lst"})
 	if err == nil || !strings.Contains(err.Error(), `did you mean "list"`) {
 		t.Fatalf("mcp Args(lst) = %v", err)
+	}
+}
+
+// Aliases resolve to their command, and `ceraa hep` is treated as a help
+// typo rather than sent to the model as a prompt.
+func TestAliasesResolveAndHelpIsSuggested(t *testing.T) {
+	registerSubcommands()
+	for alias, path := range map[string]string{
+		"c": "ceraa chat", "a": "ceraa ask", "s": "ceraa sessions",
+		"sec": "ceraa secret", "m": "ceraa mcp", "cfg": "ceraa config",
+		"r": "ceraa report", "rc": "ceraa recon", "upgrade": "ceraa update",
+	} {
+		cmd, _, err := root.Find([]string{alias})
+		if err != nil || cmd.CommandPath() != path {
+			t.Errorf("alias %q resolved to %q (%v), want %q", alias, cmd.CommandPath(), err, path)
+		}
+	}
+	if suggestion, ok := nearMiss("hep", subcommandNames()); !ok || suggestion != "help" {
+		t.Errorf("nearMiss(hep) = %q, %v; want help", suggestion, ok)
 	}
 }

@@ -59,6 +59,10 @@ var root = &cobra.Command{
 			return runChat("")
 		}
 		if len(args) == 0 {
+			if !configExists() {
+				printWelcome(cmd.OutOrStdout())
+				return nil
+			}
 			return cmd.Help()
 		}
 		// A near miss of a real subcommand is a typo, not a prompt. Without this,
@@ -167,16 +171,25 @@ var doctorCmd = &cobra.Command{
 	},
 }
 
+var docsMutation mutationFlags
+var docsOutput outputFlags
+
 var docsCmd = &cobra.Command{
-	Use:   "docs",
-	Short: "Install bundled feature guidance",
+	Use:     "docs",
+	Aliases: []string{"doc"},
+	Short:   "Install bundled feature guidance",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path := featuredocs.DefaultDir()
+		if docsMutation.dryRun {
+			fmt.Fprintf(cmd.OutOrStdout(), "would install feature guides in %s\n", path)
+			return nil
+		}
 		if err := featuredocs.Install(path); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Feature guides installed in %s\n", path)
-		return nil
+		return emitResult(cmd, &docsOutput, "Feature guides installed in "+path, struct {
+			Installed string `json:"installed"`
+		}{path})
 	},
 }
 
@@ -231,10 +244,10 @@ func runStop() error {
 		fmt.Println("Ceraa exited before the signal landed.")
 	case procfile.StoppedCleanly:
 		procfile.Remove(path)
-		fmt.Printf("Ceraa stopped (pid %d, SIGTERM).\n", rec.PID)
+		successf(os.Stdout, "Ceraa stopped (pid %d, SIGTERM).", rec.PID)
 	case procfile.StoppedKilled:
 		procfile.Remove(path)
-		fmt.Printf("Ceraa did not exit within %s; killed (pid %d).\n", stopGrace, rec.PID)
+		warnf(os.Stdout, "Ceraa did not exit within %s; killed (pid %d).", stopGrace, rec.PID)
 	}
 	return termErr
 }
@@ -294,7 +307,7 @@ func runRestart() error {
 	if matches, matchErr := procfile.Matches(rec); matchErr != nil || !matches {
 		return fmt.Errorf("pid file changed hands during restart; check what holds it before starting anything")
 	}
-	fmt.Printf("Ceraa restarted (pid %d).\n", rec.PID)
+	successf(os.Stdout, "Ceraa restarted (pid %d).", rec.PID)
 	return nil
 }
 
@@ -329,8 +342,9 @@ type configRow struct {
 var configOutput outputFlags
 
 var configCmd = &cobra.Command{
-	Use:   "config",
-	Short: "Show resolved configuration",
+	Use:     "config",
+	Aliases: []string{"cfg"},
+	Short:   "Show resolved configuration",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.Load()
 		if err != nil {
@@ -476,6 +490,8 @@ func registerSubcommands() {
 	subcommandsRegistered = true
 	useWrappedHelp(root)
 	root.SetFlagErrorFunc(suggestFlag)
+	root.PersistentFlags().BoolVar(&noColorFlag, "no-color", false, "disable colour output")
+	root.PersistentFlags().StringVar(&colorFlag, "color", "auto", "colour output: auto, always, never")
 	root.Flags().BoolVar(&tuiFlag, "tui", false, "open the interactive terminal session")
 	attach := func(command *cobra.Command) {
 		root.AddCommand(command)
@@ -490,6 +506,8 @@ func registerSubcommands() {
 	attach(setupCmd)
 	attach(doctorCmd)
 	attach(docsCmd)
+	docsMutation.addDryRun(docsCmd)
+	addOutputFlags(docsCmd, &docsOutput)
 	addOutputFlags(configCmd, &configOutput)
 	attach(configCmd)
 	attach(configInitCmd)
@@ -499,19 +517,25 @@ func registerSubcommands() {
 	attach(mcpCmd)
 	attach(memigrateCmd)
 	attach(secretCmd)
+	attach(undoCmd)
+	attach(quickstartCmd)
 	attach(ReportCommand())
 	applySubcommandSuggestions(root)
 	applyExamples(root)
-	// Register completion explicitly rather than leaving it to Execute:
-	// then it is part of the command tree everywhere (help, tests, and
-	// the examples map) instead of appearing only in a real run.
+	// Register help and completion explicitly rather than leaving them to
+	// Execute: then they are part of the command tree everywhere (help,
+	// tests, the examples map, and the near-miss list) instead of
+	// appearing only in a real run.
+	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
+	recordSubcommandName("help")
+	recordSubcommandName("completion")
 }
 
 func Execute() {
 	registerSubcommands()
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, formatError(err))
+		fmt.Fprintln(os.Stderr, colorizeError(os.Stderr, formatError(err)))
 		os.Exit(exitCodeFor(err))
 	}
 }

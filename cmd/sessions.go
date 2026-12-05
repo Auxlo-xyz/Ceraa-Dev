@@ -22,9 +22,10 @@ import (
 var sessionsOutput outputFlags
 
 var sessionsCmd = &cobra.Command{
-	Use:   "sessions [session-id]",
-	Short: "Inspect saved sessions and runs without changing them",
-	Args:  cobra.MaximumNArgs(1),
+	Use:     "sessions [session-id]",
+	Aliases: []string{"s"},
+	Short:   "Inspect saved sessions and runs without changing them",
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var sessionID string
 		if len(args) == 1 {
@@ -212,6 +213,8 @@ func singleLine(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
+var sessionsExportOutput outputFlags
+
 var sessionsExportCmd = &cobra.Command{
 	Use:   "export <session-id>",
 	Short: "Export a session and the files it touched as a bundle",
@@ -219,9 +222,12 @@ var sessionsExportCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out, _ := cmd.Flags().GetString("out")
 		noFiles, _ := cmd.Flags().GetBool("no-files")
-		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], out, !noFiles)
+		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], out, !noFiles, sessionsExportOutput)
 	},
 }
+
+var sessionsImportMutation mutationFlags
+var sessionsImportOutput outputFlags
 
 var sessionsImportCmd = &cobra.Command{
 	Use:   "import <bundle>",
@@ -229,7 +235,16 @@ var sessionsImportCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		force, _ := cmd.Flags().GetBool("force")
-		return runSessionImport(cmd.OutOrStdout(), args[0], force)
+		if force {
+			if err := sessionsImportMutation.confirm(cmd, fmt.Sprintf("overwrite existing sessions, sidecars and files from %s", args[0])); err != nil {
+				return err
+			}
+		}
+		if sessionsImportMutation.dryRun {
+			fmt.Fprintf(cmd.OutOrStdout(), "would import %s (force=%v)\n", args[0], force)
+			return nil
+		}
+		return runSessionImport(cmd.OutOrStdout(), args[0], force, sessionsImportOutput)
 	},
 }
 
@@ -239,6 +254,9 @@ func init() {
 	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <session-id>.session.tar.gz, - for stdout)")
 	sessionsExportCmd.Flags().Bool("no-files", false, "leave the associated file contents out of the bundle")
 	sessionsImportCmd.Flags().Bool("force", false, "overwrite sessions, sidecars and files that already exist")
+	sessionsImportMutation.add(sessionsImportCmd)
+	addOutputFlags(sessionsExportCmd, &sessionsExportOutput)
+	addOutputFlags(sessionsImportCmd, &sessionsImportOutput)
 }
 
 func openSessionsStore() (*config.Config, *sessionstore.Store, error) {
@@ -262,7 +280,7 @@ func sessionBundleRoots(cfg *config.Config) []sessionbundle.Root {
 	}
 }
 
-func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bool) error {
+func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bool, o outputFlags) error {
 	if filepath.Base(id) != id || id == "." || id == ".." {
 		return fmt.Errorf("invalid session id %q", id)
 	}
@@ -278,11 +296,16 @@ func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bo
 	}
 	opts := sessionbundle.Options{WithFiles: withFiles, Roots: sessionBundleRoots(cfg)}
 	if outPath == "-" {
+		if o.json {
+			return fmt.Errorf("cannot print JSON while the bundle goes to stdout; use --out a file")
+		}
 		manifest, err := sessionbundle.Export(store, id, stdout, opts)
 		if err != nil {
 			return err
 		}
-		printBundleSummary(stderr, manifest, "stdout")
+		if !o.quiet {
+			printBundleSummary(stderr, manifest, "stdout")
+		}
 		return nil
 	}
 	file, err := os.Create(outPath)
@@ -298,8 +321,34 @@ func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bo
 	if closeErr != nil {
 		return closeErr
 	}
-	printBundleSummary(stdout, manifest, outPath)
+	if o.json {
+		return writeJSON(stdout, summarizeBundle(manifest, outPath))
+	}
+	if !o.quiet {
+		printBundleSummary(stdout, manifest, outPath)
+	}
 	return nil
+}
+
+// sessionExportSummary is the machine-readable form of printBundleSummary.
+type sessionExportSummary struct {
+	Session         string `json:"session"`
+	Bundle          string `json:"bundle"`
+	FilesReferenced int    `json:"files_referenced"`
+	FilesIncluded   int    `json:"files_included"`
+	Bytes           int64  `json:"bytes"`
+	Sidecars        int    `json:"sidecars"`
+}
+
+func summarizeBundle(manifest *sessionbundle.Manifest, destination string) sessionExportSummary {
+	summary := sessionExportSummary{Session: manifest.Session, Bundle: destination, FilesReferenced: len(manifest.Files), Sidecars: len(manifest.Sidecars)}
+	for _, file := range manifest.Files {
+		if file.Included {
+			summary.FilesIncluded++
+			summary.Bytes += file.Size
+		}
+	}
+	return summary
 }
 
 func printBundleSummary(out io.Writer, manifest *sessionbundle.Manifest, destination string) {
@@ -314,7 +363,7 @@ func printBundleSummary(out io.Writer, manifest *sessionbundle.Manifest, destina
 	fmt.Fprintf(out, "Exported session %s to %s\nFiles: %d referenced, %d included (%d bytes)\nSidecars: %d\n", manifest.Session, destination, referenced, included, bytes, len(manifest.Sidecars))
 }
 
-func runSessionImport(out io.Writer, bundlePath string, force bool) error {
+func runSessionImport(out io.Writer, bundlePath string, force bool, o outputFlags) error {
 	cfg, store, err := openSessionsStore()
 	if err != nil {
 		return err
@@ -337,6 +386,16 @@ func runSessionImport(out io.Writer, bundlePath string, force bool) error {
 	})
 	if err != nil {
 		return err
+	}
+	if o.json {
+		return writeJSON(out, struct {
+			Sessions      []string `json:"sessions"`
+			FilesRestored []string `json:"files_restored,omitempty"`
+			FilesSkipped  []string `json:"files_skipped,omitempty"`
+		}{result.Sessions, result.FilesRestored, result.FilesSkipped})
+	}
+	if o.quiet {
+		return nil
 	}
 	fmt.Fprintf(out, "Imported %d session(s): %s\n", len(result.Sessions), strings.Join(result.Sessions, ", "))
 	if len(result.FilesRestored) > 0 {

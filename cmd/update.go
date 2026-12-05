@@ -26,8 +26,9 @@ var (
 // release is to remember that one happened and re-run install.sh by hand. For a
 // bridge that runs unattended that means it never moves at all.
 var updateCmd = &cobra.Command{
-	Use:   "update",
-	Short: "Update Ceraa to a newer release",
+	Use:     "update",
+	Aliases: []string{"upgrade"},
+	Short:   "Update Ceraa to a newer release",
 	Long: `Update replaces the running binary with a published release.
 
 The download is checked against the release's own SHA256SUMS, and the new file

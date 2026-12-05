@@ -43,8 +43,9 @@ type reconOptions struct {
 var reconFlags reconOptions
 
 var reconCmd = &cobra.Command{
-	Use:   "recon",
-	Short: "Manage the recon engagement: target, scope, budgets, user agent",
+	Use:     "recon",
+	Aliases: []string{"rc"},
+	Short:   "Manage the recon engagement: target, scope, budgets, user agent",
 	Long: "The engagement is the authorization layer under the probe and the secret scanner.\n" +
 		"It names what may be probed, what must never be probed, how fast, how many times,\n" +
 		"and which user agent every request carries. The model cannot change any of it.",
@@ -74,10 +75,19 @@ var reconStatusCmd = &cobra.Command{
 	},
 }
 
+var reconStopMutation mutationFlags
+
 var reconStopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Clear the active engagement",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := reconStopMutation.confirm(cmd, "clear the active recon engagement"); err != nil {
+			return err
+		}
+		if reconStopMutation.dryRun {
+			fmt.Fprintln(cmd.OutOrStdout(), "would clear the active engagement")
+			return nil
+		}
 		return runReconStop(cmd.OutOrStdout())
 	},
 }
@@ -208,4 +218,5 @@ func init() {
 	reconEngageCmd.Flags().BoolVar(&reconFlags.AllowDestructive, "allow-destructive", false, "authorize PUT, PATCH and DELETE")
 	reconEngageCmd.Flags().StringArrayVar(&reconFlags.AllowPrivate, "allow-private", nil, "private range the engagement may reach: host, address or CIDR (repeatable)")
 	reconCmd.AddCommand(reconEngageCmd, reconStatusCmd, reconStopCmd)
+	reconStopMutation.add(reconStopCmd)
 }

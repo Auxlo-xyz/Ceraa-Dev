@@ -17,8 +17,9 @@ import (
 )
 
 var mcpCmd = &cobra.Command{
-	Use:   "mcp",
-	Short: "manage third-party mcps",
+	Use:     "mcp",
+	Aliases: []string{"m"},
+	Short:   "manage third-party mcps",
 	Long: `Third-party mcps are declared in mcps.yaml in ceraa's data dir
 (name, command, args, optional sha256 pin and env). An mcp is code on this
 box, so its first spawn waits for an explicit approval: read what you are
@@ -38,6 +39,8 @@ sandbox is the gate, and this CLI only mirrors the lane for the operator.
   ceraa mcp remove <name>`,
 }
 
+var mcpApproveOutput outputFlags
+
 var mcpApproveCmd = &cobra.Command{
 	Use:   "approve <name>",
 	Short: "approve an mcp, recording its binary's sha256",
@@ -47,9 +50,10 @@ var mcpApproveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("approved %s (sha256 %s...)\n", args[0], digest[:12])
-		fmt.Println("the running ceraa picks this up on its next registry build; restart it if it is idle")
-		return nil
+		return emitResult(cmd, &mcpApproveOutput, fmt.Sprintf("approved %s (sha256 %s...)\nthe running ceraa picks this up on its next registry build; restart it if it is idle", args[0], digest[:12]), struct {
+			Name   string `json:"name"`
+			SHA256 string `json:"sha256"`
+		}{args[0], digest})
 	},
 }
 
@@ -92,6 +96,9 @@ var mcpListCmd = &cobra.Command{
 	},
 }
 
+var mcpInstallMutation mutationFlags
+var mcpInstallOutput outputFlags
+
 var mcpInstallCmd = &cobra.Command{
 	Use:   "install <source>",
 	Short: "install a discovered mcp server through the auto lane",
@@ -101,27 +108,48 @@ var mcpInstallCmd = &cobra.Command{
 		version, _ := cmd.Flags().GetString("version")
 		transport, _ := cmd.Flags().GetString("transport")
 		auth, _ := cmd.Flags().GetString("auth")
+		if mcpInstallMutation.dryRun {
+			fmt.Fprintf(cmd.OutOrStdout(), "would install %s", args[0])
+			if name != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), " as %s", name)
+			}
+			fmt.Fprintln(cmd.OutOrStdout())
+			return nil
+		}
 		out, err := tool.McpInstall(args[0], name, version, transport, auth)
 		if err != nil {
 			return err
 		}
-		fmt.Println(out)
-		fmt.Println("the running ceraa picks the auto manifest up on its next registry build; restart it if it is idle")
-		return nil
+		return emitResult(cmd, &mcpInstallOutput, out+"\nthe running ceraa picks the auto manifest up on its next registry build; restart it if it is idle", struct {
+			Source string `json:"source"`
+			Name   string `json:"name,omitempty"`
+			Result string `json:"result"`
+		}{args[0], name, out})
 	},
 }
+
+var mcpRemoveMutation mutationFlags
+var mcpRemoveOutput outputFlags
 
 var mcpRemoveCmd = &cobra.Command{
 	Use:   "remove <name>",
 	Short: "remove an auto-lane install (manifest entry and directory)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := mcpRemoveMutation.confirm(cmd, fmt.Sprintf("remove mcp %q", args[0])); err != nil {
+			return err
+		}
+		if mcpRemoveMutation.dryRun {
+			fmt.Fprintf(cmd.OutOrStdout(), "would remove %s\n", args[0])
+			return nil
+		}
 		out, err := tool.McpRemove(args[0])
 		if err != nil {
 			return err
 		}
-		fmt.Println(out)
-		return nil
+		return emitResult(cmd, &mcpRemoveOutput, out, struct {
+			Removed string `json:"removed"`
+		}{args[0]})
 	},
 }
 
@@ -129,7 +157,12 @@ func init() {
 	mcpCmd.AddCommand(mcpApproveCmd)
 	mcpCmd.AddCommand(mcpListCmd)
 	addOutputFlags(mcpListCmd, &mcpListOutput)
+	addOutputFlags(mcpApproveCmd, &mcpApproveOutput)
+	addOutputFlags(mcpInstallCmd, &mcpInstallOutput)
+	addOutputFlags(mcpRemoveCmd, &mcpRemoveOutput)
 	mcpCmd.AddCommand(mcpInstallCmd)
+	mcpInstallMutation.addDryRun(mcpInstallCmd)
+	mcpRemoveMutation.add(mcpRemoveCmd)
 	mcpCmd.AddCommand(mcpRemoveCmd)
 	mcpInstallCmd.Flags().String("name", "", "mcp name; derived from the source when omitted")
 	mcpInstallCmd.Flags().String("version", "", "version pin where the source form takes one")
