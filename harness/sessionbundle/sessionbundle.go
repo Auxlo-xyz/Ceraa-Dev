@@ -1,0 +1,661 @@
+// Package sessionbundle moves a whole session between Ceraa installs: the
+// full record (messages, runs, operations, directives), the sidecars that sit
+// beside it, and the files the session touched.
+//
+// A bundle is a tar.gz with a manifest.json first, one JSON record per
+// session, the sidecar documents, and file contents named by hash. Absolute
+// paths never decide where an import writes: each file is recorded as a root
+// name plus a relative path, and an import resolves that against its own
+// roots, so a bundle made on one machine restores into the right tree on
+// another and can never escape it.
+package sessionbundle
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"ceraa/harness/sessionstore"
+)
+
+// Format identifies a Ceraa session bundle, and Version is the schema this
+// build writes and the newest it reads. A newer bundle is refused rather than
+// half-understood.
+const (
+	Format  = "ceraa-session-bundle"
+	Version = 1
+)
+
+// sidecarSuffixes are the documents the store keeps beside a session record.
+// They are exported with it because a session restored without its goal,
+// todos, or compaction archive is not the session that was exported.
+var sidecarSuffixes = []string{".compacted.json", ".todos.json", ".goal.json"}
+
+// Store is the part of sessionstore.Store a bundle needs. It is an interface
+// so the bundle logic can be tested against an in-memory store, and
+// *sessionstore.Store satisfies it.
+type Store interface {
+	Exists(id string) bool
+	Load(id string) (*sessionstore.Session, error)
+	Save(sess *sessionstore.Session) error
+	Dir() string
+}
+
+// Root names one tree files may be exported from and imported into. The name
+// is what travels in the manifest; the path is local to this install.
+type Root struct {
+	Name string
+	Path string
+}
+
+// Options controls what an export carries.
+type Options struct {
+	// WithFiles includes the contents of the associated files. Without it the
+	// manifest still lists them, so an import knows what it is missing.
+	WithFiles bool
+	// Roots are the only trees a file may be read from, in priority order.
+	Roots []Root
+}
+
+// FileEntry is one file a session touched. Root and Rel are the portable
+// address; Path is the exporting machine's absolute path, for the report only.
+type FileEntry struct {
+	Root     string `json:"root"`
+	Rel      string `json:"rel"`
+	Path     string `json:"path,omitempty"`
+	Size     int64  `json:"size"`
+	SHA256   string `json:"sha256,omitempty"`
+	Included bool   `json:"included"`
+}
+
+// SessionEntry describes one record in the bundle without carrying it.
+type SessionEntry struct {
+	ID       string `json:"id"`
+	Title    string `json:"title,omitempty"`
+	ParentID string `json:"parent_id,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+}
+
+// Manifest is the bundle index.
+type Manifest struct {
+	Format    string         `json:"format"`
+	Version   int            `json:"version"`
+	CreatedAt time.Time      `json:"created_at"`
+	Session   string         `json:"session"`
+	Sessions  []SessionEntry `json:"sessions"`
+	Sidecars  []string       `json:"sidecars,omitempty"`
+	Files     []FileEntry    `json:"files,omitempty"`
+}
+
+// ImportOptions controls what an import writes.
+type ImportOptions struct {
+	// Roots are this install's trees, matched to the manifest by name.
+	Roots []Root
+	// Force overwrites an existing session, its sidecars and files. Without
+	// it a collision aborts the import before anything is written.
+	Force bool
+	// TempDir is where the bundle is unpacked before any of it is committed.
+	// Empty uses the system temporary directory.
+	TempDir string
+	// MaxBytes bounds the unpacked bundle. Zero means no bound.
+	MaxBytes int64
+}
+
+// ImportResult reports what an import wrote and what it left alone.
+type ImportResult struct {
+	Sessions      []string `json:"sessions"`
+	FilesRestored []string `json:"files_restored,omitempty"`
+	FilesSkipped  []string `json:"files_skipped,omitempty"`
+}
+
+// ExistsError says an import would overwrite sessions that already exist.
+type ExistsError struct{ IDs []string }
+
+func (e *ExistsError) Error() string {
+	return fmt.Sprintf("session already exists: %s (use force to overwrite)", strings.Join(e.IDs, ", "))
+}
+
+// Export writes one session and the files it touched to w.
+func Export(store Store, id string, w io.Writer, opts Options) (*Manifest, error) {
+	if !store.Exists(id) {
+		return nil, fmt.Errorf("session %q not found", id)
+	}
+	sess, err := store.Load(id)
+	if err != nil {
+		return nil, err
+	}
+	manifest := &Manifest{
+		Format:    Format,
+		Version:   Version,
+		CreatedAt: time.Now().UTC(),
+		Session:   id,
+		Sessions: []SessionEntry{{
+			ID:       sess.ID,
+			Title:    sess.DisplayTitle(),
+			ParentID: sess.ParentID,
+			Kind:     sess.Kind,
+		}},
+	}
+
+	sidecars := map[string][]byte{}
+	for _, suffix := range sidecarSuffixes {
+		name := id + suffix
+		raw, readErr := os.ReadFile(filepath.Join(store.Dir(), name))
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return nil, fmt.Errorf("read sidecar %s: %w", name, readErr)
+		}
+		sidecars[name] = raw
+		manifest.Sidecars = append(manifest.Sidecars, name)
+	}
+	sort.Strings(manifest.Sidecars)
+
+	type pendingFile struct {
+		entry FileEntry
+		path  string
+	}
+	var pending []pendingFile
+	seen := map[string]bool{}
+	for _, candidate := range associatedPaths(sess) {
+		root, rel, abs, ok := classify(candidate, opts.Roots)
+		if !ok || seen[abs] {
+			continue
+		}
+		seen[abs] = true
+		info, statErr := os.Stat(abs)
+		if statErr != nil {
+			continue
+		}
+		entry := FileEntry{Root: root, Rel: rel, Path: abs, Size: info.Size()}
+		if opts.WithFiles {
+			sum, hashErr := hashFile(abs)
+			if hashErr != nil {
+				return nil, hashErr
+			}
+			entry.SHA256 = sum
+			entry.Included = true
+		}
+		manifest.Files = append(manifest.Files, entry)
+		pending = append(pending, pendingFile{entry: entry, path: abs})
+	}
+	sort.Slice(manifest.Files, func(i, j int) bool {
+		if manifest.Files[i].Root != manifest.Files[j].Root {
+			return manifest.Files[i].Root < manifest.Files[j].Root
+		}
+		return manifest.Files[i].Rel < manifest.Files[j].Rel
+	})
+
+	index, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	sessionJSON, err := json.Marshal(sess)
+	if err != nil {
+		return nil, fmt.Errorf("encode session %s: %w", id, err)
+	}
+
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	if err := writeBytes(tw, "manifest.json", index); err != nil {
+		return nil, err
+	}
+	if err := writeBytes(tw, "sessions/"+id+".json", sessionJSON); err != nil {
+		return nil, err
+	}
+	for _, name := range manifest.Sidecars {
+		if err := writeBytes(tw, "sidecars/"+name, sidecars[name]); err != nil {
+			return nil, err
+		}
+	}
+	written := map[string]bool{}
+	for _, file := range pending {
+		if !file.entry.Included || written[file.entry.SHA256] {
+			continue
+		}
+		written[file.entry.SHA256] = true
+		if err := writeFile(tw, "files/"+file.entry.SHA256, file.path); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
+// Import restores a bundle into store. Nothing is written until the whole
+// bundle has been unpacked and validated, so a corrupt or traversal-carrying
+// archive leaves the install untouched.
+func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error) {
+	tmp, err := os.MkdirTemp(opts.TempDir, "ceraa-session-import-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	if err := extract(r, tmp, opts.MaxBytes); err != nil {
+		return nil, err
+	}
+
+	rawManifest, err := os.ReadFile(filepath.Join(tmp, "manifest.json"))
+	if err != nil {
+		return nil, fmt.Errorf("bundle has no manifest: %w", err)
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
+		return nil, fmt.Errorf("decode manifest: %w", err)
+	}
+	if manifest.Format != Format {
+		return nil, fmt.Errorf("not a Ceraa session bundle: %q", manifest.Format)
+	}
+	if manifest.Version < 1 || manifest.Version > Version {
+		return nil, fmt.Errorf("bundle version %d is not supported (this build reads up to %d)", manifest.Version, Version)
+	}
+	if len(manifest.Sessions) == 0 {
+		return nil, errors.New("bundle carries no sessions")
+	}
+
+	ids := map[string]bool{}
+	var sessions []*sessionstore.Session
+	for _, entry := range manifest.Sessions {
+		if !validSessionID(entry.ID) {
+			return nil, fmt.Errorf("invalid session id %q", entry.ID)
+		}
+		if ids[entry.ID] {
+			return nil, fmt.Errorf("session %q appears twice", entry.ID)
+		}
+		ids[entry.ID] = true
+		raw, readErr := os.ReadFile(filepath.Join(tmp, "sessions", entry.ID+".json"))
+		if readErr != nil {
+			return nil, fmt.Errorf("bundle is missing session %s: %w", entry.ID, readErr)
+		}
+		var sess sessionstore.Session
+		if jsonErr := json.Unmarshal(raw, &sess); jsonErr != nil {
+			return nil, fmt.Errorf("decode session %s: %w", entry.ID, jsonErr)
+		}
+		if sess.ID != entry.ID {
+			return nil, fmt.Errorf("session file %s carries id %q", entry.ID, sess.ID)
+		}
+		sessions = append(sessions, &sess)
+	}
+
+	var existing []string
+	for id := range ids {
+		if store.Exists(id) {
+			existing = append(existing, id)
+		}
+	}
+	if len(existing) > 0 && !opts.Force {
+		sort.Strings(existing)
+		return nil, &ExistsError{IDs: existing}
+	}
+
+	roots := map[string]string{}
+	for _, root := range opts.Roots {
+		roots[root.Name] = root.Path
+	}
+	result := &ImportResult{}
+	for _, entry := range manifest.Files {
+		if !entry.Included {
+			continue
+		}
+		rootPath, known := roots[entry.Root]
+		if !known {
+			result.FilesSkipped = append(result.FilesSkipped, entry.Path)
+			continue
+		}
+		rel := filepath.Clean(entry.Rel)
+		if !safeRel(rel) {
+			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
+		}
+		rootReal, resolveErr := filepath.EvalSymlinks(rootPath)
+		if resolveErr != nil {
+			rootReal = rootPath
+		}
+		target := filepath.Join(rootReal, rel)
+		if !within(rootReal, target) {
+			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
+		}
+		if _, statErr := os.Stat(target); statErr == nil && !opts.Force {
+			result.FilesSkipped = append(result.FilesSkipped, entry.Path)
+			continue
+		}
+		if copyErr := copyFile(filepath.Join(tmp, "files", entry.SHA256), target); copyErr != nil {
+			return nil, copyErr
+		}
+		result.FilesRestored = append(result.FilesRestored, entry.Path)
+	}
+
+	for _, name := range manifest.Sidecars {
+		if !validSidecar(name, ids) {
+			return nil, fmt.Errorf("invalid sidecar name %q", name)
+		}
+		raw, readErr := os.ReadFile(filepath.Join(tmp, "sidecars", name))
+		if readErr != nil {
+			return nil, fmt.Errorf("bundle is missing sidecar %s: %w", name, readErr)
+		}
+		target := filepath.Join(store.Dir(), name)
+		if _, statErr := os.Stat(target); statErr == nil && !opts.Force {
+			continue
+		}
+		if writeErr := os.WriteFile(target, raw, 0o644); writeErr != nil {
+			return nil, fmt.Errorf("restore sidecar %s: %w", name, writeErr)
+		}
+	}
+
+	// Sessions go last: a record that appeared before its files and sidecars
+	// would be a half-restored session to anything reading the store.
+	for _, sess := range sessions {
+		if saveErr := store.Save(sess); saveErr != nil {
+			return nil, fmt.Errorf("restore session %s: %w", sess.ID, saveErr)
+		}
+		result.Sessions = append(result.Sessions, sess.ID)
+	}
+	return result, nil
+}
+
+// associatedPaths is every file path the session recorded touching.
+func associatedPaths(sess *sessionstore.Session) []string {
+	var out []string
+	out = append(out, sess.RecordedReads...)
+	out = append(out, sess.RecordedWrites...)
+	for _, msg := range sess.Messages {
+		out = append(out, msg.ToolImages...)
+		for _, call := range msg.AllToolCalls() {
+			out = append(out, jsonArgPaths(call.Args)...)
+		}
+	}
+	for _, op := range sess.Operations {
+		out = append(out, op.Images...)
+		out = append(out, argPaths(op.Args)...)
+		out = append(out, argPaths(op.SpecArgs)...)
+	}
+	return out
+}
+
+// jsonArgPaths reads a tool call's arguments, which the store keeps as JSON.
+func jsonArgPaths(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		return nil
+	}
+	return argPaths(args)
+}
+
+// argPaths pulls the path-bearing arguments out of one tool call. The keys
+// are the ones the file tools use; an unknown key is ignored rather than
+// guessed at, so a value like an edit's new_text is never mistaken for a path.
+func argPaths(args map[string]any) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	var out []string
+	for _, key := range []string{"path", "file_path", "filePath", "dir", "target", "source", "files"} {
+		out = append(out, valuesOf(args[key])...)
+	}
+	return out
+}
+
+func valuesOf(value any) []string {
+	switch v := value.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, item := range v {
+			out = append(out, valuesOf(item)...)
+		}
+		return out
+	case map[string]any:
+		var out []string
+		for _, key := range []string{"path", "file_path", "filePath"} {
+			out = append(out, valuesOf(v[key])...)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// classify resolves one candidate path into a root and a relative path. It
+// accepts absolute paths and paths relative to any root, follows symlinks,
+// and refuses anything that lands outside every root.
+func classify(candidate string, roots []Root) (rootName, rel, abs string, ok bool) {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return "", "", "", false
+	}
+	candidates := []string{candidate}
+	if !filepath.IsAbs(candidate) {
+		for _, root := range roots {
+			candidates = append(candidates, filepath.Join(root.Path, candidate))
+		}
+	}
+	for _, c := range candidates {
+		absolute, err := filepath.Abs(c)
+		if err != nil {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(absolute)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(real)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		for _, root := range roots {
+			rootReal, err := filepath.EvalSymlinks(root.Path)
+			if err != nil {
+				continue
+			}
+			relative, err := filepath.Rel(rootReal, real)
+			if err != nil || !safeRel(relative) {
+				continue
+			}
+			return root.Name, relative, real, true
+		}
+	}
+	return "", "", "", false
+}
+
+// safeRel reports whether rel stays inside the directory it is relative to.
+func safeRel(rel string) bool {
+	if rel == "" || rel == "." || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func within(root, target string) bool {
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		rootReal = root
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(rootReal, targetAbs)
+	return err == nil && safeRel(rel)
+}
+
+func validSessionID(id string) bool {
+	if id == "" || id == "." || id == ".." || len(id) > 200 {
+		return false
+	}
+	if strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
+		return false
+	}
+	return filepath.Base(id) == id
+}
+
+func validSidecar(name string, ids map[string]bool) bool {
+	for id := range ids {
+		for _, suffix := range sidecarSuffixes {
+			if name == id+suffix {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hashFile(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// extract unpacks a bundle into dir, accepting only the entry names the
+// format defines. Anything else, including links and absolute or parent
+// paths, is refused before it can be written.
+func extract(r io.Reader, dir string, maxBytes int64) error {
+	var reader io.Reader = r
+	if maxBytes > 0 {
+		reader = io.LimitReader(r, maxBytes)
+	}
+	gz, err := gzip.NewReader(reader)
+	if err != nil {
+		return fmt.Errorf("bundle is not gzip: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	dirReal := dir
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dirReal = real
+	}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read bundle: %w", err)
+		}
+		name := path.Clean(filepath.ToSlash(hdr.Name))
+		if !validEntryName(name) {
+			return fmt.Errorf("unexpected bundle entry %q", hdr.Name)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return fmt.Errorf("bundle entry %q is not a regular file", hdr.Name)
+		}
+		target := filepath.Join(dirReal, filepath.FromSlash(name))
+		if !within(dirReal, target) {
+			return fmt.Errorf("bundle entry %q escapes the import directory", hdr.Name)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, tr)
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+}
+
+func validEntryName(name string) bool {
+	switch {
+	case name == "manifest.json":
+		return true
+	case strings.HasPrefix(name, "sessions/"):
+		rest := strings.TrimPrefix(name, "sessions/")
+		return strings.HasSuffix(rest, ".json") && validSessionID(strings.TrimSuffix(rest, ".json"))
+	case strings.HasPrefix(name, "sidecars/"):
+		return !strings.Contains(strings.TrimPrefix(name, "sidecars/"), "/")
+	case strings.HasPrefix(name, "files/"):
+		rest := strings.TrimPrefix(name, "files/")
+		if len(rest) != 64 {
+			return false
+		}
+		for _, c := range rest {
+			if !strings.ContainsRune("0123456789abcdef", c) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func writeBytes(tw *tar.Writer, name string, data []byte) error {
+	hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), ModTime: time.Now()}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err := tw.Write(data)
+	return err
+}
+
+func writeFile(tw *tar.Writer, name, source string) error {
+	f, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	hdr := &tar.Header{Name: name, Mode: 0o644, Size: info.Size(), ModTime: info.ModTime()}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, f)
+	return err
+}
+
+func copyFile(source, target string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}

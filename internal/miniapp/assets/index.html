@@ -1915,7 +1915,54 @@
           return null;
         }).catch(function () {});
       } catch (e) {}
-      return { initData: initData, call: call, relTime: relTime, fmtK: fmtK, fmtBytes: fmtBytes };
+      // A bundle is binary, so it cannot ride the JSON helper above: download
+      // streams the response to a file, upload posts the picked file as the
+      // whole body. Both carry the same Authorization header as every call.
+      function authHeaders() {
+        var headers = {};
+        var data = initData();
+        if (data) headers["Authorization"] = "tma " + data;
+        return headers;
+      }
+      function download(path, fallbackName) {
+        return fetch(path, { headers: authHeaders() }).then(function (res) {
+          if (!res.ok) {
+            return res.text().then(function (text) {
+              throw new Error(text || ("download failed " + res.status));
+            });
+          }
+          var disposition = res.headers.get("Content-Disposition") || "";
+          var match = /filename="?([^";]+)"?/.exec(disposition);
+          var name = match ? match[1] : fallbackName;
+          return res.blob().then(function (blob) {
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = name || "session.tar.gz";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+          });
+        });
+      }
+      function upload(path, file) {
+        var headers = authHeaders();
+        headers["Content-Type"] = "application/gzip";
+        return fetch(path, { method: "POST", headers: headers, body: file }).then(function (res) {
+          return res.text().then(function (text) {
+            var parsed = null;
+            try { parsed = text ? JSON.parse(text) : null; } catch (e) {}
+            if (!res.ok) {
+              var err = new Error(text || ("upload failed " + res.status));
+              err.status = res.status;
+              throw err;
+            }
+            return parsed;
+          });
+        });
+      }
+      return { initData: initData, call: call, download: download, upload: upload, relTime: relTime, fmtK: fmtK, fmtBytes: fmtBytes };
     })();
   </script>
   <script type="text/babel">
@@ -2962,6 +3009,35 @@
       const [renamingSessionId, setRenamingSessionId] = useState(null);
       const [renameValue, setRenameValue] = useState("");
       const [sessionInspectorTab, setSessionInspectorTab] = useState("todos");
+
+      // Session bundles: one busy slot, because an import writes the store and
+      // an export reads it; two at once would only make the UI lie about which
+      // one finished. The hidden input is what the import icon clicks.
+      const [bundleBusy, setBundleBusy] = useState(null);
+      const importBundleRef = useRef(null);
+      const exportSessionBundle = async (id) => {
+        if (bundleBusy) return;
+        setBundleBusy("export:" + id);
+        try {
+          await Api.download("/api/sessions/" + encodeURIComponent(id) + "/export", id + ".session.tar.gz");
+        } catch (err) {
+          setApiError("Export failed: " + (err.message || err));
+        }
+        setBundleBusy(null);
+      };
+      const importSessionBundle = async (file) => {
+        if (!file || bundleBusy) return;
+        setBundleBusy("import");
+        try {
+          const res = await Api.upload("/api/sessions/import", file);
+          await refreshStats();
+          setApiError(null);
+          if (res && res.sessions && res.sessions.length) setSelectedSessionId(res.sessions[0]);
+        } catch (err) {
+          setApiError("Import failed: " + (err.message || err));
+        }
+        setBundleBusy(null);
+      };
 
       // Chat session switcher: which session the telegram chat opens next.
       // Loaded with the board, reloaded after a switch, and POSTed from the
@@ -4555,6 +4631,31 @@ contextLimit: p.context_limit || 0,
 
                 <div className="sec-head">
                   <h2 className="t-sec">Sessions</h2>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Import session bundle"
+                    title="Import session bundle"
+                    disabled={!!bundleBusy}
+                    onClick={() => importBundleRef.current && importBundleRef.current.click()}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                  </button>
+                  <input
+                    ref={importBundleRef}
+                    type="file"
+                    accept=".gz,.tgz,application/gzip"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files && e.target.files[0];
+                      e.target.value = "";
+                      importSessionBundle(file);
+                    }}
+                  />
                 </div>
 
                 <div className="card-list">
@@ -4620,6 +4721,20 @@ contextLimit: p.context_limit || 0,
                         ) : null}
                         <div className="card-actions" style={{ justifyContent: "space-between", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
                           <div style={{ display: "flex", gap: 8 }}>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`Export ${sess.title}`}
+                              title="Export"
+                              disabled={!!bundleBusy}
+                              onClick={() => exportSessionBundle(sess.id)}
+                            >
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                <polyline points="7 10 12 15 17 10" />
+                                <line x1="12" y1="15" x2="12" y2="3" />
+                              </svg>
+                            </button>
                             <button
                               type="button"
                               className="icon-btn"
