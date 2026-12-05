@@ -4,7 +4,7 @@ func Main() map[string]any {
 	return map[string]any{
 		"keyboard": [][]map[string]string{
 			{{"text": "Mode"}, {"text": "Context"}},
-			{{"text": "Hub"}, {"text": "Thinking"}},
+			{{"text": "Hub"}, {"text": "Reasoning"}},
 		},
 		"resize_keyboard": true, "is_persistent": true,
 	}
