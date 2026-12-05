@@ -77,23 +77,18 @@ func TestVersionPrintsTheTerms(t *testing.T) {
 	}
 }
 
-// A bare `ceraa` opens the interactive session only when stdin is a terminal.
-// A script, a pipe or a CI step must keep getting the help text instead of a
-// REPL waiting on input that will never come.
-func TestBareRootStartsChatOnlyInATerminal(t *testing.T) {
-	old := stdinIsTerminal
-	t.Cleanup(func() { stdinIsTerminal = old })
-
-	stdinIsTerminal = func() bool { return true }
-	if !wantsChat(nil) {
-		t.Error("a bare invocation in a terminal did not ask for chat")
+// `--tui` opens the interactive session, and it takes no prompt: silently
+// dropping the words would lose them, so they are rejected instead. A bare
+// `ceraa` keeps printing help and never waits on input.
+func TestTUIISAFlagAndRejectsAPrompt(t *testing.T) {
+	registerSubcommands()
+	if root.Flags().Lookup("tui") == nil {
+		t.Fatal("root has no --tui flag")
 	}
-	if wantsChat([]string{"fix", "the", "build"}) {
-		t.Error("a prompt was routed into chat instead of the one-shot agent")
+	if err := tuiSessionArgs(nil); err != nil {
+		t.Errorf("--tui alone was rejected: %v", err)
 	}
-
-	stdinIsTerminal = func() bool { return false }
-	if wantsChat(nil) {
-		t.Error("a piped bare invocation asked for chat; it must print help")
+	if err := tuiSessionArgs([]string{"fix", "the", "build"}); err == nil {
+		t.Error("--tui with a prompt was accepted; the prompt would be lost")
 	}
 }

@@ -20,20 +20,21 @@ import (
 	"ceraa/internal/procfile"
 	"ceraa/internal/telegram"
 
-	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
-// stdinIsTerminal is a variable so a test can claim a terminal without one.
-var stdinIsTerminal = func() bool {
-	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
-}
+// tuiFlag is the root's --tui: open the interactive terminal session. It is a
+// flag rather than the bare command's default so `ceraa` keeps printing help
+// (and never waits on input) when something runs it without a human.
+var tuiFlag bool
 
-// wantsChat reports whether a bare invocation should open the interactive
-// session: no arguments and a terminal on stdin, so a script or a CI step can
-// never be dropped into a REPL waiting on input.
-func wantsChat(args []string) bool {
-	return len(args) == 0 && stdinIsTerminal()
+// tuiSessionArgs rejects a prompt next to --tui: the flag opens the
+// interactive session, and dropping the words silently would lose them.
+func tuiSessionArgs(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return fmt.Errorf("--tui opens the interactive session and takes no prompt (got %q); drop it, or run `ceraa chat`", strings.Join(args, " "))
 }
 
 var root = &cobra.Command{
@@ -45,13 +46,13 @@ var root = &cobra.Command{
 	// subcommand still wins, so `ceraa start` and `ceraa doctor` are unaffected.
 	Args: cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if len(args) == 0 {
-			// A bare `ceraa` in a terminal opens the interactive session. With
-			// piped or redirected stdin the help text stays, so a script can
-			// never start a REPL that waits on input.
-			if wantsChat(args) {
-				return runChat("")
+		if tuiFlag {
+			if err := tuiSessionArgs(args); err != nil {
+				return err
 			}
+			return runChat("")
+		}
+		if len(args) == 0 {
 			return cmd.Help()
 		}
 		// A near miss of a real subcommand is a typo, not a prompt. Without this,
@@ -414,6 +415,7 @@ func registerSubcommands() {
 	}
 	subcommandsRegistered = true
 	useWrappedHelp(root)
+	root.Flags().BoolVar(&tuiFlag, "tui", false, "open the interactive terminal session")
 	attach := func(command *cobra.Command) {
 		root.AddCommand(command)
 		useWrappedHelp(command)
