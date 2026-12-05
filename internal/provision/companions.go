@@ -25,54 +25,49 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Versions are pinned rather than "latest", for the same reason ripgrep is: a
-// tool that decides at runtime what to download is a tool that can be made to
-// download something else, and a provisioning step should not have that
-// property. The digests are the published SHA256SUMS of each dist branch,
-// pinned here so a swapped or truncated asset is caught before it is run.
+// The companion CLIs are not pinned to a version: their repos keep only the
+// newest dist branch, so a pinned URL 404s the day a new release lands (which
+// is exactly how ocellus-0.1.4 vanished). The release list is read at
+// provisioning time instead, and the asset is still verified against the
+// SHA256SUMS of the branch it came from, so a truncated or swapped download
+// is caught before it runs. install.sh resolves the same way.
 const (
-	ocellusVersion = "0.1.4"
-	anomisVersion  = "0.1.2"
-
 	companionBudget   = 90 * time.Second
 	maxCompanionBytes = 16 << 20
 )
 
 type companion struct {
 	name        string
-	version     string
 	repo        string // GitLab project base URL, public, no auth needed
-	asset       string // versioned asset name on the dist branch
-	wantSHA256  string
-	wantSize    int64
-	versionNeed string // substring a healthy binary prints under `version`
+	versionNeed string // prefix a healthy binary prints under `version`
 	library     bool   // a shared library healed beside the binary, not a CLI resolved on PATH
 	file        string // on-disk name when it differs from the reported name (empty: name)
+
+	// Library only. A release list says nothing about a shared object, so its
+	// dist branch, asset, digest and size stay pinned to the ceraa release
+	// whose binary was built against it.
+	version    string
+	asset      string
+	wantSHA256 string
+	wantSize   int64
 }
 
 var companions = []companion{
 	{
 		name:        "ocellus",
-		version:     ocellusVersion,
 		repo:        "https://gitlab.com/emperormk01/ocellus",
-		asset:       "ocellus-" + ocellusVersion + "-linux-amd64",
-		wantSHA256:  "4cec25a2c5d2ec3065aa3a6b77db92fce94d3193df8143862aee90f3f2ac6b74",
-		wantSize:    1034152,
-		versionNeed: "ocellus " + ocellusVersion,
+		versionNeed: "ocellus ",
 	},
 	{
 		name:        "anomis",
-		version:     anomisVersion,
 		repo:        "https://gitlab.com/emperormk01/anomis",
-		asset:       "anomis-" + anomisVersion + "-linux-amd64",
-		wantSHA256:  "06ff4079524b6ca42300f10d100133c024b01e8a5fea049765c1840c69c8437a",
-		wantSize:    9384096,
-		versionNeed: "anomis v" + anomisVersion,
+		versionNeed: "anomis v",
 	},
 	// The faze store lives in a Rust cdylib the binary dlopens at startup
 	// (internal/fazeffi). It is a library, not a CLI: none of the PATH
@@ -97,9 +92,12 @@ var companions = []companion{
 // on every call, so a companion that lands on disk mid-flight is found without
 // waiting for a restart.
 type companionState struct {
-	once sync.Once
-	ok   bool
-	note string
+	once        sync.Once
+	resolveOnce sync.Once
+	latest      string
+	resolveErr  error
+	ok          bool
+	note        string
 }
 
 var companionStates = map[string]*companionState{
@@ -280,8 +278,20 @@ func ensureCompanion(c companion) (bool, string) {
 	}
 	st := companionStates[c.name]
 	st.once.Do(func() {
-		url := c.repo + "/-/raw/dist-v" + c.version + "/" + c.asset
-		if err := downloadCompanion(url, local, c, 0o755); err != nil {
+		tag, err := st.latestTag(c.repo)
+		if err != nil {
+			st.note = fmt.Sprintf("could not resolve the latest %s release (%v)", c.name, err)
+			return
+		}
+		version := strings.TrimPrefix(tag, "v")
+		asset := c.name + "-" + version + "-linux-amd64"
+		base := c.repo + "/-/raw/dist-" + tag
+		digest, err := remoteDigest(base+"/SHA256SUMS", asset)
+		if err != nil {
+			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
+			return
+		}
+		if err := downloadCompanion(base+"/"+asset, local, digest, 0, 0o755); err != nil {
 			// Not fatal and not noisy: the model sees "command not found"
 			// and the startup log carries the reason. Ceraa itself starts.
 			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
@@ -293,7 +303,7 @@ func ensureCompanion(c companion) (bool, string) {
 			return
 		}
 		addToPath(dir)
-		st.note = "provisioned " + c.name + " " + c.version + " into " + dir
+		st.note = "provisioned " + c.name + " " + version + " into " + dir
 		st.ok = true
 	})
 	return st.ok, st.note
@@ -325,7 +335,7 @@ func ensureLibrary(c companion) (bool, string) {
 	st := companionStates[c.name]
 	st.once.Do(func() {
 		url := c.repo + "/-/raw/dist-v" + c.version + "/" + c.asset
-		err := downloadCompanion(url, path, c, 0o644)
+		err := downloadCompanion(url, path, c.wantSHA256, c.wantSize, 0o644)
 		if err != nil {
 			// The pinned URL is one file on one branch, and a missing branch
 			// is a boot-killing outage, not an inconvenience: the Dec 1 2026
@@ -467,10 +477,10 @@ func userBin(name string) (string, error) {
 	return filepath.Join(home, ".local", "bin", name), nil
 }
 
-// downloadCompanion fetches the pinned asset, enforces the digest and size
-// before anything is executed, and lands it with an atomic rename so a
-// half-written file can never be the one on the path.
-func downloadCompanion(url, target string, c companion, mode os.FileMode) error {
+// downloadCompanion fetches one asset, enforces the digest (and the size, when
+// one is known) before anything is executed, and lands it with an atomic
+// rename so a half-written file can never be the one on the path.
+func downloadCompanion(url, target, wantDigest string, wantSize int64, mode os.FileMode) error {
 	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -489,16 +499,116 @@ func downloadCompanion(url, target string, c companion, mode os.FileMode) error 
 	if err != nil {
 		return err
 	}
-	if int64(len(body)) != c.wantSize {
-		return fmt.Errorf("asset is %d bytes, want %d", len(body), c.wantSize)
+	if wantSize > 0 && int64(len(body)) != wantSize {
+		return fmt.Errorf("asset is %d bytes, want %d", len(body), wantSize)
 	}
 	sum := sha256.Sum256(body)
-	if got := hex.EncodeToString(sum[:]); got != c.wantSHA256 {
-		return fmt.Errorf("digest mismatch: got %s, want %s", got, c.wantSHA256)
+	if got := hex.EncodeToString(sum[:]); got != wantDigest {
+		return fmt.Errorf("digest mismatch: got %s, want %s", got, wantDigest)
 	}
 	tmp := target + ".download"
 	if err := os.WriteFile(tmp, body, mode); err != nil {
 		return err
 	}
 	return os.Rename(tmp, target)
+}
+
+// latestTag resolves a repo's newest release once per process: the daemon may
+// ask for the same companion from several paths, and a failed lookup must not
+// hit the network again on every call.
+func (st *companionState) latestTag(repo string) (string, error) {
+	st.resolveOnce.Do(func() {
+		st.latest, st.resolveErr = latestRelease(repo)
+	})
+	return st.latest, st.resolveErr
+}
+
+// latestRelease reads a companion repo's release list and returns the newest
+// tag, the same choice install.sh makes. Only the newest dist branch survives
+// on those repos, so the newest tag is the only URL that reliably exists.
+func latestRelease(repo string) (string, error) {
+	path := strings.TrimPrefix(repo, "https://gitlab.com/")
+	api := "https://gitlab.com/api/v4/projects/" + strings.ReplaceAll(path, "/", "%2F") + "/releases?per_page=100"
+	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("release list got HTTP %d", resp.StatusCode)
+	}
+	var releases []struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCompanionBytes)).Decode(&releases); err != nil {
+		return "", err
+	}
+	tags := make([]string, 0, len(releases))
+	for _, r := range releases {
+		tags = append(tags, r.TagName)
+	}
+	if tag := newestTag(tags); tag != "" {
+		return tag, nil
+	}
+	return "", fmt.Errorf("no release published")
+}
+
+// newestTag picks the highest major.minor.patch tag and ignores anything it
+// cannot read as one (a prerelease suffix, a date tag).
+func newestTag(tags []string) string {
+	best, bestKey := "", -1
+	for _, tag := range tags {
+		a := strings.SplitN(strings.TrimPrefix(tag, "v"), ".", 4)
+		if len(a) < 3 {
+			continue
+		}
+		major, e1 := strconv.Atoi(a[0])
+		minor, e2 := strconv.Atoi(a[1])
+		patch, e3 := strconv.Atoi(a[2])
+		if e1 != nil || e2 != nil || e3 != nil {
+			continue
+		}
+		if k := major*1000000 + minor*1000 + patch; k > bestKey {
+			best, bestKey = tag, k
+		}
+	}
+	return best
+}
+
+// remoteDigest reads a branch's SHA256SUMS and returns the digest listed for
+// asset, so a download is checked against the branch it actually came from.
+func remoteDigest(sumsURL, asset string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checksum list got HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(line)
+		// sha256sum writes the path it was given, and the companion repos
+		// sign their assets as "./name" - strip the prefix before comparing.
+		if len(fields) >= 2 && strings.TrimPrefix(fields[len(fields)-1], "./") == asset {
+			return fields[0], nil
+		}
+	}
+	return "", fmt.Errorf("no digest for %s in its SHA256SUMS", asset)
 }
