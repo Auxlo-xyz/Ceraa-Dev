@@ -21,15 +21,15 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"time"
 
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
+	"ceraa/internal/secret"
 )
 
 // SocketName is the file name of the session socket under the data dir.
-const SocketName = "session.sock"
+const SocketName = paths.SocketName
 
 // maxHeader and maxPayload bound what a frame may claim, so a garbage length
 // cannot drive a giant allocation. Real headers are tiny; a record payload is
@@ -40,7 +40,7 @@ const (
 )
 
 func socketPath() (string, error) {
-	return filepath.Join(paths.DataDir(), SocketName), nil
+	return paths.SocketPath(), nil
 }
 
 // sockRequest is one operation over the session socket. On save the record
@@ -160,6 +160,24 @@ func answerSock(req *sockRequest, data []byte, st storage) (sockResponse, []byte
 			return sockResponse{Error: err.Error()}, nil
 		}
 		return sockResponse{OK: true, IDs: ids}, nil
+	case "secret-snapshot":
+		// Encrypted entries only: the caller holds the same key file and
+		// decrypts locally, so the daemon never hands out plaintext.
+		raw, err := secret.Snapshot()
+		if err != nil {
+			return sockResponse{Error: err.Error()}, nil
+		}
+		return sockResponse{OK: true}, raw
+	case "secret-put":
+		if err := secret.PutEntry(req.Name, data); err != nil {
+			return sockResponse{Error: err.Error()}, nil
+		}
+		return sockResponse{OK: true}, nil
+	case "secret-delete":
+		if err := secret.DeleteEntry(req.Name); err != nil {
+			return sockResponse{Error: err.Error()}, nil
+		}
+		return sockResponse{OK: true}, nil
 	case "doc-get", "doc-put", "doc-delete":
 		ds, ok := st.(docStorage)
 		if !ok {

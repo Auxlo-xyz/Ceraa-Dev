@@ -4,12 +4,15 @@
 package secret
 
 import (
+	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,6 +46,9 @@ type store struct {
 	db      *faze.DB
 	key     []byte // 32-byte AES key
 	entries map[string]Entry
+	// remote is set when the daemon holds the faze directory's flock and
+	// this process reaches the same entries over the session socket.
+	remote *remoteStore
 }
 
 // mu guards the store pointer and everything behind it.
@@ -77,6 +83,17 @@ func Init(keyFile, secretFile string) error {
 		db, err = faze.Open(faze.Options{Dir: fazeDir(secretFile)})
 	}
 	if err != nil {
+		// The daemon holds the database's flock. It serves the same store
+		// over the session socket, so a CLI command works while the service
+		// runs instead of failing on the lock.
+		if shared {
+			if remote, loaded, rerr := dialRemote(); rerr == nil {
+				mu.Lock()
+				defaultStore = &store{key: key, entries: loaded, remote: remote}
+				mu.Unlock()
+				return nil
+			}
+		}
 		return fmt.Errorf("secret store open: %w", err)
 	}
 
@@ -357,6 +374,13 @@ func Delete(name string) error {
 	if defaultStore == nil {
 		return fmt.Errorf("secret store not initialized")
 	}
+	if defaultStore.remote != nil {
+		if _, err := defaultStore.remote.call("secret-delete", name, nil); err != nil {
+			return fmt.Errorf("secret store delete: %w", err)
+		}
+		delete(defaultStore.entries, name)
+		return nil
+	}
 	if err := defaultStore.db.Delete(sessiondb.SecKey(name)); err != nil {
 		return fmt.Errorf("secret store delete: %w", err)
 	}
@@ -380,6 +404,12 @@ func (s *store) persist(name string, entry Entry) error {
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
+	}
+	if s.remote != nil {
+		if _, err := s.remote.call("secret-put", name, raw); err != nil {
+			return fmt.Errorf("secret store write: %w", err)
+		}
+		return nil
 	}
 	if err := s.db.Put(sessiondb.SecKey(name), raw); err != nil {
 		return fmt.Errorf("secret store write: %w", err)
@@ -424,4 +454,155 @@ func decrypt(key, encrypted, nonce []byte) (string, error) {
 	}
 
 	return string(plaintext), nil
+}
+
+// Snapshot returns every stored entry as JSON. It is the daemon's side of the
+// session socket: the entries are still encrypted, and the caller decrypts
+// with the same key file a direct open would use, so plaintext never crosses
+// the socket.
+func Snapshot() ([]byte, error) {
+	mu.RLock()
+	defer mu.RUnlock()
+	if defaultStore == nil {
+		return nil, fmt.Errorf("secret store not initialized")
+	}
+	return json.Marshal(defaultStore.entries)
+}
+
+// PutEntry stores one entry received over the session socket. The caller has
+// already encrypted it; this process owns the database and writes it through.
+func PutEntry(name string, raw []byte) error {
+	var entry Entry
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return fmt.Errorf("secret store entry: %w", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if defaultStore == nil {
+		return fmt.Errorf("secret store not initialized")
+	}
+	defaultStore.entries[name] = entry
+	return defaultStore.persist(name, entry)
+}
+
+// DeleteEntry removes one entry received over the session socket.
+func DeleteEntry(name string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if defaultStore == nil {
+		return fmt.Errorf("secret store not initialized")
+	}
+	if err := defaultStore.db.Delete(sessiondb.SecKey(name)); err != nil {
+		return fmt.Errorf("secret store delete: %w", err)
+	}
+	delete(defaultStore.entries, name)
+	return nil
+}
+
+// remoteStore speaks the session socket protocol (harness/sessionstore owns
+// the server side) so a CLI process can read and write the daemon's secrets.
+// The wire is the same framing: a 4-byte big-endian header length, the JSON
+// header, then the raw payload.
+type remoteStore struct{ sock string }
+
+type remoteRequest struct {
+	Op   string `json:"op"`
+	Name string `json:"name,omitempty"`
+	DLen int    `json:"dlen,omitempty"`
+}
+
+type remoteResponse struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	DLen  int    `json:"dlen,omitempty"`
+}
+
+// dialRemote connects to the daemon and fetches the encrypted entries. It
+// fails when no daemon answers, leaving the direct open as the fallback.
+func dialRemote() (*remoteStore, map[string]Entry, error) {
+	r := &remoteStore{sock: paths.SocketPath()}
+	raw, err := r.call("secret-snapshot", "", nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	loaded := make(map[string]Entry)
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &loaded); err != nil {
+			return nil, nil, fmt.Errorf("decode secret snapshot: %w", err)
+		}
+	}
+	return r, loaded, nil
+}
+
+func (r *remoteStore) call(op, name string, data []byte) ([]byte, error) {
+	conn, err := net.DialTimeout("unix", r.sock, 300*time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return nil, err
+	}
+	header, err := json.Marshal(remoteRequest{Op: op, Name: name, DLen: len(data)})
+	if err != nil {
+		return nil, err
+	}
+	w := bufio.NewWriter(conn)
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(header)))
+	if _, err := w.Write(lenBuf[:]); err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(header); err != nil {
+		return nil, err
+	}
+	if len(data) > 0 {
+		if _, err := w.Write(data); err != nil {
+			return nil, err
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return nil, err
+	}
+	resp, payload, err := readRemoteResponse(bufio.NewReaderSize(conn, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != "" {
+		return nil, fmt.Errorf("session socket: %s", resp.Error)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("session socket: %s refused", op)
+	}
+	return payload, nil
+}
+
+func readRemoteResponse(r *bufio.Reader) (remoteResponse, []byte, error) {
+	var resp remoteResponse
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		return resp, nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n > 1<<20 {
+		return resp, nil, fmt.Errorf("session socket: header too large: %d", n)
+	}
+	header := make([]byte, n)
+	if _, err := io.ReadFull(r, header); err != nil {
+		return resp, nil, err
+	}
+	if err := json.Unmarshal(header, &resp); err != nil {
+		return resp, nil, err
+	}
+	if resp.DLen == 0 {
+		return resp, nil, nil
+	}
+	if resp.DLen > 1<<29 {
+		return resp, nil, fmt.Errorf("session socket: payload too large: %d", resp.DLen)
+	}
+	payload := make([]byte, resp.DLen)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return resp, nil, err
+	}
+	return resp, payload, nil
 }
