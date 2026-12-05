@@ -37,6 +37,15 @@ Then in the Ubuntu terminal run the same install command as above, followed by `
 
 A native port is blocked on the storage engine (faze is Rust over POSIX file APIs) and on the daemon's exec/signal/proc lifecycle. The porting order is written up in `docs/windows.md`.
 
+### macOS
+
+`ceraa-darwin-amd64` and `ceraa-darwin-arm64` binaries ship, and both the installer and `ceraa update` handle them. Two pieces are linux/amd64 only, so a plain install on a Mac is incomplete:
+
+- `libfaze_cdylib.so`, the storage engine. Until a macOS build is published, build the cdylib from the [faze](https://gitlab.com/emperormk01/faze) repo on the Mac (`cargo build --release -p faze_cdylib`) and point `CERAA_FAZE_SO` at the resulting `libfaze_cdylib.dylib`. The engine already carries macOS-specific code, but this route is untested from our side.
+- the `ocellus` and `anomis` companion CLIs; the installer skips them with a note.
+
+Everything else - the Telegram bridge, the harness and the CLI - runs from the darwin binary once the storage library is in place.
+
 Or build from source. You need Go 1.27, a C compiler with `CGO_ENABLED=1` (the storage layer is a cgo dlopen of `libfaze_cdylib.so`), and a glibc-based Linux: the binary and the library are both glibc-dynamic and no musl/Alpine build ships yet. `libfaze_cdylib.so` must sit beside the binary; `CERAA_FAZE_SO` overrides the path. On a memory-limited box, follow the low-memory build recipe in `AGENTS.md` before linking: a plain link can die at the 3 GB linker ceiling.
 
 ```bash
