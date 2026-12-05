@@ -178,6 +178,8 @@ var commandExamples = map[string]string{
 	"ceraa recon status":    "ceraa recon status",
 	"ceraa recon stop":      "ceraa recon stop",
 	"ceraa report":          "ceraa report\nceraa report --format html --out report.html\nceraa report --json",
+	"ceraa undo":            "ceraa undo\nceraa undo --list",
+	"ceraa quickstart":      "ceraa quickstart",
 	"ceraa completion":      "ceraa completion bash > ~/.bash_completion.d/ceraa\nceraa completion zsh > \"${fpath[1]}/_ceraa\"",
 }
 

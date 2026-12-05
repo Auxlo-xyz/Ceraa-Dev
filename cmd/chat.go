@@ -22,8 +22,9 @@ import (
 // interactive run is something the operator asks for rather than something that
 // happens because no argument was typed.
 var chatCmd = &cobra.Command{
-	Use:   "chat",
-	Short: "Talk to Ceraa in the terminal",
+	Use:     "chat",
+	Aliases: []string{"c"},
+	Short:   "Talk to Ceraa in the terminal",
 	Long: `Open an interactive session.
 
 Each line is a request. The answer streams in as the model writes it, tool calls
@@ -51,12 +52,10 @@ first, and "a" allows one for the rest of the session.`,
 
 var (
 	chatSessionFlag string
-	chatNoColorFlag bool
 )
 
 func init() {
 	chatCmd.Flags().StringVar(&chatSessionFlag, "session", "", "continue a saved conversation by id")
-	chatCmd.Flags().BoolVar(&chatNoColorFlag, "no-color", false, "disable colour output")
 }
 
 // quietDiagnostics keeps per-request notes off the terminal.
@@ -82,7 +81,7 @@ func runChat(sessionID string) error {
 	if sessionID == "" {
 		sessionID = chatSessionFlag
 	}
-	pal := tui.NewPalette(!chatNoColorFlag)
+	pal := tui.NewPalette(useColor(os.Stdout))
 	// The renderer writes to stderr and the prompts read stdin, so `ceraa chat`
 	// still works when stdout is redirected, and a transcript of the model is
 	// still capturable on its own.
@@ -108,9 +107,10 @@ func runChat(sessionID string) error {
 // holding a conversation, and a tool that only offers one of them forces a
 // workaround for the other.
 var chatOnceCmd = &cobra.Command{
-	Use:   "ask [prompt]",
-	Short: "Answer one prompt and exit",
-	Args:  cobra.ArbitraryArgs,
+	Use:     "ask [prompt]",
+	Aliases: []string{"a"},
+	Short:   "Answer one prompt and exit",
+	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		prompt := strings.Join(args, " ")
 		if prompt == "" {

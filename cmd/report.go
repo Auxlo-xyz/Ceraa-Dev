@@ -50,8 +50,9 @@ type reportOptions struct {
 func ReportCommand() *cobra.Command {
 	options := reportOptions{}
 	command := &cobra.Command{
-		Use:   "report",
-		Short: "Render the finding record as a disclosure report",
+		Use:     "report",
+		Aliases: []string{"r"},
+		Short:   "Render the finding record as a disclosure report",
 		Long: "Render the finding record as a disclosure report.\n" +
 			"The record holds every finding, the ones that were ruled out and the ones\n" +
 			"that are still open. The report carries all three, because a disclosure\n" +

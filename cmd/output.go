@@ -44,3 +44,18 @@ func readablePath(path string) string {
 	}
 	return path
 }
+
+// emitResult prints one write command's outcome in the requested view:
+// --json as the value, --quiet as nothing, and otherwise the text line.
+// Write commands share this so a script sees the same three choices on every
+// mutation, exactly as it does on the read commands.
+func emitResult(cmd *cobra.Command, o *outputFlags, text string, value any) error {
+	if o.json {
+		return writeJSON(cmd.OutOrStdout(), value)
+	}
+	if o.quiet {
+		return nil
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), text)
+	return nil
+}
