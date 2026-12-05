@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -18,11 +19,13 @@ import (
 
 	"ceraa/harness/event"
 	"ceraa/harness/llm"
+	"ceraa/harness/sessionbundle"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/envs"
 	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
+	"ceraa/internal/paths"
 	"ceraa/internal/secret"
 )
 
@@ -97,6 +100,9 @@ type Config struct {
 	AllowID int64
 	// Store is read for sessions. It is never written from here.
 	Store *sessionstore.Store
+	// WorkspaceRoot is the tree session bundles may read files from and
+	// restore them into. Empty leaves bundles to the files directory only.
+	WorkspaceRoot string
 	// Bus carries live events. Nil disables the stream rather than panicking.
 	Bus *event.Bus
 	// Address overrides the loopback default, for a caller that needs a
@@ -301,6 +307,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/sessions/{id}", s.handleRenameSession)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/sessions/{id}", s.handleSession)
+	mux.HandleFunc("GET /api/sessions/{id}/export", s.handleSessionExport)
+	mux.HandleFunc("POST /api/sessions/import", s.handleSessionImport)
 	mux.HandleFunc("POST /api/sessions/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("GET /api/chat/session", s.handleChatSession)
 	mux.HandleFunc("POST /api/chat/session", s.handleSetChatSession)
@@ -842,6 +850,77 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, detailOf(sess))
+}
+
+// maxImportBytes bounds one uploaded bundle. A session with its files is
+// large, but not unbounded, and an unbounded body is a disk-filling request
+// from anyone holding a valid initData.
+const maxImportBytes = 512 << 20
+
+// bundleRoots are the only trees a bundle may read from or restore into.
+func (s *Server) bundleRoots() []sessionbundle.Root {
+	roots := []sessionbundle.Root{{Name: "files", Path: paths.FilesDir()}}
+	if s.cfg.WorkspaceRoot != "" {
+		roots = append([]sessionbundle.Root{{Name: "workspace", Path: s.cfg.WorkspaceRoot}}, roots...)
+	}
+	return roots
+}
+
+// handleSessionExport streams one session as a bundle. The bundle is built in
+// a temporary file first, so an error while reading a file becomes an HTTP
+// error instead of a truncated download that looks complete.
+func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.cfg.Store.Exists(id) {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	withFiles := r.URL.Query().Get("files") != "0"
+	tmp, err := os.CreateTemp(s.cfg.Store.Dir(), ".export-*")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	manifest, err := sessionbundle.Export(s.cfg.Store, id, tmp, sessionbundle.Options{WithFiles: withFiles, Roots: s.bundleRoots()})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", id+".session.tar.gz"))
+	w.Header().Set("X-Ceraa-Bundle-Files", strconv.Itoa(len(manifest.Files)))
+	if _, err := io.Copy(w, tmp); err != nil {
+		warn("Mini App session export: " + err.Error())
+	}
+}
+
+// handleSessionImport restores a bundle uploaded as the raw request body.
+// Nothing is written until the whole bundle validates, so a bad upload
+// leaves the store as it was.
+func (s *Server) handleSessionImport(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("force") == "1"
+	body := http.MaxBytesReader(w, r.Body, maxImportBytes)
+	result, err := sessionbundle.Import(s.cfg.Store, body, sessionbundle.ImportOptions{
+		Roots:   s.bundleRoots(),
+		Force:   force,
+		TempDir: s.cfg.Store.Dir(),
+	})
+	if err != nil {
+		var exists *sessionbundle.ExistsError
+		if errors.As(err, &exists) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, result)
 }
 
 type sessionSummary struct {

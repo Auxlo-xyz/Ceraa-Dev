@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +139,69 @@ func TestRunSessionsCanInspectOneSession(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "alpha") || !strings.Contains(out.String(), "beta") {
 		t.Errorf("single-session output = %q", out.String())
+	}
+}
+
+func TestSessionExportImportRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CERAA_HOME", t.TempDir())
+	filesDir := t.TempDir()
+	t.Setenv("CERAA_FILES_DIR", filesDir)
+	workspace := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.SessionFile = dir
+	cfg.WorkspaceRoot = workspace
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := sessionstore.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	touched := filepath.Join(workspace, "main.go")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(touched, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&sessionstore.Session{
+		ID:            "alpha",
+		Title:         "Alpha",
+		RecordedReads: []string{touched},
+		Messages:      []sessionstore.Message{},
+		Operations:    []sessionstore.Operation{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bundle := filepath.Join(t.TempDir(), "alpha.session.tar.gz")
+	var out bytes.Buffer
+	if err := runSessionExport(&out, &out, "alpha", bundle, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bundle); err != nil {
+		t.Fatalf("bundle was not written: %v", err)
+	}
+
+	// Wipe the file and the session, then restore both from the bundle.
+	if err := os.Remove(touched); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runSessionImport(&out, bundle, false); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Exists("alpha") {
+		t.Fatal("the session was not restored")
+	}
+	if _, err := os.Stat(touched); err != nil {
+		t.Fatalf("the associated file was not restored: %v", err)
+	}
+	if !strings.Contains(out.String(), "alpha") {
+		t.Errorf("import output = %q", out.String())
 	}
 }

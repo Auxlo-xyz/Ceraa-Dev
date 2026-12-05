@@ -9,9 +9,11 @@ import (
 	"sort"
 	"strings"
 
+	"ceraa/harness/sessionbundle"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
+	"ceraa/internal/paths"
 
 	"github.com/spf13/cobra"
 )
@@ -118,4 +120,139 @@ func printSessionStatus(out io.Writer, status sessioncontrol.SessionStatus) {
 // singleLine keeps model- or file-provided values from breaking the record layout.
 func singleLine(value string) string {
 	return strings.Join(strings.Fields(value), " ")
+}
+
+var sessionsExportCmd = &cobra.Command{
+	Use:   "export <session-id>",
+	Short: "Export a session and the files it touched as a bundle",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		out, _ := cmd.Flags().GetString("out")
+		noFiles, _ := cmd.Flags().GetBool("no-files")
+		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], out, !noFiles)
+	},
+}
+
+var sessionsImportCmd = &cobra.Command{
+	Use:   "import <bundle>",
+	Short: "Import a session bundle",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		force, _ := cmd.Flags().GetBool("force")
+		return runSessionImport(cmd.OutOrStdout(), args[0], force)
+	},
+}
+
+func init() {
+	sessionsCmd.AddCommand(sessionsExportCmd, sessionsImportCmd)
+	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <session-id>.session.tar.gz, - for stdout)")
+	sessionsExportCmd.Flags().Bool("no-files", false, "leave the associated file contents out of the bundle")
+	sessionsImportCmd.Flags().Bool("force", false, "overwrite sessions, sidecars and files that already exist")
+}
+
+func openSessionsStore() (*config.Config, *sessionstore.Store, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, nil, err
+	}
+	store, err := sessionstore.New(cfg.SessionFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open session store: %w", err)
+	}
+	return cfg, store, nil
+}
+
+// sessionBundleRoots are the only trees a bundle may read from or restore
+// into: the workspace the session worked in and the files Telegram saved.
+func sessionBundleRoots(cfg *config.Config) []sessionbundle.Root {
+	return []sessionbundle.Root{
+		{Name: "workspace", Path: cfg.WorkspaceRootPath()},
+		{Name: "files", Path: paths.FilesDir()},
+	}
+}
+
+func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bool) error {
+	if filepath.Base(id) != id || id == "." || id == ".." {
+		return fmt.Errorf("invalid session id %q", id)
+	}
+	cfg, store, err := openSessionsStore()
+	if err != nil {
+		return err
+	}
+	if !store.Exists(id) {
+		return fmt.Errorf("session %q not found", id)
+	}
+	if outPath == "" {
+		outPath = id + ".session.tar.gz"
+	}
+	opts := sessionbundle.Options{WithFiles: withFiles, Roots: sessionBundleRoots(cfg)}
+	if outPath == "-" {
+		manifest, err := sessionbundle.Export(store, id, stdout, opts)
+		if err != nil {
+			return err
+		}
+		printBundleSummary(stderr, manifest, "stdout")
+		return nil
+	}
+	file, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	manifest, exportErr := sessionbundle.Export(store, id, file, opts)
+	closeErr := file.Close()
+	if exportErr != nil {
+		_ = os.Remove(outPath)
+		return exportErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	printBundleSummary(stdout, manifest, outPath)
+	return nil
+}
+
+func printBundleSummary(out io.Writer, manifest *sessionbundle.Manifest, destination string) {
+	included, referenced := 0, len(manifest.Files)
+	var bytes int64
+	for _, file := range manifest.Files {
+		if file.Included {
+			included++
+			bytes += file.Size
+		}
+	}
+	fmt.Fprintf(out, "Exported session %s to %s\nFiles: %d referenced, %d included (%d bytes)\nSidecars: %d\n", manifest.Session, destination, referenced, included, bytes, len(manifest.Sidecars))
+}
+
+func runSessionImport(out io.Writer, bundlePath string, force bool) error {
+	cfg, store, err := openSessionsStore()
+	if err != nil {
+		return err
+	}
+	var reader io.Reader
+	if bundlePath == "-" {
+		reader = os.Stdin
+	} else {
+		file, err := os.Open(bundlePath)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		reader = file
+	}
+	result, err := sessionbundle.Import(store, reader, sessionbundle.ImportOptions{
+		Roots:   sessionBundleRoots(cfg),
+		Force:   force,
+		TempDir: filepath.Dir(cfg.SessionFile),
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Imported %d session(s): %s\n", len(result.Sessions), strings.Join(result.Sessions, ", "))
+	if len(result.FilesRestored) > 0 {
+		fmt.Fprintf(out, "Files restored: %d\n", len(result.FilesRestored))
+	}
+	if len(result.FilesSkipped) > 0 {
+		fmt.Fprintf(out, "Files skipped (already present or unknown root): %d\n", len(result.FilesSkipped))
+	}
+	return nil
 }

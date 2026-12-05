@@ -1034,7 +1034,7 @@ func Run() error {
 		if miniappServer != nil {
 			return miniappServer, nil
 		}
-		srv, err := buildMiniAppSurface(token, allowID)
+		srv, err := buildMiniAppSurface(token, allowID, cfg.WorkspaceRootPath())
 		if err != nil {
 			return nil, err
 		}
@@ -4051,17 +4051,18 @@ func currentProfile(providerID string) (config.ProviderProfile, bool) {
 // place they share the same session, allow list and settings; built twice one
 // of them would eventually drift and the two would disagree about who is
 // admitted or which transcript the page writes to.
-func buildMiniAppSurface(token string, allowID int64) (*miniapp.Server, error) {
+func buildMiniAppSurface(token string, allowID int64, workspaceRoot string) (*miniapp.Server, error) {
 	store, err := configuredStore()
 	if err != nil {
 		return nil, fmt.Errorf("session store unavailable: %w", err)
 	}
 	cfg := miniapp.Config{
-		Token:     token,
-		AllowID:   allowID,
-		Store:     store,
-		Bus:       event.Default,
-		SessionID: miniapp.WebSessionID,
+		Token:         token,
+		AllowID:       allowID,
+		Store:         store,
+		WorkspaceRoot: workspaceRoot,
+		Bus:           event.Default,
+		SessionID:     miniapp.WebSessionID,
 		// Its own session, and callbacks that say nothing: the reply reaches
 		// the page on the event bus as structured deltas, not as a line a
 		// renderer was asked to print. Reusing the chat session here would put
