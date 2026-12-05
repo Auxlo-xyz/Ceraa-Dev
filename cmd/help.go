@@ -69,6 +69,14 @@ func renderHelp(cmd *cobra.Command, width int) string {
 			b.WriteString(l + "\n")
 		}
 	}
+	if examples := strings.TrimSpace(cmd.Example); examples != "" {
+		b.WriteString("\nExamples:\n")
+		for _, line := range strings.Split(examples, "\n") {
+			for _, l := range tui.WrapText(line, width-2) {
+				b.WriteString("  " + l + "\n")
+			}
+		}
+	}
 	if cmd.HasAvailableLocalFlags() {
 		b.WriteString("\nFlags:\n")
 		b.WriteString(strings.TrimRight(cmd.LocalFlags().FlagUsagesWrapped(width), "\n") + "\n")
@@ -132,4 +140,54 @@ func useWrappedHelp(cmd *cobra.Command) {
 	cmd.SetHelpFunc(func(c *cobra.Command, _ []string) {
 		fmt.Fprint(c.OutOrStdout(), renderHelp(c, helpWidth()))
 	})
+}
+
+// commandExamples is what each command shows under Examples in --help, keyed
+// by command path. It lives here rather than in each definition so the whole
+// set reads as one document and keeps the same voice.
+var commandExamples = map[string]string{
+	"ceraa":                 "ceraa \"summarise this repo\"\nceraa --tui\nceraa start",
+	"ceraa ask":             "ceraa ask \"explain this stack trace\"\ngit diff | ceraa ask \"review this diff\"",
+	"ceraa chat":            "ceraa chat\nceraa chat --session cli-1234",
+	"ceraa start":           "ceraa start",
+	"ceraa stop":            "ceraa stop",
+	"ceraa restart":         "ceraa restart",
+	"ceraa setup":           "ceraa setup",
+	"ceraa doctor":          "ceraa doctor",
+	"ceraa docs":            "ceraa docs",
+	"ceraa config":          "ceraa config\nceraa config --json\nceraa config --quiet",
+	"ceraa config-init":     "ceraa config-init",
+	"ceraa update":          "ceraa update --check\nceraa update",
+	"ceraa version":         "ceraa version",
+	"ceraa memigrate":       "ceraa memigrate",
+	"ceraa sessions":        "ceraa sessions\nceraa sessions <session-id>\nceraa sessions --json",
+	"ceraa sessions export": "ceraa sessions export <session-id> --out backup.tar.gz",
+	"ceraa sessions import": "ceraa sessions import backup.tar.gz",
+	"ceraa secret":          "printf '%s' \"$TOKEN\" | ceraa secret put openai\nceraa secret list --quiet",
+	"ceraa secret put":      "printf '%s' \"$TOKEN\" | ceraa secret put openai",
+	"ceraa secret list":     "ceraa secret list\nceraa secret list --json",
+	"ceraa secret delete":   "ceraa secret delete openai",
+	"ceraa secret migrate":  "ceraa secret migrate",
+	"ceraa mcp":             "ceraa mcp list\nceraa mcp approve my-server",
+	"ceraa mcp list":        "ceraa mcp list\nceraa mcp list --json",
+	"ceraa mcp approve":     "ceraa mcp approve my-server",
+	"ceraa mcp install":     "ceraa mcp install pypi:some-mcp --name mine",
+	"ceraa mcp remove":      "ceraa mcp remove mine",
+	"ceraa recon":           "ceraa recon engage --target https://example.com --in-scope example.com\nceraa recon status",
+	"ceraa recon engage":    "ceraa recon engage --target https://example.com --in-scope example.com",
+	"ceraa recon status":    "ceraa recon status",
+	"ceraa recon stop":      "ceraa recon stop",
+	"ceraa report":          "ceraa report\nceraa report --format html --out report.html\nceraa report --json",
+	"ceraa completion":      "ceraa completion bash > ~/.bash_completion.d/ceraa\nceraa completion zsh > \"${fpath[1]}/_ceraa\"",
+}
+
+// applyExamples fills Example on every command that has one, recursively.
+// A command that set its own Example keeps it.
+func applyExamples(c *cobra.Command) {
+	if example, ok := commandExamples[c.CommandPath()]; ok && c.Example == "" {
+		c.Example = example
+	}
+	for _, sub := range c.Commands() {
+		applyExamples(sub)
+	}
 }

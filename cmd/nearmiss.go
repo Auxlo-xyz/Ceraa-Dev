@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // A mistyped subcommand used to be treated as a prompt.
@@ -127,4 +128,70 @@ func subcommandNames() []string { return knownSubcommands }
 func errNearMiss(input, suggestion string) error {
 	return fmt.Errorf("unknown command %q; did you mean %q? (a prompt is anything else, e.g. %q)",
 		input, suggestion, "ceraa \"summarise this repo\"")
+}
+
+// flagNames returns every long flag name a command accepts.
+func flagNames(c *cobra.Command) []string {
+	var names []string
+	c.Flags().VisitAll(func(f *pflag.Flag) { names = append(names, f.Name) })
+	return names
+}
+
+// suggestFlag turns an unknown-flag error into one that names the nearest
+// real flag. It is installed as the root's FlagErrorFunc, which cobra inherits
+// down the command tree, so `ceraa sessions --jsn` is answered in place.
+func suggestFlag(c *cobra.Command, err error) error {
+	const prefix = "unknown flag: --"
+	msg := err.Error()
+	if !strings.HasPrefix(msg, prefix) {
+		return err
+	}
+	bad := strings.TrimPrefix(msg, prefix)
+	if suggestion, ok := nearMiss(bad, flagNames(c)); ok {
+		return fmt.Errorf("unknown flag %q; did you mean %q? (see %q)", "--"+bad, "--"+suggestion, c.CommandPath()+" --help")
+	}
+	return err
+}
+
+// subcommandArgs rejects an unknown first argument on a command that only
+// groups subcommands, naming the nearest one. It replaces cobra's legacyArgs,
+// whose message lists nothing.
+func subcommandArgs(c *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(c.Commands()))
+	for _, sub := range c.Commands() {
+		if sub.IsAvailableCommand() {
+			names = append(names, sub.Name())
+		}
+	}
+	if suggestion, ok := nearMiss(args[0], names); ok {
+		return fmt.Errorf("unknown command %q for %q; did you mean %q?", args[0], c.CommandPath(), suggestion)
+	}
+	return fmt.Errorf("unknown command %q for %q", args[0], c.CommandPath())
+}
+
+// applySubcommandSuggestions gives every grouping command the suggestion
+// Args, recursively. A command that already runs something keeps its own Args:
+// its argument is a value, not a subcommand name.
+//
+// The RunE matters as much as the Args: cobra answers a non-runnable command
+// with help before it ever validates arguments (command.go: "if !c.Runnable()"),
+// so `ceraa mcp lst` printed the usage block and exited 0. A RunE that
+// validates first and then shows help is the same help for no arguments, and a
+// real error for a typo.
+func applySubcommandSuggestions(c *cobra.Command) {
+	for _, sub := range c.Commands() {
+		applySubcommandSuggestions(sub)
+		if len(sub.Commands()) > 0 && sub.Run == nil && sub.RunE == nil && sub.Args == nil {
+			sub.Args = subcommandArgs
+			sub.RunE = func(cmd *cobra.Command, args []string) error {
+				if err := subcommandArgs(cmd, args); err != nil {
+					return err
+				}
+				return cmd.Help()
+			}
+		}
+	}
 }

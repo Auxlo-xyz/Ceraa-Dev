@@ -49,6 +49,9 @@ var reconCmd = &cobra.Command{
 		"It names what may be probed, what must never be probed, how fast, how many times,\n" +
 		"and which user agent every request carries. The model cannot change any of it.",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := subcommandArgs(cmd, args); err != nil {
+			return err
+		}
 		return cmd.Help()
 	},
 }

@@ -40,6 +40,12 @@ func tuiSessionArgs(args []string) error {
 var root = &cobra.Command{
 	Use:   "ceraa [prompt]",
 	Short: "Ceraa - coding harness",
+	// Execute prints every failure once through formatError, and decides
+	// whether it was usage or runtime; cobra printing its own error and the
+	// full usage block on every failure is how a one-line mistake became
+	// twenty lines of help.
+	SilenceErrors: true,
+	SilenceUsage:  true,
 	// Without this, cobra's default for a command that has subcommands rejects
 	// any first argument that is not a subcommand name, so the documented
 	// `ceraa "do something"` failed with `unknown command "do something"`. A known
@@ -306,6 +312,22 @@ func waitForPidRewrite(path string, since time.Time, timeout time.Duration) erro
 	return fmt.Errorf("no new pid file within %s", timeout)
 }
 
+// configRow is the resolved configuration in machine-readable form. Secrets
+// stay masked exactly as they are in the text output.
+type configRow struct {
+	ProviderURL string `json:"provider_url"`
+	Model       string `json:"model"`
+	APIKey      string `json:"api_key"`
+	Profile     string `json:"profile,omitempty"`
+	Runtime     string `json:"runtime,omitempty"`
+	Telegram    string `json:"telegram"`
+	UserID      int64  `json:"user_id"`
+	SessionFile string `json:"session_file"`
+	Workspace   string `json:"workspace"`
+}
+
+var configOutput outputFlags
+
 var configCmd = &cobra.Command{
 	Use:   "config",
 	Short: "Show resolved configuration",
@@ -319,6 +341,44 @@ var configCmd = &cobra.Command{
 		// provider had been chosen from the Telegram menu, so this command said
 		// "no provider" while a session was demonstrably running on one.
 		active := cfg.ActiveLLM()
+		runtimeProvider := ""
+		if state, err := config.LoadRuntimeState(); err == nil {
+			runtimeProvider = state.Provider
+		}
+		out := cmd.OutOrStdout()
+		row := configRow{
+			ProviderURL: active.URL,
+			Model:       active.Model,
+			APIKey:      maskKey(active.APIKey),
+			Profile:     cfg.ActiveProvider,
+			Runtime:     runtimeProvider,
+			Telegram:    maskToken(config.Secret(cfg.Telegram.BotToken)),
+			UserID:      cfg.Telegram.AllowedUserID,
+			SessionFile: cfg.SessionFile,
+			Workspace:   cfg.WorkspaceRootPath(),
+		}
+		if configOutput.json {
+			return writeJSON(out, row)
+		}
+		if configOutput.quiet {
+			for _, kv := range [][2]string{
+				{"provider_url", row.ProviderURL},
+				{"model", row.Model},
+				{"api_key", row.APIKey},
+				{"profile", row.Profile},
+				{"runtime", row.Runtime},
+				{"telegram", row.Telegram},
+				{"user_id", fmt.Sprint(row.UserID)},
+				{"session_file", row.SessionFile},
+				{"workspace", row.Workspace},
+			} {
+				fmt.Fprintf(out, "%s=%s\n", kv[0], kv[1])
+			}
+			return nil
+		}
+		if configOutput.verbose {
+			fmt.Fprintf(out, "Config:       %s\n", paths.ConfigFile())
+		}
 		if active.URL == "" {
 			fmt.Println("Provider URL: (none configured)")
 		} else {
@@ -329,8 +389,8 @@ var configCmd = &cobra.Command{
 		if id := cfg.ActiveProvider; id != "" {
 			fmt.Printf("Profile:      %s\n", id)
 		}
-		if state, err := config.LoadRuntimeState(); err == nil && state.Provider != "" {
-			fmt.Printf("Runtime:      %s (set from the Telegram menu)\n", state.Provider)
+		if runtimeProvider != "" {
+			fmt.Printf("Runtime:      %s (set from the Telegram menu)\n", runtimeProvider)
 		}
 		fmt.Printf("Telegram:     %s\n", maskToken(config.Secret(cfg.Telegram.BotToken)))
 		fmt.Printf("User ID:      %d\n", cfg.Telegram.AllowedUserID)
@@ -415,6 +475,7 @@ func registerSubcommands() {
 	}
 	subcommandsRegistered = true
 	useWrappedHelp(root)
+	root.SetFlagErrorFunc(suggestFlag)
 	root.Flags().BoolVar(&tuiFlag, "tui", false, "open the interactive terminal session")
 	attach := func(command *cobra.Command) {
 		root.AddCommand(command)
@@ -429,6 +490,7 @@ func registerSubcommands() {
 	attach(setupCmd)
 	attach(doctorCmd)
 	attach(docsCmd)
+	addOutputFlags(configCmd, &configOutput)
 	attach(configCmd)
 	attach(configInitCmd)
 	attach(updateCmd)
@@ -438,11 +500,53 @@ func registerSubcommands() {
 	attach(memigrateCmd)
 	attach(secretCmd)
 	attach(ReportCommand())
+	applySubcommandSuggestions(root)
+	applyExamples(root)
+	// Register completion explicitly rather than leaving it to Execute:
+	// then it is part of the command tree everywhere (help, tests, and
+	// the examples map) instead of appearing only in a real run.
+	root.InitDefaultCompletionCmd()
 }
 
 func Execute() {
 	registerSubcommands()
 	if err := root.Execute(); err != nil {
-		os.Exit(1)
+		fmt.Fprintln(os.Stderr, formatError(err))
+		os.Exit(exitCodeFor(err))
 	}
+}
+
+// formatError is the one-line shape every failure prints: what failed, and
+// where to look next when the failure was usage rather than runtime.
+func formatError(err error) string {
+	line := "Error: " + strings.TrimSpace(err.Error())
+	if isUsageError(err) {
+		line += "\nRun 'ceraa --help' for usage."
+	}
+	return line
+}
+
+// exitCodeFor keeps the two failure kinds apart: 2 for a command that was
+// typed wrong, 1 for one that ran and failed.
+func exitCodeFor(err error) int {
+	if isUsageError(err) {
+		return 2
+	}
+	return 1
+}
+
+// isUsageError reports whether the failure is about how the command was
+// invoked rather than what it did.
+func isUsageError(err error) bool {
+	message := err.Error()
+	for _, marker := range []string{
+		"unknown flag", "unknown shorthand flag", "unknown command",
+		"flag needs an argument", "accepts ", "requires at least",
+		"invalid argument",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }

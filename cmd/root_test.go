@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -90,5 +91,25 @@ func TestTUIISAFlagAndRejectsAPrompt(t *testing.T) {
 	}
 	if err := tuiSessionArgs([]string{"fix", "the", "build"}); err == nil {
 		t.Error("--tui with a prompt was accepted; the prompt would be lost")
+	}
+}
+
+// Every failure prints one shape: the error, plus where to look when the
+// command itself was wrong. Usage and runtime failures exit differently.
+func TestErrorFormatSplitsUsageFromRuntime(t *testing.T) {
+	usage := formatError(fmt.Errorf("unknown flag: --jso"))
+	if !strings.Contains(usage, "Error: unknown flag: --jso") || !strings.Contains(usage, "ceraa --help") {
+		t.Errorf("usage error = %q", usage)
+	}
+	if got := exitCodeFor(fmt.Errorf("unknown flag: --jso")); got != 2 {
+		t.Errorf("usage exit code = %d, want 2", got)
+	}
+
+	runtime := formatError(fmt.Errorf("provider error 401"))
+	if strings.Contains(runtime, "--help") {
+		t.Errorf("runtime error carries a usage hint: %q", runtime)
+	}
+	if got := exitCodeFor(fmt.Errorf("provider error 401")); got != 1 {
+		t.Errorf("runtime exit code = %d, want 1", got)
 	}
 }

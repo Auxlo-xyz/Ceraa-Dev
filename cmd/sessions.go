@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"ceraa/harness/sessionbundle"
 	"ceraa/harness/sessioncontrol"
@@ -18,6 +19,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var sessionsOutput outputFlags
+
 var sessionsCmd = &cobra.Command{
 	Use:   "sessions [session-id]",
 	Short: "Inspect saved sessions and runs without changing them",
@@ -27,13 +30,38 @@ var sessionsCmd = &cobra.Command{
 		if len(args) == 1 {
 			sessionID = args[0]
 		}
-		return runSessions(cmd.OutOrStdout(), sessionID)
+		return runSessions(cmd.OutOrStdout(), sessionID, sessionsOutput)
 	},
+}
+
+// sessionRow is one listing entry in --json output.
+type sessionRow struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Updated  string `json:"updated"`
+	Messages int    `json:"messages,omitempty"`
+	Runs     int    `json:"runs,omitempty"`
+}
+
+// sessionRunRow is one run in a single session's status.
+type sessionRunRow struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Steps    int    `json:"steps"`
+	Requests int    `json:"requests"`
+}
+
+// sessionStatusRow is one session in --json output.
+type sessionStatusRow struct {
+	ID     string          `json:"id"`
+	Status string          `json:"status"`
+	Title  string          `json:"title"`
+	Runs   []sessionRunRow `json:"runs"`
 }
 
 // runSessions uses the control facade so the CLI reports the same run state as
 // other control surfaces without creating a second view of session data.
-func runSessions(out io.Writer, sessionID string) error {
+func runSessions(out io.Writer, sessionID string, o outputFlags) error {
 	if sessionID != "" {
 		if filepath.Base(sessionID) != sessionID || sessionID == "." || sessionID == ".." {
 			return fmt.Errorf("invalid session id %q", sessionID)
@@ -63,6 +91,16 @@ func runSessions(out io.Writer, sessionID string) error {
 		if statusErr != nil {
 			return fmt.Errorf("inspect session %q: %w", sessionID, statusErr)
 		}
+		if o.json {
+			return writeJSON(out, sessionStatusOf(status))
+		}
+		if o.quiet {
+			fmt.Fprintf(out, "%s %s\n", singleLine(string(status.SessionID)), singleLine(string(status.Status)))
+			return nil
+		}
+		if o.verbose {
+			fmt.Fprintf(out, "Store: %s\n", cfg.SessionFile)
+		}
 		printSessionStatus(out, status)
 		return nil
 	}
@@ -75,15 +113,67 @@ func runSessions(out io.Writer, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("list sessions: %w", err)
 	}
+	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
+	if o.json {
+		rows := make([]sessionRow, 0, len(summaries))
+		for _, rec := range summaries {
+			rows = append(rows, sessionRowOf(rec))
+		}
+		return writeJSON(out, rows)
+	}
+	if o.quiet {
+		for _, rec := range summaries {
+			fmt.Fprintln(out, singleLine(rec.ID))
+		}
+		return nil
+	}
+	if o.verbose {
+		fmt.Fprintf(out, "Store: %s\n", cfg.SessionFile)
+	}
 	if len(summaries) == 0 {
 		fmt.Fprintln(out, "No saved sessions.")
 		return nil
 	}
-	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
 	for _, rec := range summaries {
 		printSessionSummary(out, rec)
 	}
 	return nil
+}
+
+// sessionRowOf flattens one index entry for --json.
+func sessionRowOf(rec sessionstore.SessionMetaRecord) sessionRow {
+	row := sessionRow{ID: singleLine(rec.ID), Updated: rec.UpdatedAt.Format(time.RFC3339)}
+	row.Title = "Untitled session"
+	if rec.Meta != nil {
+		if t := singleLine(rec.Meta.Title); t != "" {
+			row.Title = t
+		}
+		row.Messages = rec.Meta.Messages
+		row.Runs = rec.Meta.Runs
+	}
+	return row
+}
+
+// sessionStatusOf flattens one session's status for --json.
+func sessionStatusOf(status sessioncontrol.SessionStatus) sessionStatusRow {
+	row := sessionStatusRow{
+		ID:     singleLine(string(status.SessionID)),
+		Status: singleLine(string(status.Status)),
+		Title:  singleLine(status.Title),
+		Runs:   make([]sessionRunRow, 0, len(status.Runs)),
+	}
+	if row.Title == "" {
+		row.Title = "Untitled session"
+	}
+	for _, run := range status.Runs {
+		row.Runs = append(row.Runs, sessionRunRow{
+			ID:       singleLine(string(run.ID)),
+			Status:   singleLine(string(run.Status)),
+			Steps:    run.Step,
+			Requests: run.Requests,
+		})
+	}
+	return row
 }
 
 // printSessionSummary writes one session's index entry, the record the store
@@ -144,6 +234,7 @@ var sessionsImportCmd = &cobra.Command{
 }
 
 func init() {
+	addOutputFlags(sessionsCmd, &sessionsOutput)
 	sessionsCmd.AddCommand(sessionsExportCmd, sessionsImportCmd)
 	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <session-id>.session.tar.gz, - for stdout)")
 	sessionsExportCmd.Flags().Bool("no-files", false, "leave the associated file contents out of the bundle")

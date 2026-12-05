@@ -81,6 +81,14 @@ CGO_ENABLED=1 go build -o bin/ceraa .
 
 (When installed from a release, `bin/ceraa` above is just `ceraa`.)
 
+Shell completion is generated for bash, zsh, fish, and PowerShell:
+
+```bash
+ceraa completion bash > ~/.bash_completion.d/ceraa   # bash
+ceraa completion zsh  > "${fpath[1]}/_ceraa"         # zsh
+ceraa completion fish > ~/.config/fish/completions/ceraa.fish
+```
+
 `setup` asks only for the Telegram bot token. Start the service with `ceraa start`, then choose a provider and complete provider/model/API-key setup in Telegram onboarding. Credentials supplied through environment variables are not copied into the config file. `doctor` checks configuration, provider reachability, Telegram connectivity, workspace access, and writable storage.
 
 **There is no default provider.** Ceraa ships with no provider URL, model, or key, and picks none on your behalf: on first run it asks which provider to use and stores that per provider. `CERAA_API_URL`, `CERAA_MODEL`, and `CERAA_API_KEY` are an optional way to pre-seed one from the environment instead.
