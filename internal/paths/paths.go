@@ -33,6 +33,13 @@ func DataDir() string {
 	return filepath.Join(home, ".config", DirName)
 }
 
+// SocketName is the daemon's local socket file under the data dir.
+const SocketName = "session.sock"
+
+// SocketPath returns the daemon's session socket, the channel a process that
+// cannot open the flocked database uses to reach the running daemon.
+func SocketPath() string { return filepath.Join(DataDir(), SocketName) }
+
 // DefaultWorkspaceRoot returns the fallback workspace root, derived from the
 // installed binary's parent directory when it is unambiguous.
 func DefaultWorkspaceRoot() string {
