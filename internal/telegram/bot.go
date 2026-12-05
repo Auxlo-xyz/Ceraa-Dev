@@ -353,7 +353,7 @@ func clearChatMenuButton(token string, text string) error {
 // function is what keeps them from disagreeing.
 func publishMiniAppAddress(token string, chatID int64, address string) {
 	send(token, chatID, "Mini App:\n"+address)
-	if err := setChatMenuButton(token, "Web", address); err != nil {
+	if err := setChatMenuButton(token, "App", address); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
@@ -368,7 +368,7 @@ type bootTunnel interface {
 }
 
 // settleBootMiniAppButton is the boot handshake's follow-through. The boot
-// path clears the button to a provisional "Web (starting)" before the
+// path clears the button to a provisional "App (starting)" before the
 // handshake; whichever way the handshake ends, that label must not be the
 // last word. A success points the button at the real address. A failure
 // takes it back to a plain default-type button: a quick tunnel's hostname is
@@ -379,7 +379,7 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 	address, err := srv.StartTunnel()
 	if err != nil {
 		logger.Warn("Mini App tunnel unavailable: " + err.Error())
-		if cerr := clearChatMenuButton(token, "Web"); cerr != nil {
+		if cerr := clearChatMenuButton(token, "App"); cerr != nil {
 			logger.Warn("Mini App menu button not cleared: " + cerr.Error())
 		}
 		// The boot path asked for a public surface, so the failed handshake
@@ -389,7 +389,7 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 		return
 	}
 	logger.Info("Mini App shared at " + address)
-	if err := setChatMenuButton(token, "Web", address); err != nil {
+	if err := setChatMenuButton(token, "App", address); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
@@ -1083,7 +1083,7 @@ func Run() error {
 			// either way every second of it serves 1033. The button is taken
 			// back to a plain label first, so it is never wrong, only briefly
 			// incomplete.
-			if err := clearChatMenuButton(token, "Web (starting)"); err != nil {
+			if err := clearChatMenuButton(token, "App (starting)"); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}
 			go settleBootMiniAppButton(token, srv)
@@ -1499,6 +1499,9 @@ func Run() error {
 			case "📊 Context", "Context":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleContextCommand(token, u.Message.Chat.ID)
+			case "🧠 Thinking", "Thinking":
+				GetDefaultInbox().CheckAndRecord(u.UpdateID)
+				sendMessageWithMarkup(token, u.Message.Chat.ID, "thinking", menus.InlineForChat("thinking", 0, u.Message.Chat.ID, currentSessionID(u.Message.Chat.ID)))
 			default:
 				if strings.HasPrefix(txt, "/") {
 					name := strings.TrimPrefix(strings.Fields(txt)[0], "/")
