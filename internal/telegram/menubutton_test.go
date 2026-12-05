@@ -28,7 +28,7 @@ func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = oldBase }()
 
-	if err := clearChatMenuButton("t", "Web (starting)"); err != nil {
+	if err := clearChatMenuButton("t", "App (starting)"); err != nil {
 		t.Fatalf("clear: %s", err)
 	}
 	var sent struct {
@@ -57,16 +57,16 @@ func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
 	}
 }
 
-// The published Web button label is plain text. A globe beside Telegram's own
+// The published App button label is plain text. A globe beside Telegram's own
 // controls reads as decoration, and every path that moves the button has to say
 // the same thing or it reintroduces it.
-func TestTheWebButtonLabelHasNoEmoji(t *testing.T) {
-	for _, label := range []string{"Web", "Web (starting)"} {
+func TestTheAppButtonLabelHasNoEmoji(t *testing.T) {
+	for _, label := range []string{"App", "App (starting)"} {
 		if strings.ContainsFunc(label, isEmoji) {
 			t.Errorf("button label %q carries an emoji", label)
 		}
 	}
-	if !strings.ContainsFunc("🌐 Web", isEmoji) {
+	if !strings.ContainsFunc("🌐 App", isEmoji) {
 		t.Error("the emoji detector does not recognise a globe, so it cannot be trusted")
 	}
 }
@@ -84,7 +84,7 @@ func isEmoji(r rune) bool {
 }
 
 // A failed boot handshake must not be the last word on the button. The boot
-// path clears the button to a provisional "Web (starting)" before the tunnel
+// path clears the button to a provisional "App (starting)" before the tunnel
 // handshake; when the handshake fails, the button is re-pointed to a plain
 // default-type button rather than left advertising a surface that will never
 // arrive, and it is never pointed back at the dead quick-tunnel URL a
