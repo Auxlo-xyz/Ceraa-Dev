@@ -58,6 +58,10 @@
       -webkit-tap-highlight-color: transparent;
     }
 
+    /* Full-screen Mini App mode floats Telegram's Close and menu controls
+       over the page; the head script measures their inset into --tg-top. */
+    body { padding-top: var(--tg-top, 0px); }
+
     .app-bg {
       position: fixed;
       inset: 0;
@@ -123,13 +127,14 @@
       html:not(.dark) .sec-head .t-sec {
         animation: ink-over-aurora steps(1, end) both;
         animation-timeline: view();
-        /* The flip sits just below the first section head of each board, at
-           ~43% of the viewport height (measured at 390x844: Status 355px,
-           Chat session 324px, Workspace Root 291px, Configured Profiles
-           295px). Above it the aurora is still blue enough that ink
-           disappears; below it the page has washed to white. A step, not a
-           fade, so a heading is never parked half-gray. */
-        animation-range: cover 55% cover 56%;
+        /* The flip sits near half the viewport height, just below the first
+           section head of each board (measured in full-screen mode, where
+           the floating controls push content down: Status lands ~51%, Chat
+           session ~55%, Workspace Root ~58%, Configured Profiles ~58% of the
+           way through the viewport). Above it the aurora is still blue enough
+           that ink disappears; below it the page has washed to white. A step,
+           not a fade, so a heading is never parked half-gray. */
+        animation-range: cover 48% cover 49%;
       }
     }
     @keyframes ink-over-aurora {
@@ -232,7 +237,7 @@
       font-weight: 400;
       color: var(--accent);
     }
-    /* The Dashboard wordmark: same 28px box as the serif title, but set in
+    /* The Ceraa wordmark: same 28px box as the serif title, but set in
        the Bricolage Grotesque sans at 600 in white so it reads on the
        aurora's blue band in light mode; dark keeps its own ink below. */
     .brand-title .brand-sans {
@@ -719,7 +724,7 @@
         display: flex;
         justify-content: center;
         position: fixed;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(18px + max(env(safe-area-inset-bottom, 0px), var(--tg-bottom, 0px)));
         left: 0;
         right: 0;
         pointer-events: none;
@@ -1652,21 +1657,56 @@
     html.dark .app-bg svg [fill="#000000"] { fill: #000208; }
     html.dark svg[viewBox="0 0 1254 1254"] [fill="#000000"] { fill: #121110; }
   </style>
+<script src="vendor/telegram-web-app.js"></script>
 <script>
     (function () {
+      var root = document.documentElement;
+      function webapp() {
+        try { return window.Telegram && window.Telegram.WebApp; } catch (e) { return null; }
+      }
       function apply() {
         try {
-          var w = window.Telegram && window.Telegram.WebApp;
+          var w = webapp();
           var dark = (w && w.colorScheme === 'dark') || !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          document.documentElement.classList.toggle('dark', !!dark);
+          root.classList.toggle('dark', !!dark);
+        } catch (e) {}
+      }
+      // In full-screen mode Telegram draws its Close and menu controls over
+      // the page. safeAreaInset covers the hardware notch, contentSafeAreaInset
+      // covers those controls; the sum is how far content must clear the top.
+      function insets() {
+        try {
+          var w = webapp();
+          if (!w) return;
+          var sa = w.safeAreaInset || {}, cs = w.contentSafeAreaInset || {};
+          root.style.setProperty('--tg-top', ((sa.top || 0) + (cs.top || 0)) + 'px');
+          root.style.setProperty('--tg-bottom', ((sa.bottom || 0) + (cs.bottom || 0)) + 'px');
+        } catch (e) {}
+      }
+      function setup() {
+        var w = webapp();
+        if (!w) return;
+        try { w.ready(); } catch (e) {}
+        try { w.expand(); } catch (e) {}
+        // Bot API 8.0 introduced full-screen mode; older clients keep their
+        // own header bar, which the page already fits under.
+        try {
+          if (w.requestFullscreen && (!w.isVersionAtLeast || w.isVersionAtLeast('8.0'))) w.requestFullscreen();
+        } catch (e) {}
+        insets();
+        try {
+          w.onEvent('safeAreaChanged', insets);
+          w.onEvent('contentSafeAreaChanged', insets);
+          w.onEvent('fullscreenChanged', insets);
         } catch (e) {}
       }
       apply();
+      setup();
       try {
         var mq = window.matchMedia('(prefers-color-scheme: dark)');
         mq.addEventListener ? mq.addEventListener('change', apply) : mq.addListener(apply);
       } catch (e) {}
-      window.addEventListener('DOMContentLoaded', apply);
+      window.addEventListener('DOMContentLoaded', function () { apply(); insets(); });
       setTimeout(apply, 60);
       setTimeout(apply, 600);
     })();
@@ -4361,7 +4401,7 @@ contextLimit: p.context_limit || 0,
 <path d="" fill="#000000" transform="translate(0,0)"/>
 <path d="" fill="#FFFFFF" transform="translate(0,0)"/>
 </svg>` }} />
-                <span className="brand-sans">Dashboard</span>
+                <span className="brand-sans">Ceraa</span>
               </h1>
             </div>
 
