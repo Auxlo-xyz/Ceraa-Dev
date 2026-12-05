@@ -20,7 +20,22 @@ ceraa doctor    # configuration, provider, Telegram, workspace, storage
 ceraa start     # run the Telegram bridge
 ```
 
-On Windows, run everything inside WSL2: no native build exists yet. See `docs/windows.md`.
+### Windows
+
+There is no native Windows build. Run Ceraa inside WSL2 - from PowerShell:
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+Then in the Ubuntu terminal run the same install command as above, followed by `ceraa setup`, `ceraa doctor` and `ceraa start`.
+
+- Git Bash does not work: the release is a glibc ELF binary plus an ELF `libfaze_cdylib.so`.
+- Keep projects and the workspace inside the WSL filesystem (for example `~/ceraa`), not on `/mnt/c/...`: file access across the boundary is slow and the agent reads a lot of files.
+- `ceraa start` daemonizes. To survive reboots, either enable systemd in WSL (`/etc/wsl.conf`: `[boot]` / `systemd=true`, then `wsl --shutdown`) and use the unit, or run `scripts/ceraa-supervisor.sh`.
+- The Mini App is served on loopback; WSL2 forwards localhost to Windows, so the Telegram desktop client on the same machine reaches it directly, and the phone goes through the bot's tunnel.
+
+A native port is blocked on the storage engine (faze is Rust over POSIX file APIs) and on the daemon's exec/signal/proc lifecycle. The porting order is written up in `docs/windows.md`.
 
 Or build from source. You need Go 1.27, a C compiler with `CGO_ENABLED=1` (the storage layer is a cgo dlopen of `libfaze_cdylib.so`), and a glibc-based Linux: the binary and the library are both glibc-dynamic and no musl/Alpine build ships yet. `libfaze_cdylib.so` must sit beside the binary; `CERAA_FAZE_SO` overrides the path. On a memory-limited box, follow the low-memory build recipe in `AGENTS.md` before linking: a plain link can die at the 3 GB linker ceiling.
 
