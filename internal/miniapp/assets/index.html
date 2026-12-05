@@ -705,8 +705,6 @@
         padding: 8px 10px;
         gap: 10px;
         background: rgba(255, 255, 255, 0.96);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
           transform: translateZ(0);
           -webkit-transform: translateZ(0);
         box-shadow: 0 16px 40px rgba(18, 17, 16, 0.14), 0 3px 10px rgba(18, 17, 16, 0.06);
@@ -6343,6 +6341,23 @@ contextLimit: p.context_limit || 0,
       root.render(<App />);
     }
     attach();
+  </script>
+  <script>
+    // Freeze the aurora while the page scrolls. The fixed background SVG runs
+    // a dozen SMIL loops, and each frame repaints the whole viewport under the
+    // scrolling content - the biggest scroll cost on phones. The picture is
+    // unchanged at rest; only frames nobody can see are skipped.
+    (function () {
+      var svgs = document.querySelectorAll(".app-bg svg");
+      if (!svgs.length) return;
+      var timer = null;
+      function each(fn) { svgs.forEach(function (s) { if (s[fn]) s[fn](); }); }
+      document.addEventListener("scroll", function () {
+        each("pauseAnimations");
+        clearTimeout(timer);
+        timer = setTimeout(function () { each("unpauseAnimations"); }, 150);
+      }, { passive: true, capture: true });
+    })();
   </script>
 </body>
 </html>
