@@ -1499,7 +1499,7 @@ func Run() error {
 			case "📊 Context", "Context":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleContextCommand(token, u.Message.Chat.ID)
-			case "🧠 Reasoning", "Reasoning", "Thinking":
+			case "Reasoning":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				sendMessageWithMarkup(token, u.Message.Chat.ID, "thinking", menus.InlineForChat("thinking", 0, u.Message.Chat.ID, currentSessionID(u.Message.Chat.ID)))
 			default:
