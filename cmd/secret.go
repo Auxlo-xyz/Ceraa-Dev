@@ -57,6 +57,14 @@ var secretPutCmd = &cobra.Command{
 	},
 }
 
+// secretListRow is one entry in `secret list --json`.
+type secretListRow struct {
+	Name      string `json:"name"`
+	Reference string `json:"reference"`
+}
+
+var secretListOutput outputFlags
+
 var secretListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List stored secret names",
@@ -64,13 +72,30 @@ var secretListCmd = &cobra.Command{
 		if err := secret.Ensure(); err != nil {
 			return fmt.Errorf("open secret store: %w", err)
 		}
+		out := cmd.OutOrStdout()
 		names := secret.List()
+		if secretListOutput.json {
+			rows := make([]secretListRow, 0, len(names))
+			for _, name := range names {
+				rows = append(rows, secretListRow{Name: name, Reference: config.SecretRef(name)})
+			}
+			return writeJSON(out, rows)
+		}
+		if secretListOutput.verbose {
+			fmt.Fprintf(out, "Store: %s\n", filepath.Join(paths.DataDir(), "secrets.json"))
+		}
 		if len(names) == 0 {
-			fmt.Fprintln(cmd.OutOrStdout(), "no secrets stored")
+			if !secretListOutput.quiet {
+				fmt.Fprintln(out, "no secrets stored")
+			}
 			return nil
 		}
 		for _, name := range names {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s (%s)\n", name, config.SecretRef(name))
+			if secretListOutput.quiet {
+				fmt.Fprintln(out, name)
+				continue
+			}
+			fmt.Fprintf(out, "%s (%s)\n", name, config.SecretRef(name))
 		}
 		return nil
 	},

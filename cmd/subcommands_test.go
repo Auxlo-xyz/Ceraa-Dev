@@ -332,3 +332,30 @@ func providerCheckDetail(t *testing.T) string {
 	t.Fatalf("no provider check in the report: %+v", report.Checks)
 	return ""
 }
+
+// A mistyped flag is answered with the nearest real one, on any command.
+func TestSuggestFlagNamesTheNearestFlag(t *testing.T) {
+	registerSubcommands()
+	err := suggestFlag(sessionsCmd, fmt.Errorf("unknown flag: --jsn"))
+	if err == nil || !strings.Contains(err.Error(), `did you mean "--json"`) {
+		t.Fatalf("suggestFlag(--jsn) = %v", err)
+	}
+	// A flag that is not close to anything is passed through unchanged.
+	plain := fmt.Errorf("unknown flag: --zzzzzz")
+	if got := suggestFlag(sessionsCmd, plain); got != plain {
+		t.Errorf("suggestFlag changed an unrelated error: %v", got)
+	}
+}
+
+// A typo of a nested subcommand names the nearest one instead of cobra's
+// bare "unknown command".
+func TestNestedSubcommandTypoSuggests(t *testing.T) {
+	registerSubcommands()
+	if mcpCmd.Args == nil {
+		t.Fatal("mcp has no Args after registerSubcommands")
+	}
+	err := mcpCmd.Args(mcpCmd, []string{"lst"})
+	if err == nil || !strings.Contains(err.Error(), `did you mean "list"`) {
+		t.Fatalf("mcp Args(lst) = %v", err)
+	}
+}

@@ -114,3 +114,25 @@ func TestHelpRendererIsWiredToEveryCommand(t *testing.T) {
 		}
 	}
 }
+
+// Every example names a command that exists, and the rendered help shows it.
+func TestExamplesBelongToRealCommandsAndRender(t *testing.T) {
+	registerSubcommands()
+	for path := range commandExamples {
+		cmd, _, err := root.Find(strings.Fields(path)[1:])
+		if err != nil {
+			t.Errorf("example key %q does not resolve: %v", path, err)
+			continue
+		}
+		if cmd.CommandPath() != path {
+			t.Errorf("example key %q resolves to %q", path, cmd.CommandPath())
+		}
+	}
+	help := renderHelp(chatCmd, 80)
+	if !strings.Contains(help, "Examples:") || !strings.Contains(help, "ceraa chat --session cli-1234") {
+		t.Errorf("chat help has no example section:\n%s", help)
+	}
+	for _, line := range linesOver(help, 80) {
+		t.Errorf("example line over 80 cells: %q", line)
+	}
+}

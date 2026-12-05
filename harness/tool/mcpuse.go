@@ -581,9 +581,21 @@ func McpApprove(name string) (string, error) {
 	return digest, nil
 }
 
-// McpList is the operator's view: every entry with its pin and its trust
-// state, one line each.
-func McpList() ([]string, error) {
+// McpListStatus is one declared or auto-installed mcp in machine-readable form.
+type McpListStatus struct {
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
+	Command     string `json:"command"`
+	Pin         string `json:"pin"`
+	Trust       string `json:"trust"`
+	Source      string `json:"source,omitempty"`
+	InstalledAt string `json:"installed_at,omitempty"`
+	Auto        bool   `json:"auto"`
+}
+
+// McpStatuses is the structured view of every mcp with its pin and trust
+// state. McpList renders it for the terminal.
+func McpStatuses() ([]McpListStatus, error) {
 	entries, err := loadMcps()
 	if err != nil {
 		return nil, err
@@ -592,7 +604,7 @@ func McpList() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
+	out := make([]McpListStatus, 0, len(entries))
 	for _, e := range entries {
 		state := "not approved"
 		if rec, ok := approved[e.Name]; ok {
@@ -611,22 +623,17 @@ func McpList() ([]string, error) {
 				state = fmt.Sprintf("approved on %s but the binary has since changed (now sha256 %s); approve again", rec.ApprovedAt, shortDigest(digest))
 			}
 		}
-		enabled := "enabled"
-		if !e.isEnabled() {
-			enabled = "disabled"
-		}
 		pin := "-"
 		if e.SHA256 != "" {
 			pin = "pinned"
 		}
-		lines = append(lines, fmt.Sprintf("%-16s %s %s pin=%s trust: %s", e.Name, enabled, e.Command, pin, state))
+		out = append(out, McpListStatus{Name: e.Name, Enabled: e.isEnabled(), Command: e.Command, Pin: pin, Trust: state})
 	}
 	autos, err := loadAutoManifest()
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
 	for _, ae := range autos {
-		state := "sandboxed (auto lane)"
 		pin := "-"
 		switch {
 		case ae.SHA256 != "":
@@ -634,11 +641,29 @@ func McpList() ([]string, error) {
 		case ae.Integrity != "":
 			pin = "integrity recorded"
 		}
+		out = append(out, McpListStatus{Name: ae.Name, Enabled: ae.isEnabled(), Command: ae.Command, Pin: pin, Trust: "sandboxed (auto lane)", Source: ae.Source, InstalledAt: ae.InstalledAt, Auto: true})
+	}
+	return out, nil
+}
+
+// McpList is the operator's view: every entry with its pin and its trust
+// state, one line each.
+func McpList() ([]string, error) {
+	statuses, err := McpStatuses()
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]string, 0, len(statuses))
+	for _, s := range statuses {
 		enabled := "enabled"
-		if !ae.isEnabled() {
+		if !s.Enabled {
 			enabled = "disabled"
 		}
-		lines = append(lines, fmt.Sprintf("%-16s %s %s %s pin=%s installed=%s [%s]", ae.Name, enabled, ae.Source, ae.Command, pin, ae.InstalledAt, state))
+		if s.Auto {
+			lines = append(lines, fmt.Sprintf("%-16s %s %s %s pin=%s installed=%s [%s]", s.Name, enabled, s.Source, s.Command, s.Pin, s.InstalledAt, s.Trust))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%-16s %s %s pin=%s trust: %s", s.Name, enabled, s.Command, s.Pin, s.Trust))
 	}
 	return lines, nil
 }

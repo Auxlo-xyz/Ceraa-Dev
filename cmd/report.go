@@ -12,6 +12,7 @@ package cmd
 // are filtered down to one closure state.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -36,6 +37,8 @@ type reportOptions struct {
 	Status string
 	// Severity filters the findings by severity.
 	Severity string
+	// Output is the shared --json/--quiet/--verbose view.
+	Output outputFlags
 }
 
 // ReportCommand returns the `ceraa report` command.
@@ -62,6 +65,7 @@ func ReportCommand() *cobra.Command {
 	command.Flags().StringVar(&options.Out, "out", "", "write the report to this file instead of stdout, mode 0600")
 	command.Flags().StringVar(&options.Status, "status", "", "only report findings with this closure state: confirmed, ruled_out, open_proof_gap")
 	command.Flags().StringVar(&options.Severity, "severity", "", "only report findings with this severity: info, low, medium, high, critical")
+	addOutputFlags(command, &options.Output)
 	return command
 }
 
@@ -97,6 +101,9 @@ func runReport(out io.Writer, options reportOptions) error {
 		if os.IsNotExist(err) {
 			// An empty record is a state, not a failure: the report says
 			// there is nothing yet rather than pretending to have found it.
+			if options.Output.json {
+				return writeJSON(out, []findings.Finding{})
+			}
 			fmt.Fprintf(out, "No finding record yet (%s).\n", dir)
 			return nil
 		}
@@ -118,6 +125,35 @@ func runReport(out io.Writer, options reportOptions) error {
 	}
 	selected := filterFindings(list, statusFilter, severityFilter)
 
+	target := strings.TrimSpace(options.Out)
+	if options.Output.json {
+		data, err := json.MarshalIndent(selected, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode JSON output: %w", err)
+		}
+		data = append(data, '\n')
+		if target == "" {
+			_, err := out.Write(data)
+			return err
+		}
+		if err := findings.WriteAtomic(target, data); err != nil {
+			return fmt.Errorf("write the report: %w", err)
+		}
+		fmt.Fprintf(out, "report written to %s\n", target)
+		return nil
+	}
+	if options.Output.quiet {
+		// One finding per line, tab-separated, for a pipe: id, severity,
+		// status, title. No prose, no headers.
+		for _, f := range selected {
+			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", f.ID, f.Severity, f.Status, singleLine(f.Title))
+		}
+		return nil
+	}
+	if options.Output.verbose {
+		fmt.Fprintf(os.Stderr, "Record: %s\nCoverage: %d findings in the record, %d selected\n", dir, len(list), len(selected))
+	}
+
 	var body string
 	if format == "html" {
 		body = findings.RenderHTML(selected, coverage)
@@ -125,7 +161,7 @@ func runReport(out io.Writer, options reportOptions) error {
 		body = findings.RenderMarkdown(selected, coverage)
 	}
 
-	target := strings.TrimSpace(options.Out)
+	target = strings.TrimSpace(options.Out)
 	if target == "" {
 		fmt.Fprint(out, body)
 		return nil

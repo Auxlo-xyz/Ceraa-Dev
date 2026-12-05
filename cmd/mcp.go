@@ -53,21 +53,40 @@ var mcpApproveCmd = &cobra.Command{
 	},
 }
 
+var mcpListOutput outputFlags
+
 var mcpListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "list the declared mcps and their trust state",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		out := cmd.OutOrStdout()
+		if mcpListOutput.json || mcpListOutput.quiet {
+			statuses, err := tool.McpStatuses()
+			if err != nil {
+				return err
+			}
+			if mcpListOutput.json {
+				return writeJSON(out, statuses)
+			}
+			for _, s := range statuses {
+				fmt.Fprintln(out, s.Name)
+			}
+			return nil
+		}
+		if mcpListOutput.verbose {
+			fmt.Fprintf(out, "Config: %s\nTrust:  %s\n", tool.McpConfigPath(), tool.McpTrustPath())
+		}
 		lines, err := tool.McpList()
 		if err != nil {
 			return err
 		}
 		if len(lines) == 0 {
-			fmt.Println("no mcps declared; add one to " + tool.McpConfigPath())
+			fmt.Fprintln(out, "no mcps declared; add one to "+tool.McpConfigPath())
 			return nil
 		}
 		for _, line := range lines {
-			fmt.Println(line)
+			fmt.Fprintln(out, line)
 		}
 		return nil
 	},
@@ -109,6 +128,7 @@ var mcpRemoveCmd = &cobra.Command{
 func init() {
 	mcpCmd.AddCommand(mcpApproveCmd)
 	mcpCmd.AddCommand(mcpListCmd)
+	addOutputFlags(mcpListCmd, &mcpListOutput)
 	mcpCmd.AddCommand(mcpInstallCmd)
 	mcpCmd.AddCommand(mcpRemoveCmd)
 	mcpInstallCmd.Flags().String("name", "", "mcp name; derived from the source when omitted")
