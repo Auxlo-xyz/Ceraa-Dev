@@ -1065,6 +1065,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		var reasoningDetails []json.RawMessage
 		var calls []llm.StreamedToolCall
 		var usage llm.UsageInfo
+		// firstTokenAt opens this request's decode window at the first delta
+		// that carried generated output, so the wait for the provider to
+		// start is not divided into the rate.
+		var firstTokenAt time.Time
 		// The stream gets its own context so a stall can abandon the request
 		// without making the run look like a cancellation: ctx stays clean, so
 		// the failure below is reported as one and carries the reason.
@@ -1100,6 +1104,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			reasoningDetails = nil
 			calls = nil
 			usage = llm.UsageInfo{}
+			firstTokenAt = time.Time{}
 			gate.reset()
 			if r.cb.OnStreamRestart != nil {
 				r.cb.OnStreamRestart()
@@ -1107,6 +1112,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		}
 		client := llm.New(modelConfig)
 		err = client.Stream(streamCtx, request, func(delta llm.ProviderResponse) {
+			if firstTokenAt.IsZero() && (delta.Content != "" || delta.Reasoning != "" || len(delta.ToolCalls) > 0) {
+				firstTokenAt = time.Now()
+			}
 			if countsAsProgress(delta) {
 				stall.Kick()
 			}
@@ -1145,6 +1153,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 			}
 		})
+		// The response body ended: close the decode window. It closes even
+		// when the stream failed, because the tokens that did arrive were
+		// streamed over exactly this span.
+		streamedAt := time.Now()
 		stall.Stop()
 		cancelStream()
 		gate.release()
@@ -1158,6 +1170,15 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				runRequests[n-1].CachedTokens = usage.CachedInputTokens
 				runRequests[n-1].CacheWriteTokens = usage.CacheWriteTokens
 				runRequests[n-1].OutputTokens = usage.OutputTokens
+				runRequests[n-1].ReasoningTokens = usage.ReasoningTokens
+				// Timed only when the provider's counts were trusted: a rate
+				// over a guessed token count is worse than no rate, and
+				// measureThroughput skips a run with any untimed request
+				// rather than divide by part of its time.
+				if !firstTokenAt.IsZero() {
+					runRequests[n-1].FirstTokenAt = firstTokenAt
+					runRequests[n-1].StreamedAt = streamedAt
+				}
 			}
 		}
 		// Replaces whatever the canceled request returned, because "context

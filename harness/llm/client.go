@@ -398,9 +398,20 @@ type RequestTokenBreakdown struct {
 	CachedTokens int `json:"cached_tokens,omitempty"`
 	// CacheWriteTokens and OutputTokens complete the billing split, so a
 	// request's cost can be reconstructed without the run aggregate.
-	CacheWriteTokens int            `json:"cache_write_tokens,omitempty"`
-	OutputTokens     int            `json:"output_tokens,omitempty"`
-	Breakdown        TokenBreakdown `json:"breakdown"`
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	OutputTokens     int `json:"output_tokens,omitempty"`
+	// ReasoningTokens is the provider-reported reasoning for this request,
+	// kept apart from OutputTokens so a rate can count what the model
+	// generated without double counting a provider that folds thinking into
+	// the output total.
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+	// FirstTokenAt and StreamedAt bound the window in which the provider was
+	// streaming this request: the first delta that carried content, reasoning
+	// or a tool call, and the end of the response body. A request missing
+	// either end is untimed, and a rate over it would be a guess.
+	FirstTokenAt time.Time      `json:"first_token_at,omitzero"`
+	StreamedAt   time.Time      `json:"streamed_at,omitzero"`
+	Breakdown    TokenBreakdown `json:"breakdown"`
 }
 
 type TokenBreakdown struct {

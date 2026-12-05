@@ -821,8 +821,9 @@ func webStats() (map[string]any, error) {
 		totals[key] = totals[key].(int) + n
 	}
 	// The decode rate is summed from the sessions rather than from the
-	// lifetime totals: only kept runs carry durations, so a lifetime token
-	// count over a window's seconds would report a speed nothing ran at.
+	// lifetime totals: only kept runs carry their streaming windows, so a
+	// lifetime token count over a window's seconds would report a speed
+	// nothing ran at.
 	decode := throughput{}
 	for _, id := range ids {
 		sess, err := store.Load(id)
