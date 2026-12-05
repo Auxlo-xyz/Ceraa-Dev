@@ -37,8 +37,8 @@ func TestVariantIsGoneFromTheReplyKeyboard(t *testing.T) {
 	if strings.Contains(string(raw), "Variant") {
 		t.Errorf("the reply keyboard still mentions the variant: %s", raw)
 	}
-	// Thinking took the slot, so the keyboard is not left with a hole.
-	if !strings.Contains(string(raw), "Thinking") {
+	// Reasoning took the slot, so the keyboard is not left with a hole.
+	if !strings.Contains(string(raw), "Reasoning") {
 		t.Errorf("the reply keyboard lost its other shortcut: %s", raw)
 	}
 }
