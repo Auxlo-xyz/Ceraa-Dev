@@ -406,7 +406,7 @@ func statusReport(chatID int64) (string, error) {
 	}
 	throughputLine := ""
 	if tp.Runs > 0 {
-		throughputLine = fmt.Sprintf("\nThroughput: %s (%s output tokens over %s, %d timed runs)",
+		throughputLine = fmt.Sprintf("\nThroughput: %s (%s generated tokens over %s streaming, %d timed runs)",
 			humanRate(tp), groupDigits(tp.Output), humanSeconds(tp.Seconds), tp.Runs)
 	}
 	report := fmt.Sprintf("📊 Status\n~%s / %s tokens (%d%%) estimated\n%s uncached input / %s output / %s reasoning reported\nCache read: %s%s%s\nSession: %s\nPending decisions: %d\nProject: `%s`\nMessages: %d\nProvider: %s\nModel: `%s`\nEndpoint: %s\nAgent: %s",
