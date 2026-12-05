@@ -33,10 +33,9 @@ const (
 //
 // The value is a var, not a const, because -X can only set a string variable.
 //
-// It tracks the next unreleased minor, so a build from the tree reads as newer
-// than the tag it was cut from. Left at 0.4.6-dev after v0.6.0 shipped, every
-// dev build claimed to be three releases behind and the dashboard and the
-// Telegram status line both reported "Update available: v0.6.0" to somebody
-// already running the code that came after it. A -dev build sorts below its own
-// release, which is what makes the real v0.6.1 still announce itself.
-var Version = "1.0.1-dev"
+// The value names the release line the tree was cut from plus a +dev marker.
+// Build metadata is ignored by the update comparison, so a dev build never
+// announces its own release as an update, while any later tag still sorts
+// above it. It sat at 1.0.1-dev long after v1.4.2 shipped, which made the
+// dashboard and the Telegram status line understate the running code.
+var Version = "1.4.2+dev"
