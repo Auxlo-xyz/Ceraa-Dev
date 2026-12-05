@@ -954,6 +954,14 @@ func Run() error {
 	} else {
 		logger.Info("Telegram command list registered")
 	}
+	// The mascot is the bot's face from the first message onward. Uploaded in
+	// the background, once per token and image, so a slow Telegram never holds
+	// up boot and a restart does not re-send it.
+	go func() {
+		if err := ensureBotProfilePhoto(token); err != nil {
+			logger.Warn("Telegram profile photo not updated: " + err.Error())
+		}
+	}()
 	schedulerStore, schedulerErr := scheduler.New(cfg.SchedulerFile)
 	if schedulerErr != nil {
 		logger.Warn("Scheduler disabled: " + schedulerErr.Error())
