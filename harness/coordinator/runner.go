@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -688,6 +689,16 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	var runBreakdown llm.TokenBreakdown
 	// runRequests is the per-request split, persisted with the run on finish.
 	runRequests := make([]llm.RequestTokenBreakdown, 0, 16)
+	// prevMessageCount is the length of the last request the session sent, so
+	// the first request of this run is fingerprinted against it too: a rewrite
+	// between runs (a fold, a re-render) is then attributable, not guessed.
+	prevMessageCount := 0
+	for i := len(sess.Runs) - 1; i >= 0; i-- {
+		if n := len(sess.Runs[i].RequestBreakdown); n > 0 {
+			prevMessageCount = sess.Runs[i].RequestBreakdown[n-1].MessageCount
+			break
+		}
+	}
 	// runTrust is the verdict on whether the provider's counts describe these
 	// requests. Held per run so cost and the reported cache ratio can be withheld
 	// when they do not. Starts trusted because an unmeasured run is not evidence
@@ -1056,7 +1067,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// Kept per request rather than only summed into the run total. The sum
 		// sizes the problem; the list says which request created it, which is what
 		// makes an opportunity actionable instead of merely large.
-		runRequests = append(runRequests, llm.RequestTokenBreakdown{Step: step, Breakdown: breakdown})
+		historyHash, prefixHash := promptFingerprints(toolDefs, requestMessages, prevMessageCount)
+		prevMessageCount = len(requestMessages)
+		runRequests = append(runRequests, llm.RequestTokenBreakdown{Step: step, Breakdown: breakdown, PrefixHash: prefixHash, HistoryHash: historyHash, MessageCount: len(requestMessages)})
 		var content strings.Builder
 		var reasoning strings.Builder
 		// How much of the reasoning has already been handed to the callback, so
@@ -2007,6 +2020,37 @@ func (r *Runner) systemCacheSeam() int {
 		}
 	}
 	return stable
+}
+
+// promptFingerprints identifies the prompt a request sends, so a cache miss
+// can be attributed instead of guessed. historyHash covers the tool catalogue
+// and every message; prefixHash covers only the first prevCount messages,
+// which is the prefix the previous request also sent. When prefixHash equals
+// that request's HistoryHash the shared prefix was preserved byte for byte,
+// and a miss on a preserved prefix is the provider's, not ours. A changed
+// historyHash with a preserved prefix means the change came after the prefix
+// (an appended turn); a changed prefixHash means the prefix itself was
+// rewritten (a fold, a re-render, a new directive).
+func promptFingerprints(tools []llm.ToolDef, messages []llm.Item, prevCount int) (historyHash, prefixHash string) {
+	fingerprint := func(msgs []llm.Item) string {
+		b, err := json.Marshal(struct {
+			Tools    []llm.ToolDef `json:"tools"`
+			Messages []llm.Item    `json:"messages"`
+		}{tools, msgs})
+		if err != nil {
+			return ""
+		}
+		sum := sha256.Sum256(b)
+		return hex.EncodeToString(sum[:8])
+	}
+	historyHash = fingerprint(messages)
+	if prevCount <= 0 {
+		return historyHash, ""
+	}
+	if prevCount > len(messages) {
+		prevCount = len(messages)
+	}
+	return historyHash, fingerprint(messages[:prevCount])
 }
 
 // resolvedCacheModel is the provider config the request path keys on: the

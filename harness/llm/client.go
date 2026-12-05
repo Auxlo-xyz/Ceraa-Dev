@@ -409,8 +409,17 @@ type RequestTokenBreakdown struct {
 	// streaming this request: the first delta that carried content, reasoning
 	// or a tool call, and the end of the response body. A request missing
 	// either end is untimed, and a rate over it would be a guess.
-	FirstTokenAt time.Time      `json:"first_token_at,omitzero"`
-	StreamedAt   time.Time      `json:"streamed_at,omitzero"`
+	FirstTokenAt time.Time `json:"first_token_at,omitzero"`
+	StreamedAt   time.Time `json:"streamed_at,omitzero"`
+	// PrefixHash and HistoryHash fingerprint the prompt this request sent,
+	// so a cache miss can be attributed instead of guessed. HistoryHash
+	// covers the tool catalogue and every message; PrefixHash covers only
+	// the first MessageCount messages of the previous request, so it equals
+	// that request's HistoryHash exactly when the shared prefix was
+	// preserved byte for byte.
+	PrefixHash   string         `json:"prefix_hash,omitempty"`
+	HistoryHash  string         `json:"history_hash,omitempty"`
+	MessageCount int            `json:"message_count,omitempty"`
 	Breakdown    TokenBreakdown `json:"breakdown"`
 }
 
