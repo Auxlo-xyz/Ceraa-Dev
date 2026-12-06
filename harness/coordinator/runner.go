@@ -2648,7 +2648,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		// tool resolves it from the store's own directory: the same rule the
 		// compactor writes by, stated once here instead of once per tool.
 		if r.store != nil {
-			spec.Args["archive_dir"] = r.store.Dir()
+			spec.Args["memory_dir"] = r.store.Dir()
 			spec.Args["sessionstore_dir"] = r.store.Dir()
 		}
 		if r.cfg.AdjustSpec != nil {

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"ceraa/harness/sessionstore"
-	"ceraa/internal/sessiondb"
 )
 
 // recallHits caps one search: a pattern that matches the whole log is a denial
@@ -32,8 +31,7 @@ func ReadMemory(dir, sessionID string) (MemoryFile, bool, error) {
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
 		return memory, false, nil
 	}
-	docName := sessiondb.DocName("archive", dir) + "/" + sessionID
-	raw, loaded, err := sessiondb.DocLoad(docName, memoryPath(dir, sessionID))
+	raw, loaded, err := loadMemoryDoc(dir, sessionID)
 	if err != nil {
 		return memory, false, err
 	}
@@ -61,7 +59,7 @@ func ReadMemory(dir, sessionID string) (MemoryFile, bool, error) {
 // to reach them, which is the difference between one failed call and a
 // corrected retry.
 func memoryGuide(dir, sessionID string) string {
-	ids, err := sessiondb.DocList("archive", dir)
+	ids, err := memoryDocIDs(dir)
 	if err != nil {
 		return ""
 	}
@@ -309,7 +307,11 @@ func truncateRecallLine(line string) string {
 }
 
 // memorySuffix separates a session id from its memory sidecar file name.
-const memorySuffix = ".compacted.json"
+const memorySuffix = ".memory.json"
+
+// legacyMemorySuffix is the sidecar name before the rename. Files still on
+// disk under it are read, and imported or renamed at boot.
+const legacyMemorySuffix = ".compacted.json"
 
 // memoryDay renders an entry's day, with a fallback for an entry written
 // without a timestamp.
@@ -331,20 +333,22 @@ func memorySessionIDs(dir string) []string {
 	// The faze store is the home; legacy sidecars on disk are merged in so a
 	// not-yet-imported file is still listable.
 	seen := map[string]struct{}{}
-	if listed, err := sessiondb.DocList("archive", dir); err == nil {
+	if listed, err := memoryDocIDs(dir); err == nil {
 		for _, id := range listed {
-			if strings.TrimSpace(id) != "" {
-				seen[id] = struct{}{}
-			}
+			seen[id] = struct{}{}
 		}
 	}
 	if listing, err := os.ReadDir(dir); err == nil {
 		for _, item := range listing {
 			name := item.Name()
-			if item.IsDir() || !strings.HasSuffix(name, memorySuffix) {
+			if item.IsDir() {
 				continue
 			}
-			seen[strings.TrimSuffix(name, memorySuffix)] = struct{}{}
+			for _, suffix := range []string{memorySuffix, legacyMemorySuffix} {
+				if strings.HasSuffix(name, suffix) {
+					seen[strings.TrimSuffix(name, suffix)] = struct{}{}
+				}
+			}
 		}
 	}
 	ids := make([]string, 0, len(seen))
@@ -372,8 +376,7 @@ func loadMemorySummary(dir, id string) (memorySummary, bool) {
 			lastAt:  idx.Entries[len(idx.Entries)-1].At,
 		}, true
 	}
-	docName := sessiondb.DocName("archive", dir) + "/" + id
-	raw, loaded, err := sessiondb.DocLoad(docName, memoryPath(dir, id))
+	raw, loaded, err := loadMemoryDoc(dir, id)
 	if err != nil || !loaded {
 		return memorySummary{}, false
 	}

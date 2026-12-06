@@ -40,7 +40,7 @@ const (
 // sidecarSuffixes are the documents the store keeps beside a session record.
 // They are exported with it because a session restored without its goal,
 // todos, or compaction archive is not the session that was exported.
-var sidecarSuffixes = []string{".compacted.json", ".todos.json", ".goal.json"}
+var sidecarSuffixes = []string{".memory.json", ".compacted.json", ".todos.json", ".goal.json"}
 
 // Store is the part of sessionstore.Store a bundle needs. It is an interface
 // so the bundle logic can be tested against an in-memory store, and
