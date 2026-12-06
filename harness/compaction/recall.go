@@ -406,10 +406,10 @@ func archiveSummariesNewestFirst(dir string) []archiveSummary {
 	return found
 }
 
-// ListArchives names every session with a stored compaction archive, newest
+// ListMemories names every session with a stored compaction archive, newest
 // activity first. Session ids are otherwise invisible to the agent, so this
 // is the way it finds which archives recall can open.
-func ListArchives(dir string) (string, error) {
+func ListMemories(dir string) (string, error) {
 	var b strings.Builder
 	for _, s := range archiveSummariesNewestFirst(dir) {
 		fmt.Fprintf(&b, "%s: %d entries, %s to %s\n",
@@ -421,10 +421,10 @@ func ListArchives(dir string) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-// SearchAllArchives searches every archived session, newest session first,
+// SearchAllMemories searches every archived session, newest session first,
 // decoding one archive at a time and stopping immediately once recallHits
 // matches are collected so untouched sessions stay off the heap.
-func SearchAllArchives(dir, pattern string) (string, error) {
+func SearchAllMemories(dir, pattern string) (string, error) {
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
 	if err != nil {
 		return "", fmt.Errorf("bad pattern %q: %v", pattern, err)

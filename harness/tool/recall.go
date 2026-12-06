@@ -178,12 +178,12 @@ func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
 	if session == "all" {
 		regex, _ := spec.Args["regex"].(string)
 		if strings.TrimSpace(regex) != "" {
-			return compaction.SearchAllArchives(dir, regex)
+			return compaction.SearchAllMemories(dir, regex)
 		}
 		if raw, ok := spec.Args["entry"]; ok && raw != nil {
 			return "", fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all archives with regex")
 		}
-		return compaction.ListArchives(dir)
+		return compaction.ListMemories(dir)
 	}
 	if _, ok := spec.Args["list"]; ok {
 		return compaction.ListSessionMemories(dir, session)
