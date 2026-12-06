@@ -1282,6 +1282,7 @@ var hubHidden = map[string]bool{
 	"thinking": true,
 	"agent":    true,
 	"context":  true,
+	"skill":    true,
 }
 
 // SecretsMenu lists stored secrets and offers to add one.
