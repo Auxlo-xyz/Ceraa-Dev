@@ -194,7 +194,7 @@ func TestMCPToolStripsCoordinatorBookkeeping(t *testing.T) {
 		"workdir":        "/workspace",
 		"session_id":     "sess-9",
 		"request_id":     "call-1",
-		"archive_dir":    "/ceraa-data/archive",
+		"memory_dir":     "/ceraa-data/archive",
 		"operator_hosts": "example.com",
 	}
 	plain := &mcpTool{callName: "search"}

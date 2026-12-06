@@ -167,7 +167,11 @@ func intArg(args map[string]any, name string) (int, bool, error) {
 }
 func (t *RecallMemoryTool) TranslateResult(op operation.Operation) string { return op.Output }
 func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
-	dir, _ := spec.Args["archive_dir"].(string)
+	dir, _ := spec.Args["memory_dir"].(string)
+	if strings.TrimSpace(dir) == "" {
+		// Pre-rename callers still pass the old key.
+		dir, _ = spec.Args["archive_dir"].(string)
+	}
 	session, _ := spec.Args["session"].(string)
 	if strings.TrimSpace(session) == "" {
 		session, _ = spec.Args["session_id"].(string)

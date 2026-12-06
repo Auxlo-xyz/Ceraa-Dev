@@ -479,7 +479,7 @@ func (s *Store) Delete(id string) error {
 	if err := s.st.Delete(id); err != nil {
 		return err
 	}
-	for _, suffix := range []string{".compacted.json", ".todos.json", ".goal.json"} {
+	for _, suffix := range []string{".memory.json", ".compacted.json", ".todos.json", ".goal.json"} {
 		if err := os.Remove(filepath.Join(s.dir, id+suffix)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("delete session %s sidecar %s: %w", id, suffix, err)
 		}

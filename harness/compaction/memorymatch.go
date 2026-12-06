@@ -19,9 +19,9 @@ import (
 // commands, paths) at a lower one, since the nouns a short follow-up names
 // often live in what was thrown away.
 //
-// Each session's summary index lives in a tiny memidx document in faze, and
+// Each session's summary index lives in a tiny memory-index document in faze, and
 // the cache keeps parsed docs per session keyed by mtime: when one session
-// compacts, only that session's memidx is read and the rest are reused
+// compacts, only that session's memory-index is read and the rest are reused
 // without touching full Discarded message arrays.
 
 type cachedSessionMemories struct {
@@ -46,14 +46,21 @@ var (
 // per memory. A document that fails to report reads as zero, so its first
 // real write always looks like a change.
 func memoryStamps(dir string) (map[string]time.Time, []string) {
-	ids, err := sessiondb.DocList("archive", dir)
+	ids, err := memoryDocIDs(dir)
 	if err != nil || len(ids) == 0 {
 		return nil, nil
 	}
 	sort.Strings(ids)
-	stamps, serr := sessiondb.DocStamps("archive", dir)
+	stamps, serr := sessiondb.DocStamps(memoryDocNamespace, dir)
 	if serr != nil {
 		stamps = map[string]time.Time{}
+	}
+	if lstamps, lserr := sessiondb.DocStamps(legacyMemoryDocNamespace, dir); lserr == nil {
+		for id, at := range lstamps {
+			if _, ok := stamps[id]; !ok {
+				stamps[id] = at
+			}
+		}
 	}
 	out := make(map[string]time.Time, len(ids))
 	for _, id := range ids {
@@ -79,8 +86,8 @@ func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 		return cached.index.Match(q)
 	}
 	// Rebuild outside the lock: unchanged sessions are reused verbatim from
-	// cached.sessions and only modified or new sessions read memidx (falling
-	// back to ReadMemory only when an memory predates memidx).
+	// cached.sessions and only modified or new sessions read memory-index (falling
+	// back to ReadMemory only when an memory predates memory-index).
 	nextSessions := make(map[string]cachedSessionMemories, len(ids))
 	var docs []config.MemoryDoc
 	for _, id := range ids {

@@ -120,9 +120,68 @@ type MemoryFile struct {
 	Entries   []MemoryEntry `json:"entries"`
 }
 
+// Persisted names. The memory* ones are the store; the legacy* ones are read
+// during migration only and are never written by current code.
+const (
+	memoryDocNamespace         = "memory"
+	memoryIndexNamespace       = "memory-index"
+	legacyMemoryDocNamespace   = "archive"
+	legacyMemoryIndexNamespace = "memidx"
+	memoryNamespaceMarker      = "memory-namespace-migrated"
+	memoryKeysMarker           = "memory-keys-migrated"
+	legacyMemoryKeysMarker     = "archive-migrated"
+)
+
+// memoryDocName is the faze document holding a session's memory.
+func memoryDocName(dir, sessionID string) string {
+	return sessiondb.DocName(memoryDocNamespace, dir) + "/" + sessionID
+}
+
+// legacyMemoryDocName is where the same document lived before the rename.
+func legacyMemoryDocName(dir, sessionID string) string {
+	return sessiondb.DocName(legacyMemoryDocNamespace, dir) + "/" + sessionID
+}
+
 // memoryPath is the sidecar for a session, beside the session file itself.
 func memoryPath(dir, sessionID string) string {
-	return filepath.Join(dir, sessionID+".compacted.json")
+	return filepath.Join(dir, sessionID+memorySuffix)
+}
+
+// legacyMemoryPath is the sidecar name before the rename.
+func legacyMemoryPath(dir, sessionID string) string {
+	return filepath.Join(dir, sessionID+legacyMemorySuffix)
+}
+
+// loadMemoryDoc reads a session's memory under its current name, falling back
+// to the pre-rename namespace and sidecar so a store the migration has not
+// reached still reads.
+func loadMemoryDoc(dir, sessionID string) ([]byte, bool, error) {
+	raw, ok, err := sessiondb.DocLoad(memoryDocName(dir, sessionID), memoryPath(dir, sessionID))
+	if ok || err != nil {
+		return raw, ok, err
+	}
+	return sessiondb.DocLoad(legacyMemoryDocName(dir, sessionID), legacyMemoryPath(dir, sessionID))
+}
+
+// memoryDocIDs lists a directory's memory session ids from the current
+// namespace plus any the migration has not moved yet, deduplicated.
+func memoryDocIDs(dir string) ([]string, error) {
+	ids, err := sessiondb.DocList(memoryDocNamespace, dir)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		seen[id] = struct{}{}
+	}
+	if legacy, lerr := sessiondb.DocList(legacyMemoryDocNamespace, dir); lerr == nil {
+		for _, id := range legacy {
+			if _, ok := seen[id]; !ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids, nil
 }
 
 // storeMemory appends an entry, retaining only the newest MemoryKeep.
@@ -270,7 +329,7 @@ type memoryIndexFile struct {
 }
 
 func memoryIndexDocName(dir, sessionID string) string {
-	return sessiondb.DocName("memidx", dir) + "/" + sessionID
+	return sessiondb.DocName(memoryIndexNamespace, dir) + "/" + sessionID
 }
 
 func toMemoryIndexEntry(entry MemoryEntry) memoryIndexEntry {
@@ -539,6 +598,45 @@ func redactToolCallArgs(raw string) string {
 	return string(out)
 }
 
+// MigrateMemoryNamespaces moves documents stored under the pre-rename
+// namespaces to their memory names. Each document is written under the new
+// name before the old one is removed, so an interrupted pass loses nothing and
+// a re-run converges. Returns how many documents it moved.
+func MigrateMemoryNamespaces(memoryDir string) (int, error) {
+	if memoryDir == "" {
+		return 0, nil
+	}
+	moved := 0
+	pairs := [][2]string{
+		{legacyMemoryDocNamespace, memoryDocNamespace},
+		{legacyMemoryIndexNamespace, memoryIndexNamespace},
+	}
+	for _, pair := range pairs {
+		ids, err := sessiondb.DocList(pair[0], memoryDir)
+		if err != nil {
+			return moved, err
+		}
+		for _, id := range ids {
+			oldName := sessiondb.DocName(pair[0], memoryDir) + "/" + id
+			raw, ok, gerr := sessiondb.DocGet(oldName)
+			if gerr != nil {
+				return moved, gerr
+			}
+			if !ok {
+				continue
+			}
+			if perr := sessiondb.DocPut(sessiondb.DocName(pair[1], memoryDir)+"/"+id, raw); perr != nil {
+				return moved, perr
+			}
+			if derr := sessiondb.DocDelete(oldName); derr != nil {
+				return moved, derr
+			}
+			moved++
+		}
+	}
+	return moved, nil
+}
+
 // MigrateMemoryKeys rewrites stored memory documents that still carry
 // the legacy "summary" JSON key, plus any sidecar files a store predating the
 // faze document home still keeps beside the sessions. Byte-exact rewrites, no
@@ -551,9 +649,9 @@ func MigrateMemoryKeys(memoryDir string) (int, error) {
 		return 0, nil
 	}
 	n := 0
-	names, err := sessiondb.DocList("archive", memoryDir)
+	names, err := sessiondb.DocList(memoryDocNamespace, memoryDir)
 	if err == nil {
-		base := sessiondb.DocName("archive", memoryDir)
+		base := sessiondb.DocName(memoryDocNamespace, memoryDir)
 		for _, id := range names {
 			raw, ok, gerr := sessiondb.DocGet(base + "/" + id)
 			if gerr != nil || !ok {
@@ -575,7 +673,7 @@ func MigrateMemoryKeys(memoryDir string) (int, error) {
 		return n, nil
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".compacted.json") {
+		if e.IsDir() || !(strings.HasSuffix(e.Name(), memorySuffix) || strings.HasSuffix(e.Name(), legacyMemorySuffix)) {
 			continue
 		}
 		path := filepath.Join(memoryDir, e.Name())
@@ -609,7 +707,8 @@ func MigrateMemoryKeysAtBoot(memoryDir string) {
 	if memoryDir == "" {
 		return
 	}
-	marker := sessiondb.DocName("archive-migrated", memoryDir)
+	migrateMemoryNamespacesAtBoot(memoryDir)
+	marker := sessiondb.DocName(memoryKeysMarker, memoryDir)
 	if _, ok, err := sessiondb.DocGet(marker); err == nil && ok {
 		return
 	}
@@ -624,4 +723,27 @@ func MigrateMemoryKeysAtBoot(memoryDir string) {
 	if perr := sessiondb.DocPut(marker, []byte("1")); perr != nil {
 		logger.Get().Warn("memory: could not record the memory-key migration marker: " + perr.Error())
 	}
+}
+
+// migrateMemoryNamespacesAtBoot runs the namespace rename once. A marker
+// document keeps later boots from listing the legacy namespaces; the move is
+// idempotent, so an interrupted pass simply runs again. The legacy key-marker
+// is dropped so the key migration re-runs under its new name once.
+func migrateMemoryNamespacesAtBoot(memoryDir string) {
+	marker := sessiondb.DocName(memoryNamespaceMarker, memoryDir)
+	if _, ok, err := sessiondb.DocGet(marker); err == nil && ok {
+		return
+	}
+	moved, err := MigrateMemoryNamespaces(memoryDir)
+	if err != nil {
+		logger.Get().Warn("memory: namespace migration failed: " + err.Error())
+		return
+	}
+	if moved > 0 {
+		logger.Get().Info(fmt.Sprintf("memory: moved %d document(s) from the archive namespace", moved))
+	}
+	if perr := sessiondb.DocPut(marker, []byte("1")); perr != nil {
+		logger.Get().Warn("memory: could not record the namespace migration marker: " + perr.Error())
+	}
+	_ = sessiondb.DocDelete(sessiondb.DocName(legacyMemoryKeysMarker, memoryDir))
 }

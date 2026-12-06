@@ -74,11 +74,11 @@ func (t *mcpTool) TranslateResult(op operation.Operation) string {
 // HTTP 400 when they arrive (context7 was the first seen), so they are
 // filtered at this boundary instead of forwarded.
 var coordinatorKeys = map[string]bool{
-	"goal_dir":    true,
-	"workdir":     true,
-	"session_id":  true,
-	"request_id":  true,
-	"archive_dir": true,
+	"goal_dir":   true,
+	"workdir":    true,
+	"session_id": true,
+	"request_id": true,
+	"memory_dir": true,
 }
 
 // forwardedArgs keeps the model's own arguments and strips the coordinator's

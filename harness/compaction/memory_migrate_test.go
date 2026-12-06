@@ -49,7 +49,7 @@ func TestMigrateMemoryKeys(t *testing.T) {
 	t.Cleanup(sessiondb.DisableDocs)
 
 	memoryDir := t.TempDir()
-	base := sessiondb.DocName("archive", memoryDir)
+	base := sessiondb.DocName(memoryDocNamespace, memoryDir)
 	legacy := []byte(`{"session_id":"s1","entries":[{"kind":"fold","seq":1,"at":"2026-01-01T00:00:00Z","summary":"old memory","discarded":[]}]}`)
 	if err := sessiondb.DocPut(base+"/s1", legacy); err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestMigrateMemoryKeysAtBootRunsOnce(t *testing.T) {
 	t.Cleanup(sessiondb.DisableDocs)
 
 	memoryDir := t.TempDir()
-	base := sessiondb.DocName("archive", memoryDir)
+	base := sessiondb.DocName(memoryDocNamespace, memoryDir)
 	legacy := []byte(`{"session_id":"s1","entries":[{"kind":"fold","seq":1,"summary":"old memory"}]}`)
 	if err := sessiondb.DocPut(base+"/s1", legacy); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestMigrateMemoryKeysAtBootRunsOnce(t *testing.T) {
 	if bytes.Contains(raw, []byte(`"summary":`)) {
 		t.Fatalf("boot pass did not rewrite the legacy key: %s", raw)
 	}
-	if _, ok, _ := sessiondb.DocGet(sessiondb.DocName("archive-migrated", memoryDir)); !ok {
+	if _, ok, _ := sessiondb.DocGet(sessiondb.DocName(memoryKeysMarker, memoryDir)); !ok {
 		t.Fatal("boot pass left no marker")
 	}
 
@@ -145,5 +145,64 @@ func TestMigrateMemoryKeysAtBootRunsOnce(t *testing.T) {
 	}
 	if n, err := MigrateMemoryKeys(memoryDir); err != nil || n != 1 {
 		t.Fatalf("full pass rewrote %d documents (err %v), want 1", n, err)
+	}
+}
+
+func TestMigrateMemoryNamespacesMovesDocumentsOnce(t *testing.T) {
+	os.Setenv("CERAA_FAZE_DIR", filepath.Join(t.TempDir(), "faze"))
+	defer os.Unsetenv("CERAA_FAZE_DIR")
+	sessiondb.EnableDocs()
+	t.Cleanup(sessiondb.DisableDocs)
+
+	memoryDir := t.TempDir()
+	oldDoc := sessiondb.DocName(legacyMemoryDocNamespace, memoryDir) + "/s1"
+	oldIdx := sessiondb.DocName(legacyMemoryIndexNamespace, memoryDir) + "/s1"
+	for _, name := range []string{oldDoc, oldIdx} {
+		if err := sessiondb.DocPut(name, []byte(`{"entries":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	moved, err := MigrateMemoryNamespaces(memoryDir)
+	if err != nil || moved != 2 {
+		t.Fatalf("moved %d (err %v), want 2", moved, err)
+	}
+	if _, ok, _ := sessiondb.DocGet(oldDoc); ok {
+		t.Fatal("legacy memory document still present")
+	}
+	if _, ok, _ := sessiondb.DocGet(oldIdx); ok {
+		t.Fatal("legacy index document still present")
+	}
+	if _, ok, _ := sessiondb.DocGet(memoryDocName(memoryDir, "s1")); !ok {
+		t.Fatal("memory document not moved")
+	}
+	if _, ok, _ := sessiondb.DocGet(sessiondb.DocName(memoryIndexNamespace, memoryDir) + "/s1"); !ok {
+		t.Fatal("index document not moved")
+	}
+
+	// Idempotent: the legacy namespaces are empty now.
+	if moved, err := MigrateMemoryNamespaces(memoryDir); err != nil || moved != 0 {
+		t.Fatalf("second pass moved %d (err %v), want 0", moved, err)
+	}
+}
+
+func TestReadMemoryFallsBackToTheLegacyNamespace(t *testing.T) {
+	os.Setenv("CERAA_FAZE_DIR", filepath.Join(t.TempDir(), "faze"))
+	defer os.Unsetenv("CERAA_FAZE_DIR")
+	sessiondb.EnableDocs()
+	t.Cleanup(sessiondb.DisableDocs)
+
+	dir := t.TempDir()
+	raw := []byte(`{"session_id":"s1","entries":[{"kind":"fold","seq":1,"memory":"kept"}]}`)
+	if err := sessiondb.DocPut(legacyMemoryDocName(dir, "s1"), raw); err != nil {
+		t.Fatal(err)
+	}
+
+	mf, ok, err := ReadMemory(dir, "s1")
+	if err != nil || !ok || len(mf.Entries) != 1 || mf.Entries[0].Memory != "kept" {
+		t.Fatalf("legacy memory not read: ok=%v err=%v %+v", ok, err, mf)
+	}
+	if ids := memorySessionIDs(dir); len(ids) != 1 || ids[0] != "s1" {
+		t.Fatalf("legacy session not listed: %v", ids)
 	}
 }
