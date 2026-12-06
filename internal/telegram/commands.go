@@ -5,8 +5,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,10 +17,8 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/snapshot"
 	"ceraa/harness/todo"
-	"ceraa/harness/tool"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
-	"ceraa/internal/miniapp"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/secret"
 	"ceraa/internal/telegram/menus"
@@ -222,41 +218,6 @@ func handleAgentCommand(token string, chatID int64, text string) {
 	send(token, chatID, "✅ Agent set to "+agent)
 }
 
-func handleProjectCommand(token string, chatID int64, text string) {
-	path := strings.TrimSpace(strings.TrimPrefix(text, "/project"))
-	if path == "" {
-		sendMenuMarkup(token, chatID, "Select a project", menus.InlineForChat("project", 0, chatID, currentSessionID(chatID)))
-		return
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(configuredWorkspaceRoot(), path)
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
-		send(token, chatID, "Project must be an existing directory")
-		return
-	}
-	if err := defaultState.setProject(chatID, path); err != nil {
-		send(token, chatID, "Failed to set project: "+err.Error())
-		return
-	}
-	send(token, chatID, "✅ Project set to "+defaultState.project(chatID))
-}
-
-func handleToolsCommand(token string, chatID int64) {
-	var lines []string
-	for _, registered := range tool.DefaultRegistry().All() {
-		description := truncateRunesSuffix(registered.Description(), 140, "...")
-		lines = append(lines, fmt.Sprintf("🔧 `%s` — %s", registered.Name(), description))
-	}
-	if len(lines) == 0 {
-		send(token, chatID, "No tools registered")
-		return
-	}
-	text := "Available tools:\n" + strings.Join(lines, "\n")
-	sendMenuMarkup(token, chatID, text, menus.Inline("tools", 0))
-}
-
 func handleTodosCommand(token string, chatID int64) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -422,23 +383,6 @@ func statusReport(chatID int64) (string, error) {
 // handleContextCommand shows the status report. Kept as a distinct command because
 // it is what people reach for when they mean "how full is the context", but it is
 // the same report, so the two cannot drift apart again.
-// handleCacheCommand reports cache behaviour per endpoint, which is the only way
-// to tell a route that caches from one that does not: a session mixes providers
-// and an aggregate hides which one is at fault.
-func handleCacheCommand(token string, chatID int64) {
-	store, err := configuredStore()
-	if err != nil {
-		send(token, chatID, "Failed to open sessions: "+err.Error())
-		return
-	}
-	sess, err := store.Load(currentSessionID(chatID))
-	if err != nil {
-		send(token, chatID, "Failed to load session: "+err.Error())
-		return
-	}
-	send(token, chatID, cacheReport(sess))
-}
-
 func handleContextCommand(token string, chatID int64) {
 	text, err := statusReport(chatID)
 	if err != nil {
@@ -611,10 +555,6 @@ func handleRevertCommand(token string, chatID int64, text string) {
 	send(token, chatID, "↩️ Restored "+entry.Path)
 }
 
-func handlePermissionCommand(token string, chatID int64) {
-	sendMenuMarkup(token, chatID, "Permission controls", menusInline("permission"))
-}
-
 func menusInline(name string) map[string]any {
 	return menusInlineForSession(name, "")
 }
@@ -657,113 +597,6 @@ func handleSessions(token string, chatID int64) {
 	sendMenuMarkup(token, chatID, text, menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
 }
 
-// handleOpenSession loads a session by ID -> maps to soraacode session.ts get
-func handleOpenSession(token string, chatID int64, text string) {
-	parts := strings.Fields(text)
-	if len(parts) < 2 {
-		send(token, chatID, "Usage: /open <session_id>\nList with /sessions")
-		return
-	}
-	id := parts[1]
-	store, err := configuredStore()
-	if err != nil {
-		send(token, chatID, "Failed: "+err.Error())
-		return
-	}
-	sess, err := store.Load(id)
-	if err != nil {
-		send(token, chatID, "Session not found: "+id)
-		return
-	}
-	if err := defaultState.setSession(chatID, sess.ID); err != nil {
-		send(token, chatID, "Session opened, but state save failed: "+err.Error())
-		return
-	}
-	send(token, chatID, fmt.Sprintf("Opened session %s (%d messages)", sess.DisplayTitle(), len(sess.Messages)))
-}
-
-// handleMessages shows recent messages -> maps to soraacode session/history.ts
-func handleMessages(token string, chatID int64) {
-	store, err := configuredStore()
-	if err != nil {
-		send(token, chatID, "Failed: "+err.Error())
-		return
-	}
-	sess, err := store.Load(currentSessionID(chatID))
-	if err != nil {
-		send(token, chatID, "No session yet.")
-		return
-	}
-	if len(sess.Messages) == 0 {
-		send(token, chatID, "No messages in current session.")
-		return
-	}
-	start := len(sess.Messages) - 5
-	if start < 0 {
-		start = 0
-	}
-	var lines []string
-	for _, m := range sess.Messages[start:] {
-		role := string(m.Role)
-		if m.ToolCall != nil {
-			role = "tool:" + m.ToolCall.Name
-		} else if m.ToolCallID != "" {
-			role = "tool_result"
-		}
-		preview := truncateRunesSuffix(m.Content, 120, "...")
-		if preview == "" && m.ToolResult != "" {
-			preview = truncateRunesSuffix(m.ToolResult, 120, "...")
-		}
-		lines = append(lines, fmt.Sprintf("**%s**: %s", role, preview))
-	}
-	send(token, chatID, "Recent messages:\n"+strings.Join(lines, "\n"))
-}
-
-// handleListFiles glob/list directory -> maps to soraacode filesystem.ts + glob.ts
-func handleListFiles(token string, chatID int64, text string) {
-	parts := strings.Fields(text)
-	path := defaultState.project(chatID)
-	if len(parts) >= 2 {
-		path = parts[1]
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(defaultState.project(chatID), path)
-		}
-	}
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			send(token, chatID, "Read failed: "+err.Error())
-			return
-		}
-		content := truncateRunesSuffix(string(data), 3500, "...[truncated]")
-		send(token, chatID, "```\n"+content+"\n```")
-		return
-	}
-	// List directory
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		send(token, chatID, "Failed: "+err.Error())
-		return
-	}
-	if len(entries) == 0 {
-		send(token, chatID, "Empty: "+path)
-		return
-	}
-	var lines []string
-	for i, e := range entries {
-		if i >= 30 {
-			lines = append(lines, fmt.Sprintf("... and %d more", len(entries)-30))
-			break
-		}
-		suffix := ""
-		if e.IsDir() {
-			suffix = "/"
-		}
-		lines = append(lines, e.Name()+suffix)
-	}
-	send(token, chatID, "Files in `"+path+"`:\n"+strings.Join(lines, "\n"))
-}
-
 // handleStatus shows harness status -> maps to soraacode session/status.ts + llm/route
 func handleStatus(token string, chatID int64) {
 	text, err := statusReport(chatID)
@@ -772,90 +605,6 @@ func handleStatus(token string, chatID int64) {
 		return
 	}
 	sendMenuMarkup(token, chatID, text, menus.InlineForSession("status", 0, currentSessionID(chatID)))
-}
-
-// handleSettings shows config -> maps to soraacode config.ts
-func handleSettings(token string, chatID int64) {
-	cfg, err := config.Load()
-	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
-		return
-	}
-	providers := make([]string, 0, len(cfg.Subscriptions.Providers))
-	for name, provider := range cfg.Subscriptions.Providers {
-		kind := provider.Kind
-		if kind == "" {
-			kind = "configured"
-		}
-		providers = append(providers, name+":"+kind)
-	}
-	provider := activeProviderConfig(cfg, defaultState.provider())
-	_ = provider
-	text := fmt.Sprintf("⚙️ Safe settings\n• Provider: %s\n• Model: %s\n• Endpoint: %s\n• Context limit: %d\n• Max output: %d\n• Session store: %s\n• Telegram user: configured\n• Subscriptions: %s", defaultState.provider(), provider.Model, provider.URL, provider.ContextLimit, provider.MaxOutputTokens, cfg.SessionFile, strings.Join(providers, ", "))
-	sendMessageWithMarkup(token, chatID, text, map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Model", "callback_data": "menu:model"}},
-		{{"text": "Context", "callback_data": "menu:context"}, {"text": "✕ Close", "callback_data": "close"}},
-	}})
-}
-
-// handleDeleteSession deletes a session -> maps to soraacode session.ts delete
-func handleDeleteSession(token string, chatID int64, text string) {
-	parts := strings.Fields(text)
-	if len(parts) < 2 {
-		send(token, chatID, "Usage: /delete <session_id>")
-		return
-	}
-	id := parts[1]
-	store, err := configuredStore()
-	if err != nil {
-		send(token, chatID, "Failed: "+err.Error())
-		return
-	}
-	if err := store.Delete(id); err != nil {
-		send(token, chatID, "Delete failed: "+err.Error())
-		return
-	}
-	send(token, chatID, "Deleted session "+id)
-}
-
-// handleRenameSession renames session file -> maps to soraacode rename-manager.js
-func handleRenameSession(token string, chatID int64, text string) {
-	parts := strings.Fields(text)
-	if len(parts) < 3 {
-		send(token, chatID, "Usage: /rename <old_id> <new_id>")
-		return
-	}
-	oldID := parts[1]
-	newID := parts[2]
-	store, err := configuredStore()
-	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
-		return
-	}
-	if !store.Exists(oldID) {
-		send(token, chatID, "Session not found: "+oldID)
-		return
-	}
-	sess, err := store.Load(oldID)
-	if err != nil {
-		send(token, chatID, "Rename failed: "+err.Error())
-		return
-	}
-	sess.ID = newID
-	if err := store.Save(sess); err != nil {
-		send(token, chatID, "Rename failed: "+err.Error())
-		return
-	}
-	// Delete, not a sidecar sweep: the archive, todos and goal docs stay
-	// under the old id, exactly as the file rename used to leave them.
-	if err := store.Delete(oldID); err != nil {
-		send(token, chatID, "Renamed, old copy cleanup failed: "+err.Error())
-		return
-	}
-	if currentSessionID(chatID) == oldID {
-		_ = defaultState.setSession(chatID, newID)
-	}
-	send(token, chatID, fmt.Sprintf("Renamed %s -> %s", oldID, newID))
 }
 
 // handleAbort cancels running operations -> maps to soraacode session/interrupt.ts + run-control
@@ -902,21 +651,6 @@ func handleCompaction(token string, chatID int64, text string) {
 		return
 	}
 	send(token, chatID, "Usage: /compaction [now]")
-}
-
-// handleWorktree handles git worktree -> maps to soraacode worktree-service.js
-func handleWorktree(token string, chatID int64, text string) {
-	parts := strings.Fields(text)
-	if len(parts) == 1 || parts[1] == "list" {
-		output, err := exec.Command("git", "worktree", "list").CombinedOutput()
-		if err != nil {
-			send(token, chatID, "Worktree lookup failed: "+err.Error())
-			return
-		}
-		send(token, chatID, strings.TrimSpace(string(output)))
-		return
-	}
-	send(token, chatID, "Usage: /worktree [list]")
 }
 
 func handlePendingInput(token string, chatID, messageID int64, text string) bool {
@@ -1200,46 +934,6 @@ func handleFullHelp(token string, chatID int64) {
 	}
 	lines = append(lines, "", "Send any other text to run the agent.")
 	send(token, chatID, strings.Join(lines, "\n"))
-}
-
-// handleWebShare gives the admitted user the public address of the Mini App
-// surface, opening the surface first if it is not open yet.
-//
-// The command starts it rather than reporting that it is off. A refusal here
-// was a message telling the operator to set a flag and restart, which asks them
-// to do work the program can do itself, and the answer is a sentence about
-// configuration when what they asked for is a link.
-//
-// The handshake with the edge takes seconds of wall clock, and the update loop
-// is sequential, so only the already-shared case is answered inline. Anything
-// slower answers twice: one line now so the message is not left hanging, and
-// the address when the client has announced one.
-// handleWebShare starts the surface on demand and reports where it can be
-// reached.
-//
-// The address goes to the chat and to the menu button together, because a quick
-// tunnel hands out a different hostname each time it starts. Publishing it only
-// as text leaves a URL that works until the next restart and then fails with
-// Cloudflare's 1033, which names the symptom and nothing that caused it.
-func handleWebShare(token string, chatID int64, start func() (*miniapp.Server, error)) {
-	server, err := start()
-	if err != nil {
-		send(token, chatID, "Mini App unavailable: "+err.Error())
-		return
-	}
-	if address := server.TunnelAddress(); address != "" {
-		publishMiniAppAddress(token, chatID, address)
-		return
-	}
-	send(token, chatID, "Opening a tunnel...")
-	go func() {
-		address, err := server.StartTunnel()
-		if err != nil {
-			send(token, chatID, "No public address: "+err.Error())
-			return
-		}
-		publishMiniAppAddress(token, chatID, address)
-	}()
 }
 
 // displayContextLimit reports the limit in force, resolved by the same rule the

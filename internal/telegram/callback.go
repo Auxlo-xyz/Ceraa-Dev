@@ -1157,14 +1157,8 @@ func executeCallbackCommand(token string, chatID int64, command string) {
 	switch command {
 	case "/status":
 		handleStatus(token, chatID)
-	case "/settings":
-		handleSettings(token, chatID)
 	case "/sessions":
 		handleSessions(token, chatID)
-	case "/messages":
-		handleMessages(token, chatID)
-	case "/tools":
-		handleToolsCommand(token, chatID)
 	case "/todos":
 		handleTodosCommand(token, chatID)
 	case "/context":
@@ -1173,28 +1167,14 @@ func executeCallbackCommand(token string, chatID int64, command string) {
 		handleModelCommand(token, chatID, command)
 	case "/agent":
 		handleAgentCommand(token, chatID, command)
-	case "/project":
-		handleProjectCommand(token, chatID, command)
-	case "/permission":
-		handlePermissionCommand(token, chatID)
-	case "/compaction", "/compaction_level":
-		handleCompaction(token, chatID, command)
 	case "/snapshots":
 		handleSnapshotsCommand(token, chatID)
 	case "/revert":
 		handleRevertCommand(token, chatID, command)
-	case "/file_browser":
-		sendMenuMarkup(token, chatID, "📂 Workspace files", menus.InlineForChat("file_browser", 0, chatID, currentSessionID(chatID)))
 	case "/help":
 		handleFullHelp(token, chatID)
 	case "/new":
 		startNewSession(token, chatID)
-	case "/detach":
-		detachedChats.Store(chatID, true)
-		send(token, chatID, "🔌 Detached. Send /attach to reattach.")
-	case "/attach":
-		detachedChats.Delete(chatID)
-		send(token, chatID, "🔗 Attached to session "+currentSessionID(chatID))
 	case "/codex-login", "/codex_login":
 		handleCodexLogin(token, chatID)
 	case "/codex-status", "/codex_status":
