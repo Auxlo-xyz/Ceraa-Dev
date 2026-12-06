@@ -1277,6 +1277,11 @@ var hubHidden = map[string]bool{
 	"message_history":  true,
 	"worktree":         true,
 	"secrets":          true,
+	// Removed from the hub on request. Hidden, not deleted: old keyboards keep
+	// dispatching to a real menu instead of a dead button.
+	"thinking": true,
+	"agent":    true,
+	"context":  true,
 }
 
 // SecretsMenu lists stored secrets and offers to add one.
