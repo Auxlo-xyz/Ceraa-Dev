@@ -1907,16 +1907,33 @@
         } catch (e2) {}
         return "";
       }
+      // The server mints a session from fresh initData and announces it in a
+      // response header. Keeping it in memory means the day-long bearer is
+      // never re-sent after the first minutes, and a reload drops it.
+      var sessionToken = "";
+      function authValue() {
+        if (sessionToken) return "Ceraa " + sessionToken;
+        var data = initData();
+        return data ? "tma " + data : "";
+      }
+      function rememberSession(res) {
+        try {
+          var token = res.headers.get("X-Ceraa-Session");
+          if (token) sessionToken = token;
+        } catch (e) {}
+      }
       function call(path, method, body) {
         var headers = {};
-        var data = initData();
-        if (data) headers["Authorization"] = "tma " + data;
+        var auth = authValue();
+        if (auth) headers["Authorization"] = auth;
         var opts = { method: method || "GET", headers: headers };
         if (body !== undefined) {
           headers["Content-Type"] = "application/json";
           opts.body = JSON.stringify(body);
         }
         return fetch(path, opts).then(function (res) {
+          rememberSession(res);
+          if (res.status === 401) sessionToken = "";
           return res.text().then(function (text) {
             var parsed = null;
             try { parsed = text ? JSON.parse(text) : null; } catch (e) {}
@@ -1969,9 +1986,10 @@
       }
       try {
         var headers = {};
-        var data = initData();
-        if (data) headers["Authorization"] = "tma " + data;
+        var auth = authValue();
+        if (auth) headers["Authorization"] = auth;
         fetch("/api/status", { headers: headers }).then(function (res) {
+          rememberSession(res);
           if (res.status === 401 || res.status === 403) {
             window.__CERAA_DENIED = true;
             lockedSplash();
@@ -1984,12 +2002,13 @@
       // whole body. Both carry the same Authorization header as every call.
       function authHeaders() {
         var headers = {};
-        var data = initData();
-        if (data) headers["Authorization"] = "tma " + data;
+        var auth = authValue();
+        if (auth) headers["Authorization"] = auth;
         return headers;
       }
       function download(path, fallbackName) {
         return fetch(path, { headers: authHeaders() }).then(function (res) {
+          rememberSession(res);
           if (!res.ok) {
             return res.text().then(function (text) {
               throw new Error(text || ("download failed " + res.status));
@@ -2014,6 +2033,7 @@
         var headers = authHeaders();
         headers["Content-Type"] = "application/gzip";
         return fetch(path, { method: "POST", headers: headers, body: file }).then(function (res) {
+          rememberSession(res);
           return res.text().then(function (text) {
             var parsed = null;
             try { parsed = text ? JSON.parse(text) : null; } catch (e) {}
