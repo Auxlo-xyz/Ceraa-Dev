@@ -106,3 +106,44 @@ func TestMigrateArchiveMemoryKeys(t *testing.T) {
 		t.Fatalf("idempotence pass rewrote %d documents, want 0", n)
 	}
 }
+
+func TestMigrateArchiveMemoryKeysAtBootRunsOnce(t *testing.T) {
+	os.Setenv("CERAA_FAZE_DIR", filepath.Join(t.TempDir(), "faze"))
+	defer os.Unsetenv("CERAA_FAZE_DIR")
+	sessiondb.EnableDocs()
+	t.Cleanup(sessiondb.DisableDocs)
+
+	archiveDir := t.TempDir()
+	base := sessiondb.DocName("archive", archiveDir)
+	legacy := []byte(`{"session_id":"s1","entries":[{"kind":"fold","seq":1,"summary":"old memory"}]}`)
+	if err := sessiondb.DocPut(base+"/s1", legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	MigrateArchiveMemoryKeysAtBoot(archiveDir)
+	raw, ok, err := sessiondb.DocGet(base + "/s1")
+	if err != nil || !ok {
+		t.Fatalf("document unreadable after boot pass: %v %v", ok, err)
+	}
+	if bytes.Contains(raw, []byte(`"summary":`)) {
+		t.Fatalf("boot pass did not rewrite the legacy key: %s", raw)
+	}
+	if _, ok, _ := sessiondb.DocGet(sessiondb.DocName("archive-migrated", archiveDir)); !ok {
+		t.Fatal("boot pass left no marker")
+	}
+
+	// A later old-key write is skipped by the boot pass (the marker holds)
+	// but still converges through the full pass the manual command runs.
+	late := []byte(`{"session_id":"s2","entries":[{"kind":"fold","seq":1,"summary":"late memory"}]}`)
+	if err := sessiondb.DocPut(base+"/s2", late); err != nil {
+		t.Fatal(err)
+	}
+	MigrateArchiveMemoryKeysAtBoot(archiveDir)
+	raw, _, _ = sessiondb.DocGet(base + "/s2")
+	if !bytes.Contains(raw, []byte(`"summary":`)) {
+		t.Fatalf("boot pass ran again despite the marker: %s", raw)
+	}
+	if n, err := MigrateArchiveMemoryKeys(archiveDir); err != nil || n != 1 {
+		t.Fatalf("full pass rewrote %d documents (err %v), want 1", n, err)
+	}
+}
