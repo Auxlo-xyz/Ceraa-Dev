@@ -17,6 +17,10 @@ import (
 // directory, beside the config it already owns.
 var restartNoticeFile string
 
+// pprofAddrFile overrides the debug-address path in tests. Empty means the data
+// directory, beside the config it already owns.
+var pprofAddrFile string
+
 func noticePath() string {
 	if restartNoticeFile != "" {
 		return restartNoticeFile
@@ -181,5 +185,47 @@ func ExecSelf() error {
 	if err != nil {
 		return err
 	}
-	return syscall.Exec(bin, os.Args, os.Environ())
+	return syscall.Exec(bin, os.Args, execEnv())
+}
+
+// execEnv is the environment for the next image: this process's own, plus an
+// optional pprof address read from pprof-addr in the data directory.
+//
+// The file exists because a restart is an exec, and an exec reuses the current
+// environment: there is no way to add a variable to a running process from
+// outside. A file survives the exec and is read here, so an operator can turn
+// the loopback profiler on for the next image without stopping the daemon. A
+// CERAA_PPROF_ADDR already in the environment wins, so an explicit value is
+// never overridden.
+func execEnv() []string {
+	env := os.Environ()
+	if os.Getenv("CERAA_PPROF_ADDR") != "" {
+		return env
+	}
+	raw, err := os.ReadFile(debugAddrPath())
+	if err != nil {
+		return env
+	}
+	addr := strings.TrimSpace(string(raw))
+	if addr == "" {
+		return env
+	}
+	// A duplicate key is ambiguous (os.Getenv takes the first), so drop any
+	// existing entry, including an empty one, before appending the address.
+	out := env[:0]
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "CERAA_PPROF_ADDR=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "CERAA_PPROF_ADDR="+addr)
+}
+
+// debugAddrPath is where execEnv looks for the pprof address.
+func debugAddrPath() string {
+	if pprofAddrFile != "" {
+		return pprofAddrFile
+	}
+	return filepath.Join(paths.DataDir(), "pprof-addr")
 }
