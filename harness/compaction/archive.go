@@ -599,7 +599,20 @@ func MigrateArchiveMemoryKeys(archiveDir string) (int, error) {
 // where the boot path wires the archive directory, logging what it moved and
 // swallowing errors: the rewrite is best effort and the decode side accepts
 // the old key regardless, so it must never hold a boot hostage.
+//
+// The pass reads every stored archive document, which is the whole archive
+// on each boot, so once it completes it leaves a marker document and later
+// boots skip it. New documents are written under the new key by current
+// code; a downgraded binary that writes the old key again is covered by the
+// decode side, and `ceraa memigrate` re-runs the full pass on demand.
 func MigrateArchiveMemoryKeysAtBoot(archiveDir string) {
+	if archiveDir == "" {
+		return
+	}
+	marker := sessiondb.DocName("archive-migrated", archiveDir)
+	if _, ok, err := sessiondb.DocGet(marker); err == nil && ok {
+		return
+	}
 	n, err := MigrateArchiveMemoryKeys(archiveDir)
 	if err != nil {
 		logger.Get().Warn("archive: memory-key migration failed: " + err.Error())
@@ -607,5 +620,8 @@ func MigrateArchiveMemoryKeysAtBoot(archiveDir string) {
 	}
 	if n > 0 {
 		logger.Get().Info(fmt.Sprintf("archive: migrated %d stored archive(s) from the summary key to memory", n))
+	}
+	if perr := sessiondb.DocPut(marker, []byte("1")); perr != nil {
+		logger.Get().Warn("archive: could not record the memory-key migration marker: " + perr.Error())
 	}
 }

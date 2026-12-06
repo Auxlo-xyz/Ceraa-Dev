@@ -67,7 +67,9 @@ func DocGet(name string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	return append([]byte(nil), raw...), true, nil
+	// fazeffi.Get copies the value out of its scratch buffer, so raw is
+	// already an owned slice: no second copy here.
+	return raw, true, nil
 }
 
 // DocMtime returns the write time recorded for the document.
