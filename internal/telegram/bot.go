@@ -2204,7 +2204,7 @@ func handleHermesStatus(token string, chatID int64) {
 	}
 	if flow := hermesFlowForChat(chatID); flow != nil {
 		if status, _, userCode := flow.StatusSnapshot(); status == "waiting" || status == "checking" {
-			hermesNotify(token, chatID, "🔄 Hermes login in progress. Code: "+userCode, nil)
+			hermesNotify(token, chatID, "<b>⟳</b> Hermes login in progress. Code: "+userCode, nil)
 			return
 		}
 	}
@@ -2349,7 +2349,7 @@ func handleCodexStatus(token string, chatID int64) {
 
 // codexProgressHTML renders an in-flight login for the chat that started it.
 func codexProgressHTML(state codexauth.State) string {
-	head := "🔄 Sign-in in progress.\nOpen the link, approve the code, and this will finish on its own."
+	head := "<b>⟳</b> Sign-in in progress.\nOpen the link, approve the code, and this will finish on its own."
 	if state.UserCode != "" {
 		head += "\n\nCode: <code>" + html.EscapeString(state.UserCode) + "</code>"
 	}
