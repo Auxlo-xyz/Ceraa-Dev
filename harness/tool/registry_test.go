@@ -108,6 +108,56 @@ func TestBatchEditTreatsEmptyFilesAsAbsent(t *testing.T) {
 	}
 }
 
+// apply:false has to reach the operation spec, or the dry run writes for real.
+func TestBatchEditCarriesDryRun(t *testing.T) {
+	spec, err := (&BatchEditFileTool{}).Translate(map[string]any{
+		"path":  "f.txt",
+		"apply": false,
+		"edits": []any{map[string]any{"old_text": "x", "new_text": "y"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := spec.Args["apply"].(bool); !ok || got {
+		t.Fatalf("apply = %v, want false", spec.Args["apply"])
+	}
+	// The default call keeps the shape it always had.
+	plain, err := (&BatchEditFileTool{}).Translate(map[string]any{
+		"path":  "f.txt",
+		"edits": []any{map[string]any{"old_text": "x", "new_text": "y"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := plain.Args["apply"]; present {
+		t.Errorf("a default call grew an apply argument: %v", plain.Args["apply"])
+	}
+}
+
+// An anchor pair is the range-delete shape: start and end instead of old_text.
+func TestBatchEditTranslatesAnchors(t *testing.T) {
+	spec, err := (&BatchEditFileTool{}).Translate(map[string]any{
+		"path":  "f.txt",
+		"edits": []any{map[string]any{"start": "a", "end": "b", "new_text": ""}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := spec.Args["edits"].([]map[string]any)
+	if edits[0]["start"] != "a" || edits[0]["end"] != "b" {
+		t.Errorf("anchors = %v/%v, want a/b", edits[0]["start"], edits[0]["end"])
+	}
+	if _, present := edits[0]["old_text"]; present {
+		t.Errorf("an anchor edit grew old_text: %v", edits[0])
+	}
+	if _, err := (&BatchEditFileTool{}).Translate(map[string]any{
+		"path":  "f.txt",
+		"edits": []any{map[string]any{"start": "a"}},
+	}); err == nil {
+		t.Fatal("a start anchor without an end anchor was accepted")
+	}
+}
+
 // Both shapes with real content is still ambiguous, and the error has to show
 // the two valid calls rather than only naming the conflict.
 func TestBatchEditRejectsTwoNonEmptyShapes(t *testing.T) {
