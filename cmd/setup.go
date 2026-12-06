@@ -364,11 +364,16 @@ func runSetup(reader io.Reader, writer io.Writer) error {
 		reader = os.Stdin
 	}
 	input := bufio.NewReader(reader)
-	fmt.Fprintln(writer, "Ceraa setup")
-	fmt.Fprintln(writer, "Enter only the Telegram bot token. Provider, model, API key, and allowlist are completed in Telegram onboarding.")
-	telegramToken := askSetup(input, writer, "Telegram bot token", firstNonEmpty(os.Getenv("TELEGRAM_BOT_TOKEN"), cfg.Telegram.BotToken), func(value string) error {
+	fmt.Fprintln(writer, "Let's set up Ceraa.")
+	fmt.Fprintln(writer, "I just need your Telegram bot token here - everything else is chosen later, inside Telegram.")
+	fmt.Fprintln(writer)
+	fmt.Fprintln(writer, "To get one: open Telegram, message @BotFather, send /newbot and follow its questions.")
+	fmt.Fprintln(writer, "It will hand you a token that looks like 123456:ABC-...")
+	fmt.Fprintln(writer)
+	current := firstNonEmpty(os.Getenv("TELEGRAM_BOT_TOKEN"), cfg.Telegram.BotToken)
+	telegramToken := askSetup(input, writer, "Bot token", current, tokenHint(current), func(value string) error {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("Telegram bot token is required")
+			return fmt.Errorf("I need a token to continue - paste the one BotFather gave you")
 		}
 		return nil
 	})
@@ -380,16 +385,34 @@ func runSetup(reader io.Reader, writer io.Writer) error {
 	if err := config.Save(cfg); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
-	fmt.Fprintln(writer, "Telegram token saved. Run `ceraa start`, then finish onboarding in Telegram.")
+	fmt.Fprintln(writer, "Saved. Next: run `ceraa start`, then finish onboarding in Telegram.")
 	return nil
 }
 
-func askSetup(input *bufio.Reader, writer io.Writer, label, current string, validate func(string) error) string {
+// tokenHint keeps the token recognisable without printing the secret: the bot
+// id and the last four characters.
+func tokenHint(token string) string {
+	if token == "" {
+		return ""
+	}
+	if i := strings.Index(token, ":"); i > 0 && len(token) > i+5 {
+		return token[:i] + ":\u2026" + token[len(token)-4:]
+	}
+	if len(token) > 4 {
+		return "\u2026" + token[len(token)-4:]
+	}
+	return "\u2026"
+}
+
+// askSetup reads one answer, offering display (not necessarily the value
+// itself) as the default: pressing Enter keeps current, and the prompt never
+// has to show a secret to do it.
+func askSetup(input *bufio.Reader, writer io.Writer, label, current, display string, validate func(string) error) string {
 	for {
-		if current == "" {
+		if display == "" {
 			fmt.Fprintf(writer, "%s: ", label)
 		} else {
-			fmt.Fprintf(writer, "%s [%s]: ", label, current)
+			fmt.Fprintf(writer, "%s [%s]: ", label, display)
 		}
 		line, err := input.ReadString('\n')
 		if err != nil && strings.TrimSpace(line) == "" {

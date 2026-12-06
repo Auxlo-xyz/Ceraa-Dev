@@ -65,3 +65,17 @@ func TestHasBotToken(t *testing.T) {
 		t.Fatal("hasBotToken from the environment")
 	}
 }
+
+func TestMaskTokenHidesTheSecret(t *testing.T) {
+	cases := map[string]string{
+		"":                    "",
+		"123456:ABCDEFGHIJKL": "123456:…IJKL",
+		"abcdefgh":            "…efgh",
+		"abc":                 "…",
+	}
+	for in, want := range cases {
+		if got := tokenHint(in); got != want {
+			t.Errorf("tokenHint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
