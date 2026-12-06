@@ -22,6 +22,7 @@ import (
 	"ceraa/internal/hermesauth"
 	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
+	"ceraa/internal/memtrim"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/modelrefresh"
@@ -1095,6 +1096,9 @@ func Run() error {
 	// buffers) rides glibc malloc, which never returns freed pages on its
 	// own; start the trimmer so the resident set follows the live set.
 	native.TrimLoop(60 * time.Second)
+	// The Go half of the same idea: give the runtime's scavenger a nudge once
+	// the boot wave settles and on a slow tick after that.
+	memtrim.Loop(60 * time.Second)
 	// A restart that nobody confirms looks identical to a crash from the
 	// chat side, so the new image says it is back. Async so a slow send can
 	// never hold the poll loop open.
