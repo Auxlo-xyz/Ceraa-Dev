@@ -57,9 +57,9 @@ func TestAnUnknownToolIsNotBold(t *testing.T) {
 	}
 }
 
-// Every registered tool has to reach a decision. A tool with no case here would
-// render with the generic gear, which is the fallback the renderer says is worse
-// than a labelled line, and a new tool added later would slip through unnoticed.
+// Every registered tool has to reach a decision. The gear is the sentinel for
+// "no glyph", and the renderer turns it into a bold word with a status mark, so
+// no line may ever show the gear itself.
 func TestEveryRegisteredToolHasAClass(t *testing.T) {
 	registered := []string{
 		"bash", "read", "write", "edit", "edit_line", "batch_edit_file",
@@ -67,13 +67,14 @@ func TestEveryRegisteredToolHasAClass(t *testing.T) {
 		"subagent", "fts_search", "question", "todowrite",
 		"create_goal", "get_goal", "update_goal", "websearch",
 		"glob", "grep", "apply_patch", "compaction",
+		"delete_file", "research", "mcp_use", "anomis_scan",
 	}
 	for _, name := range registered {
-		if boldWordTool(name) {
-			continue
-		}
-		if icon := toolIcon(name); icon == "" || icon == "⚙️" {
-			t.Errorf("%q is neither bold nor given its own mark; it falls back to the gear", name)
+		for _, status := range []string{"🔄", "✓", "⚠"} {
+			line := formatToolActivity([]toolActivity{{name: name, status: status}})
+			if strings.Contains(line, "⚙️") {
+				t.Errorf("%q rendered the generic gear: %q", name, line)
+			}
 		}
 	}
 }
@@ -150,7 +151,9 @@ func TestOtherToolMarksAreUnchanged(t *testing.T) {
 	}{
 		{name: "read", want: "📚 read"},
 		{name: "bash", want: "<b>bash</b>"},
-		{name: "unknown_tool", want: "⚙️ unknown tool"},
+		{name: "delete_file", want: "✓ <b>delete file</b>"},
+		{name: "mcp_use", want: "✓ <b>mcp use</b>"},
+		{name: "unknown_tool", want: "✓ <b>unknown tool</b>"},
 	} {
 		if got := formatToolActivity([]toolActivity{{name: tc.name, status: "✓"}}); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.name, got, tc.want)

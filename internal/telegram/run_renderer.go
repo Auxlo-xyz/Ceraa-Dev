@@ -1885,13 +1885,17 @@ func formatToolActivity(tools []toolActivity) string {
 		// media. The icon and the bolding key off the raw name, so only the
 		// displayed word changes.
 		display := strings.ReplaceAll(name, "_", " ")
+		// A tool with no glyph of its own is still a verb: it reads as a bold
+		// word with the same status mark as the status-marked tools, instead
+		// of a generic gear that says nothing about what happened.
+		bare := !boldWordTool(name) && toolIcon(name) == "⚙️"
 		line := display
-		if boldWordTool(name) {
+		if boldWordTool(name) || bare {
 			line = "<b>" + display + "</b>"
-		} else if !statusMarkedTool(name) {
+		} else {
 			line = toolIcon(name) + " " + line
 		}
-		if statusMarkedTool(name) {
+		if statusMarkedTool(name) || bare {
 			mark := "…"
 			switch tool.status {
 			case "✓":
@@ -1964,8 +1968,9 @@ func boldWordTool(name string) bool {
 }
 
 // toolIcon is the per-tool glyph, so a call reads as a mark plus a name rather
-// than a sentence. An unknown tool gets a gear rather than nothing: an
-// unlabelled line is worse than a generic one.
+// than a sentence. The gear is the "no glyph of its own" sentinel: it is never
+// shown, because formatToolActivity renders those tools as a bold word with a
+// status mark instead.
 func toolIcon(name string) string {
 	switch name {
 	case "read":
@@ -1996,7 +2001,7 @@ func toolIcon(name string) string {
 	case "create_goal", "get_goal":
 		return "🎯"
 	case "update_goal":
-		return "🔄"
+		return "<b>⟳</b>"
 	case "run_command_with_secret":
 		return "🔐"
 	case "list_secrets":
