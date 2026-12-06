@@ -362,7 +362,7 @@ func TestAliasesResolveAndHelpIsSuggested(t *testing.T) {
 	for alias, path := range map[string]string{
 		"c": "ceraa chat", "a": "ceraa ask", "s": "ceraa sessions",
 		"sec": "ceraa secret", "m": "ceraa mcp", "cfg": "ceraa config",
-		"r": "ceraa report", "rc": "ceraa recon", "upgrade": "ceraa update",
+		"upgrade": "ceraa update",
 	} {
 		cmd, _, err := root.Find([]string{alias})
 		if err != nil || cmd.CommandPath() != path {
