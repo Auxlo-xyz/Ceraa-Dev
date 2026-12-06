@@ -2632,7 +2632,7 @@ var xaiEntryPoint = func(token string, chatID int64) {
 func startXaiLogin(token string, chatID int64) {
 	// Captured before the flow starts; see handleHermesLogin.
 	activeAtStart := defaultState.provider()
-	flow, err := xaiLogin.Start(context.Background())
+	flow, err := xaiLogin().Start(context.Background())
 	if err != nil {
 		send(token, chatID, "Failed to start xAI login: "+err.Error())
 		return
