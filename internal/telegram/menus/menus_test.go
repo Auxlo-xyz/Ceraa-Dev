@@ -176,20 +176,20 @@ func TestEveryHubEntryHasALabel(t *testing.T) {
 	}
 }
 
-// Thinking, Mode and Context were removed from the hub on request. They are
-// hidden, not deleted: the callbacks must still resolve for keyboards sent
+// Thinking, Mode, Context and Skills were removed from the hub on request. They
+// are hidden, not deleted: the callbacks must still resolve for keyboards sent
 // before the change, so this pins both halves.
-func TestHubHidesThinkingModeAndContext(t *testing.T) {
+func TestHubHidesRemovedEntries(t *testing.T) {
 	raw, err := json.Marshal(Hub())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, callback := range []string{"menu:thinking", "menu:agent", "menu:context"} {
+	for _, callback := range []string{"menu:thinking", "menu:agent", "menu:context", "menu:skill"} {
 		if strings.Contains(string(raw), callback) {
 			t.Errorf("the hub still offers %s: %s", callback, raw)
 		}
 	}
-	for _, name := range []string{"thinking", "agent", "context"} {
+	for _, name := range []string{"thinking", "agent", "context", "skill"} {
 		found := false
 		for _, entry := range All {
 			if entry == name {
