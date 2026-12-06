@@ -3,6 +3,7 @@ package telegram
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -113,5 +114,61 @@ func TestRestartSignalArmsRestart(t *testing.T) {
 	}
 	if !stopped.Load() {
 		t.Error("SIGUSR1 armed the restart but did not stop the process")
+	}
+}
+
+// isolateDebugAddr points the exec-time pprof address at a temp file, for the
+// same reason isolateRestartNotice does: a test must not read the live
+// install's file nor leave one behind for the next restart.
+func isolateDebugAddr(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pprof-addr")
+	previous := pprofAddrFile
+	pprofAddrFile = path
+	t.Cleanup(func() { pprofAddrFile = previous })
+	return path
+}
+
+func envValue(env []string, key string) string {
+	for _, kv := range env {
+		if value, ok := strings.CutPrefix(kv, key+"="); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+// The debug address crosses the exec in a file because an exec cannot change
+// the environment of the process it replaces; see ExecSelf.
+func TestExecEnvReadsTheDebugAddressFromItsFile(t *testing.T) {
+	path := isolateDebugAddr(t)
+	if err := os.WriteFile(path, []byte("127.0.0.1:6060\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CERAA_PPROF_ADDR", "")
+
+	if got := envValue(execEnv(), "CERAA_PPROF_ADDR"); got != "127.0.0.1:6060" {
+		t.Fatalf("CERAA_PPROF_ADDR = %q, want the trimmed file contents", got)
+	}
+}
+
+func TestExecEnvKeepsAnExplicitDebugAddress(t *testing.T) {
+	path := isolateDebugAddr(t)
+	if err := os.WriteFile(path, []byte("127.0.0.1:6060"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CERAA_PPROF_ADDR", "127.0.0.1:7070")
+
+	if got := envValue(execEnv(), "CERAA_PPROF_ADDR"); got != "127.0.0.1:7070" {
+		t.Fatalf("CERAA_PPROF_ADDR = %q, want the operator's value to win", got)
+	}
+}
+
+func TestExecEnvWithoutAFileAddsNothing(t *testing.T) {
+	isolateDebugAddr(t)
+	t.Setenv("CERAA_PPROF_ADDR", "")
+
+	if got := envValue(execEnv(), "CERAA_PPROF_ADDR"); got != "" {
+		t.Fatalf("CERAA_PPROF_ADDR = %q, want none", got)
 	}
 }
