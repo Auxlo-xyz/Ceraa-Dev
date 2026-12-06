@@ -248,7 +248,7 @@ type WriteTool struct{}
 
 func (w *WriteTool) Name() string { return "write" }
 func (w *WriteTool) Description() string {
-	return "Create or overwrite a single file at the given path."
+	return "Create, overwrite or append a single file at the given path."
 }
 func (w *WriteTool) Schema() map[string]any {
 	return map[string]any{
@@ -256,6 +256,7 @@ func (w *WriteTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"path":    map[string]any{"type": "string"},
 			"content": map[string]any{"type": "string", "description": "File contents"},
+			"mode":    map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default) overwrites; append adds to the end."},
 		},
 		"required": []string{"path", "content"},
 	}
@@ -266,7 +267,11 @@ func (w *WriteTool) Translate(args map[string]any) (operation.Spec, error) {
 	if p == "" {
 		return operation.Spec{}, fmt.Errorf("path is required")
 	}
-	return operation.Spec{Type: "write", Args: map[string]any{"path": p, "content": c}}, nil
+	spec := map[string]any{"path": p, "content": c}
+	if mode, _ := args["mode"].(string); mode != "" {
+		spec["mode"] = mode
+	}
+	return operation.Spec{Type: "write", Args: spec}, nil
 }
 func (w *WriteTool) TranslateResult(op operation.Operation) string {
 	return "written"
@@ -277,6 +282,63 @@ func (w *WriteTool) SequentialQueue() string { return "file" }
 func (w *WriteTool) MutationKey(args map[string]any) string {
 	path, _ := args["path"].(string)
 	return path
+}
+
+// DeleteFileTool - removes one file through the edit layer.
+//
+// It exists so a whole-file removal stays inside the tools that capture a
+// rollback snapshot, instead of being the one mutation that has to go through
+// bash.
+type DeleteFileTool struct{}
+
+func (d *DeleteFileTool) Name() string { return "delete_file" }
+func (d *DeleteFileTool) Description() string {
+	return "Delete one file at the given path."
+}
+func (d *DeleteFileTool) Schema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"path": map[string]any{"type": "string"},
+		},
+		"required": []string{"path"},
+	}
+}
+func (d *DeleteFileTool) Translate(args map[string]any) (operation.Spec, error) {
+	p, _ := args["path"].(string)
+	if p == "" {
+		return operation.Spec{}, fmt.Errorf("path is required")
+	}
+	return operation.Spec{Type: "delete_file", Args: map[string]any{"path": p}}, nil
+}
+func (d *DeleteFileTool) TranslateResult(op operation.Operation) string {
+	if op.Output != "" {
+		return op.Output
+	}
+	return "deleted"
+}
+func (d *DeleteFileTool) Sequential() bool        { return true }
+func (d *DeleteFileTool) SequentialQueue() string { return "file" }
+func (d *DeleteFileTool) MutationKey(args map[string]any) string {
+	path, _ := args["path"].(string)
+	return path
+}
+
+// batchEditRecordSchema is one edit record: a replacement, a replace-all, or a
+// range between two anchors. Types only: the definition is resent every turn,
+// so a property description costs more than it teaches.
+func batchEditRecordSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"old_text":    map[string]any{"type": "string"},
+			"new_text":    map[string]any{"type": "string"},
+			"occurrence":  map[string]any{"type": "integer"},
+			"replace_all": map[string]any{"type": "boolean"},
+			"start":       map[string]any{"type": "string"},
+			"end":         map[string]any{"type": "string"},
+		},
+	}
 }
 
 type EditTool struct{}
@@ -304,10 +366,11 @@ func (e *EditTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path":       map[string]any{"type": "string"},
-			"old_text":   map[string]any{"type": "string", "description": "Exact region to replace"},
-			"new_text":   map[string]any{"type": "string", "description": "Replacement text"},
-			"occurrence": map[string]any{"type": "integer", "description": "1-based match index, optional"},
+			"path":        map[string]any{"type": "string"},
+			"old_text":    map[string]any{"type": "string", "description": "Exact region to replace"},
+			"new_text":    map[string]any{"type": "string", "description": "Replacement text"},
+			"occurrence":  map[string]any{"type": "integer", "description": "1-based match index, optional"},
+			"replace_all": map[string]any{"type": "boolean", "description": "Replace every occurrence"},
 		},
 		"required": []string{"path", "old_text", "new_text"},
 	}
@@ -324,6 +387,9 @@ func (e *EditTool) Translate(args map[string]any) (operation.Spec, error) {
 	// original shape and an older session replays unchanged.
 	if n := occurrenceFromAny(args["occurrence"]); n > 0 {
 		spec["occurrence"] = n
+	}
+	if all, _ := args["replace_all"].(bool); all {
+		spec["replace_all"] = true
 	}
 	return operation.Spec{Type: "edit_line", Args: spec}, nil
 }
@@ -345,43 +411,28 @@ type BatchEditFileTool struct{}
 
 func (b *BatchEditFileTool) Name() string { return "batch_edit_file" }
 func (b *BatchEditFileTool) Description() string {
-	return "Apply exact region replacements atomically: one file via path+edits, or several via files. " +
-		"A failing edit leaves that file unwritten."
+	return "Apply region replacements atomically: one file via path+edits, or several via files; any failure writes nothing. apply:false validates only. Edits: old_text/new_text, replace_all, or start/end anchors."
 }
 func (b *BatchEditFileTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path": map[string]any{"type": "string"},
+			"path":  map[string]any{"type": "string"},
+			"apply": map[string]any{"type": "boolean"},
 			"files": map[string]any{
-				"type":        "array",
-				"description": "One {path, edits} per file; a failing file is skipped.",
+				"type": "array",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"path": map[string]any{"type": "string"},
-						"edits": map[string]any{"type": "array", "items": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"old_text": map[string]any{"type": "string"},
-								"new_text": map[string]any{"type": "string"},
-							},
-						}},
+						"path":  map[string]any{"type": "string"},
+						"edits": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 					},
 				},
 			},
 			"edits": map[string]any{
 				"type":        "array",
 				"description": "in order, atomic",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"old_text":   map[string]any{"type": "string"},
-						"new_text":   map[string]any{"type": "string"},
-						"occurrence": map[string]any{"type": "integer"},
-					},
-					"required": []string{"old_text", "new_text"},
-				},
+				"items":       batchEditRecordSchema(),
 			},
 		},
 		"oneOf": []any{
@@ -426,7 +477,7 @@ func (b *BatchEditFileTool) Translate(args map[string]any) (operation.Spec, erro
 			}
 			files = append(files, map[string]any{"path": p, "edits": edits})
 		}
-		return operation.Spec{Type: "batch_edit_file", Args: map[string]any{"files": files}}, nil
+		return operation.Spec{Type: "batch_edit_file", Args: batchSpecArgs(map[string]any{"files": files}, args)}, nil
 	}
 	path, _ := args["path"].(string)
 	if path == "" {
@@ -436,7 +487,17 @@ func (b *BatchEditFileTool) Translate(args map[string]any) (operation.Spec, erro
 	if err != nil {
 		return operation.Spec{}, err
 	}
-	return operation.Spec{Type: "batch_edit_file", Args: map[string]any{"path": path, "edits": edits}}, nil
+	return operation.Spec{Type: "batch_edit_file", Args: batchSpecArgs(map[string]any{"path": path, "edits": edits}, args)}, nil
+}
+
+// batchSpecArgs carries apply only when it was explicitly false: a default call
+// keeps the exact spec shape it has always had, so older sessions replay
+// unchanged, and the executor's default stays "write".
+func batchSpecArgs(spec, args map[string]any) map[string]any {
+	if v, ok := args["apply"].(bool); ok && !v {
+		spec["apply"] = false
+	}
+	return spec
 }
 
 // translateBatchEdits normalises one file's edit list; the label names where a
@@ -450,16 +511,33 @@ func translateBatchEdits(raw any, label string) ([]map[string]any, error) {
 	for i, entry := range rawEdits {
 		pair, ok := entry.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("%s edit %d is not an object with old_text and new_text", label, i)
+			return nil, fmt.Errorf("%s edit %d is not an object", label, i)
 		}
 		oldText, _ := pair["old_text"].(string)
 		newText, _ := pair["new_text"].(string)
-		if oldText == "" {
-			return nil, fmt.Errorf("%s edit %d has no old_text", label, i+1)
+		start, _ := pair["start"].(string)
+		end, _ := pair["end"].(string)
+		if start != "" && end == "" {
+			return nil, fmt.Errorf("%s edit %d has a start anchor without an end anchor", label, i+1)
 		}
-		normalized := map[string]any{"old_text": oldText, "new_text": newText}
+		if start != "" && oldText != "" {
+			return nil, fmt.Errorf("%s edit %d has both old_text and start/end anchors; send one", label, i+1)
+		}
+		if start == "" && oldText == "" {
+			return nil, fmt.Errorf("%s edit %d has neither old_text nor start/end anchors", label, i+1)
+		}
+		normalized := map[string]any{"new_text": newText}
+		if start != "" {
+			normalized["start"] = start
+			normalized["end"] = end
+		} else {
+			normalized["old_text"] = oldText
+		}
 		if n := occurrenceFromAny(pair["occurrence"]); n > 0 {
 			normalized["occurrence"] = n
+		}
+		if all, _ := pair["replace_all"].(bool); all {
+			normalized["replace_all"] = true
 		}
 		edits = append(edits, normalized)
 	}
@@ -515,6 +593,7 @@ func DefaultRegistry() *Registry {
 	r.Register(&BashTool{})
 	r.Register(&ReadTool{})
 	r.Register(&WriteTool{})
+	r.Register(&DeleteFileTool{})
 	r.Register(&EditTool{})
 	r.Register(&BatchEditFileTool{})
 	r.Register(&RunCommandWithSecretTool{})

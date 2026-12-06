@@ -264,58 +264,126 @@ func normaliseLines(lines []string) []string {
 	return out
 }
 
-// editFailure is one batch edit that could not be applied, described well enough
-// that fixing it needs no read.
-type editFailure struct {
-	index  int
-	reason string
+// editOutcome is what one edit in a batch did: the 1-based line it landed on,
+// how many occurrences it replaced or lines it removed, or why it failed.
+type editOutcome struct {
+	index   int
+	line    int
+	count   int
+	removed int
+	reason  string
 }
 
-// applyEdits applies a validated edit set to content, all or nothing.
+// applyEdits applies a batch in order, each edit against the content the one
+// before it produced.
 //
-// Every edit is resolved against the untouched content first, and every failure
-// is reported at once. The previous version stopped at the first, so a batch of
-// five with two problems cost two round trips to discover, which is exactly what a
-// batch exists to avoid.
-func applyEdits(content, file string, edits []map[string]any) (string, []editFailure, bool) {
-	var failures []editFailure
-	// Resolved against the original content, and the original content is what each
-	// replacement is applied to, so an edit never has to match a sibling's output.
-	// That is the property that makes a set with overlapping regions safe.
-	offsets := make([]int, len(edits))
-	lengths := make([]int, len(edits))
+// Sequential is the semantics the caller expects: a later edit may touch text
+// an earlier one introduced, and an occurrence count reflects the file as it is
+// when that edit runs. Every failure is still collected and reported at once,
+// and the returned content is only meaningful when ok is true.
+func applyEdits(content, file string, edits []map[string]any) (string, []editOutcome, bool) {
+	outcomes := make([]editOutcome, 0, len(edits))
+	updated := content
+	failed := false
 	for i, pair := range edits {
-		oldText, _ := pair["old_text"].(string)
-		match := locate(content, oldText)
-		offset, reason := match.resolve(content, file, oldText, occurrenceArg(pair))
-		if reason != "" {
-			failures = append(failures, editFailure{index: i, reason: reason})
+		next, outcome := applyOneEdit(updated, file, i, pair)
+		if outcome.reason != "" {
+			failed = true
+		} else {
+			updated = next
+		}
+		outcomes = append(outcomes, outcome)
+	}
+	if failed {
+		return "", outcomes, false
+	}
+	return updated, outcomes, true
+}
+
+// applyOneEdit applies one edit record: a range between two anchors, a
+// replace-all, or one exact replacement.
+func applyOneEdit(content, file string, index int, pair map[string]any) (string, editOutcome) {
+	out := editOutcome{index: index}
+	newText, _ := pair["new_text"].(string)
+	if start, _ := pair["start"].(string); start != "" {
+		end, _ := pair["end"].(string)
+		if end == "" {
+			out.reason = "start anchor needs an end anchor"
+			return content, out
+		}
+		match := locate(content, start)
+		occ := occurrenceArg(pair)
+		if occ == 0 {
+			occ = 1
+		}
+		switch {
+		case match.count == 0:
+			out.reason = fmt.Sprintf("start anchor not found in %s", file)
+			return content, out
+		case occ > match.count:
+			out.reason = fmt.Sprintf("start anchor occurs %d times in %s, at lines %s; occurrence %d does not exist", match.count, file, match.lineList(content), occ)
+			return content, out
+		}
+		from := match.offsets[occ-1]
+		endRel := strings.Index(content[from+len(start):], end)
+		if endRel < 0 {
+			out.reason = fmt.Sprintf("end anchor not found after the start anchor in %s", file)
+			return content, out
+		}
+		to := from + len(start) + endRel + len(end)
+		out.line = lineAt(content, from)
+		out.removed = strings.Count(content[from:to], "\n")
+		return content[:from] + newText + content[to:], out
+	}
+	oldText, _ := pair["old_text"].(string)
+	if oldText == "" {
+		out.reason = "edit has neither old_text nor start/end anchors"
+		return content, out
+	}
+	match := locate(content, oldText)
+	if replaceAllArg(pair) {
+		if match.count == 0 {
+			out.reason = fmt.Sprintf("old_text not found in %s", file)
+			return content, out
+		}
+		out.line = lineAt(content, match.offsets[0])
+		out.count = match.count
+		return strings.ReplaceAll(content, oldText, newText), out
+	}
+	offset, reason := match.resolve(content, file, oldText, occurrenceArg(pair))
+	if reason != "" {
+		out.reason = reason
+		return content, out
+	}
+	out.line = lineAt(content, offset)
+	return content[:offset] + newText + content[offset+len(oldText):], out
+}
+
+// replaceAllArg reports an explicit replace_all request.
+func replaceAllArg(args map[string]any) bool {
+	all, _ := args["replace_all"].(bool)
+	return all
+}
+
+// renderEditOutcomes renders one line per edit, for the dry-run report and the
+// applied summary.
+func renderEditOutcomes(outcomes []editOutcome) string {
+	lines := make([]string, 0, len(outcomes))
+	for _, o := range outcomes {
+		if o.reason != "" {
+			lines = append(lines, fmt.Sprintf("edit %d: %s", o.index+1, o.reason))
 			continue
 		}
-		offsets[i] = offset
-		lengths[i] = len(oldText)
-	}
-	if len(failures) > 0 {
-		return "", failures, false
-	}
-
-	// Applied back to front so earlier offsets stay valid as later ones change
-	// the content length.
-	order := make([]int, len(edits))
-	for i := range order {
-		order[i] = i
-	}
-	for i := 1; i < len(order); i++ {
-		for j := i; j > 0 && offsets[order[j]] > offsets[order[j-1]]; j-- {
-			order[j], order[j-1] = order[j-1], order[j]
+		note := ""
+		if o.count > 1 {
+			note = fmt.Sprintf(" (%d occurrences)", o.count)
 		}
+		if o.removed > 0 {
+			note += fmt.Sprintf(" (%d lines removed)", o.removed)
+		}
+		lines = append(lines, fmt.Sprintf("edit %d: line %d%s", o.index+1, o.line, note))
 	}
-	updated := content
-	for _, i := range order {
-		newText, _ := edits[i]["new_text"].(string)
-		updated = updated[:offsets[i]] + newText + updated[offsets[i]+lengths[i]:]
-	}
-	return updated, nil, true
+	return strings.Join(lines, "\n  ")
 }
 
 // batchFailureText renders every failure in one message, so one reply is enough
@@ -324,23 +392,29 @@ func applyEdits(content, file string, edits []map[string]any) (string, []editFai
 // total is the size of the batch, not the size of the failure list, so the model
 // can tell "one of these five is wrong" from "this one is wrong" and keep going
 // on the four that were fine.
-func batchFailureText(file string, total int, failures []editFailure) string {
+func batchFailureText(file string, total int, failures []editOutcome) string {
 	parts := make([]string, 0, len(failures))
 	for _, failure := range failures {
+		// Outcomes are returned for every edit, so the successes are skipped:
+		// only a failure belongs in a failure message.
+		if failure.reason == "" {
+			continue
+		}
 		// One-based, to match the occurrence argument the schema and the prompt
 		// both describe as 1-based. Reporting a zero-based index next to a
 		// 1-based parameter is how a model retries the wrong edit.
 		parts = append(parts, fmt.Sprintf("edit %d: %s", failure.index+1, failure.reason))
 	}
+	failed := len(parts)
 	// The noun agrees with the failure count, and the batch size is always the
 	// plural one. "1 of 2 edit did not match" is what a single shared noun
 	// produces, and it reads as a bug in the tool.
-	if len(failures) == 1 && total == 1 {
+	if failed == 1 && total == 1 {
 		return fmt.Sprintf("the edit in %s did not match; nothing was written:\n  %s",
 			file, strings.Join(parts, "\n  "))
 	}
 	return fmt.Sprintf("%d of the %d edits in %s did not match; nothing was written:\n  %s",
-		len(failures), total, file, strings.Join(parts, "\n  "))
+		failed, total, file, strings.Join(parts, "\n  "))
 }
 
 // editFileLabel is the name used in a message. The basename, because a full path
