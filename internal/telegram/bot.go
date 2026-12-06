@@ -794,8 +794,6 @@ func runCeiling() time.Duration {
 	return defaultRunCeiling
 }
 
-var detachedChats sync.Map
-
 type telegramStartup struct {
 	token         string
 	providerReady bool
@@ -1434,15 +1432,9 @@ func Run() error {
 			case "/sessions":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleSessions(token, u.Message.Chat.ID)
-			case "/messages":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleMessages(token, u.Message.Chat.ID)
 			case "/status":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleStatus(token, u.Message.Chat.ID)
-			case "/tools":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleToolsCommand(token, u.Message.Chat.ID)
 			case "/todos":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleTodosCommand(token, u.Message.Chat.ID)
@@ -1453,38 +1445,18 @@ func Run() error {
 			case "/schedule":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleScheduleCommand(token, u.Message.Chat.ID, txt)
-			case "/cache":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleCacheCommand(token, u.Message.Chat.ID)
 			case "/context", "/context_control":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleContextCommand(token, u.Message.Chat.ID)
-			case "/permission":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handlePermissionCommand(token, u.Message.Chat.ID)
-			case "/settings":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleSettings(token, u.Message.Chat.ID)
-			case "/abort", "/stop", "/cancel":
+			case "/stop", "/cancel":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleAbort(token, u.Message.Chat.ID)
 			case "/restart":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleRestart(token, u.Message.Chat.ID)
-			case "/detach":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				detachedChats.Store(u.Message.Chat.ID, true)
-				send(token, u.Message.Chat.ID, "🔌 Detached. Send /attach to reattach to this session.")
-			case "/attach":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				detachedChats.Delete(u.Message.Chat.ID)
-				send(token, u.Message.Chat.ID, "🔗 Attached to session "+currentSessionID(u.Message.Chat.ID))
 			case "/hub", "/menu":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				sendHub(token, u.Message.Chat.ID)
-			case "/web":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleWebShare(token, u.Message.Chat.ID, startMiniApp)
 			case "/purge":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handlePurge(token, u.Message.Chat.ID, startMiniApp)
@@ -1521,11 +1493,6 @@ func Run() error {
 					continue
 				next:
 				} else {
-					if detached, ok := detachedChats.Load(u.Message.Chat.ID); ok && detached == true {
-						GetDefaultInbox().CheckAndRecord(u.UpdateID)
-						send(token, u.Message.Chat.ID, "🔌 Detached. Send /attach before sending a prompt.")
-						continue
-					}
 					// Deduplicate user prompt request before triggering agent execution
 					if !GetDefaultInbox().CheckAndRecord(u.UpdateID) {
 						fmt.Printf("inbox: duplicate update_id %d skipped before agent execution\n", u.UpdateID)
@@ -2153,11 +2120,6 @@ func handleHarnessCommands(token string, updateID int, chatID int64, txt string)
 		handleAgentCommand(token, chatID, txt)
 		return true
 	}
-	if txt == "/project" || strings.HasPrefix(txt, "/project ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleProjectCommand(token, chatID, txt)
-		return true
-	}
 	if txt == "/snapshots" {
 		GetDefaultInbox().CheckAndRecord(updateID)
 		handleSnapshotsCommand(token, chatID)
@@ -2166,36 +2128,6 @@ func handleHarnessCommands(token string, updateID int, chatID int64, txt string)
 	if txt == "/revert" || strings.HasPrefix(txt, "/revert ") {
 		GetDefaultInbox().CheckAndRecord(updateID)
 		handleRevertCommand(token, chatID, txt)
-		return true
-	}
-	if txt == "/ls" || strings.HasPrefix(txt, "/ls ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleListFiles(token, chatID, txt)
-		return true
-	}
-	if txt == "/open" || strings.HasPrefix(txt, "/open ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleOpenSession(token, chatID, txt)
-		return true
-	}
-	if txt == "/delete" || strings.HasPrefix(txt, "/delete ") || strings.HasPrefix(txt, "/delete-session ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleDeleteSession(token, chatID, txt)
-		return true
-	}
-	if strings.HasPrefix(txt, "/rename ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleRenameSession(token, chatID, txt)
-		return true
-	}
-	if txt == "/worktree" || strings.HasPrefix(txt, "/worktree ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleWorktree(token, chatID, txt)
-		return true
-	}
-	if txt == "/compaction_level" || strings.HasPrefix(txt, "/compaction_level ") || txt == "/compaction" || strings.HasPrefix(txt, "/compaction ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleCompaction(token, chatID, txt)
 		return true
 	}
 	if txt == "/skill" || strings.HasPrefix(txt, "/skill ") {
