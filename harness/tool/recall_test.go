@@ -64,7 +64,7 @@ func TestRecallMemoryRunSearchesAndOpens(t *testing.T) {
 	writeTestMemory(t, dir, "ses")
 	tool := &RecallMemoryTool{}
 	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
-		"archive_dir": dir, "session_id": "ses", "regex": "map",
+		"memory_dir": dir, "session_id": "ses", "regex": "map",
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestRecallMemoryRunSearchesAndOpens(t *testing.T) {
 		t.Errorf("search missed the stored message: %q", out)
 	}
 	out, err = tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
-		"archive_dir": dir, "session_id": "ses", "entry": 0,
+		"memory_dir": dir, "session_id": "ses", "entry": 0,
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestRecallMemoryRunFallsBackToTheCallingSession(t *testing.T) {
 	writeTestMemory(t, dir, "ses")
 	tool := &RecallMemoryTool{}
 	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
-		"archive_dir": dir, "session_id": "ses", "regex": "map",
+		"memory_dir": dir, "session_id": "ses", "regex": "map",
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestRecallMemoryAllSessionsListAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec.Args["archive_dir"] = dir
+	spec.Args["memory_dir"] = dir
 	spec.Args["session_id"] = "tg-1"
 	out, err := tool.Run(spec)
 	if err != nil {
@@ -126,7 +126,7 @@ func TestRecallMemoryAllSessionsListAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec.Args["archive_dir"] = dir
+	spec.Args["memory_dir"] = dir
 	out, err = tool.Run(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestRecallSessionWithoutAPatternListsMemories(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeListMemory(t, dir, "tg-x")
-	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{"archive_dir": dir, "session": "tg-x", "list": true}})
+	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{"memory_dir": dir, "session": "tg-x", "list": true}})
 	if err != nil {
 		t.Fatal(err)
 	}

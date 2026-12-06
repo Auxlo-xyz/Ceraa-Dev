@@ -87,16 +87,16 @@ func TestMatchMemoriesUsesMemidxIncrementalAndBackfills(t *testing.T) {
 		At:     time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC),
 		Memory: "Second session about faze document retention and compaction.",
 	})
-	// memidx should exist alongside memory without touching legacy JSON files.
+	// memory-index should exist alongside memory without touching legacy JSON files.
 	if raw, ok, err := sessiondb.DocGet(memoryIndexDocName(dir, "ses-a")); err != nil || !ok || len(raw) == 0 {
-		t.Fatalf("expected memidx to be written for ses-a: ok=%v err=%v", ok, err)
+		t.Fatalf("expected memory-index to be written for ses-a: ok=%v err=%v", ok, err)
 	}
 	matches := MatchMemories(dir, config.MemoryQuery{Primary: "streamleap cutover", WorkDir: "ceraa"})
 	if len(matches) == 0 || !matches[0].Doc.HasEntry || matches[0].Doc.EntryIndex != 0 || matches[0].Doc.WorkDir != "ceraa" {
-		t.Fatalf("expected EntryIndex/WorkDir populated from memidx: %+v", matches)
+		t.Fatalf("expected EntryIndex/WorkDir populated from memory-index: %+v", matches)
 	}
-	// Removing memidx and updating ses-a must fall back cleanly to ReadMemory
-	// and backfill memidx while preserving unchanged ses-b from incremental cache.
+	// Removing memory-index and updating ses-a must fall back cleanly to ReadMemory
+	// and backfill memory-index while preserving unchanged ses-b from incremental cache.
 	_ = sessiondb.DocDelete(memoryIndexDocName(dir, "ses-a"))
 	c1.storeMemory("ses-a", MemoryEntry{
 		Seq:    3,

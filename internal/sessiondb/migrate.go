@@ -34,9 +34,17 @@ func MigrateDocs(sessionsDir, dataDir, evalPath string) {
 			case strings.HasSuffix(name, ".goal.json"):
 				id := strings.TrimSuffix(name, ".goal.json")
 				_, _, _ = DocLoad(DocName("goal", sessionsDir)+"/"+id, filepath.Join(sessionsDir, name))
-			case strings.HasSuffix(name, ".compacted.json"):
-				id := strings.TrimSuffix(name, ".compacted.json")
-				_, _, _ = DocLoad(DocName("archive", sessionsDir)+"/"+id, filepath.Join(sessionsDir, name))
+			case strings.HasSuffix(name, ".memory.json"), strings.HasSuffix(name, ".compacted.json"):
+				// The memory sidecar was renamed from .compacted.json: import it
+				// under the memory document name either way, and rename the file
+				// so the directory converges on one spelling.
+				id := strings.TrimSuffix(strings.TrimSuffix(name, ".memory.json"), ".compacted.json")
+				if name != id+".memory.json" {
+					if rerr := os.Rename(filepath.Join(sessionsDir, name), filepath.Join(sessionsDir, id+".memory.json")); rerr == nil {
+						name = id + ".memory.json"
+					}
+				}
+				_, _, _ = DocLoad(DocName("memory", sessionsDir)+"/"+id, filepath.Join(sessionsDir, name))
 			}
 		}
 	}
