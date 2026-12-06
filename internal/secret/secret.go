@@ -167,6 +167,12 @@ func loadOrCreateKey(path string) ([]byte, error) {
 	// Try loading existing key
 	if data, err := os.ReadFile(path); err == nil {
 		if len(data) >= 32 {
+			// A key that decrypts everything must not be readable by anyone
+			// else. Files written before this check, or copied with a loose
+			// umask, are tightened here instead of staying open forever.
+			if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
+				_ = os.Chmod(path, 0o600)
+			}
 			return data[:32], nil
 		}
 	}

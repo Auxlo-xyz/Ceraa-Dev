@@ -2,6 +2,8 @@ package miniapp
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,13 +31,36 @@ import (
 	"ceraa/internal/secret"
 )
 
-// initDataMaxAge bounds how long a payload stays usable.
+// initDataBootstrap bounds how long a payload may mint a session.
 //
-// An hour would be the textbook answer and a broken one here: a chat page is
-// opened once and then kept alive, so every request after the first hour would
-// start failing on data that was perfectly genuine when it arrived. A day still
-// bounds the exposure and outlives a session anybody would actually sit through.
-const initDataMaxAge = 24 * time.Hour
+// initData is a bearer credential Telegram signs once per launch, and it cannot
+// be revoked. The day it used to be accepted for meant a captured payload was a
+// day of access with no way to take it back. It is now spent only to mint a
+// server-side session, and only while it is fresh: the page calls the API
+// immediately on load, so minutes are enough, and a captured payload is useless
+// once they pass.
+const initDataBootstrap = 5 * time.Minute
+
+// sessionTTL bounds a minted session. It matches what a page used to get from
+// initData alone, so a page left open keeps working. Sessions live in memory:
+// a restart revokes every one, which is the revocation initData never had.
+const sessionTTL = 24 * time.Hour
+
+// sessionHeader carries a minted session back to the page, which sends it as
+// "Authorization: Ceraa <token>". A header rather than a cookie on purpose:
+// the Mini App runs in a third-party iframe on Telegram Web, where browsers
+// drop SameSite cookies, and a header cannot be attached by another origin
+// without a CORS grant this server never gives.
+const sessionHeader = "X-Ceraa-Session"
+
+// authFailureLimit is how many refused requests are tolerated per window. The
+// surface is reachable from the internet through the tunnel and every refusal
+// is a log line, so without a cap anyone can spend the operator's disk. The
+// window is generous for one person and hostile to a flood.
+const (
+	authFailureLimit  = 60
+	authFailureWindow = time.Minute
+)
 
 // listenAddress is the default bind. Loopback only, so the port is reachable
 // from this machine and from nothing else.
@@ -69,6 +94,11 @@ var note = func(message string) { logger.Info(message) }
 // verify. It is separate from a bad signature so the log can tell a browser
 // opened directly from a token that has been tampered with.
 var ErrMissingInitData = errors.New("no init data")
+
+// errSession is the refusal for a session token that is unknown or expired.
+// It is separate from a bad initData signature so the page can tell that it
+// should stop presenting the token.
+var errSession = errors.New("session is not valid")
 
 // Enabled reports whether the Mini App surface was asked for.
 //
@@ -241,6 +271,22 @@ type Server struct {
 	// two children and an origin that went stale between them.
 	tunnelMu sync.Mutex
 	tunnel   *Tunnel
+	// sessions holds the sessions minted from fresh initData, keyed by a
+	// random token. In memory on purpose: a restart revokes all of them.
+	sessionsMu sync.Mutex
+	sessions   map[string]miniSession
+	// authFailures is the refusal budget. authMu guards the window and its
+	// count; both are process-wide because the tunnel makes every caller
+	// look like loopback, so there is no per-address distinction to make.
+	authMu     sync.Mutex
+	authWindow time.Time
+	authCount  int
+}
+
+// miniSession is one minted session: who it belongs to and when it ends.
+type miniSession struct {
+	user    User
+	expires time.Time
 }
 
 // New builds the routes without binding anything, so a test can drive the
@@ -344,29 +390,58 @@ func New(cfg Config) *Server {
 // before any of this.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setSecurityHeaders(w, r)
 		if s.servesShell(r) {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
-		user, err := s.identify(r)
+		if s.tooManyFailures() {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		user, minted, err := s.identify(r)
 		if err != nil {
 			if !errors.Is(err, ErrMissingInitData) {
 				warn("Mini App request refused: " + err.Error())
 			}
+			s.recordFailure()
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		actor, err := actorForUser(user, s.cfg.AllowID)
 		if err != nil {
+			s.recordFailure()
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		if !s.admitted(user) {
+			s.recordFailure()
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		if minted {
+			s.mintSession(w, user)
+		}
 		s.mux.ServeHTTP(w, r.WithContext(withActor(r.Context(), actor)))
 	})
+}
+
+// setSecurityHeaders applies the responses that cost nothing and close the
+// browser's default allowances.
+//
+// A script CSP is not among them: the page runs inline scripts and compiles JSX
+// with Babel from a CDN, so any policy strict enough to stop an injected script
+// would stop the page too. object-src and base-uri are the two directives that
+// do not touch the scripts the page needs.
+func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "object-src 'none'; base-uri 'none'")
+	if strings.HasPrefix(r.URL.Path, apiPrefix) {
+		h.Set("Cache-Control", "no-store")
+	}
 }
 
 // servesShell reports whether a request may be answered without a credential.
@@ -396,22 +471,109 @@ func (s *Server) servesShell(r *http.Request) bool {
 // navigation cannot carry a header the page has not loaded yet. That is the
 // only request it is justified for, so it is honoured only when the request is
 // the shell navigation; every API route must present Authorization, which is
-// the form the served page uses. Anything else would accept a 24-hour bearer
+// the form the served page uses. Anything else would accept a bearer
 // credential from a URL, where it leaks through history, logs and Referer.
-func (s *Server) identify(r *http.Request) (*User, error) {
+func (s *Server) identify(r *http.Request) (*User, bool, error) {
 	initData := ""
 	if header := r.Header.Get("Authorization"); header != "" {
-		if parts := strings.SplitN(header, " ", 2); len(parts) == 2 && strings.EqualFold(parts[0], "tma") {
-			initData = strings.TrimSpace(parts[1])
+		if parts := strings.SplitN(header, " ", 2); len(parts) == 2 {
+			value := strings.TrimSpace(parts[1])
+			switch strings.ToLower(parts[0]) {
+			case "ceraa":
+				// A minted session outlives the payload that minted it: after
+				// the bootstrap window the initData is stale and only this is
+				// still valid. An unknown or expired token is refused rather
+				// than silently retried against initData, so the page learns
+				// to drop it.
+				if user, ok := s.sessionUser(value); ok {
+					return &user, false, nil
+				}
+				return nil, false, errSession
+			case "tma":
+				initData = value
+			}
 		}
 	}
 	if initData == "" && s.servesShell(r) {
 		initData = r.URL.Query().Get("initData")
 	}
 	if initData == "" {
-		return nil, ErrMissingInitData
+		return nil, false, ErrMissingInitData
 	}
-	return Verify(initData, s.cfg.Token, initDataMaxAge, time.Now())
+	user, err := Verify(initData, s.cfg.Token, initDataBootstrap, time.Now())
+	if err != nil {
+		return nil, false, err
+	}
+	return user, true, nil
+}
+
+// sessionUser resolves a session token, dropping it if it has expired.
+func (s *Server) sessionUser(token string) (User, bool) {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	entry, ok := s.sessions[token]
+	if !ok {
+		return User{}, false
+	}
+	if time.Now().After(entry.expires) {
+		delete(s.sessions, token)
+		return User{}, false
+	}
+	return entry.user, true
+}
+
+// mintSession stores a session for user and announces it in a response
+// header. The map is pruned here rather than on a timer: minting is rare, and
+// expired entries are exactly what a mint is about to make more of.
+func (s *Server) mintSession(w http.ResponseWriter, user *User) {
+	token, err := newSessionToken()
+	if err != nil {
+		warn("Mini App session could not be minted: " + err.Error())
+		return
+	}
+	now := time.Now()
+	s.sessionsMu.Lock()
+	if s.sessions == nil {
+		s.sessions = map[string]miniSession{}
+	}
+	for key, entry := range s.sessions {
+		if now.After(entry.expires) {
+			delete(s.sessions, key)
+		}
+	}
+	s.sessions[token] = miniSession{user: *user, expires: now.Add(sessionTTL)}
+	s.sessionsMu.Unlock()
+	w.Header().Set(sessionHeader, token)
+}
+
+func newSessionToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// recordFailure spends one unit of the refusal budget.
+func (s *Server) recordFailure() {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	now := time.Now()
+	if s.authWindow.IsZero() || now.Sub(s.authWindow) >= authFailureWindow {
+		s.authWindow = now
+		s.authCount = 0
+	}
+	s.authCount++
+}
+
+// tooManyFailures reports whether the budget for this window is spent.
+func (s *Server) tooManyFailures() bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.authWindow.IsZero() || time.Since(s.authWindow) >= authFailureWindow {
+		return false
+	}
+	return s.authCount >= authFailureLimit
 }
 
 // admitted mirrors the bot's own gate on the user id alone. A Mini App has a

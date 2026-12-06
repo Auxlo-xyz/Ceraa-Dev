@@ -253,7 +253,7 @@ func TestAnExpiredPayloadIsRefused(t *testing.T) {
 // TestAcceptsInitDataFromTheQueryString covers the page load, which is a
 // navigation and cannot carry a header the page has not loaded yet. The query
 // form is honoured only there: an API route must present Authorization, since
-// a URL is a 24-hour bearer credential that leaks through history and logs.
+// a URL is a bearer credential that leaks through history and logs.
 func TestAcceptsInitDataFromTheQueryString(t *testing.T) {
 	server, _, _ := newFixture(t, testUser)
 	initData := initDataFor(t, testToken, testUser, 0)
@@ -1204,5 +1204,103 @@ func TestTheShippedScriptIsWhole(t *testing.T) {
 			t.Errorf("script block %d has %d { and %d }, so it is truncated",
 				i, strings.Count(body, "{"), strings.Count(body, "}"))
 		}
+	}
+}
+
+// initData is a bootstrap credential now, not a day-long bearer: a payload past
+// the bootstrap window cannot open anything on its own.
+func TestAStalePayloadCannotMintASession(t *testing.T) {
+	server, _, _ := newFixture(t, testUser)
+	stale := initDataFor(t, testToken, testUser, 10*time.Minute)
+	got := do(t, server.Handler(), http.MethodGet, "/api/sessions", stale)
+	if got.Code != http.StatusUnauthorized {
+		t.Fatalf("stale payload = %d, want 401: %s", got.Code, got.Body.String())
+	}
+	if token := got.Header().Get(sessionHeader); token != "" {
+		t.Errorf("a stale payload minted a session: %s", token)
+	}
+}
+
+// The session is what outlives the payload, and it rides a header the page
+// keeps in memory.
+func TestASessionOutlivesItsPayload(t *testing.T) {
+	server, _, _ := newFixture(t, testUser)
+	fresh := initDataFor(t, testToken, testUser, 0)
+	first := do(t, server.Handler(), http.MethodGet, "/api/sessions", fresh)
+	if first.Code != http.StatusOK {
+		t.Fatalf("fresh payload = %d, want 200: %s", first.Code, first.Body.String())
+	}
+	token := first.Header().Get(sessionHeader)
+	if token == "" {
+		t.Fatal("a fresh payload minted no session")
+	}
+	stale := initDataFor(t, testToken, testUser, 10*time.Minute)
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Header.Set("Authorization", "Ceraa "+token)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("session = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := do(t, server.Handler(), http.MethodGet, "/api/sessions", stale); got.Code != http.StatusUnauthorized {
+		t.Fatalf("stale payload without the session = %d, want 401", got.Code)
+	}
+}
+
+func TestAnExpiredSessionIsRefused(t *testing.T) {
+	server, _, _ := newFixture(t, testUser)
+	server.sessions = map[string]miniSession{
+		"expired": {user: User{ID: testUser}, expires: time.Now().Add(-time.Minute)},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Header.Set("Authorization", "Ceraa expired")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired session = %d, want 401", rec.Code)
+	}
+}
+
+func TestASessionForAnotherUserIsForbidden(t *testing.T) {
+	server, _, _ := newFixture(t, testUser)
+	server.sessions = map[string]miniSession{
+		"other": {user: User{ID: testUser + 1}, expires: time.Now().Add(time.Hour)},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Header.Set("Authorization", "Ceraa other")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("another user's session = %d, want 403", rec.Code)
+	}
+}
+
+// The headers cost nothing and close browser defaults; the API must not be
+// cacheable either, since its bodies carry the operator's data.
+func TestSecurityHeaders(t *testing.T) {
+	server, _, _ := newFixture(t, testUser)
+	fresh := initDataFor(t, testToken, testUser, 0)
+	got := do(t, server.Handler(), http.MethodGet, "/api/sessions", fresh)
+	for _, header := range []string{"X-Content-Type-Options", "Referrer-Policy", "Content-Security-Policy"} {
+		if got.Header().Get(header) == "" {
+			t.Errorf("%s missing from an API response", header)
+		}
+	}
+	if cache := got.Header().Get("Cache-Control"); cache != "no-store" {
+		t.Errorf("Cache-Control = %q on an API response, want no-store", cache)
+	}
+}
+
+// The surface is public through the tunnel and every refusal is a log line, so
+// a flood of unauthenticated requests is capped rather than written forever.
+func TestUnauthenticatedFailuresAreCapped(t *testing.T) {
+	server, _, _ := newFixture(t, testUser)
+	for i := 0; i < authFailureLimit; i++ {
+		if got := do(t, server.Handler(), http.MethodGet, "/api/sessions", ""); got.Code != http.StatusUnauthorized {
+			t.Fatalf("failure %d = %d, want 401", i, got.Code)
+		}
+	}
+	if got := do(t, server.Handler(), http.MethodGet, "/api/sessions", ""); got.Code != http.StatusTooManyRequests {
+		t.Fatalf("over the budget = %d, want 429", got.Code)
 	}
 }
