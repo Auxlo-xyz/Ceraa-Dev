@@ -89,11 +89,34 @@ do_build() {
   fi
   rm -rf dist
   mkdir -p dist
-  local target
-  for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
+  # cgo is mandatory: fazeffi (the session store) is a cgo binding with no
+  # pure-Go fallback, so every target needs a C toolchain. Cross targets need
+  # one for their target triple; CC_<OS>_<ARCH> overrides the default.
+  cross_cc() { # $1=GOOS $2=GOARCH
+    case "$1/$2" in
+      linux/amd64)  echo "${CC:-gcc}" ;;
+      linux/arm64)  echo "${CC_LINUX_ARM64:-aarch64-linux-gnu-gcc}" ;;
+      darwin/amd64) echo "${CC_DARWIN_AMD64:-x86_64-apple-darwin-cc}" ;;
+      darwin/arm64) echo "${CC_DARWIN_ARM64:-arm64-apple-darwin-cc}" ;;
+    esac
+  }
+  local targets=("linux amd64" "linux arm64" "darwin amd64" "darwin arm64")
+  local target cc
+  # Fail before building anything: a toolchain discovered missing after three
+  # targets have already been built wastes the whole run.
+  for target in "${targets[@]}"; do
     set -- $target
-    echo "release-fast: building ceraa-$1-$2"
-    CGO_ENABLED=0 GOOS="$1" GOARCH="$2" \
+    cc="$(cross_cc "$1" "$2")"
+    if ! command -v "$cc" >/dev/null 2>&1; then
+      echo "release-fast: C toolchain '$cc' for $1/$2 not found; install it or set the matching CC_<OS>_<ARCH> override (see cross_cc)" >&2
+      exit 1
+    fi
+  done
+  for target in "${targets[@]}"; do
+    set -- $target
+    cc="$(cross_cc "$1" "$2")"
+    echo "release-fast: building ceraa-$1-$2 (CC=$cc)"
+    CGO_ENABLED=1 CC="$cc" GOOS="$1" GOARCH="$2" \
       go build -trimpath -buildvcs=false \
       -ldflags="$LDFLAGS" \
       ${gcflags_args[@]+"${gcflags_args[@]}"} \
