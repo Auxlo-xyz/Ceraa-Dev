@@ -153,11 +153,11 @@ func writeAllArchive(t *testing.T, dir, id string, entries ...ArchiveEntry) {
 	}
 }
 
-func TestListArchivesNamesEveryStoredSession(t *testing.T) {
+func TestListMemoriesNamesEveryStoredSession(t *testing.T) {
 	dir := t.TempDir()
 	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Memory: "old", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
 	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Memory: "new", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
-	out, err := ListArchives(dir)
+	out, err := ListMemories(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,10 +169,10 @@ func TestListArchivesNamesEveryStoredSession(t *testing.T) {
 	}
 }
 
-func TestListArchivesEmptyAndMissing(t *testing.T) {
+func TestListMemoriesEmptyAndMissing(t *testing.T) {
 	empty := t.TempDir()
 	for _, dir := range []string{empty, filepath.Join(empty, "missing")} {
-		out, err := ListArchives(dir)
+		out, err := ListMemories(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,11 +182,11 @@ func TestListArchivesEmptyAndMissing(t *testing.T) {
 	}
 }
 
-func TestSearchAllArchivesNamesItsSessions(t *testing.T) {
+func TestSearchAllMemoriesNamesItsSessions(t *testing.T) {
 	dir := t.TempDir()
 	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Memory: "## Objective\nFix the index.", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
 	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Memory: "## Errors & Fixes\nthe index is a map", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
-	out, err := SearchAllArchives(dir, "index")
+	out, err := SearchAllMemories(dir, "index")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestSearchAllArchivesNamesItsSessions(t *testing.T) {
 	if strings.Index(out, "tg-new") > strings.Index(out, "tg-old") {
 		t.Errorf("the newest session is not searched first: %q", out)
 	}
-	if out2, err := SearchAllArchives(dir, "nowhere-at-all"); err != nil || out2 != "No match in any archived session." {
+	if out2, err := SearchAllMemories(dir, "nowhere-at-all"); err != nil || out2 != "No match in any archived session." {
 		t.Errorf("a miss reports the wrong line: %q, %v", out2, err)
 	}
 }
@@ -294,14 +294,14 @@ func TestSearchArchiveUserRoleReachesMemoryDirectives(t *testing.T) {
 
 // One entry carrying more matching lines than the hit cap must not emit past
 // the cap: the loops stop at it, and the note counts only what showed.
-func TestSearchAllArchivesStopsAtTheHitCap(t *testing.T) {
+func TestSearchAllMemoriesStopsAtTheHitCap(t *testing.T) {
 	dir := t.TempDir()
 	var memory []string
 	for i := 0; i < 25; i++ {
 		memory = append(memory, fmt.Sprintf("needle line %d.", i))
 	}
 	writeAllArchive(t, dir, "tg-cap", ArchiveEntry{Seq: 1, Memory: strings.Join(memory, "\n"), At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
-	out, err := SearchAllArchives(dir, "needle")
+	out, err := SearchAllMemories(dir, "needle")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestSearchAllArchivesStopsAtTheHitCap(t *testing.T) {
 	}
 }
 
-func TestSearchAllArchivesStreamsNewestFirstViaFaze(t *testing.T) {
+func TestSearchAllMemoriesStreamsNewestFirstViaFaze(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
 	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
@@ -329,14 +329,14 @@ func TestSearchAllArchivesStreamsNewestFirstViaFaze(t *testing.T) {
 		Memory:    "New aurora verification pass.",
 		Discarded: []sessionstore.Message{{Role: "tool", ToolName: "bash", ToolResult: "aurora health ok"}},
 	})
-	listed, err := ListArchives(dir)
+	listed, err := ListMemories(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Index(listed, "tg-new") > strings.Index(listed, "tg-old") {
 		t.Fatalf("expected tg-new listed before tg-old: %q", listed)
 	}
-	found, err := SearchAllArchives(dir, "aurora")
+	found, err := SearchAllMemories(dir, "aurora")
 	if err != nil {
 		t.Fatal(err)
 	}

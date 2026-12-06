@@ -361,7 +361,7 @@ func TestArchiveStoresInFazeNotJson(t *testing.T) {
 }
 
 // The all-sessions recall reads the faze store, not just legacy sidecars.
-func TestListArchivesReadsFaze(t *testing.T) {
+func TestListMemoriesReadsFaze(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
 	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
@@ -369,7 +369,7 @@ func TestListArchivesReadsFaze(t *testing.T) {
 	newer := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 	c.writeArchive("tg-old", ArchiveEntry{Seq: 1, Memory: "old", At: older, Discarded: headMessages()})
 	c.writeArchive("tg-new", ArchiveEntry{Seq: 2, Memory: "new", At: newer, Discarded: headMessages()})
-	out, err := ListArchives(dir)
+	out, err := ListMemories(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
