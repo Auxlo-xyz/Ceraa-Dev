@@ -88,19 +88,20 @@ func TestTheHubDoesNotShowTheToolRegistry(t *testing.T) {
 			}
 		}
 	}
-	// Every other entry is still there, so hiding did not empty the hub.
+	// Every entry in All is on the hub, plus the Close row: nothing is
+	// filtered out any more.
 	shown := 0
 	for _, row := range rows {
 		shown += len(row)
 	}
-	if shown < len(All)-len(hubHidden) {
-		t.Errorf("the hub shows %d buttons for %d entries; hiding %d removed more", shown, len(All), len(hubHidden))
+	if shown != len(All)+1 {
+		t.Errorf("the hub shows %d buttons for %d entries plus Close", shown, len(All))
 	}
 }
 
-// Hidden from the hub is not removed: a keyboard sent before this change still
-// resolves, rather than arriving as a dead button.
-func TestTheHiddenToolMenusStillDispatch(t *testing.T) {
+// Gone from the hub is not gone from the bot: a keyboard sent before the
+// removal still resolves, and the chat commands still open the same menus.
+func TestTheRemovedToolMenusStillDispatch(t *testing.T) {
 	for _, name := range []string{"tools"} {
 		keyboard := InlineForChat(name, 0, 1, "")
 		rows, ok := keyboard["inline_keyboard"].([][]map[string]string)
@@ -143,14 +144,10 @@ func TestEveryHubButtonHasText(t *testing.T) {
 			}
 		}
 	}
-	// Every visible entry must be reachable, so hiding two did not quietly orphan
-	// something either.
+	// Every entry must be reachable, so nothing in All is quietly orphaned.
 	for _, name := range All {
-		if hubHidden[name] {
-			continue
-		}
 		if !seen["menu:"+name] {
-			t.Errorf("%s is in All, is not hidden, and is not on the hub", name)
+			t.Errorf("%s is in All and is not on the hub", name)
 		}
 	}
 }
@@ -159,9 +156,6 @@ func TestEveryHubButtonHasText(t *testing.T) {
 // two are the same class of mistake: the entry exists in code and not on screen.
 func TestEveryHubEntryHasALabel(t *testing.T) {
 	for _, name := range All {
-		if hubHidden[name] {
-			continue
-		}
 		found := false
 		for _, row := range Hub()["inline_keyboard"].([][]map[string]string) {
 			for _, button := range row {
@@ -176,32 +170,31 @@ func TestEveryHubEntryHasALabel(t *testing.T) {
 	}
 }
 
-// Thinking, Mode, Context and Skills were removed from the hub on request. They
-// are hidden, not deleted: the callbacks must still resolve for keyboards sent
-// before the change, so this pins both halves.
-func TestHubHidesRemovedEntries(t *testing.T) {
+// The agent-work menus were removed from the hub permanently. They must be
+// absent from All and from the rendered hub, while still resolving as menus
+// for the chat commands and for keyboards sent before the change.
+func TestHubNoLongerOffersTheAgentWorkMenus(t *testing.T) {
 	raw, err := json.Marshal(Hub())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, callback := range []string{"menu:thinking", "menu:agent", "menu:context", "menu:skill"} {
-		if strings.Contains(string(raw), callback) {
-			t.Errorf("the hub still offers %s: %s", callback, raw)
-		}
+	removed := []string{
+		"session", "project", "tools", "todos", "context", "compaction_level",
+		"file_browser", "settings", "permission", "snapshots", "message_history",
+		"worktree", "skill", "secrets", "thinking", "agent",
 	}
-	for _, name := range []string{"thinking", "agent", "context", "skill"} {
-		found := false
+	for _, name := range removed {
+		if strings.Contains(string(raw), "menu:"+name+"\"") {
+			t.Errorf("the hub still offers menu:%s: %s", name, raw)
+		}
 		for _, entry := range All {
 			if entry == name {
-				found = true
-				break
+				t.Errorf("%s is back in All; the hub removal was meant to be permanent", name)
 			}
 		}
-		if !found {
-			t.Errorf("%s was deleted from All instead of hidden; old keyboards would hit a dead button", name)
-		}
-		if !hubHidden[name] {
-			t.Errorf("%s is no longer hidden from the hub", name)
+		keyboard := InlineForChat(name, 0, 1, "")
+		if rows, ok := keyboard["inline_keyboard"].([][]map[string]string); !ok || len(rows) == 0 {
+			t.Errorf("%s no longer resolves to a menu; chat commands would break", name)
 		}
 	}
 }

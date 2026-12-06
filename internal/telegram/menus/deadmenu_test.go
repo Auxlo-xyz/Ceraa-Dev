@@ -213,9 +213,6 @@ func TestEveryHubEntryIsRenderedWithALabel(t *testing.T) {
 	// Everything All does list has to carry a label too, so a newly added entry
 	// cannot arrive as a blank button.
 	for _, name := range All {
-		if hubHidden[name] {
-			continue
-		}
 		if label, ok := rendered[name]; !ok {
 			t.Errorf("%q is in All but the hub renders no row for it", name)
 		} else if strings.TrimSpace(label) == "" {
