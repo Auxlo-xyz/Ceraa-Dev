@@ -173,7 +173,7 @@ const MaxRecordedFiles = 20
 
 // AppendRecorded adds the recorded file sets to the Relevant Files section of
 // a validated memory. It runs after validation and before persistence, so
-// every copy of the memory (checkpoint, archive, Learn) carries the same
+// every copy of the memory (checkpoint, memory, Learn) carries the same
 // facts. Empty sets leave the text byte-identical.
 func AppendRecorded(memory string, paths []string, readSet, writeSet map[string]bool) string {
 	if len(paths) == 0 {
