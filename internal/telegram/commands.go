@@ -919,7 +919,7 @@ func handleWorktree(token string, chatID int64, text string) {
 	send(token, chatID, "Usage: /worktree [list]")
 }
 
-func handlePendingInput(token string, chatID int64, text string) bool {
+func handlePendingInput(token string, chatID, messageID int64, text string) bool {
 	if value, ok := pendingTitleSetting.LoadAndDelete(chatID); ok {
 		if value.(string) == "model" {
 			if err := saveTitleModel(text); err != nil {
@@ -1049,6 +1049,18 @@ func handlePendingInput(token string, chatID int64, text string) bool {
 					return true
 				}
 			}
+			// The key is stored now, so the message that carried it has served
+			// its purpose: delete it from the chat immediately instead of
+			// leaving a credential sitting in plain sight. Best effort and
+			// reported honestly, as in handleCapturedSecret: a failed delete
+			// does not fail the setup, it tells the user to remove it by hand.
+			var keyDeleteErr error
+			if messageID != 0 {
+				keyDeleteErr = deleteTelegramMessage(token, chatID, int(messageID))
+				if keyDeleteErr != nil {
+					logger.Warn("provider onboarding: could not delete key message for " + draft.ID + ": " + keyDeleteErr.Error())
+				}
+			}
 			if err := defaultState.setProviderProfile(draft.ID, profile); err != nil {
 				send(token, chatID, "Provider profile save failed: "+err.Error())
 				return true
@@ -1057,7 +1069,11 @@ func handlePendingInput(token string, chatID int64, text string) bool {
 				send(token, chatID, "Provider activation failed: "+err.Error())
 				return true
 			}
-			send(token, chatID, "✅ "+draft.ID+" is configured. Choose another control or send a task.")
+			confirm := "✅ " + draft.ID + " is configured. Choose another control or send a task."
+			if keyDeleteErr != nil {
+				confirm += "\n\nI could not delete your API key message, so it is still in this chat. Please delete it yourself. The key is stored safely either way."
+			}
+			send(token, chatID, confirm)
 			return true
 		case "code":
 			// The Claude browser-login paste-back goes to its own stage

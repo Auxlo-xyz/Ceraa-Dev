@@ -1381,7 +1381,7 @@ func Run() error {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				continue
 			}
-			if handlePendingInput(token, u.Message.Chat.ID, txt) {
+			if handlePendingInput(token, u.Message.Chat.ID, int64(u.Message.MessageID), txt) {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				continue
 			}
