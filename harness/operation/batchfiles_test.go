@@ -46,8 +46,8 @@ func TestBatchEditFileMultiFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(afterA) != "ONE\ntwo\n" {
-		t.Fatalf("the file whose edits resolved was not applied: %q", afterA)
+	if string(afterA) != "one\ntwo\n" {
+		t.Fatalf("a failed multi-file batch wrote to a file that resolved: %q", afterA)
 	}
 	afterB, err := os.ReadFile(b)
 	if err != nil {

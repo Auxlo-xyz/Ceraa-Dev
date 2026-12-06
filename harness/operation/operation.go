@@ -545,8 +545,11 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			}
 			if hasRange {
 				executeRangedRead(p, ranged.Offset, ranged.Limit, &result)
-				if result.Status == StatusCompleted && statErr == nil {
-					m.seenReads().record(op.StateKey, p, info, rangeKey)
+				if result.Status == StatusCompleted {
+					recordFileStamp(p)
+					if statErr == nil {
+						m.seenReads().record(op.StateKey, p, info, rangeKey)
+					}
 				}
 				break
 			}
@@ -557,6 +560,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				result.Status = StatusFailed
 			} else {
 				result.Status = StatusCompleted
+				recordFileStamp(p)
 				if statErr == nil {
 					m.seenReads().record(op.StateKey, p, info, rangeKey)
 				}
@@ -575,51 +579,92 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			// some of the intended changes and none of the report.
 			p, _ := op.Spec.Args["path"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			// Multi-file form: one call, several files, each applied independently.
-			// A file whose edits do not resolve is reported and skipped, so the
-			// files that do apply still land; the call fails as a whole when
-			// anything failed, and the per-file lines name which.
+			// Multi-file form: one call, several files, all or nothing. Every
+			// file is read and validated in memory first; a batch with any
+			// failure writes nothing, and a write error restores the files
+			// already written.
 			if files := specBatchFiles(op.Spec.Args["files"]); len(files) > 0 {
+				dryRun := !applyRequested(op.Spec.Args)
+				type preparedEdit struct {
+					path     string
+					original string
+					updated  string
+					edits    int
+					outcomes []editOutcome
+				}
+				var prepared []preparedEdit
 				var report []string
-				var added, removed int
 				anyFailed := false
 				for _, f := range files {
 					fp := operationPath(f.path, workDir)
 					original, readErr := os.ReadFile(fp)
 					if readErr != nil {
-						report = append(report, fmt.Sprintf("%s: %s", editFileLabel(fp), readErr.Error()))
+						report = append(report, fmt.Sprintf("%s: %s", fp, readErr.Error()))
 						anyFailed = true
 						continue
 					}
-					updated, failures, ok := applyEdits(string(original), editFileLabel(fp), f.edits)
+					updated, outcomes, ok := applyEdits(string(original), fp, f.edits)
 					if !ok {
-						report = append(report, batchFailureText(editFileLabel(fp), len(f.edits), failures))
+						report = append(report, batchFailureText(fp, len(f.edits), outcomes))
 						anyFailed = true
 						continue
 					}
-					writeErr := withMutationLock(fp, func() error {
-						if d := filepath.Dir(fp); d != "" {
+					prepared = append(prepared, preparedEdit{path: fp, original: string(original), updated: updated, edits: len(f.edits), outcomes: outcomes})
+				}
+				if anyFailed {
+					result.Output = strings.Join(report, "\n")
+					result.Error = "some files in the batch failed; nothing was written"
+					result.Status = StatusFailed
+					break
+				}
+				if dryRun {
+					for _, pf := range prepared {
+						report = append(report, fmt.Sprintf("%s: would apply %d edits\n  %s", pf.path, pf.edits, renderEditOutcomes(pf.outcomes)))
+					}
+					result.Output = strings.Join(report, "\n")
+					result.Status = StatusCompleted
+					break
+				}
+				var written []preparedEdit
+				var added, removed int
+				writeFailed := false
+				for _, pf := range prepared {
+					writeErr := withMutationLock(pf.path, func() error {
+						if err := checkFileStamp(pf.path); err != nil {
+							return err
+						}
+						if d := filepath.Dir(pf.path); d != "" {
 							if err := os.MkdirAll(d, 0o755); err != nil {
 								return err
 							}
 						}
-						captureForRollback(fp)
-						return os.WriteFile(fp, []byte(updated), 0o644)
+						captureForRollback(pf.path)
+						return os.WriteFile(pf.path, []byte(pf.updated), 0o644)
 					})
 					if writeErr != nil {
-						report = append(report, fmt.Sprintf("%s: %s", editFileLabel(fp), writeErr.Error()))
-						anyFailed = true
-						continue
+						// Restore what already landed, newest first.
+						for i := len(written) - 1; i >= 0; i-- {
+							w := written[i]
+							_ = withMutationLock(w.path, func() error {
+								return os.WriteFile(w.path, []byte(w.original), 0o644)
+							})
+						}
+						report = append(report, fmt.Sprintf("%s: %s", pf.path, writeErr.Error()))
+						report = append(report, fmt.Sprintf("rolled back %d written file(s)", len(written)))
+						writeFailed = true
+						break
 					}
-					delta := countLineDelta(string(original), updated)
+					written = append(written, pf)
+					recordFileStamp(pf.path)
+					delta := countLineDelta(pf.original, pf.updated)
 					added += delta.added
 					removed += delta.removed
-					report = append(report, fmt.Sprintf("%s: applied %d edits", editFileLabel(fp), len(f.edits)))
+					report = append(report, fmt.Sprintf("%s: applied %d edits", pf.path, pf.edits))
 				}
 				result.Output = strings.Join(report, "\n")
 				result.LinesAdded, result.LinesRemoved = added, removed
-				if anyFailed {
-					result.Error = "some files in the batch failed; see the per-file lines"
+				if writeFailed {
+					result.Error = "a write failed; files already written were restored"
 					result.Status = StatusFailed
 				} else {
 					result.Status = StatusCompleted
@@ -651,13 +696,21 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			// Reporting them together is the point. The previous version stopped at
 			// the first, so a batch of five with two problems cost two round trips to
 			// discover - which is what a batch exists to avoid.
-			updated, failures, ok := applyEdits(content, editFileLabel(p), edits)
+			updated, outcomes, ok := applyEdits(content, p, edits)
 			if !ok {
-				result.Error = batchFailureText(editFileLabel(p), len(edits), failures)
+				result.Error = batchFailureText(p, len(edits), outcomes)
 				result.Status = StatusFailed
 				break
 			}
+			if !applyRequested(op.Spec.Args) {
+				result.Output = fmt.Sprintf("dry run: %d changes would apply to %s; nothing written\n  %s", len(edits), p, renderEditOutcomes(outcomes))
+				result.Status = StatusCompleted
+				break
+			}
 			err := withMutationLock(p, func() error {
+				if err := checkFileStamp(p); err != nil {
+					return err
+				}
 				if d := filepath.Dir(p); d != "" {
 					if err := os.MkdirAll(d, 0o755); err != nil {
 						return err
@@ -670,7 +723,8 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				result.Error = err.Error()
 				result.Status = StatusFailed
 			} else {
-				result.Output = fmt.Sprintf("applied %d changes to %s", len(edits), filepath.Base(p))
+				recordFileStamp(p)
+				result.Output = fmt.Sprintf("applied %d changes to %s\n  %s", len(edits), p, renderEditOutcomes(outcomes))
 				result.Status = StatusCompleted
 				delta := countLineDelta(content, updated)
 				result.LinesAdded, result.LinesRemoved = delta.added, delta.removed
@@ -680,12 +734,16 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			workDir, _ := op.Spec.Args["workdir"].(string)
 			p = operationPath(p, workDir)
 			c, _ := op.Spec.Args["content"].(string)
+			mode, _ := op.Spec.Args["mode"].(string)
 			// The previous content is read inside the lock, not before it, so the
 			// delta describes the file this write actually replaced rather than
 			// whatever was there when the call was queued. A missing file is the
 			// normal case for a create and is not an error.
 			var previous string
 			err := withMutationLock(p, func() error {
+				if err := checkFileStamp(p); err != nil {
+					return err
+				}
 				if d := filepath.Dir(p); d != "" {
 					if err := os.MkdirAll(d, 0o755); err != nil {
 						return err
@@ -695,16 +753,52 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 					previous = string(existing)
 				}
 				captureForRollback(p)
+				if mode == "append" {
+					f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+					if err != nil {
+						return err
+					}
+					if _, err := f.WriteString(c); err != nil {
+						f.Close()
+						return err
+					}
+					return f.Close()
+				}
 				return os.WriteFile(p, []byte(c), 0o644)
 			})
 			if err != nil {
 				result.Error = err.Error()
 				result.Status = StatusFailed
 			} else {
+				recordFileStamp(p)
 				result.Status = StatusCompleted
-				result.Output = "written"
-				delta := countLineDelta(previous, c)
+				after := c
+				result.Output = "written " + p
+				if mode == "append" {
+					after = previous + c
+					result.Output = "appended to " + p
+				}
+				delta := countLineDelta(previous, after)
 				result.LinesAdded, result.LinesRemoved = delta.added, delta.removed
+			}
+		case "delete_file":
+			p, _ := op.Spec.Args["path"].(string)
+			workDir, _ := op.Spec.Args["workdir"].(string)
+			p = operationPath(p, workDir)
+			err := withMutationLock(p, func() error {
+				if err := checkFileStamp(p); err != nil {
+					return err
+				}
+				captureForRollback(p)
+				return os.Remove(p)
+			})
+			if err != nil {
+				result.Error = err.Error()
+				result.Status = StatusFailed
+			} else {
+				forgetFileStamp(p)
+				result.Output = "deleted " + p
+				result.Status = StatusCompleted
 			}
 		case "edit_line", "edit":
 			// "edit" is the type stored by sessions from before the tool was
@@ -714,10 +808,14 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			p = operationPath(p, workDir)
 			oldText, _ := op.Spec.Args["old_text"].(string)
 			newText, _ := op.Spec.Args["new_text"].(string)
+			replaceAll, _ := op.Spec.Args["replace_all"].(bool)
 			// Hoisted out of the lock because the line count is only known once
 			// the edit has resolved, and the resolution happens inside it.
 			var beforeContent, afterContent string
 			err := withMutationLock(p, func() error {
+				if err := checkFileStamp(p); err != nil {
+					return err
+				}
 				if d := filepath.Dir(p); d != "" {
 					if err := os.MkdirAll(d, 0o755); err != nil {
 						return err
@@ -728,17 +826,25 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 					return err
 				}
 				content := string(data)
-				match := locate(content, oldText)
-				offset, reason := match.resolve(content, editFileLabel(p), oldText, occurrenceArg(op.Spec.Args))
 				beforeContent = content
-				if reason != "" {
-					return errors.New(reason)
+				var updated string
+				if replaceAll {
+					if !strings.Contains(content, oldText) {
+						return fmt.Errorf("old_text not found in %s", editFileLabel(p))
+					}
+					updated = strings.ReplaceAll(content, oldText, newText)
+				} else {
+					match := locate(content, oldText)
+					offset, reason := match.resolve(content, editFileLabel(p), oldText, occurrenceArg(op.Spec.Args))
+					if reason != "" {
+						return errors.New(reason)
+					}
+					// Cut at the resolved offset rather than Replace, so an explicit
+					// occurrence replaces the one that was asked for instead of
+					// whichever happens to be first.
+					updated = content[:offset] + newText + content[offset+len(oldText):]
 				}
 				captureForRollback(p)
-				// Cut at the resolved offset rather than Replace, so an explicit
-				// occurrence replaces the one that was asked for instead of
-				// whichever happens to be first.
-				updated := content[:offset] + newText + content[offset+len(oldText):]
 				if err := os.WriteFile(p, []byte(updated), 0o644); err != nil {
 					return err
 				}
@@ -749,8 +855,9 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				result.Error = err.Error()
 				result.Status = StatusFailed
 			} else {
+				recordFileStamp(p)
 				result.Status = StatusCompleted
-				result.Output = "edited"
+				result.Output = "edited " + p
 				delta := countLineDelta(beforeContent, afterContent)
 				result.LinesAdded, result.LinesRemoved = delta.added, delta.removed
 			}
@@ -912,6 +1019,15 @@ func operationPath(path, workDir string) string {
 		return path
 	}
 	return filepath.Join(workDir, path)
+}
+
+// applyRequested reports whether a batch should write. The default is yes; only
+// an explicit apply:false turns the call into a dry run.
+func applyRequested(args map[string]any) bool {
+	if v, ok := args["apply"].(bool); ok {
+		return v
+	}
+	return true
 }
 
 func todoStoreDir() (string, error) {

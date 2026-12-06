@@ -17,7 +17,7 @@ func TestEditOperationRequiresUniqueMatch(t *testing.T) {
 	mgr.Add(Operation{ID: "edit", Spec: Spec{Type: "edit", Args: map[string]any{"path": path, "old_text": "one", "new_text": "three"}}})
 	select {
 	case result := <-mgr.Results():
-		if result.Status != StatusCompleted || result.Output != "edited" {
+		if result.Status != StatusCompleted || result.Output != "edited "+path {
 			t.Fatalf("unexpected edit result: %+v", result)
 		}
 	case <-time.After(5 * time.Second):
