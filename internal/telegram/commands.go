@@ -963,10 +963,13 @@ func handlePendingInput(token string, chatID int64, text string) bool {
 			}
 			logger.Info("provider onboarding: url accepted")
 			draft.URL = text
+			// Name the provider after its endpoint: every custom provider used
+			// to be stored as "custom", so a second one overwrote the first.
+			draft.ID = uniqueProviderID(providerIDFromURL(text), text, defaultState.providerProfiles())
 			draft.Stage = "model"
 			pendingProvider.Store(chatID, draft)
 			logger.Info("provider onboarding: awaiting model id")
-			send(token, chatID, "Send the model ID for the custom provider.")
+			send(token, chatID, "Send the model ID for "+draft.ID+".")
 			return true
 		case "model":
 			if strings.TrimSpace(text) == "" {
