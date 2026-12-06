@@ -524,13 +524,11 @@ func registerSubcommands() {
 	attach(configInitCmd)
 	attach(updateCmd)
 	attach(sessionsCmd)
-	attach(reconCmd)
 	attach(mcpCmd)
 	attach(memigrateCmd)
 	attach(secretCmd)
 	attach(undoCmd)
 	attach(quickstartCmd)
-	attach(ReportCommand())
 	applySubcommandSuggestions(root)
 	applyExamples(root)
 	// Register help and completion explicitly rather than leaving them to

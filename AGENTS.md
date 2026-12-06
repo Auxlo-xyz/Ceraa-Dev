@@ -513,12 +513,13 @@ one, because it reports success while doing nothing.
   host's own network at connect time. Both are load-bearing, for the reasons
   in the outbound-network section above.
 - **The engagement belongs to the operator, never to the model.** The model
-  cannot set, widen or clear it. `ceraa recon engage` writes the record from
-  outside the agent, and the harness reads that file on every gate check, so
-  `ceraa recon stop` really stops the running daemon: the file is re-read per
-  request rather than cached in memory. `ceraa recon status` shows what is
-  live. It is optional: without a record the floor is observation-grade, and
-  the operator's own words carry the authorization that a record would.
+  cannot set, widen or clear it: the engagement record is written from outside
+  the agent, and the harness re-reads the file on every gate check rather than
+  caching it in memory, so clearing the record stops the running daemon.
+  The `ceraa recon` CLI helpers were retired: security work is Anomis-based
+  now. The gate still reads a record if one is on disk. It is optional:
+  without a record the floor is observation-grade, and the operator's own
+  words carry the authorization that a record would.
 - Without an engagement the floor is observation-grade: public web requests
   are allowed, the host's own machine is refused, and no budget applies.
   `probe` stays available in that state on purpose; a recon tool that cannot
@@ -589,9 +590,11 @@ an external binary is a dependency the wall cannot govern.
   `confirmed`, `ruled_out` or `open_proof_gap`, and it carries the PoC, the
   evidence, the counterargument, the CVSS vector and the remediation. The
   same tool in mode verify runs the `harness/verify` policy over an exchange
-  and attaches the verdict. `ceraa report` renders the record as Markdown or
-  HTML. A report that hid the ruled out findings and the open gaps would be
-  worse than no report, because the reader could not tell what was checked.
+  and attaches the verdict. The `ceraa report` CLI renderer was retired with
+  the rest of the security CLI (Anomis owns security work now); the record
+  itself stays. A report that hid the ruled out findings and the open gaps
+  would be worse than no report, because the reader could not tell what was
+  checked.
 - `harness/coverage` and `harness/history` are the sweep's memory, behind
   the `ledger` tool: mode record what a technique was tried, mode gaps for
   the techniques that were not, mode list and replay for the receipt trail.
