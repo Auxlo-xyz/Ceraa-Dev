@@ -166,3 +166,27 @@ func TestReservedPrefixesAreExposedForValidation(t *testing.T) {
 		}
 	}
 }
+
+// A key file that already exists with loose permissions is tightened on load:
+// this key decrypts every stored secret, so a group- or world-readable copy is
+// the whole store in someone else's hands.
+func TestAnExistingKeyFileIsTightened(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "secret.key")
+	if err := os.WriteFile(keyFile, []byte("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOrCreateKey(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		t.Errorf("key file is %o after load, want no group or other bits", perm)
+	}
+}

@@ -71,13 +71,13 @@ func TestQueryInitDataOnlyOnShellNavigation(t *testing.T) {
 	initData := initDataFor(t, testToken, testUser, 0)
 	apiQuery := httptest.NewRequest(http.MethodGet,
 		"/api/sessions?initData="+url.QueryEscape(initData), nil)
-	if _, err := server.identify(apiQuery); !errors.Is(err, ErrMissingInitData) {
+	if _, _, err := server.identify(apiQuery); !errors.Is(err, ErrMissingInitData) {
 		t.Errorf("identify accepted a query credential on an API route: %v", err)
 	}
 
 	shellQuery := httptest.NewRequest(http.MethodGet,
 		"/?initData="+url.QueryEscape(initData), nil)
-	user, err := server.identify(shellQuery)
+	user, _, err := server.identify(shellQuery)
 	if err != nil || user == nil || user.ID != testUser {
 		t.Errorf("identify rejected the query credential on the shell navigation: user=%v err=%v", user, err)
 	}
