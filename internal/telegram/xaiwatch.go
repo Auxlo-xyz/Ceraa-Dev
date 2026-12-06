@@ -1,6 +1,8 @@
 package telegram
 
 import (
+	"sync"
+
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/xaiauth"
 )
@@ -12,7 +14,13 @@ import (
 // never activates, so the next message runs on whatever was selected before.
 
 // xaiLogin owns the device-login manager and persists the token on success.
-var xaiLogin = xaiauth.NewLogin(nil)
+//
+// Built on first use, not at package init: xaiauth.NewLogin discovers the
+// issuer's OIDC document over the network, so an eager value added one HTTP
+// round trip (~120ms) to every command and held offline starts until the
+// client timeout. Discovery still runs when a sign-in actually starts, and its
+// failure already falls back to the known-good endpoint constants.
+var xaiLogin = sync.OnceValue(func() *xaiauth.Login { return xaiauth.NewLogin(nil) })
 
 // xaiNotify posts an xAI outcome to a chat. Indirected so a test can observe
 // that the user was actually told, which is the requirement rather than only
@@ -49,7 +57,7 @@ func clearXaiFlow(flowID string) { xaiWatcher.registry.clear(flowID) }
 
 // registerXaiCompletion wires the manager's completion callback to the reporting.
 func registerXaiCompletion(token string) {
-	xaiLogin.Manager().SetOnComplete(func(snapshot oauthdevice.Snapshot) {
+	xaiLogin().Manager().SetOnComplete(func(snapshot oauthdevice.Snapshot) {
 		deliverXaiTerminal(token, snapshot)
 	})
 }
