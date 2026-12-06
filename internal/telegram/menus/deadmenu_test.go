@@ -194,9 +194,11 @@ func TestEveryHubEntryIsRenderedWithALabel(t *testing.T) {
 		}
 	}
 	// Written independently of All, which is the list that was missing an entry.
+	// "context" left this list when it was removed from the hub on request; the
+	// rest stay so an entry going missing from the hub is still caught.
 	mustRender := []string{
 		"codex", "hermes", "xai", "minimax", "cline", "opencode",
-		"status", "provider", "model", "context",
+		"status", "provider", "model",
 	}
 	for _, name := range mustRender {
 		label, ok := rendered[name]
