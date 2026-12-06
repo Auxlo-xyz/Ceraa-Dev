@@ -18,17 +18,17 @@ import (
 	"ceraa/internal/sessiondb"
 )
 
-var archiveIDCounter atomic.Int64
+var memoryIDCounter atomic.Int64
 
-func uniqueArchiveID() string {
-	return fmt.Sprintf("tg-archive-%d", archiveIDCounter.Add(1))
+func uniqueMemoryID() string {
+	return fmt.Sprintf("tg-memory-%d", memoryIDCounter.Add(1))
 }
 
-func archiveCompactor(t *testing.T) (*Compactor, string, string) {
+func memoryCompactor(t *testing.T) (*Compactor, string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
-	return c, dir, uniqueArchiveID()
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir}
+	return c, dir, uniqueMemoryID()
 }
 
 var (
@@ -43,7 +43,7 @@ var (
 func useFazeDocs(t *testing.T) {
 	t.Helper()
 	fazeStoreOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "ceraa-faze-archive-test")
+		dir, err := os.MkdirTemp("", "ceraa-faze-memory-test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,17 +67,17 @@ func headMessages() []sessionstore.Message {
 	}
 }
 
-func TestArchiveKeepsTheDiscardedHead(t *testing.T) {
+func TestMemoryKeepsTheDiscardedHead(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 125, Memory: "## Objective\nfix the index", Discarded: headMessages()})
+	c, dir, id := memoryCompactor(t)
+	c.storeMemory(id, MemoryEntry{Seq: 125, Memory: "## Objective\nfix the index", Discarded: headMessages()})
 
-	got, exists, err := ReadArchive(dir, id)
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
-		t.Fatalf("the archive did not read back: %v", err)
+		t.Fatalf("the memory did not read back: %v", err)
 	}
 	if !exists {
-		t.Fatal("no archive written")
+		t.Fatal("no memory written")
 	}
 	if len(got.Entries) != 1 {
 		t.Fatalf("entries = %d, want 1", len(got.Entries))
@@ -87,7 +87,7 @@ func TestArchiveKeepsTheDiscardedHead(t *testing.T) {
 		t.Errorf("seq = %d, want 125", entry.Seq)
 	}
 	if !strings.Contains(entry.Memory, "fix the index") {
-		t.Errorf("the memory is not archived alongside the head: %q", entry.Memory)
+		t.Errorf("the memory is not stored alongside the head: %q", entry.Memory)
 	}
 	// The whole point: the discarded messages survive, structured, so the memory
 	// can be checked against them later.
@@ -103,25 +103,25 @@ func TestArchiveKeepsTheDiscardedHead(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("the write call and its path are not in the archive; an audit needs the tool, the path and the order")
+		t.Error("the write call and its path are not in the memory; an audit needs the tool, the path and the order")
 	}
 }
 
-func TestArchiveRedactsStoredSecretValues(t *testing.T) {
+func TestMemoryRedactsStoredSecretValues(t *testing.T) {
 	redact.ResetLiterals()
 	redact.RegisterLiteral("sk-live-ARCHIVESECRET123456")
 	t.Cleanup(redact.ResetLiterals)
 
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 1, Memory: "memory", Discarded: headMessages()})
+	c, dir, id := memoryCompactor(t)
+	c.storeMemory(id, MemoryEntry{Seq: 1, Memory: "memory", Discarded: headMessages()})
 
-	got, exists, err := ReadArchive(dir, id)
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !exists || len(got.Entries) != 1 {
-		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
+		t.Fatalf("the stored entry is missing: exists=%v entries=%d", exists, len(got.Entries))
 	}
 	var blob strings.Builder
 	entry := got.Entries[0]
@@ -135,7 +135,7 @@ func TestArchiveRedactsStoredSecretValues(t *testing.T) {
 	}
 	raw := blob.String()
 	if strings.Contains(raw, "sk-live-ARCHIVESECRET123456") {
-		t.Error("the archive holds a stored credential value in plaintext")
+		t.Error("the memory holds a stored credential value in plaintext")
 	}
 	// Redaction must not destroy what an audit needs.
 	if !strings.Contains(string(raw), "types.ts") {
@@ -148,23 +148,23 @@ func TestArchiveRedactsStoredSecretValues(t *testing.T) {
 	}
 }
 
-// Every entry is kept. This used to retain only the newest ArchiveKeep, which
+// Every entry is kept. This used to retain only the newest MemoryKeep, which
 // meant the third fold in a session silently destroyed the first fold's only
 // copy of the messages it had discarded - the copy exists nowhere else, because
 // the live transcript no longer holds them either.
-func TestArchiveRetainsEveryEntry(t *testing.T) {
+func TestMemoryRetainsEveryEntry(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
+	c, dir, id := memoryCompactor(t)
 	const folds = 7
 	for seq := 1; seq <= folds; seq++ {
-		c.writeArchive(id, ArchiveEntry{Seq: seq, Memory: "memory", Discarded: headMessages()})
+		c.storeMemory(id, MemoryEntry{Seq: seq, Memory: "memory", Discarded: headMessages()})
 	}
-	got, exists, err := ReadArchive(dir, id)
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !exists {
-		t.Fatal("no archive written")
+		t.Fatal("no memory written")
 	}
 	if len(got.Entries) != folds {
 		t.Fatalf("entries = %d, want %d; an old fold's discarded messages were deleted", len(got.Entries), folds)
@@ -182,46 +182,46 @@ func TestArchiveRetainsEveryEntry(t *testing.T) {
 
 // A missing or corrupt sidecar must not stop a new one being written: the
 // compaction has already succeeded by this point.
-func TestArchiveSurvivesACorruptSidecar(t *testing.T) {
+func TestMemorySurvivesACorruptSidecar(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
+	c, dir, id := memoryCompactor(t)
 	path := filepath.Join(dir, id+".compacted.json")
 	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c.writeArchive(id, ArchiveEntry{Seq: 7, Memory: "memory", Discarded: headMessages()})
-	got, exists, err := ReadArchive(dir, id)
+	c.storeMemory(id, MemoryEntry{Seq: 7, Memory: "memory", Discarded: headMessages()})
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
 		t.Fatalf("a corrupt sidecar stopped the write: %v", err)
 	}
 	if !exists || len(got.Entries) != 1 {
-		t.Errorf("the archive did not come back whole: exists=%v entries=%d", exists, len(got.Entries))
+		t.Errorf("the memory did not come back whole: exists=%v entries=%d", exists, len(got.Entries))
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Error("the corrupt sidecar survived the import; the store leaves no JSON behind")
 	}
 }
 
-// Unset ArchiveDir means no side effect at all, so a caller with nowhere to put it
+// Unset MemoryDir means no side effect at all, so a caller with nowhere to put it
 // behaves exactly as before.
-func TestArchiveIsOffWhenUnconfigured(t *testing.T) {
+func TestMemoryIsOffWhenUnconfigured(t *testing.T) {
 	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens}
-	if c.ArchiveDir != "" {
+	if c.MemoryDir != "" {
 		t.Fatal("archiving should be off by default")
 	}
-	c.writeArchive("id", ArchiveEntry{Seq: 1, Memory: "memory", Discarded: headMessages()}) // must not panic or write
+	c.storeMemory("id", MemoryEntry{Seq: 1, Memory: "memory", Discarded: headMessages()}) // must not panic or write
 }
 
-// The archive is a diagnostic, never an input. If anything read it back into a
+// The memory is a diagnostic, never an input. If anything read it back into a
 // request, the thing it is meant to protect (the memory) would be changeable by
-// a sidecar file. The only reader is the appender in archive.go, which carries
+// a sidecar file. The only reader is the appender in memory.go, which carries
 // old entries forward to disk; the instruction below is the only
 // compaction-authored text that reaches a model.
-func TestArchiveDoesNotReachThePrompt(t *testing.T) {
+func TestMemoryDoesNotReachThePrompt(t *testing.T) {
 	instruction := compactionInstruction(1, nil, "")
 	for _, leak := range []string{"discarded", ".compacted.json", "read_files"} {
 		if strings.Contains(instruction, leak) {
-			t.Errorf("the compaction instruction mentions %q; the archive must not be readable by the model", leak)
+			t.Errorf("the compaction instruction mentions %q; the memory must not be readable by the model", leak)
 		}
 	}
 }
@@ -232,7 +232,7 @@ func TestArchiveDoesNotReachThePrompt(t *testing.T) {
 // that spent 200k tokens to save them, which is the comparison that decides
 // whether the trigger threshold is set right.
 func TestAFoldEntryCarriesTheTurnCost(t *testing.T) {
-	c, dir, id := archiveCompactor(t)
+	c, dir, id := memoryCompactor(t)
 	sess := &sessionstore.Session{ID: id, Runs: []sessionstore.Run{{
 		ID: "run-9", Step: 3, Requests: 11,
 		Usage: llm.UsageInfo{
@@ -244,24 +244,24 @@ func TestAFoldEntryCarriesTheTurnCost(t *testing.T) {
 		PricingModel: "openai/gpt-5.6-luna",
 	}}}
 
-	stats := archiveStats(sess, 355)
+	stats := memoryStats(sess, 355)
 	stats.MessagesAfter = 147
 	useFazeDocs(t)
-	c.writeArchive(id, ArchiveEntry{
-		Kind: ArchiveFold, Seq: 355, Memory: "memory",
+	c.storeMemory(id, MemoryEntry{
+		Kind: MemoryFold, Seq: 355, Memory: "memory",
 		Discarded: headMessages(), Stats: stats,
 	})
 
-	got, exists, err := ReadArchive(dir, id)
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !exists || len(got.Entries) != 1 {
-		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
+		t.Fatalf("the stored entry is missing: exists=%v entries=%d", exists, len(got.Entries))
 	}
 	e := got.Entries[0]
-	if e.Kind != ArchiveFold {
-		t.Errorf("kind = %q, want %q", e.Kind, ArchiveFold)
+	if e.Kind != MemoryFold {
+		t.Errorf("kind = %q, want %q", e.Kind, MemoryFold)
 	}
 	if e.Stats.RunID != "run-9" || e.Stats.Step != 3 || e.Stats.Requests != 11 {
 		t.Errorf("run identity lost: %+v", e.Stats)
@@ -291,23 +291,23 @@ func TestAFoldEntryCarriesTheTurnCost(t *testing.T) {
 // folded into one, and that is the only thing the entry has to carry.
 func TestAMergeEntryKeepsTheAbsorbedMemories(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
+	c, dir, id := memoryCompactor(t)
 	absorbed := []string{"## Objective\nship the parser", "## State\ntests green"}
-	c.writeArchive(id, ArchiveEntry{
-		Kind: ArchiveMerge, Seq: 10, Memory: "merged",
-		Absorbed: absorbed, Stats: archiveStats(nil, 10),
+	c.storeMemory(id, MemoryEntry{
+		Kind: MemoryMerge, Seq: 10, Memory: "merged",
+		Absorbed: absorbed, Stats: memoryStats(nil, 10),
 	})
 
-	got, exists, err := ReadArchive(dir, id)
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !exists || len(got.Entries) != 1 {
-		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
+		t.Fatalf("the stored entry is missing: exists=%v entries=%d", exists, len(got.Entries))
 	}
 	e := got.Entries[0]
-	if e.Kind != ArchiveMerge {
-		t.Errorf("kind = %q, want %q", e.Kind, ArchiveMerge)
+	if e.Kind != MemoryMerge {
+		t.Errorf("kind = %q, want %q", e.Kind, MemoryMerge)
 	}
 	if len(e.Absorbed) != 2 || e.Absorbed[0] != absorbed[0] || e.Absorbed[1] != absorbed[1] {
 		t.Errorf("absorbed memories = %v, want %v", e.Absorbed, absorbed)
@@ -322,41 +322,41 @@ func TestAMergeEntryKeepsTheAbsorbedMemories(t *testing.T) {
 // something.
 func TestAMergeEntryHasNoEmptyDiscardedList(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Kind: ArchiveMerge, Seq: 1, Memory: "merged", Absorbed: []string{"one"}})
-	got, exists, err := ReadArchive(dir, id)
+	c, dir, id := memoryCompactor(t)
+	c.storeMemory(id, MemoryEntry{Kind: MemoryMerge, Seq: 1, Memory: "merged", Absorbed: []string{"one"}})
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !exists || len(got.Entries) != 1 {
-		t.Fatalf("the archived entry is missing: exists=%v entries=%d", exists, len(got.Entries))
+		t.Fatalf("the stored entry is missing: exists=%v entries=%d", exists, len(got.Entries))
 	}
 	if got.Entries[0].Discarded != nil {
 		t.Error("a merge entry wrote an absent field as an empty list")
 	}
 }
 
-// The archive has one home: the faze document store. No JSON sidecar is
+// The memory has one home: the faze document store. No JSON sidecar is
 // written beside the session, so there is no second copy to drift or leak.
-func TestArchiveStoresInFazeNotJson(t *testing.T) {
+func TestMemoryStoresInFazeNotJson(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 1, Memory: "memory", Discarded: headMessages()})
+	c, dir, id := memoryCompactor(t)
+	c.storeMemory(id, MemoryEntry{Seq: 1, Memory: "memory", Discarded: headMessages()})
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range entries {
 		if strings.HasSuffix(item.Name(), ".compacted.json") {
-			t.Errorf("the archive wrote a JSON sidecar after all: %s", item.Name())
+			t.Errorf("the memory wrote a JSON sidecar after all: %s", item.Name())
 		}
 	}
-	got, exists, err := ReadArchive(dir, id)
+	got, exists, err := ReadMemory(dir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !exists || len(got.Entries) != 1 {
-		t.Fatalf("the archive is not readable back from faze: exists=%v entries=%d", exists, len(got.Entries))
+		t.Fatalf("the memory is not readable back from faze: exists=%v entries=%d", exists, len(got.Entries))
 	}
 }
 
@@ -364,11 +364,11 @@ func TestArchiveStoresInFazeNotJson(t *testing.T) {
 func TestListMemoriesReadsFaze(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
-	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir}
 	older := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
-	c.writeArchive("tg-old", ArchiveEntry{Seq: 1, Memory: "old", At: older, Discarded: headMessages()})
-	c.writeArchive("tg-new", ArchiveEntry{Seq: 2, Memory: "new", At: newer, Discarded: headMessages()})
+	c.storeMemory("tg-old", MemoryEntry{Seq: 1, Memory: "old", At: older, Discarded: headMessages()})
+	c.storeMemory("tg-new", MemoryEntry{Seq: 2, Memory: "new", At: newer, Discarded: headMessages()})
 	out, err := ListMemories(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -383,8 +383,8 @@ func TestListMemoriesReadsFaze(t *testing.T) {
 
 // A session with no run has no run to attribute cost to. Recording zeros is the
 // honest answer; borrowing the previous turn's numbers would be worse than none.
-func TestArchiveStatsWithoutARunAreZeroNotGuessed(t *testing.T) {
-	s := archiveStats(&sessionstore.Session{ID: "x"}, 42)
+func TestMemoryStatsWithoutARunAreZeroNotGuessed(t *testing.T) {
+	s := memoryStats(&sessionstore.Session{ID: "x"}, 42)
 	if s.RunID != "" || s.InputTokens != 0 || s.CostKnown {
 		t.Errorf("stats invented for a session with no runs: %+v", s)
 	}
@@ -396,22 +396,22 @@ func TestArchiveStatsWithoutARunAreZeroNotGuessed(t *testing.T) {
 // An oversized discarded head is shrunk before it is dropped: tool results
 // and reasoning are the bulk and go first, user text survives, and only a
 // head too large even shrunk loses anything at all.
-func TestWriteArchiveShrinksTheHeadBeforeDroppingIt(t *testing.T) {
+func TestWriteMemoryShrinksTheHeadBeforeDroppingIt(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
-	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir}
 	huge := strings.Repeat("tool output noise ", 2000) // ~36 KB
 	directive := "always run the tests before reporting done"
-	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: []sessionstore.Message{
+	c.storeMemory("ses", MemoryEntry{Kind: MemoryFold, Seq: 1, Discarded: []sessionstore.Message{
 		{Role: "user", Content: directive},
 		{Role: "tool", ToolName: "read", ToolResult: huge},
 		{Role: "assistant", Content: "thinking out loud", Reasoning: strings.Repeat("chain of thought ", 500)},
 	}})
-	archive, ok, err := ReadArchive(dir, "ses")
+	memory, ok, err := ReadMemory(dir, "ses")
 	if err != nil || !ok {
-		t.Fatalf("archive missing: %v %v", ok, err)
+		t.Fatalf("memory missing: %v %v", ok, err)
 	}
-	entry := archive.Entries[0]
+	entry := memory.Entries[0]
 	if entry.Truncated {
 		t.Fatal("a shrunken head was still dropped whole")
 	}
@@ -423,7 +423,7 @@ func TestWriteArchiveShrinksTheHeadBeforeDroppingIt(t *testing.T) {
 		if m.Reasoning != "" {
 			t.Error("reasoning survived the shrink")
 		}
-		if len(m.ToolResult) > archiveToolKeep+64 {
+		if len(m.ToolResult) > memoryToolKeep+64 {
 			t.Errorf("tool result kept %d bytes, over the keep", len(m.ToolResult))
 		}
 	}
@@ -432,12 +432,12 @@ func TestWriteArchiveShrinksTheHeadBeforeDroppingIt(t *testing.T) {
 	}
 }
 
-// December bug #3, part B (Trey, 2026-12-01): the archived copy of
+// December bug #3, part B (Trey, 2026-12-01): the stored copy of
 // tool-call args keeps the NAME of a stored secret visible —
 // run_command_with_secret's "secret"/"env_var" carry references the secret
 // store resolves at run time, and memory retrieval needs to know which
 // secret a call used. Real credential values still scrub, in place.
-func TestArchiveKeepsSecretReferenceNames(t *testing.T) {
+func TestMemoryKeepsSecretReferenceNames(t *testing.T) {
 	msgs := []sessionstore.Message{{
 		Role: llm.RoleAssistant,
 		ToolCalls: []sessionstore.ToolCallRef{{
@@ -446,11 +446,11 @@ func TestArchiveKeepsSecretReferenceNames(t *testing.T) {
 			Args: `{"command":"git push","secret":"GITLAB_TOKEN","env_var":"GITLAB_TOKEN"}`,
 		}},
 	}}
-	out := redactArchiveMessages(msgs)
+	out := redactMemoryMessages(msgs)
 	got := out[0].ToolCalls[0].Args
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
-		t.Fatalf("archived args came back unparseable: %s", got)
+		t.Fatalf("stored args came back unparseable: %s", got)
 	}
 	if parsed["secret"] != "GITLAB_TOKEN" || parsed["env_var"] != "GITLAB_TOKEN" {
 		t.Fatalf("secret reference names were redacted: %s", got)
@@ -460,16 +460,16 @@ func TestArchiveKeepsSecretReferenceNames(t *testing.T) {
 	}
 
 	msgs[0].ToolCalls[0].Args = `{"path":"a.go","token":"ghp_123456789012345678901234567890"}`
-	got = redactArchiveMessages(msgs)[0].ToolCalls[0].Args
+	got = redactMemoryMessages(msgs)[0].ToolCalls[0].Args
 	if strings.Contains(got, "ghp_123456789012345678901234567890") {
-		t.Fatalf("a real credential value survived in archived args: %s", got)
+		t.Fatalf("a real credential value survived in stored args: %s", got)
 	}
 	if !json.Valid([]byte(got)) {
 		t.Fatalf("scrubbed args came back unparseable: %s", got)
 	}
 
 	msgs[0].ToolCalls[0].Args = `url=https://oauth2:$GL_TOKEN@gitlab.com cmd=push`
-	got = redactArchiveMessages(msgs)[0].ToolCalls[0].Args
+	got = redactMemoryMessages(msgs)[0].ToolCalls[0].Args
 	if !strings.Contains(got, "https://oauth2:$GL_TOKEN@gitlab.com") {
 		t.Fatalf("a $VAR reference was masked in non-JSON args: %s", got)
 	}

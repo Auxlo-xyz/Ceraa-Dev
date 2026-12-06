@@ -12,12 +12,12 @@ import (
 	"ceraa/harness/sessionstore"
 )
 
-func recallArchiveFixture(t *testing.T) string {
+func recallMemoryFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	archive := ArchiveFile{
+	memory := MemoryFile{
 		SessionID: "ses",
-		Entries: []ArchiveEntry{
+		Entries: []MemoryEntry{
 			{
 				Seq:    10,
 				Memory: "## Objective\nFix the index.\n## Errors & Fixes\nThe build failed with exit 3.",
@@ -36,7 +36,7 @@ func recallArchiveFixture(t *testing.T) string {
 			},
 		},
 	}
-	raw, err := json.Marshal(archive)
+	raw, err := json.Marshal(memory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,9 +46,9 @@ func recallArchiveFixture(t *testing.T) string {
 	return dir
 }
 
-func TestSearchArchiveFindsNewestFirst(t *testing.T) {
-	dir := recallArchiveFixture(t)
-	out, err := SearchArchive(dir, "ses", "index", RecallOptions{})
+func TestSearchMemoryFindsNewestFirst(t *testing.T) {
+	dir := recallMemoryFixture(t)
+	out, err := SearchMemory(dir, "ses", "index", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,9 +63,9 @@ func TestSearchArchiveFindsNewestFirst(t *testing.T) {
 	}
 }
 
-func TestSearchArchiveIsCaseInsensitive(t *testing.T) {
-	dir := recallArchiveFixture(t)
-	out, err := SearchArchive(dir, "ses", "BUILD FAILED", RecallOptions{})
+func TestSearchMemoryIsCaseInsensitive(t *testing.T) {
+	dir := recallMemoryFixture(t)
+	out, err := SearchMemory(dir, "ses", "BUILD FAILED", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,34 +74,34 @@ func TestSearchArchiveIsCaseInsensitive(t *testing.T) {
 	}
 }
 
-func TestSearchArchiveReportsNoMatchAndNoArchive(t *testing.T) {
-	dir := recallArchiveFixture(t)
-	out, err := SearchArchive(dir, "ses", "zebra", RecallOptions{})
+func TestSearchMemoryReportsNoMatchAndNoMemory(t *testing.T) {
+	dir := recallMemoryFixture(t)
+	out, err := SearchMemory(dir, "ses", "zebra", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "No match in the archived history." {
+	if out != "No match in the stored history." {
 		t.Errorf("no-match reads %q", out)
 	}
-	out, err = SearchArchive(dir, "nobody", "index", RecallOptions{})
+	out, err = SearchMemory(dir, "nobody", "index", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "No compactions archived for this session." {
-		t.Errorf("missing archive reads %q", out)
+	if out != "No compactions stored for this session." {
+		t.Errorf("missing memory reads %q", out)
 	}
 }
 
-func TestSearchArchiveRejectsABadPattern(t *testing.T) {
-	dir := recallArchiveFixture(t)
-	if _, err := SearchArchive(dir, "ses", "([", RecallOptions{}); err == nil {
+func TestSearchMemoryRejectsABadPattern(t *testing.T) {
+	dir := recallMemoryFixture(t)
+	if _, err := SearchMemory(dir, "ses", "([", RecallOptions{}); err == nil {
 		t.Error("an invalid regex was accepted")
 	}
 }
 
-func TestOpenArchiveRendersAnEntryWhole(t *testing.T) {
-	dir := recallArchiveFixture(t)
-	out, err := OpenArchive(dir, "ses", 1)
+func TestOpenMemoryRendersAnEntryWhole(t *testing.T) {
+	dir := recallMemoryFixture(t)
+	out, err := OpenMemory(dir, "ses", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,30 +110,30 @@ func TestOpenArchiveRendersAnEntryWhole(t *testing.T) {
 	}
 }
 
-func TestOpenArchiveRejectsOutOfRange(t *testing.T) {
-	dir := recallArchiveFixture(t)
-	if _, err := OpenArchive(dir, "ses", 2); err == nil {
+func TestOpenMemoryRejectsOutOfRange(t *testing.T) {
+	dir := recallMemoryFixture(t)
+	if _, err := OpenMemory(dir, "ses", 2); err == nil {
 		t.Error("entry 2 of 2 was accepted")
 	}
-	if _, err := OpenArchive(dir, "ses", -1); err == nil {
+	if _, err := OpenMemory(dir, "ses", -1); err == nil {
 		t.Error("a negative entry was accepted")
 	}
 }
 
-func TestOpenArchiveSaysWhenTheHeadWasDropped(t *testing.T) {
+func TestOpenMemorySaysWhenTheHeadWasDropped(t *testing.T) {
 	dir := t.TempDir()
-	archive := ArchiveFile{
+	memory := MemoryFile{
 		SessionID: "ses",
-		Entries:   []ArchiveEntry{{Seq: 5, Memory: "## Objective\nShort.", Truncated: true}},
+		Entries:   []MemoryEntry{{Seq: 5, Memory: "## Objective\nShort.", Truncated: true}},
 	}
-	raw, err := json.Marshal(archive)
+	raw, err := json.Marshal(memory)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "ses.compacted.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := OpenArchive(dir, "ses", 0)
+	out, err := OpenMemory(dir, "ses", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,21 +142,21 @@ func TestOpenArchiveSaysWhenTheHeadWasDropped(t *testing.T) {
 	}
 }
 
-func writeAllArchive(t *testing.T, dir, id string, entries ...ArchiveEntry) {
+func writeAllMemory(t *testing.T, dir, id string, entries ...MemoryEntry) {
 	t.Helper()
-	raw, err := json.Marshal(ArchiveFile{SessionID: id, Entries: entries})
+	raw, err := json.Marshal(MemoryFile{SessionID: id, Entries: entries})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, id+archiveSuffix), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, id+memorySuffix), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestListMemoriesNamesEveryStoredSession(t *testing.T) {
 	dir := t.TempDir()
-	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Memory: "old", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
-	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Memory: "new", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
+	writeAllMemory(t, dir, "tg-old", MemoryEntry{Seq: 1, Memory: "old", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	writeAllMemory(t, dir, "tg-new", MemoryEntry{Seq: 2, Memory: "new", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
 	out, err := ListMemories(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -176,16 +176,16 @@ func TestListMemoriesEmptyAndMissing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out != "No compaction archives stored." {
-			t.Errorf("an empty archive set reports the wrong line: %q", out)
+		if out != "No compaction memories stored." {
+			t.Errorf("an empty memory set reports the wrong line: %q", out)
 		}
 	}
 }
 
 func TestSearchAllMemoriesNamesItsSessions(t *testing.T) {
 	dir := t.TempDir()
-	writeAllArchive(t, dir, "tg-old", ArchiveEntry{Seq: 1, Memory: "## Objective\nFix the index.", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
-	writeAllArchive(t, dir, "tg-new", ArchiveEntry{Seq: 2, Memory: "## Errors & Fixes\nthe index is a map", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
+	writeAllMemory(t, dir, "tg-old", MemoryEntry{Seq: 1, Memory: "## Objective\nFix the index.", At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	writeAllMemory(t, dir, "tg-new", MemoryEntry{Seq: 2, Memory: "## Errors & Fixes\nthe index is a map", At: time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)})
 	out, err := SearchAllMemories(dir, "index")
 	if err != nil {
 		t.Fatal(err)
@@ -196,30 +196,30 @@ func TestSearchAllMemoriesNamesItsSessions(t *testing.T) {
 	if strings.Index(out, "tg-new") > strings.Index(out, "tg-old") {
 		t.Errorf("the newest session is not searched first: %q", out)
 	}
-	if out2, err := SearchAllMemories(dir, "nowhere-at-all"); err != nil || out2 != "No match in any archived session." {
+	if out2, err := SearchAllMemories(dir, "nowhere-at-all"); err != nil || out2 != "No match in any stored session." {
 		t.Errorf("a miss reports the wrong line: %q, %v", out2, err)
 	}
 }
 
 // Skip pages past hits already shown, so a broad pattern's first twenty
 // matches do not mask the older ones for good.
-func TestSearchArchiveSkipPagesPastTheFirstHits(t *testing.T) {
+func TestSearchMemorySkipPagesPastTheFirstHits(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
-	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir}
 	var messages []sessionstore.Message
 	for i := 0; i < recallHits+5; i++ {
 		messages = append(messages, sessionstore.Message{Role: "user", Content: fmt.Sprintf("needle item %d", i)})
 	}
-	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: messages})
-	page1, err := SearchArchive(dir, "ses", "needle", RecallOptions{})
+	c.storeMemory("ses", MemoryEntry{Kind: MemoryFold, Seq: 1, Discarded: messages})
+	page1, err := SearchMemory(dir, "ses", "needle", RecallOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(page1, "skip:20") {
 		t.Errorf("a full page did not name the next skip:\n%s", page1)
 	}
-	page2, err := SearchArchive(dir, "ses", "needle", RecallOptions{Skip: 20})
+	page2, err := SearchMemory(dir, "ses", "needle", RecallOptions{Skip: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,20 +233,20 @@ func TestSearchArchiveSkipPagesPastTheFirstHits(t *testing.T) {
 
 // Seq bounds narrow the search to the entries they name, so an older
 // directive is reachable without paging through the newest.
-func TestSearchArchiveSeqBoundsNarrowTheEntries(t *testing.T) {
+func TestSearchMemorySeqBoundsNarrowTheEntries(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
-	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
-	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: []sessionstore.Message{{Role: "user", Content: "old directive zebras"}}})
-	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 2, Discarded: []sessionstore.Message{{Role: "user", Content: "new directive zebras"}}})
-	got, err := SearchArchive(dir, "ses", "zebras", RecallOptions{BeforeSeq: 2})
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir}
+	c.storeMemory("ses", MemoryEntry{Kind: MemoryFold, Seq: 1, Discarded: []sessionstore.Message{{Role: "user", Content: "old directive zebras"}}})
+	c.storeMemory("ses", MemoryEntry{Kind: MemoryFold, Seq: 2, Discarded: []sessionstore.Message{{Role: "user", Content: "new directive zebras"}}})
+	got, err := SearchMemory(dir, "ses", "zebras", RecallOptions{BeforeSeq: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(got, "old directive") || strings.Contains(got, "new directive") {
 		t.Errorf("before_seq did not bound the search:\n%s", got)
 	}
-	got, err = SearchArchive(dir, "ses", "zebras", RecallOptions{AfterSeq: 1})
+	got, err = SearchMemory(dir, "ses", "zebras", RecallOptions{AfterSeq: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,15 +256,15 @@ func TestSearchArchiveSeqBoundsNarrowTheEntries(t *testing.T) {
 }
 
 // A role filter keeps only the speaker's lines.
-func TestSearchArchiveRoleFilter(t *testing.T) {
+func TestSearchMemoryRoleFilter(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
-	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
-	c.writeArchive("ses", ArchiveEntry{Kind: ArchiveFold, Seq: 1, Discarded: []sessionstore.Message{
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir}
+	c.storeMemory("ses", MemoryEntry{Kind: MemoryFold, Seq: 1, Discarded: []sessionstore.Message{
 		{Role: "user", Content: "zebras from the user"},
 		{Role: "assistant", Content: "zebras from the assistant"},
 	}})
-	got, err := SearchArchive(dir, "ses", "zebras", RecallOptions{Role: "user"})
+	got, err := SearchMemory(dir, "ses", "zebras", RecallOptions{Role: "user"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,20 +274,20 @@ func TestSearchArchiveRoleFilter(t *testing.T) {
 }
 
 // A "user" role filter must still reach the directives a fold recorded in its
-// memory block: that text is the only place archived user text survives, and
+// memory block: that text is the only place stored user text survives, and
 // hiding it makes the filter useless for finding the user's own standing
 // instructions. A "tool" filter stays strict: memory lines are not tool
 // lines.
-func TestSearchArchiveUserRoleReachesMemoryDirectives(t *testing.T) {
-	dir := recallArchiveFixture(t)
-	out, err := SearchArchive(dir, "ses", "exit 3", RecallOptions{Role: "user"})
+func TestSearchMemoryUserRoleReachesMemoryDirectives(t *testing.T) {
+	dir := recallMemoryFixture(t)
+	out, err := SearchMemory(dir, "ses", "exit 3", RecallOptions{Role: "user"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "exit 3") || !strings.Contains(out, "memory, seq 10") {
 		t.Errorf("role user lost the memory-line hit: %s", out)
 	}
-	if out2, err := SearchArchive(dir, "ses", "exit 3", RecallOptions{Role: "tool"}); err != nil || strings.Contains(out2, "exit 3") {
+	if out2, err := SearchMemory(dir, "ses", "exit 3", RecallOptions{Role: "tool"}); err != nil || strings.Contains(out2, "exit 3") {
 		t.Errorf("role tool caught a memory line: %q %v", out2, err)
 	}
 }
@@ -300,7 +300,7 @@ func TestSearchAllMemoriesStopsAtTheHitCap(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		memory = append(memory, fmt.Sprintf("needle line %d.", i))
 	}
-	writeAllArchive(t, dir, "tg-cap", ArchiveEntry{Seq: 1, Memory: strings.Join(memory, "\n"), At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
+	writeAllMemory(t, dir, "tg-cap", MemoryEntry{Seq: 1, Memory: strings.Join(memory, "\n"), At: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)})
 	out, err := SearchAllMemories(dir, "needle")
 	if err != nil {
 		t.Fatal(err)
@@ -316,14 +316,14 @@ func TestSearchAllMemoriesStopsAtTheHitCap(t *testing.T) {
 func TestSearchAllMemoriesStreamsNewestFirstViaFaze(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
-	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir}
-	c.writeArchive("tg-old", ArchiveEntry{
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir}
+	c.storeMemory("tg-old", MemoryEntry{
 		Seq:       1,
 		At:        time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC),
 		Memory:    "Old aurora deployment checklist.",
 		Discarded: []sessionstore.Message{{Role: "user", Content: "check aurora rollouts"}},
 	})
-	c.writeArchive("tg-new", ArchiveEntry{
+	c.storeMemory("tg-new", MemoryEntry{
 		Seq:       2,
 		At:        time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC),
 		Memory:    "New aurora verification pass.",

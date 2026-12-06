@@ -315,7 +315,7 @@ type FoldEntry struct {
 
 // MergeMaxMemoryLength caps the joined memory text a merge distills from:
 // the join of the consumed blocks is truncated to its tail before the merge
-// write sees it, the same way the archive shrink keeps the newest account.
+// write sees it, the same way the memory shrink keeps the newest account.
 const MergeMaxMemoryLength = 20000
 
 func flattenMessages(units []messageUnit) []sessionstore.Message {
@@ -773,18 +773,18 @@ type Compactor struct {
 	// measuring the whole conversation.
 	replayReasoning    bool
 	replayReasoningSet bool
-	// ArchiveDir is where the discarded head is kept for auditing. Empty disables
+	// MemoryDir is where the discarded head is kept for auditing. Empty disables
 	// archiving, so a caller that has nowhere to put it is unaffected.
 	//
 	// This is a diagnostic and never an input: nothing read back from here reaches
 	// the model, so turning it on cannot change what the agent does.
-	ArchiveDir string
+	MemoryDir string
 
-	// WorkDir is the workspace base name recorded on new archive entries so
+	// WorkDir is the workspace base name recorded on new memory entries so
 	// cross-session memory recall can prefer entries from the same project.
 	WorkDir string
 	// Learn, if set, is asked to mine the discarded head for durable preferences
-	// immediately after the head is archived. It receives the raw discarded
+	// immediately after the head is stored. It receives the raw discarded
 	// messages and the memory that was produced from them, never the compacted
 	// checkpoint, because the memory is not raw enough to mine.
 	//
@@ -1151,13 +1151,13 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	for _, memory := range parts {
 		absorbed = append(absorbed, redact.SecretsInText(memory))
 	}
-	c.writeArchive(sess.ID, ArchiveEntry{
-		Kind:     ArchiveMerge,
+	c.storeMemory(sess.ID, MemoryEntry{
+		Kind:     MemoryMerge,
 		Seq:      len(sess.Messages),
 		At:       time.Now().UTC(),
 		Memory:   text,
 		Absorbed: absorbed,
-		Stats:    archiveStats(sess, len(sess.Messages)),
+		Stats:    memoryStats(sess, len(sess.Messages)),
 	})
 }
 
@@ -1488,10 +1488,10 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// verbatim, the memory that replaced them, and what the turn cost. This
 	// used to also write a fold file holding a lossy flattening of the same
 	// messages, so every fold stored its discarded head twice.
-	stats := archiveStats(sess, len(sess.Messages))
+	stats := memoryStats(sess, len(sess.Messages))
 	stats.MessagesAfter = len(newMessages)
-	c.writeArchive(sess.ID, ArchiveEntry{
-		Kind:      ArchiveFold,
+	c.storeMemory(sess.ID, MemoryEntry{
+		Kind:      MemoryFold,
 		Seq:       len(sess.Messages),
 		At:        time.Now().UTC(),
 		Memory:    text,
@@ -1503,7 +1503,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 }
 
 // runHistoryKeep is how much run and operation history a fold keeps. Everything
-// older goes to the archive of record: folds write their turn there, status
+// older goes to the memory of record: folds write their turn there, status
 // surfaces read only recent runs, and old entries were being re-marshaled on
 // every save for nothing. Eight hundred kilobytes of operations and sixty-seven
 // kilobytes of runs rode along in every save of a long session.
@@ -1513,7 +1513,7 @@ const (
 )
 
 // pruneRunHistory keeps the most recent runs and operations. The newest run
-// must survive intact: status derivation and the archive's cost attribution
+// must survive intact: status derivation and the memory's cost attribution
 // both read it.
 func pruneRunHistory(sess *sessionstore.Session) {
 	if sess == nil {

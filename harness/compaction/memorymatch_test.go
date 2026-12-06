@@ -14,26 +14,26 @@ import (
 
 func TestMatchMemoriesBuildsAndInvalidates(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 7, At: time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC), Memory: "Planned the og3.6 streamleap cutover and the bot rebuild order."})
+	c, dir, id := memoryCompactor(t)
+	c.storeMemory(id, MemoryEntry{Seq: 7, At: time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC), Memory: "Planned the og3.6 streamleap cutover and the bot rebuild order."})
 
 	matches := MatchMemories(dir, config.MemoryQuery{Primary: "remind me what the streamleap cutover plan was"})
 	if len(matches) == 0 {
-		t.Fatal("expected the archive memory to match")
+		t.Fatal("expected the memory memory to match")
 	}
 	if matches[0].Doc.SessionID != id || matches[0].Doc.Seq != 7 {
 		t.Fatalf("wrong match: %+v", matches[0].Doc)
 	}
 
-	// A new archive entry bumps the document mtime, which invalidates the
+	// A new memory entry bumps the document mtime, which invalidates the
 	// cached index and makes the next query see the new memory.
-	c.writeArchive(id, ArchiveEntry{Seq: 8, At: time.Now().UTC(), Memory: "Fixed the recall tool so entry plus all sessions searches every archive."})
+	c.storeMemory(id, MemoryEntry{Seq: 8, At: time.Now().UTC(), Memory: "Fixed the recall tool so entry plus all sessions searches every memory."})
 	matches = MatchMemories(dir, config.MemoryQuery{Primary: "recall tool entry plus all sessions"})
 	if len(matches) == 0 || matches[0].Doc.Seq != 8 {
 		t.Fatalf("the rebuilt index missed the new entry: %+v", matches)
 	}
 
-	// A dir with no archives at all stays silent.
+	// A dir with no memories at all stays silent.
 	if got := MatchMemories(filepath.Join(dir, "empty"), config.MemoryQuery{Primary: "anything at all"}); len(got) != 0 {
 		t.Fatalf("expected silence on an empty dir, got %+v", got)
 	}
@@ -41,8 +41,8 @@ func TestMatchMemoriesBuildsAndInvalidates(t *testing.T) {
 
 func TestMatchMemoriesStripsPromptBoilerplate(t *testing.T) {
 	useFazeDocs(t)
-	c, dir, id := archiveCompactor(t)
-	c.writeArchive(id, ArchiveEntry{Seq: 1, At: time.Now().UTC(), Memory: "Record what you need to remember from everything above. You will continue this same work with only this note.\nReply with the memory and nothing else: do not call a tool.\nCurrent task: write this memory only.\nPlanned the og3.6 streamleap cutover."})
+	c, dir, id := memoryCompactor(t)
+	c.storeMemory(id, MemoryEntry{Seq: 1, At: time.Now().UTC(), Memory: "Record what you need to remember from everything above. You will continue this same work with only this note.\nReply with the memory and nothing else: do not call a tool.\nCurrent task: write this memory only.\nPlanned the og3.6 streamleap cutover."})
 
 	matches := MatchMemories(dir, config.MemoryQuery{Primary: "streamleap cutover"})
 	if len(matches) == 0 {
@@ -75,30 +75,30 @@ func TestDiscardedExtractKeepsUserTurnsAndToolNouns(t *testing.T) {
 func TestMatchMemoriesUsesMemidxIncrementalAndBackfills(t *testing.T) {
 	useFazeDocs(t)
 	dir := t.TempDir()
-	c1 := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, ArchiveDir: dir, WorkDir: "ceraa"}
-	c1.writeArchive("ses-a", ArchiveEntry{
+	c1 := &Compactor{Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MemoryDir: dir, WorkDir: "ceraa"}
+	c1.storeMemory("ses-a", MemoryEntry{
 		Seq:       1,
 		At:        time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC),
 		Memory:    "First entry about streamleap cutover orchestration.",
 		Discarded: []sessionstore.Message{{Role: llm.RoleUser, Content: "check streamleap cutover"}},
 	})
-	c1.writeArchive("ses-b", ArchiveEntry{
+	c1.storeMemory("ses-b", MemoryEntry{
 		Seq:    2,
 		At:     time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC),
 		Memory: "Second session about faze document retention and compaction.",
 	})
-	// memidx should exist alongside archive without touching legacy JSON files.
-	if raw, ok, err := sessiondb.DocGet(archiveIndexDocName(dir, "ses-a")); err != nil || !ok || len(raw) == 0 {
+	// memidx should exist alongside memory without touching legacy JSON files.
+	if raw, ok, err := sessiondb.DocGet(memoryIndexDocName(dir, "ses-a")); err != nil || !ok || len(raw) == 0 {
 		t.Fatalf("expected memidx to be written for ses-a: ok=%v err=%v", ok, err)
 	}
 	matches := MatchMemories(dir, config.MemoryQuery{Primary: "streamleap cutover", WorkDir: "ceraa"})
 	if len(matches) == 0 || !matches[0].Doc.HasEntry || matches[0].Doc.EntryIndex != 0 || matches[0].Doc.WorkDir != "ceraa" {
 		t.Fatalf("expected EntryIndex/WorkDir populated from memidx: %+v", matches)
 	}
-	// Removing memidx and updating ses-a must fall back cleanly to ReadArchive
+	// Removing memidx and updating ses-a must fall back cleanly to ReadMemory
 	// and backfill memidx while preserving unchanged ses-b from incremental cache.
-	_ = sessiondb.DocDelete(archiveIndexDocName(dir, "ses-a"))
-	c1.writeArchive("ses-a", ArchiveEntry{
+	_ = sessiondb.DocDelete(memoryIndexDocName(dir, "ses-a"))
+	c1.storeMemory("ses-a", MemoryEntry{
 		Seq:    3,
 		At:     time.Now().UTC(),
 		Memory: "Second entry covering inverted index recall optimization.",

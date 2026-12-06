@@ -23,37 +23,37 @@ import (
 // that mattered", because the thing it would be compared against no longer exists.
 // Every judgement about memory quality is therefore an impression.
 //
-// The archive keeps the discarded messages, structured rather than pre-digest, so
+// The memory keeps the discarded messages, structured rather than pre-digest, so
 // the question becomes answerable later without this having to guess which
 // questions those will be. It is written unconditionally and read only when
 // asked: the recall tool pulls an entry on demand, the way a fetch pulls a
 // page, and nothing here is ever injected into a request unasked. A failure to
 // write it must never fail the compaction.
 
-// ArchiveMaxBytes caps one entry, so a pathological session cannot fill the
+// MemoryMaxBytes caps one entry, so a pathological session cannot fill the
 // disk in a single write. Beyond this the head is dropped rather than
 // truncated: a partial head that looks whole is worse than none. It says so
 // when it happens, because the alternative is history that vanished quietly.
-const ArchiveMaxBytes = 4 << 20
+const MemoryMaxBytes = 4 << 20
 
-// ArchiveKind names which rewrite produced an entry.
+// MemoryKind names which rewrite produced an entry.
 const (
-	// ArchiveFold is a compaction: the discarded head is gone from the
+	// MemoryFold is a compaction: the discarded head is gone from the
 	// transcript and this is the only copy.
-	ArchiveFold = "fold"
-	// ArchiveMerge is a tier merge: the messages did not change, but the
+	MemoryFold = "fold"
+	// MemoryMerge is a tier merge: the messages did not change, but the
 	// memories they produced were absorbed into one and are otherwise gone.
-	ArchiveMerge = "merge"
+	MemoryMerge = "merge"
 )
 
-// ArchiveStats is what the discarded turn cost, kept beside the messages it
+// MemoryStats is what the discarded turn cost, kept beside the messages it
 // cost.
 //
 // A memory says what happened; this says what the happening cost. Without it a
 // fold is only readable, not accountable: you cannot tell a compaction that
 // saved money from one that spent 200k tokens to save them, which is the
 // comparison that decides whether the threshold is set right.
-type ArchiveStats struct {
+type MemoryStats struct {
 	// RunID and Step identify the turn this fold happened inside.
 	RunID string `json:"run_id,omitempty"`
 	Step  int    `json:"step,omitempty"`
@@ -79,11 +79,11 @@ type ArchiveStats struct {
 	MessagesAfter  int `json:"messages_after,omitempty"`
 }
 
-// UnmarshalJSON accepts the legacy "summary" key beside "memory": archives
+// UnmarshalJSON accepts the legacy "summary" key beside "memory": memories
 // stored before the rename (and any document the migration pass has not
 // reached yet) still read. Writes always carry the new key.
-func (e *ArchiveEntry) UnmarshalJSON(data []byte) error {
-	type plain ArchiveEntry
+func (e *MemoryEntry) UnmarshalJSON(data []byte) error {
+	type plain MemoryEntry
 	var raw struct {
 		plain
 		LegacySummary string `json:"summary"`
@@ -91,15 +91,15 @@ func (e *ArchiveEntry) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	*e = ArchiveEntry(raw.plain)
+	*e = MemoryEntry(raw.plain)
 	if e.Memory == "" {
 		e.Memory = raw.LegacySummary
 	}
 	return nil
 }
 
-// ArchiveEntry is one compaction's discarded head, plus the memory it produced.
-type ArchiveEntry struct {
+// MemoryEntry is one compaction's discarded head, plus the memory it produced.
+type MemoryEntry struct {
 	Kind      string                 `json:"kind,omitempty"`
 	Seq       int                    `json:"seq"`
 	At        time.Time              `json:"at"`
@@ -109,35 +109,35 @@ type ArchiveEntry struct {
 	// Absorbed is a merge's contribution: the memories a tier merge folded
 	// into one. A fold leaves it empty because a fold discards messages rather
 	// than memories.
-	Absorbed  []string     `json:"absorbed,omitempty"`
-	Truncated bool         `json:"truncated,omitempty"`
-	Stats     ArchiveStats `json:"stats,omitempty"`
+	Absorbed  []string    `json:"absorbed,omitempty"`
+	Truncated bool        `json:"truncated,omitempty"`
+	Stats     MemoryStats `json:"stats,omitempty"`
 }
 
-// ArchiveFile is the on-disk shape: the retained entries for one session.
-type ArchiveFile struct {
-	SessionID string         `json:"session_id"`
-	Entries   []ArchiveEntry `json:"entries"`
+// MemoryFile is the on-disk shape: the retained entries for one session.
+type MemoryFile struct {
+	SessionID string        `json:"session_id"`
+	Entries   []MemoryEntry `json:"entries"`
 }
 
-// archivePath is the sidecar for a session, beside the session file itself.
-func archivePath(dir, sessionID string) string {
+// memoryPath is the sidecar for a session, beside the session file itself.
+func memoryPath(dir, sessionID string) string {
 	return filepath.Join(dir, sessionID+".compacted.json")
 }
 
-// writeArchive appends an entry, retaining only the newest ArchiveKeep.
+// storeMemory appends an entry, retaining only the newest MemoryKeep.
 //
 // Best effort by design. The compaction has already succeeded by the time this is
 // called, and losing the diagnostic is a smaller problem than failing the turn.
-func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
-	if c.ArchiveDir == "" || sessionID == "" {
+func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
+	if c.MemoryDir == "" || sessionID == "" {
 		return
 	}
 	if len(entry.Discarded) == 0 && len(entry.Absorbed) == 0 && entry.Memory == "" {
 		return
 	}
 	if entry.Kind == "" {
-		entry.Kind = ArchiveFold
+		entry.Kind = MemoryFold
 	}
 	if entry.At.IsZero() {
 		entry.At = time.Now().UTC()
@@ -145,53 +145,53 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	if entry.WorkDir == "" && c.WorkDir != "" {
 		entry.WorkDir = c.WorkDir
 	}
-	// Only redact a set that is actually there: redactArchiveMessages returns an
+	// Only redact a set that is actually there: redactMemoryMessages returns an
 	// empty non-nil slice, which would rewrite an absent field as an empty list.
 	if len(entry.Discarded) > 0 {
-		entry.Discarded = redactArchiveMessages(entry.Discarded)
+		entry.Discarded = redactMemoryMessages(entry.Discarded)
 	}
 	// Shrink before dropping. The head is not all-or-nothing: tool results
 	// and the model's reasoning are the bulk of a large head and the least
 	// worth keeping whole, while the user's own words - the directives the
-	// archive exists to recover - ride to the end. Dropping the head whole
+	// memory exists to recover - ride to the end. Dropping the head whole
 	// used to be the first move on an oversized entry, which erased every
 	// raw user instruction in the span from recall in one stroke.
-	entry.Discarded = shrinkArchiveMessages(entry.Discarded,
-		archiveUserKeep, archiveAssistantKeep, archiveToolKeep)
+	entry.Discarded = shrinkMemoryMessages(entry.Discarded,
+		memoryUserKeep, memoryAssistantKeep, memoryToolKeep)
 	encoded, err := json.Marshal(entry)
 	if err != nil {
-		c.logf("archive: could not encode %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
+		c.logf("memory: could not encode %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 		return
 	}
-	if len(encoded) > ArchiveMaxBytes {
+	if len(encoded) > MemoryMaxBytes {
 		// Still over: shrink harder before anything is lost at all.
-		entry.Discarded = shrinkArchiveMessages(entry.Discarded,
-			archiveUserKeepTight, archiveAssistantKeepTight, archiveToolKeepTight)
+		entry.Discarded = shrinkMemoryMessages(entry.Discarded,
+			memoryUserKeepTight, memoryAssistantKeepTight, memoryToolKeepTight)
 		if encoded, err = json.Marshal(entry); err != nil {
-			c.logf("archive: could not encode the shrunk %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
+			c.logf("memory: could not encode the shrunk %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 			return
 		}
 	}
-	if len(encoded) > ArchiveMaxBytes {
+	if len(encoded) > MemoryMaxBytes {
 		// The head goes rather than being cut in half. A partial head that looks
 		// whole is worse than none, and this says so instead of leaving a hole
 		// nobody will notice. Reaching here means even user text capped at
 		// 4 KiB per message could not fit, which is a head of thousands of
 		// messages rather than one worth a paragraph of directive.
-		c.logf("archive: %s %d of session %s is %d bytes, over the %d cap even shrunk; the discarded head was NOT saved",
-			entry.Kind, entry.Seq, sessionID, len(encoded), ArchiveMaxBytes)
+		c.logf("memory: %s %d of session %s is %d bytes, over the %d cap even shrunk; the discarded head was NOT saved",
+			entry.Kind, entry.Seq, sessionID, len(encoded), MemoryMaxBytes)
 		entry.Truncated = true
 		entry.Discarded = nil
 		if encoded, err = json.Marshal(entry); err != nil {
-			c.logf("archive: could not encode the trimmed %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
+			c.logf("memory: could not encode the trimmed %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 			return
 		}
 	}
 
-	docName := sessiondb.DocName("archive", c.ArchiveDir) + "/" + sessionID
-	path := archivePath(c.ArchiveDir, sessionID)
+	docName := sessiondb.DocName("archive", c.MemoryDir) + "/" + sessionID
+	path := memoryPath(c.MemoryDir, sessionID)
 	raw, loaded, lerr := sessiondb.DocLoad(docName, path)
-	idxName := archiveIndexDocName(c.ArchiveDir, sessionID)
+	idxName := memoryIndexDocName(c.MemoryDir, sessionID)
 	var prevIdxRaw []byte
 	canAppendIdx := false
 	if lerr == nil && loaded {
@@ -206,10 +206,10 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	}
 	var out []byte
 	if lerr == nil && loaded && json.Valid(raw) && bytes.HasSuffix(bytes.TrimRight(raw, " \t\r\n"), []byte("]}")) {
-		// Fast append. The stored archive is this marshaler's own output,
+		// Fast append. The stored memory is this marshaler's own output,
 		// so the new entry slots in before the closing bracket and the
 		// whole history is neither decoded nor re-encoded. Absent,
-		// corrupt, or hand-edited archives fall through to the full
+		// corrupt, or hand-edited memories fall through to the full
 		// rewrite below.
 		base := bytes.TrimRight(raw, " \t\r\n")
 		out = make([]byte, 0, len(base)+len(encoded)+4)
@@ -218,24 +218,24 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 		out = append(out, encoded...)
 		out = append(out, ']', '}')
 	} else {
-		archive := ArchiveFile{SessionID: sessionID}
-		// A corrupt or absent archive must not stop a new one being written.
+		memory := MemoryFile{SessionID: sessionID}
+		// A corrupt or absent memory must not stop a new one being written.
 		if lerr == nil && loaded {
-			if err := json.Unmarshal(raw, &archive); err != nil {
-				c.logf("archive: %s was unreadable and has been replaced: %v", sessionID, err)
-				archive = ArchiveFile{SessionID: sessionID}
+			if err := json.Unmarshal(raw, &memory); err != nil {
+				c.logf("memory: %s was unreadable and has been replaced: %v", sessionID, err)
+				memory = MemoryFile{SessionID: sessionID}
 			}
-			archive.SessionID = sessionID
+			memory.SessionID = sessionID
 		}
 		// No trimming. Every fold and every merge is kept, in order, for as long as
-		// the session file exists. This used to keep only the newest ArchiveKeep
+		// the session file exists. This used to keep only the newest MemoryKeep
 		// entries, which meant the third fold in a session silently destroyed the
 		// first one's only copy of the discarded messages.
-		archive.Entries = append(archive.Entries, entry)
+		memory.Entries = append(memory.Entries, entry)
 		var merr error
-		out, merr = json.Marshal(archive)
+		out, merr = json.Marshal(memory)
 		if merr != nil {
-			c.logf("archive: could not encode the archive for session %s: %v", sessionID, merr)
+			c.logf("memory: could not encode the memory for session %s: %v", sessionID, merr)
 			return
 		}
 	}
@@ -245,17 +245,17 @@ func (c *Compactor) writeArchive(sessionID string, entry ArchiveEntry) {
 	// leaving a hole nobody will notice.
 	now := time.Now()
 	if err := sessiondb.DocPutAt(docName, out, now); err != nil {
-		c.logf("archive: could not store %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
+		c.logf("memory: could not store %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 		return
 	}
-	c.updateArchiveIndex(sessionID, entry, out, now, lerr == nil && loaded, canAppendIdx, prevIdxRaw)
+	c.updateMemoryIndex(sessionID, entry, out, now, lerr == nil && loaded, canAppendIdx, prevIdxRaw)
 }
 
-// archiveIndexEntry is the compact per-entry index stored under memidx in
-// faze alongside the full archive: stripped memory prose, metadata, and the
+// memoryIndexEntry is the compact per-entry index stored under memidx in
+// faze alongside the full memory: stripped memory prose, metadata, and the
 // 4 KB discarded extract, with zero raw Discarded message slices so
 // memory-match rebuilds and recall listing do not load megabytes of transcripts.
-type archiveIndexEntry struct {
+type memoryIndexEntry struct {
 	Kind      string    `json:"kind,omitempty"`
 	Seq       int       `json:"seq"`
 	At        time.Time `json:"at"`
@@ -264,17 +264,17 @@ type archiveIndexEntry struct {
 	Discarded string    `json:"discarded,omitempty"`
 }
 
-type archiveIndexFile struct {
-	SessionID string              `json:"session_id"`
-	Entries   []archiveIndexEntry `json:"entries"`
+type memoryIndexFile struct {
+	SessionID string             `json:"session_id"`
+	Entries   []memoryIndexEntry `json:"entries"`
 }
 
-func archiveIndexDocName(dir, sessionID string) string {
+func memoryIndexDocName(dir, sessionID string) string {
 	return sessiondb.DocName("memidx", dir) + "/" + sessionID
 }
 
-func toArchiveIndexEntry(entry ArchiveEntry) archiveIndexEntry {
-	return archiveIndexEntry{
+func toMemoryIndexEntry(entry MemoryEntry) memoryIndexEntry {
+	return memoryIndexEntry{
 		Kind:      entry.Kind,
 		Seq:       entry.Seq,
 		At:        entry.At,
@@ -284,23 +284,23 @@ func toArchiveIndexEntry(entry ArchiveEntry) archiveIndexEntry {
 	}
 }
 
-func archiveFileToIndex(af ArchiveFile) archiveIndexFile {
-	entries := make([]archiveIndexEntry, len(af.Entries))
+func memoryFileToIndex(af MemoryFile) memoryIndexFile {
+	entries := make([]memoryIndexEntry, len(af.Entries))
 	for i, e := range af.Entries {
-		entries[i] = toArchiveIndexEntry(e)
+		entries[i] = toMemoryIndexEntry(e)
 	}
-	return archiveIndexFile{SessionID: af.SessionID, Entries: entries}
+	return memoryIndexFile{SessionID: af.SessionID, Entries: entries}
 }
 
-func (c *Compactor) updateArchiveIndex(sessionID string, entry ArchiveEntry, archiveRaw []byte, at time.Time, hadPrev, canAppend bool, prevIdxRaw []byte) {
-	idxName := archiveIndexDocName(c.ArchiveDir, sessionID)
-	idxEntry := toArchiveIndexEntry(entry)
+func (c *Compactor) updateMemoryIndex(sessionID string, entry MemoryEntry, memoryRaw []byte, at time.Time, hadPrev, canAppend bool, prevIdxRaw []byte) {
+	idxName := memoryIndexDocName(c.MemoryDir, sessionID)
+	idxEntry := toMemoryIndexEntry(entry)
 	var idxOut []byte
 	switch {
 	case !hadPrev:
-		raw, err := json.Marshal(archiveIndexFile{
+		raw, err := json.Marshal(memoryIndexFile{
 			SessionID: sessionID,
-			Entries:   []archiveIndexEntry{idxEntry},
+			Entries:   []memoryIndexEntry{idxEntry},
 		})
 		if err != nil {
 			return
@@ -318,11 +318,11 @@ func (c *Compactor) updateArchiveIndex(sessionID string, entry ArchiveEntry, arc
 		idxOut = append(idxOut, encEntry...)
 		idxOut = append(idxOut, ']', '}')
 	default:
-		var af ArchiveFile
-		if err := json.Unmarshal(archiveRaw, &af); err != nil {
+		var af MemoryFile
+		if err := json.Unmarshal(memoryRaw, &af); err != nil {
 			return
 		}
-		raw, err := json.Marshal(archiveFileToIndex(af))
+		raw, err := json.Marshal(memoryFileToIndex(af))
 		if err != nil {
 			return
 		}
@@ -331,14 +331,14 @@ func (c *Compactor) updateArchiveIndex(sessionID string, entry ArchiveEntry, arc
 	_ = sessiondb.DocPutAt(idxName, idxOut, at)
 }
 
-// readArchiveIndex returns the compact index for sessionID when present and
-// at least as fresh as both the archive document and any legacy sidecar.
-func readArchiveIndex(dir, sessionID string) (archiveIndexFile, bool) {
-	var idx archiveIndexFile
+// readMemoryIndex returns the compact index for sessionID when present and
+// at least as fresh as both the memory document and any legacy sidecar.
+func readMemoryIndex(dir, sessionID string) (memoryIndexFile, bool) {
+	var idx memoryIndexFile
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
 		return idx, false
 	}
-	idxName := archiveIndexDocName(dir, sessionID)
+	idxName := memoryIndexDocName(dir, sessionID)
 	raw, ok, err := sessiondb.DocGet(idxName)
 	if err != nil || !ok {
 		return idx, false
@@ -350,7 +350,7 @@ func readArchiveIndex(dir, sessionID string) (archiveIndexFile, bool) {
 			return idx, false
 		}
 	}
-	if fi, serr := os.Stat(archivePath(dir, sessionID)); serr == nil {
+	if fi, serr := os.Stat(memoryPath(dir, sessionID)); serr == nil {
 		if ierr != nil || fi.ModTime().After(idxAt) {
 			return idx, false
 		}
@@ -361,11 +361,11 @@ func readArchiveIndex(dir, sessionID string) (archiveIndexFile, bool) {
 	return idx, true
 }
 
-func backfillArchiveIndex(dir, sessionID string, af ArchiveFile, stamp time.Time) {
+func backfillMemoryIndex(dir, sessionID string, af MemoryFile, stamp time.Time) {
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
 		return
 	}
-	raw, err := json.Marshal(archiveFileToIndex(af))
+	raw, err := json.Marshal(memoryFileToIndex(af))
 	if err != nil {
 		return
 	}
@@ -376,21 +376,21 @@ func backfillArchiveIndex(dir, sessionID string, af ArchiveFile, stamp time.Time
 			stamp = time.Now()
 		}
 	}
-	_ = sessiondb.DocPutAt(archiveIndexDocName(dir, sessionID), raw, stamp)
+	_ = sessiondb.DocPutAt(memoryIndexDocName(dir, sessionID), raw, stamp)
 }
 
-// archiveStats reads what the turn being folded cost off the session's last run.
+// memoryStats reads what the turn being folded cost off the session's last run.
 //
 // The last run, not a search for "the current one". A fold can fire before the
 // run has recorded any usage at all, and then the honest answer is a zero rather
-// than the previous turn's numbers: an archive entry that misattributes cost to
+// than the previous turn's numbers: an memory entry that misattributes cost to
 // the wrong turn is worse than one that records none.
 //
 // CostKnown and UsageNote travel with the numbers because a total is not money
 // unless the provider's counts described the requests, and a caller reading this
 // months later has no other way to tell.
-func archiveStats(sess *sessionstore.Session, before int) ArchiveStats {
-	stats := ArchiveStats{MessagesBefore: before}
+func memoryStats(sess *sessionstore.Session, before int) MemoryStats {
+	stats := MemoryStats{MessagesBefore: before}
 	if sess == nil || len(sess.Runs) == 0 {
 		return stats
 	}
@@ -410,25 +410,25 @@ func archiveStats(sess *sessionstore.Session, before int) ArchiveStats {
 	return stats
 }
 
-// What one archived message keeps of each part when an entry must shrink.
-// User text is what the archive is for - the directives and decisions spoken
+// What one stored message keeps of each part when an entry must shrink.
+// User text is what the memory is for - the directives and decisions spoken
 // in the span - so it keeps the most; the model's own reasoning is dropped
 // outright, because it is thinking, not record; tool results keep a short
 // head, enough to know what ran and what it said in outline.
 const (
-	archiveUserKeep      = 12000
-	archiveAssistantKeep = 4000
-	archiveToolKeep      = 800
+	memoryUserKeep      = 12000
+	memoryAssistantKeep = 4000
+	memoryToolKeep      = 800
 	// The tighter ladder, used only when the first pass still does not fit.
-	archiveUserKeepTight      = 4000
-	archiveAssistantKeepTight = 1200
-	archiveToolKeepTight      = 300
+	memoryUserKeepTight      = 4000
+	memoryAssistantKeepTight = 1200
+	memoryToolKeepTight      = 300
 )
 
-// shrinkArchiveMessages caps the bulky parts of a discarded head, preserving
+// shrinkMemoryMessages caps the bulky parts of a discarded head, preserving
 // user and assistant text at their keeps and dropping reasoning entirely.
 // It copies, so the caller's slice is untouched.
-func shrinkArchiveMessages(messages []sessionstore.Message, userKeep, assistantKeep, toolKeep int) []sessionstore.Message {
+func shrinkMemoryMessages(messages []sessionstore.Message, userKeep, assistantKeep, toolKeep int) []sessionstore.Message {
 	if len(messages) == 0 {
 		return messages
 	}
@@ -436,7 +436,7 @@ func shrinkArchiveMessages(messages []sessionstore.Message, userKeep, assistantK
 	for i, message := range messages {
 		copied := message
 		if len(copied.ToolResult) > toolKeep {
-			copied.ToolResult = copied.ToolResult[:toolKeep] + "\n[tool result truncated for archive]"
+			copied.ToolResult = copied.ToolResult[:toolKeep] + "\n[tool result truncated for memory]"
 		}
 		if copied.Reasoning != "" {
 			copied.Reasoning = ""
@@ -449,11 +449,11 @@ func shrinkArchiveMessages(messages []sessionstore.Message, userKeep, assistantK
 		switch string(copied.Role) {
 		case "user":
 			if len(copied.Content) > userKeep {
-				copied.Content = copied.Content[:userKeep] + "\n[user text truncated for archive]"
+				copied.Content = copied.Content[:userKeep] + "\n[user text truncated for memory]"
 			}
 		default:
 			if len(copied.Content) > assistantKeep {
-				copied.Content = copied.Content[:assistantKeep] + "\n[text truncated for archive]"
+				copied.Content = copied.Content[:assistantKeep] + "\n[text truncated for memory]"
 			}
 		}
 		out[i] = copied
@@ -461,13 +461,13 @@ func shrinkArchiveMessages(messages []sessionstore.Message, userKeep, assistantK
 	return out
 }
 
-// redactArchiveMessages scrubs stored credential values out of the archived copy.
+// redactMemoryMessages scrubs stored credential values out of the stored copy.
 //
-// The archive is a new plaintext file, so it should not become a place a secret
+// The memory is a new plaintext file, so it should not become a place a secret
 // outlives its store. What survives redaction is the part an audit needs: which
 // tool ran, on which path, in what order, and what it said about the work. A
 // redacted value is still a value you can see was there.
-func redactArchiveMessages(messages []sessionstore.Message) []sessionstore.Message {
+func redactMemoryMessages(messages []sessionstore.Message) []sessionstore.Message {
 	out := make([]sessionstore.Message, 0, len(messages))
 	for _, message := range messages {
 		copied := message
@@ -496,7 +496,7 @@ func redactArchiveMessages(messages []sessionstore.Message) []sessionstore.Messa
 // than carrying one: run_command_with_secret's schema defines "secret" as
 // the name of the stored secret to inject and "env_var" as the environment
 // variable to inject it as. The secret store resolves both at run time, so
-// the archive keeps them whole: the name is what memory retrieval and an
+// the memory keeps them whole: the name is what memory retrieval and an
 // audit need to know which secret a call used, and masking it protects
 // nothing. Top-level only, because the reference keys are schema fields.
 var secretRefKeys = map[string]bool{"secret": true, "env_var": true}
@@ -504,7 +504,7 @@ var secretRefKeys = map[string]bool{"secret": true, "env_var": true}
 // redactToolCallArgs scrubs one tool call's args without breaking their
 // shape. Args decode as JSON; the reference keys are lifted out whole,
 // everything else scrubs as structured data (redact.Secrets), and the
-// result re-marshals so the archived copy stays parseable. Args that do
+// result re-marshals so the stored copy stays parseable. Args that do
 // not decode fall back to the text scrub, which masks only the credential
 // span.
 func redactToolCallArgs(raw string) string {
@@ -539,21 +539,21 @@ func redactToolCallArgs(raw string) string {
 	return string(out)
 }
 
-// MigrateArchiveMemoryKeys rewrites stored archive documents that still carry
+// MigrateMemoryKeys rewrites stored memory documents that still carry
 // the legacy "summary" JSON key, plus any sidecar files a store predating the
 // faze document home still keeps beside the sessions. Byte-exact rewrites, no
 // decode, so nothing a document carries can drop out of it. Best effort by
-// design, and doubly safe: the decode side (ArchiveEntry.UnmarshalJSON)
+// design, and doubly safe: the decode side (MemoryEntry.UnmarshalJSON)
 // accepts the old key forever, so a record this fails to rewrite loses
 // nothing. Returns how many records it rewrote.
-func MigrateArchiveMemoryKeys(archiveDir string) (int, error) {
-	if archiveDir == "" {
+func MigrateMemoryKeys(memoryDir string) (int, error) {
+	if memoryDir == "" {
 		return 0, nil
 	}
 	n := 0
-	names, err := sessiondb.DocList("archive", archiveDir)
+	names, err := sessiondb.DocList("archive", memoryDir)
 	if err == nil {
-		base := sessiondb.DocName("archive", archiveDir)
+		base := sessiondb.DocName("archive", memoryDir)
 		for _, id := range names {
 			raw, ok, gerr := sessiondb.DocGet(base + "/" + id)
 			if gerr != nil || !ok {
@@ -570,7 +570,7 @@ func MigrateArchiveMemoryKeys(archiveDir string) (int, error) {
 		}
 	}
 	// Legacy sidecars beside the sessions, when the store still keeps them.
-	entries, rerr := os.ReadDir(archiveDir)
+	entries, rerr := os.ReadDir(memoryDir)
 	if rerr != nil {
 		return n, nil
 	}
@@ -578,7 +578,7 @@ func MigrateArchiveMemoryKeys(archiveDir string) (int, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".compacted.json") {
 			continue
 		}
-		path := filepath.Join(archiveDir, e.Name())
+		path := filepath.Join(memoryDir, e.Name())
 		raw, rerr := os.ReadFile(path)
 		if rerr != nil {
 			continue
@@ -595,33 +595,33 @@ func MigrateArchiveMemoryKeys(archiveDir string) (int, error) {
 	return n, nil
 }
 
-// MigrateArchiveMemoryKeysAtBoot runs the archive side of the key migration
-// where the boot path wires the archive directory, logging what it moved and
+// MigrateMemoryKeysAtBoot runs the memory side of the key migration
+// where the boot path wires the memory directory, logging what it moved and
 // swallowing errors: the rewrite is best effort and the decode side accepts
 // the old key regardless, so it must never hold a boot hostage.
 //
-// The pass reads every stored archive document, which is the whole archive
+// The pass reads every stored memory document, which is the whole memory
 // on each boot, so once it completes it leaves a marker document and later
 // boots skip it. New documents are written under the new key by current
 // code; a downgraded binary that writes the old key again is covered by the
 // decode side, and `ceraa memigrate` re-runs the full pass on demand.
-func MigrateArchiveMemoryKeysAtBoot(archiveDir string) {
-	if archiveDir == "" {
+func MigrateMemoryKeysAtBoot(memoryDir string) {
+	if memoryDir == "" {
 		return
 	}
-	marker := sessiondb.DocName("archive-migrated", archiveDir)
+	marker := sessiondb.DocName("archive-migrated", memoryDir)
 	if _, ok, err := sessiondb.DocGet(marker); err == nil && ok {
 		return
 	}
-	n, err := MigrateArchiveMemoryKeys(archiveDir)
+	n, err := MigrateMemoryKeys(memoryDir)
 	if err != nil {
-		logger.Get().Warn("archive: memory-key migration failed: " + err.Error())
+		logger.Get().Warn("memory: memory-key migration failed: " + err.Error())
 		return
 	}
 	if n > 0 {
-		logger.Get().Info(fmt.Sprintf("archive: migrated %d stored archive(s) from the summary key to memory", n))
+		logger.Get().Info(fmt.Sprintf("memory: migrated %d stored memory(s) from the summary key to memory", n))
 	}
 	if perr := sessiondb.DocPut(marker, []byte("1")); perr != nil {
-		logger.Get().Warn("archive: could not record the memory-key migration marker: " + perr.Error())
+		logger.Get().Warn("memory: could not record the memory-key migration marker: " + perr.Error())
 	}
 }

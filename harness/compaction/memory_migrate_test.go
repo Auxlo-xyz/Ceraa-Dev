@@ -10,13 +10,13 @@ import (
 	"ceraa/internal/sessiondb"
 )
 
-// The summary-to-memory key rename moved the JSON key archive documents are
+// The summary-to-memory key rename moved the JSON key memory documents are
 // written under. These tests pin the decode side (the legacy key is accepted
-// forever, writes carry the new one) and the archive side of the migration
+// forever, writes carry the new one) and the memory side of the migration
 // pass, documents and sidecars alike.
 
-func TestArchiveEntryReadsBothKeysAndWritesTheNewOne(t *testing.T) {
-	var e ArchiveEntry
+func TestMemoryEntryReadsBothKeysAndWritesTheNewOne(t *testing.T) {
+	var e MemoryEntry
 	if err := json.Unmarshal([]byte(`{"kind":"fold","seq":1,"summary":"old memory"}`), &e); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestArchiveEntryReadsBothKeysAndWritesTheNewOne(t *testing.T) {
 	if bytes.Contains(out, []byte(`"summary"`)) {
 		t.Fatalf("write side still emits the legacy key: %s", out)
 	}
-	var e2 ArchiveEntry
+	var e2 MemoryEntry
 	if err := json.Unmarshal([]byte(`{"kind":"fold","seq":2,"memory":"new memory"}`), &e2); err != nil {
 		t.Fatal(err)
 	}
@@ -42,20 +42,20 @@ func TestArchiveEntryReadsBothKeysAndWritesTheNewOne(t *testing.T) {
 	}
 }
 
-func TestMigrateArchiveMemoryKeys(t *testing.T) {
+func TestMigrateMemoryKeys(t *testing.T) {
 	os.Setenv("CERAA_FAZE_DIR", filepath.Join(t.TempDir(), "faze"))
 	defer os.Unsetenv("CERAA_FAZE_DIR")
 	sessiondb.EnableDocs()
 	t.Cleanup(sessiondb.DisableDocs)
 
-	archiveDir := t.TempDir()
-	base := sessiondb.DocName("archive", archiveDir)
+	memoryDir := t.TempDir()
+	base := sessiondb.DocName("archive", memoryDir)
 	legacy := []byte(`{"session_id":"s1","entries":[{"kind":"fold","seq":1,"at":"2026-01-01T00:00:00Z","summary":"old memory","discarded":[]}]}`)
 	if err := sessiondb.DocPut(base+"/s1", legacy); err != nil {
 		t.Fatal(err)
 	}
 
-	n, err := MigrateArchiveMemoryKeys(archiveDir)
+	n, err := MigrateMemoryKeys(memoryDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,23 +66,23 @@ func TestMigrateArchiveMemoryKeys(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("document unreadable after rewrite: %v %v", ok, err)
 	}
-	var af ArchiveFile
+	var af MemoryFile
 	if err := json.Unmarshal(raw, &af); err != nil {
 		t.Fatal(err)
 	}
 	if len(af.Entries) != 1 || af.Entries[0].Memory != "old memory" {
-		t.Fatalf("archive memory lost: %+v", af)
+		t.Fatalf("memory memory lost: %+v", af)
 	}
 	if bytes.Contains(raw, []byte(`"summary":`)) {
 		t.Fatalf("legacy key still in the document: %s", raw)
 	}
 
 	// Sidecars beside the sessions get the same pass.
-	sidecar := filepath.Join(archiveDir, "s2.compacted.json")
+	sidecar := filepath.Join(memoryDir, "s2.compacted.json")
 	if err := os.WriteFile(sidecar, []byte(`{"session_id":"s2","entries":[{"kind":"fold","seq":1,"summary":"sidecar memory"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	n, err = MigrateArchiveMemoryKeys(archiveDir)
+	n, err = MigrateMemoryKeys(memoryDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestMigrateArchiveMemoryKeys(t *testing.T) {
 	}
 
 	// Idempotent: a second pass finds nothing to do.
-	n, err = MigrateArchiveMemoryKeys(archiveDir)
+	n, err = MigrateMemoryKeys(memoryDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,20 +107,20 @@ func TestMigrateArchiveMemoryKeys(t *testing.T) {
 	}
 }
 
-func TestMigrateArchiveMemoryKeysAtBootRunsOnce(t *testing.T) {
+func TestMigrateMemoryKeysAtBootRunsOnce(t *testing.T) {
 	os.Setenv("CERAA_FAZE_DIR", filepath.Join(t.TempDir(), "faze"))
 	defer os.Unsetenv("CERAA_FAZE_DIR")
 	sessiondb.EnableDocs()
 	t.Cleanup(sessiondb.DisableDocs)
 
-	archiveDir := t.TempDir()
-	base := sessiondb.DocName("archive", archiveDir)
+	memoryDir := t.TempDir()
+	base := sessiondb.DocName("archive", memoryDir)
 	legacy := []byte(`{"session_id":"s1","entries":[{"kind":"fold","seq":1,"summary":"old memory"}]}`)
 	if err := sessiondb.DocPut(base+"/s1", legacy); err != nil {
 		t.Fatal(err)
 	}
 
-	MigrateArchiveMemoryKeysAtBoot(archiveDir)
+	MigrateMemoryKeysAtBoot(memoryDir)
 	raw, ok, err := sessiondb.DocGet(base + "/s1")
 	if err != nil || !ok {
 		t.Fatalf("document unreadable after boot pass: %v %v", ok, err)
@@ -128,7 +128,7 @@ func TestMigrateArchiveMemoryKeysAtBootRunsOnce(t *testing.T) {
 	if bytes.Contains(raw, []byte(`"summary":`)) {
 		t.Fatalf("boot pass did not rewrite the legacy key: %s", raw)
 	}
-	if _, ok, _ := sessiondb.DocGet(sessiondb.DocName("archive-migrated", archiveDir)); !ok {
+	if _, ok, _ := sessiondb.DocGet(sessiondb.DocName("archive-migrated", memoryDir)); !ok {
 		t.Fatal("boot pass left no marker")
 	}
 
@@ -138,12 +138,12 @@ func TestMigrateArchiveMemoryKeysAtBootRunsOnce(t *testing.T) {
 	if err := sessiondb.DocPut(base+"/s2", late); err != nil {
 		t.Fatal(err)
 	}
-	MigrateArchiveMemoryKeysAtBoot(archiveDir)
+	MigrateMemoryKeysAtBoot(memoryDir)
 	raw, _, _ = sessiondb.DocGet(base + "/s2")
 	if !bytes.Contains(raw, []byte(`"summary":`)) {
 		t.Fatalf("boot pass ran again despite the marker: %s", raw)
 	}
-	if n, err := MigrateArchiveMemoryKeys(archiveDir); err != nil || n != 1 {
+	if n, err := MigrateMemoryKeys(memoryDir); err != nil || n != 1 {
 		t.Fatalf("full pass rewrote %d documents (err %v), want 1", n, err)
 	}
 }

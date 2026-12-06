@@ -11,7 +11,7 @@ import (
 	"ceraa/harness/operation"
 )
 
-func writeTestArchive(t *testing.T, dir, session string) {
+func writeTestMemory(t *testing.T, dir, session string) {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
 		"session_id": session,
@@ -32,8 +32,8 @@ func writeTestArchive(t *testing.T, dir, session string) {
 	}
 }
 
-func TestRecallArchiveNeedsAPatternOrAnEntry(t *testing.T) {
-	tool := &RecallArchiveTool{}
+func TestRecallMemoryNeedsAPatternOrAnEntry(t *testing.T) {
+	tool := &RecallMemoryTool{}
 	if _, err := tool.Translate(map[string]any{}); err == nil {
 		t.Error("empty arguments were accepted")
 	}
@@ -59,10 +59,10 @@ func TestRecallArchiveNeedsAPatternOrAnEntry(t *testing.T) {
 	}
 }
 
-func TestRecallArchiveRunSearchesAndOpens(t *testing.T) {
+func TestRecallMemoryRunSearchesAndOpens(t *testing.T) {
 	dir := t.TempDir()
-	writeTestArchive(t, dir, "ses")
-	tool := &RecallArchiveTool{}
+	writeTestMemory(t, dir, "ses")
+	tool := &RecallMemoryTool{}
 	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
 		"archive_dir": dir, "session_id": "ses", "regex": "map",
 	}})
@@ -70,7 +70,7 @@ func TestRecallArchiveRunSearchesAndOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "entry 0") {
-		t.Errorf("search missed the archived message: %q", out)
+		t.Errorf("search missed the stored message: %q", out)
 	}
 	out, err = tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
 		"archive_dir": dir, "session_id": "ses", "entry": 0,
@@ -79,27 +79,27 @@ func TestRecallArchiveRunSearchesAndOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "the index is a map") {
-		t.Errorf("open missed the archived message: %q", out)
+		t.Errorf("open missed the stored message: %q", out)
 	}
 }
 
-func TestRecallArchiveRunFallsBackToTheCallingSession(t *testing.T) {
+func TestRecallMemoryRunFallsBackToTheCallingSession(t *testing.T) {
 	dir := t.TempDir()
-	writeTestArchive(t, dir, "ses")
-	tool := &RecallArchiveTool{}
+	writeTestMemory(t, dir, "ses")
+	tool := &RecallMemoryTool{}
 	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{
 		"archive_dir": dir, "session_id": "ses", "regex": "map",
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "No compactions archived") {
+	if strings.Contains(out, "No compactions stored") {
 		t.Errorf("the injected session was not used: %q", out)
 	}
 }
 
-func TestRecallArchiveAllSessionsListAndSearch(t *testing.T) {
-	tool := &RecallArchiveTool{}
+func TestRecallMemoryAllSessionsListAndSearch(t *testing.T) {
+	tool := &RecallMemoryTool{}
 	if _, err := tool.Translate(map[string]any{"session": "all"}); err != nil {
 		t.Errorf("the all-session list mode was refused: %v", err)
 	}
@@ -107,8 +107,8 @@ func TestRecallArchiveAllSessionsListAndSearch(t *testing.T) {
 		t.Error("an entry across all sessions was accepted")
 	}
 	dir := t.TempDir()
-	writeTestArchive(t, dir, "tg-1")
-	writeTestArchive(t, dir, "tg-2")
+	writeTestMemory(t, dir, "tg-1")
+	writeTestMemory(t, dir, "tg-2")
 	spec, err := tool.Translate(map[string]any{"session": "all"})
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestRecallArchiveAllSessionsListAndSearch(t *testing.T) {
 	}
 }
 
-func writeListArchive(t *testing.T, dir, session string) {
+func writeListMemory(t *testing.T, dir, session string) {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
 		"session_id": session,
@@ -156,7 +156,7 @@ func writeListArchive(t *testing.T, dir, session string) {
 func TestRecallBareCallRidesTheBlockTopMatch(t *testing.T) {
 	compaction.NoteRecallSuggestion("ses-9", 2, true)
 	defer compaction.ClearRecallSuggestion()
-	tool := &RecallArchiveTool{}
+	tool := &RecallMemoryTool{}
 	spec, err := tool.Translate(map[string]any{})
 	if err != nil {
 		t.Fatal(err)
@@ -168,14 +168,14 @@ func TestRecallBareCallRidesTheBlockTopMatch(t *testing.T) {
 
 func TestRecallBareCallWithoutAMatchStillFails(t *testing.T) {
 	compaction.ClearRecallSuggestion()
-	tool := &RecallArchiveTool{}
+	tool := &RecallMemoryTool{}
 	if _, err := tool.Translate(map[string]any{}); err == nil {
 		t.Error("a bare call with no block suggestion was accepted")
 	}
 }
 
 func TestRecallSessionWithoutAPatternListsMemories(t *testing.T) {
-	tool := &RecallArchiveTool{}
+	tool := &RecallMemoryTool{}
 	spec, err := tool.Translate(map[string]any{"session": "tg-x"})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestRecallSessionWithoutAPatternListsMemories(t *testing.T) {
 		t.Fatalf("unexpected list spec: %+v", spec.Args)
 	}
 	dir := t.TempDir()
-	writeListArchive(t, dir, "tg-x")
+	writeListMemory(t, dir, "tg-x")
 	out, err := tool.Run(operation.Spec{Type: "recall", Args: map[string]any{"archive_dir": dir, "session": "tg-x", "list": true}})
 	if err != nil {
 		t.Fatal(err)
