@@ -495,6 +495,11 @@ one, because it reports success while doing nothing.
 
 ## Recon layer
 
+> Retired 2026-12-06: Ceraa's local security layer (`harness/recon`, `scan`,
+> `act`, `creds`, `nuclei`, `history`, `enum`, `verify`, `findings`) was removed
+> and security work is strictly Anomis-based (an external MCP). The design
+> notes below are kept as history; nothing described here ships any more.
+
 - The recon tools are `probe`, `scan_secrets`, `sweep`, `nuclei`, `ports`,
   `cred`, `enum`, `ldap`, `kerb`, `auth`, `finding` and `ledger`, registered
   in `harness/tool/registry.go`. The probe is the observation engine: one
@@ -559,6 +564,8 @@ one, because it reports success while doing nothing.
   `application/json` unless the caller sets a `Content-Type` of its own.
 
 ## Recon toolkit
+
+> Retired 2026-12-06 with the recon layer above; kept as design history.
 
 Ten tools sit beside the probe, all of them registered in
 `harness/tool/registry.go` and all of them going through the same scope
@@ -642,6 +649,8 @@ an external binary is a dependency the wall cannot govern.
   and closes with the engagement rather than with a restart.
 
 ## Verifying a finding
+
+> Retired 2026-12-06 with the recon layer above; kept as design history.
 
 `harness/verify` is the policy for "is this bug real". It exists because the
 alternative is the model confirming its own finding: the same transcript, the
