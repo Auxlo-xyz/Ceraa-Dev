@@ -146,11 +146,30 @@ func decodePayload(b []byte) ([]byte, error) {
 	if err := gr.reset(bytes.NewReader(b)); err != nil {
 		return nil, fmt.Errorf("open gzip payload: %w", err)
 	}
-	out, err := io.ReadAll(gr.z)
-	if err != nil {
+	// The gzip trailer's last four bytes are ISIZE, the uncompressed
+	// length, so the output is allocated once at its final size instead
+	// of doubling through io.ReadAll's geometric growth on every record.
+	size := 0
+	if len(b) >= 4 {
+		size = int(binary.LittleEndian.Uint32(b[len(b)-4:]))
+	}
+	out := make([]byte, size)
+	n, err := io.ReadFull(gr.z, out)
+	switch err {
+	case nil:
+		// ISIZE wraps past 4 GiB, so a stream can be longer than the
+		// trailer says: read the rest rather than dropping it.
+		rest, rerr := io.ReadAll(gr.z)
+		if rerr != nil {
+			return nil, fmt.Errorf("decode gzip payload: %w", rerr)
+		}
+		return append(out, rest...), nil
+	case io.ErrUnexpectedEOF, io.EOF:
+		// A trailer that overstates the payload: keep what was read.
+		return out[:n], nil
+	default:
 		return nil, fmt.Errorf("decode gzip payload: %w", err)
 	}
-	return out, nil
 }
 
 // msgLogPrefix is the key namespace the message log lives under. It sorts
