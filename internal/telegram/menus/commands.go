@@ -23,7 +23,6 @@ func Commands() []CommandSpec {
 		{"delete", "Delete a session"},
 		{"rename", "Rename a session"},
 		{"status", "Show live harness status"},
-		{"steps", "Set agent step limit"},
 		{"settings", "Show safe settings"},
 		{"model", "Choose the model"},
 		{"agent", "Choose the agent mode"},
