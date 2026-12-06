@@ -20,6 +20,7 @@ import (
 	"ceraa/internal/procfile"
 	"ceraa/internal/telegram"
 
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -59,6 +60,16 @@ var root = &cobra.Command{
 			return runChat("")
 		}
 		if len(args) == 0 {
+			// No bot token means the install cannot do anything yet, so on a
+			// terminal the wizard runs instead of printing a command list. It
+			// only auto-runs when someone can answer: a script with no stdin
+			// must never hang waiting for a token.
+			if !hasBotToken() && isatty.IsTerminal(os.Stdin.Fd()) {
+				if !configExists() {
+					printWelcome(cmd.OutOrStdout())
+				}
+				return runSetup(os.Stdin, cmd.OutOrStdout())
+			}
 			if !configExists() {
 				printWelcome(cmd.OutOrStdout())
 				return nil
