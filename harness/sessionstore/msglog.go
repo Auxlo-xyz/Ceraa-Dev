@@ -71,6 +71,35 @@ var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 // the raw JSON the very first records were stored as.
 var gzipMagic = []byte{0x1f, 0x8b}
 
+// gzipReaderPool holds the gzip readers for the read path. NewReader
+// allocates a fresh flate window per payload, and a save re-reads every
+// record of the session, so the pool keeps that allocation out of the churn.
+var gzipReaderPool = sync.Pool{New: func() any { return &gzipReader{} }}
+
+// gzipReader is a gzip reader built on first use and reset after; Reset
+// reuses the flate window instead of allocating a new one.
+type gzipReader struct{ z *gzip.Reader }
+
+func (g *gzipReader) reset(r io.Reader) error {
+	if g.z == nil {
+		z, err := gzip.NewReader(r)
+		if err != nil {
+			return err
+		}
+		g.z = z
+		return nil
+	}
+	return g.z.Reset(r)
+}
+
+// release drops the last payload reference and returns the reader to the pool.
+func (g *gzipReader) release() {
+	if g.z != nil {
+		g.z.Reset(bytes.NewReader(nil))
+	}
+	gzipReaderPool.Put(g)
+}
+
 // gzipWriterPool holds the gzip writers. A gzip writer at BestSpeed is a
 // few tens of kilobytes, against the klauspost zstd encoder whose tables
 // used to pin megabytes in live heap for the life of the process even at
@@ -112,12 +141,12 @@ func decodePayload(b []byte) ([]byte, error) {
 	if !bytes.HasPrefix(b, gzipMagic) {
 		return b, nil
 	}
-	z, err := gzip.NewReader(bytes.NewReader(b))
-	if err != nil {
+	gr := gzipReaderPool.Get().(*gzipReader)
+	defer gr.release()
+	if err := gr.reset(bytes.NewReader(b)); err != nil {
 		return nil, fmt.Errorf("open gzip payload: %w", err)
 	}
-	defer z.Close()
-	out, err := io.ReadAll(z)
+	out, err := io.ReadAll(gr.z)
 	if err != nil {
 		return nil, fmt.Errorf("decode gzip payload: %w", err)
 	}
