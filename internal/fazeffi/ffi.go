@@ -184,6 +184,12 @@ func (d *DB) Get(key []byte) ([]byte, error) {
 	return d.getLocked(key)
 }
 
+// scratchCap bounds the shared read buffer. Records here are KB-sized, but
+// one archive document can be megabytes; growing the scratch to hold it
+// would pin that much for the life of the process. Past the cap the value
+// is read straight into its own buffer instead.
+const scratchCap = 1 << 20
+
 func (d *DB) getLocked(key []byte) ([]byte, error) {
 	kp, kl := cPtr(key)
 	for {
@@ -196,7 +202,16 @@ func (d *DB) getLocked(key []byte) ([]byte, error) {
 		}
 		if n > int64(len(d.scratch)) {
 			// The engine reports the value's full length even when it only
-			// copied what fit; grow and read again.
+			// copied what fit; grow and read again, unless it is too big to
+			// keep - then read it once more into an exact buffer and skip
+			// the copy.
+			if n > scratchCap {
+				out := make([]byte, int(n))
+				if int64(C.c_get(d.h, kp, kl, (*C.uint8_t)(unsafe.Pointer(&out[0])), C.size_t(len(out)))) != n {
+					return nil, ErrNotFound
+				}
+				return out, nil
+			}
 			d.scratch = make([]byte, int(n)+64)
 			continue
 		}
