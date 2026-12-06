@@ -21,6 +21,7 @@ type keyStageCapture struct {
 	events  []string
 	deletes []map[string]any
 	texts   []string
+	markups []map[string]any
 }
 
 func (c *keyStageCapture) handler(failDelete bool) http.HandlerFunc {
@@ -43,6 +44,9 @@ func (c *keyStageCapture) handler(failDelete bool) http.HandlerFunc {
 			if text, ok := payload["text"].(string); ok {
 				c.texts = append(c.texts, text)
 				c.events = append(c.events, "sendMessage:"+text)
+			}
+			if markup, ok := payload["reply_markup"].(map[string]any); ok {
+				c.markups = append(c.markups, markup)
 			}
 			io.WriteString(w, `{"ok":true,"result":{"message_id":1001,"chat":{"id":4242}}}`)
 		default:
@@ -136,6 +140,22 @@ func TestProviderKeyMessageDeletedAfterStore(t *testing.T) {
 	if strings.Contains(capture.joinedTexts(), "sk-test-key-123") {
 		t.Fatal("the key value was echoed back into the chat")
 	}
+	// The confirmation names the provider and says it is active, with one
+	// button that opens the provider list.
+	if !strings.Contains(capture.joinedTexts(), "✅ example is configured and active.") {
+		t.Fatalf("confirmation = %q, want \"✅ example is configured and active.\"", capture.joinedTexts())
+	}
+	if len(capture.markups) != 1 {
+		t.Fatalf("keyboards sent = %d, want 1", len(capture.markups))
+	}
+	rows, ok := capture.markups[0]["inline_keyboard"].([]any)
+	if !ok || len(rows) != 1 {
+		t.Fatalf("keyboard = %v, want one row", capture.markups[0])
+	}
+	button, ok := rows[0].([]any)[0].(map[string]any)
+	if !ok || button["text"] != "Switch model" || button["callback_data"] != "menu:provider" {
+		t.Fatalf("button = %v, want Switch model -> menu:provider", rows[0])
+	}
 }
 
 // A key that fails verification is not stored, so its message must stay: it is
@@ -163,7 +183,7 @@ func TestProviderKeyMessageDeleteFailureIsReported(t *testing.T) {
 		t.Fatalf("deleteMessage calls = %d, want 1 attempt", len(capture.deletes))
 	}
 	texts := capture.joinedTexts()
-	if !strings.Contains(texts, "is configured") {
+	if !strings.Contains(texts, "is configured and active.") {
 		t.Fatalf("provider was not configured despite the delete failure: %v", capture.texts)
 	}
 	if !strings.Contains(texts, "could not delete your API key message") {

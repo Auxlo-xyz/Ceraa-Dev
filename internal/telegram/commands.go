@@ -1069,11 +1069,17 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 				send(token, chatID, "Provider activation failed: "+err.Error())
 				return true
 			}
-			confirm := "✅ " + draft.ID + " is configured. Choose another control or send a task."
+			confirm := "✅ " + draft.ID + " is configured and active."
 			if keyDeleteErr != nil {
 				confirm += "\n\nI could not delete your API key message, so it is still in this chat. Please delete it yourself. The key is stored safely either way."
 			}
-			send(token, chatID, confirm)
+			// The button opens the existing provider menu rather than listing
+			// providers again here: one screen owns that list.
+			sendMenuMarkup(token, chatID, confirm, map[string]any{
+				"inline_keyboard": [][]map[string]string{
+					{{"text": "Switch model", "callback_data": "menu:provider"}},
+				},
+			})
 			return true
 		case "code":
 			// The Claude browser-login paste-back goes to its own stage
