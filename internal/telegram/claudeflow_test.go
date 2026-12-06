@@ -149,7 +149,7 @@ func TestClaudeCodeStageExchangesAndActivates(t *testing.T) {
 	pendingProvider.Store(int64(79), providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 	defer pendingProvider.Delete(int64(79))
 
-	if !handlePendingInput("test-token", int64(79), "pasted-code-value") {
+	if !handlePendingInput("test-token", int64(79), 0, "pasted-code-value") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "activated") {
@@ -173,7 +173,7 @@ func TestClaudeCodeStageFailureExplainsItself(t *testing.T) {
 	trackClaudeFlow(int64(80), claudeFlowOwner{flowOwner: flowOwner{chatID: int64(80), activate: true, activeAtStart: ""}, flow: testClaudeFlow()})
 	pendingProvider.Store(int64(80), providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 
-	if !handlePendingInput("test-token", int64(80), "bad-code") {
+	if !handlePendingInput("test-token", int64(80), 0, "bad-code") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "did not complete") {
@@ -195,7 +195,7 @@ func TestClaudeCodeStageCancelClearsEverything(t *testing.T) {
 	trackClaudeFlow(int64(81), claudeFlowOwner{flowOwner: flowOwner{chatID: int64(81), activate: true, activeAtStart: ""}, flow: testClaudeFlow()})
 	pendingProvider.Store(int64(81), providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 
-	if !handlePendingInput("test-token", int64(81), "cancel") {
+	if !handlePendingInput("test-token", int64(81), 0, "cancel") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "cancelled") {
@@ -218,7 +218,7 @@ func TestClaudeCodeStageWithoutFlowAsksForAStart(t *testing.T) {
 	pendingProvider.Store(int64(82), providerDraft{ID: llm.ClaudeSubscription, Stage: "code"})
 	defer pendingProvider.Delete(int64(82))
 
-	if !handlePendingInput("test-token", int64(82), "orphaned-code") {
+	if !handlePendingInput("test-token", int64(82), 0, "orphaned-code") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "No Claude login") {

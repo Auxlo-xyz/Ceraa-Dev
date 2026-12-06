@@ -183,7 +183,7 @@ func TestDeepSeekCodeStageExchangesAndActivates(t *testing.T) {
 	pendingProvider.Store(int64(79), providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 	defer pendingProvider.Delete(int64(79))
 
-	if !handlePendingInput("test-token", int64(79), "pasted-code-value") {
+	if !handlePendingInput("test-token", int64(79), 0, "pasted-code-value") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "activated") {
@@ -207,7 +207,7 @@ func TestDeepSeekCodeStageFailureExplainsItself(t *testing.T) {
 	trackDeepSeekFlow(int64(80), deepseekFlowOwner{flowOwner: flowOwner{chatID: int64(80), activate: true, activeAtStart: ""}, flow: testDeepSeekFlow()})
 	pendingProvider.Store(int64(80), providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 
-	if !handlePendingInput("test-token", int64(80), "bad-code") {
+	if !handlePendingInput("test-token", int64(80), 0, "bad-code") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "did not complete") {
@@ -229,7 +229,7 @@ func TestDeepSeekCodeStageCancelClearsEverything(t *testing.T) {
 	trackDeepSeekFlow(int64(81), deepseekFlowOwner{flowOwner: flowOwner{chatID: int64(81), activate: true, activeAtStart: ""}, flow: testDeepSeekFlow()})
 	pendingProvider.Store(int64(81), providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 
-	if !handlePendingInput("test-token", int64(81), "cancel") {
+	if !handlePendingInput("test-token", int64(81), 0, "cancel") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "cancelled") {
@@ -252,7 +252,7 @@ func TestDeepSeekCodeStageWithoutFlowAsksForAStart(t *testing.T) {
 	pendingProvider.Store(int64(82), providerDraft{ID: llm.DeepSeekSubscription, Stage: "code"})
 	defer pendingProvider.Delete(int64(82))
 
-	if !handlePendingInput("test-token", int64(82), "orphaned-code") {
+	if !handlePendingInput("test-token", int64(82), 0, "orphaned-code") {
 		t.Fatal("the code stage did not consume the message")
 	}
 	if len(*seen) != 1 || !strings.Contains((*seen)[0], "No DeepSeek login") {
