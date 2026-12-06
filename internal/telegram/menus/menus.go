@@ -32,20 +32,21 @@ import (
 	"time"
 )
 
-// All is every menu the hub can offer, in the order it walks them.
+// All is every menu the hub offers, in the order it walks them.
 //
 // "eval", "command_catalog" and "mcp_catalog" were removed rather than hidden.
 // None was wanted: the evaluation screen was a dashboard nobody opened, the
 // command catalog restated /help with buttons, and the MCP catalog had no servers
-// to list and so only ever rendered its own empty state. Each is gone from All,
-// from both resolvers, from the advertised command list, and from every dispatch
-// site, so a stale keyboard carrying one of these names resolves through the
-// default to a bare Close rather than opening something that no longer exists.
+// to list and so only ever rendered its own empty state. The agent-work menus
+// (tools, sessions, projects, todos, context, compaction, files, settings,
+// permissions, snapshots, history, worktrees, skills, secrets, thinking, mode)
+// were then removed from the hub permanently, not hidden: the hub is the
+// provider/model surface, and those menus stay reachable from their chat
+// commands. Each is gone from All and from the hub's labels, so a stale keyboard
+// carrying one of these names resolves through the default to a bare Close
+// rather than opening something that no longer exists.
 var All = []string{
-	"status", "session", "provider", "model", "agent", "thinking", "project", "tools", "todos",
-	"context", "compaction_level", "file_browser", "settings", "permission",
-	"snapshots", "message_history", "worktree",
-	"skill", "schedule", "secrets",
+	"status", "provider", "model", "schedule",
 	"codex", "hermes", "xai", "minimax", "cline", "opencode", "deepseek", "claude", "gemini", "workbuddy",
 }
 
@@ -1253,38 +1254,6 @@ func Root() map[string]any {
 	}}
 }
 
-// hubHidden lists entries the hub does not show.
-//
-// "tools" resolves to toolsMenu(), and the thing behind it is the agent's tool
-// registry, not something a person administers. A second button for the same
-// registry reads as a mistake rather than an extra entry.
-//
-// It stays in All and keeps dispatching, so a hub keyboard sent before this
-// change still opens a real menu instead of a dead button.
-var hubHidden = map[string]bool{
-	"tools": true,
-	// Hidden from the hub on request. They stay in All and keep dispatching,
-	// so a keyboard sent before this change still opens a real menu instead of
-	// a dead button.
-	"session":          true,
-	"project":          true,
-	"todos":            true,
-	"compaction_level": true,
-	"file_browser":     true,
-	"settings":         true,
-	"permission":       true,
-	"snapshots":        true,
-	"message_history":  true,
-	"worktree":         true,
-	"secrets":          true,
-	// Removed from the hub on request. Hidden, not deleted: old keyboards keep
-	// dispatching to a real menu instead of a dead button.
-	"thinking": true,
-	"agent":    true,
-	"context":  true,
-	"skill":    true,
-}
-
 // SecretsMenu lists stored secrets and offers to add one.
 //
 // Names and lengths only. The value is never rendered, because a menu is the one
@@ -1332,23 +1301,14 @@ func storedUserSecrets() []StoredSecret {
 
 func Hub() map[string]any {
 	labels := map[string]string{
-		"status": "Status", "session": "Sessions", "provider": "Provider", "model": "Model", "agent": "Mode",
-		"thinking": "Thinking", "project": "Project", "tools": "Tools", "todos": "Todos",
-		"context": "Context", "compaction_level": "Compact", "file_browser": "Files",
-		"settings": "Settings", "permission": "Permissions",
-		"message_history": "History", "snapshots": "Snapshots",
-		"worktree": "Worktree", "skill": "Skills", "schedule": "Schedule",
-		"secrets": "Secrets",
-		"codex":   codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
+		"status": "Status", "provider": "Provider", "model": "Model", "schedule": "Schedule",
+		"codex": codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
 		"opencode": openCodeHubLabel(), "deepseek": deepseekHubLabel(), "claude": claudeHubLabel(),
 		"gemini": geminiHubLabel(), "workbuddy": workbuddyHubLabel(),
 	}
 	rows := [][]map[string]string{}
 	placed := 0
 	for _, name := range All {
-		if hubHidden[name] {
-			continue
-		}
 		if placed%2 == 0 {
 			rows = append(rows, []map[string]string{{"text": labels[name], "callback_data": "menu:" + name}})
 		} else {
