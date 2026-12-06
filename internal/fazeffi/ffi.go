@@ -387,8 +387,12 @@ func (t *Txn) Get(key []byte) ([]byte, error) {
 // Set buffers a write.
 func (t *Txn) Set(key, val []byte) {
 	s := string(key)
-	t.ops = append(t.ops, txnOp{key: append([]byte(nil), key...), val: append([]byte(nil), val...)})
-	t.pending[s] = append([]byte(nil), val...)
+	kc := append([]byte(nil), key...)
+	vc := append([]byte(nil), val...)
+	// The buffered op and the read-your-writes view share one copy: Get
+	// hands the view out copied, so nothing can mutate the committed value.
+	t.ops = append(t.ops, txnOp{key: kc, val: vc})
+	t.pending[s] = vc
 	delete(t.deletes, s)
 }
 
