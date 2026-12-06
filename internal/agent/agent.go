@@ -73,10 +73,10 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	compactor := compaction.New(pcfg)
 	compactor.ContextLimit = provider.ContextLimit
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
-	compactor.ArchiveDir = cfg.SessionFile
-	// Stored archives still using the old "summary" JSON key converge on
+	compactor.MemoryDir = cfg.SessionFile
+	// Stored memories still using the old "summary" JSON key converge on
 	// "memory" here; best effort, and the decode side accepts the old key.
-	compaction.MigrateArchiveMemoryKeysAtBoot(cfg.SessionFile)
+	compaction.MigrateMemoryKeysAtBoot(cfg.SessionFile)
 	compactor.GoalDir = cfg.SessionFile
 	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	modelConfig.PromptCacheMode = provider.PromptCacheMode

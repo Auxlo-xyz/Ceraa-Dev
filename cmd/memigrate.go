@@ -15,7 +15,7 @@ var memigrateCmd = &cobra.Command{
 	Short: "Migrate stored records from the legacy summary key to memory",
 	Long: `Rewrites stored data that still carries the "summary" JSON key under the
 new "memory" name: session records (checkpoints and attempts ride inside
-them), message-log records and archive documents.
+them), message-log records and memory documents.
 
 The bot runs the same pass when it opens its store, so this is for a store
 no process has booted since the rename, or for checking what a migration
@@ -29,11 +29,11 @@ moved. Run it while the bot is stopped: the store is single-writer.`,
 		if err != nil {
 			return fmt.Errorf("migrate session records: %w", err)
 		}
-		archives, err := compaction.MigrateArchiveMemoryKeys(cfg.SessionFile)
+		memories, err := compaction.MigrateMemoryKeys(cfg.SessionFile)
 		if err != nil {
-			return fmt.Errorf("migrate archive documents: %w", err)
+			return fmt.Errorf("migrate memory documents: %w", err)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "rewrote %d session/message record(s), %d archive document(s)\n", sessions, archives)
+		fmt.Fprintf(cmd.OutOrStdout(), "rewrote %d session/message record(s), %d memory document(s)\n", sessions, memories)
 		return nil
 	},
 }

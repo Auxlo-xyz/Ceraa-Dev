@@ -166,10 +166,10 @@ func (s *Session) build() error {
 	compactor := compaction.New(modelConfig)
 	compactor.ContextLimit = provider.ContextLimit
 	compactor.MaxOutputTokens = provider.MaxOutputTokens
-	compactor.ArchiveDir = s.cfg.SessionFile
-	// Stored archives still using the old "summary" JSON key converge on
+	compactor.MemoryDir = s.cfg.SessionFile
+	// Stored memories still using the old "summary" JSON key converge on
 	// "memory" here; best effort, and the decode side accepts the old key.
-	compaction.MigrateArchiveMemoryKeysAtBoot(s.cfg.SessionFile)
+	compaction.MigrateMemoryKeysAtBoot(s.cfg.SessionFile)
 	compactor.GoalDir = s.cfg.SessionFile
 
 	resolveModel := func(ctx context.Context) (llm.ProviderConfig, error) {

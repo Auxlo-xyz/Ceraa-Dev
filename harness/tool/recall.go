@@ -8,17 +8,17 @@ import (
 	"ceraa/harness/operation"
 )
 
-// RecallArchiveTool searches the compaction archive: the pre-compaction
+// RecallMemoryTool searches the compaction memory: the pre-compaction
 // history a memory replaced. Memories are lossy and this is the way back.
-type RecallArchiveTool struct{}
+type RecallMemoryTool struct{}
 
-func (t *RecallArchiveTool) Name() string { return "recall" }
+func (t *RecallMemoryTool) Name() string { return "recall" }
 
-func (t *RecallArchiveTool) Description() string {
-	return "Read archived history. action=search: find by regex. action=open: read one entry whole. action=list: one session's memories. A bare call opens the related-memory match. " +
+func (t *RecallMemoryTool) Description() string {
+	return "Read stored history. action=search: find by regex. action=open: read one entry whole. action=list: one session's memories. A bare call opens the related-memory match. " +
 		`Example: {"action":"search","regex":"parser"} then {"action":"open","entry":3}.`
 }
-func (t *RecallArchiveTool) Schema() map[string]any {
+func (t *RecallMemoryTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -33,7 +33,7 @@ func (t *RecallArchiveTool) Schema() map[string]any {
 		},
 	}
 }
-func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, error) {
+func (t *RecallMemoryTool) Translate(args map[string]any) (operation.Spec, error) {
 	regex, _ := args["regex"].(string)
 	var entry *int
 	if raw, ok := args["entry"]; ok && raw != nil {
@@ -98,7 +98,7 @@ func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, erro
 			return operation.Spec{}, fmt.Errorf("pass regex to search, entry to open, or a session to list its memories")
 		}
 		// A session with no pattern and no entry lists that session's
-		// archived memories, one line each, newest first.
+		// stored memories, one line each, newest first.
 		specArgs := map[string]any{"session": session}
 		if session != "all" {
 			specArgs["list"] = true
@@ -106,11 +106,11 @@ func (t *RecallArchiveTool) Translate(args map[string]any) (operation.Spec, erro
 		return operation.Spec{Type: "recall", Args: specArgs}, nil
 	}
 	// entry + session "all" only works as a search: opening entry N needs one
-	// archive to count entries in, but a regex names what to look for across
+	// memory to count entries in, but a regex names what to look for across
 	// all of them, so the pattern wins and the entry number rides along
 	// harmlessly instead of refusing the call the model just made.
 	if entry != nil && strings.TrimSpace(session) == "all" && strings.TrimSpace(regex) == "" {
-		return operation.Spec{}, fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all archives with regex")
+		return operation.Spec{}, fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all memories with regex")
 	}
 	specArgs := map[string]any{"session": session}
 	if entry != nil {
@@ -165,8 +165,8 @@ func intArg(args map[string]any, name string) (int, bool, error) {
 	}
 	return n, true, nil
 }
-func (t *RecallArchiveTool) TranslateResult(op operation.Operation) string { return op.Output }
-func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
+func (t *RecallMemoryTool) TranslateResult(op operation.Operation) string { return op.Output }
+func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	dir, _ := spec.Args["archive_dir"].(string)
 	session, _ := spec.Args["session"].(string)
 	if strings.TrimSpace(session) == "" {
@@ -181,7 +181,7 @@ func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
 			return compaction.SearchAllMemories(dir, regex)
 		}
 		if raw, ok := spec.Args["entry"]; ok && raw != nil {
-			return "", fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all archives with regex")
+			return "", fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all memories with regex")
 		}
 		return compaction.ListMemories(dir)
 	}
@@ -200,7 +200,7 @@ func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
 		default:
 			return "", fmt.Errorf("entry must be a number")
 		}
-		return compaction.OpenArchive(dir, session, entry)
+		return compaction.OpenMemory(dir, session, entry)
 	}
 	regex, _ := spec.Args["regex"].(string)
 	if strings.TrimSpace(regex) == "" {
@@ -211,5 +211,5 @@ func (t *RecallArchiveTool) Run(spec operation.Spec) (string, error) {
 	opts.BeforeSeq, _ = spec.Args["before_seq"].(int)
 	opts.AfterSeq, _ = spec.Args["after_seq"].(int)
 	opts.Role, _ = spec.Args["role"].(string)
-	return compaction.SearchArchive(dir, session, regex, opts)
+	return compaction.SearchMemory(dir, session, regex, opts)
 }

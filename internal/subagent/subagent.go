@@ -378,13 +378,13 @@ func childModelConfig(provider config.LLMProvider) llm.ProviderConfig {
 
 // childCompactor builds the compactor a child run folds with: the child's own
 // model config, its provider's limits, and the same session directory the
-// parent archives into. Nothing is shared with the parent's compactor - the
+// parent memories into. Nothing is shared with the parent's compactor - the
 // child folds its own transcript, keyed by its own session id.
 func childCompactor(f *Factory) *compaction.Compactor {
 	c := compaction.New(childModelConfig(f.ProviderCfg))
 	c.ContextLimit = f.ProviderCfg.ContextLimit
 	c.MaxOutputTokens = f.ProviderCfg.MaxOutputTokens
-	c.ArchiveDir = f.Cfg.SessionFile
+	c.MemoryDir = f.Cfg.SessionFile
 	c.GoalDir = f.Cfg.SessionFile
 	c.ResolveModel = f.ResolveModel
 	return c

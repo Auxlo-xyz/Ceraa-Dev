@@ -22,45 +22,45 @@ const recallHits = 20
 // cap, so an opened head neither re-spools nor re-trims on its way back.
 const recallOpenChars = 12000
 
-// ReadArchive loads a session's retained compactions, oldest first. It reports
-// whether an archive exists at all, so a caller can tell "nothing was ever
-// archived" from "the archive failed to decode". Archives live in the faze
+// ReadMemory loads a session's retained compactions, oldest first. It reports
+// whether an memory exists at all, so a caller can tell "nothing was ever
+// stored" from "the memory failed to decode". Memories live in the faze
 // document store, keyed beside the compactor's own writes; a legacy JSON
 // sidecar on disk is only an import source.
-func ReadArchive(dir, sessionID string) (ArchiveFile, bool, error) {
-	var archive ArchiveFile
+func ReadMemory(dir, sessionID string) (MemoryFile, bool, error) {
+	var memory MemoryFile
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
-		return archive, false, nil
+		return memory, false, nil
 	}
 	docName := sessiondb.DocName("archive", dir) + "/" + sessionID
-	raw, loaded, err := sessiondb.DocLoad(docName, archivePath(dir, sessionID))
+	raw, loaded, err := sessiondb.DocLoad(docName, memoryPath(dir, sessionID))
 	if err != nil {
-		return archive, false, err
+		return memory, false, err
 	}
 	if !loaded {
-		return archive, false, nil
+		return memory, false, nil
 	}
-	if err := json.Unmarshal(raw, &archive); err != nil {
-		return archive, false, err
+	if err := json.Unmarshal(raw, &memory); err != nil {
+		return memory, false, err
 	}
-	return archive, true, nil
+	return memory, true, nil
 }
 
-// SearchArchive finds pattern in a session's retained compactions: memories
+// SearchMemory finds pattern in a session's retained compactions: memories
 // and discarded messages, newest entry first. Each hit names its entry number
-// for OpenArchive and carries the matching lines with their roles. Entries and
+// for OpenMemory and carries the matching lines with their roles. Entries and
 // hits are both capped.
 //
-// The archive was written redacted, so reading it is no more exposing than
+// The memory was written redacted, so reading it is no more exposing than
 // reading the session it came from. What it is not is current: an entry is a
 // photograph of a conversation as it was, and the repo may have moved since.
 //
-// archiveGuide names the sessions that do have archives when this one has
+// memoryGuide names the sessions that do have memories when this one has
 // none of its own. A fresh session searching its own history dead-ends on
-// "nothing archived" unless it is told the archives exist elsewhere and how
+// "nothing stored" unless it is told the memories exist elsewhere and how
 // to reach them, which is the difference between one failed call and a
 // corrected retry.
-func archiveGuide(dir, sessionID string) string {
+func memoryGuide(dir, sessionID string) string {
 	ids, err := sessiondb.DocList("archive", dir)
 	if err != nil {
 		return ""
@@ -74,19 +74,19 @@ func archiveGuide(dir, sessionID string) string {
 	if len(others) == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" No archive here, but these sessions have one: %s. Pass session:\"all\" to search them all, or session:\"<id>\" to search or open one.", strings.Join(others, ", "))
+	return fmt.Sprintf(" No memory here, but these sessions have one: %s. Pass session:\"all\" to search them all, or session:\"<id>\" to search or open one.", strings.Join(others, ", "))
 }
 
-// RecallOptions narrows one archive search. The cap exists so a broad
+// RecallOptions narrows one memory search. The cap exists so a broad
 // pattern cannot flood the model, but newest-first plus a fixed cap has its
-// own failure: in an archive of a hundred folds, twenty common-term hits in
+// own failure: in an memory of a hundred folds, twenty common-term hits in
 // the newest entries mask the older ones for good. The options are the way
 // back - narrow by entry, by speaker, or skip past the hits already seen.
 type RecallOptions struct {
 	// AfterSeq and BeforeSeq bound the entries searched by their sequence
 	// number: only entries with Seq > AfterSeq and Seq < BeforeSeq. Zero
 	// means no bound on that side. They mirror the seq every hit line
-	// carries, so a caller can page an archive end to end.
+	// carries, so a caller can page an memory end to end.
 	AfterSeq  int
 	BeforeSeq int
 	// Role filters the hits to one speaker: "user", "assistant", or "tool".
@@ -94,7 +94,7 @@ type RecallOptions struct {
 	// call]" lines and "tool" catches "[tool result]" ones. Empty means no
 	// filter. "user" also admits memory lines: the directives a fold recorded
 	// from the user live in the memory text, and a filter that hid them would
-	// make the only place archived user text survives unreachable. "memory"
+	// make the only place stored user text survives unreachable. "memory"
 	// selects memory lines on their own tag.
 	Role string
 	// Skip drops the first Skip hits before counting the recallHits shown,
@@ -122,13 +122,13 @@ func (o RecallOptions) memoryMatches() bool {
 	return false
 }
 
-func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, error) {
-	archive, exists, err := ReadArchive(dir, sessionID)
+func SearchMemory(dir, sessionID, pattern string, opts RecallOptions) (string, error) {
+	memory, exists, err := ReadMemory(dir, sessionID)
 	if err != nil {
 		return "", err
 	}
-	if !exists || len(archive.Entries) == 0 {
-		return "No compactions archived for this session." + archiveGuide(dir, sessionID), nil
+	if !exists || len(memory.Entries) == 0 {
+		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
 	}
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
 	if err != nil {
@@ -138,8 +138,8 @@ func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, 
 	hits := 0
 	skipped := 0
 	full := false
-	for e := len(archive.Entries) - 1; e >= 0 && !full; e-- {
-		entry := archive.Entries[e]
+	for e := len(memory.Entries) - 1; e >= 0 && !full; e-- {
+		entry := memory.Entries[e]
 		if opts.AfterSeq > 0 && entry.Seq <= opts.AfterSeq {
 			continue
 		}
@@ -189,7 +189,7 @@ func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, 
 		}
 	}
 	if hits == 0 && skipped == 0 {
-		return "No match in the archived history.", nil
+		return "No match in the stored history.", nil
 	}
 	if hits == 0 {
 		return fmt.Sprintf("No more matches: skip:%d passed the last one.", opts.Skip), nil
@@ -200,23 +200,23 @@ func SearchArchive(dir, sessionID, pattern string, opts RecallOptions) (string, 
 	return strings.TrimSpace(b.String()), nil
 }
 
-// OpenArchive renders one retained entry whole: its memory, then its
+// OpenMemory renders one retained entry whole: its memory, then its
 // discarded messages oldest first, capped. Entry numbers count from zero at
 // the oldest retained, and search results name the number to open. An entry
 // whose head was dropped for size says so instead of showing a partial head
 // that looks whole.
-func OpenArchive(dir, sessionID string, entry int) (string, error) {
-	archive, exists, err := ReadArchive(dir, sessionID)
+func OpenMemory(dir, sessionID string, entry int) (string, error) {
+	memory, exists, err := ReadMemory(dir, sessionID)
 	if err != nil {
 		return "", err
 	}
-	if !exists || len(archive.Entries) == 0 {
-		return "No compactions archived for this session." + archiveGuide(dir, sessionID), nil
+	if !exists || len(memory.Entries) == 0 {
+		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
 	}
-	if entry < 0 || entry >= len(archive.Entries) {
-		return "", fmt.Errorf("no entry %d: the archive holds %d", entry, len(archive.Entries))
+	if entry < 0 || entry >= len(memory.Entries) {
+		return "", fmt.Errorf("no entry %d: the memory holds %d", entry, len(memory.Entries))
 	}
-	e := archive.Entries[entry]
+	e := memory.Entries[entry]
 	var b strings.Builder
 	fmt.Fprintf(&b, "entry %d (seq %d, %s):\n%s\n", entry, e.Seq, e.At.Format(time.DateOnly), e.Memory)
 	if e.Truncated {
@@ -257,7 +257,7 @@ func scanTextLines(s string, yield func(string) bool) bool {
 	}
 }
 
-// scanMessageLines streams one archived message's searchable lines without
+// scanMessageLines streams one stored message's searchable lines without
 // allocating intermediate line slices. Roles travel with their lines, because a
 // match without its speaker is a quote without attribution, and tool results
 // travel whole: matching happens here, and the cap is applied by the caller
@@ -308,26 +308,26 @@ func truncateRecallLine(line string) string {
 	return trimmed[:max] + "..."
 }
 
-// archiveSuffix separates a session id from its archive sidecar file name.
-const archiveSuffix = ".compacted.json"
+// memorySuffix separates a session id from its memory sidecar file name.
+const memorySuffix = ".compacted.json"
 
-// archiveDay renders an entry's day, with a fallback for an entry written
+// memoryDay renders an entry's day, with a fallback for an entry written
 // without a timestamp.
-func archiveDay(at time.Time) string {
+func memoryDay(at time.Time) string {
 	if at.IsZero() {
 		return "unknown date"
 	}
 	return at.Format(time.DateOnly)
 }
 
-type archiveSummary struct {
+type memorySummary struct {
 	id      string
 	count   int
 	firstAt time.Time
 	lastAt  time.Time
 }
 
-func archiveSessionIDs(dir string) []string {
+func memorySessionIDs(dir string) []string {
 	// The faze store is the home; legacy sidecars on disk are merged in so a
 	// not-yet-imported file is still listable.
 	seen := map[string]struct{}{}
@@ -341,10 +341,10 @@ func archiveSessionIDs(dir string) []string {
 	if listing, err := os.ReadDir(dir); err == nil {
 		for _, item := range listing {
 			name := item.Name()
-			if item.IsDir() || !strings.HasSuffix(name, archiveSuffix) {
+			if item.IsDir() || !strings.HasSuffix(name, memorySuffix) {
 				continue
 			}
-			seen[strings.TrimSuffix(name, archiveSuffix)] = struct{}{}
+			seen[strings.TrimSuffix(name, memorySuffix)] = struct{}{}
 		}
 	}
 	ids := make([]string, 0, len(seen))
@@ -354,18 +354,18 @@ func archiveSessionIDs(dir string) []string {
 	return ids
 }
 
-type archiveMetaOnly struct {
+type memoryMetaOnly struct {
 	Entries []struct {
 		At time.Time `json:"at"`
 	} `json:"entries"`
 }
 
-func loadArchiveSummary(dir, id string) (archiveSummary, bool) {
-	if idx, ok := readArchiveIndex(dir, id); ok {
+func loadMemorySummary(dir, id string) (memorySummary, bool) {
+	if idx, ok := readMemoryIndex(dir, id); ok {
 		if len(idx.Entries) == 0 {
-			return archiveSummary{}, false
+			return memorySummary{}, false
 		}
-		return archiveSummary{
+		return memorySummary{
 			id:      id,
 			count:   len(idx.Entries),
 			firstAt: idx.Entries[0].At,
@@ -373,15 +373,15 @@ func loadArchiveSummary(dir, id string) (archiveSummary, bool) {
 		}, true
 	}
 	docName := sessiondb.DocName("archive", dir) + "/" + id
-	raw, loaded, err := sessiondb.DocLoad(docName, archivePath(dir, id))
+	raw, loaded, err := sessiondb.DocLoad(docName, memoryPath(dir, id))
 	if err != nil || !loaded {
-		return archiveSummary{}, false
+		return memorySummary{}, false
 	}
-	var meta archiveMetaOnly
+	var meta memoryMetaOnly
 	if err := json.Unmarshal(raw, &meta); err != nil || len(meta.Entries) == 0 {
-		return archiveSummary{}, false
+		return memorySummary{}, false
 	}
-	return archiveSummary{
+	return memorySummary{
 		id:      id,
 		count:   len(meta.Entries),
 		firstAt: meta.Entries[0].At,
@@ -389,11 +389,11 @@ func loadArchiveSummary(dir, id string) (archiveSummary, bool) {
 	}, true
 }
 
-func archiveSummariesNewestFirst(dir string) []archiveSummary {
-	ids := archiveSessionIDs(dir)
-	found := make([]archiveSummary, 0, len(ids))
+func memorySummariesNewestFirst(dir string) []memorySummary {
+	ids := memorySessionIDs(dir)
+	found := make([]memorySummary, 0, len(ids))
 	for _, id := range ids {
-		if s, ok := loadArchiveSummary(dir, id); ok {
+		if s, ok := loadMemorySummary(dir, id); ok {
 			found = append(found, s)
 		}
 	}
@@ -406,23 +406,23 @@ func archiveSummariesNewestFirst(dir string) []archiveSummary {
 	return found
 }
 
-// ListMemories names every session with a stored compaction archive, newest
+// ListMemories names every session with a stored compaction memory, newest
 // activity first. Session ids are otherwise invisible to the agent, so this
-// is the way it finds which archives recall can open.
+// is the way it finds which memories recall can open.
 func ListMemories(dir string) (string, error) {
 	var b strings.Builder
-	for _, s := range archiveSummariesNewestFirst(dir) {
+	for _, s := range memorySummariesNewestFirst(dir) {
 		fmt.Fprintf(&b, "%s: %d entries, %s to %s\n",
-			s.id, s.count, archiveDay(s.firstAt), archiveDay(s.lastAt))
+			s.id, s.count, memoryDay(s.firstAt), memoryDay(s.lastAt))
 	}
 	if b.Len() == 0 {
-		return "No compaction archives stored.", nil
+		return "No compaction memories stored.", nil
 	}
 	return strings.TrimSpace(b.String()), nil
 }
 
-// SearchAllMemories searches every archived session, newest session first,
-// decoding one archive at a time and stopping immediately once recallHits
+// SearchAllMemories searches every stored session, newest session first,
+// decoding one memory at a time and stopping immediately once recallHits
 // matches are collected so untouched sessions stay off the heap.
 func SearchAllMemories(dir, pattern string) (string, error) {
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
@@ -432,22 +432,22 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 	var b strings.Builder
 	hits := 0
 	full := false
-	for _, s := range archiveSummariesNewestFirst(dir) {
+	for _, s := range memorySummariesNewestFirst(dir) {
 		if full {
 			break
 		}
-		archive, exists, err := ReadArchive(dir, s.id)
-		if err != nil || !exists || len(archive.Entries) == 0 {
+		memory, exists, err := ReadMemory(dir, s.id)
+		if err != nil || !exists || len(memory.Entries) == 0 {
 			continue
 		}
-		for e := len(archive.Entries) - 1; e >= 0 && !full; e-- {
-			entry := archive.Entries[e]
-			day := archiveDay(entry.At)
+		for e := len(memory.Entries) - 1; e >= 0 && !full; e-- {
+			entry := memory.Entries[e]
+			day := memoryDay(entry.At)
 			scanTextLines(entry.Memory, func(line string) bool {
 				if !expr.MatchString(line) {
 					return true
 				}
-				fmt.Fprintf(&b, "%s entry %d (memory, seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
+				fmt.Fprintf(&b, "%s entry %d (memory, seq %d, %s): %s\n", memory.SessionID, e, entry.Seq, day, truncateRecallLine(line))
 				hits++
 				if hits >= recallHits {
 					full = true
@@ -463,7 +463,7 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 					if !expr.MatchString(line) {
 						return true
 					}
-					fmt.Fprintf(&b, "%s entry %d (seq %d, %s): %s\n", archive.SessionID, e, entry.Seq, day, truncateRecallLine(line))
+					fmt.Fprintf(&b, "%s entry %d (seq %d, %s): %s\n", memory.SessionID, e, entry.Seq, day, truncateRecallLine(line))
 					hits++
 					if hits >= recallHits {
 						full = true
@@ -475,7 +475,7 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 		}
 	}
 	if hits == 0 {
-		return "No match in any archived session.", nil
+		return "No match in any stored session.", nil
 	}
 	if full {
 		b.WriteString("Newest 20 hits shown; narrow the pattern for the rest.")
@@ -500,7 +500,7 @@ var lastRecallSuggestion recallSuggestion
 
 // NoteRecallSuggestion records the block's top memory. hasEntry false means
 // the block named only a session, so a bare recall lists that session's
-// archived memories instead of opening an entry.
+// stored memories instead of opening an entry.
 func NoteRecallSuggestion(sessionID string, entryIndex int, hasEntry bool) {
 	lastRecallSuggestion.mu.Lock()
 	defer lastRecallSuggestion.mu.Unlock()
@@ -525,21 +525,21 @@ func ClearRecallSuggestion() {
 	lastRecallSuggestion.set = false
 }
 
-// ListSessionMemories lists one session's archived memories, newest entry
+// ListSessionMemories lists one session's stored memories, newest entry
 // first, one line each with the entry number recall opens whole. A session
 // named without a pattern and without an entry lands here, so the model gets
 // the session's shape in one call instead of a blind entry poke.
 func ListSessionMemories(dir, sessionID string) (string, error) {
-	archive, exists, err := ReadArchive(dir, sessionID)
+	memory, exists, err := ReadMemory(dir, sessionID)
 	if err != nil {
 		return "", err
 	}
-	if !exists || len(archive.Entries) == 0 {
-		return "No compactions archived for this session." + archiveGuide(dir, sessionID), nil
+	if !exists || len(memory.Entries) == 0 {
+		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
 	}
 	var b strings.Builder
-	for i := len(archive.Entries) - 1; i >= 0; i-- {
-		e := archive.Entries[i]
+	for i := len(memory.Entries) - 1; i >= 0; i-- {
+		e := memory.Entries[i]
 		fmt.Fprintf(&b, "entry %d (seq %d, %s): %s\n", i, e.Seq, e.At.Format(time.DateOnly), memoryHeadline(e.Memory))
 	}
 	return strings.TrimSpace(b.String()), nil

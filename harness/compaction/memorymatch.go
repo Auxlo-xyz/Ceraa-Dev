@@ -14,7 +14,7 @@ import (
 )
 
 // The memory matcher's corpus loader. MatchMemories scores a query against
-// every archived entry: the fold's memory text at the higher field weight,
+// every stored entry: the fold's memory text at the higher field weight,
 // and a compact extract of the discarded chat (user turns, tool names,
 // commands, paths) at a lower one, since the nouns a short follow-up names
 // often live in what was thrown away.
@@ -40,10 +40,10 @@ var (
 	memoryCache   = map[string]memoryCacheEntry{}
 )
 
-// memoryStamps reads the archive documents' mtimes, the cheap invalidation
+// memoryStamps reads the memory documents' mtimes, the cheap invalidation
 // signal. The ids come from the document list and all write times from one
 // metadata range scan, so a message costs two range calls instead of a Get
-// per archive. A document that fails to report reads as zero, so its first
+// per memory. A document that fails to report reads as zero, so its first
 // real write always looks like a change.
 func memoryStamps(dir string) (map[string]time.Time, []string) {
 	ids, err := sessiondb.DocList("archive", dir)
@@ -62,8 +62,8 @@ func memoryStamps(dir string) (map[string]time.Time, []string) {
 	return out, ids
 }
 
-// MatchMemories scores the query against every archived memory. Nil when
-// the session store keeps no archives (docs disabled, nothing compacted).
+// MatchMemories scores the query against every stored memory. Nil when
+// the session store keeps no memories (docs disabled, nothing compacted).
 func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 	stamps, ids := memoryStamps(dir)
 	if stamps == nil {
@@ -80,7 +80,7 @@ func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 	}
 	// Rebuild outside the lock: unchanged sessions are reused verbatim from
 	// cached.sessions and only modified or new sessions read memidx (falling
-	// back to ReadArchive only when an archive predates memidx).
+	// back to ReadMemory only when an memory predates memidx).
 	nextSessions := make(map[string]cachedSessionMemories, len(ids))
 	var docs []config.MemoryDoc
 	for _, id := range ids {
@@ -114,7 +114,7 @@ func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 }
 
 func loadSessionMemoryDocs(dir, id string, stamp time.Time) []config.MemoryDoc {
-	if idx, ok := readArchiveIndex(dir, id); ok {
+	if idx, ok := readMemoryIndex(dir, id); ok {
 		docs := make([]config.MemoryDoc, 0, len(idx.Entries))
 		for e, entry := range idx.Entries {
 			memory := strings.TrimSpace(stripMemoryBoilerplate(entry.Memory))
@@ -134,11 +134,11 @@ func loadSessionMemoryDocs(dir, id string, stamp time.Time) []config.MemoryDoc {
 		}
 		return docs
 	}
-	af, exists, err := ReadArchive(dir, id)
+	af, exists, err := ReadMemory(dir, id)
 	if err != nil || !exists {
 		return nil
 	}
-	backfillArchiveIndex(dir, id, af, stamp)
+	backfillMemoryIndex(dir, id, af, stamp)
 	docs := make([]config.MemoryDoc, 0, len(af.Entries))
 	for e, entry := range af.Entries {
 		memory := strings.TrimSpace(stripMemoryBoilerplate(entry.Memory))
