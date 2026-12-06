@@ -44,3 +44,24 @@ func TestQuickstartNamesTheNextStep(t *testing.T) {
 		t.Errorf("quickstart without config = %q", out.String())
 	}
 }
+
+func TestHasBotToken(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+	t.Setenv("TELEGRAM_BOT_TOKEN", "")
+	if hasBotToken() {
+		t.Fatal("hasBotToken with nothing configured")
+	}
+	cfg := config.DefaultConfig()
+	cfg.Telegram.BotToken = "123:abc"
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !hasBotToken() {
+		t.Fatal("hasBotToken from the config file")
+	}
+	t.Setenv("CERAA_HOME", t.TempDir())
+	t.Setenv("TELEGRAM_BOT_TOKEN", "456:def")
+	if !hasBotToken() {
+		t.Fatal("hasBotToken from the environment")
+	}
+}
