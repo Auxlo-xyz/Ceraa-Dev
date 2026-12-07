@@ -904,6 +904,11 @@ func New(cfg llm.ProviderConfig) *Compactor {
 	return c
 }
 
+// ContextWindow is the effective context limit a fold plans against, exported
+// so callers outside the package can gate their own decisions on a share of
+// it (the idle sweeper's activation threshold).
+func (c *Compactor) ContextWindow() int { return c.contextLimit() }
+
 func (c *Compactor) contextLimit() int {
 	if c.ContextLimit > 0 {
 		return c.ContextLimit
