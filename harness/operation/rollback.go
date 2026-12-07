@@ -12,6 +12,7 @@ import (
 
 	"ceraa/harness/snapshot"
 	"ceraa/internal/envs"
+	"ceraa/internal/paths"
 )
 
 // The mutation journal turns the pre-write snapshots into something a run can
@@ -36,9 +37,9 @@ const (
 func snapshotDir() (string, error) {
 	dir := envs.Get("SESSION_FILE")
 	if dir == "" {
-		dir = "sessions"
+		dir = paths.SessionDir()
 	}
-	return filepath.Join(dir, ".snapshots"), nil
+	return paths.SnapshotDir(dir), nil
 }
 
 // captureForRollback captures a file's previous content and records the

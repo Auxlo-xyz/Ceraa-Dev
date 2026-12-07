@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 
 	"ceraa/internal/logger"
@@ -28,7 +29,7 @@ import (
 	"ceraa/internal/secret"
 )
 
-// SocketName is the file name of the session socket under the data dir.
+// SocketName is the file name of the session socket under the session dir.
 const SocketName = paths.SocketName
 
 // maxHeader and maxPayload bound what a frame may claim, so a garbage length
@@ -76,6 +77,9 @@ func Serve(ctx context.Context) error {
 }
 
 func serveOn(ctx context.Context, sock string, st storage) error {
+	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+		return err
+	}
 	// A socket file left behind by a crash would block the bind.
 	_ = os.Remove(sock)
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})

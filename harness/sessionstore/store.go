@@ -510,8 +510,29 @@ type Store struct {
 	st storage
 }
 
+// migrateSnapshots moves the pre-unification .snapshots tree under
+// .state/ on first open of the new layout. When the new location already
+// holds snapshots the legacy tree is left untouched.
+func migrateSnapshots(dir string) error {
+	legacy := filepath.Join(dir, ".snapshots")
+	now := filepath.Join(dir, ".state", "snapshots")
+	if fi, err := os.Stat(now); err == nil && fi.IsDir() {
+		return nil
+	}
+	if fi, err := os.Stat(legacy); err != nil || !fi.IsDir() {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(now), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(legacy, now)
+}
+
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := migrateSnapshots(dir); err != nil {
 		return nil, err
 	}
 	// The process that holds the faze database uses it directly. The daemon

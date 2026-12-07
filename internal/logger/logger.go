@@ -19,26 +19,20 @@ type Logger struct {
 var defaultLogger *Logger
 var initOnce sync.Once
 
-// Initialize creates logger at path like ~/.soraacode/logs/bridge.log
+// Initialize creates the logger at <data dir>/logs/bridge.log unless path
+// or CERAA_LOG_FILE say otherwise.
 // Maps to soraacode initializeLogger + flushLogger
 //
-// CERAA_LOG_FILE overrides the resolved path. It exists because the soraacode
-// fallback below reaches $HOME, which the test suite shares with the running
-// bot: tests that pointed CERAA_HOME at a temp directory still wrote into the
-// live log, and 300-odd lines of "model=test" and fake provider warnings ended
-// up interleaved with real diagnostics. A log kept as the record of what a
-// provider actually did cannot also be the test suite's scratch file.
+// CERAA_LOG_FILE overrides the resolved path. The test suite points it at
+// its own temp directory so test runs never write into the live log: a log
+// kept as the record of what a provider actually did cannot also be the
+// test suite's scratch file.
 func Initialize(path string) (*Logger, error) {
 	if path == "" {
 		path = os.Getenv("CERAA_LOG_FILE")
 	}
 	if path == "" {
-		home, _ := os.UserHomeDir()
 		path = filepath.Join(paths.DataDir(), "logs", "bridge.log")
-		// Also try soraacode path for compat
-		if _, err := os.Stat(filepath.Join(home, ".soraacode", "logs", "bridge.log")); err == nil {
-			path = filepath.Join(home, ".soraacode", "logs", "bridge.log")
-		}
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

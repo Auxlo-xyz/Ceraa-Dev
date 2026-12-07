@@ -169,8 +169,10 @@ func TestRemoteStoreRoundTrip(t *testing.T) {
 func TestInitFallsBackToTheDaemonSocket(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CERAA_HOME", home)
-	keyFile := filepath.Join(home, "secret.key")
-	secretFile := filepath.Join(home, "secrets.json")
+	t.Setenv("CERAA_SESSION_FILE", filepath.Join(home, "sessions"))
+	t.Setenv("CERAA_FAZE_DIR", "")
+	keyFile := filepath.Join(home, "sessions", "secret.key")
+	secretFile := filepath.Join(home, "sessions", "secrets.json")
 
 	key, err := loadOrCreateKey(keyFile)
 	if err != nil {
@@ -185,7 +187,10 @@ func TestInitFallsBackToTheDaemonSocket(t *testing.T) {
 	// Make the direct open fail the way the daemon's flock makes it fail:
 	// the database path is not a directory. Init cannot tell the causes
 	// apart, and the fallback it takes is the same for any open error.
-	if err := os.WriteFile(filepath.Join(home, "faze"), []byte("not a database"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "sessions", "faze"), []byte("not a database"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := sessiondb.Close(); err != nil {
