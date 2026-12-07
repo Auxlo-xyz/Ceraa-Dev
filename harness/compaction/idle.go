@@ -17,6 +17,15 @@ import (
 // fold itself cheap.
 const IdleCompactFraction = 0.9
 
+// IdleCompactActivationFraction is the share of the context window a session
+// must have reached before an idle fold is worth it.
+//
+// The fold exists to shrink a session before its owner returns. Below a third
+// of the window the folded form (Keep tokens plus a memory) is nearly the same
+// size as the original, so the fold spends a memory write to save little and
+// rewrites the checkpoint, which costs the next turn its whole cached prefix.
+const IdleCompactActivationFraction = 0.30
+
 // IdleMinTokens is the smallest estimated context worth an idle fold.
 //
 // A fold keeps Keep tokens plus a memory, so folding a small session spends a
@@ -40,6 +49,9 @@ type IdleDecision struct {
 //
 //  1. Auto compaction off means off everywhere, including here.
 //  2. A session below the fold floor is not worth a memory write request.
+//     2b. A session below a share of the context window is not worth folding
+//     either: the folded form is nearly the same size, and the checkpoint
+//     rewrite costs the next turn its cached prefix.
 //  3. Content younger than the last fold below the growth gate means this idle
 //     episode already folded: folding again would spend a request to fold the
 //     same history, which is also what makes the sweeper idempotent across
@@ -47,9 +59,12 @@ type IdleDecision struct {
 //  4. No known cache lifetime means no known seam, so no fold. Never spend on
 //     a guess about when the entry lapses.
 //  5. A session idle short of the seam keeps its cache entry and is left alone.
-func DecideIdleCompact(now, lastActive time.Time, ttl time.Duration, tokens, growth int) IdleDecision {
+func DecideIdleCompact(now, lastActive time.Time, ttl time.Duration, tokens, growth, limit int) IdleDecision {
 	if tokens < IdleMinTokens {
 		return IdleDecision{Reason: "session below the idle fold floor"}
+	}
+	if limit > 0 && tokens < int(float64(limit)*IdleCompactActivationFraction) {
+		return IdleDecision{Reason: "session below the idle fold activation threshold"}
 	}
 	if growth < MinFoldGrowthTokens {
 		return IdleDecision{Reason: "no new content since the last fold"}

@@ -104,7 +104,7 @@ func foldIdleSession(cfg *config.Config, store *sessionstore.Store, sessionID st
 	// the chat turns use.
 	compactor.ResolveModel = providerModelResolver(activeProviderConfig(cfg, cfg.EffectiveProviderID()), sessionID)
 	decision := compaction.DecideIdleCompact(now, lastActive, ttl,
-		compactor.EstimatedContext(sess), compactor.GrowthSinceCheckpoint(sess))
+		compactor.EstimatedContext(sess), compactor.GrowthSinceCheckpoint(sess), compactor.ContextWindow())
 	if !decision.Fold {
 		return
 	}
