@@ -169,7 +169,7 @@ func (r *runRenderer) ensureMessageLocked() int {
 	// Never create a message with nothing in it. The cursor that used to stand in
 	// for absent text is gone, so an empty seed has to be refused here rather than
 	// posted as a bubble containing nothing.
-	seed := strings.TrimSpace(r.streamContent)
+	seed := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
 	if seed == "" {
 		return 0
 	}
@@ -591,7 +591,7 @@ func (r *runRenderer) streamTextLocked() string {
 	// showed up twice, and when the run ended without publishing it was left
 	// standing in the message as a stray "▌" on a line of its own. The reference
 	// sends plain text and relies on the indicator too.
-	content := strings.TrimSpace(r.streamContent)
+	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
 	if content == "" {
 		return ""
 	}
