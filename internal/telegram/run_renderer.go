@@ -731,7 +731,7 @@ func (r *runRenderer) endThoughtBlock() {
 func (r *runRenderer) endAnswerBlock() {
 	r.mu.Lock()
 	messageID := r.messageID
-	content := strings.TrimSpace(r.streamContent)
+	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
 	if messageID == 0 || content == "" {
 		r.mu.Unlock()
 		return
@@ -956,6 +956,7 @@ func (r *runRenderer) markReasoningOnly() {
 	r.sentStream = ""
 	r.sentStreamID = 0
 	r.mu.Unlock()
+	content = textutil.StripGoalNarration(content)
 	if strings.TrimSpace(content) == "" {
 		return
 	}
@@ -998,6 +999,7 @@ func (r *runRenderer) finish(answer string) {
 	if stopped {
 		return
 	}
+	answer = textutil.StripGoalNarration(answer)
 	if thoughtID != 0 && strings.TrimSpace(thought) != "" {
 		if !r.publishThoughtMessage(formatThought(thought, false), thoughtID) {
 			logger.Warn("Telegram final thought publication failed")
@@ -1111,7 +1113,7 @@ func (r *runRenderer) fail() {
 func (r *runRenderer) resolvePreview() {
 	r.mu.Lock()
 	messageID := r.messageID
-	content := strings.TrimSpace(r.streamContent)
+	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
 	if content == "" {
 		r.messageID = 0
 		r.sentStream = ""
