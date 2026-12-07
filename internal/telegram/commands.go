@@ -608,16 +608,34 @@ func handleStatus(token string, chatID int64) {
 }
 
 // handleAbort cancels running operations -> maps to soraacode session/interrupt.ts + run-control
-func handleAbort(token string, chatID int64) {
+// abortCleanupDelay is how long the /stop exchange stays visible. A variable
+// so tests do not wait two seconds for the cleanup.
+var abortCleanupDelay = 2 * time.Second
+
+// handleAbort stops the active run and answers briefly. Both the /stop message
+// and the reply are transient: they are deleted once abortCleanupDelay has
+// passed, so the chat is not left with a command that has already done its job.
+// Deletion is best effort; a failure is logged, never surfaced.
+func handleAbort(token string, chatID int64, messageID int) {
+	text := "No active run to cancel"
 	if stopped, sessionID := stopActiveRun(chatID); stopped {
-		note := ""
+		text = "🛑 Current run cancelled"
 		if sessionID != "" {
-			note = " (" + sessionID + ")"
+			text += " (" + sessionID + ")"
 		}
-		send(token, chatID, "🛑 Current run cancelled"+note)
-		return
 	}
-	send(token, chatID, "No active run to cancel")
+	replyID := send(token, chatID, text)
+	go func() {
+		time.Sleep(abortCleanupDelay)
+		for _, id := range []int{messageID, replyID} {
+			if id == 0 {
+				continue
+			}
+			if err := deleteTelegramMessage(token, chatID, id); err != nil {
+				logger.Warn("stop message not deleted: " + err.Error())
+			}
+		}
+	}()
 }
 
 // handleCompaction shows compaction level -> maps to soraacode session/compaction.ts + overflow.ts + context-epoch.ts
