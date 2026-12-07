@@ -225,27 +225,108 @@ type fazeStorage struct {
 // scan.
 const cacheMaxEntries = 2
 
+// cacheIdleTTL bounds how long a transcript may sit unused in the cache.
+// A session that goes quiet releases its decoded messages after this
+// idle age even when it is under the count cap, instead of holding tens
+// of megabytes until two newer sessions push it out.
+const cacheIdleTTL = 5 * time.Minute
+
 // cachePutLocked stores a transcript and evicts the least recently used
 // entries past the cap. The caller holds s.mu.
 func (s *fazeStorage) cachePutLocked(key string, st logState) {
+	now := time.Now()
+	s.evictIdleLocked(now)
 	if s.cache == nil {
 		s.cache = make(map[string]logState)
 	}
 	if _, ok := s.cache[key]; !ok {
 		s.order = append(s.order, key)
 	}
+	st.usedAt = now
 	s.cache[key] = st
-	for i, k := range s.order {
-		if k == key {
-			copy(s.order[i:], s.order[i+1:])
-			s.order[len(s.order)-1] = key
-			break
-		}
-	}
+	s.touchLocked(key)
 	for len(s.order) > cacheMaxEntries {
 		oldest := s.order[0]
 		s.order = s.order[1:]
 		delete(s.cache, oldest)
+	}
+}
+
+// touchLocked moves a key to the most-recently-used end. Caller holds s.mu.
+func (s *fazeStorage) touchLocked(key string) {
+	for i, k := range s.order {
+		if k == key {
+			copy(s.order[i:], s.order[i+1:])
+			s.order[len(s.order)-1] = key
+			return
+		}
+	}
+}
+
+func (s *fazeStorage) removeOrderLocked(key string) {
+	for i, k := range s.order {
+		if k == key {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			return
+		}
+	}
+}
+
+// evictIdleLocked drops entries unused for longer than cacheIdleTTL.
+// A zero usedAt (an entry stored outside cachePutLocked) is stamped
+// rather than evicted, so a sweep never destroys a fresh baseline.
+// Caller holds s.mu.
+func (s *fazeStorage) evictIdleLocked(now time.Time) {
+	for _, key := range append([]string(nil), s.order...) {
+		st, ok := s.cache[key]
+		if !ok {
+			s.removeOrderLocked(key)
+			continue
+		}
+		if st.usedAt.IsZero() {
+			st.usedAt = now
+			s.cache[key] = st
+			continue
+		}
+		if now.Sub(st.usedAt) > cacheIdleTTL {
+			delete(s.cache, key)
+			s.removeOrderLocked(key)
+		}
+	}
+}
+
+var fazeRegistry struct {
+	mu  sync.Mutex
+	set map[*fazeStorage]struct{}
+}
+
+var fazeSweeperOnce sync.Once
+
+func registerFazeStorage(s *fazeStorage) {
+	fazeRegistry.mu.Lock()
+	if fazeRegistry.set == nil {
+		fazeRegistry.set = make(map[*fazeStorage]struct{})
+	}
+	fazeRegistry.set[s] = struct{}{}
+	fazeRegistry.mu.Unlock()
+	fazeSweeperOnce.Do(func() { go sweepFazeCaches() })
+}
+
+func sweepFazeCaches() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for now := range ticker.C {
+		fazeRegistry.mu.Lock()
+		list := make([]*fazeStorage, 0, len(fazeRegistry.set))
+		for s := range fazeRegistry.set {
+			list = append(list, s)
+		}
+		fazeRegistry.mu.Unlock()
+		for _, s := range list {
+			s.mu.Lock()
+			s.evictIdleLocked(now)
+			s.mu.Unlock()
+		}
 	}
 }
 
@@ -275,6 +356,8 @@ func (s *fazeStorage) cacheDrop(key string) {
 type logState struct {
 	msgs  []Message
 	inLog bool
+	// usedAt is the last put or cache hit, the idle-eviction clock.
+	usedAt time.Time
 	// msgSeq is the message count the record itself carried when this state
 	// was read, the check a save validates its cached diff baseline against:
 	// a second store instance pointed at the same database moves the log
@@ -284,7 +367,9 @@ type logState struct {
 }
 
 func newFazeStorage() *fazeStorage {
-	return &fazeStorage{cache: make(map[string]logState)}
+	s := &fazeStorage{cache: make(map[string]logState)}
+	registerFazeStorage(s)
+	return s
 }
 
 // cacheKey namespaces the cache by database directory as well as session id,
@@ -940,6 +1025,15 @@ func (s *fazeStorage) cachedMessages(key string, seq int) []Message {
 	if !ok || !cached.inLog || len(cached.msgs) != seq {
 		return nil
 	}
+	now := time.Now()
+	if !cached.usedAt.IsZero() && now.Sub(cached.usedAt) > cacheIdleTTL {
+		delete(s.cache, key)
+		s.removeOrderLocked(key)
+		return nil
+	}
+	cached.usedAt = now
+	s.cache[key] = cached
+	s.touchLocked(key)
 	return append([]Message(nil), cached.msgs...)
 }
 
