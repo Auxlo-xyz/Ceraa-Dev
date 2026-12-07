@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ceraa/internal/secret"
 )
@@ -17,6 +19,7 @@ import (
 // decoded body fields that matter here. (telegramCapture in
 // opencode_free_test.go only keeps send texts, which cannot prove ordering.)
 type keyStageCapture struct {
+	mu      sync.Mutex
 	methods []string
 	events  []string
 	deletes []map[string]any
@@ -26,6 +29,8 @@ type keyStageCapture struct {
 
 func (c *keyStageCapture) handler(failDelete bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
@@ -66,10 +71,32 @@ func (c *keyStageCapture) indexOf(method string) int {
 
 func (c *keyStageCapture) joinedTexts() string { return strings.Join(c.texts, "\n") }
 
+// deletedIDs returns the message ids deleted so far. Locked because the
+// confirmation cleanup runs in a goroutine after the handler returns.
+func (c *keyStageCapture) deletedIDs() []int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ids := make([]int, 0, len(c.deletes))
+	for _, del := range c.deletes {
+		if id, ok := del["message_id"].(float64); ok {
+			ids = append(ids, int(id))
+		}
+	}
+	return ids
+}
+
 // driveKeyStage runs one provider "key" stage message through handlePendingInput
-// against a verifying (ok) or refusing provider endpoint.
+// against a verifying (ok) or refusing provider endpoint. The confirmation
+// cleanup is parked for an hour so its goroutine never fires mid-suite.
 func driveKeyStage(t *testing.T, chatID int64, providerOK, failDelete bool) *keyStageCapture {
+	return driveKeyStageWithDelay(t, chatID, providerOK, failDelete, time.Hour)
+}
+
+func driveKeyStageWithDelay(t *testing.T, chatID int64, providerOK, failDelete bool, confirmDelay time.Duration) *keyStageCapture {
 	t.Helper()
+	previousDelay := providerConfirmCleanupDelay
+	providerConfirmCleanupDelay = confirmDelay
+	t.Cleanup(func() { providerConfirmCleanupDelay = previousDelay })
 	restore := stubBothState(t)
 	t.Cleanup(restore)
 	// The encrypted store is process-global and TestMain does not init it:
@@ -88,11 +115,13 @@ func driveKeyStage(t *testing.T, chatID int64, providerOK, failDelete bool) *key
 		}
 		io.WriteString(w, `{"choices":[{"message":{"content":"pong"}}]}`)
 	}))
-	defer provider.Close()
+	// Registered, not deferred: the confirmation delete is asynchronous and
+	// needs the fake still listening after this helper returns.
+	t.Cleanup(provider.Close)
 
 	capture := &keyStageCapture{}
 	telegram := httptest.NewServer(capture.handler(failDelete))
-	defer telegram.Close()
+	t.Cleanup(telegram.Close)
 	previousBase := telegramAPIBase
 	telegramAPIBase = telegram.URL + "/bot"
 	t.Cleanup(func() { telegramAPIBase = previousBase })
@@ -155,6 +184,28 @@ func TestProviderKeyMessageDeletedAfterStore(t *testing.T) {
 	button, ok := rows[0].([]any)[0].(map[string]any)
 	if !ok || button["text"] != "Switch model" || button["callback_data"] != "menu:provider" {
 		t.Fatalf("button = %v, want Switch model -> menu:provider", rows[0])
+	}
+}
+
+// The success confirmation is transient: it is deleted after the cleanup
+// delay, leaving the provider menu as the durable record.
+func TestProviderConfirmationSelfDeletesAfterSuccess(t *testing.T) {
+	capture := driveKeyStageWithDelay(t, 4245, true, false, 10*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ids := capture.deletedIDs()
+		if len(ids) >= 2 {
+			// 777 is the key message, 1001 is the confirmation (the fake
+			// sendMessage id).
+			if ids[0] != 777 || ids[1] != 1001 {
+				t.Fatalf("deleted = %v, want the key message then the confirmation", ids)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("deleted = %v, want the confirmation deleted too", ids)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

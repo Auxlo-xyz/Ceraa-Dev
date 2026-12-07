@@ -168,23 +168,24 @@ func menuRootForMessage(chatID int64, messageID int) (menuRoot, bool) {
 	return root, true
 }
 
-func sendMenuMarkup(token string, chatID int64, text string, markup map[string]any) {
-	sendNamedMenuMarkup(token, chatID, "", text, markup)
+func sendMenuMarkup(token string, chatID int64, text string, markup map[string]any) int {
+	return sendNamedMenuMarkup(token, chatID, "", text, markup)
 }
 
 // sendNamedMenuMarkup sends a menu and remembers which menu it was, so returning to
 // it re-renders from current state. An empty name keeps the stored copy, which is
 // the right fallback for a one-off keyboard that is not a menu at all.
-func sendNamedMenuMarkup(token string, chatID int64, name, text string, markup map[string]any) {
+func sendNamedMenuMarkup(token string, chatID int64, name, text string, markup map[string]any) int {
 	messageID := sendMessageWithMarkup(token, chatID, text, markup)
 	if messageID == 0 {
-		return
+		return 0
 	}
 	menuRootByMessage.Store(menuTriggerKey(chatID, messageID), menuRoot{name: name, text: text, markup: markup})
 	if trigger, ok := menuTriggerPending.LoadAndDelete(chatID); ok {
 		menuTriggerByMessage.Store(menuTriggerKey(chatID, messageID), trigger)
 	}
 	rememberMenuKey(menuTriggerKey(chatID, messageID))
+	return messageID
 }
 
 func handleModelCommand(token string, chatID int64, text string) {
@@ -638,6 +639,25 @@ func handleAbort(token string, chatID int64, messageID int) {
 	}()
 }
 
+// providerConfirmCleanupDelay is how long the "configured and active"
+// confirmation stays visible. A variable so tests do not wait eight seconds.
+var providerConfirmCleanupDelay = 8 * time.Second
+
+// scheduleProviderConfirmDelete removes a provider success confirmation after
+// providerConfirmCleanupDelay. Best effort: a failed delete is logged, never
+// surfaced, and a zero id (the send failed) schedules nothing.
+func scheduleProviderConfirmDelete(token string, chatID int64, messageID int) {
+	if messageID == 0 {
+		return
+	}
+	go func() {
+		time.Sleep(providerConfirmCleanupDelay)
+		if err := deleteTelegramMessage(token, chatID, messageID); err != nil {
+			logger.Warn("provider confirmation not deleted: " + err.Error())
+		}
+	}()
+}
+
 // handleCompaction shows compaction level -> maps to soraacode session/compaction.ts + overflow.ts + context-epoch.ts
 func handleCompaction(token string, chatID int64, text string) {
 	parts := strings.Fields(text)
@@ -827,11 +847,15 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 			}
 			// The button opens the existing provider menu rather than listing
 			// providers again here: one screen owns that list.
-			sendMenuMarkup(token, chatID, confirm, map[string]any{
+			confirmID := sendMenuMarkup(token, chatID, confirm, map[string]any{
 				"inline_keyboard": [][]map[string]string{
 					{{"text": "Switch model", "callback_data": "menu:provider"}},
 				},
 			})
+			// The confirmation is transient: the provider is listed in the
+			// menu from now on, so the notice clears itself instead of
+			// lingering in the chat.
+			scheduleProviderConfirmDelete(token, chatID, confirmID)
 			return true
 		case "code":
 			// The Claude browser-login paste-back goes to its own stage
