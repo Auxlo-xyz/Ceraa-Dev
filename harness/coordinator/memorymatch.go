@@ -232,7 +232,7 @@ func memorySeenPath(dir, sessionID string) string {
 		return ""
 	}
 	hash := sha256.Sum256([]byte(sessionID))
-	return filepath.Join(dir, ".memory-seen-"+hex.EncodeToString(hash[:])+".json")
+	return filepath.Join(dir, ".state", ".memory-seen-"+hex.EncodeToString(hash[:])+".json")
 }
 
 // loadSeen restores the remaining cooldown of each key as turns, so the
@@ -243,7 +243,13 @@ func (m *memoryMatcher) loadSeen() {
 	}
 	data, err := os.ReadFile(m.statePath)
 	if err != nil {
-		return
+		// Pre-unification location beside the sessions: read it once and
+		// let the next save mirror it under .state/.
+		legacy := filepath.Join(filepath.Dir(filepath.Dir(m.statePath)), filepath.Base(m.statePath))
+		data, err = os.ReadFile(legacy)
+		if err != nil {
+			return
+		}
 	}
 	var remaining map[string]int
 	if json.Unmarshal(data, &remaining) != nil {
@@ -273,6 +279,7 @@ func (m *memoryMatcher) saveSeen() {
 	if err != nil {
 		return
 	}
+	_ = os.MkdirAll(filepath.Dir(m.statePath), 0o755)
 	if os.WriteFile(m.statePath, data, 0o600) == nil {
 		m.dirty = false
 	}

@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"ceraa/harness/memeval"
 	"ceraa/harness/sessionstore"
@@ -15,7 +14,7 @@ import (
 )
 
 func main() {
-	dir := flag.String("dir", filepath.Join(paths.DataDir(), "sessions"), "session store directory")
+	dir := flag.String("dir", paths.SessionDir(), "session store directory")
 	flag.Parse()
 
 	store, err := sessionstore.New(*dir)

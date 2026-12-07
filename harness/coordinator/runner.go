@@ -520,7 +520,7 @@ type toolRunner struct {
 // invisible to it.
 func defaultToolOutputDir(goalDir string) string {
 	if trimmed := strings.TrimSpace(goalDir); trimmed != "" {
-		return filepath.Join(trimmed, "tool-output")
+		return filepath.Join(trimmed, ".state", "tool-output")
 	}
 	return filepath.Join(os.TempDir(), "ceraa-tool-outputs")
 }
