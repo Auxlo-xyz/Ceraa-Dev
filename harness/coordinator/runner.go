@@ -4147,19 +4147,25 @@ func logCachePrefix(sess *sessionstore.Session, step int, items []llm.Item, tool
 }
 
 // cacheSignature is a cheap identity for the shape of a request: one entry per
-// message naming its kind and its length.
+// message naming its kind and a digest of its content.
 //
-// Length rather than content, because the question it answers is whether
-// anything earlier in the conversation changed, and a changed string almost
-// always changed length. This is the same instrument logCachePrefix has always
-// printed, turned into something that can be stored and compared across runs.
+// Content rather than length: a length-only signature cannot see a rewrite
+// that keeps the size (a re-serialized reasoning detail, a swapped word), and
+// those are exactly the changes that silently invalidate a provider prefix.
+// The digest covers every field that reaches the wire, so a reported
+// divergence names the item that actually changed.
 func cacheSignature(items []llm.Item) string {
 	var sb strings.Builder
 	for i, item := range items {
 		if i > 0 {
 			sb.WriteByte(',')
 		}
-		fmt.Fprintf(&sb, "%s/%d", item.Kind, len(item.Text)+len(item.Output)+len(item.Args))
+		h := sha256.New()
+		for _, part := range []string{item.Text, item.Output, item.Args, item.Reason, string(item.ReasoningDetails)} {
+			h.Write([]byte(part))
+			h.Write([]byte{0})
+		}
+		fmt.Fprintf(&sb, "%s/%x", item.Kind, h.Sum(nil)[:6])
 	}
 	return sb.String()
 }

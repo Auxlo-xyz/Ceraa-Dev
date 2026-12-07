@@ -9,17 +9,17 @@ import (
 	"ceraa/harness/sessionstore"
 )
 
-func TestCacheSignatureIsLengthNotContent(t *testing.T) {
+func TestCacheSignatureSeesContentNotJustLength(t *testing.T) {
 	a := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "hello"}}
 	b := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "worlds"}}
 	if cacheSignature(a) == cacheSignature(b) {
-		t.Fatal("two different strings of different length signed the same")
+		t.Fatal("two different strings signed the same")
 	}
-	// Same shape, different words: the signature is about whether anything
-	// earlier in the conversation changed size, not about what it says.
+	// Same length, different words: the case a length-only signature could
+	// not see, and the one that silently kills a provider prefix.
 	c := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "world"}}
-	if cacheSignature(a) != cacheSignature(c) {
-		t.Fatal("equal-length replacements changed the signature")
+	if cacheSignature(a) == cacheSignature(c) {
+		t.Fatal("equal-length replacements signed the same")
 	}
 }
 
