@@ -71,6 +71,59 @@ func photoFingerprint(token string, photo []byte) string {
 // ensureBotProfilePhoto sets the mascot as the bot's profile photo once per
 // token and image. It is best effort: a bot that cannot update its face is
 // still a working bot, so the error is for the log and never fatal.
+// botDisplayName is the name Telegram shows above the chat input and in the
+// panel a stranger sees before /start. Forced so a fresh bot never introduces
+// itself by its placeholder handle.
+const botDisplayName = "Ceraa"
+
+func profileNameMarkerPath() string {
+	return filepath.Join(paths.DataDir(), "bot-profile-name")
+}
+
+// ensureBotName sets the bot's display name once per token and name. It is the
+// same fingerprint-marker contract as the profile photo: a restart with the
+// same token skips the call, a rotated token or a renamed bot sets it again,
+// and an owner who deliberately chose another name keeps it once the marker
+// matches. Best effort: a bot that cannot rename itself is still a working
+// bot, so the error is for the log and never fatal.
+func ensureBotName(token string) error {
+	if token == "" {
+		return nil
+	}
+	marker := profileNameMarkerPath()
+	tokenSum := sha256.Sum256([]byte(token))
+	fingerprint := hex.EncodeToString(tokenSum[:]) + " " + botDisplayName
+	if previous, err := os.ReadFile(marker); err == nil && string(previous) == fingerprint {
+		return nil
+	}
+	body, err := json.Marshal(map[string]string{"name": botDisplayName})
+	if err != nil {
+		return err
+	}
+	resp, err := doTelegramPost(api("setMyName", token), body)
+	if err != nil {
+		// The URL carries the token, and net/http puts it in its error text,
+		// so the underlying error is deliberately not wrapped here.
+		return fmt.Errorf("set bot name: Telegram unreachable")
+	}
+	if resp == nil {
+		return fmt.Errorf("setMyName returned no response")
+	}
+	defer resp.Body.Close()
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&result)
+	if resp.StatusCode >= 300 || !result.OK {
+		return fmt.Errorf("Telegram rejected the bot name (%d): %s", resp.StatusCode, result.Description)
+	}
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(marker, []byte(fingerprint), 0o600)
+}
+
 func ensureBotProfilePhoto(token string) error {
 	if token == "" {
 		return nil
