@@ -1031,7 +1031,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if len(promptTail) > 0 {
 			tailTokens = llm.EstimateTokenBreakdownFor(promptTail, nil, false).Total()
 		}
-		baseMessages := r.messages(sess, toolDefs, tailTokens+r.directiveBlockTokens())
+		baseMessages := r.messages(sess, toolDefs, tailTokens)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
 			// only the system prompt. Sending that
@@ -1712,12 +1712,10 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef, tailT
 	// the window, where a request that fits by estimate is refused by the
 	// provider for exceeding it. TestAssemblyTrimThresholdHoldsFivePercentBack
 	// pins the ratio so the simplification cannot pass quietly.
-	// tailTokens is the run's own per-request suffix (goal block, run
-	// nudges) plus the directive ledger's weight, which now rides the stable
-	// prefix but is paid from the same reserve. It
-	// comes off the limit here rather than being appended past it, so near
-	// a full window the trim pays for the tail instead of the provider
-	// seeing the request overflow.
+	// tailTokens is the run's own per-request suffix (directive ledger,
+	// goal block, run nudges). It comes off the limit here rather than being
+	// appended past it, so near a full window the trim pays for the tail
+	// instead of the provider seeing the request overflow.
 	limit := budget - r.cfg.MaxOutputTokens - llm.EstimateToolDefinitionTokens(tools) - tailTokens
 	if limit <= 0 {
 		limit = budget - r.cfg.MaxOutputTokens - tailTokens
@@ -1762,12 +1760,6 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef, tailT
 	// is a cache hit by construction, and every earlier message stays
 	// byte-identical forever.
 
-	// The standing-directive ledger rides the stable prefix, immediately
-	// after the leading system and checkpoint items and before any
-	// conversation turn, so the newest user message and the active goal
-	// stay the last things the model sees.
-	request.Messages = r.withDirectivePrefix(request.Messages)
-
 	return request.Messages
 }
 
@@ -1788,7 +1780,7 @@ func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	// turn, and the compactor bumps the count itself when it appends its
 	// instruction.
 	return llm.StreamRequest{
-		Messages:           r.messages(sess, tools, r.directiveBlockTokens()),
+		Messages:           r.messages(sess, tools, 0),
 		Tools:              tools,
 		PromptCacheKey:     sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID),
 		SystemCacheSeam:    r.systemCacheSeam(),
@@ -3942,59 +3934,27 @@ func (r *Runner) setPromptTail(items ...llm.Item) {
 }
 
 // promptTailItems returns a copy of the prompts riding the next request:
-// the active-goal block first, then the run's own nudges. The two are
-// stored separately so neither erases the other: a budget notice must not
-// drop the goal's facts, and the goal's facts must not drop a stop notice.
-// The directive ledger is not here: it rides the stable prefix, after the
-// checkpoints, where old ledger entries cannot read as a live user turn.
+// the standing-directive ledger first, then the active-goal block, then the
+// run's own nudges. They are stored separately so none erases another: a
+// budget notice must not drop the goal's facts, and the goal's facts must
+// not drop a stop notice.
+//
+// The directive ledger rides here, after the newest message, not in the
+// stable prefix. The ledger changes whenever a directive is recorded or
+// superseded, and a block at item 1 invalidated the provider's whole cached
+// prefix on every change, leaving only the system prompt and tool catalogue
+// cached. A tail change costs just the tail: the request below it is the
+// previous one plus a suffix.
 func (r *Runner) promptTailItems() []llm.Item {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
-	if len(r.goalTail) == 0 && len(r.promptTail) == 0 {
-		return nil
+	merged := make([]llm.Item, 0, 1+len(r.goalTail)+len(r.promptTail))
+	if r.directiveBlock != "" {
+		merged = append(merged, llm.Item{Kind: "text", Role: llm.RoleUser, Text: r.directiveBlock})
 	}
-	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail))
 	merged = append(merged, r.goalTail...)
 	merged = append(merged, r.promptTail...)
 	return merged
-}
-
-// withDirectivePrefix inserts the standing-directive ledger into the stable
-// prefix, immediately after the leading system and checkpoint items and
-// before any conversation turn. The ledger is historical state, not a live
-// turn: riding after the newest user message made the model read old ledger
-// entries as a fresh user interruption, and the newest turn and the active
-// goal must stay the last things it sees. An empty block changes nothing.
-func (r *Runner) withDirectivePrefix(items []llm.Item) []llm.Item {
-	r.promptMu.Lock()
-	block := r.directiveBlock
-	r.promptMu.Unlock()
-	if block == "" || len(items) == 0 {
-		return items
-	}
-	end := 0
-	for end < len(items) && items[end].Role == llm.RoleSystem {
-		end++
-	}
-	inserted := make([]llm.Item, 0, len(items)+1)
-	inserted = append(inserted, items[:end]...)
-	inserted = append(inserted, llm.Item{Kind: "text", Role: llm.RoleSystem, Text: block})
-	inserted = append(inserted, items[end:]...)
-	return inserted
-}
-
-// directiveBlockTokens estimates the directive ledger's weight so the
-// assembly limit pays for it before history is trimmed, the same way the
-// per-request tail is paid for.
-func (r *Runner) directiveBlockTokens() int {
-	r.promptMu.Lock()
-	block := r.directiveBlock
-	r.promptMu.Unlock()
-	if block == "" {
-		return 0
-	}
-	item := llm.Item{Kind: "text", Role: llm.RoleSystem, Text: block}
-	return llm.EstimateTokenBreakdownFor([]llm.Item{item}, nil, false).Total()
 }
 
 // setGoalTail sets the active-goal block riding every request while a goal

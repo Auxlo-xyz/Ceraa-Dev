@@ -174,7 +174,7 @@ func scanTurnDirectives(sess *sessionstore.Session) (added, superseded int) {
 	return added, superseded
 }
 
-// directiveBlock renders the active ledger for the stable prefix. The block
+// directiveBlock renders the active ledger for the per-request tail. The block
 // is framed as historical context, each entry carries its timestamp, and the
 // user's newest message, an explicit override, or a new task takes precedence
 // over it; superseded entries no longer ride the request. When the active
