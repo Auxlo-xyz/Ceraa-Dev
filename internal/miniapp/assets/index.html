@@ -510,6 +510,25 @@
       border-radius: 999px;
       border: 1px solid rgba(18, 17, 16, 0.12);
       box-shadow: 0 12px 32px rgba(18, 17, 16, 0.08), 0 2px 6px rgba(18, 17, 16, 0.04);
+      transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.28s ease, visibility 0s;
+    }
+    /* While the editor overlay is open the docks fade down out of the way:
+       the mobile capsule wrapper sits at z-index 260 over the editor (220)
+       and covered the bottom code lines being edited. Visibility lags the
+       fade so the hidden dock leaves the hit and tab tree only after it ends. */
+    .capsule-dock.dock-hidden {
+      opacity: 0;
+      transform: translateY(18px);
+      pointer-events: none;
+      visibility: hidden;
+      transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.28s ease, visibility 0s 0.28s;
+    }
+    .mobile-capsule-wrapper.dock-hidden {
+      opacity: 0;
+      transform: translateY(28px);
+      pointer-events: none;
+      visibility: hidden;
+      transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.28s ease, visibility 0s 0.28s;
     }
     .capsule-nav-item {
       width: 46px;
@@ -718,6 +737,7 @@
     /* Fixed Bottom Floating Capsule Dock for Mobile & Tablet (<768px) */
     .mobile-capsule-wrapper {
       display: none;
+      transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.28s ease, visibility 0s;
     }
     @media (max-width: 768px) {
       .mobile-capsule-wrapper {
@@ -964,7 +984,11 @@
 
     /* Clean Hairline Rows */
     /* Code editor (file browser) */
-    .editor-overlay { position: fixed; inset: 0; z-index: 220; background: var(--ground); display: flex; flex-direction: column; }
+    /* A fixed inset-0 overlay escapes body's --tg-top padding, so Telegram's
+       floating Close/menu controls sat over the Files/Save head row (and the
+       first code lines) and swallowed their taps. Pad the overlay by that
+       same inset; its background still paints the padding area. */
+    .editor-overlay { position: fixed; inset: 0; z-index: 220; background: var(--ground); display: flex; flex-direction: column; padding-top: var(--tg-top, 0px); }
     html.dark .editor-overlay { background: #101013; }
     .editor-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--rule); flex: 0 0 auto; min-width: 0; }
     .editor-back { flex: 0 0 auto; border: 1px solid var(--rule); background: var(--well); color: var(--ink); border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
@@ -2482,35 +2506,6 @@
     // The level names alone do not say whether a change is worth the tokens, and
     // that is the entire decision. Provider support varies, so the note says what
     // the level means rather than what a given endpoint will accept with it.
-    // Says where the number above came from, because the configured limit and the
-    // limit in force are different values and only one is what the agent will use.
-    // A configured zero is the normal case, not a broken one: config leaves it
-    // unset so the runner asks the model catalog, and printing that raw as "0k
-    // tok" stated the window was zero when it is not.
-    //
-    // Branching on the source rather than on whether the base is zero matters:
-    // with a provider profile active the base is zero while the profile states a
-    // limit outright, and calling that "automatic" would describe a decision
-    // somebody actually made as though nobody had.
-    function contextLimitNote(p) {
-      switch (p.contextLimitSource) {
-        case "profile":
-          return p.contextLimit > 0
-            ? "Ceiling before compaction"
-            : "Set by the active provider profile";
-        case "catalog":
-          return p.contextLimitAdvertised > 0
-            ? "Lowered to the model's real window"
-            : "From the model catalog";
-        default:
-          // The floor governs, but the model may take more. Naming the
-          // advertised window is what tells the user there is room to raise it.
-          return p.contextLimitAdvertised > 0
-            ? "Default floor · model advertises " + Math.round(p.contextLimitAdvertised / 1000) + "k"
-            : "Fallback floor · catalog silent";
-      }
-    }
-
     function reasoningHint(level) {
       switch (String(level).toLowerCase()) {
         case "off": return "No reasoning. Cheapest and fastest.";
@@ -4441,7 +4436,7 @@ contextLimit: p.context_limit || 0,
 
             <div className="masthead-controls">
               {/* Desktop Floating Capsule Icon Dock */}
-              <nav className="capsule-dock desktop-tabs" role="tablist" aria-label="Ceraa boards" data-beam="navbeam" data-active="">
+              <nav className={`capsule-dock desktop-tabs${editorPath ? " dock-hidden" : ""}`} role="tablist" aria-label="Ceraa boards" aria-hidden={editorPath ? true : undefined} data-beam="navbeam" data-active="">
                 {boardTabs(22).map((item) => (
                   <button
                     key={item.id}
@@ -4495,7 +4490,7 @@ contextLimit: p.context_limit || 0,
           </header>
 
           {/* Floating Capsule Icon Navbar for Mobile (<768px) */}
-          <div className="mobile-capsule-wrapper">
+          <div className={`mobile-capsule-wrapper${editorPath ? " dock-hidden" : ""}`} aria-hidden={editorPath ? true : undefined}>
             <nav className="capsule-dock" aria-label="Mobile board navigation" data-beam="navbeam" data-active="">
               {boardTabs(24).map((item) => (
                 <button
@@ -4641,18 +4636,11 @@ contextLimit: p.context_limit || 0,
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    padding: "16px 0",
                     gap: 16
                   }}
                 >
-                  <div>
-                    <div className="t-mono">ACTIVE EFFORT DETENT</div>
-                    <div className="t-display" style={{ marginTop: 4, textTransform: "uppercase" }}>
-                      {runParams.reasoningEffort || "default"}
-                    </div>
-                    <div className="t-body" style={{ marginTop: 4 }}>
-                      Step dial: off · minimal · low · medium · high · xhigh · max
-                    </div>
+                  <div className="t-display" style={{ textTransform: "uppercase" }}>
+                    {runParams.reasoningEffort || "default"}
                   </div>
 
                   <div
@@ -4681,19 +4669,23 @@ contextLimit: p.context_limit || 0,
                   </div>
                 </div>
 
-                <div className="telem-grid">
-                  <div className="telem-cell">
-                    <div className="t-mono">CONTEXT LIMIT</div>
-                    <div className="t-sec tnum" style={{ marginTop: 4 }}>
-                      <AnimatedNumber
-                        value={(runParams.contextLimitEffective || runParams.contextLimit) / 1000}
-                        suffix="k tok"
-                      />
-                    </div>
-                    <div className="t-body">{contextLimitNote(runParams)}</div>
-                    <div className="t-body">Max output <AnimatedNumber value={runParams.maxOutputTokens} locale /></div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    justifyContent: "space-between",
+                    gap: 16,
+                    marginTop: 12
+                  }}
+                >
+                  <div className="t-mono">CONTEXT LIMIT</div>
+                  <div className="t-row tnum">
+                    <AnimatedNumber
+                      value={(runParams.contextLimitEffective || runParams.contextLimit) / 1000}
+                      suffix="k tok"
+                    />
                   </div>
-                  </div>
+                </div>
                 </div>
               </section>
 
