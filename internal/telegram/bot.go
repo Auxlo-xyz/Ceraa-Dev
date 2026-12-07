@@ -929,8 +929,8 @@ func Run() error {
 	modelrefresh.Start(shutdown)
 
 	// Initialize encrypted secret store
-	keyFile := filepath.Join(paths.DataDir(), "secret.key")
-	secretFile := filepath.Join(paths.DataDir(), "secrets.json")
+	keyFile := paths.SecretKeyPath()
+	secretFile := filepath.Join(paths.SessionDir(), "secrets.json")
 	if err := secret.Init(keyFile, secretFile); err != nil {
 		return fmt.Errorf("secret store: %w", err)
 	}

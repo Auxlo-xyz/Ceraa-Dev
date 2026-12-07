@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"ceraa/internal/atomicfile"
+	"ceraa/internal/paths"
 	"gopkg.in/yaml.v3"
 )
 
-// DefaultNotesDir is where operational Markdown notes live across runs: one
-// file per project or topic holding settled decisions, invariants, and facts.
+// DefaultNotesDir is the legacy notes location from before notes derived
+// from the data dir. It is used only when it exists and the modern
+// location does not, so existing installs keep their notes.
 const DefaultNotesDir = "/workspace/ceraa/notes"
 
 // NotesDir returns the directory operational notes are read from and persisted
@@ -21,7 +23,14 @@ func NotesDir() string {
 	if dir := strings.TrimSpace(os.Getenv("CERAA_NOTES_DIR")); dir != "" {
 		return dir
 	}
-	return DefaultNotesDir
+	modern := filepath.Join(paths.DataDir(), "notes")
+	if _, err := os.Stat(modern); err == nil {
+		return modern
+	}
+	if _, err := os.Stat(DefaultNotesDir); err == nil {
+		return DefaultNotesDir
+	}
+	return modern
 }
 
 // NoteWorkDir normalizes a workspace path into its concise project directory

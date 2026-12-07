@@ -435,7 +435,7 @@ var configInitCmd = &cobra.Command{
 		// as one, so the install pointed its workspace at a directory that does not
 		// exist. Omitting the key leaves the resolved default in place, which is
 		// what a fresh install wants anyway.
-		sample := `{
+		sample := fmt.Sprintf(`{
   "llm": {
     "url": "",
     "model": "",
@@ -445,9 +445,9 @@ var configInitCmd = &cobra.Command{
     "bot_token": "",
     "allowed_user_id": 0
   },
-  "session_file": "sessions"
+  "session_file": %q
 }
-`
+`, paths.SessionDir())
 		dir := paths.DataDir()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err

@@ -23,6 +23,8 @@ const AppName = "Ceraa"
 const DirName = "ceraa"
 
 // DataDir returns the directory holding config, secrets, sessions, and logs.
+// CERAA_HOME, when set, is the data directory itself (the final directory),
+// not a home root to join .config/ceraa onto.
 func DataDir() string {
 	if override := os.Getenv("CERAA_HOME"); override != "" {
 		return override
@@ -45,12 +47,24 @@ func SessionDir() string {
 	return filepath.Join(DataDir(), "sessions")
 }
 
-// SocketName is the daemon's local socket file under the data dir.
+// SecretKeyPath is the encryption key beside the database it protects,
+// inside the one session root.
+func SecretKeyPath() string {
+	return filepath.Join(SessionDir(), "secret.key")
+}
+
+// SnapshotDir is where file-edit undo snapshots live: ephemeral-adjacent
+// state under the session root's .state prefix.
+func SnapshotDir(sessionDir string) string {
+	return filepath.Join(sessionDir, ".state", "snapshots")
+}
+
+// SocketName is the daemon's local socket file name under the session dir.
 const SocketName = "session.sock"
 
-// SocketPath returns the daemon's session socket, the channel a process that
-// cannot open the flocked database uses to reach the running daemon.
-func SocketPath() string { return filepath.Join(DataDir(), SocketName) }
+// SocketPath returns the daemon's session socket, beside the database it
+// serves, so the socket and the store share one root.
+func SocketPath() string { return filepath.Join(SessionDir(), SocketName) }
 
 // DefaultWorkspaceRoot returns the fallback workspace root, derived from the
 // installed binary's parent directory when it is unambiguous.

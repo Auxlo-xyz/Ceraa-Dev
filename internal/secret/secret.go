@@ -5,6 +5,7 @@ package secret
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -75,7 +76,7 @@ func Init(keyFile, secretFile string) error {
 	// compaction goroutines) is gone. A store pointed anywhere else — the
 	// tests — keeps its own database, which keeps one test's secrets out of
 	// another's.
-	shared := filepath.Dir(secretFile) == paths.DataDir()
+	shared := filepath.Dir(secretFile) == paths.SessionDir()
 	var db *faze.DB
 	if shared {
 		db, err = sessiondb.DB()
@@ -139,7 +140,7 @@ var (
 // the gap for surfaces that never reach one.
 func Ensure() error {
 	initOnce.Do(func() {
-		initErr = Init(filepath.Join(paths.DataDir(), "secret.key"), filepath.Join(paths.DataDir(), "secrets.json"))
+		initErr = Init(paths.SecretKeyPath(), filepath.Join(paths.SessionDir(), "secrets.json"))
 	})
 	return initErr
 }
@@ -163,7 +164,49 @@ func fazeDir(secretFile string) string {
 	return filepath.Join(filepath.Dir(secretFile), "faze-secrets")
 }
 
+// migrateLegacyKey copies the pre-unification key at <data dir>/secret.key
+// beside the database it protects, verifying the copy byte for byte
+// before removing the legacy file. A failed copy aborts init instead of
+// minting a fresh key that would orphan every stored secret.
+func migrateLegacyKey(dest string) error {
+	legacy := filepath.Join(paths.DataDir(), "secret.key")
+	if legacy == dest {
+		return nil
+	}
+	if _, err := os.Stat(dest); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	data, err := os.ReadFile(legacy)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if len(data) < 32 {
+		return fmt.Errorf("secret store: legacy key %s is %d bytes, want at least 32", legacy, len(data))
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(dest, data, 0o600); err != nil {
+		return err
+	}
+	back, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(back, data) {
+		return fmt.Errorf("secret store: copied key verification failed: %v", err)
+	}
+	return os.Remove(legacy)
+}
+
 func loadOrCreateKey(path string) ([]byte, error) {
+	if path == paths.SecretKeyPath() {
+		if err := migrateLegacyKey(path); err != nil {
+			return nil, err
+		}
+	}
 	// Try loading existing key
 	if data, err := os.ReadFile(path); err == nil {
 		if len(data) >= 32 {

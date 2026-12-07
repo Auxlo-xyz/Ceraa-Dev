@@ -13,6 +13,9 @@ func TestLookupRoundTrip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dataDir := filepath.Join(home, ".config", "ceraa")
+	t.Setenv("CERAA_HOME", dataDir)
+	t.Setenv("CERAA_SESSION_FILE", filepath.Join(dataDir, "sessions"))
+	t.Setenv("CERAA_FAZE_DIR", "")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
