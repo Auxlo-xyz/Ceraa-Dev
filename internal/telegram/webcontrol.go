@@ -804,7 +804,10 @@ func webStats() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids, err := store.ListTopLevel()
+	// Stats enumerate every session, children included: the board splits
+	// main from subagent on each summary's kind and totals tokens across
+	// both. Picker lists use ListTopLevel instead.
+	ids, err := store.List()
 	if err != nil {
 		return nil, err
 	}
