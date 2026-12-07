@@ -346,7 +346,9 @@ func memorySessionIDs(dir string) []string {
 			}
 			for _, suffix := range []string{memorySuffix, legacyMemorySuffix} {
 				if strings.HasSuffix(name, suffix) {
-					seen[strings.TrimSuffix(name, suffix)] = struct{}{}
+					if id := strings.TrimSuffix(name, suffix); !sessionstore.IsSubagentID(id) {
+						seen[id] = struct{}{}
+					}
 				}
 			}
 		}

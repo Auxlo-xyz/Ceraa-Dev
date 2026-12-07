@@ -571,7 +571,7 @@ func handleSessions(token string, chatID int64) {
 		send(token, chatID, "Failed to open sessions: "+err.Error())
 		return
 	}
-	ids, err := store.List()
+	ids, err := store.ListTopLevel()
 	if err != nil {
 		send(token, chatID, "Failed to list sessions: "+err.Error())
 		return

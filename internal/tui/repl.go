@@ -458,7 +458,7 @@ func (l *Loop) sessions() {
 		l.render.line(l.pal.Dim("  no session store yet"))
 		return
 	}
-	ids, err := store.List()
+	ids, err := store.ListTopLevel()
 	if err != nil {
 		l.render.line(l.pal.Dim("  could not read sessions: " + ShortErrorText(err.Error())))
 		return

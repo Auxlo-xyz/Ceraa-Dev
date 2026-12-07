@@ -944,6 +944,58 @@ func (s *Store) List() ([]string, error) {
 	return s.st.List()
 }
 
+// IsSubagentID reports whether id has the child-session shape the
+// subagent factory mints (<parent>-sub-<kind>-<counter>), the single
+// mint site being internal/subagent. Forks keep the -fork- shape and
+// stay top-level: they are copies a user picks from the same lists.
+func IsSubagentID(id string) bool {
+	i := strings.LastIndex(id, "-sub-")
+	if i < 0 {
+		return false
+	}
+	kind, counter, ok := strings.Cut(id[i+len("-sub-"):], "-")
+	if !ok {
+		return false
+	}
+	switch kind {
+	case "explore", "general", "review":
+	default:
+		return false
+	}
+	if counter == "" {
+		return false
+	}
+	for _, r := range counter {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSubagent reports whether the session is a subagent child rather
+// than a top-level session a user picks, counts, or matches against.
+func (sess *Session) IsSubagent() bool {
+	return sess.Kind != "" || IsSubagentID(sess.ID)
+}
+
+// ListTopLevel returns only top-level sessions. Subagent children stay
+// loadable by id (the factory resumes them directly) but are not
+// separate sessions for lists, counts, or memory matching.
+func (s *Store) ListTopLevel() ([]string, error) {
+	ids, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !IsSubagentID(id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 // Fork creates a new session copying the parent's messages up to and including
 // the message at the given index. Operations are not copied.
 func (s *Store) Fork(parentID string, messageIndex int) (*Session, error) {
