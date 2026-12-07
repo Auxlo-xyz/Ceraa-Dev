@@ -823,3 +823,25 @@ func TestActivityGitRootsPrefersTheRootRepo(t *testing.T) {
 		t.Fatalf("roots = %v, want just the root", got)
 	}
 }
+
+// Porcelain records are parsed by key: flags and the branch short name come
+// through, a locked record keeps its reason out of the flags, and a record
+// without a path is dropped rather than guessed.
+func TestParseGitWorktrees(t *testing.T) {
+	out := "worktree /w/main\nHEAD abc123\nbranch refs/heads/main\n\n" +
+		"worktree /w/detached\nHEAD def456\ndetached\n\n" +
+		"worktree /w/gone\nHEAD 000\nprunable gitdir file points to non-existent location\nlocked maintenance\n"
+	got := parseGitWorktrees(out)
+	if len(got) != 3 {
+		t.Fatalf("entries = %d, want 3: %+v", len(got), got)
+	}
+	if got[0].Path != "/w/main" || got[0].Branch != "main" || got[0].Head != "abc123" {
+		t.Errorf("main = %+v", got[0])
+	}
+	if !got[1].Detached || got[1].Branch != "" {
+		t.Errorf("detached = %+v", got[1])
+	}
+	if !got[2].Prunable || !got[2].Locked {
+		t.Errorf("gone = %+v", got[2])
+	}
+}

@@ -106,6 +106,28 @@ type SnapshotEntry struct {
 	Time  string `json:"time"`
 }
 
+// WorktreeEntry is one git worktree of the mounted project. Branch is the
+// short name when the worktree is on a branch; Detached, Bare, Prunable and
+// Locked mirror git's own porcelain flags so the page can show why a path
+// cannot be used instead of silently omitting it.
+type WorktreeEntry struct {
+	Path     string `json:"path"`
+	Head     string `json:"head,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Detached bool   `json:"detached,omitempty"`
+	Bare     bool   `json:"bare,omitempty"`
+	Prunable bool   `json:"prunable,omitempty"`
+	Locked   bool   `json:"locked,omitempty"`
+}
+
+// WorktreeList is the worktree answer: Git false when the mounted root is
+// not a repository, so an empty state is distinguishable from a failure.
+type WorktreeList struct {
+	Git       bool            `json:"git"`
+	Root      string          `json:"root"`
+	Worktrees []WorktreeEntry `json:"worktrees"`
+}
+
 // TodoEntry is one session todo. Done means completed; anything else is open,
 // because the store's statuses beyond completed are degrees of open.
 type TodoEntry struct {
@@ -774,6 +796,46 @@ func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		entries = []SnapshotEntry{}
 	}
 	writeJSON(w, map[string]any{"snapshots": entries})
+}
+
+func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.RevertSnapshot == nil {
+		http.Error(w, "snapshot revert is not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(body.Path) == "" {
+		http.Error(w, "no path named", http.StatusBadRequest)
+		return
+	}
+	entry, err := s.cfg.RevertSnapshot(body.Path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"reverted": entry})
+}
+
+func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Worktrees == nil {
+		http.Error(w, "worktrees are not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	list, err := s.cfg.Worktrees()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if list.Worktrees == nil {
+		list.Worktrees = []WorktreeEntry{}
+	}
+	writeJSON(w, map[string]any{"worktrees": list})
 }
 
 func (s *Server) handleTodos(w http.ResponseWriter, r *http.Request) {

@@ -82,6 +82,8 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.Suggest = webSuggest
 	cfg.Status = webStatus(tunnelAddr)
 	cfg.Snapshots = webSnapshots
+	cfg.RevertSnapshot = webRevertSnapshot
+	cfg.Worktrees = webWorktrees
 	cfg.Todos = webTodos
 	cfg.SetTodo = webSetTodo
 	cfg.RenameSession = webRenameSession
@@ -1224,6 +1226,113 @@ func webSnapshots() ([]miniapp.SnapshotEntry, error) {
 		})
 	}
 	return out, nil
+}
+
+// webRevertSnapshot restores the newest capture for one file, the page's
+// equivalent of the chat's /revert: a relative path resolves against the
+// project mounted on this surface, and an absolute one (the form the
+// snapshot list shows) is used as is.
+func webRevertSnapshot(path string) (miniapp.SnapshotEntry, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return miniapp.SnapshotEntry{}, fmt.Errorf("no path named")
+	}
+	if !filepath.IsAbs(path) {
+		for _, part := range strings.Split(strings.ReplaceAll(path, "\\", "/"), "/") {
+			if part == ".." {
+				return miniapp.SnapshotEntry{}, fmt.Errorf("path escapes the project root")
+			}
+		}
+		path = filepath.Join(webProjectRoot(), path)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return miniapp.SnapshotEntry{}, err
+	}
+	store, err := snapshot.New(filepath.Join(cfg.SessionFile, ".snapshots"))
+	if err != nil {
+		return miniapp.SnapshotEntry{}, err
+	}
+	// RevertLatest writes only the content captured for that exact path, so
+	// the path input selects a snapshot; it cannot write arbitrary content.
+	entry, err := store.RevertLatest(path)
+	if err != nil {
+		return miniapp.SnapshotEntry{}, err
+	}
+	return miniapp.SnapshotEntry{
+		ID:    entry.Hash,
+		Label: entry.Path,
+		Time:  entry.Timestamp.UTC().Format(time.RFC3339),
+	}, nil
+}
+
+// webProjectRoot is the project mounted on the Mini App surface, falling
+// back to the workspace root when none is selected.
+func webProjectRoot() string {
+	defaultState.mu.RLock()
+	root := defaultState.SessionProjects[miniapp.WebSessionID]
+	defaultState.mu.RUnlock()
+	if root == "" {
+		return configuredWorkspaceRoot()
+	}
+	return root
+}
+
+// webWorktrees lists the mounted project's git worktrees, the page's
+// equivalent of the chat's worktree menu. git runs with -C so the answer is
+// about the mounted root, not the daemon's cwd; a root that is not a
+// repository answers Git false instead of an error, and a root that is
+// itself a worktree (a .git file) is read like any other checkout.
+func webWorktrees() (miniapp.WorktreeList, error) {
+	root := webProjectRoot()
+	out := miniapp.WorktreeList{Git: false, Root: root, Worktrees: []miniapp.WorktreeEntry{}}
+	if !isGitRepo(root) {
+		return out, nil
+	}
+	cmd := exec.Command("git", "-C", root, "worktree", "list", "--porcelain")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return out, fmt.Errorf("git worktree list failed in %s: %s", root, strings.TrimSpace(stderr.String()))
+	}
+	out.Git = true
+	out.Worktrees = parseGitWorktrees(stdout.String())
+	return out, nil
+}
+
+// parseGitWorktrees folds `git worktree list --porcelain` records: each
+// record starts with "worktree <path>" and carries "HEAD <sha>", optionally
+// "branch <ref>", and bare/detached/prunable/locked flags. Unknown keys are
+// skipped, never guessed into a field; a record without a path is dropped.
+func parseGitWorktrees(out string) []miniapp.WorktreeEntry {
+	entries := []miniapp.WorktreeEntry{}
+	for _, record := range strings.Split(strings.TrimSpace(out), "\n\n") {
+		var entry miniapp.WorktreeEntry
+		for _, line := range strings.Split(record, "\n") {
+			key, value, _ := strings.Cut(line, " ")
+			switch key {
+			case "worktree":
+				entry.Path = value
+			case "HEAD":
+				entry.Head = value
+			case "branch":
+				entry.Branch = strings.TrimPrefix(value, "refs/heads/")
+			case "detached":
+				entry.Detached = true
+			case "bare":
+				entry.Bare = true
+			case "prunable":
+				entry.Prunable = true
+			case "locked":
+				entry.Locked = true
+			}
+		}
+		if entry.Path != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
 }
 
 func webTodos(sessionID string) ([]miniapp.TodoEntry, error) {

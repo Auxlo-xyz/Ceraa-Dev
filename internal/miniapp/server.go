@@ -220,9 +220,18 @@ type Config struct {
 	// returns the code to insert. The model call lives with the wiring, so
 	// the page server never reaches a provider. Nil answers 503 like the
 	// other injected concerns.
-	Suggest       func(path, before, after string) (string, error)
-	Status        func() (map[string]any, error)
-	Snapshots     func() ([]SnapshotEntry, error)
+	Suggest   func(path, before, after string) (string, error)
+	Status    func() (map[string]any, error)
+	Snapshots func() ([]SnapshotEntry, error)
+	// RevertSnapshot restores the newest capture for one file, the page's
+	// equivalent of the chat's /revert. The wiring owns the snapshot store
+	// and the project root a relative path resolves against.
+	RevertSnapshot func(path string) (SnapshotEntry, error)
+	// Worktrees lists the git worktrees of the mounted project, the page's
+	// equivalent of the chat's worktree menu. The wiring runs git; a root
+	// that is not a repository answers Git false rather than an error, so
+	// the page shows an empty state instead of a failure.
+	Worktrees     func() (WorktreeList, error)
 	Todos         func(sessionID string) ([]TodoEntry, error)
 	SetTodo       func(sessionID, content, status string) error
 	RenameSession func(id, title string) error
@@ -345,6 +354,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/files/suggest", s.handleFileSuggest)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
+	mux.HandleFunc("POST /api/snapshots/revert", s.handleRevertSnapshot)
+	mux.HandleFunc("GET /api/worktrees", s.handleWorktrees)
 	mux.HandleFunc("GET /api/todos", s.handleTodos)
 	mux.HandleFunc("POST /api/todos", s.handleSetTodo)
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
