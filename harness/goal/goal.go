@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
 )
 
@@ -135,7 +136,7 @@ type Store struct {
 
 func New(dir string) (*Store, error) {
 	if strings.TrimSpace(dir) == "" {
-		dir = "sessions"
+		dir = paths.SessionDir()
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
