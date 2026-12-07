@@ -72,6 +72,7 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	}
 
 	if len(matches) == 0 && len(noteMatches) == 0 {
+		m.persistSeen()
 		return ""
 	}
 
@@ -105,6 +106,7 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	}
 
 	if len(keptNotes) == 0 && len(keptMemories) == 0 {
+		m.persistSeen()
 		return ""
 	}
 
@@ -132,13 +134,7 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 			m.dirty = true
 		}
 	}
-	for key, last := range m.seen {
-		if m.turn-last >= 2*memoryCooldownTurns {
-			delete(m.seen, key)
-			m.dirty = true
-		}
-	}
-	m.saveSeen()
+	m.persistSeen()
 
 	// The block's top memory is what a bare recall call opens, so the model
 	// never re-types the session id or entry number from this text. A memory
@@ -265,6 +261,20 @@ func (m *memoryMatcher) loadSeen() {
 
 // saveSeen mirrors the keys still cooling down. Best effort: losing it costs
 // at most one repeated block.
+// persistSeen mirrors the cooldown countdown on every turn, shown block
+// or not. Persisting only on shown blocks froze the remaining count at
+// its last shown value across restarts, so suppression could outlive
+// the turns that should have aged it out.
+func (m *memoryMatcher) persistSeen() {
+	for key, last := range m.seen {
+		if m.turn-last >= 2*memoryCooldownTurns {
+			delete(m.seen, key)
+		}
+	}
+	m.dirty = true
+	m.saveSeen()
+}
+
 func (m *memoryMatcher) saveSeen() {
 	if m.statePath == "" || !m.dirty {
 		return
