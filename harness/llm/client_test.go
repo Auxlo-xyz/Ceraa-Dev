@@ -98,7 +98,7 @@ func TestExplicitModeLeavesTheEnvelopeAlone(t *testing.T) {
 	}
 }
 
-func TestTheDefaultTTLIsNotSent(t *testing.T) {
+func TestTheDefaultTTLIsAnHourAndIsSent(t *testing.T) {
 	system, seam := strings.Repeat("stable token ", 800), 0
 	seam = len(system) + 2
 	system += "\n\n<current-date>\nToday is 2026-09-27.\n</current-date>"
@@ -109,8 +109,8 @@ func TestTheDefaultTTLIsNotSent(t *testing.T) {
 	if control["type"] != "ephemeral" {
 		t.Fatalf("cache control = %#v", control)
 	}
-	if _, present := control["ttl"]; present {
-		t.Errorf("the 5m default should not send an explicit ttl: %#v", control)
+	if control["ttl"] != string(CacheTTL1h) {
+		t.Errorf("the 1h default should be sent explicitly: %#v", control)
 	}
 }
 
@@ -1043,7 +1043,7 @@ func TestPromptCacheModePromotesOpenRouterClaude(t *testing.T) {
 	}
 }
 
-func TestResolvedCacheTTLCapabilityTable(t *testing.T) {
+func TestResolvedCacheTTLDefault(t *testing.T) {
 	cases := []struct {
 		name string
 		cfg  ProviderConfig
@@ -1052,15 +1052,15 @@ func TestResolvedCacheTTLCapabilityTable(t *testing.T) {
 		{"anthropic native", ProviderConfig{AnthropicNative: true}, CacheTTL1h},
 		{"anthropic proper", ProviderConfig{BaseURL: "https://api.anthropic.com"}, CacheTTL1h},
 		{"openrouter claude", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "anthropic/claude-sonnet-4"}, CacheTTL1h},
-		{"openrouter non-claude", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-5"}, CacheTTL5m},
+		{"openrouter non-claude", ProviderConfig{BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-5"}, CacheTTL1h},
 		{"gemini native", ProviderConfig{GeminiNative: true}, CacheTTL1h},
-		{"openai proper", ProviderConfig{BaseURL: "https://api.openai.com/v1"}, CacheTTL5m},
-		{"codex endpoint", ProviderConfig{BaseURL: "https://chatgpt.com/backend-api/codex"}, CacheTTL5m},
-		{"minimax compat layer", ProviderConfig{BaseURL: "https://minimax.io/anthropic"}, CacheTTL5m},
-		{"nothing configured", ProviderConfig{}, CacheTTL5m},
+		{"openai proper", ProviderConfig{BaseURL: "https://api.openai.com/v1"}, CacheTTL1h},
+		{"codex endpoint", ProviderConfig{BaseURL: "https://chatgpt.com/backend-api/codex"}, CacheTTL1h},
+		{"minimax compat layer", ProviderConfig{BaseURL: "https://minimax.io/anthropic"}, CacheTTL1h},
+		{"nothing configured", ProviderConfig{}, CacheTTL1h},
 		{"explicit ttl passes through on openai", ProviderConfig{BaseURL: "https://api.openai.com/v1", PromptCacheTTL: "1h"}, CacheTTL1h},
 		{"explicit 5m passes through on proper", ProviderConfig{BaseURL: "https://api.anthropic.com", PromptCacheTTL: "5m"}, CacheTTL5m},
-		{"invalid ttl falls to the table default", ProviderConfig{BaseURL: "https://api.openai.com/v1", PromptCacheTTL: "2h"}, CacheTTL5m},
+		{"invalid ttl falls to the default", ProviderConfig{BaseURL: "https://api.openai.com/v1", PromptCacheTTL: "2h"}, CacheTTL1h},
 	}
 	for _, tc := range cases {
 		if got := resolvedCacheTTL(tc.cfg); got != tc.want {
@@ -1080,14 +1080,14 @@ func TestApplyCacheBreakpointsDefaultTTLFollowsTheTable(t *testing.T) {
 	msgs2 := []map[string]any{{"role": "system", "content": system}}
 	applyCacheBreakpoints(msgs2, ProviderConfig{PromptCacheMode: "explicit"}, len(system), 0)
 	control := firstCacheControl(t, msgs2)
-	if _, has := control["ttl"]; has {
-		t.Fatalf("default ttl on an unverified endpoint = %#v, want the 5m floor (no ttl field)", control)
+	if control["ttl"] != string(CacheTTL1h) {
+		t.Fatalf("default ttl on a plain completions endpoint = %#v, want 1h", control)
 	}
 }
 
 func TestPromptCacheTTLForFollowsTheTable(t *testing.T) {
-	if got := PromptCacheTTLFor(ProviderConfig{}); got != 5*time.Minute {
-		t.Fatalf("unverified endpoint keepalive = %v, want 5m", got)
+	if got := PromptCacheTTLFor(ProviderConfig{}); got != time.Hour {
+		t.Fatalf("default keepalive = %v, want 1h", got)
 	}
 	if got := PromptCacheTTLFor(ProviderConfig{AnthropicNative: true}); got != time.Hour {
 		t.Fatalf("native keepalive = %v, want 1h", got)
