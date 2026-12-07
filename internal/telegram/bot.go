@@ -1454,7 +1454,7 @@ func Run() error {
 				handleContextCommand(token, u.Message.Chat.ID)
 			case "/stop", "/cancel":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleAbort(token, u.Message.Chat.ID)
+				handleAbort(token, u.Message.Chat.ID, u.Message.MessageID)
 			case "/restart":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleRestart(token, u.Message.Chat.ID)
