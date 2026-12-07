@@ -22,7 +22,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "memeval:", err)
 		os.Exit(1)
 	}
-	ids, err := store.List()
+	ids, err := store.ListTopLevel()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "memeval:", err)
 		os.Exit(1)
