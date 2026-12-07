@@ -3038,11 +3038,13 @@
       // The activity board splits main chats from subagent sessions on the
       // kind the store records, and totals tokens per priced model from the
       // runs, so both cards read against one scale.
+      const isSubagentSummary = (s) =>
+        !!s.kind || /-sub-(explore|general|review)-\d+$/.test(s.id || "");
       const activitySplit = useMemo(() => {
         let main = 0, sub = 0;
         sessions.forEach((s) => {
           const n = (s.inputTok || 0) + (s.outputTok || 0) + (s.cacheReadTok || 0) + (s.cacheWriteTok || 0);
-          if (s.kind) sub += n; else main += n;
+          if (isSubagentSummary(s)) sub += n; else main += n;
         });
         return { main, sub, total: main + sub };
       }, [sessions]);
@@ -3056,15 +3058,23 @@
         const kids = new Map();
         const roots = [];
         sessions.forEach((s) => {
-          if (s.parentId && byId.has(s.parentId)) {
-            if (!kids.has(s.parentId)) kids.set(s.parentId, []);
-            kids.get(s.parentId).push(s);
+          if (isSubagentSummary(s)) {
+            // Orphans whose parent is gone keep their tokens in the
+            // kind split above but are not top-level sessions.
+            if (s.parentId && byId.has(s.parentId)) {
+              if (!kids.has(s.parentId)) kids.set(s.parentId, []);
+              kids.get(s.parentId).push(s);
+            }
           } else {
             roots.push(s);
           }
         });
         return roots.map((s) => ({ ...s, subagents: kids.get(s.id) || [] }));
       }, [sessions]);
+      const topSessionCount = useMemo(
+        () => sessions.filter((s) => !isSubagentSummary(s)).length,
+        [sessions]
+      );
 
       const activityModels = useMemo(() => {
         const totals = {};
@@ -4699,7 +4709,7 @@ contextLimit: p.context_limit || 0,
                 <div className="hero-band">
                   <div>
                     <div className="t-hero tnum">
-                      <AnimatedNumber value={totals.sessions ?? sessionTree.length} padStart={2} />
+                      <AnimatedNumber value={topSessionCount} padStart={2} />
                       <span className="hero-unit">SESSIONS</span>
                     </div>
                   </div>
@@ -4845,7 +4855,7 @@ contextLimit: p.context_limit || 0,
                               aria-label={`Delete ${sess.title}`}
                               title="Delete"
                               onClick={async () => {
-                                if (sessions.length <= 1) return;
+                                if (topSessionCount <= 1) return;
                                 try {
                                   await Api.call("/api/sessions/" + encodeURIComponent(sess.id), "DELETE");
                                   await refreshStats();
@@ -4874,7 +4884,7 @@ contextLimit: p.context_limit || 0,
                   })}
                 </div>
 
-                {sessions.length > 6 && (
+                {sessionTree.length > 6 && (
                   <div
                     style={{
                       display: "flex",
@@ -6257,7 +6267,7 @@ contextLimit: p.context_limit || 0,
                     </div>
                   </div>
                   <div>
-                    <div className="t-body">across {totals.sessions ?? sessionTree.length} session{(totals.sessions ?? sessionTree.length) === 1 ? "" : "s"}</div>
+                    <div className="t-body">across {topSessionCount} session{topSessionCount === 1 ? "" : "s"}</div>
                   </div>
                 </div>
                 <div style={{ padding: "0 16px 14px" }}>
