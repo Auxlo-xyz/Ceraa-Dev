@@ -90,6 +90,71 @@ func TestEnsureBotProfilePhotoUploadsOnce(t *testing.T) {
 	}
 }
 
+func TestEnsureBotNameSetsOncePerToken(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+
+	var calls atomic.Int32
+	var gotName string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if !strings.HasSuffix(r.URL.Path, "/setMyName") {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		var payload struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		gotName = payload.Name
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer server.Close()
+	previous := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = previous }()
+
+	if err := ensureBotName("TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if gotName != "Ceraa" {
+		t.Fatalf("name = %q, want Ceraa", gotName)
+	}
+	// Same token and name: no second call.
+	if err := ensureBotName("TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls = %d, want 1", got)
+	}
+	// A rotated token is a new bot identity and sets the name again.
+	if err := ensureBotName("OTHER"); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("calls after a token change = %d, want 2", got)
+	}
+}
+
+func TestEnsureBotNameFailureKeepsNoMarker(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"ok":false,"description":"NAME_INVALID"}`))
+	}))
+	defer server.Close()
+	previous := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = previous }()
+
+	if err := ensureBotName("TOKEN"); err == nil {
+		t.Fatal("a rejected name reported success")
+	}
+	if _, statErr := os.Stat(profileNameMarkerPath()); !os.IsNotExist(statErr) {
+		t.Fatalf("a rejected name left a marker: %v", statErr)
+	}
+}
+
 func TestEnsureBotProfilePhotoFailureKeepsNoMarker(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CERAA_HOME", home)
