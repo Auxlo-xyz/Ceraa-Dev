@@ -69,6 +69,12 @@ func controlFixture(t *testing.T) *Server {
 	cfg.Snapshots = func() ([]SnapshotEntry, error) {
 		return []SnapshotEntry{{ID: "h1", Label: "a.go", Time: "2026-01-01T00:00:00Z"}}, nil
 	}
+	cfg.RevertSnapshot = func(path string) (SnapshotEntry, error) {
+		return SnapshotEntry{ID: "h1", Label: path, Time: "2026-01-01T00:00:00Z"}, nil
+	}
+	cfg.Worktrees = func() (WorktreeList, error) {
+		return WorktreeList{Git: true, Root: "/w", Worktrees: []WorktreeEntry{{Path: "/w", Branch: "main", Head: "abc"}}}, nil
+	}
 	cfg.Todos = func(sessionID string) ([]TodoEntry, error) {
 		return []TodoEntry{{ID: "td-1", Text: "write tests", Done: true}}, nil
 	}
@@ -112,6 +118,7 @@ func TestControlReadsEverySurface(t *testing.T) {
 		"/api/catalog":   "catalog",
 		"/api/sessions":  "sessions",
 		"/api/snapshots": "snapshots",
+		"/api/worktrees": "worktrees",
 		"/api/todos":     "todos",
 	} {
 		code, body := getJSON(t, server, target)
@@ -146,6 +153,7 @@ func TestControlWritesRoundTrip(t *testing.T) {
 		{http.MethodDelete, "/api/sessions/abc", ``},
 		{http.MethodPost, "/api/todos", `{"session":"s","content":"t","status":"completed"}`},
 		{http.MethodPost, "/api/todos", `{"session":"s","content":"t","status":"bogus"}`},
+		{http.MethodPost, "/api/snapshots/revert", `{"path":"a.go"}`},
 		{http.MethodPost, "/api/projects", `{"root":"/w/a"}`},
 		{http.MethodPost, "/api/stop", `{"chat":42}`},
 	}
@@ -171,7 +179,7 @@ func TestControlWithoutWiringReportsItself(t *testing.T) {
 		"/api/meta", "/api/providers", "/api/runparams", "/api/tools",
 		"/api/schedules", "/api/stats", "/api/activity",
 		"/api/files", "/api/status", "/api/subscriptions", "/api/catalog",
-		"/api/snapshots", "/api/todos",
+		"/api/snapshots", "/api/todos", "/api/worktrees",
 	} {
 		rec := do(t, server.Handler(), http.MethodGet, target, initData)
 		if rec.Code != http.StatusServiceUnavailable {

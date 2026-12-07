@@ -3003,6 +3003,8 @@
 
       const [projectRoots, setProjectRoots] = useState([]);
       const [projectCurrent, setProjectCurrent] = useState("");
+      const [worktrees, setWorktrees] = useState([]);
+      const [worktreesGit, setWorktreesGit] = useState(false);
       const [newRootInput, setNewRootInput] = useState("");
       const [rootError, setRootError] = useState(null);
       const [addingRoot, setAddingRoot] = useState(false);
@@ -3028,6 +3030,7 @@
         setRootError(null);
         setAddingRoot(false);
         await refreshProjects();
+        await refreshWorktrees();
       };
 
       const [sessions, setSessions] = useState([]);
@@ -3393,6 +3396,16 @@ contextLimit: p.context_limit || 0,
         const entries = p.entries || [];
         setProjectRoots(entries.map((e) => (p.workspace || "") + "/" + e));
         setProjectCurrent(p.current || "");
+      }
+
+      // The worktree list is the page's copy of the chat's worktree menu:
+      // git's own porcelain answer for the mounted project, with Git false
+      // when the root is not a repository so an empty state is not an error.
+      async function refreshWorktrees() {
+        const body = await Api.call("/api/worktrees").catch(() => null);
+        const w = (body && body.worktrees) || {};
+        setWorktreesGit(!!w.git);
+        setWorktrees(w.worktrees || []);
       }
 
       function mapSessionStat(x, index) {
@@ -3773,7 +3786,7 @@ contextLimit: p.context_limit || 0,
         setApiError(null);
         const steps = [
           refreshMeta, refreshStatus, refreshProviders, refreshSubscriptions,
-          refreshRunParams, refreshSecrets, refreshProjects,
+          refreshRunParams, refreshSecrets, refreshProjects, refreshWorktrees,
           refreshStats, refreshSkills, refreshSchedules, refreshMcps,
           refreshSnapshots, loadChatSession
         ];
@@ -3808,6 +3821,7 @@ contextLimit: p.context_limit || 0,
           refreshSchedules().catch(() => {});
           refreshSecrets().catch(() => {});
           refreshProjects().catch(() => {});
+          refreshWorktrees().catch(() => {});
           refreshMcps().catch(() => {});
           refreshMeta().catch(() => {});
         }, 60000);
@@ -4966,6 +4980,20 @@ contextLimit: p.context_limit || 0,
                             </div>
                           </div>
                           <div className="h-right">
+                            <button
+                              type="button"
+                              className="action-link"
+                              onClick={async () => {
+                                try {
+                                  await Api.call("/api/snapshots/revert", "POST", { path: snap.label });
+                                  await refreshSnapshots();
+                                } catch (err) {
+                                  setApiError("Revert failed: " + (err.message || err));
+                                }
+                              }}
+                            >
+                              Revert
+                            </button>
                             <span className="t-mono tnum">{snap.time}</span>
                           </div>
                         </div>
@@ -5223,6 +5251,47 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
+                </div>
+                </div>
+
+                {/* Git worktrees of the mounted project: the page's copy of
+                    the chat's worktree menu, flagged the way git reports them. */}
+                <div className="sec-head">
+                  <h2 className="t-sec">Git Worktrees</h2>
+                  <button className="action-link" onClick={() => refreshWorktrees().catch(() => {})}>
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="card">
+                <div className="hairline-list">
+                  {worktrees.length === 0 ? (
+                    <div className="h-row">
+                      <span className="t-body">
+                        {worktreesGit ? "No worktrees reported." : "The mounted project is not a git repository."}
+                      </span>
+                    </div>
+                  ) : (
+                    worktrees.map((wt) => (
+                      <div key={wt.path} className="h-row stack-mobile">
+                        <div className="h-left">
+                          <span className={`dot ${wt.path === worktrees[0].path ? "" : "done"}`} />
+                          <div>
+                            <div className="t-mono" style={{ color: "var(--ink)", wordBreak: "break-all" }}>{wt.path}</div>
+                            <div className="t-body tnum">
+                              {wt.branch || (wt.detached ? "DETACHED" : "")}
+                              {wt.head ? " · " + wt.head.slice(0, 10) : ""}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="h-right">
+                          {wt.bare && <span className="t-mono">BARE</span>}
+                          {wt.prunable && <span className="t-mono">PRUNABLE</span>}
+                          {wt.locked && <span className="t-mono">LOCKED</span>}
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
                 </div>
 
