@@ -459,8 +459,8 @@ func TestWhiteModeGetsItsOwnAurora(t *testing.T) {
 // The context window is deliberately left unset in config so the runner asks the
 // model catalog, and the dashboard divided that unset value by a thousand and
 // printed "0k tok". Nothing was broken except the claim: the agent's real budget
-// was the resolved one. So the display must read the resolved value, and must say
-// where it came from rather than implying the configured zero is the window.
+// was the resolved one. So the display must read the resolved value rather than
+// implying the configured zero is the window.
 func TestTheContextWindowIsNotReadRawFromConfig(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
@@ -474,25 +474,59 @@ func TestTheContextWindowIsNotReadRawFromConfig(t *testing.T) {
 	if !strings.Contains(markup, "runParams.contextLimitEffective") {
 		t.Error("the context window is not read from the resolved limit the runner actually applies")
 	}
-	if !strings.Contains(markup, "function contextLimitNote(") {
-		t.Fatal("the context window has no provenance note, so a resolved value is indistinguishable from a configured one")
-	}
-	// The note switches on the source rather than on whether the base is zero,
-	// because with a profile active the base is zero while the profile states a
-	// limit outright. So all three sources have to be named, and none of them may
-	// claim to be automatic: a profile limit is a decision somebody made.
-	for _, source := range []string{`case "profile":`, `case "catalog":`, "default:"} {
-		if !strings.Contains(markup, source) {
-			t.Errorf("the context note has no %s branch, so a limit from that source is unexplained", source)
-		}
-	}
-	if strings.Contains(markup, `case "profile": return "Auto`) {
-		t.Error("the profile branch calls a stated limit automatic; a profile states its window deliberately")
+	// The reasoning dial card carries no provenance note under the value: the
+	// resolved number alone stands there, so the helper that worded it is gone
+	// rather than left defined-but-unused.
+	if strings.Contains(markup, "contextLimitNote") {
+		t.Error("the dead context-limit note helper is back; nothing calls it")
 	}
 	// The configured value stays reported, because it is the row the operator
 	// edits. Losing it would make the limit read-only while looking editable.
 	if !strings.Contains(markup, "contextLimit: p.context_limit") {
 		t.Error("the raw configured context_limit is no longer read, so the editable row lost its value")
+	}
+}
+
+// The editor is a fixed inset-0 overlay, so body's --tg-top padding never
+// reaches it: without the same padding on the overlay, Telegram's floating
+// Close/menu controls cover the Files/Save head row and their taps land on
+// the header instead of the buttons.
+func TestTheEditorOverlayClearsTheTelegramTopInset(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %s", err)
+	}
+	markup := stripComments(string(page))
+	i := strings.Index(markup, ".editor-overlay { position: fixed; inset: 0;")
+	if i < 0 {
+		t.Fatal("the editor overlay rule is gone")
+	}
+	rule := markup[i:]
+	if j := strings.Index(rule, "}"); j >= 0 {
+		rule = rule[:j]
+	}
+	if !strings.Contains(rule, "padding-top: var(--tg-top, 0px)") {
+		t.Error("the editor overlay does not clear Telegram's top inset, so its head row sits under the floating header controls")
+	}
+}
+
+// While the editor overlay is open the mobile capsule dock (z-index 260,
+// over the editor's 220) fades down out of the way instead of covering the
+// code lines being edited, and returns when the editor closes.
+func TestTheNavDockFadesOutWhileTheEditorIsOpen(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %s", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		".mobile-capsule-wrapper.dock-hidden",
+		"transform: translateY(28px)",
+		"mobile-capsule-wrapper${editorPath ? \" dock-hidden\"",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("the nav dock fade-out is missing %q, so it still covers editor lines", want)
+		}
 	}
 }
 
