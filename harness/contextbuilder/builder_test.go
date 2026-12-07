@@ -133,6 +133,38 @@ func TestBuildPreservesToolResultImages(t *testing.T) {
 		t.Fatalf("images = %v, want the persisted image path", result.Images)
 	}
 }
+func TestBuildStubsImagesFromEarlierTurns(t *testing.T) {
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "call_old", Name: "read", Args: `{}`}}},
+		{Role: llm.RoleTool, ToolCallID: "call_old", ToolName: "read", ToolResult: "old.jpg attached as an image.", ToolImages: []string{"/tmp/old.jpg"}},
+		{Role: llm.RoleUser, Content: "what is in the screenshot?"},
+		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "call_new", Name: "read", Args: `{}`}}},
+		{Role: llm.RoleTool, ToolCallID: "call_new", ToolName: "read", ToolResult: "new.jpg attached as an image.", ToolImages: []string{"/tmp/new.jpg"}},
+	}}
+	req := New(sess, "system").Build()
+	var earlier, current *llm.Item
+	for i := range req.Messages {
+		switch req.Messages[i].CallID {
+		case "call_old":
+			earlier = &req.Messages[i]
+		case "call_new":
+			current = &req.Messages[i]
+		}
+	}
+	if earlier == nil || current == nil {
+		t.Fatal("missing tool results")
+	}
+	if len(earlier.Images) != 0 {
+		t.Fatalf("an earlier turn's image is still replayed: %v", earlier.Images)
+	}
+	if !strings.Contains(earlier.Output, "old.jpg") {
+		t.Fatalf("the stub lost the file name: %q", earlier.Output)
+	}
+	if len(current.Images) != 1 || current.Images[0] != "/tmp/new.jpg" {
+		t.Fatalf("the current turn's image = %v, want it kept", current.Images)
+	}
+}
+
 func TestBuildPreservesEmptyToolResultWithPresenceMarker(t *testing.T) {
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
 		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "call_empty", Name: "bash", Args: `{"command":"mkdir -p /tmp/example"}`}}},
