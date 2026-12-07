@@ -75,6 +75,12 @@ func TestWebStatsIncludesSubagentUsage(t *testing.T) {
 	if got := totals["output_tokens"]; got != 15 {
 		t.Fatalf("totals output_tokens = %v, want 15 (main 10 + subagent 5)", got)
 	}
+	if got := totals["sessions"]; got != 1 {
+		t.Fatalf("totals sessions = %v, want 1 top-level", got)
+	}
+	if got := totals["subagent_sessions"]; got != 1 {
+		t.Fatalf("totals subagent_sessions = %v, want 1", got)
+	}
 	sessions := stats["sessions"].([]map[string]any)
 	if len(sessions) != 2 {
 		t.Fatalf("stats sessions = %d, want main + subagent child", len(sessions))

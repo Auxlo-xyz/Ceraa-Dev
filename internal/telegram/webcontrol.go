@@ -817,6 +817,7 @@ func webStats() (map[string]any, error) {
 	var deletedTally map[string]any
 	totals := map[string]any{
 		"runs": 0, "tool_calls": 0, "errors": 0,
+		"sessions": 0, "subagent_sessions": 0,
 		"input_tokens": 0, "output_tokens": 0,
 		"cache_read_tokens": 0, "cache_write_tokens": 0,
 		"spend_usd": 0.0, "has_estimate": false,
@@ -837,6 +838,11 @@ func webStats() (map[string]any, error) {
 		summary, runPoints := webSessionStats(sess, endpoints)
 		points = append(points, runPoints...)
 		sessions = append(sessions, summary)
+		if sess.IsSubagent() {
+			addInt("subagent_sessions", 1)
+		} else {
+			addInt("sessions", 1)
+		}
 		decode.Runs += summary["tps_runs"].(int)
 		decode.Output += summary["tps_output"].(int)
 		decode.Seconds += summary["tps_seconds"].(float64)
