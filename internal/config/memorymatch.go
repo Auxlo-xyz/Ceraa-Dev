@@ -122,9 +122,10 @@ var memorySynonymSiblings = buildSynonymSiblings(memorySynonymClusters)
 // memories (the memory text and the discarded extract), so a session's
 // per-message matches touch only postings of matching terms.
 type MemoryIndex struct {
-	docs []MemoryDoc
-	mem  *bm25Index
-	disc *bm25Index
+	docs     []MemoryDoc
+	mem      *bm25Index
+	disc     *bm25Index
+	entities entityIndex
 }
 
 // BuildMemoryIndex builds the inverted indexes over every memory and
@@ -132,11 +133,13 @@ type MemoryIndex struct {
 func BuildMemoryIndex(docs []MemoryDoc) *MemoryIndex {
 	mem := make([]string, len(docs))
 	disc := make([]string, len(docs))
+	texts := make([][]string, len(docs))
 	for i, doc := range docs {
 		mem[i] = doc.Memory
 		disc[i] = doc.Discarded
+		texts[i] = []string{doc.Memory, doc.Discarded}
 	}
-	return &MemoryIndex{docs: docs, mem: newBM25Index(mem), disc: newBM25Index(disc)}
+	return &MemoryIndex{docs: docs, mem: newBM25Index(mem), disc: newBM25Index(disc), entities: buildEntityIndex(texts)}
 }
 
 type memoryCandidate struct {
@@ -146,6 +149,7 @@ type memoryCandidate struct {
 	primaryMask    uint64
 	primaryExtra   []int
 	primaryBigram  bool
+	entity         bool
 	secondaryMask  uint64
 	secondaryExtra []int
 }
@@ -221,10 +225,27 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
 		}
 	}
+	// A query carrying a document's rare name surfaces it through the
+	// entity index even when the single shared token cannot clear the
+	// evidence gate below on a small corpus.
+	for _, key := range queryEntityKeys(q.Primary) {
+		for _, docIdx := range ix.entities[key] {
+			c := candFor(uint32(docIdx))
+			if !c.entity {
+				c.primaryScore += entityHitScore
+			}
+			c.entity = true
+		}
+	}
 	if len(candidates) == 0 {
 		return nil
 	}
 
+	primaryTopicWeights := idfScaledWeights(primaryWeights, ix.mem, ix.disc)
+	var secondaryTopicWeights map[string]float64
+	if len(secondaryWeights) > 0 {
+		secondaryTopicWeights = idfScaledWeights(secondaryWeights, ix.mem, ix.disc)
+	}
 	primaryGrams := newQueryTrigrams(primary)
 	now := time.Now()
 	var scored []scoredMemory
@@ -234,7 +255,7 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		if rawScore <= 0 || rawScore+textTrigramWeight < textMinMatchScore {
 			continue
 		}
-		primaryOK := c.primaryBigram ||
+		primaryOK := c.entity || c.primaryBigram ||
 			evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
 			singleRareTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms) ||
 			singleStrongTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms, c.primaryScore)
@@ -285,10 +306,10 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		}
 		perSession[doc.SessionID]++
 		topic := ""
-		if best := bestScoringLine(doc, primaryWeights); best != "" {
+		if best := bestScoringLine(doc, primaryTopicWeights); best != "" {
 			topic = trimMemoryTopic(best)
-		} else if len(secondaryWeights) > 0 {
-			if best := bestScoringLine(doc, secondaryWeights); best != "" {
+		} else if len(secondaryTopicWeights) > 0 {
+			if best := bestScoringLine(doc, secondaryTopicWeights); best != "" {
 				topic = trimMemoryTopic(best)
 			}
 		}
@@ -390,7 +411,7 @@ func memoryTopic(doc MemoryDoc, weights map[string]float64) string {
 	if best := bestScoringLine(doc, weights); best != "" {
 		return trimMemoryTopic(best)
 	}
-	for _, heading := range []string{"progress", "decisions"} {
+	for _, heading := range []string{"progress", "decisions", "findings"} {
 		if line := firstLineUnder(doc.Memory, heading); line != "" {
 			return trimMemoryTopic(line)
 		}

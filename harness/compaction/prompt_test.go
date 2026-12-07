@@ -92,10 +92,10 @@ func memoryMissing(heading string) error {
 // checkpoint, so an old nine-section memory keeps being read as one.
 func TestTheHeadingsAreUnchangedByHardening(t *testing.T) {
 	got := requiredMemoryHeadings()
-	if len(got) != 10 {
-		t.Fatalf("the template now yields %d headings, want 10: %v", len(got), got)
+	if len(got) != 11 {
+		t.Fatalf("the template now yields %d headings, want 11: %v", len(got), got)
 	}
-	if got[0] != "Objective" || got[9] != "Design Lessons Learnt" {
-		t.Errorf("the first and last headings moved: %q ... %q", got[0], got[9])
+	if got[0] != "Objective" || got[10] != "Findings" {
+		t.Errorf("the first and last headings moved: %q ... %q", got[0], got[10])
 	}
 }

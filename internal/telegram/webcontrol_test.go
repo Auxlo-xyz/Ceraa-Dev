@@ -274,7 +274,8 @@ func TestManualCompactionPersistsTheSummaryItPaidFor(t *testing.T) {
 		"## Decisions\nFix in place.\n" +
 		"## Next Steps\nRun the tests.\n" +
 		"## Handoff\nRun the tests, at harness/coordinator/liverequest_test.go, nothing blocked.\n" +
-		"## Design Lessons Learnt\nName things once.\n"
+		"## Design Lessons Learnt\nName things once.\n" +
+		"## Findings\nNone.\n"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -375,7 +376,8 @@ func TestManualCompactionGoesInBandByDefault(t *testing.T) {
 		"## Decisions\nFix in place.\n" +
 		"## Next Steps\nRun the tests.\n" +
 		"## Handoff\nRun the tests, at harness/coordinator/liverequest_test.go, nothing blocked.\n" +
-		"## Design Lessons Learnt\nName things once.\n"
+		"## Design Lessons Learnt\nName things once.\n" +
+		"## Findings\nNone.\n"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {

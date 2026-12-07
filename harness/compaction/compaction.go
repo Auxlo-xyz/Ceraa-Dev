@@ -528,6 +528,8 @@ What remains to be done.
 The next action as one command, the current position as file:line, the open blocker in one line. Written as instructions to the reader, not as history.
 ## Design Lessons Learnt
 Patterns to preserve.
+## Findings
+Confirmed and unconfirmed findings, one line each: target, the finding in one line, its status (confirmed, unconfirmed, fixed, blocked), and where the full report or note lives. Write "none" when there were none.
 
 Rules: keep every heading above verbatim and in that order, terse bullets, never mention compaction, no preamble. Keep by value: the user's words closest to verbatim, then lasting effects and failures, then findings, tool steps last. Copy names, numbers, ids, paths and errors exactly. Never make anything look further along than it was.`
 

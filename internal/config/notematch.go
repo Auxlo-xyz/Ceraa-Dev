@@ -273,23 +273,27 @@ func parseNoteTime(raw string) time.Time {
 
 // NoteIndex holds the inverted BM25 indexes over note metadata and bodies.
 type NoteIndex struct {
-	docs []NoteDoc
-	meta *bm25Index
-	body *bm25Index
+	docs     []NoteDoc
+	meta     *bm25Index
+	body     *bm25Index
+	entities entityIndex
 }
 
 // BuildNoteIndex constructs a NoteIndex over docs once for fast repeated queries.
 func BuildNoteIndex(docs []NoteDoc) *NoteIndex {
 	meta := make([]string, len(docs))
 	body := make([]string, len(docs))
+	texts := make([][]string, len(docs))
 	for i, doc := range docs {
 		meta[i] = strings.TrimSpace(doc.Slug + " " + doc.WorkDir + " " + strings.Join(doc.Tags, " ") + " " + doc.About)
 		body[i] = doc.Body
+		texts[i] = []string{meta[i], doc.Body}
 	}
 	return &NoteIndex{
-		docs: docs,
-		meta: newBM25Index(meta),
-		body: newBM25Index(body),
+		docs:     docs,
+		meta:     newBM25Index(meta),
+		body:     newBM25Index(body),
+		entities: buildEntityIndex(texts),
 	}
 }
 
@@ -309,6 +313,7 @@ type noteCandidate struct {
 	primaryExtra   []int
 	primaryBigram  bool
 	primaryInMeta  bool
+	entity         bool
 	secondaryMask  uint64
 	secondaryExtra []int
 }
@@ -384,10 +389,27 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		}
 	}
 
+	// A query carrying a note's rare name surfaces it through the entity
+	// index even when the single shared token cannot clear the evidence
+	// gate below on a small notes directory.
+	for _, key := range queryEntityKeys(q.Primary) {
+		for _, docIdx := range ix.entities[key] {
+			c := candFor(uint32(docIdx))
+			if !c.entity {
+				c.primaryScore += entityHitScore
+			}
+			c.entity = true
+		}
+	}
 	if len(candidates) == 0 {
 		return nil
 	}
 
+	primaryTopicWeights := idfScaledWeights(primaryWeights, ix.meta, ix.body)
+	var secondaryTopicWeights map[string]float64
+	if len(secondaryWeights) > 0 {
+		secondaryTopicWeights = idfScaledWeights(secondaryWeights, ix.meta, ix.body)
+	}
 	primaryGrams := newQueryTrigrams(primary)
 	now := time.Now()
 	var scored []scoredNote
@@ -400,7 +422,7 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		// A single full-weight match on slug/workdir/tags/about passes the gate
 		// even when the notes directory only has a few files (too small for
 		// corpus-wide rare-term IDF to reach textRareTermIDF).
-		primaryOK := c.primaryBigram ||
+		primaryOK := c.entity || c.primaryBigram ||
 			c.primaryInMeta ||
 			evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
 			singleRareNoteTerm(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms) ||
@@ -446,7 +468,7 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 	kept := make([]NoteMatch, 0, maxNoteMatches)
 	for _, s := range scored {
 		doc := ix.docs[s.docIdx]
-		topic := noteTopic(doc, primaryWeights, secondaryWeights)
+		topic := noteTopic(doc, primaryTopicWeights, secondaryTopicWeights)
 		kept = append(kept, NoteMatch{
 			Note:  doc,
 			Score: s.score,

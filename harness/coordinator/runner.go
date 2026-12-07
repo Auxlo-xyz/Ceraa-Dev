@@ -3141,7 +3141,10 @@ func (r *Runner) notesDir() string {
 	if dir := strings.TrimSpace(os.Getenv("CERAA_NOTES_DIR")); dir != "" {
 		return dir
 	}
-	return ""
+	// The configured default: entry points already wire it into cfg, and
+	// this keeps a Runner built any other way on the same notes path
+	// instead of silently disabling goal notes.
+	return config.NotesDir()
 }
 
 // goalCloseTurnsBeforeScripting is the run length at which the close note

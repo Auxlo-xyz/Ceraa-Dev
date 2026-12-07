@@ -297,6 +297,29 @@ func queryWeights(query []string, siblings map[string]map[string]bool) map[strin
 	return weights
 }
 
+// idfScaledWeights reweights a query for topic-line selection by corpus
+// rarity: the BM25 pass already scores rare terms higher, but the line
+// picker summed raw query weights, so a line repeating common words beat
+// the line carrying the rare name the query actually turned on. Scaling
+// by the max IDF across the matcher's fields makes the
+// topic line the rare-term line.
+func idfScaledWeights(weights map[string]float64, indexes ...*bm25Index) map[string]float64 {
+	if len(weights) == 0 {
+		return weights
+	}
+	out := make(map[string]float64, len(weights))
+	for term, w := range weights {
+		idf := 0.0
+		for _, ix := range indexes {
+			if v := ix.idf(term); v > idf {
+				idf = v
+			}
+		}
+		out[term] = w * idf
+	}
+	return out
+}
+
 // bigramsOf collects the query's adjacent token pairs, in order: adjacent
 // tokens after boilerplate is dropped, so "landing page" survives
 // "design a landing page".
