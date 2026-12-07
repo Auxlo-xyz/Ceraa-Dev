@@ -39,10 +39,12 @@ import (
 //     block except the last is newline-terminated: each breakpoint then covers a
 //     self-terminating range that nothing downstream can disturb.
 //
-// TTL is opt-in and validated rather than defaulted. A 1-hour write costs 2x base
-// input against 1.25x for the 5-minute default, so on a provider that never
-// serves a read it is a straight loss, and roughly 40% of measured runs report a
-// flat zero. Defaulting it would tax exactly the runs that are already worst.
+// TTL defaults to one hour and is validated rather than forwarded. A 1-hour
+// write costs 2x base input against 1.25x for the 5-minute default, so on a
+// provider that never serves a read it is a straight loss - but a five-minute
+// entry dies in the gap between two messages of a conversation and every later
+// turn re-bills the whole prompt. A profile that wants the 5m floor sets
+// prompt_cache_ttl: "5m".
 
 // CacheTTL is a validated prompt-cache lifetime.
 type CacheTTL string
@@ -85,56 +87,21 @@ func (t CacheTTL) Duration() time.Duration {
 // keepalive and every marker writer agree on one number.
 //
 // An explicitly configured PromptCacheTTL passes through unchanged on every
-// endpoint class; an unparseable one falls back to the table default rather
-// than being sent, because an endpoint rejects a TTL it does not recognise
-// and the request fails on a field the user never sees. With none configured
-// the capability table decides: where an explicit 1h cache is verified the
-// default is 1h, and where the endpoint genuinely cannot honor one the
-// default is the 5m floor rather than a silently claimed hour.
+// endpoint class; an unparseable one falls back to the default rather than
+// being sent, because an endpoint rejects a TTL it does not recognise and the
+// request fails on a field the user never sees. The default is one hour on
+// every completions endpoint, Anthropic Messages and OpenAI chat alike: on
+// implicit-cache endpoints it never reaches the wire and only times the
+// keepalive and the idle fold, and on explicit ones it is the marker lifetime
+// written into cache_control. A profile that wants the cheaper 5m write sets
+// prompt_cache_ttl: "5m".
 func resolvedCacheTTL(cfg ProviderConfig) CacheTTL {
 	if strings.TrimSpace(cfg.PromptCacheTTL) != "" {
 		if ttl, err := ParseCacheTTL(cfg.PromptCacheTTL); err == nil {
 			return ttl
 		}
 	}
-	if honorsCacheTTL1h(cfg) {
-		return CacheTTL1h
-	}
-	return CacheTTL5m
-}
-
-// honorsCacheTTL1h is the capability table: which endpoints an explicit 1h
-// cache TTL is verified on.
-//
-//   - Anthropic native and Anthropic proper: the Messages API documents the
-//     1h TTL.
-//   - OpenRouter serving a model that supports explicit breakpoints: the
-//     gateway forwards cache_control, ttl included, for its Anthropic
-//     listings.
-//   - Gemini native: Google's context caching takes a TTL and keeps an entry
-//     for an hour by default.
-//
-// Everything else degrades to the 5m floor, documented here rather than
-// silently claimed: OpenAI's own cache (chat completions and the
-// Responses/Codex endpoints) is implicit and takes no TTL knob, MiniMax's
-// /anthropic layer is a compatibility surface where a field it does not
-// understand is a 400 rather than a saving, and gateways like DeepSeek cache
-// automatically with no lifetime control. An endpoint with no verified entry
-// falls through to the same floor: an unverifiable hour is worse than an
-// honest five minutes.
-func honorsCacheTTL1h(cfg ProviderConfig) bool {
-	switch {
-	case cfg.AnthropicNative:
-		return true
-	case isAnthropicProper(cfg.BaseURL):
-		return true
-	case isOpenRouterEndpoint(cfg.BaseURL) && modelSupportsExplicitBreakpoints(cfg.Model):
-		return true
-	case cfg.GeminiNative:
-		return true
-	default:
-		return false
-	}
+	return CacheTTL1h
 }
 
 // PromptCacheTTLFor is how long a cached prefix is expected to survive for a

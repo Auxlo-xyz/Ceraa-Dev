@@ -609,8 +609,8 @@ func anthropicToolChoice(choice string) any {
 //
 // An explicit PromptCacheTTL on the profile always wins. This is the default
 // for a profile that named none, not an override of one that did. The default
-// comes from resolvedCacheTTL, the shared capability table, so the keepalive
-// plans against the same number these markers were written with.
+// comes from resolvedCacheTTL, so the keepalive plans against the same number
+// these markers were written with.
 func cacheTTLFor(cfg ProviderConfig) CacheTTL {
 	return resolvedCacheTTL(cfg)
 }
