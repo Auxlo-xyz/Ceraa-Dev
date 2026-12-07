@@ -909,7 +909,7 @@ func sessionMenu(active string, page int) map[string]any {
 	if err != nil {
 		return simpleMenu("Sessions", "Session store unavailable")
 	}
-	ids, _ := store.List()
+	ids, _ := store.ListTopLevel()
 	sort.Slice(ids, func(i, j int) bool {
 		if ids[i] == active {
 			return true

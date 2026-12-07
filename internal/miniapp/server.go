@@ -904,6 +904,15 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		s.handleSessionsByLoad(w, r)
 		return
 	}
+	{
+		top := records[:0]
+		for _, rec := range records {
+			if !sessionstore.IsSubagentID(rec.ID) {
+				top = append(top, rec)
+			}
+		}
+		records = top
+	}
 	sort.Slice(records, func(i, j int) bool {
 		if !records[i].UpdatedAt.Equal(records[j].UpdatedAt) {
 			return records[i].UpdatedAt.After(records[j].UpdatedAt)
@@ -938,7 +947,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 // handleSessionsByLoad is the pre-index list: every session loaded whole.
 func (s *Server) handleSessionsByLoad(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.cfg.Store.List()
+	ids, err := s.cfg.Store.ListTopLevel()
 	if err != nil {
 		http.Error(w, "session store unavailable", http.StatusInternalServerError)
 		return

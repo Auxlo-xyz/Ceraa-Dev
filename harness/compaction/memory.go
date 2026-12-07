@@ -181,7 +181,17 @@ func memoryDocIDs(dir string) ([]string, error) {
 			}
 		}
 	}
-	return ids, nil
+	// Subagent children fold under their own ids, but their archives are
+	// working transcripts, not top-level memories: excluding them here
+	// keeps them out of memory matching and recall listings. An explicit
+	// recall by id still reads the child's index directly.
+	top := ids[:0]
+	for _, id := range ids {
+		if !sessionstore.IsSubagentID(id) {
+			top = append(top, id)
+		}
+	}
+	return top, nil
 }
 
 // storeMemory appends an entry, retaining only the newest MemoryKeep.

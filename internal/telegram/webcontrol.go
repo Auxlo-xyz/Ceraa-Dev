@@ -804,7 +804,7 @@ func webStats() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids, err := store.List()
+	ids, err := store.ListTopLevel()
 	if err != nil {
 		return nil, err
 	}
