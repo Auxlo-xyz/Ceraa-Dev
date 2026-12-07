@@ -2,6 +2,7 @@ package contextbuilder
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"ceraa/harness/instruction"
@@ -106,7 +107,17 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 		}
 	}
 	messages := b.sess.Messages
-	for _, m := range messages {
+	// The newest user turn marks the current request. Images from turns before
+	// it were already seen, and a request carrying any image is not served from
+	// the provider's prefix cache at all, so replaying them would cost every
+	// later turn its whole cached prefix.
+	newestUser := -1
+	for i, m := range messages {
+		if m.Role == llm.RoleUser && m.Compaction == nil && strings.TrimSpace(m.Content) != "" {
+			newestUser = i
+		}
+	}
+	for i, m := range messages {
 		if m.Compaction != nil {
 			// Render compaction as synthetic checkpoint -> maps to soraacode to-llm-message.ts compaction case
 			req.Messages = append(req.Messages, llm.Item{
@@ -163,7 +174,16 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 			// errors actually appear, and cost content for no cache benefit:
 			// a pure function of the stored text is already byte-stable.
 			item.Output = m.ToolResult
-			item.Images = append([]string(nil), m.ToolImages...)
+			if len(m.ToolImages) > 0 {
+				if newestUser >= 0 && i < newestUser {
+					if item.Output != "" {
+						item.Output += "\n\n"
+					}
+					item.Output += seenImageNote(m.ToolImages)
+				} else {
+					item.Images = append([]string(nil), m.ToolImages...)
+				}
+			}
 		}
 		if item.Role == llm.RoleAssistant && (m.Reasoning != "" || len(m.ReasoningDetails) > 0) {
 			item.Reason = m.Reasoning
@@ -430,6 +450,22 @@ func trimScale(providerSize, localEstimate int) float64 {
 // too large to send whole. Tool calls and results go with the rest of the turn:
 // a result whose call was dropped is a request every transport rejects, and the
 // bound is what keeps the request sendable at all.
+// seenImageNote stands in for images from turns before the current request.
+//
+// A request carrying any image is not served from the provider's prefix cache
+// at all (measured on subq: the same text+image request twice returns
+// cached=0, while the text alone caches), so replaying an old screenshot costs
+// every later turn its whole cached prefix. The note is deterministic and
+// keeps the file name, so the model can re-read the file when it needs the
+// pixels again.
+func seenImageNote(paths []string) string {
+	names := make([]string, 0, len(paths))
+	for _, path := range paths {
+		names = append(names, filepath.Base(path))
+	}
+	return fmt.Sprintf("[image from an earlier turn: %s - already shown, not re-sent. Re-read the file if you need to see it again.]", strings.Join(names, ", "))
+}
+
 func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, replayReasoning bool, measure func([]llm.Item) int) []llm.Item {
 	budget := (limit - measure(prefix) - 20) * 4
 	budget = budget * 9 / 10
