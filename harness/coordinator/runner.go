@@ -35,6 +35,7 @@ import (
 	"ceraa/internal/agentnote"
 	"ceraa/internal/envs"
 	"ceraa/internal/logger"
+	"ceraa/internal/paths"
 )
 
 type RunnerConfig struct {
@@ -522,7 +523,7 @@ func defaultToolOutputDir(goalDir string) string {
 	if trimmed := strings.TrimSpace(goalDir); trimmed != "" {
 		return filepath.Join(trimmed, ".state", "tool-output")
 	}
-	return filepath.Join(os.TempDir(), "ceraa-tool-outputs")
+	return filepath.Join(paths.SessionDir(), ".state", "tool-output")
 }
 
 func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, time.Duration, error) {

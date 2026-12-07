@@ -107,7 +107,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	// Telegram daemon does it: a subscription provider resolves its provider fine
 	// and then fails with no credential, which reads as a broken login rather than
 	// an uninitialised store.
-	if err := secret.Init(filepath.Join(paths.DataDir(), "secret.key"), filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
+	if err := secret.Init(paths.SecretKeyPath(), filepath.Join(paths.SessionDir(), "secrets.json")); err != nil {
 		return nil, fmt.Errorf("secret store: %w", err)
 	}
 	if cfg.EvaluationFile == "" {

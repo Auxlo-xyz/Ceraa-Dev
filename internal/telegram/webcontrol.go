@@ -33,7 +33,6 @@ import (
 	"ceraa/internal/codexauth"
 	"ceraa/internal/config"
 	"ceraa/internal/deepseekauth"
-	"ceraa/internal/envs"
 	"ceraa/internal/hermesauth"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
@@ -1198,11 +1197,8 @@ func parseGitActivity(log string) ([]map[string]any, []map[string]any, int, int,
 // file-level captures, so the dashboard shows them as recent activity rather
 // than per-session history.
 func webSnapshots() ([]miniapp.SnapshotEntry, error) {
-	dir := envs.Get("SESSION_FILE")
-	if dir == "" {
-		dir = "sessions"
-	}
-	store, err := snapshot.New(filepath.Join(dir, ".snapshots"))
+	dir := paths.SessionDir()
+	store, err := snapshot.New(paths.SnapshotDir(dir))
 	if err != nil {
 		return nil, err
 	}
@@ -1249,7 +1245,7 @@ func webRevertSnapshot(path string) (miniapp.SnapshotEntry, error) {
 	if err != nil {
 		return miniapp.SnapshotEntry{}, err
 	}
-	store, err := snapshot.New(filepath.Join(cfg.SessionFile, ".snapshots"))
+	store, err := snapshot.New(paths.SnapshotDir(cfg.SessionFile))
 	if err != nil {
 		return miniapp.SnapshotEntry{}, err
 	}

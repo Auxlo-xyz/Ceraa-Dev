@@ -20,6 +20,7 @@ import (
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
 	"ceraa/internal/opencodeauth"
+	"ceraa/internal/paths"
 	"ceraa/internal/secret"
 	"ceraa/internal/telegram/menus"
 	"ceraa/internal/textutil"
@@ -501,7 +502,7 @@ func handleSnapshotsCommand(token string, chatID int64) {
 		send(token, chatID, "Config error: "+err.Error())
 		return
 	}
-	store, err := snapshot.New(filepath.Join(cfg.SessionFile, ".snapshots"))
+	store, err := snapshot.New(paths.SnapshotDir(cfg.SessionFile))
 	if err != nil {
 		send(token, chatID, "Snapshot store error: "+err.Error())
 		return
@@ -543,7 +544,7 @@ func handleRevertCommand(token string, chatID int64, text string) {
 		send(token, chatID, "Config error: "+err.Error())
 		return
 	}
-	store, err := snapshot.New(filepath.Join(cfg.SessionFile, ".snapshots"))
+	store, err := snapshot.New(paths.SnapshotDir(cfg.SessionFile))
 	if err != nil {
 		send(token, chatID, "Snapshot store error: "+err.Error())
 		return

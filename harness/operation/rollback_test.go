@@ -164,7 +164,7 @@ func TestPruneJournalDropsOldCapturesAndSnapFiles(t *testing.T) {
 
 func TestCaptureNamedReturnsSnapFile(t *testing.T) {
 	dir := withTestJournal(t)
-	store, err := snapshot.New(filepath.Join(dir, ".snapshots"))
+	store, err := snapshot.New(filepath.Join(dir, ".state", "snapshots"))
 	if err != nil {
 		t.Fatal(err)
 	}
