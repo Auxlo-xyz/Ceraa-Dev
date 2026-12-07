@@ -4699,7 +4699,7 @@ contextLimit: p.context_limit || 0,
                 <div className="hero-band">
                   <div>
                     <div className="t-hero tnum">
-                      <AnimatedNumber value={sessions.length} padStart={2} />
+                      <AnimatedNumber value={totals.sessions ?? sessionTree.length} padStart={2} />
                       <span className="hero-unit">SESSIONS</span>
                     </div>
                   </div>
@@ -6257,7 +6257,7 @@ contextLimit: p.context_limit || 0,
                     </div>
                   </div>
                   <div>
-                    <div className="t-body">across {sessions.length} session{sessions.length === 1 ? "" : "s"}</div>
+                    <div className="t-body">across {totals.sessions ?? sessionTree.length} session{(totals.sessions ?? sessionTree.length) === 1 ? "" : "s"}</div>
                   </div>
                 </div>
                 <div style={{ padding: "0 16px 14px" }}>
