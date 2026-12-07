@@ -145,12 +145,12 @@ func TestAttachLiveRequestInstallsOnce(t *testing.T) {
 // The spool defaults beside the sessions, not in the OS temp dir: a pointer
 // to a spool file is a promise it survives a reboot.
 func TestSpoolDefaultsBesideTheSessions(t *testing.T) {
-	if got := defaultToolOutputDir("/data/sessions"); got != "/data/sessions/tool-output" {
+	if got := defaultToolOutputDir("/data/sessions"); got != "/data/sessions/.state/tool-output" {
 		t.Errorf("spool dir = %q, want it beside the sessions", got)
 	}
 	dir := t.TempDir()
 	r := New(RunnerConfig{GoalDir: dir}, nil, tool.NewRegistry())
-	if want := dir + "/tool-output"; r.cfg.ToolOutputDir != want {
+	if want := dir + "/.state/tool-output"; r.cfg.ToolOutputDir != want {
 		t.Errorf("spool dir = %q, want %q", r.cfg.ToolOutputDir, want)
 	}
 }

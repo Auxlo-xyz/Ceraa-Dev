@@ -306,7 +306,7 @@ func (c *childAgent) runnerConfig(budget tool.RequestBudget) coordinator.RunnerC
 		ContextLimit:        f.ProviderCfg.ContextLimit,
 		MaxOutputTokens:     f.ProviderCfg.MaxOutputTokens,
 		WorkDir:             f.ProjectRoot,
-		ToolOutputDir:       filepath.Join(f.Cfg.SessionFile, "subagent-output"),
+		ToolOutputDir:       filepath.Join(f.Cfg.SessionFile, ".state", "subagent-output"),
 		MaxToolResultChars:  f.Cfg.MaxToolResultChars,
 		MaxConcurrentTools:  f.Cfg.MaxConcurrentTools,
 		GoalDir:             f.Cfg.SessionFile,

@@ -572,7 +572,11 @@ func (s *Store) Dir() string {
 
 func (s *Store) AcquireRun(id string) (func(), error) {
 	hash := sha256.Sum256([]byte(id))
-	path := filepath.Join(s.dir, ".run-"+hex.EncodeToString(hash[:])+".lock")
+	stateDir := filepath.Join(s.dir, ".state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(stateDir, ".run-"+hex.EncodeToString(hash[:])+".lock")
 	lock, err := flock.Acquire(path)
 	if err != nil {
 		return nil, err
@@ -776,7 +780,11 @@ func (s *Store) Memories() ([]SessionMetaRecord, error) {
 }
 
 func (s *Store) lock() error {
-	lockPath := filepath.Join(s.dir, ".lock")
+	stateDir := filepath.Join(s.dir, ".state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return fmt.Errorf("lock session store: %w", err)
+	}
+	lockPath := filepath.Join(stateDir, ".lock")
 	lock, err := flock.Acquire(lockPath)
 	if err != nil {
 		return fmt.Errorf("lock session store: %w", err)

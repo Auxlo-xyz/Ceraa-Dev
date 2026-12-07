@@ -219,7 +219,7 @@ func DefaultConfig() *Config {
 		// inherited, which split session state across two trees on a host
 		// where the supervisor starts elsewhere. An explicit value is still
 		// honoured as written.
-		SessionFile:              filepath.Join(base, "sessions"),
+		SessionFile:              paths.SessionDir(),
 		WorkspaceRoot:            defaultWorkspaceRoot(),
 		MaxToolResultChars:       12000,
 		MaxConcurrentTools:       8,
