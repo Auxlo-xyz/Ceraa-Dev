@@ -26,7 +26,7 @@ func validTestMemory() string {
 
 func TestTemplateRequiresTheWorkStateSections(t *testing.T) {
 	required := requiredMemoryHeadings()
-	want := []string{"Objective", "Progress", "In-flight & Blocked", "Errors & Fixes", "User's consistent remarks", "Relevant Files", "Decisions", "Next Steps", "Handoff", "Design Lessons Learnt"}
+	want := []string{"Objective", "Progress", "In-flight & Blocked", "Errors & Fixes", "User's consistent remarks", "Relevant Files", "Decisions", "Next Steps", "Handoff", "Design Lessons Learnt", "Findings"}
 	if len(required) != len(want) {
 		t.Fatalf("template has %d headings, want %d: %v", len(required), len(want), required)
 	}
