@@ -5,6 +5,7 @@ import (
 
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/sessiondb"
 )
 
 // A session's board summary must show everything it ever did: the lifetime
@@ -25,5 +26,66 @@ func TestWebSessionStatsFoldsLifetime(t *testing.T) {
 	}
 	if spend := summary["spend_usd"].(float64); spend < 1.49 || spend > 1.51 {
 		t.Fatalf("spend=%v, want ~1.5", spend)
+	}
+}
+
+// Subagent children are not top-level sessions, but their token usage is
+// real spend: the stats board splits main from subagent by kind and
+// totals across both, so webStats must enumerate every session even
+// though picker lists use ListTopLevel.
+func TestWebStatsIncludesSubagentUsage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CERAA_SESSION_FILE", dir)
+	t.Setenv("CERAA_HOME", t.TempDir())
+	t.Setenv("CERAA_FAZE_DIR", "")
+	if err := sessiondb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sessiondb.Close() })
+
+	store, err := sessionstore.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(sess *sessionstore.Session) {
+		t.Helper()
+		if err := store.Save(sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(&sessionstore.Session{
+		ID: "tg-1", Version: 2,
+		Runs: []sessionstore.Run{{ID: "r1", Status: sessionstore.RunCompleted,
+			Usage: llm.UsageInfo{InputTokens: 100, OutputTokens: 10}}},
+	})
+	save(&sessionstore.Session{
+		ID: "tg-1-sub-explore-1", ParentID: "tg-1", Kind: "explore", Version: 2,
+		Runs: []sessionstore.Run{{ID: "r2", Status: sessionstore.RunCompleted,
+			Usage: llm.UsageInfo{InputTokens: 40, OutputTokens: 5}}},
+	})
+
+	stats, err := webStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals := stats["totals"].(map[string]any)
+	if got := totals["input_tokens"]; got != 140 {
+		t.Fatalf("totals input_tokens = %v, want 140 (main 100 + subagent 40)", got)
+	}
+	if got := totals["output_tokens"]; got != 15 {
+		t.Fatalf("totals output_tokens = %v, want 15 (main 10 + subagent 5)", got)
+	}
+	sessions := stats["sessions"].([]map[string]any)
+	if len(sessions) != 2 {
+		t.Fatalf("stats sessions = %d, want main + subagent child", len(sessions))
+	}
+	foundKind := false
+	for _, s := range sessions {
+		if s["kind"] == "explore" {
+			foundKind = true
+		}
+	}
+	if !foundKind {
+		t.Fatalf("no subagent summary in stats sessions: %+v", sessions)
 	}
 }
