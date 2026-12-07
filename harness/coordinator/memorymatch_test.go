@@ -205,3 +205,30 @@ func TestMemoryBlockCooldownSurvivesRestart(t *testing.T) {
 		t.Fatalf("the cooldown must survive a restart, got %q", got)
 	}
 }
+
+// Empty turns count too: a matcher that only ever sees unrelated messages
+// still has to burn the persisted countdown down, or a restart resurrects
+// the full cooldown forever.
+func TestMemoryBlockCooldownBurnsDownOnEmptyTurnsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	match := func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 1, Memory: "s"}, Score: 2, Topic: "streamleap"}}
+	}
+	first := newMemoryMatcher()
+	first.matchFn = match
+	if got := first.blockFor(dir, config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-1"}); got == "" {
+		t.Fatal("expected the first block")
+	}
+	second := newMemoryMatcher()
+	second.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch { return nil }
+	for i := 0; i < memoryCooldownTurns+1; i++ {
+		if got := second.blockFor(dir, config.MemoryQuery{Primary: "unrelated", CurrentSession: "sess-1"}); got != "" {
+			t.Fatalf("empty turn produced a block: %q", got)
+		}
+	}
+	third := newMemoryMatcher()
+	third.matchFn = match
+	if got := third.blockFor(dir, config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-1"}); got == "" {
+		t.Fatal("the memory never aged back in after empty turns across a restart")
+	}
+}
