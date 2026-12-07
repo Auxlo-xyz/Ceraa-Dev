@@ -16,8 +16,10 @@ package sessiondb
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	faze "ceraa/internal/fazeffi"
@@ -25,12 +27,44 @@ import (
 )
 
 // Dir resolves the session database directory: CERAA_FAZE_DIR when set,
-// else <data dir>/faze.
+// else <session dir>/faze, so the database lives inside the one session
+// root every other store path derives from.
 func Dir() string {
 	if dir := os.Getenv("CERAA_FAZE_DIR"); dir != "" {
 		return dir
 	}
-	return filepath.Join(paths.DataDir(), "faze")
+	return filepath.Join(paths.SessionDir(), "faze")
+}
+
+// migrateLegacyDir moves a pre-unification database at <data dir>/faze
+// into Dir() on first open. The rename is atomic on one filesystem, and
+// the daemon's database handles are close-on-exec, so the exec restart
+// that first runs this code holds no lock on the old directory. When the
+// new home already holds a database the legacy tree is left untouched
+// for manual recovery rather than overwritten.
+func migrateLegacyDir() error {
+	if dir := strings.TrimSpace(os.Getenv("CERAA_FAZE_DIR")); dir != "" {
+		return nil
+	}
+	legacy := filepath.Join(paths.DataDir(), "faze")
+	now := Dir()
+	if legacy == now {
+		return nil
+	}
+	fi, err := os.Stat(legacy)
+	if err != nil || !fi.IsDir() {
+		return nil
+	}
+	if entries, err := os.ReadDir(now); err == nil && len(entries) > 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(now), 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(legacy, now); err != nil {
+		return fmt.Errorf("sessiondb: move legacy database %s to %s: %w", legacy, now, err)
+	}
+	return nil
 }
 
 var (
@@ -50,6 +84,9 @@ func DB() (*faze.DB, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if db == nil {
+		if err := migrateLegacyDir(); err != nil {
+			return nil, err
+		}
 		enc, err := encryptionConfig()
 		if err != nil {
 			return nil, err

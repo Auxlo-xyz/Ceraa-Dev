@@ -12,6 +12,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // AppName is the product name, used in user-facing text.
@@ -31,6 +32,17 @@ func DataDir() string {
 		home = "."
 	}
 	return filepath.Join(home, ".config", DirName)
+}
+
+// SessionDir returns the session store root: CERAA_SESSION_FILE when set,
+// else <data dir>/sessions. This is the one resolver every consumer
+// shares (config default, session database, dev tools), so the store has
+// exactly one home.
+func SessionDir() string {
+	if dir := strings.TrimSpace(os.Getenv("CERAA_SESSION_FILE")); dir != "" {
+		return dir
+	}
+	return filepath.Join(DataDir(), "sessions")
 }
 
 // SocketName is the daemon's local socket file under the data dir.
