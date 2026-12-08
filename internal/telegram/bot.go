@@ -1980,7 +1980,7 @@ func downloadNoticeStart(token string, chatID int64) int {
 // in-place edit fails, the stuck notice is deleted and the outcome sent as
 // a fresh line, so the chat never stays on Downloading.
 func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
-	text := "✓ Downloaded."
+	text := "✓ Downloaded. Send a message to continue."
 	if !ok {
 		text = "✕ Download failed."
 	}
