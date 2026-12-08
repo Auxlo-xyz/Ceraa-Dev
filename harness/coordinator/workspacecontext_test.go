@@ -39,8 +39,8 @@ func TestTheWorkspaceBlockIsInTheAssembledPrompt(t *testing.T) {
 		SystemPrompt: "you are a coding agent",
 		WorkDir:      "/srv/projects/beta",
 	}}
-	if !strings.Contains(r.systemPrompt(), "/srv/projects/beta") {
-		t.Errorf("the assembled prompt omits the workspace:\n%s", r.systemPrompt())
+	if !strings.Contains(r.systemPrompt(nil), "/srv/projects/beta") {
+		t.Errorf("the assembled prompt omits the workspace:\n%s", r.systemPrompt(nil))
 	}
 }
 
@@ -51,7 +51,7 @@ func TestNoWorkDirMeansNoWorkspaceBlock(t *testing.T) {
 	if got := r.workspaceContext(); got != "" {
 		t.Errorf("workspaceContext = %q, want empty", got)
 	}
-	if strings.Contains(r.systemPrompt(), "<workspace>") {
+	if strings.Contains(r.systemPrompt(nil), "<workspace>") {
 		t.Error("the assembled prompt has a workspace block with no workdir configured")
 	}
 }
@@ -65,7 +65,7 @@ func TestTheWorkspaceBlockIsInsideTheCachedPrefix(t *testing.T) {
 		SystemPrompt: "you are a coding agent",
 		WorkDir:      "/srv/projects/beta",
 	}}
-	parts, stable := r.systemPromptParts()
+	parts, stable := r.systemPromptParts(nil)
 	if stable > len(parts) {
 		t.Fatalf("stable count %d exceeds %d parts", stable, len(parts))
 	}
@@ -78,8 +78,8 @@ func TestTheWorkspaceBlockIsInsideTheCachedPrefix(t *testing.T) {
 	if !found {
 		t.Error("the workspace block is past the cache seam, so it is re-read on every request")
 	}
-	if r.systemCacheSeam() < len("/srv/projects/beta") {
-		t.Errorf("the seam does not reach the workspace directory: %d", r.systemCacheSeam())
+	if r.systemCacheSeam(nil) < len("/srv/projects/beta") {
+		t.Errorf("the seam does not reach the workspace directory: %d", r.systemCacheSeam(nil))
 	}
 }
 
@@ -108,9 +108,9 @@ func TestTheWorkspaceBlockFollowsEachSessionsOwnProject(t *testing.T) {
 	// The same runner pointed somewhere else must report the new directory, so a
 	// project switch cannot leave the previous one in the prompt.
 	r := &Runner{cfg: RunnerConfig{SystemPrompt: "p", WorkDir: "/srv/projects/atlas"}}
-	before := r.systemPrompt()
+	before := r.systemPrompt(nil)
 	r.cfg.WorkDir = "/srv/projects/boreal"
-	after := r.systemPrompt()
+	after := r.systemPrompt(nil)
 	if strings.Contains(after, "atlas") {
 		t.Errorf("after switching project the prompt still names the old one:\n%s", after)
 	}
@@ -128,7 +128,7 @@ func TestTheCacheSeamSplitsStableFromVolatile(t *testing.T) {
 		WorkDir:      "/srv/projects/beta",
 		Model:        llm.ProviderConfig{Model: "test-model", BaseURL: "host.example"},
 	}}
-	parts, stable := r.systemPromptParts()
+	parts, stable := r.systemPromptParts(nil)
 	if stable >= len(parts) {
 		t.Fatalf("stable %d of %d: nothing is volatile, so nothing is cached per part", stable, len(parts))
 	}
@@ -161,7 +161,7 @@ func TestAnAbsentBlockIsNotCountedInTheSeam(t *testing.T) {
 	bare := &Runner{cfg: RunnerConfig{
 		SystemPrompt: "p", Model: llm.ProviderConfig{Model: "test-model", BaseURL: "host.example"},
 	}}
-	fullSeam, bareSeam := full.systemCacheSeam(), bare.systemCacheSeam()
+	fullSeam, bareSeam := full.systemCacheSeam(nil), bare.systemCacheSeam(nil)
 	if fullSeam <= bareSeam {
 		t.Errorf("adding a workspace and a skill did not move the seam: %d vs %d", fullSeam, bareSeam)
 	}
@@ -169,7 +169,7 @@ func TestAnAbsentBlockIsNotCountedInTheSeam(t *testing.T) {
 	if bareSeam < len("p") {
 		t.Errorf("bare seam %d does not cover the vendored prompt", bareSeam)
 	}
-	if strings.Contains(bare.systemPrompt(), "<workspace>") {
+	if strings.Contains(bare.systemPrompt(nil), "<workspace>") {
 		t.Error("a workspace block appeared with no workdir configured")
 	}
 }

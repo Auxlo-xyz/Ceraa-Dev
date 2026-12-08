@@ -256,7 +256,7 @@ func systemPromptForRules(t *testing.T, base, work, body string) string {
 	if body != "" {
 		cfg.InstructionRules = compilingSource(body).loader()
 	}
-	return New(cfg, nil, tool.DefaultRegistry()).systemPrompt()
+	return New(cfg, nil, tool.DefaultRegistry()).systemPrompt(nil)
 }
 
 // The loader is called once per run and never per step. A file read per step is

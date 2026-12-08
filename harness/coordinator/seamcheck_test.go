@@ -17,8 +17,8 @@ func TestSystemCacheSeamLandsOnTheStableBoundary(t *testing.T) {
 		SystemPrompt: static,
 	}}
 
-	full := r.systemPrompt()
-	seam := r.systemCacheSeam()
+	full := r.systemPrompt(nil)
+	seam := r.systemCacheSeam(nil)
 	if seam <= 0 || seam >= len(full) {
 		t.Fatalf("seam %d is outside the prompt (%d bytes)", seam, len(full))
 	}
@@ -63,8 +63,8 @@ func TestSeamIsCorrectWithoutTheIdentityBlock(t *testing.T) {
 		// no ResolveModel, so modelIdentity is empty and no identity block is added
 	}}
 
-	full := r.systemPrompt()
-	stable, volatile := full[:r.systemCacheSeam()], full[r.systemCacheSeam():]
+	full := r.systemPrompt(nil)
+	stable, volatile := full[:r.systemCacheSeam(nil)], full[r.systemCacheSeam(nil):]
 	if strings.Contains(stable, "<current-date>") {
 		t.Error("with no identity block the date fell inside the cached prefix")
 	}
@@ -90,8 +90,8 @@ func TestSeamDoesNotDependOnIdentityResolution(t *testing.T) {
 		t.Fatal("fixture: the with-identity case resolved nothing")
 	}
 	for name, r := range map[string]*Runner{"without identity": without, "with identity": with} {
-		full := r.systemPrompt()
-		seam := r.systemCacheSeam()
+		full := r.systemPrompt(nil)
+		seam := r.systemCacheSeam(nil)
 		if strings.Contains(full[:seam], "<current-date>") {
 			t.Errorf("%s: the date is inside the cached prefix", name)
 		}

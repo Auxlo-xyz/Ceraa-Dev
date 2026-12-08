@@ -612,7 +612,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// the model's next read on discovering the ENOENT.
 	annotateStaleToolOutputPoints(sess)
 	if len(sess.Messages) == 0 {
-		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleSystem, Content: r.systemPrompt()})
+		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleSystem, Content: r.systemPrompt(sess)})
 	} else if sess.Messages[0].Role == llm.RoleSystem && sess.Messages[0].Compaction == nil {
 		// The system prompt carries the model-identity block, so a session opened
 		// on one provider kept naming that provider after a switch: the stored copy
@@ -624,7 +624,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// stored copy is a record rather than an input, which is what makes a stale
 		// record safe to correct and a rewritten one free of cache cost. Guarding on
 		// inequality keeps an unchanged prompt from rewriting the file every turn.
-		if current := r.systemPrompt(); sess.Messages[0].Content != current {
+		if current := r.systemPrompt(sess); sess.Messages[0].Content != current {
 			sess.Messages[0].Content = current
 		}
 	}
@@ -1041,7 +1041,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			MaxTokens:       r.cfg.MaxOutputTokens,
 			ToolChoice:      requestToolChoice,
 			PromptCacheKey:  sessionPromptCacheKey(modelConfig, r.cfg.SessionID),
-			SystemCacheSeam: r.systemCacheSeam(),
+			SystemCacheSeam: r.systemCacheSeam(sess),
 			SessionID:       r.cfg.SessionID,
 
 			EphemeralTailCount: len(promptTail),
@@ -1700,7 +1700,7 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 		// left rather than a remembered constant that may be larger still.
 		limit = budget / 2
 	}
-	request := contextbuilder.New(&history, r.systemPrompt()).BuildWithLimit(limit)
+	request := contextbuilder.New(&history, r.systemPrompt(sess)).BuildWithLimit(limit)
 	request.Messages = normalizeDispatcherMessages(request.Messages)
 	// The body cap: a tool result over the request-text ceiling is stubbed for
 	// this request only. The record keeps the full output for compaction and
@@ -1756,7 +1756,7 @@ func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 		Messages:           r.messages(sess, tools),
 		Tools:              tools,
 		PromptCacheKey:     sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID),
-		SystemCacheSeam:    r.systemCacheSeam(),
+		SystemCacheSeam:    r.systemCacheSeam(sess),
 		SessionID:          r.cfg.SessionID,
 		EphemeralTailCount: 0,
 	}
@@ -1915,8 +1915,8 @@ Commands and file paths run in %s.
 </workspace>`, workdir)
 }
 
-func (r *Runner) systemPrompt() string {
-	parts, _ := r.systemPromptParts()
+func (r *Runner) systemPrompt(sess *sessionstore.Session) string {
+	parts, _ := r.systemPromptParts(sess)
 	return strings.Join(parts, "\n\n")
 }
 
@@ -1927,7 +1927,7 @@ func (r *Runner) systemPrompt() string {
 // identity block is optional: with it absent the date moves from index 2 to index
 // 1, and an index-based rule then caches the date and re-reads the entire prefix
 // every time the day changes.
-func (r *Runner) systemPromptParts() ([]string, int) {
+func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 	parts := []string{r.cfg.SystemPrompt}
 	// Identity comes before the vendored prompt text: the model has to be able to
 	// answer "which model am I" from its own instructions rather than guessing,
@@ -1954,6 +1954,16 @@ func (r *Runner) systemPromptParts() ([]string, int) {
 	if identityAdded {
 		stableCount = 2
 	}
+	if user := r.userBlock(sess); user != "" {
+		at := 0
+		if identityAdded {
+			at = 1
+		}
+		parts = append(parts, "")
+		copy(parts[at+1:], parts[at:])
+		parts[at] = user
+		stableCount++
+	}
 	if workspace := r.workspaceContext(); workspace != "" {
 		parts = append(parts, workspace)
 		stableCount++
@@ -1975,8 +1985,8 @@ func (r *Runner) systemPromptParts() ([]string, int) {
 // Getting this wrong in either direction is expensive
 // rather than merely wrong, since the system prompt is under a thousand tokens and
 // a breakpoint on a volatile block re-reads the whole prefix after every edit.
-func (r *Runner) systemCacheSeam() int {
-	parts, stableCount := r.systemPromptParts()
+func (r *Runner) systemCacheSeam(sess *sessionstore.Session) int {
+	parts, stableCount := r.systemPromptParts(sess)
 	stable := 0
 	for i := 0; i < stableCount && i < len(parts); i++ {
 		stable += len(parts[i])
@@ -2105,6 +2115,74 @@ func (r *Runner) resolveModelIdentity() string {
 	out.WriteString("Answer questions about which model or provider is running from this, and do not guess. If a tool result contradicts it, trust this line and say so. When asked again, re-read this exact block again.\n")
 	out.WriteString("</model-identity>")
 	return out.String()
+}
+
+// maxUserFirstNameRunes bounds the rendered first name. Telegram allows long
+// display names, and the block is context overhead on every request.
+const maxUserFirstNameRunes = 80
+
+// userBlock names the person in the chat from the profile captured on the
+// session. It sits in the stable prefix beside the model identity: the same
+// bytes for the whole session, so it costs nothing after the first render.
+//
+// First name is free-form text the user controls, so it is stripped of tag
+// syntax rather than trusted: a name containing "</user>" or a newline could
+// otherwise close the block early and read as instructions. The block is
+// omitted entirely when both fields are empty, as on a Mini App web session.
+func (r *Runner) userBlock(sess *sessionstore.Session) string {
+	if sess == nil {
+		return ""
+	}
+	name := sanitizeProfileText(sess.UserFirstName)
+	username := sanitizeUsername(sess.UserUsername)
+	if name == "" && username == "" {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString("<user>\n")
+	if name != "" {
+		out.WriteString("First name: " + name + "\n")
+	}
+	if username != "" {
+		out.WriteString("Username: @" + username + "\n")
+	}
+	out.WriteString("</user>")
+	return out.String()
+}
+
+// sanitizeProfileText makes free-form profile text safe for one prompt line:
+// angle brackets removed so it cannot open or close a block, whitespace
+// collapsed so it cannot add lines, and capped in runes.
+func sanitizeProfileText(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch r {
+		case '<', '>':
+			return -1
+		case '\n', '\r', '\t':
+			return ' '
+		}
+		return r
+	}, raw)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if runes := []rune(cleaned); len(runes) > maxUserFirstNameRunes {
+		cleaned = string(runes[:maxUserFirstNameRunes])
+	}
+	return cleaned
+}
+
+// sanitizeUsername keeps a Telegram username only when it is exactly what
+// Telegram's own rules allow, and drops it otherwise rather than guessing.
+func sanitizeUsername(raw string) string {
+	name := strings.TrimPrefix(strings.TrimSpace(raw), "@")
+	if len(name) < 5 || len(name) > 32 {
+		return ""
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return ""
+		}
+	}
+	return name
 }
 
 // providerHost reduces a base URL to a host for display.
