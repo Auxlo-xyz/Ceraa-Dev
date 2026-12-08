@@ -63,7 +63,9 @@ type update struct {
 			ID int64 `json:"id"`
 		} `json:"chat"`
 		From struct {
-			ID int64 `json:"id"`
+			ID        int64  `json:"id"`
+			FirstName string `json:"first_name"`
+			Username  string `json:"username"`
 		} `json:"from"`
 		MessageID int    `json:"message_id"`
 		Text      string `json:"text"`
@@ -1263,6 +1265,7 @@ func Run() error {
 			// The newest authorised user message is what tg_react's reply
 			// target resolves to.
 			chatReactionTargets.rememberUser(int64(u.Message.Chat.ID), int64(u.Message.MessageID))
+			rememberSenderProfile(u.Message.Chat.ID, u.Message.From.FirstName, u.Message.From.Username)
 			// A pending question takes precedence over a new task: the user was
 			// asked something, so their next message is the answer.
 			if text := strings.TrimSpace(u.Message.Text); text != "" {
@@ -2041,6 +2044,32 @@ func saveWithSenderName(path, name string) string {
 		return path
 	}
 	return dst
+}
+
+// rememberSenderProfile persists the sender's Telegram first name and
+// username on the current session so the prompt can carry a <user> block.
+// Best effort: a profile capture failure never blocks the message, and an
+// unchanged profile costs no write.
+func rememberSenderProfile(chatID int64, firstName, username string) {
+	firstName = strings.TrimSpace(firstName)
+	username = strings.TrimSpace(username)
+	if firstName == "" && username == "" {
+		return
+	}
+	store, err := configuredStore()
+	if err != nil {
+		return
+	}
+	sess, err := store.Load(currentSessionID(chatID))
+	if err != nil {
+		return
+	}
+	if sess.UserFirstName == firstName && sess.UserUsername == username {
+		return
+	}
+	sess.UserFirstName = firstName
+	sess.UserUsername = username
+	_ = store.Save(sess)
 }
 
 func runWithThinkingContext(ctx context.Context, sessionID string, prompt string, onContent func(string), onReasoning func(string), onTool func(string, string), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {

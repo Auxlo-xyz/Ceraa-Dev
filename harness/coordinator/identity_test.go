@@ -70,7 +70,7 @@ func TestSystemPromptIncludesIdentityFirst(t *testing.T) {
 		SystemPrompt: "You are Ceraa.",
 		Model:        llm.ProviderConfig{Model: "gpt-5.6-luna", BaseURL: "https://example.test"},
 	}}
-	prompt := runner.systemPrompt()
+	prompt := runner.systemPrompt(nil)
 	identityAt := strings.Index(prompt, "gpt-5.6-luna")
 	vendoredAt := strings.Index(prompt, "You are Ceraa.")
 	if identityAt < 0 || vendoredAt < 0 {
@@ -121,7 +121,7 @@ func TestCurrentDateIsInjectedNotHardcoded(t *testing.T) {
 // fact at the front would invalidate the whole prefix every time the day rolls.
 func TestCurrentDateSitsAfterTheStaticPrompt(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{SystemPrompt: "STATIC"}}
-	prompt := runner.systemPrompt()
+	prompt := runner.systemPrompt(nil)
 	staticAt := strings.Index(prompt, "STATIC")
 	dateAt := strings.Index(prompt, "<current-date>")
 	if staticAt < 0 || dateAt < 0 {
