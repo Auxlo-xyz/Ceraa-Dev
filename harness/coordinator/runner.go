@@ -261,10 +261,9 @@ type Runner struct {
 	// Persisted copies kept instructing every later turn long after the
 	// condition that produced them had passed, and one continuation per step
 	// piled a hundred user turns into a session's history.
-	promptMu       sync.Mutex
-	promptTail     []llm.Item
-	goalTail       []llm.Item
-	directiveBlock string
+	promptMu   sync.Mutex
+	promptTail []llm.Item
+	goalTail   []llm.Item
 }
 
 // Launcher is the coordinator-owned execution seam used by transports that
@@ -988,9 +987,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 							sess.Runs[i].ProviderHost = r.cfg.Model.BaseURL
 						}
 					}
-					if note := foldDirectiveGuidance(sess.Directives); note != "" {
-						sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
-					}
 					if err := r.store.Save(sess); err != nil {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 					}
@@ -1021,11 +1017,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// are refreshed before assembly. Their size is not estimated
 		// locally; assembly budgets from provider-reported usage only.
 		r.refreshGoalTail()
-		if r.refreshDirectives(sess) {
-			if err := r.store.Save(sess); err != nil {
-				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, fmt.Errorf("save directive ledger: %w", err)
-			}
-		}
 		promptTail := r.promptTailItems()
 		baseMessages := r.messages(sess, toolDefs)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
@@ -1248,9 +1239,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 							sess.Runs[i].UsageTrust = runTrust
 							sess.Runs[i].ProviderHost = r.cfg.Model.BaseURL
 						}
-					}
-					if note := foldDirectiveGuidance(sess.Directives); note != "" {
-						sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
 					}
 					if saveErr := r.store.Save(sess); saveErr != nil {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
@@ -1624,11 +1612,6 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 					continue
 				}
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: text})
-				// A steer is by construction a mid-run instruction or correction, so it
-				// enters the verbatim directive ledger with the same save. An explicit
-				// update retires the prior set; a bare rejection of the artifact in
-				// front of the run is state, not policy, and records nothing.
-				recordDirectiveTurn(sess, text, "steer")
 				if err := r.store.Save(sess); err != nil {
 					return err
 				}
@@ -1707,8 +1690,8 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 	// TestAssemblyTrimThresholdHoldsFivePercentBack pins the ratio so the
 	// simplification cannot pass quietly.
 	//
-	// The tool catalogue and the run's own per-request suffix (directive
-	// ledger, goal block, run nudges) are not estimated locally, so near a
+	// The tool catalogue and the run's own per-request suffix (goal block,
+	// run nudges) are not estimated locally, so near a
 	// full window they can push the finished request past the trim point;
 	// the provider's next report is what the following trim reads.
 	limit := budget - r.cfg.MaxOutputTokens
@@ -2012,7 +1995,7 @@ func (r *Runner) systemCacheSeam() int {
 // and a miss on a preserved prefix is the provider's, not ours. A changed
 // historyHash with a preserved prefix means the change came after the prefix
 // (an appended turn); a changed prefixHash means the prefix itself was
-// rewritten (a fold, a re-render, a new directive).
+// rewritten (a fold or a re-render).
 func promptFingerprints(tools []llm.ToolDef, messages []llm.Item, prevCount int) (historyHash, prefixHash string) {
 	fingerprint := func(msgs []llm.Item) string {
 		b, err := json.Marshal(struct {
@@ -3905,24 +3888,17 @@ func (r *Runner) setPromptTail(items ...llm.Item) {
 }
 
 // promptTailItems returns a copy of the prompts riding the next request:
-// the standing-directive ledger first, then the active-goal block, then the
-// run's own nudges. They are stored separately so none erases another: a
-// budget notice must not drop the goal's facts, and the goal's facts must
-// not drop a stop notice.
+// the active-goal block first, then the run's own nudges. They are stored
+// separately so none erases another: a budget notice must not drop the
+// goal's facts, and the goal's facts must not drop a stop notice.
 //
-// The directive ledger rides here, after the newest message, not in the
-// stable prefix. The ledger changes whenever a directive is recorded or
-// superseded, and a block at item 1 invalidated the provider's whole cached
-// prefix on every change, leaving only the system prompt and tool catalogue
-// cached. A tail change costs just the tail: the request below it is the
-// previous one plus a suffix.
+// Both ride here, after the newest message, not in the stable prefix: a
+// tail change costs just the tail, the request below it is the previous
+// one plus a suffix.
 func (r *Runner) promptTailItems() []llm.Item {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
-	merged := make([]llm.Item, 0, 1+len(r.goalTail)+len(r.promptTail))
-	if r.directiveBlock != "" {
-		merged = append(merged, llm.Item{Kind: "text", Role: llm.RoleUser, Text: r.directiveBlock})
-	}
+	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail))
 	merged = append(merged, r.goalTail...)
 	merged = append(merged, r.promptTail...)
 	return merged

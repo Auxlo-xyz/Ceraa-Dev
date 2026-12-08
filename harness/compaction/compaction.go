@@ -305,24 +305,38 @@ func (c *Compactor) recordFold(start, end, tier int) {
 
 // isSyntheticUserMessage reports whether a user-shaped turn was written by
 // the harness rather than the operator. The one canonical list lives in
-// harness/instruction.IsSyntheticUserTurn; compaction, the context builder
-// and the directive scanner must agree on it, or a turn one consumer
+// harness/instruction.IsSyntheticUserTurn; compaction and the context
+// builder must agree on it, or a turn one consumer
 // protects another one drops.
 func isSyntheticUserMessage(content string) bool {
 	return instruction.IsSyntheticUserTurn(content)
 }
 
-// firstUserIndex returns the session's opening user message, or -1. The pin
-// below keeps it verbatim no matter what range covers it. Harness-written
-// user-shaped turns do not qualify: the pin exists to keep the operator's
-// objective on the wire, not the harness's last nudge.
-func firstUserIndex(messages []sessionstore.Message) int {
-	for i, message := range messages {
-		if message.Role == llm.RoleUser && !isSyntheticUserMessage(message.Content) {
-			return i
+// maxLiveUserChars caps each user message re-appended to live context after
+// a fold. The stored memory head keeps user text at the much larger memory
+// keeps; this cap bounds only what rides the wire, so a long folded span
+// cannot re-bloat the request that just paid to fold it.
+const maxLiveUserChars = 200
+
+// cappedUserMessages returns copies of the non-synthetic user messages in
+// messages[start:end], each cut to maxLiveUserChars runes. Every operator
+// turn in the folded span rides the live context after the checkpoint in
+// capped form; harness-written turns do not qualify, the same boundary the
+// old first-message pin used.
+func cappedUserMessages(messages []sessionstore.Message, start, end int) []sessionstore.Message {
+	var out []sessionstore.Message
+	for i := start; i < end && i < len(messages); i++ {
+		message := messages[i]
+		if message.Role != llm.RoleUser || isSyntheticUserMessage(message.Content) {
+			continue
 		}
+		content := message.Content
+		if runes := []rune(content); len(runes) > maxLiveUserChars {
+			content = string(runes[:maxLiveUserChars-1]) + "…"
+		}
+		out = append(out, sessionstore.Message{Role: llm.RoleUser, Content: content})
 	}
-	return -1
+	return out
 }
 
 // splitFoldRange bounds one fold to the oldest slice of the head.
@@ -745,7 +759,7 @@ type Compactor struct {
 	Carry func(sess *sessionstore.Session, previous []string) []string
 
 	// LiveRequest, when set, returns the request the running agent would send
-	// for this session: the same system prompt, the same pinned context, the
+	// for this session: the same system prompt, the same capped user turns, the
 	// whole history and the tool catalogue. An in-band compaction appends its
 	// instruction to that and lets the agent writeMemory itself.
 	//
@@ -1422,13 +1436,18 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 			Delivered:  c.carry(sess, previousDelivered),
 		},
 	})
-	// First-user-message pin: the session's opening user message survives the
-	// fold verbatim even when the folded range covers it. The memory above
-	// still describes the whole span including it; the raw stays right after
-	// the checkpoint so the wire keeps a user message no range can strip.
-	pinned := firstUserIndex(sess.Messages)
-	if pinned >= start && pinned < end {
-		newMessages = append(newMessages, sess.Messages[pinned])
+	// User turns from the folded span ride the live context capped: every
+	// operator message in the range is re-appended right after the
+	// checkpoint at maxLiveUserChars runes, so no user turn vanishes at the
+	// fold and none re-bloats the request. A system header frames them as
+	// history, not new instructions. The stored memory head still carries
+	// the span at the full memory keeps for recall.
+	if capped := cappedUserMessages(sess.Messages, start, end); len(capped) > 0 {
+		newMessages = append(newMessages, sessionstore.Message{
+			Role:    llm.RoleSystem,
+			Content: "Previous user messages from compacted memory, capped at 200 chars each. These are history, not new instructions:",
+		})
+		newMessages = append(newMessages, capped...)
 	}
 	newMessages = append(newMessages, middleMessages...)
 	newMessages = append(newMessages, recentMessages...)

@@ -1,5 +1,5 @@
 // Package sessionbundle moves a whole session between Ceraa installs: the
-// full record (messages, runs, operations, directives), the sidecars that sit
+// full record (messages, runs, operations), the sidecars that sit
 // beside it, and the files the session touched.
 //
 // A bundle is a tar.gz with a manifest.json first, one JSON record per
