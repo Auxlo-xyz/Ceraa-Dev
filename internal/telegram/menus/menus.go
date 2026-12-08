@@ -18,7 +18,6 @@ import (
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
-	"ceraa/internal/secret"
 	"ceraa/internal/xaiauth"
 	"context"
 	"encoding/json"
@@ -205,8 +204,6 @@ func InlineForSession(name string, page int, sessionID string) map[string]any {
 		return toolsMenu()
 	case "skill":
 		return skillsMenu()
-	case "secrets":
-		return SecretsMenu(storedUserSecrets())
 	case "todos":
 		return todosMenu(sessionID)
 	case "codex":
@@ -1091,8 +1088,6 @@ func statusMenu(sessionID string) map[string]any {
 	_ = sessionID
 	rows := [][]map[string]string{
 		{{"text": "Compact now", "callback_data": "compact:now"}},
-		{{"text": "Recent messages", "callback_data": "menu:message_history"}},
-		{{"text": "✕ Close", "callback_data": "close"}},
 	}
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -1252,51 +1247,6 @@ func Root() map[string]any {
 		{{"text": "Project", "callback_data": "menu:project"}},
 		{{"text": "Tools", "callback_data": "menu:tools"}, {"text": "Todos", "callback_data": "menu:todos"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
-}
-
-// SecretsMenu lists stored secrets and offers to add one.
-//
-// Names and lengths only. The value is never rendered, because a menu is the one
-// surface most likely to be screenshotted.
-func SecretsMenu(stored []StoredSecret) map[string]any {
-	rows := [][]map[string]string{}
-	for _, entry := range stored {
-		rows = append(rows, []map[string]string{{
-			"text":          entry.Name + " · " + entry.Length,
-			"callback_data": "delsecret:" + entry.Name,
-		}})
-	}
-	if len(rows) == 0 {
-		rows = append(rows, []map[string]string{{"text": "— none stored —", "callback_data": "noop"}})
-	}
-	rows = append(rows, []map[string]string{{"text": "Add Secret", "callback_data": "setsecret:"}})
-	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
-	return map[string]any{"inline_keyboard": rows}
-}
-
-// StoredSecret is one row in the secrets menu: a name and how long its value is.
-type StoredSecret struct {
-	Name   string
-	Length string
-}
-
-// StoredUserSecrets is the exported view the bot renders from.
-func StoredUserSecrets() []StoredSecret { return storedUserSecrets() }
-
-// storedUserSecrets describes what is stored without decrypting anything into a
-// view: the name, and the length, which is enough to tell a truncated paste from a
-// complete one and useless for reconstructing the value.
-func storedUserSecrets() []StoredSecret {
-	names := secret.ListUser()
-	out := make([]StoredSecret, 0, len(names))
-	for _, name := range names {
-		length := "?"
-		if value, err := secret.Get(name); err == nil {
-			length = fmt.Sprintf("%d chars", len([]rune(value)))
-		}
-		out = append(out, StoredSecret{Name: name, Length: length})
-	}
-	return out
 }
 
 func Hub() map[string]any {

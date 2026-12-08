@@ -153,7 +153,7 @@ func TestTappingStatusSendsAReportOnTheWire(t *testing.T) {
 	if delivered == "" {
 		t.Fatal("tapping Status delivered no text at all")
 	}
-	for _, want := range []string{"Provider:", "Model:", "Session:", "Cache read:"} {
+	for _, want := range []string{"You're talking to", "Session:", "Mode:", "Cache reads returned by the provider:"} {
 		if !strings.Contains(delivered, want) {
 			t.Errorf("the delivered status text is missing %q:\n%s", want, delivered)
 		}
@@ -192,10 +192,9 @@ func TestTappingAnActionMenuSendsItsTitleNotTheReport(t *testing.T) {
 	}
 }
 
-// The typed commands have to agree with each other and with the buttons. /status
-// and /context were two reports behind one keyboard, and the button showed
-// neither; a test that only taps buttons would not have caught the commands
-// drifting apart again.
+// The typed command has to agree with the button. /status and the Status
+// button are one report behind one keyboard; a test that only taps buttons
+// would not have caught the command drifting apart again.
 func TestTypedCommandsDeliverTheSameReportAsTheButton(t *testing.T) {
 	buttonCap := beginCapture(t)
 	tap(t, "menu:status")
@@ -205,13 +204,8 @@ func TestTypedCommandsDeliverTheSameReportAsTheButton(t *testing.T) {
 	handleStatus("test-token", 1)
 	fromStatusCommand := statusCap.text()
 
-	contextCap := beginCapture(t)
-	handleContextCommand("test-token", 1)
-	fromContextCommand := contextCap.text()
-
 	for name, delivered := range map[string]string{
-		"/status":  fromStatusCommand,
-		"/context": fromContextCommand,
+		"/status": fromStatusCommand,
 	} {
 		if strings.TrimSpace(delivered) == "" {
 			t.Errorf("%s delivered nothing", name)

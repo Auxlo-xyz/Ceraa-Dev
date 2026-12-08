@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"ceraa/harness/compaction"
-	"ceraa/harness/coordinator"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/snapshot"
@@ -248,14 +247,14 @@ func handleTodosCommand(token string, chatID int64) {
 	sendMenuMarkup(token, chatID, text, menus.InlineForChat("todos", 0, chatID, currentSessionID(chatID)))
 }
 
-// statusReport builds the single report behind /status, /context and the hub's
-// Status button.
+// statusReport builds the single report behind /status, the keyboard Status
+// button and the hub's Status button.
 //
-// These were three separate paths producing three different bodies for one menu:
+// These were separate paths producing different bodies for one menu:
 // /status printed session and config facts, /context printed token and cache
 // facts, and the Status button printed nothing at all, just the menu's name. All
 // three attached the same keyboard, so the menu looked identical while the content
-// underneath it changed. One report, three entry points.
+// underneath it changed. One report, one name: Status.
 func statusReport(chatID int64) (string, error) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -279,8 +278,8 @@ func statusReport(chatID int64) (string, error) {
 	// inputNote is empty unless part of the input total had to be measured rather
 	// than taken from the provider, in which case the line says so instead of
 	// quietly presenting our own count as the provider's.
-	inputNote := ""
 	measuredRuns := 0
+	measuredTotal := 0
 	// tp is the kept runs' decode rate: output tokens over the wall time they
 	// took. Declared here so the report can say it even when the session block
 	// below is the only place it can be measured.
@@ -307,8 +306,7 @@ func statusReport(chatID int64) (string, error) {
 		usageInput, measured = sessionInputTokens(sess)
 		measuredRuns = measured
 		if measuredRuns > 0 {
-			inputNote = fmt.Sprintf("\nInput is Ceraa's own measurement: %d of %d runs reported counts that do not describe the request",
-				measuredRuns, len(sess.Runs))
+			measuredTotal = len(sess.Runs)
 		}
 		if len(sess.Runs) > 0 {
 			// Only report a cache percentage when the provider's token counts
@@ -367,31 +365,36 @@ func statusReport(chatID int64) (string, error) {
 	if sess, err := store.Load(currentSessionID(chatID)); err == nil {
 		pending = pendingDecisionCount(store, sess.ID)
 	}
-	throughputLine := ""
+	var b strings.Builder
+	b.WriteString("📊 Status\n")
+	b.WriteString(fmt.Sprintf("You're talking to %s.\n\n", model))
+	if tokens > 0 {
+		b.WriteString(fmt.Sprintf("Context: %d%% used (%s of %s tokens)\n", percent, groupDigits(tokens), groupDigits(contextLimit)))
+	} else {
+		b.WriteString("Context: not reported by the provider yet\n")
+	}
+	b.WriteString(fmt.Sprintf("Session: %s · %s · %d messages\n", sessionTitle, defaultState.project(chatID), messages))
+	b.WriteString(fmt.Sprintf("Mode: %s\n\n", agent))
+	if pending > 0 {
+		if pending == 1 {
+			b.WriteString("⏳ 1 thing is waiting for your answer.\n\n")
+		} else {
+			b.WriteString(fmt.Sprintf("⏳ %d things are waiting for your answer.\n\n", pending))
+		}
+	} else {
+		b.WriteString("Nothing is waiting for you.\n\n")
+	}
+	b.WriteString("Details\n")
+	b.WriteString(fmt.Sprintf("Usage so far: %s uncached input · %s output · %s reasoning\n", groupDigits(usageInput), groupDigits(usageOutput), groupDigits(usageReasoning)))
+	b.WriteString(fmt.Sprintf("Cache reads returned by the provider: %s\n", cacheRead))
 	if tp.Runs > 0 {
-		throughputLine = fmt.Sprintf("\nThroughput: %s (%s generated tokens over %s streaming, %d timed runs)",
-			humanRate(tp), groupDigits(tp.Output), humanSeconds(tp.Seconds), tp.Runs)
+		b.WriteString(fmt.Sprintf("Speed: %s over %s streaming (%d timed replies)\n", humanRate(tp), humanSeconds(tp.Seconds), tp.Runs))
 	}
-	report := fmt.Sprintf("📊 Status\n~%s / %s tokens (%d%%) estimated\n%s uncached input / %s output / %s reasoning reported\nCache read: %s%s%s\nSession: %s\nPending decisions: %d\nProject: `%s`\nMessages: %d\nProvider: %s\nModel: `%s`\nEndpoint: %s\nAgent: %s",
-		groupDigits(tokens), groupDigits(contextLimit), percent,
-		groupDigits(usageInput), groupDigits(usageOutput), groupDigits(usageReasoning),
-		cacheRead, inputNote, throughputLine, sessionTitle, pending, defaultState.project(chatID), messages, activeProvider, model,
-		endpoint, agent)
-	// The tool-output cap is the one cost control that can be tuned, so it is
-	// reported with the figure that chooses it: what a lower cap would have saved.
-	return report + "\n\n" + coordinator.ToolOutputStatsLine(cfg.MaxToolResultChars), nil
-}
-
-// handleContextCommand shows the status report. Kept as a distinct command because
-// it is what people reach for when they mean "how full is the context", but it is
-// the same report, so the two cannot drift apart again.
-func handleContextCommand(token string, chatID int64) {
-	text, err := statusReport(chatID)
-	if err != nil {
-		send(token, chatID, err.Error())
-		return
+	b.WriteString(fmt.Sprintf("Provider: %s · Endpoint: %s", activeProvider, endpoint))
+	if measuredRuns > 0 {
+		b.WriteString(fmt.Sprintf("\nSome input figures were measured by Ceraa because the provider's counts did not describe the request (%d of %d replies)", measuredRuns, measuredTotal))
 	}
-	sendMenuMarkup(token, chatID, text, menus.InlineForSession("status", 0, currentSessionID(chatID)))
+	return b.String(), nil
 }
 
 // sessionInputTokens totals the session's input tokens and reports how many runs
@@ -701,8 +704,10 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 			}
 			sendMenuMarkup(token, chatID, "✅ Title model updated", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
 		} else {
-			if err := saveTitleKey(text); err != nil {
-				send(token, chatID, "API key save failed: "+err.Error())
+			saveErr := saveTitleKey(text)
+			_ = deleteTelegramMessage(token, chatID, int(messageID))
+			if saveErr != nil {
+				send(token, chatID, "API key save failed: "+saveErr.Error())
 				return true
 			}
 			sendMenuMarkup(token, chatID, "🔑 Gemini API key saved securely", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
