@@ -139,6 +139,7 @@ func TestAFoldThatLogsIsTheOnlyOneThatSpeaks(t *testing.T) {
 	// A compactor nobody wired a logger into must stay silent rather than panic,
 	// because the hook is optional and most callers have nowhere to log.
 	c := New(llm.ProviderConfig{})
+	c.Settings.Keep.Tokens = 200000
 	if c.Logf != nil {
 		t.Fatal("a fresh compactor came with a logger set")
 	}

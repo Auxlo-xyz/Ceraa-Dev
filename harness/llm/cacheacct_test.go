@@ -46,7 +46,7 @@ func TestRecordTurnZeroInputNoop(t *testing.T) {
 		t.Fatalf("logger.Initialize: %v", err)
 	}
 
-	RecordTurn("api.example.com", "test-model", UsageInfo{}, 1234)
+	RecordTurn("api.example.com", "test-model", UsageInfo{})
 	if err := logger.Flush(); err != nil {
 		t.Fatalf("logger.Flush: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestRecordTurnZeroInputNoop(t *testing.T) {
 	}
 
 	RecordTurn("api.example.com", "test-model",
-		UsageInfo{InputTokens: 1000, CachedInputTokens: 750, OutputTokens: 50}, 1234)
+		UsageInfo{InputTokens: 1000, CachedInputTokens: 750, OutputTokens: 50})
 	if err := logger.Flush(); err != nil {
 		t.Fatalf("logger.Flush: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestRecordTurnZeroInputNoop(t *testing.T) {
 	line := string(data)
 	for _, want := range []string{
 		"cacheacct", "api.example.com", "test-model",
-		"input=1000", "cached=750", "output=50", "hit=75.0%", "local_estimate=1234",
+		"input=1000", "cached=750", "output=50", "hit=75.0%",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line should contain %q, got %q", want, line)

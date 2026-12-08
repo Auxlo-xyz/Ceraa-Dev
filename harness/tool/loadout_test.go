@@ -17,10 +17,10 @@ func TestTheCatalogIsFlat(t *testing.T) {
 	if len(all) != len(offered) {
 		t.Fatalf("all=%d offered=%d: a tool is registered but not offered", len(all), len(offered))
 	}
-	allTokens := llm.EstimateToolDefinitionTokens(all)
-	offeredTokens := llm.EstimateToolDefinitionTokens(offered)
-	if allTokens != offeredTokens {
-		t.Fatalf("all=%d offered=%d: the offered catalog is not the whole catalogue", allTokens, offeredTokens)
+	for i := range all {
+		if all[i].Name != offered[i].Name {
+			t.Fatalf("offered catalog differs at %d: %q vs %q", i, all[i].Name, offered[i].Name)
+		}
 	}
 }
 

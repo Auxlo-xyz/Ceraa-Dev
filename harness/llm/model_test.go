@@ -163,23 +163,6 @@ func TestUsageInfoParsesProviderAliases(t *testing.T) {
 	}
 }
 
-func TestEstimateTokenBreakdown(t *testing.T) {
-	tools := []ToolDef{{Name: "read", Description: "read a file", Parameters: map[string]any{"type": "object"}}}
-	messages := []Item{
-		{Kind: "text", Role: RoleSystem, Text: "system instructions"},
-		{Kind: "text", Role: RoleUser, Text: "read the file"},
-		{Kind: "text", Role: RoleTool, Output: "file contents"},
-		{Kind: "reasoning", Reason: "reasoning"},
-	}
-	breakdown := EstimateTokenBreakdown(messages, tools)
-	if breakdown.System == 0 || breakdown.Tools == 0 || breakdown.User == 0 || breakdown.ToolOutput == 0 || breakdown.Reasoning == 0 {
-		t.Fatalf("missing source breakdown: %+v", breakdown)
-	}
-	if breakdown.Total() == 0 {
-		t.Fatal("expected non-zero breakdown")
-	}
-}
-
 func contains(s, sub string) bool {
 	for i := 0; i <= len(s)-len(sub); i++ {
 		if s[i:i+len(sub)] == sub {

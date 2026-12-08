@@ -590,66 +590,6 @@ func (b *TokenBreakdown) Add(other TokenBreakdown) {
 	b.Other += other.Other
 }
 
-func EstimateToolDefinitionTokens(tools []ToolDef) int {
-	total := 0
-	for _, item := range tools {
-		data, _ := json.Marshal(item)
-		total += estimateTokens(string(data))
-	}
-	return total
-}
-
-func EstimateTokenBreakdown(messages []Item, tools []ToolDef) TokenBreakdown {
-	return EstimateTokenBreakdownFor(messages, tools, true)
-}
-
-// EstimateTokenBreakdownFor attributes a request to its sources as the named
-// transport will carry it.
-//
-// With replayReasoning false the reasoning bucket stays empty, because the
-// transport has no case for reasoning and sends none of it. Leaving it in would
-// attribute a fifth of every Codex request to a category that costs nothing on
-// the wire, and this breakdown is what every cost-by-source number is read off.
-func EstimateTokenBreakdownFor(messages []Item, tools []ToolDef, replayReasoning bool) TokenBreakdown {
-	var breakdown TokenBreakdown
-	breakdown.Tools = EstimateToolDefinitionTokens(tools)
-	for _, item := range messages {
-		tokens := estimateTokens(item.Text) + estimateTokens(item.Args) + estimateTokens(item.Output)
-		if replayReasoning {
-			tokens += estimateTokens(item.Reason) + estimateTokens(string(item.ReasoningDetails))
-		}
-		tokens += estimateTokens(item.CallID) + estimateTokens(item.Name)
-		for _, call := range item.ToolCalls {
-			tokens += estimateTokens(call.ID) + estimateTokens(call.Name) + estimateTokens(call.Args)
-		}
-		tokens += 10
-		switch {
-		case strings.Contains(item.Text, "<conversation-checkpoint>"):
-			breakdown.Compaction += tokens
-		case item.Role == RoleSystem:
-			breakdown.System += tokens
-		case item.Kind == "reasoning" || (replayReasoning && item.Reason != ""):
-			breakdown.Reasoning += tokens
-		case item.Role == RoleTool:
-			breakdown.ToolOutput += tokens
-		case item.Role == RoleUser:
-			breakdown.User += tokens
-		case item.Kind == "tool_call" || item.Kind == "tool_calls" || item.Role == RoleAssistant:
-			breakdown.Conversation += tokens
-		default:
-			breakdown.Other += tokens
-		}
-	}
-	return breakdown
-}
-
-func estimateTokens(s string) int {
-	if s == "" {
-		return 0
-	}
-	return len(s) / 4
-}
-
 type StreamRequest struct {
 	Messages       []Item
 	Tools          []ToolDef
@@ -1151,7 +1091,7 @@ func (c *StreamingClient) Stream(ctx context.Context, req StreamRequest, onDelta
 	}
 	defer func() {
 		if lastUsage != nil {
-			RecordTurn(requestHost(c.cfg.BaseURL), c.cfg.Model, *lastUsage, EstimateTokenBreakdown(req.Messages, req.Tools).Total())
+			RecordTurn(requestHost(c.cfg.BaseURL), c.cfg.Model, *lastUsage)
 		}
 	}()
 	// Code Assist is checked before the native auto-detection below: its host

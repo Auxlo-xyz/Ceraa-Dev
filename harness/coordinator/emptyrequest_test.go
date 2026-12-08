@@ -18,7 +18,8 @@ import (
 // "invalid params, messages must not be empty (2013)" after the run had already
 // been recorded as a provider failure. The request was wrong before it left, so
 // the run has to fail here, with a reason the owner can act on, and the provider
-// must not be called at all.
+// must not be called at all. The prior turn's provider-reported size is
+// what drives assembly past the window now; no local estimate invents it.
 func TestRunFailsBeforeSendingARequestWithNoTurn(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +33,13 @@ func TestRunFailsBeforeSendingARequestWithNoTurn(t *testing.T) {
 	dir := t.TempDir()
 	store, err := sessionstore.New(dir)
 	if err != nil {
+		t.Fatal(err)
+	}
+	seed := &sessionstore.Session{ID: "empty-request", Version: 1, Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "prior question"},
+		{Role: llm.RoleAssistant, Content: "prior answer", Usage: llm.UsageInfo{InputTokens: 100000}},
+	}}
+	if err := store.Save(seed); err != nil {
 		t.Fatal(err)
 	}
 	runner := New(RunnerConfig{

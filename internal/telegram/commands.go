@@ -410,16 +410,16 @@ func handleContextCommand(token string, chatID int64) {
 // sessionContextEstimate is the context figure the status card and the
 // compaction report show.
 //
-// It has to be the same number the trigger uses, and that means it has to
-// answer the same question: on a transport that sends no reasoning, the local
-// estimate must not charge the window for bytes the provider never sees, or the
-// card alarms at a threshold compaction is not near and the reason compaction
-// did or did not run stops explaining the card.
+// It has to be the same number the trigger uses: the provider-reported
+// size of the last accepted request after the newest checkpoint. No local
+// estimate is charged, so the card and the trigger cannot disagree about
+// the scale of the same session. Zero means the provider has reported no
+// post-checkpoint size yet.
 func sessionContextEstimate(cfg *config.Config, sess *sessionstore.Session) int {
 	if sess == nil {
 		return 0
 	}
-	return compaction.EstimatedContextFor(sess, !llm.UsesCodexNative(activeProviderConfig(cfg, cfg.EffectiveProviderID()).URL))
+	return compaction.ReportedContext(sess)
 }
 
 func sessionInputTokens(sess *sessionstore.Session) (total, measured int) {
