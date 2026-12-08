@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -38,6 +39,25 @@ import (
 
 func credentialDebugTag(value string) string {
 	return redact.Tag(value)
+}
+
+// goalObjectiveFromOutput reads the objective back out of a create_goal
+// result (the goal JSON, optionally wrapped with a note) so the chat line
+// can name what was set without threading tool args through the callbacks.
+func goalObjectiveFromOutput(output string) string {
+	var decoded struct {
+		Objective string `json:"objective"`
+		Goal      struct {
+			Objective string `json:"objective"`
+		} `json:"goal"`
+	}
+	if err := json.NewDecoder(strings.NewReader(output)).Decode(&decoded); err != nil {
+		return ""
+	}
+	if decoded.Objective != "" {
+		return strings.TrimSpace(decoded.Objective)
+	}
+	return strings.TrimSpace(decoded.Goal.Objective)
 }
 
 // cacheWarmers keeps one keepalive warmer per session, so a conversation's
@@ -267,7 +287,18 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 				if delta := formatLineDelta(result); delta != "" {
 					counts = " " + lineDeltaTokenPrefix + " " + delta
 				}
-				d.onTool(callID, fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts))
+				if name == "create_goal" && result.Status == operation.StatusCompleted {
+					// A goal commits the conversation, not just this run: name
+					// it and say how to pause or cancel it, in the same line.
+					objective := goalObjectiveFromOutput(result.Output)
+					if objective != "" {
+						d.onTool(callID, fmt.Sprintf("%s %s🎯 Goal set: %s. It stays active across replies until done; say 'pause the goal' to pause it or 'stop the goal' to cancel it.", status, toolNameToken(name), truncateStatus(objective, 160)))
+					} else {
+						d.onTool(callID, fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts))
+					}
+				} else {
+					d.onTool(callID, fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts))
+				}
 			}
 		},
 		OnRetry: func(err error, attempt int, delay time.Duration) {

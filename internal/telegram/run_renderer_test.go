@@ -540,6 +540,57 @@ func TestToolDisplayNamesAreHumanReadable(t *testing.T) {
 	if got := toolDisplayName("inspect"); got != "inspect" {
 		t.Fatalf("inspect label = %q", got)
 	}
+	// Goals read as goals, each with its own label and icon: a new user
+	// must tell setting, reading and updating one apart at a glance.
+	if got := toolDisplayName("create_goal"); got != "🎯 Set goal" {
+		t.Fatalf("create_goal label = %q", got)
+	}
+	if got := toolDisplayName("get_goal"); got != "Goal status" {
+		t.Fatalf("get_goal label = %q", got)
+	}
+	if got := toolDisplayName("update_goal"); got != "⟳ Update goal" {
+		t.Fatalf("update_goal label = %q", got)
+	}
+	if toolIcon("create_goal") == toolIcon("get_goal") {
+		t.Fatal("create_goal and get_goal share an icon")
+	}
+	if got := toolArgsSummary("create_goal", map[string]any{"args": `{"objective":"Ship the thing"}`}); got != " · Ship the thing" {
+		t.Fatalf("create_goal args summary = %q", got)
+	}
+}
+
+// The goal-created chat line names the objective it parsed back out of the
+// tool result, plain or note-wrapped, and stays quiet on non-goal output.
+func TestGoalObjectiveFromOutput(t *testing.T) {
+	if got := goalObjectiveFromOutput(`{"objective":"Ship the thing","status":"active"}`); got != "Ship the thing" {
+		t.Fatalf("plain goal objective = %q", got)
+	}
+	if got := goalObjectiveFromOutput(`{"goal":{"objective":"Wrapped goal"},"note":"kept"}`); got != "Wrapped goal" {
+		t.Fatalf("wrapped goal objective = %q", got)
+	}
+	if got := goalObjectiveFromOutput("not json"); got != "" {
+		t.Fatalf("non-goal output objective = %q, want empty", got)
+	}
+}
+
+// Goal tools render as one bold family: creation commits the conversation,
+// and read/update follow suit without the clipboard emoji. Update keeps
+// its ⟳ glyph ahead of the bold name.
+func TestGoalToolNamesRenderBold(t *testing.T) {
+	if !boldWordTool("create_goal") || !boldWordTool("get_goal") || !boldWordTool("update_goal") {
+		t.Fatal("goal tools must render bold")
+	}
+	renderer := &runRenderer{messageID: 1}
+	renderer.tool("goal-1", "🔄 "+toolNameToken("create_goal")+"🎯 Set goal · Ship the thing")
+	renderer.tool("goal-1", "✅ "+toolNameToken("create_goal")+"🎯 Set goal completed")
+	renderer.tool("goal-2", "🔄 "+toolNameToken("get_goal")+"Goal status")
+	renderer.tool("goal-2", "✅ "+toolNameToken("get_goal")+"Goal status completed")
+	renderer.tool("goal-3", "🔄 "+toolNameToken("update_goal")+"⟳ Update goal")
+	renderer.tool("goal-3", "✅ "+toolNameToken("update_goal")+"⟳ Update goal completed")
+	want := "<b>create goal</b> Ship the thing\n\n<b>get goal</b>\n\n⟳ <b>update goal</b>"
+	if got := formatToolActivity(renderer.tools); got != want {
+		t.Fatalf("tool activity = %q, want %q", got, want)
+	}
 }
 
 // A flat floor paced a twenty minute run the same as a two second one, which is
