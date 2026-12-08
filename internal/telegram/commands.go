@@ -367,7 +367,7 @@ func statusReport(chatID int64) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("📊 Status\n")
-	b.WriteString(fmt.Sprintf("You're talking to %s.\n\n", model))
+	b.WriteString(fmt.Sprintf("Model name: %s\n\n", model))
 	if tokens > 0 {
 		b.WriteString(fmt.Sprintf("Context: %d%% used (%s of %s tokens)\n", percent, groupDigits(tokens), groupDigits(contextLimit)))
 	} else {
@@ -381,8 +381,6 @@ func statusReport(chatID int64) (string, error) {
 		} else {
 			b.WriteString(fmt.Sprintf("⏳ %d things are waiting for your answer.\n\n", pending))
 		}
-	} else {
-		b.WriteString("Nothing is waiting for you.\n\n")
 	}
 	b.WriteString("Details\n")
 	b.WriteString(fmt.Sprintf("Usage so far: %s uncached input · %s output · %s reasoning\n", groupDigits(usageInput), groupDigits(usageOutput), groupDigits(usageReasoning)))

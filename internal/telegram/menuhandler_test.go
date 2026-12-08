@@ -153,7 +153,7 @@ func TestTappingStatusSendsAReportOnTheWire(t *testing.T) {
 	if delivered == "" {
 		t.Fatal("tapping Status delivered no text at all")
 	}
-	for _, want := range []string{"You're talking to", "Session:", "Mode:", "Cache reads returned by the provider:"} {
+	for _, want := range []string{"Model name:", "Session:", "Mode:", "Cache reads returned by the provider:"} {
 		if !strings.Contains(delivered, want) {
 			t.Errorf("the delivered status text is missing %q:\n%s", want, delivered)
 		}
