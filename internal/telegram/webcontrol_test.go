@@ -353,8 +353,17 @@ func TestManualCompactionPersistsTheSummaryItPaidFor(t *testing.T) {
 	if summaries == 0 {
 		t.Fatalf("the summary was not written to disk; the session still holds %d messages and no checkpoint", len(sess.Messages))
 	}
-	if len(sess.Messages) >= len(messages) {
-		t.Fatalf("the transcript was not shortened: %d messages, was %d", len(sess.Messages), len(messages))
+	// Folded user turns ride back capped at 200 chars, so the count can
+	// hold while the bytes collapse: shortening is measured in bytes.
+	before, after := 0, 0
+	for _, message := range messages {
+		before += len(message.Content)
+	}
+	for _, message := range sess.Messages {
+		after += len(message.Content)
+	}
+	if after >= before {
+		t.Fatalf("the transcript was not shortened: %d bytes, was %d", after, before)
 	}
 }
 

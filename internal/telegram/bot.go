@@ -1283,7 +1283,13 @@ func Run() error {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				// Download largest photo via getFile -> attach to harness
 				fileID := u.Message.Photo[len(u.Message.Photo)-1].FileID
-				if path, err := downloadTelegramFile(token, fileID, 0, ""); err == nil {
+				noticeID := downloadNoticeStart(token, u.Message.Chat.ID)
+				path, err := downloadTelegramFile(token, fileID, 0, "")
+				if err != nil {
+					logger.Warn("telegram: photo download failed: " + err.Error())
+					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
+				} else {
+					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
 					// A pending question takes the photo too. The typed-answer
 					// path above only reads u.Message.Text, which a photo message
 					// never carries, so an answer sent as a photo used to fall
@@ -1313,29 +1319,33 @@ func Run() error {
 						caption = "Describe what you see in this image."
 					}
 					enqueuePrompt(token, u.Message.Chat.ID, caption, u.UpdateID)
-				} else {
-					send(token, u.Message.Chat.ID, "📷 Photo received: "+telegramFilePreview(fileID)+" (download failed: "+err.Error()+")")
 				}
 				continue
 			}
 			if u.Message.Document != nil {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				if path, err := downloadTelegramFile(token, u.Message.Document.FileID, u.Message.Document.FileSize, u.Message.Document.FileName); err == nil {
-					defaultState.noteUpload(u.Message.Chat.ID, "document", path, u.Message.Document.FileName)
-					send(token, u.Message.Chat.ID, "📄 Document saved: "+path+" ("+u.Message.Document.FileName+") — send a prompt to read it: zips unpack with a member listing, PDF/DOCX/PPTX come back as text")
+				noticeID := downloadNoticeStart(token, u.Message.Chat.ID)
+				path, err := downloadTelegramFile(token, u.Message.Document.FileID, u.Message.Document.FileSize, u.Message.Document.FileName)
+				if err != nil {
+					logger.Warn("telegram: document download failed: " + err.Error())
+					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
 				} else {
-					send(token, u.Message.Chat.ID, "📄 Document: "+u.Message.Document.FileName+" (download failed: "+err.Error()+")")
+					defaultState.noteUpload(u.Message.Chat.ID, "document", path, u.Message.Document.FileName)
+					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
 				}
 				continue
 			}
 			if u.Message.Voice != nil {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				// Voice -> STT stub maps to soraacode stt-service.js whisper-large-v3-turbo
-				if path, err := downloadTelegramFile(token, u.Message.Voice.FileID, u.Message.Voice.FileSize, ""); err == nil {
-					defaultState.noteUpload(u.Message.Chat.ID, "voice", path, "")
-					send(token, u.Message.Chat.ID, "🎤 Voice saved: "+path+" — STT via whisper not yet wired, send text prompt instead")
+				noticeID := downloadNoticeStart(token, u.Message.Chat.ID)
+				path, err := downloadTelegramFile(token, u.Message.Voice.FileID, u.Message.Voice.FileSize, "")
+				if err != nil {
+					logger.Warn("telegram: voice download failed: " + err.Error())
+					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
 				} else {
-					send(token, u.Message.Chat.ID, "🎤 Voice received (download failed: "+err.Error()+")")
+					defaultState.noteUpload(u.Message.Chat.ID, "voice", path, "")
+					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
 				}
 				continue
 			}
@@ -1345,20 +1355,17 @@ func Run() error {
 					name = strings.TrimSpace(u.Message.Audio.Title)
 				}
 				saveIncomingMedia(token, u.Message.Chat.ID, u.UpdateID, u.Message.Audio.FileID, u.Message.Audio.FileSize,
-					"audio", "\U0001f3b5 Audio", name,
-					"send a prompt to use it: this run cannot hear it, but shell tools like ffmpeg can")
+					"audio", name)
 				continue
 			}
 			if u.Message.Video != nil {
 				saveIncomingMedia(token, u.Message.Chat.ID, u.UpdateID, u.Message.Video.FileID, u.Message.Video.FileSize,
-					"video", "\U0001f3ac Video", strings.TrimSpace(u.Message.Video.FileName),
-					"send a prompt to use it: this run cannot watch it, but shell tools like ffmpeg can")
+					"video", strings.TrimSpace(u.Message.Video.FileName))
 				continue
 			}
 			if u.Message.Animation != nil {
 				saveIncomingMedia(token, u.Message.Chat.ID, u.UpdateID, u.Message.Animation.FileID, u.Message.Animation.FileSize,
-					"animation", "\U0001f39e Animation", strings.TrimSpace(u.Message.Animation.FileName),
-					"send a prompt to use it: this run cannot watch it, but shell tools like ffmpeg can")
+					"animation", strings.TrimSpace(u.Message.Animation.FileName))
 				continue
 			}
 			if u.Message.Text == "" {
@@ -1848,13 +1855,6 @@ func getInitialOffset(token string) int {
 	return out.Result[len(out.Result)-1].UpdateID + 1
 }
 
-func telegramFilePreview(fileID string) string {
-	if len(fileID) <= 16 {
-		return fileID
-	}
-	return fileID[:16] + "..."
-}
-
 // downloadTelegramFile downloads a Telegram file by file_id -> maps to soraacode app/services/file-download-service.js + document-extractor
 //
 // size is the file_size the update reported, or0 when it did not carry one. A
@@ -1954,37 +1954,54 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 	return dst, nil
 }
 
+// downloadNoticeStart sends the unified in-progress notice every incoming
+// file download shows the moment it arrives, whatever the format. The
+// message is edited in place to its outcome, so a download reads as one
+// line changing state rather than a pair of chat messages. Bold rides
+// send's Markdown parse mode.
+func downloadNoticeStart(token string, chatID int64) int {
+	return send(token, chatID, "*…Downloading*")
+}
+
+// downloadNoticeDone resolves a download notice started by
+// downloadNoticeStart. The glyphs are the text check/cross (U+2713/U+2715),
+// the non-emoji variants the menus already use, not the emoji forms.
+func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
+	text := "✓ Downloaded."
+	if !ok {
+		text = "✕ Download failed."
+	}
+	if messageID > 0 {
+		editMessageText(token, chatID, messageID, text, nil, "")
+		return
+	}
+	send(token, chatID, text)
+}
+
 // saveIncomingMedia downloads a sent file, keeps the sender's own filename when
 // it is safe to use, records it for the next prompt and tells the chat it landed.
 //
-// kind is the word uploadContext shows the run, label is the word the chat sees,
-// hint is what can be done with it. Audio and video are not readable inline, so
-// the notice says that instead of promising a read that would come back as
-// mojibake, and the old behaviour of staying silent is what made a sent file
-// look lost: no download, no notice, nothing on disk.
+// kind is the word uploadContext shows the run. The chat notice is the unified
+// download notice (see downloadNoticeStart), whatever the format; the agent
+// side still carries the path and what can be done with the file.
 //
 // size is the file_size the update carried, or0 when it carried none. The
 // failure notice repeats whatever went wrong rather than the bare words
 // "download failed": a file over Telegram's cap and a request that timed out
 // are different problems and the sender can only fix the first by sending
 // something smaller.
-func saveIncomingMedia(token string, chatID int64, updateID int, fileID string, size int64, kind, label, name, hint string) {
+func saveIncomingMedia(token string, chatID int64, updateID int, fileID string, size int64, kind, name string) {
 	GetDefaultInbox().CheckAndRecord(updateID)
+	noticeID := downloadNoticeStart(token, chatID)
 	path, err := downloadTelegramFile(token, fileID, size, name)
 	if err != nil {
-		if name == "" {
-			name = kind
-		}
-		send(token, chatID, label+": "+name+" (download failed: "+err.Error()+")")
+		logger.Warn("telegram: " + kind + " download failed: " + err.Error())
+		downloadNoticeDone(token, chatID, noticeID, false)
 		return
 	}
 	path = saveWithSenderName(path, name)
 	defaultState.noteUpload(chatID, kind, path, name)
-	if name == "" {
-		send(token, chatID, label+" saved: "+path+" \u2014 "+hint)
-		return
-	}
-	send(token, chatID, label+" saved: "+path+" ("+name+") \u2014 "+hint)
+	downloadNoticeDone(token, chatID, noticeID, true)
 }
 
 // senderFileName reduces a sender's filename to something safe to write under
