@@ -19,7 +19,7 @@ type Logger struct {
 var defaultLogger *Logger
 var initOnce sync.Once
 
-// Initialize creates the logger at <data dir>/logs/bridge.log unless path
+// Initialize creates the logger at <data dir>/logs/ceraa.log unless path
 // or CERAA_LOG_FILE say otherwise.
 // Maps to soraacode initializeLogger + flushLogger
 //
@@ -32,7 +32,7 @@ func Initialize(path string) (*Logger, error) {
 		path = os.Getenv("CERAA_LOG_FILE")
 	}
 	if path == "" {
-		path = filepath.Join(paths.DataDir(), "logs", "bridge.log")
+		path = filepath.Join(paths.DataDir(), "logs", "ceraa.log")
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

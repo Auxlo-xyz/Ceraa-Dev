@@ -172,7 +172,7 @@ that delivered nothing usable.
 
 The trace is written through `logger.Warn`, and the logger prefers its legacy
 compat path when that file exists, so traces land in
-`/workspace/.soraacode/logs/bridge.log` and **not** under `CERAA_HOME`. Read
+`/workspace/.soraacode/logs/ceraa.log` and **not** under `CERAA_HOME`. Read
 `internal/logger/logger.go:26` before concluding a log is missing.
 
 The method name is taken from the last URL path segment, since the bot token sits
@@ -280,7 +280,7 @@ Ceraa: no server, only the `bin/ceraa start` poller.
 
 ### P3 — Observability
 
-14. **Logging** `logger.js` `~/.soraacode/logs/bridge.log` + `safeBackgroundTask` -> `~/.config/ceraa`.
+14. **Logging** `logger.js` `~/.soraacode/logs/ceraa.log` + `safeBackgroundTask` -> `~/.config/ceraa`.
 
 15. **Utils** `retry` backoff, `effect-flock`, `ripgrep/binary`, `session/todo`, `session/revert` snapshot.
 

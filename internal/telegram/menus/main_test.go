@@ -14,7 +14,7 @@ import (
 // TestMain keeps this package's logs out of the live install.
 //
 // menus.go logs the provider label on every hub build, which is how duplicate
-// "hub label minimax" lines ended up in the running bot's bridge.log.
+// "hub label minimax" lines ended up in the running bot's ceraa.log.
 func TestMain(m *testing.M) {
 	testsupport.Main(m)
 }

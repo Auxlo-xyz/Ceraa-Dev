@@ -12,7 +12,7 @@ import (
 // TestMain keeps this package's logs out of the live install.
 //
 // store.go warns when it throws a cache away, so an unguarded suite writes those
-// lines into the running bot's bridge.log. The redirection has to be here rather
+// lines into the running bot's ceraa.log. The redirection has to be here rather
 // than at each call site because Go runs every package's tests in its own
 // binary and one package's environment is invisible to its siblings.
 func TestMain(m *testing.M) {

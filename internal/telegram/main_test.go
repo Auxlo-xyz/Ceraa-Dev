@@ -25,7 +25,7 @@ import (
 //
 // CERAA_LOG_FILE is the same guard for the log. The logger resolves through
 // $HOME, which this process shares with the running bot, so setting CERAA_HOME
-// was not enough: the suite appended its own lines to the live bridge.log.
+// was not enough: the suite appended its own lines to the live ceraa.log.
 func TestMain(m *testing.M) {
 	sessiondb.DisableDocs()
 	// Drop the supervisor's own CERAA_* before pinning this binary's. An
@@ -41,7 +41,7 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("CERAA_HOME", dir); err != nil {
 		panic(err)
 	}
-	if err := os.Setenv("CERAA_LOG_FILE", filepath.Join(dir, "bridge.log")); err != nil {
+	if err := os.Setenv("CERAA_LOG_FILE", filepath.Join(dir, "ceraa.log")); err != nil {
 		panic(err)
 	}
 	providers = newProviderState(config.NewStoreAt(filepath.Join(dir, "config.json")))
