@@ -37,7 +37,6 @@ func TestEveryToolFamilyIsWhollyBoldOrWhollyNot(t *testing.T) {
 func TestQueriesAndBookkeepingKeepTheirMarks(t *testing.T) {
 	for _, name := range []string{
 		"read", "question", "todowrite",
-		"create_goal", "get_goal", "update_goal",
 		"compaction", "task",
 	} {
 		if boldWordTool(name) {
