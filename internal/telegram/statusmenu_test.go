@@ -20,7 +20,7 @@ func TestStatusMenuShowsAReportNotItsOwnName(t *testing.T) {
 	if strings.TrimSpace(text) == "📋 status" {
 		t.Fatal("the status menu body is just the menu name")
 	}
-	for _, want := range []string{"Session:", "Provider:", "You're talking to", "messages", "Cache reads returned by the provider:"} {
+	for _, want := range []string{"Session:", "Provider:", "Model name:", "messages", "Cache reads returned by the provider:"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the status report is missing %q:\n%s", want, text)
 		}
