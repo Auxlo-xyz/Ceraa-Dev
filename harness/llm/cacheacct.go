@@ -38,7 +38,7 @@ func RecordTurn(providerHost, model string, reported UsageInfo) {
 			_ = recover()
 		}()
 		logger.Info(fmt.Sprintf(
-			"cacheacct host=%s model=%s input=%d cached=%d output=%d hit=%.1f%%",
+			"cacheacct host=%s model=%s input_tokens=%d cached_tokens=%d output_tokens=%d hit_pct=%.1f%%",
 			providerHost, model, reported.InputTokens, reported.CachedInputTokens,
 			reported.OutputTokens, hit))
 	}()

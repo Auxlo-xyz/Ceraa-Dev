@@ -78,13 +78,13 @@ func (a *runAccounting) Add(delta llm.UsageInfo, raw *json.RawMessage) {
 		// dangling field.
 		line := fmt.Sprintf("rawusage req=%d", a.requests)
 		if truncated := truncateRaw(string(*raw)); truncated != "" {
-			line += " " + truncated
+			line += " usage=" + truncated
 		}
 		logger.Info(line)
 	}
 	if traceCache {
 		logger.Info(fmt.Sprintf(
-			"cache req=%d input=%d cached=%d cachewrite=%d out=%d hit=%.1f%%",
+			"cache req=%d input_tokens=%d cached_tokens=%d cache_write_tokens=%d output_tokens=%d hit_pct=%.1f%%",
 			a.requests, delta.InputTokens, delta.CachedInputTokens, delta.CacheWriteTokens, delta.OutputTokens,
 			ratio(delta.CachedInputTokens, delta.InputTokens)))
 	}
