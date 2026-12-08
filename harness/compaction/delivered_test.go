@@ -78,6 +78,7 @@ func TestDeliveredIdsSurviveAFold(t *testing.T) {
 	sess := sessionWithCheckpoints("carry-fold", []sessionstore.Message{
 		checkpoint("prior work", "id-api", "id-style"),
 	})
+	sess.Messages[2] = sessionstore.Message{Role: llm.RoleAssistant, Content: "folded assistant marker"}
 	ok, err := c.Compact(context.Background(), sess)
 	if err != nil {
 		t.Fatalf("compact: %v", err)
@@ -101,7 +102,7 @@ func TestDeliveredIdsSurviveAFold(t *testing.T) {
 	// The pre-fold copies really are gone, which is the whole reason the carry
 	// exists. A test that passed with the messages still present would be
 	// asserting nothing.
-	if strings.Contains(sessionContents(sess), "msg-01 task body") {
+	if strings.Contains(sessionContents(sess), "folded assistant marker") {
 		t.Error("the folded range survived; the carry would be untested if it did")
 	}
 }

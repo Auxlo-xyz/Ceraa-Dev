@@ -244,23 +244,6 @@ type Run struct {
 	Error     string    `json:"error,omitempty"`
 }
 
-// Directive is one entry of a session's verbatim directive ledger: the
-// user's standing instructions, recorded as they were said instead of left
-// to survive folds only as an LLM's paraphrase of them. Entries are
-// append-only; a retraction or supersession arrives as its own later entry,
-// which is how a reader tells them apart without re-litigating semantics.
-type Directive struct {
-	At     time.Time `json:"at,omitempty"`
-	Text   string    `json:"text"`
-	Source string    `json:"source,omitempty"` // "steer" (a mid-run prompt) or "turn" (a run-opening prompt)
-
-	// SupersededAt is when an explicit later update ("follow this new
-	// directives", "start afresh", approving an approach earlier refused)
-	// retired the entry. A superseded entry stays in the ledger for history
-	// but stops riding the request.
-	SupersededAt time.Time `json:"superseded_at,omitempty"`
-}
-
 type Session struct {
 	ID    string `json:"id"`
 	Title string `json:"title,omitempty"`
@@ -281,18 +264,11 @@ type Session struct {
 	Version          int              `json:"version"`
 	ParentID         string           `json:"parent_id,omitempty"`
 
-	// Directives is the session's verbatim directive ledger (see Directive).
-	// It survives folds by being session state rather than message history:
-	// the memory a fold writes paraphrases, and a paraphrased standing
-	// instruction is an instruction that drifts. omitempty so sessions that
-	// have none write the bytes they always wrote.
-	Directives []Directive `json:"directives,omitempty"`
-
 	// RecordedReads and RecordedWrites carry the file paths RecordedFiles
 	// derived from operations that pruneRunHistory has since dropped, so the
 	// "Relevant Files" grounding a fold appends stays cumulative over the
 	// session instead of silently shrinking to the last opKeep operations.
-	// omitempty for the same reason as Directives.
+	// omitempty so sessions without them write unchanged bytes.
 	RecordedReads  []string `json:"recorded_reads,omitempty"`
 	RecordedWrites []string `json:"recorded_writes,omitempty"`
 

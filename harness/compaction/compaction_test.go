@@ -84,17 +84,14 @@ func TestFoldKeepsNewestFortyPercent(t *testing.T) {
 			t.Errorf("recent %q was folded; the newest forty percent must stay", want)
 		}
 	}
-	// The first user message is pinned: it survives even though the folded
-	// range covers it.
-	if !strings.Contains(got, "msg-00 task body") {
-		t.Error("msg-00 is gone; the first user message must survive every fold")
-	}
-	// Oldest folded range must be gone, replaced by exactly one checkpoint.
-	for _, gone := range []string{"msg-01", "msg-02"} {
-		if strings.Contains(got, gone) {
-			t.Errorf("folded %q is still in the session; the fold must replace its range", gone)
+	// Every user turn in the folded range rides the live context capped at
+	// 200 chars, so all six folded messages survive in capped form.
+	for _, want := range []string{"msg-00 task body", "msg-01 task body", "msg-02 task body", "msg-03 task body", "msg-04 task body", "msg-05 task body"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("capped user turn %q is missing after the fold", want)
 		}
 	}
+	// Exactly one checkpoint replaces the folded range proper.
 	if n := countCheckpoints(sess); n != 1 {
 		t.Fatalf("checkpoints = %d, want 1", n)
 	}
@@ -163,14 +160,20 @@ func TestFoldLedgerGrowsAcrossTwoCompactions(t *testing.T) {
 	}
 }
 
-// The first user message is pinned: a fold covering it keeps it verbatim
-// right after the checkpoint, while the rest of its range is replaced.
-func TestFirstUserMessagePinSurvivesFold(t *testing.T) {
+// Every user turn in the folded range is re-appended after the checkpoint
+// capped at 200 chars; harness-written turns are excluded.
+func TestFoldAppendsCappedUserMessages(t *testing.T) {
 	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
 	c.Settings.Keep.Tokens = 8000
 	sess := foldTestSession(10)
+	// Uniform 300-char turns keep the byte-weighted fold boundaries the
+	// same as the equal-size helper sessions: the fold covers turns 0-5.
+	for i := range sess.Messages {
+		sess.Messages[i].Content = strings.Repeat(string(rune('a'+i)), 300)
+	}
+	sess.Messages[1] = sessionstore.Message{Role: llm.RoleUser, Content: "This conversation was just compacted synthetic note " + strings.Repeat("s", 250)}
 	ok, err := c.Compact(context.Background(), sess)
 	if err != nil {
 		t.Fatalf("compact: %v", err)
@@ -181,8 +184,17 @@ func TestFirstUserMessagePinSurvivesFold(t *testing.T) {
 	if sess.Messages[0].Compaction == nil {
 		t.Fatal("no checkpoint at the folded range position")
 	}
-	if len(sess.Messages) < 2 || sess.Messages[1].Content != "msg-00 task body" {
-		t.Fatalf("pinned first user message is not right after the checkpoint: %+v", sess.Messages[1])
+	if len(sess.Messages) < 4 || sess.Messages[1].Role != llm.RoleSystem || !strings.Contains(sess.Messages[1].Content, "Previous user messages") {
+		t.Fatalf("framing header missing after the checkpoint: %+v", sess.Messages[1])
+	}
+	if sess.Messages[2].Content != strings.Repeat("a", 199)+"…" {
+		t.Fatalf("first capped user turn is not right after the framing header: %+v", sess.Messages[2])
+	}
+	if sess.Messages[3].Content != strings.Repeat("c", 199)+"…" {
+		t.Fatalf("second user turn missing after the capped first: %+v", sess.Messages[3])
+	}
+	if strings.Contains(sessionContents(sess), "synthetic note") {
+		t.Error("synthetic user turn rode the live context")
 	}
 	if n := countCheckpoints(sess); n != 1 {
 		t.Fatalf("checkpoints = %d, want 1", n)
