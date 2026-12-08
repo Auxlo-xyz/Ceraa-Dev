@@ -307,13 +307,16 @@ func handleCallback(token string, q *callbackQuery) {
 		return
 	}
 	if strings.HasPrefix(data, "schedule:preset:") {
-		interval, err := time.ParseDuration(strings.TrimPrefix(data, "schedule:preset:"))
+		preset := strings.TrimPrefix(data, "schedule:preset:")
+		interval, err := time.ParseDuration(preset)
 		if err != nil || interval < time.Minute {
 			send(token, chatID, "Invalid schedule interval")
 			return
 		}
-		pendingSchedule.Store(chatID, interval)
-		send(token, chatID, "Send the task to run on that schedule as the next message.")
+		// No capture is armed: the task is typed in the same message as the
+		// interval, so nothing sent next can be swallowed as a schedule
+		// prompt by a forgotten pending state.
+		send(token, chatID, "Type it as one message: /schedule add "+preset+" <task>")
 		return
 	}
 	if strings.HasPrefix(data, "schedule:remove:") {
