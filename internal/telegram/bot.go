@@ -1369,37 +1369,12 @@ func Run() error {
 				continue
 			}
 			if u.Message.Text == "" {
-				// An armed capture must never be skipped by the silence here. If the
-				// value arrives in a message this path does not recognise as text, the
-				// one safe thing to do is drop the message and say so; letting it
-				// through would not store it either, but it would also leave the user
-				// waiting with no explanation.
-				if secretCaptureArmed(u.Message.Chat.ID) {
-					GetDefaultInbox().CheckAndRecord(u.UpdateID)
-					name, _ := takePendingSecret(u.Message.Chat.ID)
-					secretFlowLog(u.Message.Chat.ID, "nontext", fmt.Sprintf("name=%q dropped", name))
-					send(token, u.Message.Chat.ID, fmt.Sprintf(
-						"That message arrived without text, so %s was not stored. "+
-							"Reply to this message with the value as plain text.", name))
-				}
 				continue
 			}
 			txt := normalizeCommandText(strings.TrimSpace(u.Message.Text))
 			setMenuTriggerPending(u.Message.Chat.ID, u.Message.MessageID)
-			// A secret capture is checked first, and before anything that could put
-			// the text anywhere durable. The value must not reach the session file, a
-			// transcript, or a tool result, so this has to run ahead of
-			// handlePendingInput as well as ahead of the run.
-			if handleSecretInput(token, u.Message.Chat.ID, int64(u.Message.MessageID), txt) {
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				continue
-			}
 			if handlePendingInput(token, u.Message.Chat.ID, int64(u.Message.MessageID), txt) {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				continue
-			}
-			// Handle secret commands first
-			if handleSecretCommands(token, u.UpdateID, u.Message.Chat.ID, txt) {
 				continue
 			}
 			// Handle harness-mapped commands with args
@@ -1456,9 +1431,6 @@ func Run() error {
 			case "/schedule":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleScheduleCommand(token, u.Message.Chat.ID, txt)
-			case "/context", "/context_control":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleContextCommand(token, u.Message.Chat.ID)
 			case "/stop", "/cancel":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleAbort(token, u.Message.Chat.ID, u.Message.MessageID)
@@ -1483,9 +1455,9 @@ func Run() error {
 			case "📋 Hub", "📋 Menu", "Hub", "Menu":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				sendHub(token, u.Message.Chat.ID)
-			case "📊 Context", "Context":
+			case "📊 Status", "Status":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleContextCommand(token, u.Message.Chat.ID)
+				handleStatus(token, u.Message.Chat.ID)
 			case "Reasoning":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				sendMessageWithMarkup(token, u.Message.Chat.ID, "thinking", menus.InlineForChat("thinking", 0, u.Message.Chat.ID, currentSessionID(u.Message.Chat.ID)))
@@ -2073,75 +2045,6 @@ func saveWithSenderName(path, name string) string {
 
 func runWithThinkingContext(ctx context.Context, sessionID string, prompt string, onContent func(string), onReasoning func(string), onTool func(string, string), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
 	return runAgentContext(ctx, sessionID, prompt, onContent, onReasoning, onTool, onAnswer, onStepReasoningOnly, onStreamRestart)
-}
-
-func handleSetSecret(token string, chatID int64, text string) {
-	parts := strings.SplitN(text, " ", 3)
-	if len(parts) < 3 {
-		send(token, chatID, "Usage: /setsecret <name> <value>")
-		return
-	}
-	name := parts[1]
-	value := strings.TrimSpace(parts[2])
-
-	if err := secret.SetUser(name, value); err != nil {
-		send(token, chatID, "Failed to store secret: "+err.Error())
-		return
-	}
-	// Never echo the value back
-	send(token, chatID, "Secret "+name+" stored securely.")
-}
-
-func handleListSecrets(token string, chatID int64) {
-	names := secret.List()
-	if len(names) == 0 {
-		send(token, chatID, "No secrets stored. Use /setsecret <name> <value> to add.")
-		return
-	}
-	var lines []string
-	for _, n := range names {
-		lines = append(lines, "  /delsecret "+n)
-	}
-	send(token, chatID, "Stored secrets:\n"+strings.Join(lines, "\n"))
-}
-
-func handleDeleteSecret(token string, chatID int64, text string) {
-	parts := strings.SplitN(text, " ", 2)
-	if len(parts) < 2 {
-		send(token, chatID, "Usage: /delsecret <name>")
-		return
-	}
-	name := parts[1]
-	if err := secret.Delete(name); err != nil {
-		send(token, chatID, "Failed to delete: "+err.Error())
-		return
-	}
-	send(token, chatID, "Secret "+name+" deleted.")
-}
-
-// handleSecretCommands returns true if the text was a secret command.
-func handleSecretCommands(token string, updateID int, chatID int64, txt string) bool {
-	if txt == "/setsecret" {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		send(token, chatID, "Usage: /setsecret <name> <value>\nExample: /setsecret opencode atr_xxx\nStored encrypted. List with /secrets.")
-		return true
-	}
-	if strings.HasPrefix(txt, "/setsecret ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleSetSecret(token, chatID, txt)
-		return true
-	}
-	if txt == "/secrets" {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleListSecrets(token, chatID)
-		return true
-	}
-	if strings.HasPrefix(txt, "/delsecret ") {
-		GetDefaultInbox().CheckAndRecord(updateID)
-		handleDeleteSecret(token, chatID, txt)
-		return true
-	}
-	return false
 }
 
 // handleHarnessCommands handles harness-mapped commands with args -> maps to soraacode bot/commands

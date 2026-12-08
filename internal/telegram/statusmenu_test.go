@@ -20,7 +20,7 @@ func TestStatusMenuShowsAReportNotItsOwnName(t *testing.T) {
 	if strings.TrimSpace(text) == "📋 status" {
 		t.Fatal("the status menu body is just the menu name")
 	}
-	for _, want := range []string{"Session:", "Provider:", "Model:", "Messages:", "Cache read:"} {
+	for _, want := range []string{"Session:", "Provider:", "You're talking to", "messages", "Cache reads returned by the provider:"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the status report is missing %q:\n%s", want, text)
 		}
@@ -46,7 +46,7 @@ func TestStatusAndContextAreTheSameReport(t *testing.T) {
 func TestStatusReportCarriesContextAndSessionFacts(t *testing.T) {
 	isolateState(t)
 	text, _ := menuReportText("status", 1)
-	for _, want := range []string{"tokens", "Cache read:", "Session:", "Project:", "Agent:", "Endpoint:"} {
+	for _, want := range []string{"Context:", "Cache reads returned by the provider:", "Session:", "Mode:", "Endpoint:"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("merged report lost %q:\n%s", want, text)
 		}
@@ -70,15 +70,15 @@ func TestActionMenusKeepTheTitleFallback(t *testing.T) {
 	}
 }
 
-// The keyboard under the report is unchanged: the buttons are shortcuts, not the
-// content. Pinning it so a future change cannot quietly empty the screen again.
+// The keyboard under the report is exactly the Compact shortcut: the one
+// action the card offers, pinned so a future change cannot quietly widen or empty it.
 func TestStatusMenuStillOffersItsShortcuts(t *testing.T) {
 	isolateState(t)
 	callbacks := callbacksIn(t, menus.InlineForSession("status", 0, ""))
 	if !hasCallback(callbacks, "compact:now") {
 		t.Error("the status menu lost its Compact button")
 	}
-	if !hasCallback(callbacks, "menu:message_history") {
-		t.Error("the status menu lost its Recent messages button")
+	if hasCallback(callbacks, "menu:message_history") {
+		t.Error("the status menu kept its Recent messages button; Compact now is the only shortcut")
 	}
 }
