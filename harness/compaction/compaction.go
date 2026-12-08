@@ -671,6 +671,14 @@ type Compactor struct {
 	MaxOutputTokens  int
 	ResolveModel     func(context.Context) (llm.ProviderConfig, error)
 	LastPromptTokens int
+	// LastFitReported, LastFitMargin, and LastFitMemOutput are the fit
+	// numbers from the most recent memory write attempt: the provider-
+	// reported size of the prefix it was offered, the room left beside
+	// it after the memory budget, and that budget. Margin is -1 when the
+	// provider had reported no size for the prefix.
+	LastFitReported  int
+	LastFitMargin    int
+	LastFitMemOutput int
 	OnUsage          func(llm.UsageInfo)
 
 	// GoalDir is the goal store directory the coordinator's goal tools write
@@ -692,7 +700,8 @@ type Compactor struct {
 	LastOutcome FoldOutcome
 
 	// Logf receives one line per fold: the outcome, the error, the messages
-	// before and after, the memory length and the prompt tokens spent.
+	// before and after, the memory length, the prompt tokens spent, and
+	// the provider-reported sizing numbers the decision was made on.
 	//
 	// Optional, and nil means silent, so a caller with nowhere to log is
 	// unaffected. It exists because a fold that spends tens of thousands of input
@@ -1196,6 +1205,9 @@ func (c *Compactor) logf(format string, args ...any) {
 // subsystem logged nothing at all.
 func (c *Compactor) Compact(ctx context.Context, sess *sessionstore.Session) (bool, error) {
 	before := len(sess.Messages)
+	reportedBefore := c.ReportedContext(sess)
+	growthBefore := c.growthSinceCheckpoint(sess)
+	limit := c.contextLimit()
 	ok, err := c.compact(ctx, sess)
 	// Compaction hangs off a checkpoint Message, not off the Session, so the
 	// newest one is found by walking the transcript rather than off sess.
@@ -1209,13 +1221,17 @@ func (c *Compactor) Compact(ctx context.Context, sess *sessionstore.Session) (bo
 			memory = len(sess.Messages[i].Compaction.Memory)
 		}
 	}
-	c.logf("compaction: outcome=%s ok=%v err=%v messages=%d->%d memory_chars=%d checkpoints=%d prompt_tokens=%d",
-		c.LastOutcome, ok, err, before, len(sess.Messages), memory, memories, c.LastPromptTokens)
+	c.logf("compaction: outcome=%s ok=%v err=%v messages=%d->%d memory_chars=%d checkpoints=%d prompt_tokens=%d reported=%d limit=%d growth=%d fit_reported=%d fit_margin=%d mem_output=%d",
+		c.LastOutcome, ok, err, before, len(sess.Messages), memory, memories, c.LastPromptTokens,
+		reportedBefore, limit, growthBefore, c.LastFitReported, c.LastFitMargin, c.LastFitMemOutput)
 	return ok, err
 }
 
 func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bool, error) {
 	c.LastPromptTokens = 0
+	c.LastFitReported = -1
+	c.LastFitMargin = -1
+	c.LastFitMemOutput = c.memoryOutputTokens()
 	c.LastOutcome = FoldCooldown
 	if !c.attemptAllowed() {
 		return false, nil
@@ -1550,7 +1566,15 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 		return "", fmt.Errorf("compaction has no live request to writeMemory over")
 	}
 	locked := c.lockedContext(sess.ID)
-	if size := c.ReportedContext(sess); size > 0 && c.contextLimit()-size < memoryOutput {
+	size := c.ReportedContext(sess)
+	c.LastFitReported = size
+	c.LastFitMemOutput = memoryOutput
+	if size > 0 {
+		c.LastFitMargin = c.contextLimit() - size - memoryOutput
+	} else {
+		c.LastFitMargin = -1
+	}
+	if size > 0 && c.contextLimit()-size < memoryOutput {
 		return "", fmt.Errorf("the context cannot carry a memory")
 	}
 	// Standing checkpoints in the prefix this writeMemory replays. At

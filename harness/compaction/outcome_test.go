@@ -123,7 +123,7 @@ func TestASuccessfulFoldIsNamedAndItsCostReported(t *testing.T) {
 		t.Fatalf("logged %d lines, want exactly one: %v", len(*lines), *lines)
 	}
 	line := (*lines)[0]
-	for _, want := range []string{"outcome=folded", "memory_chars=", "prompt_tokens=", "messages="} {
+	for _, want := range []string{"outcome=folded", "memory_chars=", "prompt_tokens=", "messages=", "reported=", "limit=", "growth=", "fit_reported=", "fit_margin=", "mem_output="} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the log line is missing %q: %q", want, line)
 		}

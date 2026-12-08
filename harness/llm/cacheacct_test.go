@@ -66,7 +66,7 @@ func TestRecordTurnZeroInputNoop(t *testing.T) {
 	line := string(data)
 	for _, want := range []string{
 		"cacheacct", "api.example.com", "test-model",
-		"input=1000", "cached=750", "output=50", "hit=75.0%",
+		"input_tokens=1000", "cached_tokens=750", "output_tokens=50", "hit_pct=75.0%",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line should contain %q, got %q", want, line)

@@ -103,8 +103,8 @@ func foldIdleSession(cfg *config.Config, store *sessionstore.Store, sessionID st
 	// the way a run does, per attempt, so the fold rides the same credential
 	// the chat turns use.
 	compactor.ResolveModel = providerModelResolver(activeProviderConfig(cfg, cfg.EffectiveProviderID()), sessionID)
-	decision := compaction.DecideIdleCompact(now, lastActive, ttl,
-		compactor.ReportedContext(sess), compactor.GrowthSinceCheckpoint(sess), compactor.ContextWindow())
+	tokens, growth, limit := compactor.ReportedContext(sess), compactor.GrowthSinceCheckpoint(sess), compactor.ContextWindow()
+	decision := compaction.DecideIdleCompact(now, lastActive, ttl, tokens, growth, limit)
 	if !decision.Fold {
 		return
 	}
@@ -140,5 +140,5 @@ func foldIdleSession(cfg *config.Config, store *sessionstore.Store, sessionID st
 	// A pending keepalive for this session now names a stale signature and
 	// refuses itself on arrival, so there is nothing to disarm: the refresh
 	// checks the signature before spending anything.
-	logger.Info(fmt.Sprintf("idle compaction %s: folded after %s idle (%s)", sessionID, now.Sub(lastActive).Round(time.Minute), compactor.LastOutcome))
+	logger.Info(fmt.Sprintf("idle compaction session=%s folded_idle=%s outcome=%s reported=%d growth=%d limit=%d", sessionID, now.Sub(lastActive).Round(time.Minute), compactor.LastOutcome, tokens, growth, limit))
 }
