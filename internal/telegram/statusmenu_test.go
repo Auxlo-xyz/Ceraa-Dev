@@ -78,6 +78,9 @@ func TestStatusMenuStillOffersItsShortcuts(t *testing.T) {
 	if !hasCallback(callbacks, "compact:now") {
 		t.Error("the status menu lost its Compact button")
 	}
+	if !hasCallback(callbacks, "close") {
+		t.Error("the status menu lost its ✕ Close button")
+	}
 	if hasCallback(callbacks, "menu:message_history") {
 		t.Error("the status menu kept its Recent messages button; Compact now is the only shortcut")
 	}

@@ -1088,6 +1088,7 @@ func statusMenu(sessionID string) map[string]any {
 	_ = sessionID
 	rows := [][]map[string]string{
 		{{"text": "Compact now", "callback_data": "compact:now"}},
+		{{"text": "✕ Close", "callback_data": "close"}},
 	}
 	return map[string]any{"inline_keyboard": rows}
 }
