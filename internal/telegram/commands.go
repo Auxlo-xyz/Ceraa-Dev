@@ -53,7 +53,6 @@ var pendingModelSearch sync.Map
 // pager's Previous and Next buttons can re-filter the same search.
 var pendingModelQuery sync.Map
 var pendingProvider sync.Map
-var pendingSchedule sync.Map
 
 func commandNames() []map[string]string {
 	catalog := commandCatalog()
@@ -883,29 +882,6 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 		}
 	}
 
-	if value, ok := pendingSchedule.LoadAndDelete(chatID); ok {
-		interval, valid := value.(time.Duration)
-		if !valid || interval < time.Minute {
-			return true
-		}
-		cfg, err := config.Load()
-		if err != nil {
-			send(token, chatID, "Config error: "+err.Error())
-			return true
-		}
-		store, err := scheduler.New(cfg.SchedulerFile)
-		if err != nil {
-			send(token, chatID, "Scheduler store error: "+err.Error())
-			return true
-		}
-		job := scheduler.Job{ID: fmt.Sprintf("job_%d", time.Now().UnixNano()), Name: "scheduled task", Prompt: text, SessionID: currentSessionID(chatID), ChatID: chatID, Project: defaultState.project(chatID), Interval: interval}
-		if err := store.Add(job); err != nil {
-			send(token, chatID, "Schedule add failed: "+err.Error())
-			return true
-		}
-		send(token, chatID, "Scheduled job added: "+job.ID)
-		return true
-	}
 	return false
 }
 
@@ -949,7 +925,7 @@ func handleScheduleCommand(token string, chatID int64, text string) {
 			send(token, chatID, "Schedule add failed: "+err.Error())
 			return
 		}
-		send(token, chatID, "Scheduled job added: "+job.ID)
+		send(token, chatID, "Scheduled job added: "+job.ID+" — "+strings.Join(parts[3:], " "))
 	case "remove":
 		if len(parts) < 3 {
 			send(token, chatID, "Usage: /schedule remove <job_id>")
