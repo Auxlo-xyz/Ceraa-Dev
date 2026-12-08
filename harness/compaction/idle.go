@@ -89,5 +89,5 @@ func DecideIdleCompact(now, lastActive time.Time, ttl time.Duration, tokens, gro
 // idempotency half of the idle decision, refusing to fold one idle episode
 // twice.
 func (c *Compactor) GrowthSinceCheckpoint(sess *sessionstore.Session) int {
-	return growthSinceCheckpoint(sess, c.replaysReasoning())
+	return growthSinceCheckpoint(sess)
 }

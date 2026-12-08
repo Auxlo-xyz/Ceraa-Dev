@@ -20,7 +20,7 @@ func TestSelectMessageUnitsKeepsToolTurnWhole(t *testing.T) {
 		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "call_2", Name: "read", Args: `{"path":"b"}`}}},
 		{Role: llm.RoleTool, ToolCallID: "call_2", ToolResult: "b"},
 	}
-	head, recent := selectMessageUnits(messages, 130, true)
+	head, recent := selectMessageUnits(messages, 0.1)
 	if len(head) != 3 {
 		t.Fatalf("expected first unit in head, got %d messages", len(head))
 	}
@@ -265,8 +265,10 @@ func TestNeedsCompactionRearmsAfterGrowth(t *testing.T) {
 		Compaction: &sessionstore.CompactionInfo{Memory: "prior work"},
 	})
 	sess.Messages = append(sess.Messages,
-		sessionstore.Message{Role: llm.RoleUser, Content: strings.Repeat("new work paragraph. ", 4000)},
+		sessionstore.Message{Role: llm.RoleUser, Content: "new work"},
 		sessionstore.Message{Role: llm.RoleAssistant, Content: "done", Usage: llm.UsageInfo{InputTokens: 100000}},
+		sessionstore.Message{Role: llm.RoleUser, Content: "more new work"},
+		sessionstore.Message{Role: llm.RoleAssistant, Content: "done", Usage: llm.UsageInfo{InputTokens: 116000}},
 	)
 	if !c.NeedsCompaction(sess) {
 		t.Fatal("compaction stayed silent after 15k new tokens; the gate must re-arm")
@@ -432,36 +434,35 @@ func TestMergeCheckpointsWithNoIndicesIsNoOp(t *testing.T) {
 	}
 }
 
-// The Codex transport sends no reasoning, so a fold trigger measured with it
-// fires on less real history than the gate was written for.
-func TestGrowthGateIsMeasuredAgainstWhatTheTransportSends(t *testing.T) {
-	build := func() *sessionstore.Session {
-		return &sessionstore.Session{Messages: []sessionstore.Message{
-			{Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
-			{Role: llm.RoleUser, Content: "question"},
-			{Role: llm.RoleAssistant, Content: "answer", Reasoning: strings.Repeat("r", 40000)},
-		}}
-	}
-	c := New(llm.ProviderConfig{})
-	withIt := growthSinceCheckpoint(build(), true)
-	withoutIt := growthSinceCheckpoint(build(), false)
-	if withIt <= withoutIt {
-		t.Fatalf("growth counted with reasoning %d, without %d", withIt, withoutIt)
-	}
-	// Reasoning alone must not be able to open the gate.
+// Growth is measured from provider reports alone: the first post-checkpoint
+// report is the folded baseline, the newest is the current size.
+func TestGrowthGateUsesProviderReports(t *testing.T) {
+	usage := func(n int) llm.UsageInfo { return llm.UsageInfo{InputTokens: n} }
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
+		{Role: llm.RoleAssistant, Usage: usage(10000)},
+		{Role: llm.RoleAssistant, Content: "answer", Reasoning: strings.Repeat("r", 40000), Usage: usage(40000)},
+	}}
+	if got, want := growthSinceCheckpoint(sess), 30000; got != want {
+		t.Fatalf("growth = %d, want %d (newest minus first provider report)", got, want)
+	}
+	// Reasoning alone, with no provider report behind it, opens nothing.
+	reasonOnly := &sessionstore.Session{Messages: []sessionstore.Message{
 		{Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
 		{Role: llm.RoleAssistant, Content: "short", Reasoning: strings.Repeat("r", 200000)},
 	}}
-	if growthSinceCheckpoint(sess, false) > MinFoldGrowthTokens {
-		t.Fatalf("unsent reasoning alone passed the %d-token growth gate", MinFoldGrowthTokens)
+	if growthSinceCheckpoint(reasonOnly) > MinFoldGrowthTokens {
+		t.Fatalf("unreported reasoning alone passed the %d-token growth gate", MinFoldGrowthTokens)
 	}
-	_ = c
+	// No checkpoint: ungated, as before.
+	if growthSinceCheckpoint(&sessionstore.Session{Messages: sess.Messages[1:]}) <= MinFoldGrowthTokens {
+		t.Fatal("a session with no checkpoint stopped being ungated")
+	}
 }
 
-// The keep budget decides how much recent history survives un-folded. Counting
-// reasoning there shrinks it, so the fold eats history the model still needed.
-func TestKeepBudgetHoldsMoreHistoryWhenReasoningIsNotReplayed(t *testing.T) {
+// The keep budget is a share of candidate byte weight. Stored reasoning is
+// not weighed, so it cannot shrink the verbatim tail.
+func TestKeepBudgetIsAByteShare(t *testing.T) {
 	var messages []sessionstore.Message
 	for i := 0; i < 12; i++ {
 		messages = append(messages,
@@ -469,55 +470,64 @@ func TestKeepBudgetHoldsMoreHistoryWhenReasoningIsNotReplayed(t *testing.T) {
 			sessionstore.Message{Role: llm.RoleAssistant, Content: fmt.Sprintf("a%d", i), Reasoning: strings.Repeat("r", 2000)},
 		)
 	}
-	// A keep budget that two exchanges of reasoning alone exceed, and that two
-	// exchanges of answer text sit well inside. Counting the reasoning evicts one
-	// of them; excluding it keeps both.
-	withIt := recentExchangeCount(messages, 500, true)
-	withoutIt := recentExchangeCount(messages, 500, false)
-	if withoutIt <= withIt {
-		t.Fatalf("kept %d exchanges counting reasoning, %d excluding it", withIt, withoutIt)
+	if got := recentExchangeCount(messages, 0.5); got != 4 {
+		t.Fatalf("share 0.5 kept %d messages, want the structural last two exchanges (4)", got)
+	}
+	if got := recentExchangeCount(messages, 0.0001); got != 2 {
+		t.Fatalf("tiny share kept %d messages, want only the newest exchange (2)", got)
 	}
 }
 
-func recentExchangeCount(messages []sessionstore.Message, keep int, replayed bool) int {
-	_, recent := selectMessageUnits(messages, keep, replayed)
+func recentExchangeCount(messages []sessionstore.Message, keepShare float64) int {
+	_, recent := selectMessageUnits(messages, keepShare)
 	return len(recent)
 }
 
-// A compactor nobody configured must keep measuring everything.
-func TestReplaysReasoningDefaultsToTrue(t *testing.T) {
-	if !New(llm.ProviderConfig{}).replaysReasoning() {
-		t.Fatal("an unconfigured compactor stopped counting reasoning")
+// ReportedContext reads only provider-reported usage recorded after the
+// newest checkpoint. Usage from before the checkpoint describes a request
+// the checkpoint no longer carries, and appended messages are not counted.
+func TestReportedContextReadsOnlyPostCheckpointProviderUsage(t *testing.T) {
+	usage := func(n int) llm.UsageInfo { return llm.UsageInfo{InputTokens: n} }
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, Usage: usage(999999)},
+		{Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
+		{Role: llm.RoleAssistant, Usage: usage(1000)},
+		{Role: llm.RoleAssistant, Usage: usage(2000)},
+		{Role: llm.RoleUser, Content: "next"},
+	}}
+	if got, want := ReportedContext(sess), 2000; got != want {
+		t.Fatalf("ReportedContext = %d, want %d", got, want)
 	}
-	// And the transport decides it when the owner does not.
-	c := New(llm.ProviderConfig{BaseURL: "https://chatgpt.com/backend-api/codex"})
-	if c.replaysReasoning() {
-		t.Fatal("a Codex compactor still counts reasoning")
+	preOnly := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, Usage: usage(999999)},
+		{Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
+	}}
+	if got := ReportedContext(preOnly); got != 0 {
+		t.Fatalf("pre-checkpoint usage alone reported %d, want unknown 0", got)
+	}
+	if got := ReportedContext(&sessionstore.Session{}); got != 0 {
+		t.Fatalf("empty session reported %d, want unknown 0", got)
 	}
 }
 
-// The in-band memory writer refuses when the window cannot carry a memory. Counting
-// reasoning it will never send makes it refuse on sessions that fit.
-func TestInBandRefusalIsMeasuredAgainstWhatTheTransportSends(t *testing.T) {
-	compactor := New(llm.ProviderConfig{BaseURL: "https://chatgpt.com/backend-api/codex"})
-	compactor.ContextLimit = 40000
-	compactor.MaxOutputTokens = 4096
-	var messages []sessionstore.Message
-	for i := 0; i < 12; i++ {
-		messages = append(messages, sessionstore.Message{
-			Role: llm.RoleAssistant, Content: "short", Reasoning: strings.Repeat("r", 12000),
-		})
+// The in-band writer refuses only on the provider's own reported size. With
+// no report it does not refuse on a guess; the provider arbitrates.
+func TestInBandFitUsesReportedSizeOnly(t *testing.T) {
+	c := New(llm.ProviderConfig{BaseURL: "http://127.0.0.1:0"})
+	c.ContextLimit = 40000
+	c.MaxOutputTokens = 4096
+	c.LiveRequest = func(context.Context, *sessionstore.Session) llm.StreamRequest { return llm.StreamRequest{} }
+	full := &sessionstore.Session{ID: "s", Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, Usage: llm.UsageInfo{InputTokens: 39000}},
+	}}
+	if _, err := c.writeMemoryInBand(t.Context(), full, 4096); err == nil || !strings.Contains(err.Error(), "cannot carry") {
+		t.Fatalf("full reported size: err = %v, want cannot-carry refusal", err)
 	}
-	sess := &sessionstore.Session{ID: "s", Messages: messages}
-	counting := EstimatedContextFor(sess, true)
-	honest := EstimatedContextFor(sess, false)
-	if counting <= honest {
-		t.Fatalf("counting reasoning gave %d, excluding it %d", counting, honest)
-	}
-	// The refusal threshold is the arithmetic a caller checks; both figures have
-	// to come from the same transport-aware call the trigger uses.
-	if got := compactor.EstimatedContext(sess); got != honest {
-		t.Fatalf("a Codex compactor estimated %d, want %d", got, honest)
+	unknown := &sessionstore.Session{ID: "s", Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, Content: "hi"},
+	}}
+	if _, err := c.writeMemoryInBand(t.Context(), unknown, 4096); err == nil || strings.Contains(err.Error(), "cannot carry") {
+		t.Fatalf("unknown size: err = %v, want a non-fit failure (the write was attempted)", err)
 	}
 }
 

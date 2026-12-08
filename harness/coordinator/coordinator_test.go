@@ -554,8 +554,11 @@ func TestRunnerPersistsCumulativeUsage(t *testing.T) {
 	if len(sess.Runs) != 1 || sess.Runs[0].Requests != 1 || sess.Runs[0].Usage.InputTokens != 100 {
 		t.Fatalf("usage was not persisted: %+v", sess.Runs)
 	}
-	if sess.Runs[0].InputBreakdown.System == 0 {
-		t.Fatal("expected request source breakdown")
+	if sess.Runs[0].InputBreakdown.Total() != 0 {
+		t.Fatalf("a local source breakdown was estimated and stored: %+v", sess.Runs[0].InputBreakdown)
+	}
+	if len(sess.Runs[0].RequestBreakdown) != 1 || sess.Runs[0].RequestBreakdown[0].PromptTokens != 100 {
+		t.Fatalf("provider request counts were not persisted: %+v", sess.Runs[0].RequestBreakdown)
 	}
 }
 

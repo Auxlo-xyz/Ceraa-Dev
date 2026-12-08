@@ -265,8 +265,8 @@ func TestInBandMemoryWriterReplaysTheStoredPrefix(t *testing.T) {
 		if message.Content != original[i].Content || message.ToolResult != original[i].ToolResult || message.Role != original[i].Role || message.ToolCallID != original[i].ToolCallID {
 			t.Fatalf("memory position %d is not the stored prefix: got %s %q, want %s %q", i, message.Role, message.Content, original[i].Role, original[i].Content)
 		}
-		if message.Usage != (llm.UsageInfo{}) {
-			t.Errorf("memory copy at %d kept live Usage %+v, want it zeroed so the fit estimate stays conservative", i, message.Usage)
+		if message.Usage != original[i].Usage {
+			t.Errorf("memory copy at %d kept Usage %+v, want the provider-reported Usage %+v kept so the fit check reads the reported size", i, message.Usage, original[i].Usage)
 		}
 	}
 	foundCheckpoint := false
@@ -329,13 +329,12 @@ func TestInBandCompactionRetriesAToolCallAndKeepsGoing(t *testing.T) {
 func TestInBandCompactionIsRefusedWhenTheContextCannotCarryIt(t *testing.T) {
 	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
-	// A history the live request already fills: the instruction and the
-	// memory's own output budget no longer fit beside it. There is no smaller
-	// request left to try, so the compaction fails honestly instead of faking a
-	// checkpoint from a conversation that cannot be sent. This is also the
-	// overflow trigger's shape.
+	// The provider's own last report for this prefix leaves no room for the
+	// memory's output budget beside it, so the compaction fails honestly
+	// instead of faking a checkpoint from a conversation that cannot be sent.
 	sess := compactionTestSession()
-	sess.Messages[2].ToolResult = strings.Repeat("a matching line with a long tail to pad tokens\n", 400)
+	sess.Messages[1].Usage = llm.UsageInfo{InputTokens: 39000}
+	sess.Messages[2].ToolResult = "ok"
 	live := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fix the index"}}
 	c := inBandCompactor(srv.server, live)
 	c.ContextLimit = 7000
@@ -391,7 +390,7 @@ func TestRecentKeepsTheLastTwoExchangesDeliberately(t *testing.T) {
 		{Role: llm.RoleUser, Content: "Continue"},
 		{Role: llm.RoleUser, Content: "Gg"},
 	}
-	head, recent := selectMessageUnits(messages, 8000, true)
+	head, recent := selectMessageUnits(messages, 0.001)
 	if len(recent) != 2 || recent[0].Content != "Continue" || recent[1].Content != "Gg" {
 		t.Fatalf("recent is not the last two exchanges: %+v", recent)
 	}

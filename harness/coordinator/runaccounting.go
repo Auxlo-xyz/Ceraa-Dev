@@ -61,12 +61,9 @@ func newRunAccounting(pricing llm.ModelMetadata, priced bool) *runAccounting {
 	}
 }
 
-// Add folds in one request's reported usage and prices it if the numbers hold up.
-//
-// The comparison is against the run's accumulated prompt count rather than this
-// single delta, because that is the quantity the provider's figure describes when
-// it is describing the right thing at all.
-func (a *runAccounting) Add(delta llm.UsageInfo, local llm.TokenBreakdown, raw *json.RawMessage) {
+// Add folds in one request's reported usage and prices it. The reported
+// figure is taken as stated; no local prompt count is compared against it.
+func (a *runAccounting) Add(delta llm.UsageInfo, raw *json.RawMessage) {
 	// Per-request cache log. One line per model request, carrying the exact
 	// figures the provider reported for that request alone, because the run total
 	// cannot say *where* a prefix stops matching: 50% over a run is consistent
@@ -87,22 +84,12 @@ func (a *runAccounting) Add(delta llm.UsageInfo, local llm.TokenBreakdown, raw *
 	}
 	if traceCache {
 		logger.Info(fmt.Sprintf(
-			"cache req=%d input=%d cached=%d cachewrite=%d out=%d hit=%.1f%% local_total=%d sys=%d tools=%d conv=%d toolout=%d reasoning=%d",
+			"cache req=%d input=%d cached=%d cachewrite=%d out=%d hit=%.1f%%",
 			a.requests, delta.InputTokens, delta.CachedInputTokens, delta.CacheWriteTokens, delta.OutputTokens,
-			ratio(delta.CachedInputTokens, delta.InputTokens),
-			local.System+local.Tools+local.User+local.Conversation+local.ToolOutput+local.Reasoning+local.Compaction+local.Other, local.System, local.Tools, local.Conversation, local.ToolOutput, local.Reasoning))
+			ratio(delta.CachedInputTokens, delta.InputTokens)))
 	}
 	a.usage.Add(delta)
-	prev := a.trust
-	a.trust = llm.ReconcileUsage(a.usage, local)
-	// The latch: once the counts have been shown to describe something other
-	// than this request, a later request whose numbers coincidentally agree
-	// does not restore trust. Without it a cumulative-total endpoint can
-	// oscillate back inside the agreement band mid-run and the run is priced
-	// and reported as healthy after all.
-	if !prev.Trusted && a.trust.Trusted {
-		a.trust = prev
-	}
+	a.trust = llm.ReconcileUsage(a.usage)
 	if !a.trust.Trusted {
 		return
 	}
@@ -120,26 +107,6 @@ func (a *runAccounting) Trust() llm.UsageTrust { return a.trust }
 // CacheReadRatio reports the hit rate only while the counts behind it hold up.
 func (a *runAccounting) CacheReadRatio() float64 {
 	return a.usage.CacheReadRatioFor(a.trust)
-}
-
-// countRequestBeforeUse folds a request's prompt estimate into the running total
-// used to reconcile provider-reported usage.
-//
-// The ordering is the entire point. The usage delta for a request arrives from
-// inside the stream callback, and reconciliation compares that running usage
-// against this total. Counting the request after its delta lands means the total
-// is missing the request being reported on, so a healthy provider's summed
-// figures are compared against a partial local count.
-//
-// This was live: a two-request run reported 71,162 input tokens against a local
-// count of 34,060, a 2.09x gap that cleared the tolerance and marked the run
-// REJECTED. The provider's own dashboard disproved it, its per-call rows summing
-// 35,654 + 35,508 to exactly the 71,162 we reported, which placed the fault here.
-//
-// Extracted so the ordering is testable without driving the whole run loop, which
-// is what let the mistake survive a green suite in the first place.
-func countRequestBeforeUse(total *llm.TokenBreakdown, request llm.TokenBreakdown) {
-	total.Add(request)
 }
 
 // truncateRaw keeps a usage payload on one log line without silently cutting a

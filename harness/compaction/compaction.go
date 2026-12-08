@@ -94,79 +94,32 @@ func DefaultSettings() Settings {
 	return s
 }
 
-// Token estimation via char/4, same as soraacode agent/core/src/util/token.ts
-func EstimateTokens(s string) int {
-	if s == "" {
-		return 0
+// storedBytes weighs a stored message by the exact byte length of the fields
+// it carries. Stored reasoning details are excluded: how much of them a
+// transport counts is transport-dependent, and on the gateway path behind
+// the cannot-carry failure the provider counted none of them. Reasoning
+// text is weighed like content. Byte weights are proportions only, never
+// token counts.
+func storedBytes(m sessionstore.Message) int {
+	n := len(m.Content) + len(m.ToolResult) + len(m.Reasoning)
+	for _, call := range m.AllToolCalls() {
+		n += len(call.Args) + len(call.Name) + len(call.ID)
 	}
-	n := len(s) / 4
-	if n == 0 {
-		return 1
+	if m.Compaction != nil {
+		n += len(m.Compaction.Memory) + len(m.Compaction.Recent)
 	}
 	return n
 }
 
-// estimateMessage measures one message the way the receiving transport will.
+// ReportedContext is the size of the context as the provider last reported
+// it: the ContextTokens of the newest assistant turn after the newest
+// checkpoint. It is the only token count compaction decisions read.
 //
-// replayReasoning false excludes reasoning, because the Codex transport has no
-// case for it and sends none of it. This is the same correction the context
-// budget and the cost breakdown already got: with reasoning counted, a request
-// measured about a fifth larger than it is, and every threshold derived from this
-// figure moved with it.
-func estimateMessage(m sessionstore.Message, replayReasoning bool) int {
-	n := EstimateTokens(m.Content) + EstimateTokens(m.ToolResult)
-	if replayReasoning {
-		n += EstimateTokens(m.Reasoning) + EstimateTokens(string(m.ReasoningDetails))
-	}
-	for _, call := range m.AllToolCalls() {
-		n += EstimateTokens(call.Args) + EstimateTokens(call.Name) + 10
-	}
-	if m.Compaction != nil {
-		n += EstimateTokens(m.Compaction.Memory) + EstimateTokens(m.Compaction.Recent)
-	}
-	return n + 10 // overhead
-}
-
-// messageWeight weighs one message for the fold's keep-recent guard. It is
-// the same estimator the context budget replays with, so what the guard keeps
-// by weight is what the window will actually pay for.
-func (c *Compactor) messageWeight(m sessionstore.Message) int {
-	return estimateMessage(m, c.replaysReasoning())
-}
-
-func estimateSession(sess *sessionstore.Session, replayReasoning bool) int {
-	total := 0
-	for _, m := range sess.Messages {
-		total += estimateMessage(m, replayReasoning)
-	}
-	return total
-}
-
-// EstimatedContext is the size of the context a session is carrying: the whole
-// prompt the last turn sent, cached prefix included, plus whatever was appended
-// since.
-//
-// It is exported because it is the figure the compaction trigger compares against
-// the window, and the status card has to show that same number. Summing the text
-// of every stored message instead reported a session as 137% of its window while
-// the request the provider actually saw carried 87k, so the card alarmed at a
-// threshold the trigger was never near.
-func EstimatedContext(sess *sessionstore.Session) int {
-	return EstimatedContextFor(sess, true)
-}
-
-// EstimatedContextFor is EstimatedContext measured as the named transport will
-// carry it. The provider-reported path is unaffected either way, because it reads
-// what the provider counted. Only the local fallback estimates change.
-func EstimatedContextFor(sess *sessionstore.Session, replayReasoning bool) int {
-	// The newest checkpoint redraws the epoch: usage recorded before it counts
-	// content the checkpoint no longer carries. A fold fires on idle with no new
-	// turn, so the record's last assistant turn can sit entirely behind the
-	// checkpoint while its ContextTokens still describe the pre-fold request,
-	// and both the trigger and the status card then chase a window that no
-	// longer exists (a video session read ~190,965 for hours after folds had
-	// cut the carried context to ~40k). Only a turn that ran after the newest
-	// checkpoint speaks for the projection.
+// Messages appended since that turn are not counted (nothing estimates them),
+// and a session with no post-checkpoint provider report returns 0, meaning
+// unknown. Usage recorded before the newest checkpoint is not read: it
+// describes a request the checkpoint no longer carries.
+func ReportedContext(sess *sessionstore.Session) int {
 	newest := -1
 	for i, message := range sess.Messages {
 		if message.Compaction != nil {
@@ -174,7 +127,6 @@ func EstimatedContextFor(sess *sessionstore.Session, replayReasoning bool) int {
 		}
 	}
 	lastUsage := 0
-	lastAssistant := -1
 	for i, message := range sess.Messages {
 		if i <= newest {
 			continue
@@ -182,32 +134,19 @@ func EstimatedContextFor(sess *sessionstore.Session, replayReasoning bool) int {
 		if message.Role != llm.RoleAssistant {
 			continue
 		}
-		// ContextTokens, not TotalTokens: on a split-reporting endpoint the cached
-		// prefix is reported beside the input, so TotalTokens carries only the
-		// fresh tokens and a session holding tens of thousands reads as a few
-		// thousand. That is how one passed 137% of its window while the trigger
-		// still saw a figure under its threshold and stayed silent.
 		if size := message.Usage.ContextTokens(); size > 0 {
 			lastUsage = size
-			lastAssistant = i
 		}
 	}
-	if lastAssistant < 0 || lastUsage == 0 {
-		return estimateSession(sess, replayReasoning)
-	}
-	trailing := 0
-	for _, message := range sess.Messages[lastAssistant+1:] {
-		trailing += estimateMessage(message, replayReasoning)
-	}
-	return lastUsage + trailing
+	return lastUsage
 }
 
 type messageUnit struct {
 	messages []sessionstore.Message
-	tokens   int
+	bytes    int
 }
 
-func selectMessageUnits(messages []sessionstore.Message, keepTokens int, replayReasoning bool) (head []sessionstore.Message, recent []sessionstore.Message) {
+func selectMessageUnits(messages []sessionstore.Message, keepShare float64) (head []sessionstore.Message, recent []sessionstore.Message) {
 	var units []messageUnit
 	var current []sessionstore.Message
 	// outstanding holds the ids of calls made inside the unit being built that
@@ -220,11 +159,11 @@ func selectMessageUnits(messages []sessionstore.Message, keepTokens int, replayR
 		if len(current) == 0 {
 			return
 		}
-		tokens := 0
+		bytes := 0
 		for _, message := range current {
-			tokens += estimateMessage(message, replayReasoning)
+			bytes += storedBytes(message)
 		}
-		units = append(units, messageUnit{messages: current, tokens: tokens})
+		units = append(units, messageUnit{messages: current, bytes: bytes})
 		current = nil
 		outstanding = nil
 	}
@@ -262,17 +201,19 @@ func selectMessageUnits(messages []sessionstore.Message, keepTokens int, replayR
 	}
 	// Budget second: drop whole exchanges from the front while the tail exceeds
 	// it, but never the last exchange. A cap that can delete the present is
-	// worse than no cap.
-	for first < len(units)-1 && tailTokens(units[first:]) > keepTokens {
+	// worse than no cap. The budget is a share of the candidate byte weight,
+	// resolved by the caller against a provider-reported size.
+	budget := keepShare * float64(tailBytes(units))
+	for first < len(units)-1 && float64(tailBytes(units[first:])) > budget {
 		first++
 	}
 	return flattenMessages(units[:first]), flattenMessages(units[first:])
 }
 
-func tailTokens(units []messageUnit) int {
+func tailBytes(units []messageUnit) int {
 	total := 0
 	for _, unit := range units {
-		total += unit.tokens
+		total += unit.bytes
 	}
 	return total
 }
@@ -283,11 +224,11 @@ func tailTokens(units []messageUnit) int {
 const maxRecentExchanges = 2
 
 // FoldKeepRecentPercent is the share of the history that folding never touches.
-// The newest forty percent of the candidate history's token weight stays
+// The newest forty percent of the candidate history's byte weight stays
 // verbatim, counted from the newest message back, so a compaction folds only
-// the token-weight remainder. The share is of weight, not message count: a
-// count share let a kept window of fat tool results pin the context near the
-// ceiling while skinny one-liners folded (the 2026-12-03 box session held 85%
+// the byte-weighted remainder. Exact byte weight keeps a window stacked
+// with fat tool results from pinning the context near the ceiling while
+// skinny one-liners fold instead (the 2026-12-03 box session held 85%
 // through five "successful" folds). The structural tail from
 // selectMessageUnits (the open exchange and the one before it) is also kept,
 // and the fold is the part of the head that is older than both guards.
@@ -388,49 +329,39 @@ func firstUserIndex(messages []sessionstore.Message) int {
 //
 // candidate is the full candidate list the head came from: the head excludes
 // the structural tail, which is kept verbatim no matter what. The guard that
-// keeps a recent share of the history is token-weighted: walking the
+// keeps a recent share of the history is byte-weighted: walking the
 // candidates newest to oldest, the suffix that carries
-// FoldKeepRecentPercent of the total token weight stays verbatim, and the
+// FoldKeepRecentPercent of the total byte weight stays verbatim, and the
 // head's overlap with everything older is the fold. Weight comes from the
-// same estimateMessage the context budget uses, so a window stacked with fat
+// same storedBytes the context budget uses, so a window stacked with fat
 // tool results folds the fat results instead of a crowd of one-line
-// messages. With no weight function, or a candidate list that weighs
-// nothing, the guard falls back to the old share-by-count arithmetic. What
+// messages. A candidate list that weighs
+// nothing has nothing to fold. What
 // is left over (the middle) stays in place beside the recent tail. An empty
 // fold means there is nothing old enough to fold into a memory, which is how
 // the newest messages survive.
-func splitFoldRange(head, candidate []sessionstore.Message, weight func(sessionstore.Message) int) (fold, rest []sessionstore.Message) {
+func splitFoldRange(head, candidate []sessionstore.Message) (fold, rest []sessionstore.Message) {
 	if len(head) == 0 || len(candidate) <= 0 {
 		return nil, head
 	}
-	keep := 0
-	if weight != nil {
-		total := 0
-		for i := range candidate {
-			total += weight(candidate[i])
-		}
-		if total > 0 {
-			// Walk the kept suffix until it carries the share. The newest
-			// candidate is always kept, so the loop ends with keep >= 1 and
-			// the boundary inside the candidate range.
-			target := (total*FoldKeepRecentPercent + 99) / 100
-			acc := 0
-			for i := len(candidate) - 1; i >= 0; i-- {
-				acc += weight(candidate[i])
-				keep++
-				if acc >= target {
-					break
-				}
-			}
-		}
+	total := 0
+	for i := range candidate {
+		total += storedBytes(candidate[i])
 	}
-	if keep <= 0 {
-		keep = (len(candidate)*FoldKeepRecentPercent + 99) / 100
-		if keep < 1 {
-			keep = 1
-		}
-		if keep > len(candidate) {
-			keep = len(candidate)
+	if total <= 0 {
+		return nil, head
+	}
+	// Walk the kept suffix until it carries the share. The newest
+	// candidate is always kept, so the loop ends with keep >= 1 and
+	// the boundary inside the candidate range.
+	keep := 0
+	target := (total*FoldKeepRecentPercent + 99) / 100
+	acc := 0
+	for i := len(candidate) - 1; i >= 0; i-- {
+		acc += storedBytes(candidate[i])
+		keep++
+		if acc >= target {
+			break
 		}
 	}
 	ageFoldEnd := len(candidate) - keep
@@ -769,12 +700,6 @@ type Compactor struct {
 	// all, which is what a 28-second compaction leaving no trace turned out to be.
 	Logf func(format string, args ...any)
 
-	// replayReasoning is whether the transport that will carry a memory request
-	// sends stored reasoning back, and replayReasoningSet records that the owner
-	// has said. Unset means true, so a compactor nobody configured keeps
-	// measuring the whole conversation.
-	replayReasoning    bool
-	replayReasoningSet bool
 	// MemoryDir is where the discarded head is kept for auditing. Empty disables
 	// archiving, so a caller that has nowhere to put it is unaffected.
 	//
@@ -857,10 +782,13 @@ type Compactor struct {
 // never spin turn after turn on the same history.
 const MinFoldGrowthTokens = 15000
 
-// growthSinceCheckpoint estimates the tokens arrived after the latest
-// checkpoint message. A session with no checkpoint yet returns the whole
-// session, so first folds are never gated.
-func growthSinceCheckpoint(sess *sessionstore.Session, replayReasoning bool) int {
+// growthSinceCheckpoint is the provider-reported growth after the latest
+// checkpoint: the newest post-checkpoint ContextTokens minus the first.
+// The first report after a fold measures the folded session, so the delta
+// is genuinely new content. Fewer than two reports means no measured
+// growth. A session with no checkpoint yet returns the whole session, so
+// first folds are never gated.
+func growthSinceCheckpoint(sess *sessionstore.Session) int {
 	latest := -1
 	for i, message := range sess.Messages {
 		if message.Compaction != nil {
@@ -871,11 +799,25 @@ func growthSinceCheckpoint(sess *sessionstore.Session, replayReasoning bool) int
 	if latest < 0 {
 		return int(^uint(0) >> 1)
 	}
-	total := 0
+	first, last, reports := 0, 0, 0
 	for _, message := range sess.Messages[latest+1:] {
-		total += estimateMessage(message, replayReasoning)
+		if message.Role != llm.RoleAssistant {
+			continue
+		}
+		size := message.Usage.ContextTokens()
+		if size <= 0 {
+			continue
+		}
+		if reports == 0 {
+			first = size
+		}
+		last = size
+		reports++
 	}
-	return total
+	if reports < 2 || last <= first {
+		return 0
+	}
+	return last - first
 }
 
 // memoryAttempts is how many in-band memory write requests one compaction
@@ -894,15 +836,11 @@ const memoryAttempts = 2
 // to the answer.
 var memoryCooldown = 5 * time.Minute
 
-// New creates a compactor with default settings.
-//
-// The transport's answer is read here rather than pushed in by each caller,
-// because every caller would have to remember and the failure is silent: a
-// compactor that measures reasoning the transport drops folds history early, and
-// early folds cost a memory request every time they fire.
+// New creates a compactor with default settings. Token sizing reads only
+// provider-reported usage (see ReportedContext); no transport is consulted
+// for an estimate, because no estimate is made.
 func New(cfg llm.ProviderConfig) *Compactor {
 	c := &Compactor{LLM: cfg, Settings: DefaultSettings(), ContextLimit: MaxTotalTokens, MaxOutputTokens: 20000}
-	c.ReplaysReasoning(!llm.UsesCodexNative(cfg.BaseURL))
 	return c
 }
 
@@ -945,8 +883,9 @@ func (c *Compactor) outputReserve() int {
 // save it. At 90% of a 200k window, 20k of headroom remains, which is the
 // reserve and the memory together and nothing spare.
 // foldRoomNeed is the room a fold must always find, even at the trigger
-// floor: the compaction instruction plus a full memory write.
-var foldRoomNeed = EstimateTokens(compactionInstruction(1, nil, "")) + MemoryOutputTokens
+// floor: a full memory write. The instruction appended to the write is not
+// sized locally; no token count in this package is estimated.
+var foldRoomNeed = MemoryOutputTokens
 
 func (c *Compactor) compactAtPercent() int {
 	percent := c.Settings.CompactAtPercent
@@ -972,8 +911,8 @@ func (c *Compactor) compactAt() int {
 		// compact, forever, with nothing gained. Fall back to half the window,
 		// which at least leaves the turn room to happen.
 		if floor := window / 2; absolute < floor {
-			// The floor bows to the fold: when half the window cannot hold the
-			// instruction plus a full memory write, trigger at the fold's edge
+			// The floor bows to the fold: when half the window cannot hold
+			// a full memory write, trigger at the fold's edge
 			// instead, so writeMemoryInBand never refuses for lack of room. A
 			// window too small to hold the fold at all keeps the half-window
 			// floor: the trigger still fires, and the write's own refusal
@@ -1009,40 +948,28 @@ func (c *Compactor) reserve() int {
 }
 
 func (c *Compactor) NeedsCompaction(sess *sessionstore.Session) bool {
-	// Estimate request size including system prompt overhead
-	if c.EstimatedContext(sess) <= c.compactAt() {
+	// Provider-reported size only; unknown (0) never triggers.
+	if c.ReportedContext(sess) <= c.compactAt() {
 		return false
 	}
 	// Growth gate: refuse to fold the same history twice. See MinFoldGrowthTokens.
 	return c.growthSinceCheckpoint(sess) > MinFoldGrowthTokens
 }
 
-// EstimatedContext measures the session as the transport that will carry it will
-// see it. Set by the runner from the same resolution the context budget uses.
-func (c *Compactor) EstimatedContext(sess *sessionstore.Session) int {
-	return EstimatedContextFor(sess, c.replaysReasoning())
-}
-
-// ReplaysReasoning records whether the transport sends stored reasoning back.
-func (c *Compactor) ReplaysReasoning(replayed bool) {
-	c.replayReasoning = replayed
-	c.replayReasoningSet = true
+// ReportedContext is the provider-reported context size of the session:
+// the last post-checkpoint ContextTokens the provider returned, or 0 when
+// it has reported none.
+func (c *Compactor) ReportedContext(sess *sessionstore.Session) int {
+	return ReportedContext(sess)
 }
 
 func (c *Compactor) growthSinceCheckpoint(sess *sessionstore.Session) int {
-	return growthSinceCheckpoint(sess, c.replaysReasoning())
-}
-
-func (c *Compactor) replaysReasoning() bool {
-	if c.replayReasoningSet {
-		return c.replayReasoning
-	}
-	return true
+	return growthSinceCheckpoint(sess)
 }
 
 // IsOverflow checks like soraacode overflow.ts isOverflow
 func (c *Compactor) IsOverflow(sess *sessionstore.Session) bool {
-	used := c.EstimatedContext(sess)
+	used := c.ReportedContext(sess)
 	usable := c.contextLimit() - c.outputReserve()
 	return used >= usable
 }
@@ -1335,12 +1262,20 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		offset = latestCompaction + 1
 		candidate = sess.Messages[offset:]
 	}
-	headMessages, recentMessages := selectMessageUnits(candidate, keepTokens, c.replaysReasoning())
+	keepBasis := c.ReportedContext(sess)
+	if keepBasis <= 0 {
+		keepBasis = c.contextLimit()
+	}
+	keepShare := float64(keepTokens) / float64(keepBasis)
+	if keepShare > 1 {
+		keepShare = 1
+	}
+	headMessages, recentMessages := selectMessageUnits(candidate, keepShare)
 	c.LastOutcome = FoldNothingToFold
 	if len(headMessages) == 0 && previousMemory == "" {
 		return false, nil
 	}
-	foldMessages, middleMessages := splitFoldRange(headMessages, candidate, c.messageWeight)
+	foldMessages, middleMessages := splitFoldRange(headMessages, candidate)
 	if len(foldMessages) == 0 {
 		return false, nil
 	}
@@ -1369,14 +1304,12 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// only the appended instruction reads fresh. The prior memory rides along
 	// inside the head, so its unresolved items are still carried forward. The
 	// retained tail is dropped because scope beyond the fold must not be
-	// folded, and copying without Usage keeps the zero fallback estimate
-	// instead of trusting live-run tokens already spent.
+	// folded. Usage stays on the copies so the fit check reads the
+	// provider-reported size of this prefix as last accepted.
 	memoryOutput := c.memoryOutputTokens()
 	foldSession := &sessionstore.Session{ID: sess.ID}
 	for _, message := range sess.Messages[:end] {
-		copied := message
-		copied.Usage = llm.UsageInfo{}
-		foldSession.Messages = append(foldSession.Messages, copied)
+		foldSession.Messages = append(foldSession.Messages, message)
 	}
 	// A roll must dissolve the standing chain into this one memory, so it
 	// writes for more than a plain fold. writeMemoryInBand decides the clause
@@ -1604,16 +1537,20 @@ func (c *Compactor) writeMemory(ctx context.Context, sess *sessionstore.Session,
 // therefore permits. On this transport a re-ask is the only enforcement
 // available.
 func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Session, memoryOutput int) (string, error) {
-	// The instruction rides on a request the provider has just accepted, so the
-	// only thing that can push it over the window is the instruction and the
-	// memory's own output budget. When even that does not fit, usually on the
-	// overflow trigger where the history is already over the line, the
-	// compaction fails honestly: there is no smaller request left to try, and a
-	// checkpoint must never be faked from a conversation that cannot be sent.
-	// An overflowed session is recovered by deleting messages or starting over,
-	// not by writing a memory.
+	// The prefix rides on a request the provider has just accepted, so the
+	// fit question is answered from the provider's own count for this prefix:
+	// the last post-checkpoint ContextTokens reported for it. No local
+	// estimate is substituted, and the appended instruction is not sized
+	// locally either; the memory output budget is the room reserved here.
+	// When the provider has reported no size for this session the check
+	// cannot refuse on a guess: the write is attempted and the provider
+	// arbitrates. Either way a checkpoint is written only from the validated
+	// reply, never faked from a conversation that was not sent.
+	if c.LiveRequest == nil {
+		return "", fmt.Errorf("compaction has no live request to writeMemory over")
+	}
 	locked := c.lockedContext(sess.ID)
-	if c.contextLimit()-c.EstimatedContext(sess)-EstimateTokens(compactionInstruction(1, nil, locked)) < memoryOutput {
+	if size := c.ReportedContext(sess); size > 0 && c.contextLimit()-size < memoryOutput {
 		return "", fmt.Errorf("the context cannot carry a memory")
 	}
 	// Standing checkpoints in the prefix this writeMemory replays. At

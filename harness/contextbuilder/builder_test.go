@@ -186,12 +186,12 @@ func TestBuildWithLimitKeepsCompleteToolTurn(t *testing.T) {
 		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "old_call", Name: "read", Args: `{"path":"old"}`}}},
 		{Role: llm.RoleTool, ToolCallID: "old_call", ToolResult: "old result"},
 		{Role: llm.RoleUser, Content: "latest"},
-		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "new_call", Name: "read", Args: `{"path":"new"}`}}},
+		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "new_call", Name: "read", Args: `{"path":"new"}`}}, Usage: llm.UsageInfo{InputTokens: 120}},
 		{Role: llm.RoleTool, ToolCallID: "new_call", ToolResult: "new result"},
 	}}
 	req := New(sess, "system").BuildWithLimit(80)
-	if EstimateMessages(req.Messages) > 80 {
-		t.Fatalf("request exceeds limit: %d", EstimateMessages(req.Messages))
+	if len(req.Messages) != 4 {
+		t.Fatalf("trimmed request = %d messages, want system plus the newest complete turn", len(req.Messages))
 	}
 	foundCall := false
 	for _, item := range req.Messages {
@@ -211,10 +211,9 @@ func TestBuildWithLimitKeepsCompleteToolTurn(t *testing.T) {
 // the request went out with no user turn. The provider answers that with
 // "messages must not be empty (2013)", the run fails, and the next message trims
 // the same way, which is how one refusal became a session that could not recover.
-// The provider counted the last request at 120k while the local estimate, which
-// charges every stored reasoning block, read 400k. The unscaled cut saw the
-// newest exchange at 150k and could not fit it, so it kept only the question.
-// Scaled, the newest exchange is 45k and the history behind it is what goes.
+// The provider counted the last request at 120k. Byte proportions anchored
+// to that count put the newest exchange at 45k, so the history behind it is
+// what goes instead of everything but the question.
 func TestTrimCutsAtTheProvidersScale(t *testing.T) {
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "old question"},
@@ -234,17 +233,6 @@ func TestTrimCutsAtTheProvidersScale(t *testing.T) {
 	last := req.Messages[len(req.Messages)-1]
 	if last.Role != llm.RoleAssistant || last.Text != "new answer" {
 		t.Fatalf("the newest exchange did not survive: %+v", last)
-	}
-}
-
-func TestTrimScaleNeverExceedsOne(t *testing.T) {
-	if got := trimScale(204000, 1100000); got < 0.18 || got > 0.19 {
-		t.Fatalf("scale = %v, want about 0.185", got)
-	}
-	for _, tc := range [][2]int{{0, 100}, {100, 0}, {900, 400}} {
-		if got := trimScale(tc[0], tc[1]); got != 1 {
-			t.Fatalf("trimScale(%d, %d) = %v, want 1", tc[0], tc[1], got)
-		}
 	}
 }
 
@@ -272,8 +260,8 @@ func TestOversizedTurnKeepsTheNewestQuestion(t *testing.T) {
 				t.Fatalf("question of %d chars: a tool item survived without its pair: %+v", len(question), item)
 			}
 		}
-		if size := EstimateMessages(req.Messages); size > 500 {
-			t.Fatalf("question of %d chars: request is %d tokens, over the 500 limit", len(question), size)
+		if size := itemBytes(req.Messages); size > 400 {
+			t.Fatalf("question of %d chars: request is %d bytes after the collapse, want the newest question only", len(question), size)
 		}
 	}
 }
@@ -287,13 +275,6 @@ func TestTruncatePreservesHeadAndTail(t *testing.T) {
 	}
 	if !strings.Contains(result, "truncated") {
 		t.Fatal("expected truncation marker")
-	}
-}
-
-func TestEstimateTokens(t *testing.T) {
-	// 4 chars per token
-	if EstimateTokens("hello world") != 2 {
-		t.Fatalf("expected 2 tokens for 11 chars, got %d", EstimateTokens("hello world"))
 	}
 }
 
@@ -357,47 +338,28 @@ func TestToolResultsRenderAsStored(t *testing.T) {
 	}
 }
 
-func TestReasoningReplayedDecidesWhatTheBudgetIsMeasuredAgainst(t *testing.T) {
+func TestTokensRemainingReadsTheProviderReport(t *testing.T) {
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "do the thing"},
-		{Role: llm.RoleAssistant, Content: "on it", Reasoning: strings.Repeat("thinking ", 400)},
+		{Role: llm.RoleAssistant, Content: "on it", Reasoning: strings.Repeat("thinking ", 400), Usage: llm.UsageInfo{InputTokens: 1000}},
 	}}
-	withIt := New(sess, "system").Build()
-	withoutIt := New(sess, "system").ReasoningReplayed(false).Build()
-	if withoutIt.Usage.TokensRemaining <= withIt.Usage.TokensRemaining {
-		t.Fatalf("excluding unsent reasoning left %d tokens of room, replaying left %d; the first should be larger",
-			withoutIt.Usage.TokensRemaining, withIt.Usage.TokensRemaining)
+	req := New(sess, "system").Build()
+	if got, want := req.Usage.TokensRemaining, 200000-1000; got != want {
+		t.Fatalf("TokensRemaining = %d, want %d from the provider report alone", got, want)
 	}
-	// Default is unchanged, so every existing caller keeps measuring the whole
-	// conversation.
-	if got := EstimateMessages(withIt.Messages); got <= EstimateMessagesWithoutReasoning(withIt.Messages) {
-		t.Fatal("the default estimate is not the larger one")
-	}
-}
-
-// Over budget with reasoning counted, inside it without: the trim that follows
-// is the behaviour that changes.
-func TestReasoningReplayedStopsAnUnnecessaryTrim(t *testing.T) {
-	// A limit the conversation fits under only if the reasoning that never goes
-	// on the wire is not charged to it.
-	const limit = 90
-	build := func(replayed bool) []llm.Item {
-		sess := &sessionstore.Session{Messages: []sessionstore.Message{
-			{Role: llm.RoleUser, Content: "first question"},
-			{Role: llm.RoleAssistant, Content: "first answer", Reasoning: strings.Repeat("r", 4000)},
-			{Role: llm.RoleUser, Content: "second question"},
-			{Role: llm.RoleAssistant, Content: "second answer"},
-		}}
-		return New(sess, "system").ReasoningReplayed(replayed).BuildWithLimit(limit).Messages
-	}
-	if len(build(true)) >= len(build(false)) {
-		t.Fatalf("trimmed %d messages counting reasoning, %d excluding it",
-			len(build(true)), len(build(false)))
+	// No provider report yet: remaining is the full fallback limit, and
+	// stored reasoning size changes nothing.
+	bare := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "do the thing"},
+		{Role: llm.RoleAssistant, Content: "on it", Reasoning: strings.Repeat("thinking ", 400000)},
+	}}
+	if got := New(bare, "system").Build().Usage.TokensRemaining; got != 200000 {
+		t.Fatalf("unreported TokensRemaining = %d, want the full 200000 fallback limit", got)
 	}
 }
 
-// The trim decision reads the provider's own count, not the local estimate.
-// Stored reasoning is the bulk of the estimate and none of it is counted by the
+// The trim decision reads the provider's own count, not a local estimate.
+// Stored reasoning details are the bulk of the bytes and none of it is counted by the
 // provider, so measuring locally fired the trim at a third of the real window
 // and, once a group crossed the local figure, dropped everything but the
 // system prompt.
@@ -407,7 +369,7 @@ func TestTrimReadsTheProviderCountNotTheEstimate(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "first answer", Reasoning: strings.Repeat("r", 160000)},
 		{Role: llm.RoleUser, Content: "second question"},
 		// 20k counted by the provider for the request that produced this answer;
-		// the local estimate of the same history is past 40k.
+		// the same history carries far more stored reasoning than counted content.
 		{Role: llm.RoleAssistant, Content: "second answer", Usage: llm.UsageInfo{InputTokens: 20000}},
 	}}
 	req := New(sess, "system").BuildWithLimit(30000)
@@ -478,7 +440,7 @@ func TestTrimKeepsTheCheckpointAndTheTask(t *testing.T) {
 	}
 	// Only the newest group fits; everything before it in the tail is
 	// dropped, and the memory must not go with it.
-	got := trimCompleteTurns(items, 2100, false, 1)
+	got := trimCompleteTurns(items, 2100, 1)
 	joined := ""
 	for _, item := range got {
 		joined += item.Text + "\n"
@@ -510,7 +472,7 @@ func TestTrimKeepsTheTaskBehindACheckpoint(t *testing.T) {
 		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
 		{Kind: "text", Role: llm.RoleUser, Text: "last question"},
 	}
-	got := trimCompleteTurns(items, 2100, false, 1)
+	got := trimCompleteTurns(items, 2100, 1)
 	joined := ""
 	for _, item := range got {
 		joined += item.Text + "\n"
@@ -538,7 +500,7 @@ func TestTrimKeepsTheFirstUserTurnWithoutACheckpoint(t *testing.T) {
 		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
 		{Kind: "text", Role: llm.RoleUser, Text: "final ask"},
 	}
-	got := trimCompleteTurns(items, 2100, false, 1)
+	got := trimCompleteTurns(items, 2100, 1)
 	joined := ""
 	for _, item := range got {
 		joined += item.Text + "\n"
@@ -558,7 +520,7 @@ func TestNewestQuestionOnlySkipsTheRefusalNudge(t *testing.T) {
 		{Kind: "text", Role: llm.RoleUser, Text: "real ask here"},
 		{Kind: "text", Role: llm.RoleUser, Text: "Before reporting that something cannot be done, investigate whether a web search can solve it."},
 	}}
-	got := newestQuestionOnly(prefix, groups, 4000, false, measure)
+	got := newestQuestionOnly(prefix, groups, 4000, 1, measure)
 	if len(got) != 2 || got[1].Text != "real ask here" {
 		t.Fatalf("kept the refusal nudge: %#v", got)
 	}
@@ -576,7 +538,7 @@ func TestNewestQuestionOnlySkipsSyntheticTurns(t *testing.T) {
 		{Kind: "text", Role: llm.RoleAssistant, Text: "looking"},
 		{Kind: "text", Role: llm.RoleUser, Text: "[system note] the goal is still open"},
 	}}
-	got := newestQuestionOnly(prefix, groups, 4000, false, measure)
+	got := newestQuestionOnly(prefix, groups, 4000, 1, measure)
 	// The prefix plus the real question survive; the note does not.
 	if len(got) != 2 || got[1].Text != "why is the build red?" {
 		t.Fatalf("kept the synthetic note: %#v", got)
@@ -586,31 +548,28 @@ func TestNewestQuestionOnlySkipsSyntheticTurns(t *testing.T) {
 		{Kind: "text", Role: llm.RoleUser, Text: "real ask here"},
 		{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress"},
 	}}
-	got = newestQuestionOnly(prefix, nudged, 4000, false, measure)
+	got = newestQuestionOnly(prefix, nudged, 4000, 1, measure)
 	if len(got) != 2 || got[1].Text != "real ask here" {
 		t.Fatalf("kept the nudge: %#v", got)
 	}
 }
 
-// requestSize reads the last assistant's reported context size. After a
+// reportedSize reads the last assistant's reported context size. After a
 // fold, that number describes the pre-fold request the checkpoint no
 // longer carries, and chasing it trims a request that already fits.
-func TestRequestSizeIgnoresUsageBehindTheCheckpoint(t *testing.T) {
+func TestReportedSizeIgnoresUsageBehindTheCheckpoint(t *testing.T) {
 	sess := &sessionstore.Session{Messages: []sessionstore.Message{
 		{Role: llm.RoleAssistant, Usage: llm.UsageInfo{InputTokens: 90000, OutputTokens: 10}},
 		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "folded"}},
 	}}
-	rendered := []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "hello"}}
-	size := requestSize(sess, rendered, false)
-	if size >= 90000 {
-		t.Fatalf("stale pre-fold usage survived the fold: %d", size)
+	if size := reportedSize(sess); size != 0 {
+		t.Fatalf("stale pre-fold usage survived the fold: %d, want unknown 0", size)
 	}
-	// A turn that ran after the checkpoint speaks for the projection.
+	// A turn that ran after the checkpoint speaks for the size.
 	sess.Messages = append(sess.Messages, sessionstore.Message{
 		Role: llm.RoleAssistant, Usage: llm.UsageInfo{InputTokens: 2000, OutputTokens: 10},
 	})
-	size = requestSize(sess, rendered, false)
-	if size < 2000 {
-		t.Fatalf("post-checkpoint usage ignored: %d", size)
+	if size := reportedSize(sess); size != 2010 {
+		t.Fatalf("post-checkpoint usage ignored: %d, want 2010", size)
 	}
 }
