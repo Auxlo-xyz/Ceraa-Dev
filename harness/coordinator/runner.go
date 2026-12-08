@@ -733,7 +733,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	}
 	if r.cfg.Compactor != nil {
 		r.cfg.Compactor.OnUsage = func(delta llm.UsageInfo) {
-			accounting.Add(delta, runBreakdown, nil)
+			accounting.Add(delta, nil)
 			runUsage, runCost, runTrust = accounting.Usage(), accounting.Cost(), accounting.Trust()
 			if r.cb.OnUsage != nil {
 				r.cb.OnUsage(runUsage, runTrust)
@@ -1018,9 +1018,8 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// The run's own prompts ride here, after everything the session
 		// projects, as per-request suffixes a cache breakpoint must never sit
 		// on. The compactor's live request stays tail-clean by design. They
-		// are refreshed and measured BEFORE assembly so their token weight
-		// comes off the assembly limit instead of pushing the finished
-		// request past the window.
+		// are refreshed before assembly. Their size is not estimated
+		// locally; assembly budgets from provider-reported usage only.
 		r.refreshGoalTail()
 		if r.refreshDirectives(sess) {
 			if err := r.store.Save(sess); err != nil {
@@ -1028,11 +1027,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 		}
 		promptTail := r.promptTailItems()
-		tailTokens := 0
-		if len(promptTail) > 0 {
-			tailTokens = llm.EstimateTokenBreakdownFor(promptTail, nil, false).Total()
-		}
-		baseMessages := r.messages(sess, toolDefs, tailTokens)
+		baseMessages := r.messages(sess, toolDefs)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
 			// only the system prompt. Sending that
@@ -1060,8 +1055,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 
 			EphemeralTailCount: len(promptTail),
 		}
-		breakdown := llm.EstimateTokenBreakdownFor(request.Messages, request.Tools, r.replaysReasoning())
-		countRequestBeforeUse(&runBreakdown, breakdown)
+		// No local breakdown is estimated; the field stays zero and the
+		// provider-reported counts beside it are the record.
+		breakdown := llm.TokenBreakdown{}
 		if traceCache {
 			logCachePrefix(sess, step, request.Messages, request.Tools, breakdown)
 		}
@@ -1160,7 +1156,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if delta.Usage != nil {
 				usage.Add(*delta.Usage)
-				accounting.Add(*delta.Usage, runBreakdown, &delta.UsageRaw)
+				accounting.Add(*delta.Usage, &delta.UsageRaw)
 				runUsage, runCost, runTrust = accounting.Usage(), accounting.Cost(), accounting.Trust()
 				if r.cb.OnUsage != nil {
 					r.cb.OnUsage(runUsage, runTrust)
@@ -1174,12 +1170,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		stall.Stop()
 		cancelStream()
 		gate.release()
-		// Keep this request's provider-reported billing split beside its
-		// section estimate. Only trusted counts are stored: a running-total
-		// endpoint must leave the entry empty rather than write a wrong
-		// per-request number into the session file.
+		// Keep this request's provider-reported billing split in the record.
+		// No local section estimate sits beside it.
 		if n := len(runRequests); n > 0 {
-			if trust := llm.ReconcileUsage(usage, runRequests[n-1].Breakdown); trust.Trusted {
+			if trust := llm.ReconcileUsage(usage); trust.Trusted {
 				runRequests[n-1].PromptTokens = usage.InputTokens
 				runRequests[n-1].CachedTokens = usage.CachedInputTokens
 				runRequests[n-1].CacheWriteTokens = usage.CacheWriteTokens
@@ -1695,40 +1689,35 @@ func (r *Runner) uniqueToolCallIDs(calls []llm.StreamedToolCall, sess *sessionst
 	return calls
 }
 
-func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef, tailTokens int) []llm.Item {
+func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm.Item {
 	r.freezeSessionImages(sess)
 	history := *sess
 	if len(history.Messages) > 0 && history.Messages[0].Role == llm.RoleSystem && history.Messages[0].Compaction == nil {
 		history.Messages = history.Messages[1:]
 	}
 	budget := r.effectiveContextLimit()
-	// Assembly trims at 95% of the window, and the 5% is this subtraction. It
-	// is not a tuning margin that can be spent: the provider counts the request
-	// AND the reply against one window, so the output reserve and the tool
-	// schemas have to come off the top before history is budgeted against what
-	// is left. On a 200k window with the default 8,192 output cap and a ~1,225
-	// token tool catalogue this lands at 190,583, which is 95.3%.
+	// Assembly trims at the budget minus the output reserve. It is not a
+	// tuning margin that can be spent: the provider counts the request AND
+	// the reply against one window, so the output reserve comes off the top
+	// before history is budgeted against what is left. On a 200k window with
+	// the default 8,192 output cap this lands at 191,808, about 96%.
 	//
-	// Collapsing it to a bare `budget` would move the trim threshold to 100% of
-	// the window, where a request that fits by estimate is refused by the
-	// provider for exceeding it. TestAssemblyTrimThresholdHoldsFivePercentBack
-	// pins the ratio so the simplification cannot pass quietly.
-	// tailTokens is the run's own per-request suffix (directive ledger,
-	// goal block, run nudges). It comes off the limit here rather than being
-	// appended past it, so near a full window the trim pays for the tail
-	// instead of the provider seeing the request overflow.
-	limit := budget - r.cfg.MaxOutputTokens - llm.EstimateToolDefinitionTokens(tools) - tailTokens
-	if limit <= 0 {
-		limit = budget - r.cfg.MaxOutputTokens - tailTokens
-	}
+	// Collapsing it to a bare `budget` would move the trim threshold to 100%
+	// of the window and leave the provider no room for the reply.
+	// TestAssemblyTrimThresholdHoldsFivePercentBack pins the ratio so the
+	// simplification cannot pass quietly.
+	//
+	// The tool catalogue and the run's own per-request suffix (directive
+	// ledger, goal block, run nudges) are not estimated locally, so near a
+	// full window they can push the finished request past the trim point;
+	// the provider's next report is what the following trim reads.
+	limit := budget - r.cfg.MaxOutputTokens
 	if limit <= 0 {
 		// The model window is smaller than our own reserve. Budget whatever is
 		// left rather than a remembered constant that may be larger still.
 		limit = budget / 2
 	}
-	request := contextbuilder.New(&history, r.systemPrompt()).
-		ReasoningReplayed(r.replaysReasoning()).
-		BuildWithLimit(limit)
+	request := contextbuilder.New(&history, r.systemPrompt()).BuildWithLimit(limit)
 	request.Messages = normalizeDispatcherMessages(request.Messages)
 	// The body cap: a tool result over the request-text ceiling is stubbed for
 	// this request only. The record keeps the full output for compaction and
@@ -1781,7 +1770,7 @@ func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	// turn, and the compactor bumps the count itself when it appends its
 	// instruction.
 	return llm.StreamRequest{
-		Messages:           r.messages(sess, tools, 0),
+		Messages:           r.messages(sess, tools),
 		Tools:              tools,
 		PromptCacheKey:     sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID),
 		SystemCacheSeam:    r.systemCacheSeam(),
@@ -2091,28 +2080,6 @@ func (r *Runner) promptCacheKey() string {
 func (r *Runner) modelIdentity() string {
 	r.identityOnce.Do(func() { r.identity = r.resolveModelIdentity() })
 	return r.identity
-}
-
-// replaysReasoning reports whether the transport carrying this run sends stored
-// reasoning back to the provider.
-//
-// The Codex transport does not: codexInput has a case for text, tool calls and
-// tool results and none for reasoning, so the reasoning a run accumulates is
-// display-only and never reaches the model. Measuring the context against it
-// would charge the window for bytes that are not sent, and the builder would
-// trim real history to stay inside a limit the provider was never near.
-func (r *Runner) replaysReasoning() bool {
-	r.codexOnce.Do(func() { r.codexNative = r.resolveCodexNative() })
-	return !r.codexNative
-}
-
-func (r *Runner) resolveCodexNative() bool {
-	if r.cfg.ResolveModel != nil {
-		if resolved, err := r.cfg.ResolveModel(context.Background()); err == nil && resolved.CodexNative {
-			return true
-		}
-	}
-	return r.cfg.Model.CodexNative
 }
 
 func (r *Runner) resolveModelIdentity() string {
@@ -4146,8 +4113,8 @@ func logCachePrefix(sess *sessionstore.Session, step int, items []llm.Item, tool
 		sess.PrefixSignature = cur
 		sess.PrefixSignatureEpoch = sess.PrefixRewrites
 	}
-	logger.Info(fmt.Sprintf("pfx step=%d items=%d tools=%d toolhash=%s sys=%d conv=%d toolout=%d divergence=%s",
-		step, len(items), len(tools), toolHash, bd.System, bd.Conversation, bd.ToolOutput, diverged))
+	logger.Info(fmt.Sprintf("pfx step=%d items=%d tools=%d toolhash=%s divergence=%s",
+		step, len(items), len(tools), toolHash, diverged))
 }
 
 // cacheSignature is a cheap identity for the shape of a request: one entry per

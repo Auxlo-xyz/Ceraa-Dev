@@ -498,12 +498,12 @@ func anthropicSystemBlocks(system string, seam int, cfg ProviderConfig) []map[st
 	// the minimum. Marking the first caches text that changes every turn;
 	// marking the second spends a breakpoint the provider discards. The
 	// marker goes on only when the sole block is the stable prompt itself
-	// (no volatile tail, seam at or past the end) and it clears
-	// MinCacheableTokens - a shape SystemBlocks has already marked, which
+	// (no volatile tail, seam at or past the end) - a shape
+	// SystemBlocks has already marked, which
 	// leaves this guard as defence in depth against a future split change.
 	if len(blocks) == 1 && seam >= len(system) {
 		if _, marked := blocks[0]["cache_control"]; !marked {
-			if text, _ := blocks[0]["text"].(string); text != "" && estimateTokens(text) >= MinCacheableTokens {
+			if text, _ := blocks[0]["text"].(string); len(text) >= 4*MinCacheableTokens {
 				blocks[0]["cache_control"] = cacheControl(cacheTTLFor(cfg))
 			}
 		}

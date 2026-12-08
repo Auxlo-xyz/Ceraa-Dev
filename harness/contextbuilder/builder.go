@@ -29,37 +29,12 @@ type Builder struct {
 	sess   *sessionstore.Session
 	prompt string // system prompt
 	pinned []llm.Item
-	// replayReasoning is whether the transport that will carry this request sends
-	// stored reasoning back to the provider. It decides what the context budget
-	// is measured against, not what the model sees.
-	replayReasoning bool
-}
-
-// ReasoningReplayed records whether the transport replays stored reasoning, so
-// the context budget is measured against the bytes that actually go on the wire.
-//
-// The Codex transport takes text, tool calls and tool results and has no case
-// for reasoning at all, so a stored reasoning block is never sent. Counting it
-// anyway made the builder think a request was about a fifth larger than it was:
-// on the live provider reasoning measured 20% of the request, and the budget is
-// compared against the window, so the builder trimmed roughly that much real
-// history out of every request to stay inside a limit the provider was never
-// approaching. Trimming is not free either, because what it drops has to be
-// re-read.
-//
-// Reasoning continuity is the reason a chat-completions provider does replay
-// it, and dropping those items is a known quality cost. This only makes the
-// arithmetic match the transport, which is the opposite trade.
-func (b *Builder) ReasoningReplayed(replayed bool) *Builder {
-	b.replayReasoning = replayed
-	return b
 }
 
 func New(sess *sessionstore.Session, systemPrompt string) *Builder {
 	return &Builder{
-		sess:            sess,
-		prompt:          systemPrompt,
-		replayReasoning: true,
+		sess:   sess,
+		prompt: systemPrompt,
 	}
 }
 
@@ -203,113 +178,74 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 		req.Messages = append(req.Messages, item)
 	}
 
-	if limit > 0 {
-		if size := requestSize(b.sess, req.Messages, b.replayReasoning); size > limit {
-			req.Messages = trimCompleteTurns(req.Messages, limit, b.replayReasoning, trimScale(size, b.estimate(req.Messages)))
+	reported := reportedSize(b.sess)
+	if limit > 0 && reported > limit {
+		scale := 0.0
+		if total := itemBytes(req.Messages); total > 0 {
+			scale = float64(reported) / float64(total)
 		}
+		req.Messages = trimCompleteTurns(req.Messages, limit, scale)
 	}
-	req.Usage = PruneResult{TokensRemaining: max(0, limit-b.estimate(req.Messages))}
+	req.Usage = PruneResult{TokensRemaining: max(0, limit-reported)}
 	return req
 }
 
-// requestSize measures the request about to be sent on the scale the provider
-// itself counts, because that is the only scale a trim decision can be made on.
-//
-// The local estimate over the rendered items charges stored reasoning at char/4,
-// and on the live opencode path that reasoning measured about 80% of the
-// estimate while the provider counted none of it: one request the provider saw
-// as 69k tokens estimated at 191k. Trimming on the local figure therefore fired
-// at about a third of the real window, and when a single group of turns crossed
-// the local figure the trim dropped everything but the system prompt - 42
-// items=1 collapses on one session, each one the model losing its entire
-// history mid-run.
-//
-// The provider has already reported the true size of the last request it
-// accepted, on the assistant message that produced it. That count plus a local
-// estimate of only the messages appended since - tool results and the new user
-// turn, which really do travel on the wire - is the size of the next request.
-// The provider's count includes the tool schemas, and the limit the runner
-// passes has already had them subtracted, so the comparison errs conservative by
-// the size of the catalogue: a few thousand tokens, on the safe side.
-//
-// A session with no reported usage yet has nothing to read, so it falls back to
-// the local estimate. That is the old behaviour, and it can only apply to the
-// first exchange, where there is no history to lose.
-func requestSize(sess *sessionstore.Session, rendered []llm.Item, replayReasoning bool) int {
-	// The newest checkpoint redraws the epoch: usage recorded before it
-	// counts content the checkpoint no longer carries, so trusting it right
-	// after a fold inflates the size estimate and trims a request that
-	// already fits. Mirrors compaction.EstimatedContextFor.
+// reportedSize is the size of the last request the provider accepted for
+// this session, after the newest checkpoint: its ContextTokens. It is the
+// only token count a trim decision reads. Messages appended since that
+// turn are not counted (nothing estimates them), and a session with no
+// post-checkpoint provider report returns 0, meaning unknown: no trim
+// decision is made on a guess.
+func reportedSize(sess *sessionstore.Session) int {
 	newest := -1
 	for i, message := range sess.Messages {
 		if message.Compaction != nil {
 			newest = i
 		}
 	}
-	last := 0
-	lastAssistant := -1
 	for i := len(sess.Messages) - 1; i > newest; i-- {
 		message := sess.Messages[i]
 		if message.Role != llm.RoleAssistant {
 			continue
 		}
 		if size := message.Usage.ContextTokens(); size > 0 {
-			last = size
-			lastAssistant = i
-			break
+			return size
 		}
 	}
-	if last == 0 {
-		return EstimateMessagesFor(rendered, replayReasoning)
-	}
-	trailing := 0
-	for _, message := range sess.Messages[lastAssistant+1:] {
-		trailing += estimateStored(message, replayReasoning)
-	}
-	return last + trailing
+	return 0
 }
 
-// estimateStored measures one stored message the way compaction.estimateMessage
-// does. It is duplicated rather than imported because the builder is a leaf
-// package and the compactor sits above it; twelve lines is the cheaper side of
-// that seam. If the two drift, the trim and the trigger disagree about the size
-// of the same session.
-func estimateStored(m sessionstore.Message, replayReasoning bool) int {
-	n := EstimateTokens(m.Content) + EstimateTokens(m.ToolResult)
-	if replayReasoning {
-		n += EstimateTokens(m.Reasoning) + EstimateTokens(string(m.ReasoningDetails))
+// itemBytes weighs rendered items by exact byte length. Reasoning details
+// are excluded: on the gateway path behind the cannot-carry failure the
+// provider counted none of them, and their byte weight swamped every
+// proportion. Reasoning text is weighed like content. Byte weights are only
+// ever used as proportions of a provider-reported total.
+func itemBytes(items []llm.Item) int {
+	total := 0
+	for _, item := range items {
+		total += len(item.Text) + len(item.Args) + len(item.Output) + len(item.CallID) + len(item.Name) + len(item.Reason)
+		for _, call := range item.ToolCalls {
+			total += len(call.ID) + len(call.Name) + len(call.Args)
+		}
 	}
-	for _, call := range m.AllToolCalls() {
-		n += EstimateTokens(call.Args) + EstimateTokens(call.Name) + 10
-	}
-	if m.Compaction != nil {
-		n += EstimateTokens(m.Compaction.Memory) + EstimateTokens(m.Compaction.Recent)
-	}
-	return n + 10
-}
-
-// estimate measures the request the way the receiving transport will.
-func (b *Builder) estimate(items []llm.Item) int {
-	if b.replayReasoning {
-		return EstimateMessages(items)
-	}
-	return EstimateMessagesWithoutReasoning(items)
+	return total
 }
 
 // trimCompleteTurns drops whole exchanges from the front until the request fits,
 // never splitting a tool call from its result.
 //
-// scale reconciles the local estimate with the provider's own count. Candidate
-// sizes are measured locally and then scaled, so the cut is proportional to what
-// the provider bills instead of what our estimator sees.
-func trimCompleteTurns(items []llm.Item, limit int, replayReasoning bool, scale float64) []llm.Item {
+// scale is the provider-reported tokens per byte of the last accepted
+// request. Candidate sizes are exact byte lengths scaled by it, so the cut
+// is proportional to what the provider bills and nothing is estimated.
+func trimCompleteTurns(items []llm.Item, limit int, scale float64) []llm.Item {
 	measure := func(list []llm.Item) int {
-		n := EstimateMessagesFor(list, replayReasoning)
-		if scale > 0 && scale < 1 {
-			n = int(float64(n) * scale)
-			if n < 1 {
-				n = 1
-			}
+		bytes := itemBytes(list)
+		if bytes == 0 || scale <= 0 {
+			return bytes
+		}
+		n := int(float64(bytes) * scale)
+		if n < 1 {
+			n = 1
 		}
 		return n
 	}
@@ -412,7 +348,7 @@ func trimCompleteTurns(items []llm.Item, limit int, replayReasoning bool, scale 
 				// run fails, and the next message trims identically, so the
 				// session can never recover. Keeping the newest question with a
 				// truncated body answers less of it, but answers.
-				return newestQuestionOnly(prefix, groups, limit, replayReasoning, measure)
+				return newestQuestionOnly(prefix, groups, limit, scale, measure)
 			}
 			break
 		}
@@ -424,26 +360,6 @@ func trimCompleteTurns(items []llm.Item, limit int, replayReasoning bool, scale 
 		result = append(result, groups[i]...)
 	}
 	return result
-}
-
-// trimScale reconciles the local estimate with the provider's count of the last
-// accepted request.
-//
-// The provider has already reported what that request cost, and when its number
-// is smaller than ours, the difference is bytes it never charged. On the Cline
-// gateway the local estimate read 1.1M tokens for a request the provider counted
-// at 204k, because most of the stored reasoning was not billed. Measuring
-// candidates unscaled made a 7 percent overage look like a 5x one, and the first
-// overage cut the conversation to the system prompt. Scaling keeps the cut
-// proportional to the real request.
-//
-// Never above one: a provider that counts more than we estimate is a reason to
-// trim harder, not to trust a larger number than our own ceiling.
-func trimScale(providerSize, localEstimate int) float64 {
-	if providerSize <= 0 || localEstimate <= 0 || providerSize >= localEstimate {
-		return 1
-	}
-	return float64(providerSize) / float64(localEstimate)
 }
 
 // newestQuestionOnly keeps the latest user text and nothing else from a turn
@@ -466,9 +382,13 @@ func seenImageNote(paths []string) string {
 	return fmt.Sprintf("[image from an earlier turn: %s - already shown, not re-sent. Re-read the file if you need to see it again.]", strings.Join(names, ", "))
 }
 
-func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, replayReasoning bool, measure func([]llm.Item) int) []llm.Item {
-	budget := (limit - measure(prefix) - 20) * 4
-	budget = budget * 9 / 10
+func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, scale float64, measure func([]llm.Item) int) []llm.Item {
+	// The remaining provider budget converted back to a byte budget at the
+	// same tokens-per-byte ratio the trim measures with, held to 90%.
+	budget := 0
+	if scale > 0 {
+		budget = int(float64(limit-measure(prefix)-20) / scale * 0.9)
+	}
 	if budget < 160 {
 		return prefix
 	}
@@ -514,36 +434,6 @@ func Truncate(s string, maxChars int) string {
 	return s[:maxChars]
 }
 
-// EstimateTokens approximates tokens via 4 chars/token.
-func EstimateTokens(s string) int {
-	return len(s) / 4
-}
-
-// EstimateMessages calculates approximate token count.
-func EstimateMessages(items []llm.Item) int {
-	return EstimateMessagesFor(items, true)
-}
-
-// EstimateMessagesFor estimates the request as the named transport will carry
-// it. With replayReasoning false, stored reasoning is excluded because that
-// transport has no case for it and never sends it, so counting it would charge
-// the window for bytes that do not exist on the wire.
-func EstimateMessagesFor(items []llm.Item, replayReasoning bool) int {
-	total := 0
-	for _, item := range items {
-		total += EstimateTokens(item.Text) + EstimateTokens(item.Args) + EstimateTokens(item.Output)
-		if replayReasoning {
-			total += EstimateTokens(item.Reason) + EstimateTokens(string(item.ReasoningDetails))
-		}
-		total += EstimateTokens(item.CallID) + EstimateTokens(item.Name)
-		for _, call := range item.ToolCalls {
-			total += EstimateTokens(call.ID) + EstimateTokens(call.Name) + EstimateTokens(call.Args)
-		}
-		total += 10 // overhead per item
-	}
-	return total
-}
-
 // Compact folds a slice of messages into a single memory item,
 // reducing context when near the token limit.
 func Compact(items []llm.Item, memory string) []llm.Item {
@@ -575,10 +465,4 @@ func FormatMessagesIntoPrompt(items []llm.Item) string {
 		}
 	}
 	return sb.String()
-}
-
-// EstimateMessagesWithoutReasoning measures a request for a transport that
-// does not replay stored reasoning.
-func EstimateMessagesWithoutReasoning(items []llm.Item) int {
-	return EstimateMessagesFor(items, false)
 }

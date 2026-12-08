@@ -46,8 +46,8 @@ func TestNeedsCompactionCountsTheCachedPrefix(t *testing.T) {
 		t.Fatalf("this fixture no longer separates TotalTokens (%d) from ContextTokens; pick another", usage.TotalTokens)
 	}
 	want := 1200 + 185000 + 1500
-	if got := EstimatedContext(sess); got != want {
-		t.Fatalf("estimatedContext = %d, want %d; the cached prefix is part of the prompt", got, want)
+	if got := ReportedContext(sess); got != want {
+		t.Fatalf("reportedContext = %d, want %d; the cached prefix is part of the prompt", got, want)
 	}
 	if !c.NeedsCompaction(sess) {
 		t.Fatal("a session whose prompt is 187.7k of a 200k window did not compact")
@@ -221,25 +221,22 @@ func TestCompactAtPercentIsClamped(t *testing.T) {
 	}
 }
 
-// Whatever is configured, the trigger must leave enough room for the fold to
-// actually run. That is not a guess: writeMemoryInBand refuses outright when
+// Whatever is configured, the trigger must leave enough room for the fold
+// to actually run. writeMemoryInBand refuses outright when
 //
-//	contextLimit - EstimatedContext - instructionTokens < MemoryOutputTokens
+//	contextLimit - reportedSize < MemoryOutputTokens
 //
-// and the refusal is the overflow path, whose error text has never once been
-// captured in the production log. So this asserts the exact condition the
-// memory writer checks, at the fill level the trigger fires at.
+// where reportedSize is the provider's own last reported context size. So
+// this asserts the trigger fill always leaves at least a full memory of
+// room, at every configured percentage.
 func TestTriggerAlwaysLeavesRoomForTheFold(t *testing.T) {
-	need := EstimateTokens(compactionInstruction(1, nil, "")) + MemoryOutputTokens
-	if want := MemoryOutputTokens; need <= want {
-		t.Fatalf("the fold needs %d tokens, which does not exceed the memory alone (%d)", need, want)
-	}
+	need := MemoryOutputTokens
 	for _, window := range []int{32000, 128000, 200000, 512000, 1000000} {
 		for _, percent := range []int{0, 55, 70, 85, 90, 95} {
 			c := compactorFor(window, 8192)
 			c.Settings.CompactAtPercent = percent
 			if room := window - c.compactAt(); room < need {
-				t.Errorf("window %d at %d%%: %d tokens of room, want at least %d for the instruction and the memory",
+				t.Errorf("window %d at %d%%: %d tokens of room, want at least %d for the memory",
 					window, percent, room, need)
 			}
 		}

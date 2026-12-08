@@ -163,7 +163,11 @@ func SystemBlocks(system string, seam int, ttl CacheTTL) []map[string]any {
 	// date and live memory the seam exists to keep out of the cache.
 	if stable != "" {
 		block := map[string]any{"type": "text", "text": stable}
-		if estimateTokens(stable) >= MinCacheableTokens {
+		// The provider minimum is token-denominated. This compares exact
+		// bytes at four bytes per token, the floor the old estimator used,
+		// so the marking boundary does not move and no token estimate is
+		// produced.
+		if len(stable) >= 4*MinCacheableTokens {
 			block["cache_control"] = cacheControl(ttl)
 		}
 		blocks = append(blocks, block)
