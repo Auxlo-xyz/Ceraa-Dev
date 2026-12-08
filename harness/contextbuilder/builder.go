@@ -414,8 +414,8 @@ func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, scale
 // syntheticUserText reports whether a RoleUser turn was written by the
 // harness rather than the person. The trim protects the first real ask, and
 // a collapse that keeps "the last user text" must not keep one of these in
-// its place. The one canonical list lives in harness/instruction; the fold,
-// the trim and the directive scanner must agree on it.
+// its place. The one canonical list lives in harness/instruction; the fold
+// and the trim must agree on it.
 func syntheticUserText(text string) bool {
 	return instruction.IsSyntheticUserTurn(text)
 }
