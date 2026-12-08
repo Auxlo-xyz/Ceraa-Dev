@@ -264,6 +264,14 @@ type Session struct {
 	Version          int              `json:"version"`
 	ParentID         string           `json:"parent_id,omitempty"`
 
+	// UserFirstName and UserUsername are the Telegram sender profile captured
+	// from message updates and rendered into the stable prompt as a <user>
+	// block. First name is untrusted free-form text and is sanitized at
+	// render; omitempty so sessions without a captured profile write the
+	// bytes they always wrote.
+	UserFirstName string `json:"user_first_name,omitempty"`
+	UserUsername  string `json:"user_username,omitempty"`
+
 	// RecordedReads and RecordedWrites carry the file paths RecordedFiles
 	// derived from operations that pruneRunHistory has since dropped, so the
 	// "Relevant Files" grounding a fold appends stays cumulative over the

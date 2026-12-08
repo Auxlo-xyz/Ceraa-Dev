@@ -80,7 +80,7 @@ func TestRunnerExposesNativeToolDefinitions(t *testing.T) {
 
 func TestRunnerSystemPromptOmitsCompactCatalog(t *testing.T) {
 	runner := &Runner{reg: tool.DefaultRegistry(), cfg: RunnerConfig{SystemPrompt: "system"}}
-	prompt := runner.systemPrompt()
+	prompt := runner.systemPrompt(nil)
 	if strings.Contains(prompt, "<tool-catalog>") || !strings.Contains(prompt, "system") {
 		t.Fatalf("system prompt = %q", prompt)
 	}
