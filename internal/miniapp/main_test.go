@@ -14,7 +14,7 @@ import (
 // TestMain keeps this package's logs out of the live install.
 //
 // The Mini App server warns on every refused request and notes every provisioned
-// asset, so its tests produced real lines in the running bot's bridge.log.
+// asset, so its tests produced real lines in the running bot's ceraa.log.
 func TestMain(m *testing.M) {
 	testsupport.Main(m)
 }

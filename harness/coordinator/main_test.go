@@ -15,7 +15,7 @@ import (
 //
 // The logger resolves through $HOME, which the test process shares with the
 // running bot, so a suite that only redirects CERAA_HOME still appends to the
-// real bridge.log. That file is the record of what a provider actually did;
+// real ceraa.log. That file is the record of what a provider actually did;
 // "Context budget recalibrated: ... model \"test\"" interleaved into it makes it
 // useless for the next diagnosis.
 func TestMain(m *testing.M) {

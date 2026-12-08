@@ -19,7 +19,7 @@ Anything that writes per turn unconditionally, or delivers memory zero or many t
 - Gate: scoped `gofmt -l main.go cmd harness internal`, `go vet ./...`, `go test -count=1 ./...`. No CI by design.
 - Live config: `/workspace/.config/ceraa/config.json` (`memory_delivery=sidekick`, `active_provider=gemini`). Daemon: `/workspace/ceraa/runtime`, binary `/workspace/ceraa/runtime/bin/ceraa`, supervised only via `scripts/ceraa-supervisor.sh` + `ceraa start/stop/restart`. Never kill/nohup.
 - Git: `main`, author `Emperor M.K <emperormk01@gmail.com>`, push after every fix.
-- Cache evidence: `/workspace/.config/ceraa/logs/bridge.log` (`cacheacct`, `cache req=`). DeepSeek path reports ~99.7% hits within runs; ~1/3 of turns at 0% (new user turn moves the pointerize boundary).
+- Cache evidence: `/workspace/.config/ceraa/logs/ceraa.log` (`cacheacct`, `cache req=`). DeepSeek path reports ~99.7% hits within runs; ~1/3 of turns at 0% (new user turn moves the pointerize boundary).
 - Disk: `/workspace` filled to 100% this session; reclaimed 1.5G (stale vendored toolchain 783M, `dist/` 72M, local `bin/ceraa`, npm caches 565M). Now ~85%. Do not store weight here.
 
 ## Commits this session
