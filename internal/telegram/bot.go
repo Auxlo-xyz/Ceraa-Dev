@@ -1958,22 +1958,37 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 // file download shows the moment it arrives, whatever the format. The
 // message is edited in place to its outcome, so a download reads as one
 // line changing state rather than a pair of chat messages. Bold rides
-// send's Markdown parse mode.
+// Markdown parse mode.
+//
+// No reply keyboard rides this message: send() attaches the main reply
+// keyboard, and Telegram refuses to edit a message carrying one ("message
+// can't be edited"), which stranded the notice on Downloading for the
+// first live document. A plain message edits cleanly; downloadNoticeDone
+// still falls back to delete-plus-fresh-line if an edit ever fails.
 func downloadNoticeStart(token string, chatID int64) int {
-	return send(token, chatID, "*…Downloading*")
+	id, err := sendMessagePayload(token, chatID, "*…Downloading*", "Markdown", nil)
+	if err != nil {
+		logger.Warn("telegram: download notice send failed: " + err.Error())
+		return 0
+	}
+	return id
 }
 
 // downloadNoticeDone resolves a download notice started by
 // downloadNoticeStart. The glyphs are the text check/cross (U+2713/U+2715),
-// the non-emoji variants the menus already use, not the emoji forms.
+// the non-emoji variants the menus already use, not the emoji forms. If the
+// in-place edit fails, the stuck notice is deleted and the outcome sent as
+// a fresh line, so the chat never stays on Downloading.
 func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
 	text := "✓ Downloaded."
 	if !ok {
 		text = "✕ Download failed."
 	}
 	if messageID > 0 {
-		editMessageText(token, chatID, messageID, text, nil, "")
-		return
+		if err := editTelegramMessage(token, chatID, messageID, text); err == nil {
+			return
+		}
+		_ = deleteTelegramMessage(token, chatID, messageID)
 	}
 	send(token, chatID, text)
 }
