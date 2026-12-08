@@ -1664,6 +1664,8 @@ func toolArgsSummary(name string, args map[string]any) string {
 		key = "pattern"
 	case "grep":
 		key = "pattern"
+	case "create_goal":
+		key = "objective"
 	case "websearch":
 		key = "query"
 	case "recall":
@@ -1767,6 +1769,12 @@ func toolDisplayName(name string) string {
 		return "Find files"
 	case "grep":
 		return "Search files"
+	case "create_goal":
+		return "🎯 Set goal"
+	case "get_goal":
+		return "Goal status"
+	case "update_goal":
+		return "⟳ Update goal"
 	default:
 		if name == "" {
 			return "Run tool"
@@ -1894,6 +1902,9 @@ func formatToolActivity(tools []toolActivity) string {
 		line := display
 		if boldWordTool(name) || bare {
 			line = "<b>" + display + "</b>"
+			if name == "update_goal" {
+				line = "⟳ " + line
+			}
 		} else {
 			line = toolIcon(name) + " " + line
 		}
@@ -1965,6 +1976,11 @@ func boldWordTool(name string) bool {
 	// The archive search: going looking for what a summary replaced.
 	case "recall":
 		return true
+	// Goals: creation commits the whole conversation, and its read/update
+	// follow-ups render the same way so the set reads as one family. The
+	// update glyph is retained by the formatter, not this list.
+	case "create_goal", "get_goal", "update_goal":
+		return true
 	}
 	return false
 }
@@ -2000,7 +2016,7 @@ func toolIcon(name string) string {
 
 	case "websearch":
 		return "🔍"
-	case "create_goal", "get_goal":
+	case "create_goal":
 		return "🎯"
 	case "update_goal":
 		return "<b>⟳</b>"
