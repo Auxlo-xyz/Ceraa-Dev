@@ -4,7 +4,7 @@
 // had it. Go runs every package's tests in a separate binary, so an environment
 // variable set by one package's TestMain is invisible to its siblings. The
 // logger resolves its path lazily on first write and falls back to
-// <data dir>/logs/bridge.log, so an unguarded package appends to the log the
+// <data dir>/logs/ceraa.log, so an unguarded package appends to the log the
 // running bot is writing to - which is how a suite ended up interleaving
 // `model "stub/model"` into a production log record.
 //
@@ -43,7 +43,7 @@ func Main(m *testing.M) {
 	}
 	// Set before any test can log: the logger is lazily initialised on its first
 	// write, so this only has to precede the tests, not package initialisation.
-	if err := os.Setenv("CERAA_LOG_FILE", filepath.Join(dir, "bridge.log")); err != nil {
+	if err := os.Setenv("CERAA_LOG_FILE", filepath.Join(dir, "ceraa.log")); err != nil {
 		panic(err)
 	}
 	code := m.Run()
