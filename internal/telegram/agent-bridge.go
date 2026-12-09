@@ -44,6 +44,21 @@ func credentialDebugTag(value string) string {
 // goalObjectiveFromOutput reads the objective back out of a create_goal
 // result (the goal JSON, optionally wrapped with a note) so the chat line
 // can name what was set without threading tool args through the callbacks.
+// scheduledTimeFromOutput reads the next run back out of the schedule tool's
+// confirmation and shows it on the chat's clock with its zone.
+func scheduledTimeFromOutput(output string) string {
+	_, rest, ok := strings.Cut(output, "next run ")
+	if !ok {
+		return ""
+	}
+	stamp, _, _ := strings.Cut(rest, " ")
+	when, err := time.Parse(time.RFC3339, strings.TrimSuffix(stamp, "."))
+	if err != nil {
+		return ""
+	}
+	return when.Local().Format("03:04 pm MST")
+}
+
 func goalObjectiveFromOutput(output string) string {
 	var decoded struct {
 		Objective string `json:"objective"`
@@ -268,7 +283,13 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 				// The tool name is carried ahead of the label so the line can
 				// read "💻 bash <command>" rather than the harness's sentence
 				// about the call. parseToolActivity splits the two back apart.
-				d.onTool(callID, "🔄 "+toolNameToken(name)+toolDisplayName(name)+toolArgsSummary(name, args))
+				label := toolDisplayName(name)
+				shown := name
+				if name == "schedule" {
+					// The verb is the useful bold word here, not the noun.
+					shown, label = label, ""
+				}
+				d.onTool(callID, "🔄 "+toolNameToken(shown)+label+toolArgsSummary(name, args))
 			}
 		},
 		OnToolDone: func(callID, name string, result operation.ResultEvent) {
@@ -293,7 +314,24 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 				if delta := formatLineDelta(result); delta != "" {
 					counts = " " + lineDeltaTokenPrefix + " " + delta
 				}
-				if name == "create_goal" && result.Status == operation.StatusCompleted {
+				if name == "schedule" {
+					// The job's own clock is what the reader needs, not the tool's
+					// name, so the confirmation replaces the generic line.
+					switch {
+					case result.Status != operation.StatusCompleted:
+						d.onTool(callID, "✕ "+toolNameToken("Setting schedule failed"))
+					case strings.HasPrefix(result.Output, "Scheduled "):
+						if when := scheduledTimeFromOutput(result.Output); when != "" {
+							d.onTool(callID, "✓ "+toolNameToken("Schedule set")+"at · "+when)
+						} else {
+							d.onTool(callID, "✓ "+toolNameToken("Schedule set"))
+						}
+					case strings.HasPrefix(result.Output, "Cancelled "):
+						d.onTool(callID, "✓ "+toolNameToken("Schedule cancelled"))
+					default:
+						d.onTool(callID, "✓ "+toolNameToken("Schedule"))
+					}
+				} else if name == "create_goal" && result.Status == operation.StatusCompleted {
 					// A goal commits the conversation, not just this run: name
 					// it and say how to pause or cancel it, in the same line.
 					objective := goalObjectiveFromOutput(result.Output)
