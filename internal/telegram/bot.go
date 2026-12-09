@@ -975,14 +975,16 @@ func Run() error {
 				jobCtx := chatDispatcher.WorkContext(key)
 				done := make(chan error, 1)
 				chatDispatcher.SubmitScheduled(key, func() {
-					defer chatDispatcher.Finish(key)
-					runErr := runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, func(answer string) {
-						if job.ChatID != 0 {
-							send(token, job.ChatID, "⏰ "+job.Name+": "+answer)
+					if job.ChatID != 0 {
+						// The same entry as a typed prompt: renderer, tool trail and
+						// the permission and question prompts are all wired, and
+						// handlePromptIn releases the slot itself.
+						handlePromptIn(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project)
+					} else {
+						defer chatDispatcher.Finish(key)
+						if runErr := runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, nil, nil, nil); runErr != nil {
+							logger.Warn("Scheduled job " + job.Name + " failed: " + runErr.Error())
 						}
-					}, nil, nil)
-					if runErr != nil {
-						logger.Warn("Scheduled job " + job.Name + " failed: " + runErr.Error())
 					}
 					// A one-shot has a zero next run after firing, so it can never
 					// fire again; leaving it would only clutter /schedule list.
@@ -991,7 +993,7 @@ func Run() error {
 							logger.Info("Scheduled job " + job.Name + " was one-shot; removed after firing")
 						}
 					}
-					done <- runErr
+					done <- nil
 				})
 				// Hold the attempt open until the queued run executes, so the job
 				// record says what happened instead of just "submitted".
@@ -1584,7 +1586,17 @@ func bootstrapClaimAuthorized(allowID, userID, chatID int64, data string) bool {
 }
 
 func handlePrompt(token string, chatID int64, prompt string, updateID int) {
-	if defaultState.project(chatID) == "" {
+	handlePromptIn(token, chatID, prompt, updateID, "", "")
+}
+
+// handlePromptIn is handlePrompt against an explicit session and project. A
+// scheduled job was created in one session and must not follow the chat if the
+// user switches later; an empty override keeps the chat's current pair.
+func handlePromptIn(token string, chatID int64, prompt string, updateID int, sessionID, project string) {
+	if project == "" {
+		project = defaultState.project(chatID)
+	}
+	if project == "" {
 		sessionRuns.clear(chatID)
 		sendMenuMarkup(token, chatID, "Choose a project before sending a task.", menus.InlineForChat("project", 0, chatID, currentSessionID(chatID)))
 		return
@@ -1592,7 +1604,9 @@ func handlePrompt(token string, chatID int64, prompt string, updateID int) {
 	// Runs last, after the renderer and the active-run entry are gone, so the
 	// next queued run never inherits this one's cleanup.
 	defer sessionRuns.finish(token, chatID)
-	sessionID := currentSessionID(chatID)
+	if sessionID == "" {
+		sessionID = currentSessionID(chatID)
+	}
 	prompt = withUploadContext(chatID, prompt)
 	prompt = withReactionNotes(chatID, prompt)
 	runCtx, cancelRun := context.WithCancel(context.Background())
