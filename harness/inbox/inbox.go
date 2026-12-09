@@ -30,6 +30,10 @@ const (
 	// user message, so the model folds it into what it does next instead of
 	// the surface queueing it behind the run.
 	KindSteer Kind = "steer"
+	// KindTaskResult is a background child's final report, delivered after the
+	// tool call that started it already returned. It wakes an idle session and
+	// is read at the next tool boundary otherwise.
+	KindTaskResult Kind = "task_result"
 )
 
 // ControlMode is the verb inside a control event.
@@ -58,6 +62,24 @@ type Submission struct {
 	Kind     Kind
 	Payload  json.RawMessage
 	Received time.Time
+}
+
+// TaskReport is a finished background child's outcome. One shape is shared by
+// the producer, the runner and the dispatcher so the note they render cannot
+// drift between them.
+type TaskReport struct {
+	TaskID   string `json:"task_id"`
+	Kind     string `json:"kind"`
+	State    string `json:"state"`
+	Requests int    `json:"requests"`
+	Final    string `json:"final"`
+}
+
+// Note is the synthetic turn the parent reads. It names the child, its kind and
+// outcome, and wraps the report so it cannot be mistaken for the person's own
+// words.
+func (r TaskReport) Note() string {
+	return fmt.Sprintf("[system note] Background task %s (%s) %s:\n<task_result>%s\n</task_result>", r.TaskID, r.Kind, r.State, strings.TrimSpace(r.Final))
 }
 
 // Inbox is the per-session deduplicator.
@@ -137,7 +159,7 @@ func (in *Inbox) Submit(ctx context.Context, sub Submission) error {
 }
 
 func (in *Inbox) validate(sub Submission) error {
-	if sub.Kind != KindExternal && sub.Kind != KindControl && sub.Kind != KindCrash && sub.Kind != KindSteer {
+	if sub.Kind != KindExternal && sub.Kind != KindControl && sub.Kind != KindCrash && sub.Kind != KindSteer && sub.Kind != KindTaskResult {
 		return fmt.Errorf("input kind=%q unsupported", sub.Kind)
 	}
 	if sub.Kind == KindSteer {
@@ -149,6 +171,21 @@ func (in *Inbox) validate(sub Submission) error {
 		}
 		if strings.TrimSpace(payload.Text) == "" {
 			return fmt.Errorf("steer text is empty")
+		}
+	}
+	if sub.Kind == KindTaskResult {
+		var payload struct {
+			TaskID string `json:"task_id"`
+			Final  string `json:"final"`
+		}
+		if err := json.Unmarshal(sub.Payload, &payload); err != nil {
+			return fmt.Errorf("decode task result: %w", err)
+		}
+		if strings.TrimSpace(payload.TaskID) == "" {
+			return fmt.Errorf("task result id is empty")
+		}
+		if strings.TrimSpace(payload.Final) == "" {
+			return fmt.Errorf("task result report is empty")
 		}
 	}
 	if sub.Kind == KindControl {
