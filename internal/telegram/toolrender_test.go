@@ -143,6 +143,21 @@ func TestStatusMarkedToolsKeepBoldTextAndSpacing(t *testing.T) {
 	}
 }
 
+// A batch is one dispatch line: bold like the calls it stands for, with the
+// number of calls it carries.
+func TestRunBatchRendersAsOneDispatchLine(t *testing.T) {
+	got := formatToolActivity([]toolActivity{{name: "run_batch", status: "🔄", detail: " · 2 calls"}})
+	if want := "<b>run batch</b>  · 2 calls"; got != want {
+		t.Errorf("run_batch rendered %q, want %q", got, want)
+	}
+	summary := toolArgsSummary("run_batch", map[string]any{
+		"args": `{"calls":[{"tool":"bash","arguments":{}},{"tool":"bash","arguments":{}}]}`,
+	})
+	if want := " · 2 calls"; summary != want {
+		t.Errorf("summary = %q, want %q", summary, want)
+	}
+}
+
 func TestOtherToolMarksAreUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		name string
