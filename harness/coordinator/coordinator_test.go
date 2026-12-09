@@ -63,7 +63,7 @@ func TestPromptCacheKeyIsScopedToTheSessionAndSeparatesProvidersAndModels(t *tes
 
 func TestRunnerExposesNativeToolDefinitions(t *testing.T) {
 	runner := &Runner{reg: tool.DefaultRegistry()}
-	defs := runner.toolDefs()
+	defs := runner.toolDefs(nil)
 	if len(defs) == 0 || defs[0].Name == "run" {
 		t.Fatalf("tool definitions = %#v", defs)
 	}
@@ -180,7 +180,7 @@ func TestRunnerAcceptsNativeAndRejectsUnknownDispatcherCalls(t *testing.T) {
 // review set and hides the internal specialists.
 func TestDispatcherDefinitionsStayCompact(t *testing.T) {
 	runner := &Runner{reg: tool.DefaultRegistry(), cfg: RunnerConfig{SystemPrompt: "system"}}
-	definition, err := json.Marshal(runner.toolDefs())
+	definition, err := json.Marshal(runner.toolDefs(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestTheCatalogueCarriesNoSecurityTools(t *testing.T) {
 		t.Setenv(tool.ToolsetEnv, set)
 		runner := &Runner{reg: tool.DefaultRegistry(), cfg: RunnerConfig{SystemPrompt: "system"}}
 		offered := make(map[string]bool, 32)
-		for _, def := range runner.toolDefs() {
+		for _, def := range runner.toolDefs(nil) {
 			offered[def.Name] = true
 		}
 		for _, name := range []string{"probe", "scan_secrets", "auth", "sweep", "nuclei", "finding", "ledger", "cred", "ports", "enum", "ldap", "kerb"} {
@@ -729,7 +729,7 @@ func TestInProcessToolIsOfferedAndDispatched(t *testing.T) {
 	// The model must be able to see it, or it can never be chosen. It is now one
 	// tool per action rather than a combined one with an action argument.
 	offered := map[string]bool{}
-	for _, def := range runner.toolDefs() {
+	for _, def := range runner.toolDefs(nil) {
 		offered[def.Name] = true
 	}
 	// The browser is a shell command now, so no browser schema may be offered.
@@ -759,7 +759,7 @@ func TestEditToolDefinitionsStaySmall(t *testing.T) {
 		"batch_edit_file": 820, // the multi-file files form, trimmed three times from 1316
 		"edit_line":       650,
 	}
-	for _, def := range runner.toolDefs() {
+	for _, def := range runner.toolDefs(nil) {
 		budget, watched := budgets[def.Name]
 		if !watched {
 			continue
