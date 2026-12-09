@@ -90,6 +90,20 @@ func TestUserBlockCarriesTheTimezone(t *testing.T) {
 	}
 }
 
+func TestUserBlockFallsBackToTheRunTimezone(t *testing.T) {
+	r := profileRunner()
+	r.cfg.UserTimezone = "Africa/Lagos"
+	block := r.userBlock(&sessionstore.Session{UserFirstName: "Auxlo"})
+	if !strings.Contains(block, "<user-timezone>Africa/Lagos</user-timezone>") {
+		t.Fatalf("run timezone not rendered: %q", block)
+	}
+	// A value on the session is the more specific one and wins.
+	block = r.userBlock(&sessionstore.Session{UserTimezone: "Europe/Berlin"})
+	if !strings.Contains(block, "Europe/Berlin") || strings.Contains(block, "Africa/Lagos") {
+		t.Fatalf("session timezone did not win: %q", block)
+	}
+}
+
 func TestUserBlockOmittedWhenEmpty(t *testing.T) {
 	r := profileRunner()
 	if block := r.userBlock(&sessionstore.Session{}); block != "" {

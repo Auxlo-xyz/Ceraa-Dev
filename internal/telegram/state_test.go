@@ -38,6 +38,9 @@ func TestBridgeStatePersistsSessionAndProject(t *testing.T) {
 	if loaded.timezone(42) != "Africa/Nairobi" {
 		t.Fatalf("timezone = %q", loaded.timezone(42))
 	}
+	if loaded.timezoneForSession("session-a") != "Africa/Nairobi" {
+		t.Fatalf("timezone for session = %q", loaded.timezoneForSession("session-a"))
+	}
 }
 
 func TestBridgeStateDefaultsToWorkspaceRoot(t *testing.T) {

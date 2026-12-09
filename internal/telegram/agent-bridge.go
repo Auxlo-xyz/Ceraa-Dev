@@ -226,6 +226,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			return decision == "allowOnce" || decision == "allowAlways", nil
 		},
 	})
+	rc.UserTimezone = defaultState.timezoneForSession(d.sessionID)
 	rc.Callbacks = coordinator.Callbacks{
 		OnRunStarted:  d.onRunStarted,
 		OnRunFinished: d.onRunFinished,
