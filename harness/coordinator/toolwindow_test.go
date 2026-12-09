@@ -24,6 +24,7 @@ func (t windowTestTool) Translate(map[string]any) (operation.Spec, error) {
 	return operation.Spec{}, nil
 }
 func (t windowTestTool) TranslateResult(operation.Operation) string { return "" }
+func (t windowTestTool) Run(operation.Spec) (string, error)         { return "ok", nil }
 
 func toolDefNames(defs []llm.ToolDef) []string {
 	names := make([]string, 0, len(defs))
@@ -45,13 +46,22 @@ func TestToolWindowFreezesDeclarations(t *testing.T) {
 	if notice := r.syncToolWindow(sess); notice != "" {
 		t.Fatalf("baseline announced a change: %q", notice)
 	}
-	if got := toolDefNames(r.toolDefs(sess)); len(got) != 1 || got[0] != "alpha" {
+	declared := func() map[string]bool {
+		set := make(map[string]bool)
+		for _, name := range toolDefNames(r.toolDefs(sess)) {
+			if name != runBatchToolName {
+				set[name] = true
+			}
+		}
+		return set
+	}
+	if got := declared(); len(got) != 1 || !got["alpha"] {
 		t.Fatalf("baseline declarations = %v", got)
 	}
 
 	reg.Register(windowTestTool{name: "beta", desc: "second"})
 
-	if got := toolDefNames(r.toolDefs(sess)); len(got) != 1 || got[0] != "alpha" {
+	if got := declared(); len(got) != 1 || !got["alpha"] {
 		t.Fatalf("declarations changed mid-window: %v", got)
 	}
 	notice := r.syncToolWindow(sess)
@@ -67,7 +77,7 @@ func TestToolWindowFreezesDeclarations(t *testing.T) {
 	if notice := r.syncToolWindow(sess); notice != "" {
 		t.Fatalf("a new window reported a deviation: %q", notice)
 	}
-	if got := toolDefNames(r.toolDefs(sess)); len(got) != 2 {
+	if got := declared(); len(got) != 2 || !got["beta"] {
 		t.Fatalf("declarations after the fold = %v", got)
 	}
 }
