@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -120,6 +121,10 @@ type childRun struct {
 
 var _ tool.SubagentFactory = (*Factory)(nil)
 
+// processStamp separates this process's child ids from a previous process's,
+// whose counter started over at 1.
+var processStamp = strconv.FormatInt(time.Now().UnixNano(), 36)
+
 func (f *Factory) NewSubagent(kind string) (tool.Subagent, string, error) {
 	if f.Store == nil {
 		return nil, "", fmt.Errorf("no session store is available for subagents")
@@ -137,7 +142,10 @@ func (f *Factory) NewSubagent(kind string) (tool.Subagent, string, error) {
 		f.children = make(map[string]*childRun)
 	}
 	f.counter++
-	id := fmt.Sprintf("%s-sub-%s-%d", f.ParentSession, kind, f.counter)
+	// The counter restarts with the process, so the id carries a per-process
+	// stamp: reusing a previous process's id would overwrite that child's
+	// session and make the inbox treat the new report as a redelivery.
+	id := fmt.Sprintf("%s-sub-%s-%d-%s", f.ParentSession, kind, f.counter, processStamp)
 	f.children[id] = &childRun{id: id, kind: kind}
 	f.mu.Unlock()
 
