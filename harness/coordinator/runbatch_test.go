@@ -2,7 +2,12 @@ package coordinator
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"ceraa/harness/llm"
@@ -124,5 +129,82 @@ func TestPrepareToolsExpandsRunBatch(t *testing.T) {
 	}
 	if rows != 3 {
 		t.Errorf("operation rows = %d, want parent plus two sub-calls", rows)
+	}
+}
+
+// End to end: one run_batch call is executed in a single model turn, and the
+// transcript carries one tool message with both results in request order.
+func TestRunExecutesRunBatchAsOneTurn(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		mu.Lock()
+		requests++
+		n := requests
+		mu.Unlock()
+		var payload map[string]any
+		if n == 1 {
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{
+				"tool_calls": []any{map[string]any{
+					"index": 0,
+					"id":    "call_b",
+					"function": map[string]any{
+						"name":      runBatchToolName,
+						"arguments": `{"calls":[{"tool":"alpha","arguments":{}},{"tool":"alpha","arguments":{}}]}`,
+					},
+				}},
+			}}}}
+		} else {
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "done"}}}}
+		}
+		encoded, _ := json.Marshal(payload)
+		fmt.Fprintf(w, "data: %s\n\n", encoded)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := tool.NewRegistry()
+	reg.Register(windowTestTool{name: "alpha", desc: "first"})
+	runner := New(RunnerConfig{
+		SessionID:       "batchrun",
+		SystemPrompt:    "STATIC",
+		Model:           llm.FromProvider(server.URL, "test", "test"),
+		ModelCatalogURL: "http://127.0.0.1:1",
+		GoalDir:         t.TempDir(),
+		MaxRequests:     4,
+	}, store, reg)
+	if _, err := runner.Run(context.Background(), "batch please"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := store.Load("batchrun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := requests
+	mu.Unlock()
+	// One request for the batch, one for the answer: the two sub-calls did not
+	// each cost a turn.
+	if got != 2 {
+		t.Errorf("model requests = %d, want 2", got)
+	}
+	var toolResults []string
+	for _, m := range sess.Messages {
+		if m.Role == llm.RoleTool {
+			toolResults = append(toolResults, m.ToolResult)
+		}
+	}
+	if len(toolResults) != 1 {
+		t.Fatalf("tool messages = %d, want 1: %v", len(toolResults), toolResults)
+	}
+	if !strings.Contains(toolResults[0], "[1] alpha") || !strings.Contains(toolResults[0], "[2] alpha") {
+		t.Fatalf("aggregate = %q", toolResults[0])
 	}
 }
