@@ -760,6 +760,9 @@ func telegramRegistry(cfg *config.Config, user string) *tool.Registry {
 			chatID = parsed
 		}
 	}
+	// The schedule tool writes to the same store the boot loop fires from.
+	// Session and project arrive as stamped call args; the chat is bound here.
+	registry.Register(&tool.ScheduleTool{SchedulerFile: cfg.SchedulerFile, ChatID: chatID})
 	if token != "" && chatID != 0 {
 		registry.Register(&tool.SendMediaTool{Sender: newTelegramMediaSender(token, chatID)})
 		// tg_react rides the same binding: the model names an emoji and a

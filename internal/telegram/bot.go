@@ -982,6 +982,13 @@ func Run() error {
 					}, nil, nil); err != nil {
 						logger.Warn("Scheduled job " + job.Name + " failed: " + err.Error())
 					}
+					// A one-shot has a zero next run after firing, so it can never
+					// fire again; leaving it would only clutter /schedule list.
+					if job.Interval == 0 {
+						if removed, rerr := schedulerStore.Remove(job.ID); rerr == nil && removed {
+							logger.Info("Scheduled job " + job.Name + " was one-shot; removed after firing")
+						}
+					}
 				})
 				return nil
 			})
