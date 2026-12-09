@@ -1775,6 +1775,8 @@ func toolDisplayName(name string) string {
 		return "Goal status"
 	case "update_goal":
 		return "⟳ Update goal"
+	case "schedule":
+		return "Setting schedule"
 	default:
 		if name == "" {
 			return "Run tool"
@@ -1794,6 +1796,7 @@ func parseToolActivity(value string) (toolActivity, bool) {
 		{"✓ ", "✓"},
 		{"⚠️ ", "⚠"},
 		{"⚠ ", "⚠"},
+		{"✕ ", "✕"},
 		{"⚡ ", "⚡"},
 	}
 	for _, item := range prefixes {
@@ -1803,10 +1806,14 @@ func parseToolActivity(value string) (toolActivity, bool) {
 		body := strings.TrimSpace(strings.TrimPrefix(value, item.prefix))
 		name := ""
 		if rest, ok := strings.CutPrefix(body, toolNameTokenPrefix+" "); ok {
-			if between, tail, found := strings.Cut(rest, " · "); found {
-				name = between
-				body = tail
+			// A token can end the line, so a missing separator still yields
+			// the name instead of silently dropping it.
+			between, tail, found := strings.Cut(rest, " · ")
+			if !found {
+				between, tail = rest, ""
 			}
+			name = between
+			body = tail
 		}
 		// Pulled off the end before the label and detail are split, because the
 		// detail split takes the first " · " and would otherwise claim the
@@ -1913,7 +1920,7 @@ func formatToolActivity(tools []toolActivity) string {
 			switch tool.status {
 			case "✓":
 				mark = "✓"
-			case "⚠":
+			case "⚠", "✕":
 				mark = "✕"
 			}
 			line = mark + " " + line
