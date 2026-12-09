@@ -1660,12 +1660,7 @@ func webStatus(tunnelAddr func() string) func() (map[string]any, error) {
 			runs = append(runs, entry)
 			return true
 		})
-		queued := 0
-		promptQueue.mu.Lock()
-		for _, pending := range promptQueue.queue {
-			queued += len(pending)
-		}
-		promptQueue.mu.Unlock()
+		queued := sessionRuns.queued()
 		update, updateChecked := lastUpdateResult()
 		return map[string]any{
 			"running":          true,

@@ -244,6 +244,12 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 				d.onStreamRestart()
 			}
 		},
+		OnTaskResult: func(id, kind, state string) {
+			event.Default.Publish(event.Event{Type: event.TypeSubagent, SessionID: d.sessionID, Data: map[string]any{"task_id": id, "kind": kind, "state": state}})
+			if d.onTool != nil {
+				d.onTool("task:"+id, "\U0001F916 "+taskResultLabel(kind, state))
+			}
+		},
 		OnSteerPrompt: func(text string) {
 			// The bus carries the full text for surfaces that render
 			// structured events; the chat line stays a summary, because a
@@ -397,6 +403,62 @@ func telegramSessionControl(sessionID string, store *sessionstore.Store, launch 
 	}
 	telegramSessionControls.m[sessionID] = control
 	return control
+}
+
+// reportOrphanTasks delivers an interrupted note for children of this session
+// that never reported, which can only mean the process died with them live.
+// The child's own record is the ledger: a child with no TaskState is either
+// running right now or was lost, and at the start of a run nothing of this
+// session's can still be running. It also marks them, so the note is not
+// repeated on every later run.
+func reportOrphanTasks(sessionID string, store *sessionstore.Store, runInbox *inbox.Inbox) {
+	ids, err := store.List()
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		child, loadErr := store.Load(id)
+		if loadErr != nil || child.ParentID != sessionID || child.Kind == "" || child.TaskState != "" {
+			continue
+		}
+		child.TaskState = "interrupted"
+		if saveErr := store.Save(child); saveErr != nil {
+			continue
+		}
+		payload, err := json.Marshal(map[string]any{
+			"task_id": id,
+			"kind":    child.Kind,
+			"state":   "interrupted",
+			"final":   "The background task was lost when the process restarted. Re-run it if its result is still needed.",
+		})
+		if err != nil {
+			continue
+		}
+		_ = runInbox.Submit(context.Background(), inbox.Submission{
+			ID:       inbox.RequestID("task:" + id),
+			Kind:     inbox.KindTaskResult,
+			Payload:  payload,
+			Received: time.Now(),
+		})
+	}
+}
+
+// taskResultLabel is the one-line summary of a background child's outcome.
+// The full report is in the transcript; the chat line only says what happened.
+func taskResultLabel(kind, state string) string {
+	if kind == "" {
+		kind = "task"
+	}
+	verb := "finished"
+	switch state {
+	case "failed":
+		verb = "failed"
+	case "stopped":
+		verb = "stopped early"
+	case "interrupted":
+		verb = "was interrupted"
+	}
+	return fmt.Sprintf("Background %s %s", kind, verb)
 }
 
 func steerLabel(text string) string {
@@ -556,9 +618,20 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	// tool boundary, so a message typed into a running task rides into that
 	// task instead of queueing behind it. The registry makes it findable by
 	// session for exactly the life of the run.
-	runInbox, inboxErr := inbox.New(parent, nil, 0)
-	if inboxErr != nil {
-		return inboxErr
+	// One inbox per chat for the session's whole life: the supervisor and the
+	// live run take turns reading it, and it is never cleared at run end, so a
+	// report delivered in the run's last moments still lands.
+	chatID, hasChat := telegramRunOwner(parent)
+	var runInbox *inbox.Inbox
+	if hasChat {
+		runInbox = sessionRuns.inbox(chatID)
+	}
+	if runInbox == nil {
+		var inboxErr error
+		runInbox, inboxErr = inbox.New(parent, nil, 0)
+		if inboxErr != nil {
+			return inboxErr
+		}
 	}
 	// Session control rides the same store and prompt queue this bridge
 	// already owns: a Resume submitted against this session launches by
@@ -567,16 +640,59 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	// structured control surface instead of only by retyping to the bot.
 	telegramSessionControl(sessionID, store, func(_ context.Context, req sessioncontrol.LaunchRequest) (sessioncontrol.LaunchResult, error) {
 		if chatID, ok := telegramRunOwner(parent); ok {
-			promptQueue.mu.Lock()
-			promptQueue.queue[chatID] = append(promptQueue.queue[chatID],
+			sessionRuns.requeue(chatID,
 				fmt.Sprintf("Resume the interrupted run %s: pick the work up where it stopped and finish it, or report what remains.", req.ParentRunID))
-			promptQueue.mu.Unlock()
 			return sessioncontrol.LaunchResult{}, nil
 		}
 		return sessioncontrol.LaunchResult{}, sessioncontrol.ErrNoLauncher
 	})
 	runConfig.Inbox = runInbox
 	inbox.RegisterActive(sessionID, runInbox)
+	// A background child reports through the run's inbox: the runner drains it
+	// at the next tool boundary exactly like a steer. Its context derives from
+	// the run, so a stop that cancels the run still stops the child, and the
+	// stable per-child id makes a redelivered report dedupe instead of doubling.
+	if entry, found := registry.Get("subagent"); found {
+		taskTool, ok := entry.(*tool.TaskTool)
+		if !ok {
+			return fmt.Errorf("subagent tool has unexpected type %T", entry)
+		}
+		if hasChat {
+			// Children derive from the session, not the run: a normal run end
+			// must not cancel them. Only an explicit stop cancels this.
+			taskTool.BaseContext = sessionRuns.workContext(chatID)
+		} else {
+			taskTool.BaseContext = parent
+		}
+		taskTool.Deliver = func(done tool.TaskCompletion) {
+			report := inbox.TaskReport{TaskID: done.ID, Kind: done.Kind, State: done.State, Requests: done.Requests, Final: done.Final}
+			// Record the outcome on the child before delivering it: a
+			// restart between here and the next run must not report a
+			// finished child as interrupted, and this is the only durable
+			// trace that its report was handed over.
+			if child, loadErr := store.Load(done.ID); loadErr == nil && child.TaskState == "" {
+				child.TaskState = done.State
+				_ = store.Save(child)
+			}
+			if hasChat {
+				// Live run: read at its next boundary. Idle session: the
+				// supervisor starts a run on it instead of dropping it.
+				sessionRuns.submitTaskResult(chatID, report)
+				return
+			}
+			payload, err := json.Marshal(report)
+			if err != nil {
+				return
+			}
+			_ = runInbox.Submit(context.Background(), inbox.Submission{
+				ID:       inbox.RequestID("task:" + done.ID),
+				Kind:     inbox.KindTaskResult,
+				Payload:  payload,
+				Received: time.Now(),
+			})
+		}
+	}
+	reportOrphanTasks(sessionID, store, runInbox)
 	runner := coordinator.New(runConfig, store, registry)
 	// A keepalive has no observer. The callbacks publish content and tool events
 	// to the bus, and a ghost turn that emitted them would look like a real one
@@ -594,10 +710,8 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	// read. They queue for the next run rather than vanishing; the chat's
 	// own drain at the end of handlePrompt picks them up.
 	for _, text := range inbox.DrainSteers(runInbox) {
-		if chatID, ok := telegramRunOwner(parent); ok {
-			promptQueue.mu.Lock()
-			promptQueue.queue[chatID] = append(promptQueue.queue[chatID], text)
-			promptQueue.mu.Unlock()
+		if hasChat {
+			sessionRuns.requeue(chatID, text)
 		}
 	}
 	if err != nil {

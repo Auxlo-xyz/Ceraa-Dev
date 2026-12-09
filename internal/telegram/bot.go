@@ -695,16 +695,6 @@ func sendPlainMessage(token string, chatID int64, text string) int {
 	return messageID
 }
 
-// promptQueue serializes prompts per chat -> maps to soraacode app/managers/prompt-queue-manager.js
-var promptQueue = struct {
-	mu    sync.Mutex
-	busy  map[int64]bool
-	queue map[int64][]string
-}{
-	busy:  make(map[int64]bool),
-	queue: make(map[int64][]string),
-}
-
 var activeRuns sync.Map
 
 // telegramLiveRuns is the process-wide registry shared by Telegram entry points.
@@ -977,12 +967,23 @@ func Run() error {
 		schedulerCtx, cancelScheduler := context.WithCancel(context.Background())
 		defer cancelScheduler()
 		go func() {
-			err := schedulerStore.RunWithInterval(schedulerCtx, 30*time.Second, func(runCtx context.Context, job scheduler.Job) error {
-				return runAgentWithConfigContextAt(runCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, func(answer string) {
-					if job.ChatID != 0 {
-						send(token, job.ChatID, "⏰ "+job.Name+": "+answer)
+			err := schedulerStore.RunWithInterval(schedulerCtx, 30*time.Second, func(_ context.Context, job scheduler.Job) error {
+				// One run slot per chat: a job that fires while you are chatting
+				// waits its turn instead of running a second agent over the same
+				// session. It keeps its own session, project and output path.
+				key := sessionKey(job.ChatID)
+				jobCtx := chatDispatcher.WorkContext(key)
+				chatDispatcher.SubmitScheduled(key, func() {
+					defer chatDispatcher.Finish(key)
+					if err := runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, func(answer string) {
+						if job.ChatID != 0 {
+							send(token, job.ChatID, "⏰ "+job.Name+": "+answer)
+						}
+					}, nil, nil); err != nil {
+						logger.Warn("Scheduled job " + job.Name + " failed: " + err.Error())
 					}
-				}, nil, nil)
+				})
+				return nil
 			})
 			if err != nil && schedulerCtx.Err() == nil {
 				logger.Warn("Scheduler stopped: " + err.Error())
@@ -1567,10 +1568,13 @@ func bootstrapClaimAuthorized(allowID, userID, chatID int64, data string) bool {
 
 func handlePrompt(token string, chatID int64, prompt string, updateID int) {
 	if defaultState.project(chatID) == "" {
-		clearPromptQueue(chatID)
+		sessionRuns.clear(chatID)
 		sendMenuMarkup(token, chatID, "Choose a project before sending a task.", menus.InlineForChat("project", 0, chatID, currentSessionID(chatID)))
 		return
 	}
+	// Runs last, after the renderer and the active-run entry are gone, so the
+	// next queued run never inherits this one's cleanup.
+	defer sessionRuns.finish(token, chatID)
 	sessionID := currentSessionID(chatID)
 	prompt = withUploadContext(chatID, prompt)
 	prompt = withReactionNotes(chatID, prompt)
@@ -1756,46 +1760,10 @@ func handlePrompt(token string, chatID int64, prompt string, updateID int) {
 		send(token, chatID, "Cancelled after "+runCeiling().String()+". Raise CERAA_RUN_TIMEOUT if this task legitimately runs longer.")
 	}
 	scheduleSessionTitle(sessionID)
-	// Drain prompt queue -> soraacode prompt-queue-manager dispatchNextQueuedPrompt
-	promptQueue.mu.Lock()
-	if len(promptQueue.queue[chatID]) > 0 {
-		next := promptQueue.queue[chatID][0]
-		promptQueue.queue[chatID] = promptQueue.queue[chatID][1:]
-		promptQueue.mu.Unlock()
-		go handlePrompt(token, chatID, next, 0)
-	} else {
-		promptQueue.busy[chatID] = false
-		promptQueue.mu.Unlock()
-	}
-}
-
-func clearPromptQueue(chatID int64) {
-	promptQueue.mu.Lock()
-	delete(promptQueue.queue, chatID)
-	promptQueue.busy[chatID] = false
-	promptQueue.mu.Unlock()
 }
 
 func enqueuePrompt(token string, chatID int64, prompt string, updateID int) {
-	promptQueue.mu.Lock()
-	if promptQueue.busy[chatID] {
-		promptQueue.mu.Unlock()
-		// A prompt typed while a run is live rides into that run: the runner
-		// picks it up at the next tool boundary and the injected line shows
-		// in the live run's own output, so no queue notice is sent. When no
-		// run is holding this chat any more - it finished between the busy
-		// check and now - the prompt queues for the next one, silently.
-		if steerPrompt(chatID, prompt) {
-			return
-		}
-		promptQueue.mu.Lock()
-		promptQueue.queue[chatID] = append(promptQueue.queue[chatID], prompt)
-		promptQueue.mu.Unlock()
-		return
-	}
-	promptQueue.busy[chatID] = true
-	promptQueue.mu.Unlock()
-	go handlePrompt(token, chatID, prompt, updateID)
+	sessionRuns.enqueue(token, chatID, prompt, updateID)
 }
 
 // steerPrompt submits a prompt into the chat's live run, if there is one.

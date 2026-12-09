@@ -626,6 +626,9 @@ func handleAbort(token string, chatID int64, messageID int) {
 			text += " (" + sessionID + ")"
 		}
 	}
+	// An explicit stop also stops background children, which no longer die
+	// with the run: they are cancelled only here or at shutdown.
+	sessionRuns.cancelWork(chatID)
 	replyID := send(token, chatID, text)
 	go func() {
 		time.Sleep(abortCleanupDelay)

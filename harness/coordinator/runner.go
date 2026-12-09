@@ -190,6 +190,9 @@ type Callbacks struct {
 	// appended to the conversation at a tool boundary. The text is the full
 	// prompt; surfaces render a summary line of their own shape.
 	OnSteerPrompt func(string)
+	// OnTaskResult fires when a background child's report has been appended to
+	// the conversation. Surfaces render a summary line of their own shape.
+	OnTaskResult func(id, kind, state string)
 }
 
 type Result struct {
@@ -1601,6 +1604,31 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 				// will ever arrive, and a one-value receive here would spin
 				// on zero submissions forever.
 				return nil
+			}
+			if sub.Kind == inbox.KindTaskResult {
+				var payload struct {
+					TaskID string `json:"task_id"`
+					Kind   string `json:"kind"`
+					State  string `json:"state"`
+					Final  string `json:"final"`
+				}
+				_ = json.Unmarshal(sub.Payload, &payload)
+				report := strings.TrimSpace(payload.Final)
+				if report == "" {
+					continue
+				}
+				// Prefixed as a synthetic turn: this is the harness relaying a
+				// child's report, not the person speaking, and compaction's
+				// user-message handling must not pin it as instructions.
+				note := fmt.Sprintf("[system note] Background task %s (%s) %s:\n<task_result>%s\n</task_result>", payload.TaskID, payload.Kind, payload.State, report)
+				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
+				if err := r.store.Save(sess); err != nil {
+					return err
+				}
+				if r.cb.OnTaskResult != nil {
+					r.cb.OnTaskResult(payload.TaskID, payload.Kind, payload.State)
+				}
+				continue
 			}
 			if sub.Kind == inbox.KindSteer {
 				var payload struct {
