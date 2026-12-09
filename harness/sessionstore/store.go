@@ -271,6 +271,9 @@ type Session struct {
 	// bytes they always wrote.
 	UserFirstName string `json:"user_first_name,omitempty"`
 	UserUsername  string `json:"user_username,omitempty"`
+	// UserTimezone is the IANA zone reported by the Mini App, the only
+	// surface where it exists: Telegram updates carry no timezone.
+	UserTimezone string `json:"user_timezone,omitempty"`
 
 	// TaskState is set on a subagent child once its outcome is delivered to
 	// the parent: completed, stopped, failed or interrupted. A child with no

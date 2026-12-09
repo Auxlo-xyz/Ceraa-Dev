@@ -382,6 +382,29 @@ func (s *Server) handleCompaction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"compaction": report})
 }
 
+// handleTimezone records the browser's zone, the one user fact Telegram never
+// carries. The next message stamps it on the session.
+func (s *Server) handleTimezone(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.SetTimezone == nil {
+		http.Error(w, "timezone cannot be set from this surface", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Timezone string `json:"timezone"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body)
+	zone := strings.TrimSpace(body.Timezone)
+	if zone == "" || len(zone) > 64 {
+		http.Error(w, "timezone must be an IANA zone name", http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.SetTimezone(zone); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"timezone": zone})
+}
+
 func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Skills == nil {
 		http.Error(w, "skills are not exposed on this surface", http.StatusServiceUnavailable)
