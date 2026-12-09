@@ -1684,6 +1684,16 @@ func toolArgsSummary(name string, args map[string]any) string {
 		}
 		return " · " + truncateStatus(text, 96)
 	}
+	if name == "run_batch" {
+		if list, ok := values["calls"].([]any); ok && len(list) > 0 {
+			word := "calls"
+			if len(list) == 1 {
+				word = "call"
+			}
+			return fmt.Sprintf(" · %d %s", len(list), word)
+		}
+		return ""
+	}
 	value, ok := values[key]
 	if !ok {
 		return ""
@@ -1777,6 +1787,8 @@ func toolDisplayName(name string) string {
 		return "⟳ Update goal"
 	case "schedule":
 		return "Setting schedule"
+	case "run_batch":
+		return "⚡ Run batch"
 	default:
 		if name == "" {
 			return "Run tool"
@@ -1976,6 +1988,10 @@ func boldWordTool(name string) bool {
 		return true
 	// Outbound: fetching, searching and sending.
 	case "webfetch", "websearch", "send_media":
+		return true
+	// One envelope standing for several calls: it is a dispatch, so it reads
+	// like the calls it carries.
+	case "run_batch":
 		return true
 	// The secret inventory: the agent reaching for its own stored credentials.
 	case "list_secrets":
