@@ -643,6 +643,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	for _, note := range agentnote.Drain() {
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + note.Body})
 	}
+	if notice := r.syncToolWindow(sess); notice != "" {
+		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + notice})
+	}
 	if user != "" {
 		content := user
 		if !strings.HasPrefix(user, memoryNotePrefix) && !strings.HasPrefix(user, "<related-memory>") {
@@ -1014,7 +1017,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if r.cb.OnRetry != nil {
 			modelConfig.OnRetry = r.cb.OnRetry
 		}
-		toolDefs := r.toolDefs()
+		toolDefs := r.toolDefs(sess)
 		requestToolChoice := ""
 		if forceFinalResponse {
 			requestToolChoice = "none"
@@ -1662,19 +1665,137 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 	}
 }
 
-func (r *Runner) toolDefs() []llm.ToolDef {
+// toolDefs returns the declarations this request sends.
+//
+// Inside a window it serves the frozen snapshot, not the live registry: the
+// tools array is part of the cached prefix, so a registry change mid-window
+// would otherwise be paid for on every subsequent request. A session with no
+// window yet (or one written by an older build) gets the live set, which is
+// also what the first run of a window records.
+func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 	if r.reg == nil {
 		return nil
 	}
-	// Offered, not All. A tool kept registered so old history can still execute
-	// it must not appear in the catalogue, because showing the model both shapes
-	// teaches it the one that caused the problem.
-	items := r.reg.Offered()
-	definitions := make([]llm.ToolDef, 0, len(items))
-	for _, item := range items {
-		definitions = append(definitions, llm.ToolDef{Name: item.Name(), Description: item.Description(), Parameters: item.Schema()})
+	declarations := currentToolDeclarations(r.reg)
+	if sess != nil && sess.ToolWindow != nil && sess.ToolWindow.Epoch == sess.PrefixRewrites {
+		declarations = sess.ToolWindow.Declarations
+	}
+	definitions := make([]llm.ToolDef, 0, len(declarations))
+	for _, d := range declarations {
+		definitions = append(definitions, llm.ToolDef{Name: d.Name, Description: d.Description, Parameters: d.Parameters})
 	}
 	return definitions
+}
+
+// currentToolDeclarations reads the registry once, in its offered order.
+//
+// Offered, not All: a tool kept registered so old history can still execute it
+// must not appear in the catalogue, because showing the model both shapes
+// teaches it the one that caused the problem.
+func currentToolDeclarations(reg *tool.Registry) []sessionstore.ToolDeclaration {
+	if reg == nil {
+		return nil
+	}
+	items := reg.Offered()
+	declarations := make([]sessionstore.ToolDeclaration, 0, len(items))
+	for _, item := range items {
+		declarations = append(declarations, sessionstore.ToolDeclaration{Name: item.Name(), Description: item.Description(), Parameters: item.Schema()})
+	}
+	return declarations
+}
+
+// syncToolWindow freezes the declarations for this epoch and reports the
+// deviation the model has not been told about yet.
+//
+// Called once per run, after the session is loaded. A missing snapshot (first
+// run, or the first after a fold, which bumps PrefixRewrites) is the baseline
+// and is built silently. Within the window the registry may drift; the request
+// keeps declaring the snapshot and the drift is appended as one note.
+func (r *Runner) syncToolWindow(sess *sessionstore.Session) string {
+	if r.reg == nil || sess == nil {
+		return ""
+	}
+	current := currentToolDeclarations(r.reg)
+	if sess.ToolWindow == nil || sess.ToolWindow.Epoch != sess.PrefixRewrites {
+		sess.ToolWindow = &sessionstore.ToolWindow{Epoch: sess.PrefixRewrites, Declarations: current}
+		return ""
+	}
+	notice := toolWindowDeviation(sess.ToolWindow.Declarations, current)
+	if notice == "" {
+		sess.ToolWindow.Notice = ""
+		return ""
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(notice)))
+	if sess.ToolWindow.Notice == digest {
+		return ""
+	}
+	sess.ToolWindow.Notice = digest
+	return notice
+}
+
+// toolWindowDeviation states the whole difference between the frozen and live
+// declarations in one line, or "" when they agree.
+func toolWindowDeviation(frozen, current []sessionstore.ToolDeclaration) string {
+	frozenByName := make(map[string]sessionstore.ToolDeclaration, len(frozen))
+	for _, d := range frozen {
+		frozenByName[d.Name] = d
+	}
+	currentByName := make(map[string]sessionstore.ToolDeclaration, len(current))
+	for _, d := range current {
+		currentByName[d.Name] = d
+	}
+	var added, removed, changed []string
+	for _, d := range current {
+		old, ok := frozenByName[d.Name]
+		switch {
+		case !ok:
+			added = append(added, d.Name)
+		case !sameDeclaration(old, d):
+			changed = append(changed, d.Name)
+		}
+	}
+	for _, d := range frozen {
+		if _, ok := currentByName[d.Name]; !ok {
+			removed = append(removed, d.Name)
+		}
+	}
+	if len(added) == 0 && len(removed) == 0 && len(changed) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if len(added) > 0 {
+		parts = append(parts, "new, callable by name but not declared: "+strings.Join(added, ", "))
+	}
+	if len(removed) > 0 {
+		parts = append(parts, "gone, calls fail until the next fold: "+strings.Join(removed, ", "))
+	}
+	if len(changed) > 0 {
+		parts = append(parts, "changed, reload the definition before calling: "+strings.Join(changed, ", "))
+	}
+	return "tool window: " + strings.Join(parts, "; ")
+}
+
+// declaredInWindow reports whether a frozen declaration still names the tool,
+// which is what tells a removed tool apart from one that never existed.
+func (r *Runner) declaredInWindow(sess *sessionstore.Session, name string) bool {
+	if sess == nil || sess.ToolWindow == nil {
+		return false
+	}
+	for _, d := range sess.ToolWindow.Declarations {
+		if d.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func sameDeclaration(a, b sessionstore.ToolDeclaration) bool {
+	if a.Description != b.Description {
+		return false
+	}
+	ab, _ := json.Marshal(a.Parameters)
+	bb, _ := json.Marshal(b.Parameters)
+	return string(ab) == string(bb)
 }
 
 func (r *Runner) uniqueToolCallIDs(calls []llm.StreamedToolCall, sess *sessionstore.Session) []llm.StreamedToolCall {
@@ -1779,7 +1900,7 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 // level, the output cap - are deliberately left out here and set by the
 // compactor.
 func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
-	tools := r.toolDefs()
+	tools := r.toolDefs(sess)
 	// EphemeralTailCount stays 0: a live request appends no ephemeral turn,
 	// so its newest message is the stable end of the conversation. The
 	// keepalive replay relies on that to refresh the cache through the final
@@ -2676,6 +2797,9 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if !ok {
 			corrective = true
 			message := "Error: unknown tool " + toolName + "; use canonical tools: " + activeToolNames(r.reg)
+			if r.declaredInWindow(sess, toolName) {
+				message = "Error: " + toolName + " is not available in this session right now; its declaration is frozen until the next fold. Use one of: " + activeToolNames(r.reg)
+			}
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "unknown tool"); err != nil {
 				return nil, nil, false, err
