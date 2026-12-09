@@ -18,6 +18,7 @@ import (
 	"ceraa/harness/goal"
 	"ceraa/harness/instruction"
 	"ceraa/harness/llm"
+	"ceraa/internal/logger"
 
 	"ceraa/harness/permission"
 	"ceraa/harness/scheduler"
@@ -720,7 +721,27 @@ func webSetTimezone(tz string) error {
 	if chatID == 0 {
 		return fmt.Errorf("no chat has been claimed yet")
 	}
-	return defaultState.setTimezone(chatID, tz)
+	if err := defaultState.setTimezone(chatID, tz); err != nil {
+		return err
+	}
+	logger.Get().Info(fmt.Sprintf("timezone: browser reported %q for chat %d", tz, chatID))
+	// Stamp the session now instead of waiting for the next message: the map
+	// above is this process's memory, and a run may already be building its
+	// prompt from the session record.
+	store, err := configuredStore()
+	if err != nil {
+		return nil
+	}
+	sessionID := currentSessionID(chatID)
+	sess, err := store.Load(sessionID)
+	if err != nil {
+		return nil
+	}
+	sess.UserTimezone = tz
+	if err := store.Save(sess); err != nil {
+		logger.Get().Warn("timezone: stamp session " + sessionID + ": " + err.Error())
+	}
+	return nil
 }
 
 func webSchedules() ([]miniapp.ScheduleJob, error) {

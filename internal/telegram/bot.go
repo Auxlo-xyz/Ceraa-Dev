@@ -2069,7 +2069,8 @@ func rememberSenderProfile(chatID int64, firstName, username string) {
 	}
 	sess.UserFirstName = firstName
 	sess.UserUsername = username
-	if timezone != "" {
+	if timezone != "" && sess.UserTimezone != timezone {
+		logger.Get().Info("profile: stamping timezone " + timezone + " on " + currentSessionID(chatID))
 		sess.UserTimezone = timezone
 	}
 	_ = store.Save(sess)
