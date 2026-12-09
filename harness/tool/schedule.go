@@ -152,11 +152,17 @@ func (t *ScheduleTool) create(store *scheduler.Store, spec operation.Spec) (stri
 	if err := store.Add(job); err != nil {
 		return "", err
 	}
-	when := "every " + job.Interval.String()
-	if job.Interval == 0 {
-		when = "once at " + job.RunAt.Format(time.RFC3339)
+	// Add takes the job by value and computes the next run on its copy, so
+	// the stored record is the only source of the real fire time.
+	stored, err := store.Get(job.ID)
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("Scheduled %s (%s), %s, next run %s. It runs in this session and project; /schedule lists and removes it.", job.ID, job.Name, when, job.NextRunAt.Format(time.RFC3339)), nil
+	when := "every " + stored.Interval.String()
+	if stored.Interval == 0 {
+		when = "once at " + stored.RunAt.Format(time.RFC3339)
+	}
+	return fmt.Sprintf("Scheduled %s (%s), %s, next run %s. It runs in this session and project; /schedule lists and removes it.", stored.ID, stored.Name, when, stored.NextRunAt.Format(time.RFC3339)), nil
 }
 
 func (t *ScheduleTool) list(store *scheduler.Store, spec operation.Spec) (string, error) {
