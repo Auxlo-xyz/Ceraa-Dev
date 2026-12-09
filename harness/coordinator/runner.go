@@ -412,7 +412,7 @@ func New(cfg RunnerConfig, store *sessionstore.Store, reg *tool.Registry) *Runne
 		cfg.MaxToolResultChars = 12000
 	}
 	if cfg.MaxConcurrentTools <= 0 {
-		cfg.MaxConcurrentTools = 8
+		cfg.MaxConcurrentTools = 20
 	}
 	if cfg.GoalDir == "" {
 		cfg.GoalDir = "sessions"
@@ -1557,6 +1557,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 					}
 				}
+				r.aggregateBatches(sess, prepared, results)
 				r.appendResults(sess, calls, results)
 				if saveErr := r.store.Save(sess); saveErr != nil {
 					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
@@ -1584,6 +1585,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			default:
 			}
 		}
+		r.aggregateBatches(sess, prepared, results)
 		r.appendResults(sess, calls, results)
 		if err := r.store.Save(sess); err != nil {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
@@ -1680,10 +1682,13 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 	if sess != nil && sess.ToolWindow != nil && sess.ToolWindow.Epoch == sess.PrefixRewrites {
 		declarations = sess.ToolWindow.Declarations
 	}
-	definitions := make([]llm.ToolDef, 0, len(declarations))
+	definitions := make([]llm.ToolDef, 0, len(declarations)+1)
 	for _, d := range declarations {
 		definitions = append(definitions, llm.ToolDef{Name: d.Name, Description: d.Description, Parameters: d.Parameters})
 	}
+	// The batch envelope is the harness's own tool, not a registry entry, so it
+	// is added after the frozen declarations and never enters the window.
+	definitions = append(definitions, runBatchDefinition)
 	return definitions
 }
 
@@ -2458,6 +2463,11 @@ type preparedTool struct {
 	tool    tool.Tool
 	args    map[string]any
 	rawArgs string
+	// batchParent and batchIndex mark a sub-call expanded from one
+	// run_batch envelope: the parent's single result is assembled from
+	// them, in index order.
+	batchParent string
+	batchIndex  int
 }
 
 // toolTurnGrace lets a result that lands at the operation's own deadline still be
@@ -2732,11 +2742,145 @@ func (r *Runner) emptyFinalFallback(sess *sessionstore.Session, runID string) st
 	return answer
 }
 
+const (
+	// runBatchToolName is the envelope that carries several tool calls in one
+	// model turn. It is the harness's own tool, not a registry entry: the runner
+	// expands it so every sub-call keeps the normal validation, permission and
+	// result-shaping path.
+	runBatchToolName = "run_batch"
+	// maxBatchCalls bounds one envelope. It matches the default operation
+	// concurrency, so a full batch can be in flight at once.
+	maxBatchCalls = 20
+)
+
+var runBatchDefinition = llm.ToolDef{
+	Name:        runBatchToolName,
+	Description: "Run several tool calls in one turn. Each call goes through the same validation and permissions as a direct call, and the results come back together, in the order given.",
+	Parameters: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"calls": map[string]any{
+				"type":        "array",
+				"maxItems":    maxBatchCalls,
+				"description": "Calls to run, in order.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tool":      map[string]any{"type": "string", "description": "Canonical tool name."},
+						"arguments": map[string]any{"type": "object", "description": "Arguments for that tool."},
+					},
+					"required": []string{"tool", "arguments"},
+				},
+			},
+		},
+		"required": []string{"calls"},
+	},
+}
+
+// batchPosition records where a prepared sub-call came from, so its result can
+// be folded back into the parent's one answer.
+type batchPosition struct {
+	parent string
+	index  int
+}
+
+// expandRunBatch turns one run_batch call into its sub-calls, or returns the
+// corrective message that replaces the batch.
+func expandRunBatch(call llm.StreamedToolCall) ([]llm.StreamedToolCall, string) {
+	var envelope struct {
+		Calls []struct {
+			Tool      string         `json:"tool"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal([]byte(call.Arguments), &envelope); err != nil {
+		return nil, `Error: run_batch needs {"calls":[{"tool":"...","arguments":{...}}]}: ` + err.Error()
+	}
+	if len(envelope.Calls) == 0 {
+		return nil, "Error: run_batch needs at least one call"
+	}
+	if len(envelope.Calls) > maxBatchCalls {
+		return nil, fmt.Sprintf("Error: run_batch accepts at most %d calls, got %d", maxBatchCalls, len(envelope.Calls))
+	}
+	units := make([]llm.StreamedToolCall, 0, len(envelope.Calls))
+	for i, entry := range envelope.Calls {
+		name := strings.TrimSpace(entry.Tool)
+		if name == "" || entry.Arguments == nil {
+			return nil, fmt.Sprintf("Error: run_batch call %d needs tool and arguments", i+1)
+		}
+		if name == runBatchToolName {
+			return nil, "Error: run_batch cannot call itself"
+		}
+		raw, err := json.Marshal(entry.Arguments)
+		if err != nil {
+			return nil, fmt.Sprintf("Error: run_batch call %d: %v", i+1, err)
+		}
+		units = append(units, llm.StreamedToolCall{Name: name, Arguments: string(raw)})
+	}
+	return units, ""
+}
+
+// aggregateBatches folds each batch's sub-results into the parent call's one
+// result, in the order the model asked for them, and closes the parent row.
+func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []preparedTool, results map[string]string) {
+	byParent := make(map[string][]preparedTool)
+	for _, item := range prepared {
+		if item.batchParent != "" {
+			byParent[item.batchParent] = append(byParent[item.batchParent], item)
+		}
+	}
+	for parent, units := range byParent {
+		parts := make([]string, 0, len(units))
+		for i, unit := range units {
+			parts = append(parts, fmt.Sprintf("[%d] %s\n%s", i+1, unit.tool.Name(), results[unit.call.ID]))
+		}
+		aggregate := strings.Join(parts, "\n\n")
+		results[parent] = aggregate
+		for i := range sess.Operations {
+			if sess.Operations[i].ID != parent {
+				continue
+			}
+			sess.Operations[i].Status = sessionstore.StatusCompleted
+			sess.Operations[i].Output = aggregate
+			sess.Operations[i].ResultPresent = true
+			break
+		}
+	}
+}
+
 func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, bool, error) {
 	prepared := make([]preparedTool, 0, len(calls))
 	results := make(map[string]string, len(calls))
 	corrective := false
+	// A run_batch envelope is expanded before the per-call work below: each
+	// sub-call becomes a prepared item with its own operation row, validation
+	// and permission decision, and the parent's result is assembled from them
+	// afterwards.
+	expanded := make([]llm.StreamedToolCall, 0, len(calls))
+	batchPositions := make(map[string]batchPosition)
 	for _, call := range calls {
+		if call.Name != runBatchToolName {
+			expanded = append(expanded, call)
+			continue
+		}
+		sess.Operations = append(sess.Operations, sessionstore.Operation{ID: call.ID, Tool: call.Name, Status: sessionstore.StatusPending, RunID: runID, ToolCallID: call.ID})
+		results[call.ID] = ""
+		units, errMsg := expandRunBatch(call)
+		if errMsg != "" {
+			corrective = true
+			results[call.ID] = errMsg
+			if err := r.persistPreparedFailure(sess, runID, call.ID, errMsg, "invalid run_batch"); err != nil {
+				return nil, nil, false, err
+			}
+			continue
+		}
+		for i, unit := range units {
+			unit.ID = fmt.Sprintf("%s#%d", call.ID, i)
+			batchPositions[unit.ID] = batchPosition{parent: call.ID, index: i}
+			expanded = append(expanded, unit)
+		}
+	}
+	for _, call := range expanded {
 		op := sessionstore.Operation{ID: call.ID, Tool: call.Name, Status: sessionstore.StatusPending, RunID: runID, ToolCallID: call.ID}
 		sess.Operations = append(sess.Operations, op)
 		results[call.ID] = ""
@@ -2869,7 +3013,11 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 				break
 			}
 		}
-		prepared = append(prepared, preparedTool{call: call, spec: spec, tool: t, args: args, rawArgs: string(rawArgs)})
+		item := preparedTool{call: call, spec: spec, tool: t, args: args, rawArgs: string(rawArgs)}
+		if pos, ok := batchPositions[call.ID]; ok {
+			item.batchParent, item.batchIndex = pos.parent, pos.index
+		}
+		prepared = append(prepared, item)
 	}
 	if err := r.store.Save(sess); err != nil {
 		return nil, nil, false, err
