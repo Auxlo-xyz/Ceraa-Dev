@@ -967,20 +967,22 @@ func Run() error {
 		schedulerCtx, cancelScheduler := context.WithCancel(context.Background())
 		defer cancelScheduler()
 		go func() {
-			err := schedulerStore.RunWithInterval(schedulerCtx, 30*time.Second, func(_ context.Context, job scheduler.Job) error {
+			err := schedulerStore.RunWithInterval(schedulerCtx, 30*time.Second, func(ctx context.Context, job scheduler.Job) error {
 				// One run slot per chat: a job that fires while you are chatting
 				// waits its turn instead of running a second agent over the same
 				// session. It keeps its own session, project and output path.
 				key := sessionKey(job.ChatID)
 				jobCtx := chatDispatcher.WorkContext(key)
+				done := make(chan error, 1)
 				chatDispatcher.SubmitScheduled(key, func() {
 					defer chatDispatcher.Finish(key)
-					if err := runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, func(answer string) {
+					runErr := runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, func(answer string) {
 						if job.ChatID != 0 {
 							send(token, job.ChatID, "⏰ "+job.Name+": "+answer)
 						}
-					}, nil, nil); err != nil {
-						logger.Warn("Scheduled job " + job.Name + " failed: " + err.Error())
+					}, nil, nil)
+					if runErr != nil {
+						logger.Warn("Scheduled job " + job.Name + " failed: " + runErr.Error())
 					}
 					// A one-shot has a zero next run after firing, so it can never
 					// fire again; leaving it would only clutter /schedule list.
@@ -989,8 +991,16 @@ func Run() error {
 							logger.Info("Scheduled job " + job.Name + " was one-shot; removed after firing")
 						}
 					}
+					done <- runErr
 				})
-				return nil
+				// Hold the attempt open until the queued run executes, so the job
+				// record says what happened instead of just "submitted".
+				select {
+				case runErr := <-done:
+					return runErr
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			})
 			if err != nil && schedulerCtx.Err() == nil {
 				logger.Warn("Scheduler stopped: " + err.Error())
