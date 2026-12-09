@@ -47,6 +47,11 @@ type RunnerConfig struct {
 	// nothing else.
 	ChatID       string
 	SystemPrompt string
+	// UserTimezone is the IANA zone of the person in the chat, when the front
+	// end knows it. Telegram updates carry none; the Mini App reports it. It
+	// rides the config rather than the session so a mid-run write cannot be
+	// lost to the run's own session save.
+	UserTimezone string
 	// Reasoning selects the level every request asks for.
 	Reasoning llm.ReasonLevel
 	// ReasoningEfforts and ReasoningDefault are the model's declared thinking
@@ -2168,6 +2173,9 @@ func (r *Runner) userBlock(sess *sessionstore.Session) string {
 	name := sanitizeProfileText(sess.UserFirstName)
 	username := sanitizeUsername(sess.UserUsername)
 	timezone := sanitizeTimezone(sess.UserTimezone)
+	if timezone == "" {
+		timezone = sanitizeTimezone(r.cfg.UserTimezone)
+	}
 	if name == "" && username == "" && timezone == "" {
 		return ""
 	}

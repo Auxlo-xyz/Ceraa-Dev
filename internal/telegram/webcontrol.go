@@ -725,30 +725,6 @@ func webSetTimezone(tz string) error {
 		return err
 	}
 	logger.Get().Info(fmt.Sprintf("timezone: browser reported %q for chat %d", tz, chatID))
-	// Stamp the session now instead of waiting for the next message: the map
-	// above is this process's memory, and a run may already be building its
-	// prompt from the session record.
-	store, err := configuredStore()
-	if err != nil {
-		return nil
-	}
-	sessionID := currentSessionID(chatID)
-	sess, err := store.Load(sessionID)
-	if err != nil {
-		return nil
-	}
-	sess.UserTimezone = tz
-	if err := store.Save(sess); err != nil {
-		logger.Get().Warn("timezone: stamp session " + sessionID + ": " + err.Error())
-	}
-	// Read back through the same client the run will use, so a silent
-	// placeholder or a stale snapshot shows up here instead of as a prompt
-	// that never changes.
-	if check, cerr := store.Load(sessionID); cerr == nil {
-		logger.Get().Info(fmt.Sprintf("timezone: read back %q (first name %q) from %s", check.UserTimezone, check.UserFirstName, sessionID))
-	} else {
-		logger.Get().Warn("timezone: read back " + sessionID + ": " + cerr.Error())
-	}
 	return nil
 }
 
