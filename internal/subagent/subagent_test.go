@@ -168,6 +168,27 @@ func TestNewSubagentWorksWithoutAnInitialisedChildrenMap(t *testing.T) {
 	}
 }
 
+// The id counter restarts with the process, but the sessions it issued do not
+// disappear. Reusing an id overwrites the old child and makes the inbox treat
+// the new report as a redelivery of the old one.
+func TestNewSubagentSkipsIdsFromAPreviousProcess(t *testing.T) {
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(&sessionstore.Session{ID: "parent-1-sub-general-1", ParentID: "parent-1", Kind: "general", Version: 2}); err != nil {
+		t.Fatal(err)
+	}
+	f := &Factory{Store: store, ParentSession: "parent-1"}
+	_, id, err := f.NewSubagent("general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id == "parent-1-sub-general-1" || !strings.HasPrefix(id, "parent-1-sub-general-") {
+		t.Fatalf("id = %s, want a fresh id that still names the parent and kind", id)
+	}
+}
+
 // The DeepSeek account provider authenticates from the encrypted grant, not from
 // the profile's api key, and ResolveModel is what performs that. The child was
 // built from the static profile instead, so a subagent sent the plain key and
