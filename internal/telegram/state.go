@@ -363,6 +363,19 @@ func (s *bridgeState) timezone(chatID int64) string {
 	return value
 }
 
+// timezoneForSession finds the zone reported for whichever chat is bound to
+// the session, since a run only knows its session id.
+func (s *bridgeState) timezoneForSession(sessionID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for key, id := range s.ActiveSessions {
+		if id == sessionID {
+			return s.Timezones[key]
+		}
+	}
+	return ""
+}
+
 func (s *bridgeState) setTimezone(chatID int64, tz string) error {
 	key := strconv.FormatInt(chatID, 10)
 	s.mu.Lock()
