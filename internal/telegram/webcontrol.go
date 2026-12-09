@@ -741,6 +741,14 @@ func webSetTimezone(tz string) error {
 	if err := store.Save(sess); err != nil {
 		logger.Get().Warn("timezone: stamp session " + sessionID + ": " + err.Error())
 	}
+	// Read back through the same client the run will use, so a silent
+	// placeholder or a stale snapshot shows up here instead of as a prompt
+	// that never changes.
+	if check, cerr := store.Load(sessionID); cerr == nil {
+		logger.Get().Info(fmt.Sprintf("timezone: read back %q (first name %q) from %s", check.UserTimezone, check.UserFirstName, sessionID))
+	} else {
+		logger.Get().Warn("timezone: read back " + sessionID + ": " + cerr.Error())
+	}
 	return nil
 }
 
