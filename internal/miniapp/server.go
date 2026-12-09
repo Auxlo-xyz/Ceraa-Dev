@@ -168,6 +168,10 @@ type Config struct {
 	// saves it through, so the chat's next message opens the new session with
 	// no restart.
 	SetChatSession func(sessionID string) error
+	// SetTimezone records the browser's zone for the owner chat. Telegram
+	// carries no timezone, so this surface is where it is learned; the bot
+	// stamps it on the session with the next message.
+	SetTimezone func(tz string) error
 	// Control surface. One function per dashboard concern, all injected for
 	// the same reason as Settings: the stores live with the bot. Each has a
 	// handler in control.go, and a nil function answers 503 so a build
@@ -323,6 +327,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/answer", s.handleAnswer)
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("POST /api/settings", s.handleSettings)
+	mux.HandleFunc("POST /api/timezone", s.handleTimezone)
 	mux.HandleFunc("GET /api/secrets", s.handleSecrets)
 	mux.HandleFunc("GET /api/skills", s.handleSkills)
 	mux.HandleFunc("PUT /api/secrets/{name}", s.handleSecretPut)

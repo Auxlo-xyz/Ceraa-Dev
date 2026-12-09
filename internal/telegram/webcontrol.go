@@ -70,6 +70,7 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.Secrets = webSecretLengths
 	cfg.Skills = webSkills
 	cfg.TriggerCompaction = webTriggerCompaction
+	cfg.SetTimezone = webSetTimezone
 	cfg.Schedules = webSchedules
 	cfg.AddSchedule = webAddSchedule
 	cfg.DeleteSchedule = webDeleteSchedule
@@ -709,6 +710,17 @@ func webTriggerCompaction(sessionID string) (map[string]any, error) {
 		"compacted":       compacted,
 		"tokens_estimate": tokens,
 	}, nil
+}
+
+// webSetTimezone records the browser's zone for the owner chat. It is the
+// only place the zone exists, since Telegram carries none, and the next
+// message stamps it on the session.
+func webSetTimezone(tz string) error {
+	chatID := defaultState.allowedUserID()
+	if chatID == 0 {
+		return fmt.Errorf("no chat has been claimed yet")
+	}
+	return defaultState.setTimezone(chatID, tz)
 }
 
 func webSchedules() ([]miniapp.ScheduleJob, error) {

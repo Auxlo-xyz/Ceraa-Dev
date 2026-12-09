@@ -22,6 +22,9 @@ func TestBridgeStatePersistsSessionAndProject(t *testing.T) {
 	if err := state.setProject(42, project); err != nil {
 		t.Fatal(err)
 	}
+	if err := state.setTimezone(42, "Africa/Nairobi"); err != nil {
+		t.Fatal(err)
+	}
 	loaded := loadBridgeStateFromFile(path)
 	if loaded.sessionID(42) != "session-a" {
 		t.Fatalf("session = %q", loaded.sessionID(42))
@@ -31,6 +34,9 @@ func TestBridgeStatePersistsSessionAndProject(t *testing.T) {
 	}
 	if loaded.projectForSession("session-a") == "" {
 		t.Fatal("expected session project")
+	}
+	if loaded.timezone(42) != "Africa/Nairobi" {
+		t.Fatalf("timezone = %q", loaded.timezone(42))
 	}
 }
 

@@ -3815,6 +3815,12 @@ contextLimit: p.context_limit || 0,
         // a run is in flight: the run count and the active run change second
         // to second.
         const statusTimer = setInterval(() => { refreshStatus().catch(() => {}); }, 20000);
+        // Telegram carries no timezone, so the browser is the only source: it
+        // is reported once per load and the bot stamps it into the prompt.
+        try {
+          const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (zone) Api.call("/api/timezone", "POST", { timezone: zone }).catch(() => {});
+        } catch (_) {}
         // Everything else on a slow tick. Sessions, schedules,
         // secrets and the tool inventory are written by Telegram, so a dashboard
         // left open showed a stale copy of all of them until it was reloaded.
