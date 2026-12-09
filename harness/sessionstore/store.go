@@ -272,6 +272,12 @@ type Session struct {
 	UserFirstName string `json:"user_first_name,omitempty"`
 	UserUsername  string `json:"user_username,omitempty"`
 
+	// TaskState is set on a subagent child once its outcome is delivered to
+	// the parent: completed, stopped, failed or interrupted. A child with no
+	// state is either still running or was lost with the process, which is
+	// how restart recovery tells the two cases apart from disk alone.
+	TaskState string `json:"task_state,omitempty"`
+
 	// RecordedReads and RecordedWrites carry the file paths RecordedFiles
 	// derived from operations that pruneRunHistory has since dropped, so the
 	// "Relevant Files" grounding a fold appends stays cumulative over the
