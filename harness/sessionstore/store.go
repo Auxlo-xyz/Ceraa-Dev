@@ -244,6 +244,30 @@ type Run struct {
 	Error     string    `json:"error,omitempty"`
 }
 
+// ToolDeclaration is one tool definition as it stood when its window opened:
+// name, description and JSON schema, kept verbatim so a tool that leaves the
+// registry can still be declared until the next fold.
+type ToolDeclaration struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+}
+
+// ToolWindow freezes the tool declarations for one prefix epoch.
+//
+// Within an epoch the prompt is append-only, so the tools array must be
+// byte-identical on every request or the provider's cached prefix dies. The
+// registry can still change mid-window (a tool gated by a secret, a plugin
+// coming or going); the snapshot is what the request declares, and the
+// deviation reaches the model as one appended notice instead.
+type ToolWindow struct {
+	Epoch        int               `json:"epoch"`
+	Declarations []ToolDeclaration `json:"declarations,omitempty"`
+	// Notice is the digest of the deviation the model was last told about, so
+	// one deviation is announced once rather than every turn.
+	Notice string `json:"notice,omitempty"`
+}
+
 type Session struct {
 	ID    string `json:"id"`
 	Title string `json:"title,omitempty"`
@@ -311,6 +335,11 @@ type Session struct {
 	// omitempty so a session that has never rewritten writes the bytes it always
 	// wrote and loads unchanged with schemaVersion 3.
 	PrefixRewrites int `json:"prefix_rewrites,omitempty"`
+
+	// ToolWindow is the frozen tool declaration set for the current prefix
+	// epoch. Nil until the first run builds one; rebuilt automatically on the
+	// first turn after a fold, because a fold bumps PrefixRewrites.
+	ToolWindow *ToolWindow `json:"tool_window,omitempty"`
 
 	// OperatorHostsCache memoizes the hosts the operator named, which the
 	// coordinator derives from the user turns. OperatorHostsUserCount is the
