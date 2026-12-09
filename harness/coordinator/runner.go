@@ -2149,6 +2149,10 @@ func (r *Runner) resolveModelIdentity() string {
 // display names, and the block is context overhead on every request.
 const maxUserFirstNameRunes = 80
 
+// maxUserTimezoneRunes bounds the rendered zone name; the longest IANA names
+// fit well under this.
+const maxUserTimezoneRunes = 64
+
 // userBlock names the person in the chat from the profile captured on the
 // session. It sits in the stable prefix beside the model identity: the same
 // bytes for the whole session, so it costs nothing after the first render.
@@ -2163,7 +2167,8 @@ func (r *Runner) userBlock(sess *sessionstore.Session) string {
 	}
 	name := sanitizeProfileText(sess.UserFirstName)
 	username := sanitizeUsername(sess.UserUsername)
-	if name == "" && username == "" {
+	timezone := sanitizeTimezone(sess.UserTimezone)
+	if name == "" && username == "" && timezone == "" {
 		return ""
 	}
 	var out strings.Builder
@@ -2174,8 +2179,28 @@ func (r *Runner) userBlock(sess *sessionstore.Session) string {
 	if username != "" {
 		out.WriteString("Username: @" + username + "\n")
 	}
+	if timezone != "" {
+		out.WriteString("<user-timezone>" + timezone + "</user-timezone>\n")
+	}
 	out.WriteString("</user>")
 	return out.String()
+}
+
+// sanitizeTimezone keeps only the characters an IANA zone name can contain,
+// so a reported value cannot close the block or add a line.
+func sanitizeTimezone(raw string) string {
+	var out strings.Builder
+	for _, r := range raw {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '/', r == '_', r == '+', r == '-':
+			out.WriteRune(r)
+		}
+	}
+	name := out.String()
+	if runes := []rune(name); len(runes) > maxUserTimezoneRunes {
+		name = string(runes[:maxUserTimezoneRunes])
+	}
+	return name
 }
 
 // sanitizeProfileText makes free-form profile text safe for one prompt line:

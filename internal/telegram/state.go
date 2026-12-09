@@ -43,6 +43,10 @@ type bridgeState struct {
 	Projects        map[string]string `json:"projects,omitempty"`
 	SessionProjects map[string]string `json:"session_projects,omitempty"`
 	AlwaysAllow     map[string]bool   `json:"always_allow,omitempty"`
+	// Timezones is what the Mini App reported per chat. Telegram carries no
+	// timezone, so this is the only place it exists until a message stamps
+	// it on a session.
+	Timezones map[string]string `json:"timezones,omitempty"`
 	// UpdateCheck persists the release-check preference. Nil means enabled, so
 	// an install that predates the setting behaves as it always did.
 	UpdateCheck *bool `json:"update_check,omitempty"`
@@ -56,7 +60,7 @@ func loadBridgeState() *bridgeState {
 }
 
 func loadBridgeStateFromFile(path string) *bridgeState {
-	state := &bridgeState{path: path, ActiveSessions: make(map[string]string), Projects: make(map[string]string), SessionProjects: make(map[string]string), AlwaysAllow: make(map[string]bool)}
+	state := &bridgeState{path: path, ActiveSessions: make(map[string]string), Projects: make(map[string]string), SessionProjects: make(map[string]string), AlwaysAllow: make(map[string]bool), Timezones: make(map[string]string)}
 	data, err := os.ReadFile(path)
 	// Whether the file names the allow list at all. The in-memory map starts
 	// non-nil, so its nilness after load says nothing: only the raw bytes
@@ -349,6 +353,22 @@ func (s *bridgeState) projectForSession(sessionID string) string {
 		return configuredWorkspaceRoot()
 	}
 	return valid
+}
+
+func (s *bridgeState) timezone(chatID int64) string {
+	key := strconv.FormatInt(chatID, 10)
+	s.mu.RLock()
+	value := s.Timezones[key]
+	s.mu.RUnlock()
+	return value
+}
+
+func (s *bridgeState) setTimezone(chatID int64, tz string) error {
+	key := strconv.FormatInt(chatID, 10)
+	s.mu.Lock()
+	s.Timezones[key] = tz
+	s.mu.Unlock()
+	return s.save()
 }
 
 func (s *bridgeState) setAlwaysAllow(toolName string, allowed bool) error {

@@ -2063,11 +2063,15 @@ func rememberSenderProfile(chatID int64, firstName, username string) {
 	if err != nil {
 		return
 	}
-	if sess.UserFirstName == firstName && sess.UserUsername == username {
+	timezone := defaultState.timezone(chatID)
+	if sess.UserFirstName == firstName && sess.UserUsername == username && sess.UserTimezone == timezone {
 		return
 	}
 	sess.UserFirstName = firstName
 	sess.UserUsername = username
+	if timezone != "" {
+		sess.UserTimezone = timezone
+	}
 	_ = store.Save(sess)
 }
 

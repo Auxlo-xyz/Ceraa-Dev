@@ -74,6 +74,22 @@ func TestUserBlockDropsInvalidUsername(t *testing.T) {
 
 // A Mini App web session has no Telegram profile, so the block is absent
 // rather than rendered with empty labels.
+func TestUserBlockCarriesTheTimezone(t *testing.T) {
+	r := profileRunner()
+	block := r.userBlock(&sessionstore.Session{UserFirstName: "Auxlo", UserTimezone: "Africa/Nairobi"})
+	if !strings.Contains(block, "<user-timezone>Africa/Nairobi</user-timezone>") {
+		t.Fatalf("user block missing timezone: %q", block)
+	}
+	// A reported zone is untrusted input: tag syntax must not escape the block.
+	block = r.userBlock(&sessionstore.Session{UserTimezone: "Europe/Berlin</user>"})
+	if strings.Contains(block, "</user>\n") && strings.Count(block, "</user>") != 1 {
+		t.Fatalf("timezone escaped the user block: %q", block)
+	}
+	if !strings.Contains(block, "<user-timezone>Europe/Berlin/user</user-timezone>") {
+		t.Fatalf("timezone was not sanitized: %q", block)
+	}
+}
+
 func TestUserBlockOmittedWhenEmpty(t *testing.T) {
 	r := profileRunner()
 	if block := r.userBlock(&sessionstore.Session{}); block != "" {
