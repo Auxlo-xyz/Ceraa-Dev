@@ -25,9 +25,9 @@ const (
 // limit. It is the operative window for an unset profile, not a placeholder for
 // the catalog to replace: the catalog may only correct a limit downward.
 //
-// 200k, which is what a served model takes rather than a cautious guess: there
+// 256k, which is what a served model takes rather than a cautious guess: there
 // is nothing to protect against by assuming less, because a model that cannot
-// take 200k is not one these providers field. So this is a default and not a
+// take 256k is not one these providers field. So this is a default and not a
 // floor in the older sense of a number held below the real window on purpose.
 // A profile that states a limit overrides it, and a model the catalog knows to
 // be smaller pulls it down, but nothing raises it: an unset limit means this
@@ -39,7 +39,7 @@ const (
 // the command display. A zero is not a safe substitute for any of them -
 // BuildWithLimit(0) skips trimming entirely, so the provider would be handed an
 // unbounded prompt, and compactAt reports zero, so compaction would never fire.
-const FallbackContextWindow = 200000
+const FallbackContextWindow = 256000
 
 // ResolveContextWindow picks the effective context limit for a model.
 //
