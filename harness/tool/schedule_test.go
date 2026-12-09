@@ -35,8 +35,8 @@ func TestScheduleCreatesAJobWithTheRunIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !strings.Contains(out, "next run") {
-		t.Errorf("output does not say when it fires: %q", out)
+	if !strings.Contains(out, "next run") || strings.Contains(out, "0001-01-01") {
+		t.Errorf("output does not carry the real fire time: %q", out)
 	}
 
 	store, err := scheduler.New(path)
