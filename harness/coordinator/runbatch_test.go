@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"ceraa/harness/llm"
+	"ceraa/harness/operation"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
 )
@@ -172,6 +173,10 @@ func TestRunExecutesRunBatchAsOneTurn(t *testing.T) {
 	}
 	reg := tool.NewRegistry()
 	reg.Register(windowTestTool{name: "alpha", desc: "first"})
+	var (
+		evMu   sync.Mutex
+		events []string
+	)
 	runner := New(RunnerConfig{
 		SessionID:       "batchrun",
 		SystemPrompt:    "STATIC",
@@ -179,6 +184,18 @@ func TestRunExecutesRunBatchAsOneTurn(t *testing.T) {
 		ModelCatalogURL: "http://127.0.0.1:1",
 		GoalDir:         t.TempDir(),
 		MaxRequests:     4,
+		Callbacks: Callbacks{
+			OnToolStart: func(id, name string, args map[string]any) {
+				evMu.Lock()
+				events = append(events, "start:"+name)
+				evMu.Unlock()
+			},
+			OnToolDone: func(id, name string, result operation.ResultEvent) {
+				evMu.Lock()
+				events = append(events, "done:"+name)
+				evMu.Unlock()
+			},
+		},
 	}, store, reg)
 	if _, err := runner.Run(context.Background(), "batch please"); err != nil {
 		t.Fatal(err)
@@ -206,5 +223,21 @@ func TestRunExecutesRunBatchAsOneTurn(t *testing.T) {
 	}
 	if !strings.Contains(toolResults[0], "[1] alpha") || !strings.Contains(toolResults[0], "[2] alpha") {
 		t.Fatalf("aggregate = %q", toolResults[0])
+	}
+
+	// The parent is what the model called, so it has to be visible: announced
+	// before its sub-calls and finished once they are aggregated.
+	evMu.Lock()
+	joined := strings.Join(events, ",")
+	evMu.Unlock()
+	parentStart := strings.Index(joined, "start:run_batch")
+	if parentStart < 0 {
+		t.Fatalf("the batch itself never announced: %q", joined)
+	}
+	if first := strings.Index(joined, "start:alpha"); first >= 0 && parentStart > first {
+		t.Errorf("the batch line was announced after its sub-calls: %q", joined)
+	}
+	if !strings.Contains(joined, "done:run_batch") {
+		t.Errorf("the batch line never finished: %q", joined)
 	}
 }

@@ -2845,6 +2845,7 @@ func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []prepare
 			sess.Operations[i].ResultPresent = true
 			break
 		}
+		r.notifyToolDone(sess, operation.ResultEvent{OpID: parent, Status: operation.StatusCompleted, Output: aggregate})
 	}
 }
 
@@ -2865,6 +2866,13 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		}
 		sess.Operations = append(sess.Operations, sessionstore.Operation{ID: call.ID, Tool: call.Name, Status: sessionstore.StatusPending, RunID: runID, ToolCallID: call.ID})
 		results[call.ID] = ""
+		// Announced here rather than at dispatch: the parent never becomes a
+		// prepared item (its sub-calls do), so without this line the batch
+		// itself would be invisible in the UI. The failure path below finishes
+		// the line when the envelope is rejected.
+		if r.cb.OnToolStart != nil {
+			r.cb.OnToolStart(call.ID, runBatchToolName, map[string]any{"tool": runBatchToolName, "args": call.Arguments})
+		}
 		units, errMsg := expandRunBatch(call)
 		if errMsg != "" {
 			corrective = true
