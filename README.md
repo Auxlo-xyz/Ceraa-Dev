@@ -4,6 +4,8 @@
 
 Async-first Go coding agent with a durable Telegram bridge.
 
+> **Ceraa is in beta.** Interfaces, configuration and behavior may change between releases; pin a release if you need stability.
+
 ## Install
 
 From a release binary (recommended):
