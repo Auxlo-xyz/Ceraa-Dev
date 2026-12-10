@@ -517,6 +517,53 @@ func (u *UsageInfo) Add(delta UsageInfo) {
 	u.TotalTokens += delta.TotalTokens
 }
 
+// covers reports whether u is at least prev in every field, the shape of a
+// cumulative snapshot that restates everything reported so far.
+func (u UsageInfo) covers(prev UsageInfo) bool {
+	return u.InputTokens >= prev.InputTokens &&
+		u.OutputTokens >= prev.OutputTokens &&
+		u.CachedInputTokens >= prev.CachedInputTokens &&
+		u.CacheWriteTokens >= prev.CacheWriteTokens &&
+		u.ReasoningTokens >= prev.ReasoningTokens &&
+		u.TotalTokens >= prev.TotalTokens
+}
+
+// Merge folds one streamed usage report into u. Some OpenAI-compatible
+// routers resend the running totals on every chunk instead of one final
+// object; adding those would multiply the request's size by the chunk count.
+// A report that covers u is such a snapshot and replaces it. Anything else is
+// a distinct report - a split endpoint sending input and output separately -
+// and is added.
+func (u *UsageInfo) Merge(report UsageInfo) {
+	report = report.normalized()
+	if report.covers(*u) {
+		*u = report
+		return
+	}
+	u.Add(report)
+}
+
+// Increment is what report adds over prev: the component-wise difference,
+// floored at zero. Summing increments reconstructs a stream's final totals
+// whether the provider restates cumulative snapshots or splits its report.
+func (u UsageInfo) Increment(prev UsageInfo) UsageInfo {
+	u, prev = u.normalized(), prev.normalized()
+	sub := func(v, p int) int {
+		if v < p {
+			return 0
+		}
+		return v - p
+	}
+	return UsageInfo{
+		InputTokens:       sub(u.InputTokens, prev.InputTokens),
+		OutputTokens:      sub(u.OutputTokens, prev.OutputTokens),
+		CachedInputTokens: sub(u.CachedInputTokens, prev.CachedInputTokens),
+		CacheWriteTokens:  sub(u.CacheWriteTokens, prev.CacheWriteTokens),
+		ReasoningTokens:   sub(u.ReasoningTokens, prev.ReasoningTokens),
+		TotalTokens:       sub(u.TotalTokens, prev.TotalTokens),
+	}
+}
+
 func (u *UsageInfo) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		InputTokens              int `json:"input_tokens"`
@@ -1081,9 +1128,18 @@ func (c *StreamingClient) Stream(ctx context.Context, req StreamRequest, onDelta
 	// is recorded with a local estimate when the request returns, so prefix
 	// health is a log query rather than a theory. Log-only; never fails.
 	var lastUsage *UsageInfo
+	var streamUsage UsageInfo
 	accounted := func(delta ProviderResponse) {
 		if delta.Usage != nil {
 			lastUsage = delta.Usage
+			// Hand the caller only what this report adds over the previous
+			// one. A provider that restates cumulative totals every chunk
+			// then sums back to its final numbers, not a multiple of them,
+			// and a split report still adds up. The absolute object stays
+			// in lastUsage for the accounting log.
+			increment := delta.Usage.Increment(streamUsage)
+			streamUsage.Merge(*delta.Usage)
+			delta.Usage = &increment
 		}
 		if onDelta != nil {
 			onDelta(delta)
