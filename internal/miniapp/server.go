@@ -375,6 +375,7 @@ func New(cfg Config) *Server {
 		mux.HandleFunc("GET /v1/messages", s.handleAppMessagesSync)
 		mux.HandleFunc("GET /v1/users/me", s.handleAppUser)
 		mux.HandleFunc("POST /v1/files", s.handleAppUpload)
+		mux.HandleFunc("GET /ws", s.handleAppWS)
 	}
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/activity", s.handleActivity)
