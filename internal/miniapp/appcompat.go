@@ -169,7 +169,7 @@ func newAppID() string {
 // isAppPath reports whether a request belongs to the Ceraa app surface
 // rather than the Telegram Mini App.
 func isAppPath(path string) bool {
-	return strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/api/auth/")
+	return strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/api/auth/") || path == "/ws"
 }
 
 // appAuthorized checks the bearer token. The comparison is constant time and
