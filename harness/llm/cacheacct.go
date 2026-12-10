@@ -41,5 +41,13 @@ func RecordTurn(providerHost, model string, reported UsageInfo) {
 			"cacheacct host=%s model=%s input_tokens=%d cached_tokens=%d output_tokens=%d hit_pct=%.1f%%",
 			providerHost, model, reported.InputTokens, reported.CachedInputTokens,
 			reported.OutputTokens, hit))
+		// Raw usage as the provider sent it, plus the context figure
+		// compaction reads, so an implausible report can be traced to
+		// the field that produced it.
+		logger.Debug(fmt.Sprintf(
+			"usage raw host=%s model=%s input=%d cached=%d cache_write=%d output=%d reasoning=%d total=%d context=%d",
+			providerHost, model, reported.InputTokens, reported.CachedInputTokens,
+			reported.CacheWriteTokens, reported.OutputTokens, reported.ReasoningTokens,
+			reported.TotalTokens, reported.ContextTokens()))
 	}()
 }
