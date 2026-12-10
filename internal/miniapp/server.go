@@ -172,6 +172,11 @@ type Config struct {
 	// carries no timezone, so this surface is where it is learned; the bot
 	// stamps it on the session with the next message.
 	SetTimezone func(tz string) error
+	// AppToken is the bearer token the Ceraa Android app presents. Empty
+	// disables the app surface rather than admitting everyone.
+	AppToken string
+	// FilesDir is where app uploads and the app transcript live.
+	FilesDir string
 	// Control surface. One function per dashboard concern, all injected for
 	// the same reason as Settings: the stores live with the bot. Each has a
 	// handler in control.go, and a nil function answers 503 so a build
@@ -294,6 +299,8 @@ type Server struct {
 	authMu     sync.Mutex
 	authWindow time.Time
 	authCount  int
+	// app is the transcript behind the Ceraa Android app surface.
+	app *appTranscript
 }
 
 // miniSession is one minted session: who it belongs to and when it ends.
@@ -315,6 +322,11 @@ func New(cfg Config) *Server {
 		cfg.SessionID = WebSessionID
 	}
 	s := &Server{cfg: cfg, log: newEventLog()}
+	transcriptPath := ""
+	if cfg.FilesDir != "" {
+		transcriptPath = cfg.FilesDir + "/app-messages.json"
+	}
+	s.app = newAppTranscript(transcriptPath)
 	s.base, s.baseCancel = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
@@ -350,6 +362,20 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/schedules", s.handleSchedules)
 	mux.HandleFunc("POST /api/schedules", s.handleAddSchedule)
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleDeleteSchedule)
+	// App surface: the Ceraa Android app's chat contract. Only registered
+	// when a token exists, so an unconfigured surface is a 404 rather than
+	// an open door.
+	if s.cfg.AppToken != "" {
+		mux.HandleFunc("POST /v1/account/otp/send", s.handleAppOTPSend)
+		mux.HandleFunc("POST /v1/account/otp/verify", s.handleAppOTPVerify)
+		mux.HandleFunc("POST /api/auth/email-otp/send-verification-otp", s.handleAppOTPSend)
+		mux.HandleFunc("POST /api/auth/sign-in/email-otp", s.handleAppOTPVerify)
+		mux.HandleFunc("POST /api/auth/token", s.handleAppToken)
+		mux.HandleFunc("POST /v1/messages", s.handleAppMessages)
+		mux.HandleFunc("GET /v1/messages", s.handleAppMessagesSync)
+		mux.HandleFunc("GET /v1/users/me", s.handleAppUser)
+		mux.HandleFunc("POST /v1/files", s.handleAppUpload)
+	}
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/activity", s.handleActivity)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
@@ -407,6 +433,13 @@ func New(cfg Config) *Server {
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w, r)
+		// The Ceraa app has no Telegram initData. Its handlers check the app
+		// bearer token themselves, so its paths skip this gate rather than
+		// failing it.
+		if s.cfg.AppToken != "" && isAppPath(r.URL.Path) {
+			s.mux.ServeHTTP(w, r)
+			return
+		}
 		if s.servesShell(r) {
 			s.mux.ServeHTTP(w, r)
 			return

@@ -1059,7 +1059,7 @@ func Run() error {
 		if miniappServer != nil {
 			return miniappServer, nil
 		}
-		srv, err := buildMiniAppSurface(token, allowID, cfg.WorkspaceRootPath())
+		srv, err := buildMiniAppSurface(token, allowID, cfg.WorkspaceRootPath(), cfg.AppToken, cfg.AppFilesDir)
 		if err != nil {
 			return nil, err
 		}
@@ -3962,7 +3962,7 @@ func currentProfile(providerID string) (config.ProviderProfile, bool) {
 // place they share the same session, allow list and settings; built twice one
 // of them would eventually drift and the two would disagree about who is
 // admitted or which transcript the page writes to.
-func buildMiniAppSurface(token string, allowID int64, workspaceRoot string) (*miniapp.Server, error) {
+func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, appFilesDir string) (*miniapp.Server, error) {
 	store, err := configuredStore()
 	if err != nil {
 		return nil, fmt.Errorf("session store unavailable: %w", err)
@@ -3972,6 +3972,8 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot string) (*mi
 		AllowID:       allowID,
 		Store:         store,
 		WorkspaceRoot: workspaceRoot,
+		AppToken:      appToken,
+		FilesDir:      appFilesDir,
 		Bus:           event.Default,
 		SessionID:     miniapp.WebSessionID,
 		// Its own session, and callbacks that say nothing: the reply reaches
