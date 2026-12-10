@@ -51,6 +51,11 @@ type Config struct {
 
 	EvaluationFile string `json:"evaluation_file,omitempty"`
 	SchedulerFile  string `json:"scheduler_file,omitempty"`
+	// AppToken is the bearer token the Ceraa Android app presents. Empty
+	// disables the app surface rather than admitting everyone.
+	AppToken string `json:"app_token,omitempty"`
+	// AppFilesDir holds app uploads and the app transcript.
+	AppFilesDir string `json:"app_files_dir,omitempty"`
 }
 
 // LLMProvider holds LLM API settings.
@@ -229,6 +234,7 @@ func DefaultConfig() *Config {
 		TitleModel:               "gemini-3.5-flash-lite",
 		EvaluationFile:           filepath.Join(base, "evaluations.json"),
 		SchedulerFile:            filepath.Join(base, "scheduler.json"),
+		AppFilesDir:              filepath.Join(base, "app-files"),
 	}
 }
 
@@ -600,6 +606,12 @@ func applyEnv(cfg *Config) {
 	}
 	if v := env("SCHEDULER_FILE"); v != "" {
 		cfg.SchedulerFile = v
+	}
+	if v := env("APP_TOKEN"); v != "" {
+		cfg.AppToken = v
+	}
+	if v := env("APP_FILES_DIR"); v != "" {
+		cfg.AppFilesDir = v
 	}
 }
 

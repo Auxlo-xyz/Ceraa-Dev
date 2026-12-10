@@ -1,0 +1,429 @@
+package miniapp
+
+// The Ceraa app surface: the Today-compatible API the Ceraa Android app
+// speaks, backed by the same prompt path and event bus as the web page.
+//
+// The app was built against a much larger product API. Only the chat path is
+// served here: OTP-shaped login that hands out one bearer token, sending a
+// message into this surface's session, and syncing the transcript back. Every
+// other endpoint the app knows stays unimplemented on purpose, so a screen
+// that needs one fails visibly instead of showing invented data.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"ceraa/harness/event"
+)
+
+// appThreadID is the single conversation the app surface serves. The app
+// names threads itself; everything is folded into this surface's session.
+const appThreadID = "main"
+
+// maxAppMessages bounds the kept transcript. The app syncs from newest to
+// oldest, so dropping the oldest rows only shortens history, never breaks a
+// cursor exchange.
+const maxAppMessages = 500
+
+// appMessage mirrors the canonical message the app deserializes. Field names
+// are the app's wire names, not ours.
+type appMessage struct {
+	ID              string          `json:"id"`
+	ConversationID  string          `json:"conversationId"`
+	ThreadID        string          `json:"threadId"`
+	Cursor          string          `json:"cursor"`
+	Role            string          `json:"role"`
+	State           string          `json:"state"`
+	IsFinal         bool            `json:"isFinal"`
+	ClientMessageID string          `json:"clientMessageId,omitempty"`
+	Body            json.RawMessage `json:"body"`
+	CreatedAt       string          `json:"createdAt"`
+	UpdatedAt       string          `json:"updatedAt"`
+}
+
+// appMessagesEnvelope is the paged list response the app expects.
+type appMessagesEnvelope struct {
+	ObjectType string       `json:"objectType"`
+	Data       []appMessage `json:"data"`
+	Total      int          `json:"total"`
+	HasMore    bool         `json:"hasMore"`
+	NextCursor *string      `json:"nextCursor"`
+}
+
+// appSendMessageResponse is what a send returns: enough for the app to
+// reconcile its optimistic row with the server one.
+type appSendMessageResponse struct {
+	MessageID       string `json:"messageId"`
+	ThreadID        string `json:"threadId"`
+	ClientMessageID string `json:"clientMessageId"`
+	CreatedAt       string `json:"createdAt"`
+	IsDuplicate     bool   `json:"isDuplicate"`
+}
+
+// appTranscript is the message log behind the app surface. It is persisted to
+// one JSON file so a restart keeps the conversation the app already synced.
+type appTranscript struct {
+	mu       sync.Mutex
+	messages []appMessage
+	path     string
+}
+
+func newAppTranscript(path string) *appTranscript {
+	t := &appTranscript{path: path}
+	if path == "" {
+		return t
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return t
+	}
+	_ = json.Unmarshal(raw, &t.messages)
+	return t
+}
+
+// save writes the transcript. Called with t.mu held; failures are ignored
+// because the transcript is a cache of the conversation, not its owner.
+func (t *appTranscript) save() {
+	if t.path == "" {
+		return
+	}
+	raw, err := json.Marshal(t.messages)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(t.path), 0o700)
+	_ = os.WriteFile(t.path, raw, 0o600)
+}
+
+func (t *appTranscript) append(m appMessage) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.messages = append(t.messages, m)
+	if len(t.messages) > maxAppMessages {
+		t.messages = t.messages[len(t.messages)-maxAppMessages:]
+	}
+	t.save()
+}
+
+// update rewrites one message by id. The assistant row is created when the
+// run starts and grows with every content delta.
+func (t *appTranscript) update(id string, fn func(*appMessage)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range t.messages {
+		if t.messages[i].ID == id {
+			fn(&t.messages[i])
+			t.messages[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			break
+		}
+	}
+	t.save()
+}
+
+// snapshot returns the rows in the order the envelope wants them: newest
+// first, the order a cursor walk expects.
+func (t *appTranscript) snapshot() []appMessage {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]appMessage, len(t.messages))
+	for i := range t.messages {
+		out[len(t.messages)-1-i] = t.messages[i]
+	}
+	return out
+}
+
+// byIDs returns the named rows, newest first, for the batch fetch.
+func (t *appTranscript) byIDs(ids []string) []appMessage {
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	var out []appMessage
+	for _, m := range t.snapshot() {
+		if want[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func newAppID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("msg-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// isAppPath reports whether a request belongs to the Ceraa app surface
+// rather than the Telegram Mini App.
+func isAppPath(path string) bool {
+	return strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/api/auth/")
+}
+
+// appAuthorized checks the bearer token. The comparison is constant time and
+// an empty configured token refuses everyone: an unset token disables the
+// surface, it does not open it.
+func (s *Server) appAuthorized(r *http.Request) bool {
+	if s.cfg.AppToken == "" {
+		return false
+	}
+	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.AppToken)) == 1
+}
+
+// handleAppOTPSend accepts any address and sends nothing. The app treats it as
+// "code sent"; the code is never checked, because the token is the credential.
+func (s *Server) handleAppOTPSend(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string `json:"email"`
+		Type  string `json:"type"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+	writeJSON(w, map[string]any{"success": true})
+}
+
+// handleAppOTPVerify exchanges any code for the bearer token. It is the app's
+// login: the token comes from configuration, not from the code.
+func (s *Server) handleAppOTPVerify(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string `json:"email"`
+		OTP   string `json:"otp"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+	email := strings.TrimSpace(req.Email)
+	if email == "" {
+		email = "owner@ceraa.local"
+	}
+	writeJSON(w, map[string]any{
+		"session": "ceraa-app",
+		"token":   s.cfg.AppToken,
+		"user":    map[string]any{"id": "ceraa", "email": email, "name": "Ceraa"},
+	})
+}
+
+// handleAppUser answers the profile call. The app shows the name, so it is the
+// product name rather than a person's.
+func (s *Server) handleAppUser(w http.ResponseWriter, r *http.Request) {
+	if !s.appAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, map[string]any{"id": "ceraa", "email": "owner@ceraa.local", "name": "Ceraa"})
+}
+
+// handleAppToken refreshes the app's credential. There is one token and no
+// rotation, so it answers with the configured one and a long expiry.
+func (s *Server) handleAppToken(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"token": s.cfg.AppToken, "expires_in": 31536000})
+}
+
+// handleAppMessages is the one POST the chat uses: a batch fetch when the body
+// names message ids, a send otherwise.
+func (s *Server) handleAppMessages(w http.ResponseWriter, r *http.Request) {
+	if !s.appAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		MessageIDs      []string        `json:"messageIds"`
+		ThreadID        string          `json:"threadId"`
+		ClientMessageID string          `json:"clientMessageId"`
+		Message         string          `json:"message"`
+		MessageType     string          `json:"messageType"`
+		Content         json.RawMessage `json:"content"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	if len(req.MessageIDs) > 0 {
+		rows := s.app.byIDs(req.MessageIDs)
+		writeJSON(w, appMessagesEnvelope{ObjectType: "list", Data: rows, Total: len(rows)})
+		return
+	}
+	text := strings.TrimSpace(req.Message)
+	if text == "" {
+		var content struct {
+			Text string `json:"text"`
+		}
+		if len(req.Content) > 0 && json.Unmarshal(req.Content, &content) == nil {
+			text = strings.TrimSpace(content.Text)
+		}
+	}
+	if text == "" {
+		http.Error(w, "message is empty", http.StatusBadRequest)
+		return
+	}
+	if !s.running.CompareAndSwap(false, true) {
+		http.Error(w, "a run is already in progress", http.StatusConflict)
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	body, _ := json.Marshal(map[string]string{"text": text})
+	id := newAppID()
+	s.app.append(appMessage{
+		ID: id, ConversationID: s.cfg.SessionID, ThreadID: appThreadID,
+		Cursor: now, Role: "user", State: "done", IsFinal: true,
+		ClientMessageID: req.ClientMessageID, Body: body, CreatedAt: now, UpdatedAt: now,
+	})
+	replyID := newAppID()
+	s.app.append(appMessage{
+		ID: replyID, ConversationID: s.cfg.SessionID, ThreadID: appThreadID,
+		Cursor: time.Now().UTC().Format(time.RFC3339Nano), Role: "assistant",
+		State: "streaming", IsFinal: false, Body: json.RawMessage(`{"text":""}`),
+		CreatedAt: now, UpdatedAt: now,
+	})
+	go s.runAppTurn(text, replyID)
+	writeJSON(w, appSendMessageResponse{
+		MessageID: id, ThreadID: appThreadID,
+		ClientMessageID: req.ClientMessageID, CreatedAt: now,
+	})
+}
+
+// handleAppMessagesSync is the transcript pull: the app pages through it and
+// reconciles by id.
+func (s *Server) handleAppMessagesSync(w http.ResponseWriter, r *http.Request) {
+	if !s.appAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	rows := s.app.snapshot()
+	writeJSON(w, appMessagesEnvelope{ObjectType: "list", Data: rows, Total: len(rows)})
+}
+
+// handleAppUpload stores an attachment under the files directory and answers
+// with where it landed. Unknown shapes from the app are stored as-is.
+func (s *Server) handleAppUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.appAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cfg.FilesDir == "" {
+		http.Error(w, "file uploads are not enabled on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, "expected a multipart form", http.StatusBadRequest)
+		return
+	}
+	saved := make([]map[string]any, 0, 4)
+	for _, headers := range r.MultipartForm.File {
+		for _, h := range headers {
+			src, err := h.Open()
+			if err != nil {
+				continue
+			}
+			name := filepath.Base(h.Filename)
+			dest := filepath.Join(s.cfg.FilesDir, fmt.Sprintf("%s-%s", newAppID()[:8], name))
+			out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err == nil {
+				_, err = io.Copy(out, io.LimitReader(src, 32<<20))
+				_ = out.Close()
+			}
+			_ = src.Close()
+			if err != nil {
+				continue
+			}
+			saved = append(saved, map[string]any{"url": "/v1/files/" + filepath.Base(dest), "name": name})
+		}
+	}
+	writeJSON(w, saved)
+}
+
+// runAppTurn drives one prompt and folds the content deltas into the assistant
+// row. It owns the running gate the caller has already taken.
+func (s *Server) runAppTurn(text, replyID string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopMu.Lock()
+	s.stop = cancel
+	s.stopMu.Unlock()
+	defer func() {
+		cancel()
+		s.stopMu.Lock()
+		s.stop = nil
+		s.stopMu.Unlock()
+		s.running.Store(false)
+	}()
+
+	var events <-chan event.Event
+	if s.cfg.Bus != nil {
+		events = s.cfg.Bus.Subscribe(s.cfg.SessionID, 64)
+		defer s.cfg.Bus.Unsubscribe(s.cfg.SessionID, events)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- s.cfg.Prompt(ctx, text) }()
+
+	var reply strings.Builder
+	finish := func(failed bool) {
+		state := "done"
+		if failed {
+			state = "failed"
+		}
+		s.app.update(replyID, func(m *appMessage) {
+			body, _ := json.Marshal(map[string]string{"text": reply.String()})
+			m.Body = body
+			m.State = state
+			m.IsFinal = true
+		})
+	}
+	// The prompt can return before the last queued events are read, so the
+	// buffered deltas are drained before the row is finalized.
+	drain := func() {
+		for {
+			select {
+			case e, ok := <-events:
+				if !ok {
+					return
+				}
+				if e.Type == event.TypeContent {
+					if delta, ok := e.Data["delta"].(string); ok {
+						reply.WriteString(delta)
+					}
+				}
+			default:
+				return
+			}
+		}
+	}
+	for {
+		select {
+		case e, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			switch e.Type {
+			case event.TypeContent:
+				if delta, ok := e.Data["delta"].(string); ok {
+					reply.WriteString(delta)
+				}
+			case event.TypeComplete:
+				finish(false)
+				return
+			case event.TypeError:
+				finish(true)
+				return
+			}
+		case err := <-done:
+			drain()
+			finish(err != nil)
+			return
+		case <-time.After(30 * time.Minute):
+			finish(true)
+			return
+		}
+	}
+}
