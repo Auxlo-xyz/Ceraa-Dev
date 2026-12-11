@@ -80,6 +80,7 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.Files = webFiles
 	cfg.ReadFile = webReadFile
 	cfg.WriteFile = webWriteFile
+	cfg.DeleteFile = webDeleteFile
 	cfg.Suggest = webSuggest
 	cfg.Status = webStatus(tunnelAddr)
 	cfg.Snapshots = webSnapshots
@@ -1590,6 +1591,42 @@ func webReadFile(rel string) (string, error) {
 // it), and lands content through a temp file and rename, so a reader never
 // sees a half-written file. New files land at 0644; existing files keep
 // their mode.
+// webDeleteFile removes one file under the same roots the editor reads and
+// writes. The parent directory is resolved inside the root first, so a
+// symlinked directory cannot walk the delete outside it; the last component is
+// removed with os.Remove, which for a symlink removes the link itself, never
+// its target. Directories are refused: this surface cleans up files, and a
+// recursive delete is a far larger blast radius than a mistap deserves.
+func webDeleteFile(rel string) error {
+	base, rest, err := webFileRoot(rel)
+	if err != nil {
+		return err
+	}
+	if rest == "" {
+		return fmt.Errorf("a file needs a name")
+	}
+	target := filepath.Join(base, filepath.FromSlash(rest))
+	parent, err := webResolveWithin(base, filepath.Dir(target))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("no such file")
+		}
+		return err
+	}
+	full := filepath.Join(parent, filepath.Base(target))
+	info, err := os.Lstat(full)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("no such file")
+		}
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("not a file")
+	}
+	return os.Remove(full)
+}
+
 func webWriteFile(rel, content string) error {
 	if len(content) > webFileEditLimit {
 		return fmt.Errorf("content too large: %d bytes, limit %d", len(content), webFileEditLimit)
