@@ -10,7 +10,7 @@ avail=$(df -k /ceraa-data 2>/dev/null | tail -1 | tr -s " " | cut -d " " -f4)
 echo [boot]-volume-avail-kb=${avail:-unknown}
 if [ -n "$avail" ] && [ "$avail" -lt 102400 ]; then
   echo [boot]-low-space-dropping-caches
-  rm -rf /ceraa-data/.cache /ceraa-data/.npm /ceraa-data/.yarn
+  rm -rf /ceraa-data/.cache /ceraa-data/.npm /ceraa-data/.yarn /ceraa-data/.foundry
 fi
 (apt-get update -qq; apt-get install -y -qq --no-install-recommends ca-certificates wget busybox-static openssl) >/tmp/apt.log 2>&1
 echo [boot]-apt-rc=$?
@@ -45,7 +45,7 @@ if [ ! -f /ceraa-data/.snapshot-session.done ]; then
   (sleep 1800 && rm -f "$SNAP") &
 fi
 echo [boot]-launching
-export HOME=/ceraa-data CERAA_HOME=/ceraa-data/config/ceraa CERAA_SESSION_FILE=/ceraa-data/sessions CERAA_FILES_DIR=/ceraa-data/files CERAA_WORKSPACE_ROOT=/ceraa-data/workspace
+export HOME=/tmp CERAA_HOME=/ceraa-data/config/ceraa CERAA_SESSION_FILE=/ceraa-data/sessions CERAA_FILES_DIR=/ceraa-data/files CERAA_WORKSPACE_ROOT=/ceraa-data/workspace
 (/tmp/ceraa start 2>&1 | tee /tmp/bot.log) & B=$!
 (while :; do printf "<html><head><meta http-equiv=refresh content=15></head><body><pre>" > /tmp/www/index.html; tail -c 3000 /tmp/bot.log 2>/dev/null >> /tmp/www/index.html; printf "</pre></body></html>" >> /tmp/www/index.html; sleep 10; done) &
 (while :; do
