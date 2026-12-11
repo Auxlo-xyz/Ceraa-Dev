@@ -3,6 +3,15 @@ mkdir -p /tmp/ocellus-browser
 mkdir -p /ceraa-data/.config/ocellus
 ln -sfn /tmp/ocellus-browser /ceraa-data/.config/ocellus/browser
 mkdir -p /tmp/www
+echo [boot]-usage
+df -k /ceraa-data 2>/dev/null | tail -1
+du -sk /ceraa-data/* /ceraa-data/.[!.]* 2>/dev/null | sort -rn | head -20
+avail=$(df -k /ceraa-data 2>/dev/null | tail -1 | tr -s " " | cut -d " " -f4)
+echo [boot]-volume-avail-kb=${avail:-unknown}
+if [ -n "$avail" ] && [ "$avail" -lt 102400 ]; then
+  echo [boot]-low-space-dropping-caches
+  rm -rf /ceraa-data/.cache /ceraa-data/.npm /ceraa-data/.yarn
+fi
 (apt-get update -qq; apt-get install -y -qq --no-install-recommends ca-certificates wget busybox-static openssl) >/tmp/apt.log 2>&1
 echo [boot]-apt-rc=$?
 if [ ! -f /ceraa-data/config/ceraa/config.json ]; then
