@@ -3638,6 +3638,17 @@ contextLimit: p.context_limit || 0,
         }
       }
 
+      async function deleteFile(path) {
+        if (!window.confirm("Delete " + path + "?")) return;
+        try {
+          await Api.call("/api/files/delete", "POST", { path });
+        } catch (err) {
+          window.alert("Delete failed: " + (err.message || err));
+          return;
+        }
+        loadFiles(fileScope).catch(() => {});
+      }
+
       function editorKeyDown(e) {
         // A pending suggestion wins the Tab: the strip is visible exactly
         // when the suggestion still matches the buffer and the caret.
@@ -5364,6 +5375,18 @@ contextLimit: p.context_limit || 0,
                         </div>
                       </div>
                       <div className="h-right">
+                        {!f.isDir && (
+                          <button
+                            type="button"
+                            className="seg-item"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              deleteFile(f.name);
+                            }}
+                          >
+                            delete
+                          </button>
+                        )}
                         <span className="t-mono tnum">{f.isDir ? "\u203a" : f.size}</span>
                       </div>
                     </div>

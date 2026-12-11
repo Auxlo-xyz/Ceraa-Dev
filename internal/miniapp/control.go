@@ -569,6 +569,32 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"path": body.Path, "written": true})
 }
 
+// handleFileDelete removes one file. The body is a JSON object with the path,
+// the same shape the write path takes, and the wiring owns the roots: a
+// refused path answers 400 with its reason, so the page can show why.
+func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.DeleteFile == nil {
+		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	if body.Path == "" {
+		http.Error(w, "no path named", http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.DeleteFile(body.Path); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"path": body.Path, "deleted": true})
+}
+
 // DiffHunk is one contiguous run of changes between a file's saved text and
 // the editor's buffer. Starts are 1-based line numbers on their own side;
 // OldLines and NewLines are the hunk's lines in order, counts their length.
