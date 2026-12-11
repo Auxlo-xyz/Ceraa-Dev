@@ -600,6 +600,10 @@ func DefaultRegistry() *Registry {
 	r.Register(&ListSecretsTool{})
 
 	r.Register(&WebFetchTool{})
+	// One is the connector layer over the user's connected apps: one tool for
+	// every Gmail, Slack, Notion or HubSpot action, with the provider
+	// credentials and the grant on One's side.
+	r.Register(&OneTool{})
 	// The retired tool faces are dropped from the registry outright. The
 	// security and recon set lives in the Anomis CLI and reaches Ceraa as an
 	// opt-in config mcp through the loader below (deferred, behind the
