@@ -82,7 +82,7 @@ func runGoalContinuation(t *testing.T, sessionID string, seed goal.Goal, cfg fun
 
 func hasContinuationMessage(sess *sessionstore.Session) bool {
 	for _, m := range sess.Messages {
-		if strings.Contains(m.Content, "Continue working autonomously") {
+		if strings.Contains(m.Content, "[goal continuation]") {
 			return true
 		}
 	}
@@ -473,7 +473,7 @@ func TestContinueGoalNudgeDoesNotStickAcrossLaterToolTurns(t *testing.T) {
 		msgs, _ := body["messages"].([]any)
 		if len(msgs) > 0 {
 			last, _ := msgs[len(msgs)-1].(map[string]any)
-			if text, _ := last["content"].(string); strings.Contains(text, "Continue working autonomously") {
+			if text, _ := last["content"].(string); strings.Contains(text, "[goal continuation]") {
 				if reqCount < len(tailFlags) {
 					tailFlags[reqCount] = true
 				}
