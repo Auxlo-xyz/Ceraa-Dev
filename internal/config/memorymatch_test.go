@@ -263,3 +263,27 @@ func TestMemoryMatchSingleStrongTermSurfaces(t *testing.T) {
 		t.Fatalf("a single shared word in a tiny corpus must stay silent: %+v", got)
 	}
 }
+
+func TestMatchTermsNamesTheReasonHeaviestFirst(t *testing.T) {
+	weights := map[string]float64{"streamleap": 4, "cutover": 2, "billing": 1}
+	got := matchTerms("the streamleap cutover moved billing first", weights, 2)
+	if len(got) != 2 || got[0] != "streamleap" || got[1] != "cutover" {
+		t.Fatalf("matchTerms = %v, want [streamleap cutover]", got)
+	}
+	if extra := matchTerms("nothing shared here", weights, 2); len(extra) != 0 {
+		t.Fatalf("matchTerms invented terms: %v", extra)
+	}
+}
+
+func TestMemorySnippetStartsAtTopicAndCaps(t *testing.T) {
+	doc := MemoryDoc{Memory: "heading line\nstreamleap cutover plan: move billing first, then the router\nmore text"}
+	got := memorySnippet(doc, "streamleap cutover plan")
+	if !strings.HasPrefix(got, "streamleap cutover plan: move billing first") {
+		t.Fatalf("snippet did not start at the topic line: %q", got)
+	}
+	long := MemoryDoc{Memory: strings.Repeat("word ", 200)}
+	capped := memorySnippet(long, "")
+	if r := []rune(capped); len(r) > memorySnippetMax+1 {
+		t.Fatalf("snippet not capped: %d runes", len(r))
+	}
+}
