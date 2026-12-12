@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"ceraa/harness/compaction"
+	"ceraa/harness/memeval"
 	"ceraa/internal/config"
 )
 
@@ -36,8 +38,9 @@ const (
 type memoryMatcher struct {
 	mu          sync.Mutex
 	turn        int
+	epoch       int // the compaction generation the seen set belongs to
 	seen        map[string]int
-	statePath   string // where the cooldown set is mirrored; "" disables it
+	statePath   string // where the seen set is mirrored; "" disables it
 	dirty       bool
 	notesDir    string
 	matchFn     func(dir string, q config.MemoryQuery) []config.MemoryMatch
@@ -59,6 +62,15 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		m.statePath = path
 		m.loadSeen()
 	}
+	if epoch := compaction.MemoryEpoch(dir, q.CurrentSession); epoch != m.epoch {
+		// A compaction since the last block: what was shown before it rode in
+		// messages that are now folded away, so suppression starts over. This
+		// is what ties the dedup to the compaction span rather than to the
+		// session, which can run for days.
+		m.epoch = epoch
+		m.seen = map[string]int{}
+		m.dirty = true
+	}
 	if m.matchFn == nil {
 		m.matchFn = compaction.MatchMemories
 	}
@@ -76,23 +88,29 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		return ""
 	}
 
+	// Suppression lasts one compaction epoch, not a fixed number of turns: a
+	// session can run for days, and aging a key back in after ten turns would
+	// re-show it over and over. A compaction folds the block away with its
+	// messages, which is exactly when re-showing it is useful again.
 	keptNotes := make([]config.NoteMatch, 0, len(noteMatches))
 	for _, match := range noteMatches {
-		key := noteSeenKey(match.Note)
-		if last, ok := m.seen[key]; ok && m.turn-last < memoryCooldownTurns {
+		if _, ok := m.seen[noteSeenKey(match.Note)]; ok {
 			continue
 		}
 		keptNotes = append(keptNotes, match)
 	}
 
+	usage := compaction.LoadUsage(dir)
 	keptMemories := make([]config.MemoryMatch, 0, len(matches))
 	for _, match := range matches {
 		key := memorySeenKey(match.Doc)
-		if last, ok := m.seen[key]; ok && m.turn-last < memoryCooldownTurns {
+		if _, ok := m.seen[key]; ok {
 			continue
 		}
+		match.Score *= usageWeightFor(usage, match.Doc)
 		keptMemories = append(keptMemories, match)
 	}
+	sort.SliceStable(keptMemories, func(i, j int) bool { return keptMemories[i].Score > keptMemories[j].Score })
 
 	// Two entries can carry the same topic line for one session, and a block
 	// that prints the line twice reads as two facts. First wins; the ranking
@@ -136,6 +154,17 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	}
 	m.persistSeen()
 
+	// What the block showed is what the ledger counts: a later open can only
+	// credit a key that was actually injected.
+	shownKeys := make([]string, 0, len(keptNotes)+len(keptMemories))
+	for _, match := range keptNotes {
+		shownKeys = append(shownKeys, noteSeenKey(match.Note))
+	}
+	for _, match := range keptMemories {
+		shownKeys = append(shownKeys, memorySeenKey(match.Doc))
+	}
+	compaction.RecordMemoryInjected(dir, shownKeys, m.turn)
+
 	// The block's top memory is what a bare recall call opens, so the model
 	// never re-types the session id or entry number from this text. A memory
 	// without an entry suggests the session's list instead.
@@ -157,9 +186,12 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		if match.Topic != "" {
 			line += ": " + match.Topic
 		}
+		if len(match.Terms) > 0 {
+			line += " · matched: " + strings.Join(match.Terms, ", ")
+		}
 		lines = append(lines, line)
 	}
-	for _, match := range keptMemories {
+	for i, match := range keptMemories {
 		line := "- session:" + match.Doc.SessionID
 		if match.Doc.HasEntry {
 			line += fmt.Sprintf(" [entry %d]", match.Doc.EntryIndex)
@@ -170,7 +202,15 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		if match.Topic != "" {
 			line += ": " + match.Topic
 		}
+		if len(match.Terms) > 0 {
+			line += " · matched: " + strings.Join(match.Terms, ", ")
+		}
 		lines = append(lines, line)
+		// The top match carries its excerpt: the one entry the block is
+		// pointing at anyway, shown inline so judging it costs no round trip.
+		if i == 0 && match.Snippet != "" {
+			lines = append(lines, "  > "+match.Snippet)
+		}
 	}
 
 	total := len(keptNotes) + len(keptMemories)
@@ -231,8 +271,17 @@ func memorySeenPath(dir, sessionID string) string {
 	return filepath.Join(dir, ".state", ".memory-seen-"+hex.EncodeToString(hash[:])+".json")
 }
 
-// loadSeen restores the remaining cooldown of each key as turns, so the
-// countdown survives a restart even though turn numbers do not.
+// memorySeenFile is the sidecar shape: the compaction epoch the set belongs
+// to and the turn each key was last shown. Presence within an epoch is what
+// suppresses a repeat; the turn is kept for the legacy countdown only.
+type memorySeenFile struct {
+	Epoch int            `json:"epoch"`
+	Seen  map[string]int `json:"seen,omitempty"`
+}
+
+// loadSeen restores the keys already shown in this epoch. The earlier shape
+// was a bare map of remaining cooldown turns; it is converted once with the
+// current turn as the clock.
 func (m *memoryMatcher) loadSeen() {
 	if m.statePath == "" {
 		return
@@ -247,30 +296,30 @@ func (m *memoryMatcher) loadSeen() {
 			return
 		}
 	}
-	var remaining map[string]int
-	if json.Unmarshal(data, &remaining) != nil {
+	var state memorySeenFile
+	if err := json.Unmarshal(data, &state); err != nil {
+		var remaining map[string]int
+		if json.Unmarshal(data, &remaining) != nil {
+			return
+		}
+		for key, left := range remaining {
+			if left <= 0 || left > memoryCooldownTurns {
+				continue
+			}
+			m.seen[key] = m.turn - (memoryCooldownTurns - left)
+		}
 		return
 	}
-	for key, left := range remaining {
-		if left <= 0 || left > memoryCooldownTurns {
-			continue
-		}
-		m.seen[key] = m.turn - (memoryCooldownTurns - left)
+	m.epoch = state.Epoch
+	for key, turn := range state.Seen {
+		m.seen[key] = turn
 	}
 }
 
-// saveSeen mirrors the keys still cooling down. Best effort: losing it costs
-// at most one repeated block.
-// persistSeen mirrors the cooldown countdown on every turn, shown block
-// or not. Persisting only on shown blocks froze the remaining count at
-// its last shown value across restarts, so suppression could outlive
-// the turns that should have aged it out.
+// persistSeen mirrors the shown set. Within an epoch nothing is pruned:
+// suppression is the epoch's whole lifetime, and the set is reset when the
+// epoch advances. Best effort: losing it costs at most one repeated block.
 func (m *memoryMatcher) persistSeen() {
-	for key, last := range m.seen {
-		if m.turn-last >= 2*memoryCooldownTurns {
-			delete(m.seen, key)
-		}
-	}
 	m.dirty = true
 	m.saveSeen()
 }
@@ -279,13 +328,7 @@ func (m *memoryMatcher) saveSeen() {
 	if m.statePath == "" || !m.dirty {
 		return
 	}
-	remaining := make(map[string]int, len(m.seen))
-	for key, last := range m.seen {
-		if left := memoryCooldownTurns - (m.turn - last); left > 0 {
-			remaining[key] = left
-		}
-	}
-	data, err := json.Marshal(remaining)
+	data, err := json.Marshal(memorySeenFile{Epoch: m.epoch, Seen: m.seen})
 	if err != nil {
 		return
 	}
@@ -307,6 +350,18 @@ func noteSeenKey(doc config.NoteDoc) string {
 		return "note:" + doc.Path
 	}
 	return "note:" + doc.Slug
+}
+
+// usageWeightFor is the ranking feedback from the ledger: an entry injected
+// repeatedly and never opened is demoted, an opened one is untouched. Opens
+// are keyed by (session, entry) because that is what recall names; injections
+// by the full entry key because that is what the block shows.
+func usageWeightFor(usage map[string]memeval.Usage, doc config.MemoryDoc) float64 {
+	u := usage[memorySeenKey(doc)]
+	if doc.HasEntry {
+		u.Opened += usage[compaction.OpenKey(doc.SessionID, doc.EntryIndex)].Opened
+	}
+	return memeval.UsageWeight(u)
 }
 
 func formatDate(ts time.Time) string {

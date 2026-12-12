@@ -61,6 +61,12 @@ type MemoryMatch struct {
 	// length, so the related-memory note can name what matched without
 	// pasting the memory in.
 	Topic string
+	// Terms are the query's own terms that occur in the memory, heaviest
+	// first: the reason it matched, short enough for the block line.
+	Terms []string
+	// Snippet is a bounded excerpt of the memory around the topic line:
+	// enough for the model to judge the match without a round trip.
+	Snippet string
 }
 
 const (
@@ -317,15 +323,80 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 			topic = memoryTopic(doc, nil)
 		}
 		kept = append(kept, MemoryMatch{
-			Doc:   doc,
-			Score: s.score,
-			Topic: topic,
+			Doc:     doc,
+			Score:   s.score,
+			Topic:   topic,
+			Terms:   matchTerms(doc.Memory+" "+doc.Discarded, primaryWeights, memoryTermsMax),
+			Snippet: memorySnippet(doc, topic),
 		})
 		if len(kept) == maxMemoryMatches {
 			break
 		}
 	}
 	return kept
+}
+
+// memoryTermsMax caps the named reasons on one block line.
+const memoryTermsMax = 3
+
+// memorySnippetMax bounds the inlined excerpt.
+const memorySnippetMax = 240
+
+// matchTerms names why a document matched: the query terms it actually
+// contains, heaviest first, capped. The weights are the same ones the score
+// used, so the named reason is the one that counted.
+func matchTerms(text string, weights map[string]float64, max int) []string {
+	if len(weights) == 0 {
+		return nil
+	}
+	have := make(map[string]bool)
+	for _, tok := range tokenizeText(text) {
+		have[tok] = true
+	}
+	terms := make([]queryTerm, 0, len(weights))
+	for term, w := range weights {
+		if have[term] {
+			terms = append(terms, queryTerm{term: term, weight: w})
+		}
+	}
+	sort.Slice(terms, func(i, j int) bool {
+		if terms[i].weight != terms[j].weight {
+			return terms[i].weight > terms[j].weight
+		}
+		return terms[i].term < terms[j].term
+	})
+	if len(terms) > max {
+		terms = terms[:max]
+	}
+	out := make([]string, len(terms))
+	for i, t := range terms {
+		out[i] = t.term
+	}
+	return out
+}
+
+// memorySnippet returns a one-paragraph excerpt starting at the topic line
+// when it can be found, else at the memory's start, capped hard. It is the
+// cheap half of "use recall": the model can judge relevance from it, and
+// only opens the entry when the snippet is not enough.
+func memorySnippet(doc MemoryDoc, topic string) string {
+	text := strings.TrimSpace(doc.Memory)
+	if text == "" {
+		text = strings.TrimSpace(doc.Discarded)
+	}
+	if text == "" {
+		return ""
+	}
+	if topic != "" {
+		if i := strings.Index(text, strings.TrimSuffix(topic, "…")); i > 0 {
+			text = text[i:]
+		}
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > memorySnippetMax {
+		text = string(r[:memorySnippetMax]) + "…"
+	}
+	return text
 }
 
 // singleStrongTermMasked is the gate's middle escape: one full-weight term
