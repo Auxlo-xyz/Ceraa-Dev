@@ -202,6 +202,7 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 	if c.MemoryDir == "" || sessionID == "" {
 		return
 	}
+	entry = stripInjectedRecall(entry)
 	if len(entry.Discarded) == 0 && len(entry.Absorbed) == 0 && entry.Memory == "" {
 		return
 	}
@@ -348,9 +349,23 @@ func toMemoryIndexEntry(entry MemoryEntry) memoryIndexEntry {
 		Seq:       entry.Seq,
 		At:        entry.At,
 		WorkDir:   entry.WorkDir,
-		Memory:    strings.TrimSpace(stripMemoryBoilerplate(entry.Memory)),
-		Discarded: discardedExtract(entry.Discarded),
+		Memory:    strings.TrimSpace(stripMemoryBoilerplate(StripRelatedMemory(entry.Memory))),
+		Discarded: StripRelatedMemory(discardedExtract(entry.Discarded)),
 	}
+}
+
+// stripInjectedRecall removes harness-injected recall blocks from everything
+// an entry keeps. The archive is searched with the same lexical matcher, so a
+// stored block becomes a memory that matches itself.
+func stripInjectedRecall(entry MemoryEntry) MemoryEntry {
+	entry.Memory = StripRelatedMemory(entry.Memory)
+	for i := range entry.Discarded {
+		entry.Discarded[i].Content = StripRelatedMemory(entry.Discarded[i].Content)
+	}
+	for i := range entry.Absorbed {
+		entry.Absorbed[i] = StripRelatedMemory(entry.Absorbed[i])
+	}
+	return entry
 }
 
 func memoryFileToIndex(af MemoryFile) memoryIndexFile {
