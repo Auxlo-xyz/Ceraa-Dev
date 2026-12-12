@@ -102,7 +102,13 @@ func conversationExcerpt(sess *sessionstore.Session) (string, string) {
 	var user, assistant strings.Builder
 	for _, message := range sess.Messages {
 		if user.Len() == 0 && message.Role == llm.RoleUser && strings.TrimSpace(message.Content) != "" {
-			user.WriteString(redact.SecretsInText(message.Content))
+			// Injected context rides above the operator's words; naming a
+			// session after <related-memory> machinery says nothing about it.
+			text := strings.TrimSpace(stripInjectedBlocks(redact.SecretsInText(message.Content)))
+			if strings.HasPrefix(text, "[goal continuation]") || text == "" {
+				continue
+			}
+			user.WriteString(text)
 		}
 		if assistant.Len() == 0 && message.Role == llm.RoleAssistant && strings.TrimSpace(message.Content) != "" {
 			assistant.WriteString(redact.SecretsInText(message.Content))
@@ -112,6 +118,31 @@ func conversationExcerpt(sess *sessionstore.Session) (string, string) {
 		}
 	}
 	return truncate(strings.TrimSpace(user.String()), 1200), truncate(strings.TrimSpace(assistant.String()), 700)
+}
+
+// stripInjectedBlocks removes harness-injected wrapper blocks (related
+// memories, checkpoints, user/system notes) from a message, leaving what the
+// operator actually typed.
+func stripInjectedBlocks(text string) string {
+	for _, pair := range [][2]string{
+		{"<related-memory>", "</related-memory>"},
+		{"<conversation-checkpoint>", "</conversation-checkpoint>"},
+		{"<user>", "</user>"},
+		{"<system note>", "</system note>"},
+	} {
+		for {
+			i := strings.Index(text, pair[0])
+			if i < 0 {
+				break
+			}
+			j := strings.Index(text[i:], pair[1])
+			if j < 0 {
+				break
+			}
+			text = text[:i] + text[i+j+len(pair[1]):]
+		}
+	}
+	return text
 }
 
 func cleanTitle(value string) string {

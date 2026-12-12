@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 )
 
@@ -65,5 +66,26 @@ func TestGenerateRequiresAPIKey(t *testing.T) {
 	_, err := Generate(context.Background(), Config{}, &sessionstore.Session{Messages: []sessionstore.Message{{Role: "user", Content: "hello"}}})
 	if err == nil || !strings.Contains(err.Error(), "API key") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestExcerptSkipsInjectedContext(t *testing.T) {
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "<related-memory>\n1 memory match. use recall to see full details:\n- note x\n</related-memory>\n\nFix the parser crash"},
+	}}
+	user, _ := conversationExcerpt(sess)
+	if user != "Fix the parser crash" {
+		t.Fatalf("excerpt = %q, want the actual prompt", user)
+	}
+}
+
+func TestExcerptSkipsGoalContinuationTurns(t *testing.T) {
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "[goal continuation] Active goal: port the CLI."},
+		{Role: llm.RoleUser, Content: "Add the benchmark report"},
+	}}
+	user, _ := conversationExcerpt(sess)
+	if user != "Add the benchmark report" {
+		t.Fatalf("excerpt = %q, want the real prompt after the continuation", user)
 	}
 }
