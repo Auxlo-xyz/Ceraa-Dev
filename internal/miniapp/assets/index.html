@@ -1319,13 +1319,19 @@
       letter-spacing: 0.02em;
       color: #fff;
     }
-    .pv-trigger-label {
-      color: #fff;
+    .provider-value {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      min-width: 0;
     }
-    .pv-trigger-meta {
+    .provider-name {
+      color: #fff;
+      font-weight: 600;
+    }
+    .provider-model {
       font-family: var(--sf);
       font-size: 12px;
-      font-weight: 400;
       color: #fff;
       white-space: nowrap;
       overflow: hidden;
@@ -4535,31 +4541,10 @@ contextLimit: p.context_limit || 0,
                   marked rather than left to be inferred from a radio dot. */}
               <div className="provider-field">
                 <span className="provider-label">Provider</span>
-                <ChoiceTrigger
-                  value={activeProfile ? activeProfile.name : "Not configured"}
-                  meta={activeProfile ? activeProfile.model : ""}
-                  placeholder="Not configured"
-                  onClick={() =>
-                    openChoice({
-                      title: "Provider",
-                      value: activeProviderId,
-                      busyValue: choiceBusy,
-                      options: providerProfiles.map((p) => ({
-                        value: p.id,
-                        label: p.name,
-                        meta: p.model,
-                        note:
-                          p.endpoint +
-                          " \u00b7 Key " + p.apiKeyRef +
-                          " \u00b7 Ctx " + Math.round((p.contextLimit || 0) / 1000) + "k" +
-                          " \u00b7 Out " + p.outputCap +
-                          " \u00b7 Cache " + (p.cacheMode || "\u2014"),
-                      })),
-                      emptyText: "No providers configured. Add one on the Agents tab.",
-                      onPick: pickProvider,
-                    })
-                  }
-                />
+                <span className="provider-value">
+                  <span className="provider-name">{activeProfile ? activeProfile.name : "Not configured"}</span>
+                  {activeProfile && activeProfile.model ? <span className="provider-model">{activeProfile.model}</span> : null}
+                </span>
               </div>
 
 
