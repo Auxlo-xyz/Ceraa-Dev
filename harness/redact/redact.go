@@ -104,6 +104,11 @@ type Pattern struct {
 	// earlier pass already masked: a marker inside a longer candidate must
 	// not be masked a second time.
 	noMarkerRecheck bool
+	// exemptPlaceholder skips a candidate that names a credential instead
+	// of being one (<token>, NAME). Only for shapes where position, not a
+	// key, asserts the value: flag values and URL userinfo. A key=value
+	// pair is left alone, because the key already says it is a credential.
+	exemptPlaceholder bool
 }
 
 // defaultPatterns is the shared credential table, built once at startup.
@@ -138,9 +143,9 @@ var defaultPatterns = []Pattern{
 	// key= suffix patterns (X_KEY=value, xai-key=value)
 	{Name: "credential in a key suffix pair", RE: regexp.MustCompile(`(?i)\b([A-Za-z][A-Za-z0-9_-]*[_-]key)s?(=)(["']?)([A-Za-z0-9._~+/=-]+)`), SecretGroup: 4},
 	// --flag value, --flag=value flags
-	{Name: "credential in a command flag", RE: regexp.MustCompile(`(--(?:token|password|passwd|api-key|apikey|secret|access-key|auth-token)(?:=|\s+))(["']?)([A-Za-z0-9._~+/=-]+)`), SecretGroup: 3},
+	{Name: "credential in a command flag", RE: regexp.MustCompile(`(--(?:token|password|passwd|api-key|apikey|secret|access-key|auth-token)(?:=|\s+))(["']?)([A-Za-z0-9._~+/=-]+)`), SecretGroup: 3, exemptPlaceholder: true},
 	// URL with password: scheme://user:secret@host
-	{Name: "credential in a url", RE: regexp.MustCompile(`(\b[a-z][a-z0-9+.-]*://[^\s/:@'"]+:)([^\s/@'"«»]+)(@)`), SecretGroup: 2},
+	{Name: "credential in a url", RE: regexp.MustCompile(`(\b[a-z][a-z0-9+.-]*://[^\s/:@'"]+:)([^\s/@'"«»]+)(@)`), SecretGroup: 2, exemptPlaceholder: true},
 }
 
 // DefaultPatterns returns a shallow copy of the shared credential table, in
@@ -213,6 +218,22 @@ func isVariableRef(value string) bool {
 	return variableRefRe.MatchString(value)
 }
 
+// placeholderRe matches values that name a credential instead of being
+// one: an angle-bracket stand-in (<token>) or an environment-style
+// identifier (NAME, ADMIN_TOKEN, YOUR_API_KEY). Masking those mangles help
+// text ("--secret NAME") without hiding anything.
+var placeholderRe = regexp.MustCompile(`^<[A-Za-z0-9_.-]+>$|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`)
+
+var placeholderWords = map[string]bool{
+	"name": true, "value": true, "token": true, "secret": true,
+	"password": true, "pass": true, "key": true, "user": true,
+	"username": true, "xxx": true, "redacted": true, "changeme": true,
+}
+
+func isPlaceholder(value string) bool {
+	return placeholderWords[strings.ToLower(value)] || placeholderRe.MatchString(value)
+}
+
 // maskPattern replaces the credential in every match of one shape, masking
 // only the credential span (the pattern's secret group) so the structure
 // around it survives. exemptRefs skips shell variable references; the
@@ -232,6 +253,9 @@ func maskPattern(pattern Pattern, text string, exemptRefs bool) string {
 		}
 		value := text[start:end]
 		if exemptRefs && isVariableRef(value) {
+			continue
+		}
+		if exemptRefs && pattern.exemptPlaceholder && isPlaceholder(value) {
 			continue
 		}
 		if pattern.noMarkerRecheck && strings.HasPrefix(value, redactionMarker) {
