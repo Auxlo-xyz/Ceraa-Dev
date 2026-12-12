@@ -951,6 +951,7 @@ func Run() error {
 			logger.Get().Warn("session socket stopped: " + err.Error())
 		}
 	}()
+	go sweepInjectedTitles()
 	startup, err := resolveTelegramStartup(cfg)
 	if err != nil {
 		return err
