@@ -683,7 +683,7 @@ func TestStatusCopyIsLean(t *testing.T) {
 	if !strings.Contains(markup, `{ marginTop: 8, color: "var(--ink)", fontSize: 15 }`) {
 		t.Error("the cache-hit line no longer follows the ink")
 	}
-	if !strings.Contains(markup, `color: "var(--accent)", fontSize: 28, fontWeight: 700`) {
+	if !strings.Contains(markup, `color: "var(--accent)", fontSize: 32, fontWeight: 700`) {
 		t.Error("the USD readout is not enlarged")
 	}
 }
