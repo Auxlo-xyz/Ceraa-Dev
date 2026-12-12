@@ -204,7 +204,13 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 		default:
 			return "", fmt.Errorf("entry must be a number")
 		}
-		return compaction.OpenMemory(dir, session, entry)
+		out, err := compaction.OpenMemory(dir, session, entry)
+		if err == nil {
+			// An open is the only feedback the ranking gets: it credits the
+			// entry however many times the block showed it before.
+			compaction.RecordMemoryOpened(dir, session, entry)
+		}
+		return out, err
 	}
 	regex, _ := spec.Args["regex"].(string)
 	if strings.TrimSpace(regex) == "" {

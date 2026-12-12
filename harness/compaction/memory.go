@@ -215,6 +215,10 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 	if entry.WorkDir == "" && c.WorkDir != "" {
 		entry.WorkDir = c.WorkDir
 	}
+	// The epoch marker advances with the archive: a block suppressed before
+	// this compaction is eligible again after it, since the messages that
+	// carried it were folded away.
+	RecordMemoryEpoch(c.MemoryDir, sessionID, entry.Seq)
 	// Only redact a set that is actually there: redactMemoryMessages returns an
 	// empty non-nil slice, which would rewrite an absent field as an empty list.
 	if len(entry.Discarded) > 0 {
