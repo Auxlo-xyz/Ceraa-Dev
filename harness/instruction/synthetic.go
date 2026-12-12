@@ -17,6 +17,8 @@ var syntheticUserTurnPrefixes = []string{
 	"<conversation-checkpoint>",
 	"[system note]",
 	"This conversation was just compacted",
+	"[goal continuation]",
+	// The earlier wording, still present in sessions recorded before the marker.
 	"Continue working autonomously on the active goal",
 	"Stop working and report now:",
 	"Your previous response emitted a tool call as text",

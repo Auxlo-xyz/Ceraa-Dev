@@ -1375,6 +1375,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// objectives mid-flight; a goal is a long-haul task and the owner
 			// decides when it is done, not a counter.
 			continueGoal := false
+			continuationSummary := ""
 			if !r.cfg.StopWhenIdle && !forcedFinal && !budgetYielded && goalContinuations < 100 {
 				if goalStore, goalErr := goal.New(r.cfg.GoalDir); goalErr == nil {
 					// The goal is the owner's one goal; this run continues it
@@ -1397,6 +1398,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						default:
 							if _, saveErr := goalStore.Save(goal.SessionKey(r.cfg.SessionID), current); saveErr == nil {
 								continueGoal = true
+								continuationSummary = liveGoalSummary(current)
 							}
 						}
 					}
@@ -1408,7 +1410,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if continueGoal {
 				goalContinuations++
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Continue working autonomously on the active goal. Make progress, verify the result, and call update_goal with action=status when it is completed, paused, or blocked (paused or blocked only needs status and reason, not todos)."})
+				// State plus one instruction, and a marker: the turn is the harness
+				// talking, not the operator, and the transcript should say so.
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: goalContinuationPrompt(continuationSummary)})
 				step++
 				continue
 			}
@@ -3734,6 +3738,14 @@ const goalSetupLiveNudge = "<goal_reminder>\n" +
 	"If it relates to this task, call get_goal and continue it; if not, call create_goal with a one-sentence objective. " +
 	"If the task is already finished, report that instead.\n" +
 	"</goal_reminder>"
+
+// goalContinuationPrompt is the autonomous continuation turn. It opens with
+// the marker every consumer matches on (instruction.IsSyntheticUserTurn), then
+// states the goal and one instruction instead of a paragraph of imperatives.
+func goalContinuationPrompt(summary string) string {
+	return "[goal continuation] Active goal: " + summary +
+		". Continue, verify, then update_goal with status completed, paused or blocked."
+}
 
 // liveGoalSummary gives the model just enough of the existing goal to judge
 // relatedness: the objective, plus a paused or blocked goal's own reason.
