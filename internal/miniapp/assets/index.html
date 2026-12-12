@@ -1319,6 +1319,18 @@
       letter-spacing: 0.02em;
       color: var(--ink-3);
     }
+    .pv-trigger-label {
+      color: #fff;
+    }
+    .pv-trigger-meta {
+      font-family: var(--serif);
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--ink-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     /* Tactile Mechanical Switch */
     .switch {
@@ -2750,7 +2762,7 @@
 
     // The trigger. Every chooser field is this plus a call to openChoice, so a
     // control cannot be added here without also picking up the dialog.
-    function ChoiceTrigger({ value, placeholder, onClick }) {
+    function ChoiceTrigger({ value, meta, placeholder, onClick }) {
       return (
         <button
           type="button"
@@ -2759,6 +2771,7 @@
           aria-haspopup="dialog"
         >
           <span className="pv-trigger-label">{value || placeholder || "Select"}</span>
+          {meta ? <span className="pv-trigger-meta">{meta}</span> : null}
           <svg className="pv-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M6 9l6 6 6-6" />
           </svg>
@@ -4523,7 +4536,8 @@ contextLimit: p.context_limit || 0,
               <div className="provider-field">
                 <span className="provider-label">Provider</span>
                 <ChoiceTrigger
-                  value={activeProviderName}
+                  value={activeProfile ? activeProfile.name : "Not configured"}
+                  meta={activeProfile ? activeProfile.model : ""}
                   placeholder="Not configured"
                   onClick={() =>
                     openChoice({
