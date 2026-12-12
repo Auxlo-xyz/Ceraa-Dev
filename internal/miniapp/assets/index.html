@@ -4776,9 +4776,6 @@ contextLimit: p.context_limit || 0,
                         {totals.deleted ? <span style={{ opacity: 0.65 }}> · {totals.deleted} deleted</span> : null}
                       </span>
                     </div>
-                    <div className="t-body" style={{ marginTop: 4 }}>
-                      Select a session to inspect its snapshots, todos, and token ledger
-                    </div>
                   </div>
                 </div>
                 </div>
@@ -4987,7 +4984,6 @@ contextLimit: p.context_limit || 0,
                       </button>
                     ))}
                   </div>
-                  <span className="t-mono">{activeSession.title}</span>
                 </div>
 
                 <div className="hairline-list">
@@ -5194,7 +5190,6 @@ contextLimit: p.context_limit || 0,
                 {/* Selected Session Token Split (Animated when switching sessions) */}
                 <div className="sec-head">
                   <h2 className="t-sec">Session Token Split</h2>
-                  <span className="t-mono">{activeSession.title}</span>
                 </div>
 
                 <div className="card">
