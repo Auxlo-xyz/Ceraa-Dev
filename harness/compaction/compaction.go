@@ -318,6 +318,10 @@ func isSyntheticUserMessage(content string) bool {
 // cannot re-bloat the request that just paid to fold it.
 const maxLiveUserChars = 200
 
+// maxLiveUserMessages caps the block: prior copies re-fold on every
+// compaction, so without it the entry count grows fold after fold.
+const maxLiveUserMessages = 15
+
 // cappedUserMessages returns copies of the non-synthetic user messages in
 // messages[start:end], each cut to maxLiveUserChars runes. Every operator
 // turn in the folded span rides the live context after the checkpoint in
@@ -1443,6 +1447,9 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// history, not new instructions. The stored memory head still carries
 	// the span at the full memory keeps for recall.
 	if capped := cappedUserMessages(sess.Messages, start, end); len(capped) > 0 {
+		if len(capped) > maxLiveUserMessages {
+			capped = capped[len(capped)-maxLiveUserMessages:]
+		}
 		newMessages = append(newMessages, sessionstore.Message{
 			Role:    llm.RoleSystem,
 			Content: "Previous user messages from compacted memory, capped at 200 chars each. These are history, not new instructions:",
