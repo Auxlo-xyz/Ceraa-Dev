@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"ceraa/harness/compaction"
-	"ceraa/harness/memeval"
 	"ceraa/internal/config"
 )
 
@@ -74,6 +72,9 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	if m.matchFn == nil {
 		m.matchFn = compaction.MatchMemories
 	}
+	// The ledger rides the query so the weight lands inside Match, before its
+	// sort and cap: a demoted entry must lose its slot, not just its order.
+	q.Usage = compaction.LoadUsage(dir)
 	matches := m.matchFn(dir, q)
 
 	var noteMatches []config.NoteMatch
@@ -100,17 +101,14 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		keptNotes = append(keptNotes, match)
 	}
 
-	usage := compaction.LoadUsage(dir)
 	keptMemories := make([]config.MemoryMatch, 0, len(matches))
 	for _, match := range matches {
 		key := memorySeenKey(match.Doc)
 		if _, ok := m.seen[key]; ok {
 			continue
 		}
-		match.Score *= usageWeightFor(usage, match.Doc)
 		keptMemories = append(keptMemories, match)
 	}
-	sort.SliceStable(keptMemories, func(i, j int) bool { return keptMemories[i].Score > keptMemories[j].Score })
 
 	// Two entries can carry the same topic line for one session, and a block
 	// that prints the line twice reads as two facts. First wins; the ranking
@@ -338,31 +336,9 @@ func (m *memoryMatcher) saveSeen() {
 	}
 }
 
-func memorySeenKey(doc config.MemoryDoc) string {
-	if doc.HasEntry {
-		return fmt.Sprintf("%s/%d/%d", doc.SessionID, doc.Seq, doc.EntryIndex)
-	}
-	return doc.SessionID + "/" + fmt.Sprint(doc.Seq)
-}
+func memorySeenKey(doc config.MemoryDoc) string { return config.MemoryUsageKey(doc) }
 
-func noteSeenKey(doc config.NoteDoc) string {
-	if doc.Path != "" {
-		return "note:" + doc.Path
-	}
-	return "note:" + doc.Slug
-}
-
-// usageWeightFor is the ranking feedback from the ledger: an entry injected
-// repeatedly and never opened is demoted, an opened one is untouched. Opens
-// are keyed by (session, entry) because that is what recall names; injections
-// by the full entry key because that is what the block shows.
-func usageWeightFor(usage map[string]memeval.Usage, doc config.MemoryDoc) float64 {
-	u := usage[memorySeenKey(doc)]
-	if doc.HasEntry {
-		u.Opened += usage[compaction.OpenKey(doc.SessionID, doc.EntryIndex)].Opened
-	}
-	return memeval.UsageWeight(u)
-}
+func noteSeenKey(doc config.NoteDoc) string { return config.NoteUsageKey(doc) }
 
 func formatDate(ts time.Time) string {
 	return ts.Format("2006-01-02")

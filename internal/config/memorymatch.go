@@ -1,9 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"math"
 	"math/bits"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,6 +49,81 @@ type MemoryQuery struct {
 	Secondary      string
 	CurrentSession string
 	WorkDir        string
+	// Usage is the ranking feedback for this store: how often the block showed
+	// a key and how often it was then opened. The weight applies in the scoring
+	// loop, before the sort and the cap, so a repeatedly ignored entry loses
+	// its slot to a better one instead of just being reordered among the kept.
+	Usage map[string]MemoryUsage
+}
+
+// MemoryUsage is one key's history: injected into the block, opened by the
+// model, last turn touched. The runtime writes it, the ranking reads it and
+// the evaluator scores it, so one type serves all three.
+type MemoryUsage struct {
+	Injected int `json:"injected,omitempty"`
+	Opened   int `json:"opened,omitempty"`
+	Last     int `json:"last,omitempty"`
+}
+
+// MemoryUsageKey names an injected memory: the seq pins what the block showed
+// and the entry index names what recall would open.
+func MemoryUsageKey(doc MemoryDoc) string {
+	if doc.HasEntry {
+		return fmt.Sprintf("%s/%d/%d", doc.SessionID, doc.Seq, doc.EntryIndex)
+	}
+	return fmt.Sprintf("%s/%d", doc.SessionID, doc.Seq)
+}
+
+// OpenUsageKey names an opened entry independently of the seq it was shown
+// under: recall names (session, entry), so the credit follows that pair.
+func OpenUsageKey(session string, entry int) string {
+	return "open:" + session + "/" + strconv.Itoa(entry)
+}
+
+// NoteUsageKey names a note in the ledger; injection and open share it.
+func NoteUsageKey(doc NoteDoc) string {
+	if doc.Path != "" {
+		return "note:" + doc.Path
+	}
+	return "note:" + doc.Slug
+}
+
+// MemoryUsageWeight is the multiplier for a key's history: an opened key is
+// untouched, one injected repeatedly and never opened is demoted, little
+// history is unjudged. The floor is deliberate - demotion reorders, it never
+// hides a strong match.
+func MemoryUsageWeight(u MemoryUsage) float64 {
+	if u.Opened > 0 {
+		return 1
+	}
+	switch {
+	case u.Injected >= 3:
+		return 0.5
+	case u.Injected == 2:
+		return 0.75
+	}
+	return 1
+}
+
+// memoryUsageWeightFor merges an entry's injection history with the opens
+// recall recorded for it.
+func memoryUsageWeightFor(usage map[string]MemoryUsage, doc MemoryDoc) float64 {
+	if len(usage) == 0 {
+		return 1
+	}
+	u := usage[MemoryUsageKey(doc)]
+	if doc.HasEntry {
+		u.Opened += usage[OpenUsageKey(doc.SessionID, doc.EntryIndex)].Opened
+	}
+	return MemoryUsageWeight(u)
+}
+
+// noteUsageWeight reads a note's history from the shared ledger key.
+func noteUsageWeight(usage map[string]MemoryUsage, doc NoteDoc) float64 {
+	if len(usage) == 0 {
+		return 1
+	}
+	return MemoryUsageWeight(usage[NoteUsageKey(doc)])
 }
 
 // MemoryMatch is one scored memory.
@@ -288,6 +365,10 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		if !doc.At.IsZero() {
 			adjusted *= memoryRecencyWeight(now.Sub(doc.At))
 		}
+		// Usage feedback lands here, before the sort and the cap: an entry the
+		// block kept showing and nobody opened must lose its slot to a better
+		// one that never fit under the cap.
+		adjusted *= memoryUsageWeightFor(q.Usage, doc)
 		scored = append(scored, scoredMemory{docIdx: docIdx, score: adjusted})
 	}
 	if len(scored) == 0 {

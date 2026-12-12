@@ -451,6 +451,8 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		if !doc.UpdatedAt.IsZero() {
 			adjusted *= memoryRecencyWeight(now.Sub(doc.UpdatedAt))
 		}
+		// Same feedback as memories, before the sort and the cap.
+		adjusted *= noteUsageWeight(q.Usage, doc)
 		scored = append(scored, scoredNote{docIdx: docIdx, score: adjusted})
 	}
 	if len(scored) == 0 {

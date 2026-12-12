@@ -267,27 +267,16 @@ func TestMemoryBlockNamesReasonAndInlinesTopSnippet(t *testing.T) {
 	}
 }
 
-func TestMemoryBlockDemotesRepeatedlyIgnoredEntry(t *testing.T) {
+func TestMemoryBlockFeedsUsageIntoMatch(t *testing.T) {
 	dir := t.TempDir()
-	// tg-a was injected three times and never opened; tg-b is unjudged.
+	// tg-a was injected three times and never opened: the ledger must ride
+	// the query so the index can weight it before its cap.
 	compaction.SaveUsage(dir, map[string]memeval.Usage{"tg-a/3/2": {Injected: 3}})
 	m := newMemoryMatcher()
-	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
-		return []config.MemoryMatch{
-			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 3, HasEntry: true, EntryIndex: 2, Memory: "s"}, Score: 2, Topic: "ignored"},
-			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 4, HasEntry: true, EntryIndex: 1, Memory: "s"}, Score: 1.5, Topic: "kept"},
-		}
-	}
-	got := m.blockFor(dir, config.MemoryQuery{Primary: "anything"})
-	if i, j := strings.Index(got, "session:tg-b"), strings.Index(got, "session:tg-a"); i < 0 || j < 0 || i > j {
-		t.Fatalf("ignored entry was not demoted below the unjudged one: %q", got)
-	}
-	// An open lifts the demotion: the same entry is now evidence.
-	compaction.RecordMemoryOpened(dir, "tg-a", 2)
-	m2 := newMemoryMatcher()
-	m2.matchFn = m.matchFn
-	got = m2.blockFor(dir, config.MemoryQuery{Primary: "anything"})
-	if i, j := strings.Index(got, "session:tg-a"), strings.Index(got, "session:tg-b"); i < 0 || j < 0 || i > j {
-		t.Fatalf("opened entry stayed demoted: %q", got)
+	var got config.MemoryQuery
+	m.matchFn = func(d string, q config.MemoryQuery) []config.MemoryMatch { got = q; return nil }
+	m.blockFor(dir, config.MemoryQuery{Primary: "anything"})
+	if got.Usage["tg-a/3/2"].Injected != 3 {
+		t.Fatalf("usage did not reach the matcher: %v", got.Usage)
 	}
 }
