@@ -1548,6 +1548,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 				r.recordGoalNotes(sess, result)
 				r.noteFileMutation(sess, result)
+				if result.Error == "" && toolByCall[result.OpID] == "read" {
+					r.recordNoteOpen(sess, result.OpID)
+				}
 				r.notifyToolDone(sess, result)
 			case <-ctx.Done():
 				r.opMgr.CancelAll()
@@ -3515,6 +3518,49 @@ func (r *Runner) notesDir() string {
 	// this keeps a Runner built any other way on the same notes path
 	// instead of silently disabling goal notes.
 	return config.NotesDir()
+}
+
+// recordNoteOpen credits a note the model actually read. Note matching had no
+// feedback before: the read operation does not know the store directory, but
+// the runner does.
+func (r *Runner) recordNoteOpen(sess *sessionstore.Session, opID string) {
+	if r.store == nil {
+		return
+	}
+	notesDir := r.notesDir()
+	if notesDir == "" {
+		return
+	}
+	for i := range sess.Operations {
+		op := &sess.Operations[i]
+		if op.ID != opID {
+			continue
+		}
+		path, _ := op.SpecArgs["path"].(string)
+		if path == "" {
+			return
+		}
+		if !filepath.IsAbs(path) {
+			workDir, _ := op.SpecArgs["workdir"].(string)
+			path = filepath.Join(workDir, path)
+		}
+		absNotes, err := filepath.Abs(notesDir)
+		if err != nil {
+			return
+		}
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return
+		}
+		rel, err := filepath.Rel(absNotes, absPath)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return
+		}
+		// Rebuild the path the matcher sees (it joins notesDir with the file
+		// name), so the ledger key is identical on both sides.
+		compaction.RecordNoteOpened(r.store.Dir(), filepath.Join(notesDir, rel))
+		return
+	}
 }
 
 // goalCloseTurnsBeforeScripting is the run length at which the close note

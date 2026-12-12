@@ -3,22 +3,14 @@ package memeval
 import (
 	"encoding/json"
 	"fmt"
+
+	"ceraa/internal/config"
 )
 
-// Usage is what one related-memory key cost and earned: how many times it was
-// injected into a block, and how many times the model then opened it.
-//
-// The ledger is written by the runtime (injection and recall/read opens) and
-// read back by two consumers: the ranking, which demotes a key that keeps
-// matching but is never opened, and this package, which scores it. Keeping the
-// type here rather than in the storage layer is what lets both sides share one
-// definition without the evaluator depending on anything.
-type Usage struct {
-	Injected int `json:"injected,omitempty"`
-	Opened   int `json:"opened,omitempty"`
-	// Last is the matcher turn the key was last touched, for pruning only.
-	Last int `json:"last,omitempty"`
-}
+// Usage is the ledger record for one key: how many times the block injected
+// it and how many times the model then opened it. It aliases the ranking's own
+// type so an evaluation can never disagree with what the block did.
+type Usage = config.MemoryUsage
 
 // UsageLedger is the on-disk shape: one map keyed the same way the block keys
 // its entries (session/seq/entry for memories, open:session/entry for an open
@@ -40,22 +32,9 @@ func ParseUsage(data []byte) (map[string]Usage, error) {
 	return ledger.Entries, nil
 }
 
-// UsageWeight is the ranking multiplier for a key's history: a key that was
-// injected repeatedly and never opened is demoted, a key that was opened is
-// left alone, and a key with little history is unjudged. The floor is
-// deliberate - demotion reorders, it never hides a strong match.
-func UsageWeight(u Usage) float64 {
-	if u.Opened > 0 {
-		return 1
-	}
-	switch {
-	case u.Injected >= 3:
-		return 0.5
-	case u.Injected == 2:
-		return 0.75
-	}
-	return 1
-}
+// UsageWeight is the ranking multiplier for a key's history, by the same
+// formula the matcher applies.
+func UsageWeight(u Usage) float64 { return config.MemoryUsageWeight(u) }
 
 // Ignored counts the keys that were injected at least twice and never opened:
 // the block's cost with no return, the number the ranking is trying to shrink.

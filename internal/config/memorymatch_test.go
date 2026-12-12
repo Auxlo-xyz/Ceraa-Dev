@@ -287,3 +287,36 @@ func TestMemorySnippetStartsAtTopicAndCaps(t *testing.T) {
 		t.Fatalf("snippet not capped: %d runes", len(r))
 	}
 }
+
+func TestMatchAppliesUsageBeforeTheCap(t *testing.T) {
+	docs := []MemoryDoc{
+		{SessionID: "s1", Seq: 4, EntryIndex: 2, HasEntry: true, Memory: "streamleap cutover router billing"},
+		{SessionID: "s2", Seq: 1, EntryIndex: 1, HasEntry: true, Memory: "streamleap cutover router billing"},
+		{SessionID: "s3", Seq: 2, EntryIndex: 3, HasEntry: true, Memory: "streamleap cutover router billing"},
+		{SessionID: "s4", Seq: 3, EntryIndex: 4, HasEntry: true, Memory: "streamleap cutover router billing"},
+	}
+	ix := BuildMemoryIndex(docs)
+	q := MemoryQuery{Primary: "streamleap cutover router billing"}
+	base := ix.Match(q)
+	if len(base) != maxMemoryMatches || base[0].Doc.Seq != 4 {
+		t.Fatalf("without usage the newest entry leads: %+v", base)
+	}
+	// The newest entry was injected three times and never opened. Before the
+	// fix it kept its slot; now the weight applies before the cap and the
+	// fourth entry takes it.
+	q.Usage = map[string]MemoryUsage{MemoryUsageKey(docs[0]): {Injected: 3}}
+	weighted := ix.Match(q)
+	if len(weighted) != maxMemoryMatches {
+		t.Fatalf("the cap did not refill: %+v", weighted)
+	}
+	for _, m := range weighted {
+		if m.Doc.Seq == 4 {
+			t.Fatalf("ignored entry still holds a slot: %+v", weighted)
+		}
+	}
+	// An open lifts the demotion.
+	q.Usage[OpenUsageKey("s1", 2)] = MemoryUsage{Opened: 1}
+	if got := ix.Match(q); got[0].Doc.Seq != 4 {
+		t.Fatalf("opened entry stayed demoted: %+v", got)
+	}
+}
