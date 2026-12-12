@@ -22,6 +22,36 @@ type sessionAction struct {
 	Action string
 }
 
+// titleNeedsRefresh reports whether a stored title starts with an injected
+// block. Those were produced before the namer stripped the blocks, and an old
+// session keeps its title until something renames it.
+func titleNeedsRefresh(title string) bool {
+	return strings.HasPrefix(strings.TrimSpace(title), "<related-memory>")
+}
+
+// sweepInjectedTitles renames the sessions left with an injected-block title,
+// one at a time to stay gentle with the title model.
+func sweepInjectedTitles() {
+	store, err := configuredStore()
+	if err != nil {
+		return
+	}
+	ids, err := store.List()
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		sess, err := store.Load(id)
+		if err != nil || !titleNeedsRefresh(sess.Title) {
+			continue
+		}
+		if _, err := generateSessionTitle(id, false); err != nil {
+			continue
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
 func scheduleSessionTitle(sessionID string) {
 	if sessionID == "" || sessionID == "inbox" {
 		return
@@ -47,7 +77,7 @@ func generateSessionTitle(sessionID string, force bool) (string, error) {
 	if !sessionnamer.HasMeaningfulPrompt(sess) && !force {
 		return sess.DisplayTitle(), nil
 	}
-	if !force && sess.Title != "" {
+	if !force && sess.Title != "" && !titleNeedsRefresh(sess.Title) {
 		if sess.TitleSource != "fallback" || sess.TitleAttempts >= 3 {
 			return sess.Title, nil
 		}
@@ -73,7 +103,7 @@ func generateSessionTitle(sessionID string, force bool) (string, error) {
 		if len(current.Messages) == 0 {
 			return fmt.Errorf("session no longer exists")
 		}
-		if current.Title != "" && !force && (current.TitleSource != "fallback" || current.TitleAttempts >= 3) {
+		if current.Title != "" && !force && !titleNeedsRefresh(current.Title) && (current.TitleSource != "fallback" || current.TitleAttempts >= 3) {
 			return nil
 		}
 		current.Title = title
