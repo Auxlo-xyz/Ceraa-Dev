@@ -1305,6 +1305,20 @@
         opacity: 0.45;
       }
     }
+    /* Provider picker: a quiet sentence-case label above the control,
+       instead of the mono uppercase chip inline beside it. */
+    .provider-field {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .provider-label {
+      font-size: 11px;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      color: var(--ink-3);
+    }
 
     /* Tactile Mechanical Switch */
     .switch {
@@ -4506,8 +4520,8 @@ contextLimit: p.context_limit || 0,
               {/* ActiveProvider. Carries more than the dropdown it replaced: endpoint,
                   key state, context budget and cache mode, and the live entry is
                   marked rather than left to be inferred from a radio dot. */}
-              <div className="field-inline provider-field">
-                <span className="t-mono">PROVIDER</span>
+              <div className="provider-field">
+                <span className="provider-label">Provider</span>
                 <ChoiceTrigger
                   value={activeProviderName}
                   placeholder="Not configured"
