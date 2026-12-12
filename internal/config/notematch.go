@@ -27,6 +27,9 @@ type NoteMatch struct {
 	Note  NoteDoc
 	Score float64
 	Topic string
+	// Terms are the query's own terms that occur in the note, heaviest
+	// first: the reason it matched, short enough for the block line.
+	Terms []string
 }
 
 const (
@@ -473,6 +476,7 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 			Note:  doc,
 			Score: s.score,
 			Topic: topic,
+			Terms: matchTerms(doc.Slug+" "+doc.WorkDir+" "+doc.About+" "+doc.Body, primaryWeights, memoryTermsMax),
 		})
 		if len(kept) == maxNoteMatches {
 			break

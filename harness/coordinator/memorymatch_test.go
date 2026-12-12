@@ -6,17 +6,20 @@ import (
 	"time"
 
 	"ceraa/harness/compaction"
+	"ceraa/harness/memeval"
 	"ceraa/internal/config"
 )
 
-func TestMemoryBlockDedupsAndAgesBackIn(t *testing.T) {
+func TestMemoryBlockDedupsWithinCompactionEpoch(t *testing.T) {
+	dir := t.TempDir()
 	m := newMemoryMatcher()
 	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
 		return []config.MemoryMatch{
 			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 3, At: time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC), Memory: "s"}, Score: 2, Topic: "streamleap cutover"},
 		}
 	}
-	first := m.blockFor("dir", config.MemoryQuery{Primary: "what about the cutover"})
+	q := config.MemoryQuery{Primary: "what about the cutover", CurrentSession: "sess-1"}
+	first := m.blockFor(dir, q)
 	if !strings.Contains(first, "<related-memory>") || !strings.Contains(first, "1 memory match") {
 		t.Fatalf("bad block: %q", first)
 	}
@@ -29,13 +32,18 @@ func TestMemoryBlockDedupsAndAgesBackIn(t *testing.T) {
 	if sID, _, hasEntry, ok := compaction.RecallSuggestion(); !ok || sID != "tg-a" || hasEntry {
 		t.Fatalf("block with no entry did not suggest the session list: %q %v %v", sID, hasEntry, ok)
 	}
-	for i := 0; i < memoryCooldownTurns-1; i++ {
-		if got := m.blockFor("dir", config.MemoryQuery{Primary: "similar again"}); got != "" {
-			t.Fatalf("repeat surfaced within the cooldown: %q", got)
+	// Within one compaction epoch the entry never repeats, however many turns
+	// pass: a session can run for days, so a fixed cooldown would recycle it.
+	for i := 0; i < 3*memoryCooldownTurns; i++ {
+		if got := m.blockFor(dir, config.MemoryQuery{Primary: "similar again", CurrentSession: "sess-1"}); got != "" {
+			t.Fatalf("repeat surfaced within the epoch: %q", got)
 		}
 	}
-	if got := m.blockFor("dir", config.MemoryQuery{Primary: "again after the cooldown"}); got == "" {
-		t.Fatal("the memory never aged back in")
+	// A compaction folds the earlier block away, so the next epoch may name
+	// the same entry again.
+	compaction.RecordMemoryEpoch(dir, "sess-1", 9)
+	if got := m.blockFor(dir, config.MemoryQuery{Primary: "after the compaction", CurrentSession: "sess-1"}); got == "" {
+		t.Fatal("the memory never surfaced after a compaction")
 	}
 }
 
@@ -48,7 +56,7 @@ func TestMemoryBlockPluralAndCap(t *testing.T) {
 			{Doc: config.MemoryDoc{SessionID: "tg-c", Seq: 3, Memory: "three"}, Score: 1, Topic: "three"},
 		}
 	}
-	got := m.blockFor("dir", config.MemoryQuery{Primary: "anything"})
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
 	if !strings.Contains(got, "3 memories match") {
 		t.Fatalf("bad plural block: %q", got)
 	}
@@ -60,7 +68,7 @@ func TestMemoryBlockPluralAndCap(t *testing.T) {
 func TestMemoryBlockSilentWithoutMatches(t *testing.T) {
 	m := newMemoryMatcher()
 	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch { return nil }
-	if got := m.blockFor("dir", config.MemoryQuery{Primary: "anything"}); got != "" {
+	if got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"}); got != "" {
 		t.Fatalf("expected silence, got %q", got)
 	}
 }
@@ -83,7 +91,7 @@ func TestMemoryBlockIncludesEntryIndexWhenSet(t *testing.T) {
 			},
 		}
 	}
-	got := m.blockFor("dir", config.MemoryQuery{Primary: "streamleap cutover"})
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "streamleap cutover"})
 	if !strings.Contains(got, "- session:tg-a [entry 2] (2026-11-18): streamleap cutover") {
 		t.Fatalf("expected entry index in block line: %q", got)
 	}
@@ -106,14 +114,14 @@ func TestMemoryBlockIncludesNotesAndDedupes(t *testing.T) {
 			},
 		}
 	}
-	got := m.blockFor("dir", config.MemoryQuery{Primary: "wrangler deploy"})
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "wrangler deploy"})
 	if !strings.Contains(got, "1 note match. use read to see full details:") {
 		t.Fatalf("unexpected note-only header: %q", got)
 	}
 	if !strings.Contains(got, "- note /workspace/ceraa/notes/streamleap.md 2026-11-29: Run bun install inside workers/api") {
 		t.Fatalf("missing note line: %q", got)
 	}
-	if repeat := m.blockFor("dir", config.MemoryQuery{Primary: "wrangler deploy again"}); repeat != "" {
+	if repeat := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "wrangler deploy again"}); repeat != "" {
 		t.Fatalf("expected cooldown to suppress note repeat, got %q", repeat)
 	}
 }
@@ -133,7 +141,7 @@ func TestMemoryBlockCombinesSessionAndNoteMatches(t *testing.T) {
 			{Note: config.NoteDoc{Slug: "ceraa", Path: "/workspace/ceraa/notes/ceraa.md"}, Score: 3, Topic: "Use go test ./..."},
 		}
 	}
-	got := m.blockFor("dir", config.MemoryQuery{Primary: "cutover test"})
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "cutover test"})
 	if !strings.Contains(got, "3 memories match. use recall for sessions or read for notes:") {
 		t.Fatalf("unexpected combined header: %q", got)
 	}
@@ -151,7 +159,7 @@ func TestMemoryBlockDedupsIdenticalLinesAndNamesTheTopMatch(t *testing.T) {
 			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 5}, Score: 1, Topic: "second"},
 		}
 	}
-	got := m.blockFor("dir", config.MemoryQuery{Primary: "cutover"})
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "cutover"})
 	if strings.Count(got, "streamleap cutover") != 1 {
 		t.Fatalf("identical (session, topic) lines were not deduplicated: %q", got)
 	}
@@ -179,11 +187,11 @@ func TestMemoryBlockOnlyCoolsDownWhatItShows(t *testing.T) {
 	m.noteMatchFn = func(dir string, q config.MemoryQuery) []config.NoteMatch {
 		return []config.NoteMatch{{Note: config.NoteDoc{Slug: "n", Path: "n.md"}, Score: 1, Topic: "note"}}
 	}
-	first := m.blockFor("dir", config.MemoryQuery{Primary: "anything"})
+	first := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
 	if strings.Contains(first, "session:tg-c") {
 		t.Fatalf("the cap must drop the third memory: %q", first)
 	}
-	second := m.blockFor("dir", config.MemoryQuery{Primary: "anything"})
+	second := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
 	if !strings.Contains(second, "session:tg-c") {
 		t.Fatalf("a memory the cap dropped was never shown and must not cool down: %q", second)
 	}
@@ -206,17 +214,17 @@ func TestMemoryBlockCooldownSurvivesRestart(t *testing.T) {
 	}
 }
 
-// Empty turns count too: a matcher that only ever sees unrelated messages
-// still has to burn the persisted countdown down, or a restart resurrects
-// the full cooldown forever.
-func TestMemoryBlockCooldownBurnsDownOnEmptyTurnsAcrossRestart(t *testing.T) {
+// Suppression is presence within an epoch, so empty turns neither burn it
+// down nor resurrect it on restart; only a compaction resets it.
+func TestMemoryBlockSuppressionSurvivesRestartUntilCompaction(t *testing.T) {
 	dir := t.TempDir()
 	match := func(dir string, q config.MemoryQuery) []config.MemoryMatch {
 		return []config.MemoryMatch{{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 1, Memory: "s"}, Score: 2, Topic: "streamleap"}}
 	}
+	q := config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-1"}
 	first := newMemoryMatcher()
 	first.matchFn = match
-	if got := first.blockFor(dir, config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-1"}); got == "" {
+	if got := first.blockFor(dir, q); got == "" {
 		t.Fatal("expected the first block")
 	}
 	second := newMemoryMatcher()
@@ -228,7 +236,58 @@ func TestMemoryBlockCooldownBurnsDownOnEmptyTurnsAcrossRestart(t *testing.T) {
 	}
 	third := newMemoryMatcher()
 	third.matchFn = match
-	if got := third.blockFor(dir, config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-1"}); got == "" {
-		t.Fatal("the memory never aged back in after empty turns across a restart")
+	if got := third.blockFor(dir, q); got != "" {
+		t.Fatalf("suppression must survive a restart within the epoch, got %q", got)
+	}
+	compaction.RecordMemoryEpoch(dir, "sess-1", 4)
+	fourth := newMemoryMatcher()
+	fourth.matchFn = match
+	if got := fourth.blockFor(dir, q); got == "" {
+		t.Fatal("the memory never surfaced after the epoch advanced")
+	}
+}
+
+func TestMemoryBlockNamesReasonAndInlinesTopSnippet(t *testing.T) {
+	m := newMemoryMatcher()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{{
+			Doc:     config.MemoryDoc{SessionID: "tg-a", Seq: 3, HasEntry: true, EntryIndex: 2, Memory: "streamleap cutover plan: move billing first"},
+			Score:   2,
+			Topic:   "streamleap cutover plan",
+			Terms:   []string{"streamleap", "cutover"},
+			Snippet: "streamleap cutover plan: move billing first",
+		}}
+	}
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "streamleap cutover"})
+	if !strings.Contains(got, "matched: streamleap, cutover") {
+		t.Fatalf("block did not name the matching terms: %q", got)
+	}
+	if !strings.Contains(got, "\n  > streamleap cutover plan: move billing first") {
+		t.Fatalf("block did not inline the top snippet: %q", got)
+	}
+}
+
+func TestMemoryBlockDemotesRepeatedlyIgnoredEntry(t *testing.T) {
+	dir := t.TempDir()
+	// tg-a was injected three times and never opened; tg-b is unjudged.
+	compaction.SaveUsage(dir, map[string]memeval.Usage{"tg-a/3/2": {Injected: 3}})
+	m := newMemoryMatcher()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{
+			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 3, HasEntry: true, EntryIndex: 2, Memory: "s"}, Score: 2, Topic: "ignored"},
+			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 4, HasEntry: true, EntryIndex: 1, Memory: "s"}, Score: 1.5, Topic: "kept"},
+		}
+	}
+	got := m.blockFor(dir, config.MemoryQuery{Primary: "anything"})
+	if i, j := strings.Index(got, "session:tg-b"), strings.Index(got, "session:tg-a"); i < 0 || j < 0 || i > j {
+		t.Fatalf("ignored entry was not demoted below the unjudged one: %q", got)
+	}
+	// An open lifts the demotion: the same entry is now evidence.
+	compaction.RecordMemoryOpened(dir, "tg-a", 2)
+	m2 := newMemoryMatcher()
+	m2.matchFn = m.matchFn
+	got = m2.blockFor(dir, config.MemoryQuery{Primary: "anything"})
+	if i, j := strings.Index(got, "session:tg-a"), strings.Index(got, "session:tg-b"); i < 0 || j < 0 || i > j {
+		t.Fatalf("opened entry stayed demoted: %q", got)
 	}
 }
