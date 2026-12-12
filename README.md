@@ -14,14 +14,6 @@ curl -fsSL https://ceraa.auxlo.xyz/install.sh | sh
 
 Installs `ceraa` into `~/.local/bin`. Prebuilt binaries are also on the [releases page](https://gitlab.com/auxloxyz/ceraa/-/releases).
 
-## Install
-
-From a release binary (recommended):
-
-```bash
-curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
-```
-
 This picks your platform, verifies the checksums, and installs `ceraa` alongside its three companions: `ocellus` for browsing, `anomis` for the security set, and `libfaze_cdylib.so`, the storage library `ceraa` loads from its own directory at startup. Companions and the storage library ship linux/amd64 only; on other platforms the installer skips them with a note. Then:
 
 ```bash
