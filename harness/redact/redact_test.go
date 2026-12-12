@@ -231,3 +231,21 @@ func TestSecretsInTextKeepsStructure(t *testing.T) {
 		t.Fatalf("scrubbing is not idempotent over its own output: %s", got)
 	}
 }
+
+func TestPlaceholdersAreNotMasked(t *testing.T) {
+	for _, in := range []string{
+		"lgr send --secret NAME --max-minutes 5",
+		"git clone https://me:<token>@host/repo.git",
+	} {
+		if got := MaskAll(in); got != in {
+			t.Fatalf("MaskAll(%q) = %q, want it untouched", in, got)
+		}
+	}
+	// A real value in the same positions is still masked.
+	if got := MaskAll("lgr send --secret aZ9k2Lm4Qp8x"); !strings.Contains(got, "«redacted") {
+		t.Fatalf("a real flag value must stay masked: %q", got)
+	}
+	if got := MaskAll("git clone https://me:hunter2xyz@host/repo.git"); !strings.Contains(got, "«redacted") {
+		t.Fatalf("a real url password must stay masked: %q", got)
+	}
+}
