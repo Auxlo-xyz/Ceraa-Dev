@@ -2,21 +2,24 @@
 
 What a machine needs to run Ceraa, and why each number is what it is.
 
-Figures were **measured on the development host** on 2026-09-28, not estimated.
-The method is recorded at the bottom so anyone can reproduce them rather than
-take them on trust.
+Figures were **measured on the development host** on 2026-09-28 and
+**re-measured in a production deployment** (a Railway container capped at
+1 GiB) on 2026-12-12, not estimated. The method is recorded at the bottom so
+anyone can reproduce them rather than take them on trust.
 
 ---
 
 ## Short answer
 
-**A $3/month VPS is enough to run Ceraa.** 2 GB of RAM works, with roughly
-800 MB to spare. The one thing to know in advance is that Ceraa's **browser
-tool** needs Google Chrome, and Chrome alone accounts for most of the memory.
+**A $3/month VPS is enough to run Ceraa.** 1 GB of RAM runs it without the
+browser tool: the production deployment runs in a 1 GiB container and peaked
+at 0.96 GiB there. The one thing to know in advance is that Ceraa's **browser
+tool** needs Google Chrome, and Chrome alone accounts for most of the memory,
+so with the browser tool budget 2 GB.
 
 | | Minimum | Recommended |
 | --- | --- | --- |
-| RAM | 2 GB | 4 GB |
+| RAM | 1 GB | 2 GB |
 | Disk | 20 GB | 40 GB |
 | vCPU | 1 | 2 |
 | Bandwidth | 100 GB/mo | 500 GB/mo |
@@ -32,47 +35,60 @@ another ~500 MB for Chrome and ~1.5 GB transient for the build.
 
 | Component | Memory | Disk |
 | --- | --- | --- |
-| Ceraa (running) | **18 MB** RSS | 29 MB binary |
+| Ceraa (running, production, 2026-12-12) | **145 MB** RSS | 20 MB binary |
+| Ceraa (running, fresh dev host, 2026-09-28) | 18 MB RSS | 29 MB binary |
+| cloudflared companion (Mini App tunnel) | 30 MB | 40 MB |
 | Google Chrome, headless, blank page | **793 MB** across 21 processes | 435 MB |
 | Cold `go build`, peak | 651 MB | — |
 | Warm `go build`, peak | 299 MB | — |
 | Config, secrets, skills | — | ~1 MB |
-| Session history | — | 8 MB over 4 days |
+| Session history | — | 8 MB over 4 days (83 MB in production) |
 
-The headline number is the contrast: **Ceraa is 18 MB, and Chrome is 793 MB.**
-Ceraa is not the thing that needs a big server. The browser is.
+The 1 GiB production container peaked at **0.96 GiB** of its limit (page cache
+and the rest of the container included), which is why 1 GB is the floor and
+not a comfortable size.
+
+The headline number is the contrast: **Ceraa is at most 145 MB, and Chrome is
+793 MB.** Ceraa is not the thing that needs a big server. The browser is.
 
 ---
 
 ## Memory budget
 
-A realistic picture of 2 GB with the browser tool in play:
+A realistic picture with the browser tool in play:
 
 | | |
 | --- | --- |
 | OS and base packages | ~300 MB |
-| Ceraa | 18 MB |
+| Ceraa | 145 MB |
+| cloudflared (if the Mini App tunnel runs) | 30 MB |
 | Chrome headless, idle | 793 MB |
-| **Total** | **~1.1 GB of 2 GB** |
+| **Total** | **~1.3 GB of 2 GB** |
 
-This fits, and the ~800 MB of headroom absorbs a real page loading, which uses
-more than the blank page that was measured. The browser tool is `Sequential()`,
-so only one Chrome runs at a time, which is what keeps this from multiplying.
+This fits in 2 GB, and the remaining headroom absorbs a real page loading,
+which uses more than the blank page that was measured. The browser tool is
+`Sequential()`, so only one Chrome runs at a time, which is what keeps this
+from multiplying. On a 1 GB box Chrome does not fit: the browser tool is what
+forces 2 GB.
 
 **What tightens it:** leaving a browser session open while compiling, or
 running anything else on the box. The Linux OOM killer will take the largest
 process, which under those conditions may be Chrome mid-navigation rather than
 Ceraa itself.
 
-**Without the browser tool**, 2 GB is generous — Ceraa alone leaves over 1.8 GB
-idle.
+**Without the browser tool**, 1 GB is enough: Ceraa and its companion
+processes stay under 200 MB, and the production deployment runs in exactly
+that, peaking at 0.96 GiB of its 1 GiB limit.
 
 ---
 
 ## Disk
 
 Ceraa's own footprint is about 200 MB: a 29 MB binary, ~1 MB of config, and
-Chrome at 435 MB if you want the browser tool. 20 GB is comfortable.
+Chrome at 435 MB if you want the browser tool. 20 GB is comfortable. The
+production Railway volume is far smaller - 434 MB total, 154 MB used on
+2026-12-12 (66 MB config, 83 MB sessions) - and still has room, but that is
+not a size to plan a long-lived deployment around.
 
 Two things grow over time and are worth knowing about:
 
@@ -241,6 +257,12 @@ go build -o /tmp/probe .                     # warm: 299 MB peak
 
 # Binary linkage, which decides whether Alpine works
 ldd bin/ceraa
+
+# Production container (2026-12-12, Railway, capped at 1 GiB)
+cat /sys/fs/cgroup/memory.max    # 999997440  (~1 GiB)
+cat /sys/fs/cgroup/memory.peak   # 1005113344 (0.96 GiB peak)
+rg '^VmRSS' /proc/<ceraa pid>/status   # 145 MB for the daemon
+df -h /ceraa-data               # 434 MB volume, 154 MB used
 ```
 
 Measured on a 4 vCPU host. The Chrome figure is the one most likely to vary by
