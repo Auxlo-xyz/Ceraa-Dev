@@ -385,15 +385,19 @@ type Session struct {
 
 func (s *Session) DisplayTitle() string {
 	if title := strings.TrimSpace(s.Title); title != "" {
-		return truncateTitle(title)
+		if cleaned := strings.TrimSpace(textutil.StripInjectedBlocks(title)); cleaned != "" {
+			return truncateTitle(cleaned)
+		}
 	}
 	for _, message := range s.Messages {
 		if message.Role != llm.RoleUser {
 			continue
 		}
-		if text := strings.TrimSpace(redact.SecretsInText(message.Content)); text != "" {
-			return truncateTitle(text)
+		text := strings.TrimSpace(textutil.StripInjectedBlocks(redact.SecretsInText(message.Content)))
+		if text == "" || strings.HasPrefix(text, "[goal continuation]") {
+			continue
 		}
+		return truncateTitle(text)
 	}
 	return "Untitled session"
 }

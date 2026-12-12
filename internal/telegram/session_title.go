@@ -96,6 +96,10 @@ func generateSessionTitle(sessionID string, force bool) (string, error) {
 			return "", generateErr
 		}
 	}
+	if titleNeedsRefresh(title) {
+		title = sessionnamer.Fallback(sess)
+		source = "fallback"
+	}
 	if title == "" {
 		return "", fmt.Errorf("session has no usable title")
 	}
