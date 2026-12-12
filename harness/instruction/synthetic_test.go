@@ -9,6 +9,7 @@ func TestIsSyntheticUserTurn(t *testing.T) {
 	synthetic := []string{
 		"<conversation-checkpoint>\n<memory>fold</memory>\n</conversation-checkpoint>",
 		"[system note] compaction happened",
+		"[goal continuation] Active goal: ship 1.4.7. Continue, verify, then update_goal with status completed, paused or blocked.",
 		"Continue working autonomously on the active goal. Make progress",
 		"Stop working and report now: the window is closing",
 		"Your previous response emitted a tool call as text",
