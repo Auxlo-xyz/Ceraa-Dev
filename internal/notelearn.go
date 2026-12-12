@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/harness/compaction"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
@@ -252,8 +253,10 @@ func condenseDiscardedForNotes(msgs []sessionstore.Message, maxBytes int) string
 		}
 		switch msg.Role {
 		case llm.RoleUser:
-			text := strings.TrimSpace(msg.Content)
-			if text == "" || strings.HasPrefix(text, "[system note]") || strings.HasPrefix(text, "<related-memory>") {
+			// The recall block is stripped, not used to skip the message: the
+			// user's actual words follow it and are what a note should learn.
+			text := strings.TrimSpace(compaction.StripRelatedMemory(msg.Content))
+			if text == "" || strings.HasPrefix(text, "[system note]") {
 				continue
 			}
 			if len(text) > 220 {

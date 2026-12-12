@@ -188,6 +188,27 @@ var memoryBoilerplatePrefixes = []string{
 	"reply with the memory and nothing else",
 }
 
+// StripRelatedMemory removes the <related-memory> blocks the harness injects
+// into user turns. They are the harness quoting itself, not conversation: a
+// memory that keeps them matches them again on the next query, so the same
+// block is recalled, folded, and recalled forever. An unclosed block is cut
+// to the end of the text, since everything after it came from the injection.
+func StripRelatedMemory(text string) string {
+	const open, close = "<related-memory>", "</related-memory>"
+	for {
+		start := strings.Index(text, open)
+		if start < 0 {
+			return text
+		}
+		rest := text[start+len(open):]
+		end := strings.Index(rest, close)
+		if end < 0 {
+			return strings.TrimSpace(text[:start])
+		}
+		text = text[:start] + " " + rest[end+len(close):]
+	}
+}
+
 // stripMemoryBoilerplate drops those prompt lines from a stored memory.
 func stripMemoryBoilerplate(memory string) string {
 	if memory == "" {

@@ -112,3 +112,36 @@ func TestMatchMemoriesUsesMemidxIncrementalAndBackfills(t *testing.T) {
 		t.Fatalf("expected unchanged ses-b to remain matched after incremental rebuild: %+v", matchesB)
 	}
 }
+
+func TestStripRelatedMemory(t *testing.T) {
+	block := "<related-memory>\n1 memory match. use recall for sessions or read for notes:\n- session:tg-1 [entry 23] (2026-12-03): batch_edit_file hardening\n</related-memory>\n\n"
+	cases := []struct{ in, want string }{
+		{block + "fix the parser", " fix the parser"},
+		{"before " + block + "after", "before   after"},
+		{strings.Replace(block, "</related-memory>", "", 1) + "rest", ""},
+		{"no block here", "no block here"},
+	}
+	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	for _, c := range cases {
+		if got := norm(StripRelatedMemory(c.in)); got != norm(c.want) {
+			t.Fatalf("StripRelatedMemory(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestStoredMemoryDropsInjectedRecall(t *testing.T) {
+	useFazeDocs(t)
+	c, dir, id := memoryCompactor(t)
+	block := "<related-memory>\n- note /notes/a.md 2026-12-04: uniqmarker topic\n</related-memory>"
+	c.storeMemory(id, MemoryEntry{Seq: 7, At: time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC), Memory: block + "\nPlanned the og3.6 streamleap cutover and the bot rebuild order.", Discarded: []sessionstore.Message{{Role: "user", Content: block + "\nwhat did we decide"}}})
+	if matches := MatchMemories(dir, config.MemoryQuery{Primary: "uniqmarker"}); len(matches) != 0 {
+		t.Fatalf("an injected recall block must not be matchable memory: %+v", matches)
+	}
+	idx := toMemoryIndexEntry(MemoryEntry{Memory: block + "\nkeep me", Discarded: []sessionstore.Message{{Role: "user", Content: block + "\nkeep this too"}}})
+	if strings.Contains(idx.Memory, "related-memory") || strings.Contains(idx.Discarded, "related-memory") {
+		t.Fatalf("index entry still carries the injected block: %+v", idx)
+	}
+	if !strings.Contains(idx.Memory, "keep me") || !strings.Contains(idx.Discarded, "keep this too") {
+		t.Fatalf("stripping must keep the real text: %+v", idx)
+	}
+}
