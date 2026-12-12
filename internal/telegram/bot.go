@@ -67,10 +67,11 @@ type update struct {
 			FirstName string `json:"first_name"`
 			Username  string `json:"username"`
 		} `json:"from"`
-		MessageID int    `json:"message_id"`
-		Text      string `json:"text"`
-		Caption   string `json:"caption"`
-		Photo     []struct {
+		MessageID    int    `json:"message_id"`
+		MediaGroupID string `json:"media_group_id"`
+		Text         string `json:"text"`
+		Caption      string `json:"caption"`
+		Photo        []struct {
 			FileID string `json:"file_id"`
 		} `json:"photo"`
 		Document *struct {
@@ -121,6 +122,80 @@ type update struct {
 			Emoji string `json:"emoji"`
 		} `json:"new_reaction"`
 	} `json:"message_reaction"`
+}
+
+// photoAlbum collects one Telegram album (media_group_id): albums arrive as
+// one update per photo, and each used to become its own turn. The timer armed
+// on the first item is what flushes the last album of a batch, since nothing
+// else follows it.
+type photoAlbum struct {
+	chatID   int64
+	caption  string
+	updateID int
+	fileIDs  []string
+}
+
+const (
+	maxAlbumPhotos   = 10
+	albumFlushWindow = 900 * time.Millisecond
+)
+
+var (
+	albumMu     sync.Mutex
+	albumGroups = map[string]*photoAlbum{}
+)
+
+// queueAlbumPhoto adds one photo of an album, arming the flush on its first.
+func queueAlbumPhoto(token, groupID string, chatID int64, updateID int, fileID, caption string) {
+	albumMu.Lock()
+	ab, ok := albumGroups[groupID]
+	if !ok {
+		ab = &photoAlbum{chatID: chatID}
+		albumGroups[groupID] = ab
+		go func() {
+			time.Sleep(albumFlushWindow)
+			albumMu.Lock()
+			delete(albumGroups, groupID)
+			albumMu.Unlock()
+			flushAlbum(token, ab)
+		}()
+	}
+	if len(ab.fileIDs) < maxAlbumPhotos {
+		ab.fileIDs = append(ab.fileIDs, fileID)
+	}
+	ab.updateID = updateID
+	if c := strings.TrimSpace(caption); c != "" && ab.caption == "" {
+		ab.caption = c
+	}
+	albumMu.Unlock()
+}
+
+// flushAlbum downloads every photo of the album and submits one prompt.
+func flushAlbum(token string, ab *photoAlbum) {
+	if len(ab.fileIDs) == 0 {
+		return
+	}
+	noticeID := downloadNoticeStart(token, ab.chatID)
+	paths := make([]string, 0, len(ab.fileIDs))
+	for _, fileID := range ab.fileIDs {
+		path, err := downloadTelegramFile(token, fileID, 0, "")
+		if err != nil {
+			logger.Warn("telegram: album photo download failed: " + err.Error())
+			continue
+		}
+		defaultState.noteUpload(ab.chatID, "photo", path, "")
+		paths = append(paths, path)
+	}
+	if len(paths) == 0 {
+		downloadNoticeDone(token, ab.chatID, noticeID, false)
+		return
+	}
+	downloadNoticeDone(token, ab.chatID, noticeID, true)
+	caption := ab.caption
+	if caption == "" {
+		caption = "Describe what you see in these images."
+	}
+	enqueuePrompt(token, ab.chatID, caption, ab.updateID)
 }
 
 var telegramAPIBase = "https://api.telegram.org/bot"
@@ -1304,6 +1379,13 @@ func Run() error {
 			// media handlers -> map to soraacode app/services/file-browser-service + document-extractor + stt-service
 			if len(u.Message.Photo) > 0 {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
+				// An album arrives as one update per photo sharing a
+				// media_group_id. Collect them and hand the run one turn with
+				// every image, instead of one run per photo.
+				if gid := u.Message.MediaGroupID; gid != "" {
+					queueAlbumPhoto(token, gid, u.Message.Chat.ID, u.UpdateID, u.Message.Photo[len(u.Message.Photo)-1].FileID, u.Message.Caption)
+					continue
+				}
 				// Download largest photo via getFile -> attach to harness
 				fileID := u.Message.Photo[len(u.Message.Photo)-1].FileID
 				noticeID := downloadNoticeStart(token, u.Message.Chat.ID)
