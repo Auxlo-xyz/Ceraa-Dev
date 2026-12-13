@@ -626,6 +626,7 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 	modelConfig := llm.FromProvider(providerConfig.URL, providerConfig.APIKey, providerConfig.Model)
 	modelConfig.PromptCacheMode = providerConfig.PromptCacheMode
 	modelConfig.PromptCacheTTL = providerConfig.PromptCacheTTL
+	modelConfig.ServiceTier = providerConfig.ServiceTier
 	modelConfig.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(providerConfig.Model, providerConfig.URL)
 	evaluationStore, err := evaluation.New(cfg.EvaluationFile)
 	if err != nil {

@@ -68,6 +68,7 @@ func sweepIdleSessions(now time.Time) {
 	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	modelConfig.PromptCacheMode = provider.PromptCacheMode
 	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
+	modelConfig.ServiceTier = provider.ServiceTier
 	ttl := llm.PromptCacheTTLFor(modelConfig)
 	for chatID, sessionID := range defaultState.activeSessionIDs() {
 		if _, running := activeRuns.Load(chatID); running {
