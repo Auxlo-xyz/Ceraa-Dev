@@ -81,6 +81,7 @@ type LLMProvider struct {
 	MaxOutputTokens    int    `json:"max_output_tokens,omitempty"`
 	PromptCacheMode    string `json:"prompt_cache_mode,omitempty"`
 	PromptCacheTTL     string `json:"prompt_cache_ttl,omitempty"`
+	ServiceTier        string `json:"service_tier,omitempty"`
 	Subscription       string `json:"subscription,omitempty"`
 	HermesProvider     string `json:"hermes_provider,omitempty"`
 }
@@ -100,6 +101,7 @@ type ProviderProfile struct {
 	MaxOutputTokens    int      `json:"max_output_tokens,omitempty"`
 	PromptCacheMode    string   `json:"prompt_cache_mode,omitempty"`
 	PromptCacheTTL     string   `json:"prompt_cache_ttl,omitempty"`
+	ServiceTier        string   `json:"service_tier,omitempty"`
 	Subscription       string   `json:"subscription,omitempty"`
 	HermesProvider     string   `json:"hermes_provider,omitempty"`
 }
@@ -298,6 +300,9 @@ func mergeProfile(base LLMProvider, profile ProviderProfile) LLMProvider {
 	if profile.PromptCacheTTL != "" {
 		base.PromptCacheTTL = profile.PromptCacheTTL
 	}
+	if profile.ServiceTier != "" {
+		base.ServiceTier = profile.ServiceTier
+	}
 	if profile.Subscription != "" {
 		base.Subscription = profile.Subscription
 	}
@@ -326,6 +331,7 @@ func standaloneProfile(profile ProviderProfile) LLMProvider {
 		MaxOutputTokens:    profile.MaxOutputTokens,
 		PromptCacheMode:    profile.PromptCacheMode,
 		PromptCacheTTL:     profile.PromptCacheTTL,
+		ServiceTier:        profile.ServiceTier,
 		Subscription:       profile.Subscription,
 		HermesProvider:     profile.HermesProvider,
 	}
@@ -475,7 +481,7 @@ func (c *Config) ProviderProfile(id string) (ProviderProfile, bool) {
 		return profile, true
 	}
 	if id == "default" {
-		return ProviderProfile{URL: c.LLM.URL, APIKey: Secret(c.LLM.APIKey), Model: c.LLM.Model, ContextLimit: c.LLM.ContextLimit, MaxOutputTokens: c.LLM.MaxOutputTokens, PromptCacheMode: c.LLM.PromptCacheMode, PromptCacheTTL: c.LLM.PromptCacheTTL, Subscription: c.LLM.Subscription, HermesProvider: c.LLM.HermesProvider}, true
+		return ProviderProfile{URL: c.LLM.URL, APIKey: Secret(c.LLM.APIKey), Model: c.LLM.Model, ContextLimit: c.LLM.ContextLimit, MaxOutputTokens: c.LLM.MaxOutputTokens, PromptCacheMode: c.LLM.PromptCacheMode, PromptCacheTTL: c.LLM.PromptCacheTTL, ServiceTier: c.LLM.ServiceTier, Subscription: c.LLM.Subscription, HermesProvider: c.LLM.HermesProvider}, true
 	}
 	return ProviderProfile{}, false
 }
@@ -557,6 +563,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := env("PROMPT_CACHE_TTL"); v != "" {
 		cfg.LLM.PromptCacheTTL = v
+	}
+	if v := env("SERVICE_TIER"); v != "" {
+		cfg.LLM.ServiceTier = v
 	}
 	if v := env("SUBSCRIPTION"); v != "" {
 		cfg.LLM.Subscription = v
