@@ -3,7 +3,10 @@ package llm
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+
+	"ceraa/internal/logger"
 )
 
 // Explicit prompt-cache breakpoints.
@@ -54,31 +57,46 @@ const (
 	CacheTTL5m CacheTTL = "5m"
 	// CacheTTL1h costs 2x base input on write against 1.25x for 5m.
 	CacheTTL1h CacheTTL = "1h"
+	// CacheTTL30m is OpenAI's default retention when asked explicitly.
+	CacheTTL30m CacheTTL = "30m"
+	// CacheTTL12h is OpenAI's extended retention window.
+	CacheTTL12h CacheTTL = "12h"
+	// CacheTTL24h is the retention older OpenAI models accept.
+	CacheTTL24h CacheTTL = "24h"
 )
+
+// allCacheTTLs is the whole vocabulary, in the order a message names it.
+var allCacheTTLs = []CacheTTL{CacheTTL5m, CacheTTL1h, CacheTTL30m, CacheTTL12h, CacheTTL24h}
 
 // ParseCacheTTL validates a configured TTL.
 //
-// Only the two values providers actually document are accepted. An unrecognised
+// Only the values providers actually document are accepted. An unrecognised
 // value is an error rather than a silent passthrough, because a typo forwarded to
 // the API is either rejected outright or, worse, accepted as something other than
 // what was intended.
 func ParseCacheTTL(raw string) (CacheTTL, error) {
-	switch CacheTTL(strings.ToLower(strings.TrimSpace(raw))) {
-	case "":
+	if strings.TrimSpace(raw) == "" {
 		return CacheTTL5m, nil
-	case CacheTTL5m:
-		return CacheTTL5m, nil
-	case CacheTTL1h:
-		return CacheTTL1h, nil
-	default:
-		return "", fmt.Errorf("unsupported prompt cache ttl %q: use %q or %q", raw, CacheTTL5m, CacheTTL1h)
 	}
+	for _, ttl := range allCacheTTLs {
+		if strings.EqualFold(strings.TrimSpace(raw), string(ttl)) {
+			return ttl, nil
+		}
+	}
+	return "", fmt.Errorf("unsupported prompt cache ttl %q: use one of 5m, 1h, 30m, 12h, 24h", raw)
 }
 
 // Duration returns the wall-clock lifetime a TTL represents.
 func (t CacheTTL) Duration() time.Duration {
-	if t == CacheTTL1h {
+	switch t {
+	case CacheTTL1h:
 		return time.Hour
+	case CacheTTL30m:
+		return 30 * time.Minute
+	case CacheTTL12h:
+		return 12 * time.Hour
+	case CacheTTL24h:
+		return 24 * time.Hour
 	}
 	return 5 * time.Minute
 }
@@ -96,12 +114,20 @@ func (t CacheTTL) Duration() time.Duration {
 // written into cache_control. A profile that wants the cheaper 5m write sets
 // prompt_cache_ttl: "5m".
 func resolvedCacheTTL(cfg ProviderConfig) CacheTTL {
-	if strings.TrimSpace(cfg.PromptCacheTTL) != "" {
-		if ttl, err := ParseCacheTTL(cfg.PromptCacheTTL); err == nil {
-			return ttl
-		}
+	raw := strings.TrimSpace(cfg.PromptCacheTTL)
+	if raw == "" {
+		return CacheTTL1h
 	}
-	return CacheTTL1h
+	ttl, err := ParseCacheTTL(raw)
+	if err != nil {
+		warnCacheValueOnce(raw, cacheTTLsFor(cfg))
+		return CacheTTL1h
+	}
+	if supported := cacheTTLsFor(cfg); len(supported) > 0 && !containsCacheTTL(supported, ttl) {
+		warnCacheValueOnce(raw, supported)
+		return CacheTTL1h
+	}
+	return ttl
 }
 
 // PromptCacheTTLFor is how long a cached prefix is expected to survive for a
@@ -282,4 +308,109 @@ func clamp(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// cacheTTLsFor is the capability table: the cache lifetimes an endpoint class
+// actually honours. A configured value is checked against it, and a warning
+// names it. An empty list means the endpoint caches implicitly and no TTL
+// reaches the wire - the value only times the keepalive.
+func cacheTTLsFor(cfg ProviderConfig) []CacheTTL {
+	base := strings.ToLower(cfg.BaseURL)
+	switch {
+	case cfg.AnthropicNative || strings.Contains(base, "anthropic.com"):
+		return []CacheTTL{CacheTTL5m, CacheTTL1h}
+	case isOpenRouterEndpoint(base):
+		// OpenRouter forwards Anthropic's markers for its Anthropic
+		// listings; every other listing caches implicitly.
+		if modelSupportsExplicitBreakpoints(cfg.Model) {
+			return []CacheTTL{CacheTTL5m, CacheTTL1h}
+		}
+		return nil
+	case isOpenAIEndpoint(base):
+		return []CacheTTL{CacheTTL30m, CacheTTL12h, CacheTTL24h}
+	}
+	return nil
+}
+
+func containsCacheTTL(list []CacheTTL, want CacheTTL) bool {
+	for _, ttl := range list {
+		if ttl == want {
+			return true
+		}
+	}
+	return false
+}
+
+// warned remembers what was already reported, so one misconfiguration lands
+// once per process rather than once per turn.
+var warned sync.Map
+
+// warnOnce reports a value that is wrong on every turn, once.
+func warnOnce(key, message string) {
+	if _, loaded := warned.LoadOrStore(key, true); loaded {
+		return
+	}
+	logger.Get().Warn(message)
+}
+
+// warnCacheValueOnce reports a cache lifetime the endpoint does not honour.
+func warnCacheValueOnce(raw string, supported []CacheTTL) {
+	message := fmt.Sprintf("prompt cache ttl %q is not honoured by this provider; using the default", raw)
+	if len(supported) > 0 {
+		names := make([]string, len(supported))
+		for i, ttl := range supported {
+			names[i] = string(ttl)
+		}
+		message += ". Supported here: " + strings.Join(names, ", ")
+	}
+	warnOnce("prompt_cache_ttl="+raw, message)
+}
+
+// warnServiceTierOnce reports a service tier that is not one of ours.
+func warnServiceTierOnce(tier string) {
+	warnOnce("service_tier="+tier, fmt.Sprintf("service tier %q is not one of flex, priority; not sent", tier))
+}
+
+// openAICacheFields writes the OpenAI-family cache controls a configured TTL
+// asks for: the extended-window field for 30m and 12h, the retention field for
+// 24h. An unset or unsupported value writes nothing: the provider default is
+// already the best it will do, and an unknown field there is a 400.
+func openAICacheFields(body map[string]any, cfg ProviderConfig) {
+	if strings.TrimSpace(cfg.PromptCacheTTL) == "" {
+		return
+	}
+	switch ttl := resolvedCacheTTL(cfg); ttl {
+	case CacheTTL30m, CacheTTL12h:
+		body["prompt_cache_options"] = map[string]any{"ttl": string(ttl)}
+	case CacheTTL24h:
+		body["prompt_cache_retention"] = string(CacheTTL24h)
+	}
+}
+
+// serviceTiers are the values the OpenAI API documents for service_tier that
+// mean something here.
+var serviceTiers = []string{"flex", "priority"}
+
+// addServiceTierField writes the configured service tier where the endpoint
+// accepts one. OpenAI's API is the only one here with this vocabulary;
+// Anthropic's service_tier takes different values and is not sent one.
+func addServiceTierField(body map[string]any, cfg ProviderConfig) {
+	tier := strings.ToLower(strings.TrimSpace(cfg.ServiceTier))
+	if tier == "" {
+		return
+	}
+	valid := false
+	for _, want := range serviceTiers {
+		if tier == want {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		warnServiceTierOnce(tier)
+		return
+	}
+	if isOpenAIEndpoint(cfg.BaseURL) {
+		body["service_tier"] = tier
+	}
 }

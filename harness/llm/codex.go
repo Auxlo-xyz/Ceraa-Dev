@@ -441,6 +441,10 @@ func (c *StreamingClient) streamResponses(ctx context.Context, req StreamRequest
 		cacheKey = clampPromptCacheKey(req.PromptCacheKey)
 		body["prompt_cache_key"] = cacheKey
 	}
+	// The Responses API is OpenAI's surface whatever host serves it, so the
+	// configured cache window and service tier go here too.
+	openAICacheFields(body, c.cfg)
+	addServiceTierField(body, c.cfg)
 
 	encoded, err := json.Marshal(body)
 	if err != nil {
