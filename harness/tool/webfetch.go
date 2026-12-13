@@ -284,6 +284,121 @@ func fetchJSONBlock(ctx context.Context, client *http.Client, apiURL, header str
 // threads, the Algolia API for Hacker News items, the iTunes lookup API for
 // App Store apps. "" when the URL matches none or every fetch fails. Best
 // effort by design: the page fetch itself still stands on its own.
+// youtubeVideoPattern matches a YouTube watch, shorts, live or youtu.be link
+// and captures the video id.
+var youtubeVideoPattern = regexp.MustCompile(`(?i)^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{6,})`)
+
+// fetchYouTubeTranscript reads a video's captions through the player API. The
+// watch page no longer carries captionTracks for anonymous fetches (bot checks),
+// so the Innertube player endpoint is called directly with the ANDROID client,
+// which answers without a challenge. The caption baseUrl is pre-signed; asking
+// it for json3 gives timed segments that are joined into plain text. A
+// PO-token-protected track answers 200 with an empty body, which is reported
+// rather than passed off as a transcript.
+func fetchYouTubeTranscript(ctx context.Context, client *http.Client, videoID string) string {
+	body, err := json.Marshal(map[string]any{
+		"context": map[string]any{"client": map[string]any{
+			"clientName":    "ANDROID",
+			"clientVersion": "20.10.38",
+		}},
+		"videoId": videoID,
+	})
+	if err != nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", bytes.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 31) gzip")
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytesFetch))
+	if err != nil || resp.StatusCode >= 400 {
+		return ""
+	}
+	var player struct {
+		VideoDetails struct {
+			Title  string `json:"title"`
+			Author string `json:"author"`
+		} `json:"videoDetails"`
+		Captions struct {
+			Tracklist struct {
+				Tracks []struct {
+					BaseURL      string `json:"baseUrl"`
+					LanguageCode string `json:"languageCode"`
+					Kind         string `json:"kind"`
+				} `json:"captionTracks"`
+			} `json:"playerCaptionsTracklistRenderer"`
+		} `json:"captions"`
+	}
+	if err := json.Unmarshal(raw, &player); err != nil {
+		return ""
+	}
+	tracks := player.Captions.Tracklist.Tracks
+	if len(tracks) == 0 {
+		return ""
+	}
+	pick := tracks[0]
+	for _, t := range tracks {
+		if t.LanguageCode == "en" && t.Kind != "asr" {
+			pick = t
+			break
+		}
+		if pick.Kind == "asr" && t.LanguageCode == "en" {
+			pick = t
+		}
+	}
+	sep := "?"
+	if strings.Contains(pick.BaseURL, "?") {
+		sep = "&"
+	}
+	capReq, err := http.NewRequestWithContext(ctx, "GET", pick.BaseURL+sep+"fmt=json3", nil)
+	if err != nil {
+		return ""
+	}
+	capReq.Header.Set("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 31) gzip")
+	capResp, err := client.Do(capReq)
+	if err != nil {
+		return ""
+	}
+	defer capResp.Body.Close()
+	caps, _ := io.ReadAll(io.LimitReader(capResp.Body, maxResponseBytesFetch))
+	var payload struct {
+		Events []struct {
+			Segs []struct {
+				UTF8 string `json:"utf8"`
+			} `json:"segs"`
+		} `json:"events"`
+	}
+	_ = json.Unmarshal(caps, &payload)
+	var text strings.Builder
+	for _, e := range payload.Events {
+		for _, s := range e.Segs {
+			text.WriteString(s.UTF8)
+		}
+		text.WriteString(" ")
+	}
+	transcript := strings.Join(strings.Fields(text.String()), " ")
+	head := fmt.Sprintf("YouTube transcript for %q", player.VideoDetails.Title)
+	if player.VideoDetails.Author != "" {
+		head += " by " + player.VideoDetails.Author
+	}
+	head += fmt.Sprintf(" (video %s, language %s", videoID, pick.LanguageCode)
+	if pick.Kind == "asr" {
+		head += ", auto-generated"
+	}
+	head += "):\n\n"
+	if transcript == "" {
+		return head + "the caption track returned no text: it is likely PO-token protected or rate limited. Try again later."
+	}
+	return head + transcript
+}
+
 func fetchAuxiliary(ctx context.Context, client *http.Client, pageURL string) string {
 	if fx := fetchFxTwitter(ctx, client, pageURL); fx != "" {
 		return fx
@@ -404,6 +519,14 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 	client := &http.Client{
 		Timeout:   time.Duration(timeout) * time.Second,
 		Transport: netguard.Transport(),
+	}
+
+	// A YouTube link goes through the player API: the watch page is a JS shell
+	// and its captions are not in the HTML for anonymous fetches.
+	if m := youtubeVideoPattern.FindStringSubmatch(url); m != nil {
+		if out := fetchYouTubeTranscript(ctx, client, m[1]); out != "" {
+			return out, nil
+		}
 	}
 
 	// First attempt: browser user agent
