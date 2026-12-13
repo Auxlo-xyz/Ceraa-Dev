@@ -381,6 +381,7 @@ func childModelConfig(provider config.LLMProvider) llm.ProviderConfig {
 	model := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	model.PromptCacheMode = provider.PromptCacheMode
 	model.PromptCacheTTL = provider.PromptCacheTTL
+	model.ServiceTier = provider.ServiceTier
 	return model
 }
 

@@ -69,6 +69,7 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	pcfg := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	pcfg.PromptCacheMode = provider.PromptCacheMode
 	pcfg.PromptCacheTTL = provider.PromptCacheTTL
+	pcfg.ServiceTier = provider.ServiceTier
 	pcfg.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(provider.Model, provider.URL)
 	compactor := compaction.New(pcfg)
 	compactor.ContextLimit = provider.ContextLimit
@@ -81,6 +82,7 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	modelConfig.PromptCacheMode = provider.PromptCacheMode
 	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
+	modelConfig.ServiceTier = provider.ServiceTier
 	modelConfig.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(provider.Model, provider.URL)
 	resolver := providerresolve.NewResolver(agentRunID)
 	resolveModel := func(ctx context.Context) (llm.ProviderConfig, error) {

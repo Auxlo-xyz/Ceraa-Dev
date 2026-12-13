@@ -161,6 +161,7 @@ func (s *Session) build() error {
 	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	modelConfig.PromptCacheMode = provider.PromptCacheMode
 	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
+	modelConfig.ServiceTier = provider.ServiceTier
 	modelConfig.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(provider.Model, provider.URL)
 
 	compactor := compaction.New(modelConfig)

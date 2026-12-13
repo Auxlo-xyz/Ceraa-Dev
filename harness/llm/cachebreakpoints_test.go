@@ -179,8 +179,11 @@ func TestParseCacheTTLRejectsUnknownValues(t *testing.T) {
 	if _, err := ParseCacheTTL("1 hour"); err == nil {
 		t.Error("an unparseable TTL was accepted")
 	}
-	if _, err := ParseCacheTTL("24h"); err == nil {
+	if _, err := ParseCacheTTL("2h"); err == nil {
 		t.Error("an unsupported TTL was accepted")
+	}
+	if _, err := ParseCacheTTL("24h"); err != nil {
+		t.Error("the 24h retention window was rejected")
 	}
 	if got, err := ParseCacheTTL("1H"); err != nil || got != CacheTTL1h {
 		t.Errorf("ParseCacheTTL(1H) = %q, %v; want 1h, nil", got, err)

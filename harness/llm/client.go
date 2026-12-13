@@ -92,6 +92,7 @@ type ProviderConfig struct {
 	ToolChoice      string
 	PromptCacheMode string
 	PromptCacheTTL  string
+	ServiceTier     string
 	Compatibility   *Compatibility
 	// OnRetry fires before each retry wait with the error, the attempt number and
 	// the delay chosen. A gateway backoff can run to about a minute, and a silent
@@ -1002,9 +1003,12 @@ func isOpenRouterEndpoint(baseURL string) bool {
 	return strings.Contains(strings.ToLower(baseURL), "openrouter.ai")
 }
 
+func isOpenAIEndpoint(baseURL string) bool {
+	return strings.Contains(strings.ToLower(baseURL), "openai.com")
+}
+
 func isPromptCacheKeyEndpoint(baseURL string) bool {
-	base := strings.ToLower(baseURL)
-	return strings.Contains(base, "openai.com") || isOpenRouterEndpoint(base)
+	return isOpenAIEndpoint(baseURL) || isOpenRouterEndpoint(baseURL)
 }
 
 // promptCacheKeyMaxLen is the longest prompt cache key OpenAI accepts. A longer
@@ -1061,6 +1065,9 @@ func addPromptCacheFields(body map[string]any, cfg ProviderConfig, req StreamReq
 	key := clampPromptCacheKey(req.PromptCacheKey)
 	if isPromptCacheKeyEndpoint(cfg.BaseURL) || mode == "explicit" {
 		body["prompt_cache_key"] = key
+	}
+	if isOpenAIEndpoint(cfg.BaseURL) {
+		openAICacheFields(body, cfg)
 	}
 	if !isOpenRouterEndpoint(cfg.BaseURL) {
 		return ""
@@ -1292,6 +1299,7 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		EnsureOpenCodeTraffic(body)
 	}
 	sessionID := addPromptCacheFields(body, c.cfg, req)
+	addServiceTierField(body, c.cfg)
 	// After the messages are in the body, so the breakpoints can land on them.
 	if msgs, ok := body["messages"].([]map[string]any); ok {
 		applyCacheBreakpoints(msgs, c.cfg, req.SystemCacheSeam, req.EphemeralTailCount)

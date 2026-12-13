@@ -559,6 +559,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	modelConfig := llm.FromProvider(providerConfig.URL, providerConfig.APIKey, providerConfig.Model)
 	modelConfig.PromptCacheMode = providerConfig.PromptCacheMode
 	modelConfig.PromptCacheTTL = providerConfig.PromptCacheTTL
+	modelConfig.ServiceTier = providerConfig.ServiceTier
 	modelConfig.GeminiThoughtSignatures = telegramProviderUsesGeminiThoughtSignatures(providerID, providerConfig)
 	compactor := newCompactor(cfg, providerID, sessionID)
 	resolveModel := providerModelResolver(providerConfig, sessionID)
@@ -889,6 +890,7 @@ func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvi
 	}
 	if profile.PromptCacheTTL != "" {
 		result.PromptCacheTTL = profile.PromptCacheTTL
+		result.ServiceTier = profile.ServiceTier
 	}
 	if profile.Subscription != "" {
 		result.Subscription = profile.Subscription
@@ -923,6 +925,7 @@ func newCompactor(cfg *config.Config, providerID, sessionID string) *compaction.
 	pcfg := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	pcfg.PromptCacheMode = provider.PromptCacheMode
 	pcfg.PromptCacheTTL = provider.PromptCacheTTL
+	pcfg.ServiceTier = provider.ServiceTier
 	pcfg.GeminiThoughtSignatures = llm.UsesGeminiThoughtSignatures(provider.Model, provider.URL)
 	compactor := compaction.New(pcfg)
 	// One line per fold. The compactor used to log nothing at all, so a fold that
