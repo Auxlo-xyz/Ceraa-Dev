@@ -5200,29 +5200,25 @@ contextLimit: p.context_limit || 0,
                     <div className="t-sec tnum" style={{ marginTop: 4 }}>
                       <AnimatedNumber value={activeSession.inputTok} locale />
                     </div>
-                    <div className="t-body">Standard tier input</div>
-                  </div>
+                                      </div>
                   <div className="telem-cell">
                     <div className="t-mono">OUTPUT TOKENS</div>
                     <div className="t-sec tnum" style={{ marginTop: 4 }}>
                       <AnimatedNumber value={activeSession.outputTok} locale />
                     </div>
-                    <div className="t-body">Completion + reasoning</div>
-                  </div>
+                                      </div>
                   <div className="telem-cell">
                     <div className="t-mono">CACHE READ</div>
                     <div className="t-sec tnum" style={{ marginTop: 4, color: "var(--accent)" }}>
                       <AnimatedNumber value={activeSession.cacheReadTok} locale />
                     </div>
-                    <div className="t-body">Discounted prefix hits</div>
-                  </div>
+                                      </div>
                   <div className="telem-cell">
                     <div className="t-mono">CACHE WRITE</div>
                     <div className="t-sec tnum" style={{ marginTop: 4 }}>
                       <AnimatedNumber value={activeSession.cacheWriteTok} locale />
                     </div>
-                    <div className="t-body">TTL creation tokens</div>
-                  </div>
+                                      </div>
                 </div>
                 </div>
               </section>
