@@ -47,6 +47,7 @@ func NewResolver(sessionID string) func(ctx context.Context, provider config.LLM
 		model := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 		model.PromptCacheMode = provider.PromptCacheMode
 		model.PromptCacheTTL = provider.PromptCacheTTL
+		model.ServiceTier = provider.ServiceTier
 		switch provider.Subscription {
 		case llm.CodexSubscription:
 			// The credential comes from the encrypted store, not the profile, and
