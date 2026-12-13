@@ -4703,7 +4703,7 @@ contextLimit: p.context_limit || 0,
                     gap: 16
                   }}
                 >
-                  <div className="t-display" style={{ textTransform: "uppercase" }}>
+                  <div className="t-display" style={{ textTransform: "uppercase", fontFamily: "var(--sf)" }}>
                     {runParams.reasoningEffort || "default"}
                   </div>
 
@@ -4760,7 +4760,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card">
-                <div className="hero-band">
+                <div className="hero-band" style={{ paddingBottom: 0 }}>
                   <div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={topSessionCount} padStart={2} />
@@ -5130,7 +5130,7 @@ contextLimit: p.context_limit || 0,
 
                 {/* Per-Endpoint Cache Hit Rate Dials */}
                 <div className="sec-head">
-                  <h2 className="t-sec">Cache Hit Rate Dials by Endpoint</h2>
+                  <h2 className="t-sec">Cache Hit Rate</h2>
                 </div>
 
                 <div className="card" style={{ marginTop: 12 }}>
@@ -5172,7 +5172,7 @@ contextLimit: p.context_limit || 0,
                           <div>
                             <div className="t-row">{ep.endpoint}</div>
                             <div className="t-body tnum">
-                              {ep.model} · Read {ep.readTok} / Write {ep.writeTok}
+                              {ep.model}
                             </div>
                           </div>
                         </div>
