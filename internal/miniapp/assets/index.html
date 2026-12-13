@@ -4950,22 +4950,22 @@ contextLimit: p.context_limit || 0,
                   >
                     <button
                       type="button"
-                      className="mini-btn"
+                      className="seg-item"
                       disabled={sessionPage <= 0}
                       onClick={() => setSessionPage((p) => Math.max(0, p - 1))}
                     >
-                      ← Prev
+                      prev
                     </button>
                     <span className="t-mono tnum">
-                      Page {shownSessionPage + 1} of {maxSessionPage + 1}
+                      {shownSessionPage + 1} / {maxSessionPage + 1}
                     </span>
                     <button
                       type="button"
-                      className="mini-btn"
+                      className="seg-item"
                       disabled={shownSessionPage >= maxSessionPage}
                       onClick={() => setSessionPage((p) => p + 1)}
                     >
-                      Next →
+                      next
                     </button>
                   </div>
                 )}
@@ -5632,22 +5632,22 @@ contextLimit: p.context_limit || 0,
                   >
                     <button
                       type="button"
-                      className="mini-btn"
+                      className="seg-item"
                       disabled={shownChatSessionPage <= 0}
                       onClick={() => setChatSessionPage((p) => Math.max(0, p - 1))}
                     >
-                      ← Prev
+                      prev
                     </button>
                     <span className="t-mono tnum">
-                      Page {shownChatSessionPage + 1} of {maxChatSessionPage + 1}
+                      {shownChatSessionPage + 1} / {maxChatSessionPage + 1}
                     </span>
                     <button
                       type="button"
-                      className="mini-btn"
+                      className="seg-item"
                       disabled={shownChatSessionPage >= maxChatSessionPage}
                       onClick={() => setChatSessionPage((p) => p + 1)}
                     >
-                      Next →
+                      next
                     </button>
                   </div>
                 )}
