@@ -95,6 +95,11 @@ func (t CacheTTL) Duration() time.Duration {
 // keepalive and the idle fold, and on explicit ones it is the marker lifetime
 // written into cache_control. A profile that wants the cheaper 5m write sets
 // prompt_cache_ttl: "5m".
+//
+// The hour is a Ceraa-side default only: OpenAI accepts just 30m and 12h
+// (prompt_cache_options.ttl, GPT-5.6+), so a 1h request sends no TTL at all
+// there and OpenAI's implicit 30m breakpoint applies. The hour then times the
+// keepalive and nothing else.
 func resolvedCacheTTL(cfg ProviderConfig) CacheTTL {
 	if strings.TrimSpace(cfg.PromptCacheTTL) != "" {
 		if ttl, err := ParseCacheTTL(cfg.PromptCacheTTL); err == nil {
