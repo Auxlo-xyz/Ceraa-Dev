@@ -436,7 +436,7 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 
 // memoryIndexEntry is the compact per-entry index stored under memidx in
 // faze alongside the full memory: stripped memory prose, metadata, and the
-// 4 KB discarded extract, with zero raw Discarded message slices so
+// 16 KB discarded extract, with zero raw Discarded message slices so
 // memory-match rebuilds and recall listing do not load megabytes of transcripts.
 type memoryIndexEntry struct {
 	Kind      string    `json:"kind,omitempty"`
