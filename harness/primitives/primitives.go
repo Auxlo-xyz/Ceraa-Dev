@@ -527,13 +527,30 @@ func (b *boundedOutput) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+// Truncated reports whether the head and tail together cannot carry the
+// whole output. The budget is the sum of both windows: triggering on the
+// head alone made a 5,000-byte output render as head plus tail with the
+// middle duplicated, about 8.2 KB for 5 KB of output.
 func (b *boundedOutput) Truncated() bool {
-	return b.total > b.headLimit
+	return b.total > b.headLimit+b.tailLimit
 }
 
 func (b *boundedOutput) String() string {
 	if !b.Truncated() {
-		return string(b.head)
+		if b.total <= len(b.head) {
+			return string(b.head)
+		}
+		// The output outgrew the head but fits head plus tail, so the two
+		// windows overlap. Drop the overlapped prefix of the tail and the
+		// result is the output verbatim, with nothing duplicated.
+		overlap := len(b.head) + len(b.tail) - b.total
+		if overlap < 0 {
+			overlap = 0
+		}
+		if overlap > len(b.tail) {
+			overlap = len(b.tail)
+		}
+		return string(b.head) + string(b.tail[overlap:])
 	}
 	var out strings.Builder
 	out.Write(b.head)
