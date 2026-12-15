@@ -57,7 +57,10 @@ func memoryStamps(dir string) (map[string]time.Time, []string) {
 	}
 	if lstamps, lserr := sessiondb.DocStamps(legacyMemoryDocNamespace, dir); lserr == nil {
 		for id, at := range lstamps {
-			if _, ok := stamps[id]; !ok {
+			// The newest write across both namespaces is the stamp: a
+			// fold that landed in the legacy half of a diverged store
+			// must still invalidate the cached corpus.
+			if current, ok := stamps[id]; !ok || at.After(current) {
 				stamps[id] = at
 			}
 		}
