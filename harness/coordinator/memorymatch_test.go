@@ -286,3 +286,36 @@ func TestMemoryBlockFeedsUsageIntoMatch(t *testing.T) {
 		t.Fatalf("usage did not reach the matcher: %v", got.Usage)
 	}
 }
+
+func TestMemoryBlockClaimsAndBudget(t *testing.T) {
+	m := newMemoryMatcher()
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch { return nil }
+	m.claimMatchFn = func(path string, q config.MemoryQuery) []config.ClaimMatch {
+		return []config.ClaimMatch{
+			{Claim: config.Claim{ID: "clm_1", Type: config.ClaimPreference, Text: "User does not want em dashes used.", Status: config.ClaimActive}, Score: 3, Terms: []string{"dashes"}},
+		}
+	}
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "no em dashes", CurrentSession: "sess-1"})
+	if !strings.Contains(got, "1 claim matches") || !strings.Contains(got, "- claim clm_1 (preference): User does not want em dashes used.") {
+		t.Fatalf("claim block wrong: %q", got)
+	}
+	if repeat := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "em dashes again", CurrentSession: "sess-1"}); repeat != "" {
+		t.Fatalf("claim repeated within epoch: %q", repeat)
+	}
+}
+
+func TestMemoryBlockAggregateBudget(t *testing.T) {
+	m := newMemoryMatcher()
+	long := strings.Repeat("word ", 120)
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		return []config.MemoryMatch{
+			{Doc: config.MemoryDoc{SessionID: "tg-a", Seq: 1, Memory: long}, Score: 3, Topic: long, Snippet: long},
+			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 2, Memory: long}, Score: 2, Topic: long},
+			{Doc: config.MemoryDoc{SessionID: "tg-c", Seq: 3, Memory: long}, Score: 1, Topic: long},
+		}
+	}
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
+	if len(got) > relatedMemoryBudgetChars+200 {
+		t.Fatalf("block over aggregate budget: %d chars", len(got))
+	}
+}

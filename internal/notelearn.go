@@ -24,9 +24,10 @@ Given the existing note (if any), the compaction summary, and condensed excerpts
 - settled architectural choices and invariants
 
 Ignore transient task status, one-off file lists, "next steps", or anything already present in the existing note.
+Also extract durable facts about the person, stated by the user in the excerpt: preferences, constraints, profile facts, and settled personal decisions. One fact per claim, one sentence. Type is one of profile, preference, constraint, goal, decision, person. Confidence is high when the user stated it plainly, medium when strongly implied, low when guessing. Never invent a claim the excerpt does not support.
 Reply ONLY with one JSON object:
-{"about":"short one-line summary if existing note has none","tags":["tag"],"decisions":["decision or invariant"],"facts":["operational fact or fix"]}
-If nothing durable and new was learned, return {"decisions":[],"facts":[]}.`
+{"about":"short one-line summary if existing note has none","tags":["tag"],"decisions":["decision or invariant"],"facts":["operational fact or fix"],"claims":[{"type":"preference","text":"one durable fact","confidence":"high","triggers":["word"]}]}
+If nothing durable and new was learned, return {"decisions":[],"facts":[],"claims":[]}.`
 
 // NoteLearnConfig configures compaction-triggered operational note extraction.
 type NoteLearnConfig struct {
@@ -36,10 +37,19 @@ type NoteLearnConfig struct {
 }
 
 type parsedLearnedNotes struct {
-	About     string   `json:"about"`
-	Tags      []string `json:"tags"`
-	Decisions []string `json:"decisions"`
-	Facts     []string `json:"facts"`
+	About     string        `json:"about"`
+	Tags      []string      `json:"tags"`
+	Decisions []string      `json:"decisions"`
+	Facts     []string      `json:"facts"`
+	Claims    []parsedClaim `json:"claims"`
+}
+
+type parsedClaim struct {
+	Type       string   `json:"type"`
+	Text       string   `json:"text"`
+	Confidence string   `json:"confidence"`
+	Scope      string   `json:"scope"`
+	Triggers   []string `json:"triggers"`
 }
 
 // NoteLearner returns a Compactor.Learn hook that records durable knowledge
@@ -76,10 +86,14 @@ func NoteLearner(cfg NoteLearnConfig) func(context.Context, string, []sessionsto
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			update, ok := distillNotesWithLLM(ctx, learnCfg, notesDir, slug, workDir, memory, excerpt)
+			update, claims, ok := distillNotesWithLLM(ctx, learnCfg, notesDir, slug, workDir, memory, excerpt)
 			if !ok {
+				// Deterministic fallback learns operational notes only.
+				// It must not fabricate personal claims from summary prose.
 				update = extractDeterministicMemoryNotes(memory, workDir)
+				claims = nil
 			}
+			writeLearnedClaims(sessionID, claims)
 			if err := config.UpsertNote(notesDir, slug, update); err != nil {
 				logger.Warn(fmt.Sprintf("async compaction note upsert failed (%s): %v", slug, err))
 			}
@@ -125,7 +139,7 @@ func noteLearnConfigFromENV(main llm.ProviderConfig) (llm.ProviderConfig, bool) 
 	return cfg, true
 }
 
-func distillNotesWithLLM(ctx context.Context, cfg llm.ProviderConfig, notesDir, slug, workDir, memory, excerpt string) (config.NoteUpdate, bool) {
+func distillNotesWithLLM(ctx context.Context, cfg llm.ProviderConfig, notesDir, slug, workDir, memory, excerpt string) (config.NoteUpdate, []parsedClaim, bool) {
 	existing := ""
 	if raw, err := os.ReadFile(filepath.Join(notesDir, slug+".md")); err == nil {
 		existing = string(raw)
@@ -159,11 +173,11 @@ func distillNotesWithLLM(ctx context.Context, cfg llm.ProviderConfig, notesDir, 
 		out.WriteString(delta.Content)
 	})
 	if err != nil {
-		return config.NoteUpdate{}, false
+		return config.NoteUpdate{}, nil, false
 	}
 	parsed, ok := parseLearnedNotes(out.String())
 	if !ok {
-		return config.NoteUpdate{}, false
+		return config.NoteUpdate{}, nil, false
 	}
 	return config.NoteUpdate{
 		About:     parsed.About,
@@ -172,7 +186,44 @@ func distillNotesWithLLM(ctx context.Context, cfg llm.ProviderConfig, notesDir, 
 		UpdatedAt: time.Now(),
 		Decisions: parsed.Decisions,
 		Facts:     parsed.Facts,
-	}, true
+	}, parsed.Claims, true
+}
+
+// writeLearnedClaims stores extractor claims behind the type and
+// confidence gates: invented types and low confidence are discarded, and
+// one compaction writes at most four claims so a noisy fold cannot flood
+// the store. Dedup lives in AddClaim.
+func writeLearnedClaims(sessionID string, claims []parsedClaim) {
+	written := 0
+	for _, pc := range claims {
+		if written >= 4 {
+			break
+		}
+		typ, ok := config.ClaimTypeFromName(pc.Type)
+		if !ok {
+			continue
+		}
+		conf := strings.ToLower(strings.TrimSpace(pc.Confidence))
+		if conf != "high" && conf != "medium" {
+			continue
+		}
+		_, isNew, err := config.AddClaim(config.ClaimsFile(), config.Claim{
+			Type:       typ,
+			Text:       pc.Text,
+			Scope:      pc.Scope,
+			SessionID:  sessionID,
+			Source:     "compaction",
+			Confidence: conf,
+			Triggers:   pc.Triggers,
+		})
+		if err != nil {
+			logger.Warn(fmt.Sprintf("compaction claim write failed: %v", err))
+			continue
+		}
+		if isNew {
+			written++
+		}
+	}
 }
 
 func parseLearnedNotes(raw string) (parsedLearnedNotes, bool) {

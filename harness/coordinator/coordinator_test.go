@@ -1048,7 +1048,11 @@ func TestTheSystemPromptStaysSmall(t *testing.T) {
 	// a question is worth parallel cited research and how to split its angles,
 	// which retires the multi-turn serial websearch loop the tool exists to
 	// replace. Same trade, same record.
-	const budget = 7700
+	//
+	// Raised from 7700 for the remember tool guidance: one line that makes
+	// stated preferences and corrections land in the claim store instead of
+	// evaporating with the session. Same trade, same record.
+	const budget = 7900
 	if len(raw) > budget {
 		t.Errorf("prompt/system.txt is %d bytes, over the %d budget; cut something before adding",
 			len(raw), budget)

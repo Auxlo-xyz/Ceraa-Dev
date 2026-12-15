@@ -653,6 +653,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				r.memory = newMemoryMatcher()
 			}
 			r.memory.notesDir = r.notesDir()
+		r.memory.claimsFile = config.ClaimsFile()
 			// The related-memory note rides inside the user message rather
 			// than beside it as an ephemeral turn: persisted content replays
 			// byte-identical on every later request, while an ephemeral turn
