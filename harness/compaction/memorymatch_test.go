@@ -70,6 +70,16 @@ func TestDiscardedExtractKeepsUserTurnsAndToolNouns(t *testing.T) {
 	if !strings.Contains(got, "/ceraa/skills/x.md") || strings.Contains(got, "went well") {
 		t.Fatalf("extract must keep commands and paths, not assistant prose: %q", got)
 	}
+	// Most folds pass the old 4 KB cap; the extract budget is 16 KB so a
+	// long fold keeps its later turns indexed, not just its opening.
+	var many []sessionstore.Message
+	for i := 0; i < 200; i++ {
+		many = append(many, sessionstore.Message{Role: llm.RoleUser,
+			Content: strings.Repeat("streamleap cutover detail ", 8)})
+	}
+	if got := discardedExtract(many); len(got) <= 4096 || len(got) > discardedExtractMax {
+		t.Fatalf("extract length %d, want past 4096 and within %d", len(got), discardedExtractMax)
+	}
 }
 
 func TestMatchMemoriesUsesMemidxIncrementalAndBackfills(t *testing.T) {

@@ -246,7 +246,7 @@ func stripMemoryBoilerplate(memory string) string {
 const (
 	discardedTurnMax    = 240
 	discardedValueMax   = 160
-	discardedExtractMax = 4096
+	discardedExtractMax = 16384
 )
 
 // discardedArgKeys are the tool arguments that name what was acted on.
@@ -272,6 +272,16 @@ func discardedExtract(msgs []sessionstore.Message) string {
 		}
 		if runes := []rune(text); len(runes) > max {
 			text = string(runes[:max])
+		}
+		room := discardedExtractMax - b.Len()
+		if b.Len() > 0 {
+			room--
+		}
+		if len(text) > room {
+			text = strings.TrimSpace(text[:room])
+			if text == "" {
+				return
+			}
 		}
 		if b.Len() > 0 {
 			b.WriteByte('\n')
