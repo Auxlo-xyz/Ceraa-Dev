@@ -72,11 +72,18 @@ func memoryStamps(dir string) (map[string]time.Time, []string) {
 	return out, ids
 }
 
-// MatchMemories scores the query against every stored memory. Nil when
-// the session store keeps no memories (docs disabled, nothing compacted).
+// MatchMemories scores the query against every stored memory and every
+// uncompacted top-level session. Nil when the store keeps neither.
 func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 	stamps, ids := memoryStamps(dir)
 	if stamps == nil {
+		stamps = map[string]time.Time{}
+	}
+	liveStamps := uncompactedStamps(dir)
+	for id, at := range liveStamps {
+		stamps["live:"+id] = at
+	}
+	if len(stamps) == 0 {
 		return nil
 	}
 	memoryCacheMu.Lock()
@@ -104,6 +111,22 @@ func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 		}
 		sessionDocs := loadSessionMemoryDocs(dir, id, stamp)
 		nextSessions[id] = cachedSessionMemories{stamp: stamp, docs: sessionDocs}
+		docs = append(docs, sessionDocs...)
+	}
+	for id, stamp := range liveStamps {
+		key := "live:" + id
+		if ok && !stamp.IsZero() {
+			if prev, exists := cached.sessions[key]; exists && prev.stamp.Equal(stamp) {
+				nextSessions[key] = prev
+				docs = append(docs, prev.docs...)
+				continue
+			}
+		}
+		var sessionDocs []config.MemoryDoc
+		if doc, found := loadUncompactedDoc(dir, id, stamp); found {
+			sessionDocs = []config.MemoryDoc{doc}
+		}
+		nextSessions[key] = cachedSessionMemories{stamp: stamp, docs: sessionDocs}
 		docs = append(docs, sessionDocs...)
 	}
 	var index *config.MemoryIndex

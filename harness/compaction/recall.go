@@ -126,6 +126,9 @@ func SearchMemory(dir, sessionID, pattern string, opts RecallOptions) (string, e
 		return "", err
 	}
 	if !exists || len(memory.Entries) == 0 {
+		if out, found, err := SearchUncompacted(dir, sessionID, pattern, opts); err != nil || found {
+			return out, err
+		}
 		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
 	}
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
@@ -209,6 +212,9 @@ func OpenMemory(dir, sessionID string, entry int) (string, error) {
 		return "", err
 	}
 	if !exists || len(memory.Entries) == 0 {
+		if out, found, err := OpenUncompacted(dir, sessionID); err != nil || found {
+			return out, err
+		}
 		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
 	}
 	if entry < 0 || entry >= len(memory.Entries) {
@@ -479,6 +485,31 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 			}
 		}
 	}
+	if hits < recallHits {
+		seen := map[string]bool{}
+		for _, s := range memorySummariesNewestFirst(dir) {
+			seen[s.id] = true
+		}
+		for id := range uncompactedStamps(dir) {
+			if hits >= recallHits {
+				break
+			}
+			if seen[id] {
+				continue
+			}
+			out, found, err := SearchUncompacted(dir, id, pattern, RecallOptions{})
+			if err != nil || !found || strings.HasPrefix(out, "No match") {
+				continue
+			}
+			for _, line := range strings.Split(out, "\n") {
+				if hits >= recallHits {
+					break
+				}
+				b.WriteString(line + "\n")
+				hits++
+			}
+		}
+	}
 	if hits == 0 {
 		return "No match in any stored session.", nil
 	}
@@ -559,6 +590,11 @@ func ListSessionMemories(dir, sessionID string) (string, error) {
 		return "", err
 	}
 	if !exists || len(memory.Entries) == 0 {
+		if store := storeForDir(dir); store != nil && store.Exists(sessionID) {
+			if sess, err := store.Load(sessionID); err == nil && len(sess.Messages) > 0 {
+				return fmt.Sprintf("%s: uncompacted session, %d messages. Search it with regex or open entry 0.", sessionID, len(sess.Messages)), nil
+			}
+		}
 		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
 	}
 	var b strings.Builder
