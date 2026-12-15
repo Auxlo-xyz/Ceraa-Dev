@@ -409,7 +409,7 @@ func New(cfg RunnerConfig, store *sessionstore.Store, reg *tool.Registry) *Runne
 		cfg.MaxOutputTokens = 8192
 	}
 	if cfg.MaxToolResultChars <= 0 {
-		cfg.MaxToolResultChars = 12000
+		cfg.MaxToolResultChars = 7000
 	}
 	if cfg.MaxConcurrentTools <= 0 {
 		cfg.MaxConcurrentTools = 20

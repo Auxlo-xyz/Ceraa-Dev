@@ -178,7 +178,7 @@ Environment variables override `ceraa.json` and `~/.config/ceraa/config.json`.
 | `CERAA_WORKSPACE_ROOT` | `<installation-root>/workspace` | Root containing selectable Telegram projects; Docker uses `/data/ceraa/workspace` |
 | `CERAA_TOOL_OUTPUT_DIR` | OS temporary directory | Directory for saved large tool outputs |
 | `CERAA_FAZE_SO` | none | Path to `libfaze_cdylib.so`; defaults to the executable's directory, then the normal loader search path |
-| `CERAA_MAX_TOOL_RESULT_CHARS` | `12000` | Model-visible tool result limit |
+| `CERAA_MAX_TOOL_RESULT_CHARS` | `7000` | Model-visible tool result limit |
 | `CERAA_SKILL_FILE` | `~/.config/ceraa/skills` | Versioned skills and proposals |
 | `CERAA_EVALUATION_FILE` | `~/.config/ceraa/evaluations.json` | Run metrics and cost baseline |
 | `CERAA_SCHEDULER_FILE` | `~/.config/ceraa/scheduler.json` | Durable scheduled jobs |

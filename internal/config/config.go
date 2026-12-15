@@ -228,7 +228,7 @@ func DefaultConfig() *Config {
 		// honoured as written.
 		SessionFile:              paths.SessionDir(),
 		WorkspaceRoot:            defaultWorkspaceRoot(),
-		MaxToolResultChars:       12000,
+		MaxToolResultChars:       7000,
 		MaxConcurrentTools:       20,
 		ModelCatalogURL:          "https://openrouter.ai/api/v1/models",
 		ModelCatalogRefreshHours: 24,
