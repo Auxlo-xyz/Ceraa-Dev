@@ -31,7 +31,8 @@ func (t *RunCommandWithSecretTool) Name() string { return "run_command_with_secr
 func (t *RunCommandWithSecretTool) Description() string {
 	return "Run a shell command with a stored secret injected as an environment variable. " +
 		"The value is not placed in the command line and is not returned. " +
-		"Fails for an unknown or reserved secret name."
+		"Fails for an unknown or reserved secret name; an unknown name returns " +
+		"the closest stored names so the call can be corrected."
 }
 func (t *RunCommandWithSecretTool) Schema() map[string]any {
 	return map[string]any{
@@ -109,35 +110,62 @@ type ListSecretsTool struct{}
 func (t *ListSecretsTool) Name() string { return "list_secrets" }
 func (t *ListSecretsTool) Description() string {
 	return "List the names of the stored secrets you can pass to run_command_with_secret, with " +
-		"the length of each value. Names reserved for Ceraa's own " +
-		"provider credentials are not listed and cannot be used."
+		"the length of each value and the date it was added. With query, returns " +
+		"the five most similar names instead of the full list. Names reserved " +
+		"for Ceraa's own provider credentials are not listed and cannot be used."
 }
 func (t *ListSecretsTool) Schema() map[string]any {
-	return map[string]any{"type": "object"}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query": map[string]any{"type": "string", "description": "Optional name or fragment; returns the five most similar stored names."},
+		},
+	}
 }
 func (t *ListSecretsTool) Translate(args map[string]any) (operation.Spec, error) {
-	return operation.Spec{Type: "list_secrets", Args: map[string]any{}}, nil
+	query, _ := args["query"].(string)
+	return operation.Spec{Type: "list_secrets", Args: map[string]any{
+		"query": strings.TrimSpace(query),
+	}}, nil
 }
 func (t *ListSecretsTool) TranslateResult(op operation.Operation) string { return op.Output }
 
 // Run reads the store directly instead of going through an operation: listing
 // names mutates nothing, and a read has no reason to occupy the operation queue.
+//
+// A length is enough to tell a truncated paste from a whole one and is
+// useless for reconstructing the value; it arrives inside the metadata, so
+// this layer never holds the plaintext just to count it.
 func (t *ListSecretsTool) Run(spec operation.Spec) (string, error) {
-	names := secret.ListUser()
-	if len(names) == 0 {
-		return "No user secrets are stored. The person can add one with /setsecret, " +
-			"or from the Hub's Secrets menu.", nil
+	query, _ := spec.Args["query"].(string)
+	query = strings.TrimSpace(query)
+	if query != "" {
+		similar := secret.SimilarUser(query, 5)
+		if len(similar) == 0 {
+			if len(secret.ListUser()) == 0 {
+				return noUserSecretsMessage, nil
+			}
+			return fmt.Sprintf("No stored secret names are similar to %q. "+
+				"Call list_secrets without a query for the full list.", query), nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%d stored secret(s) similar to %q:", len(similar), query)
+		for _, meta := range similar {
+			b.WriteString("\n" + meta.Describe())
+		}
+		return b.String(), nil
+	}
+	metas := secret.ListUserMeta()
+	if len(metas) == 0 {
+		return noUserSecretsMessage, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d stored secret(s):", len(names))
-	for _, name := range names {
-		// A length is enough to tell a truncated paste from a whole one and is
-		// useless for reconstructing the value.
-		length := "unknown length"
-		if value, err := secret.Get(name); err == nil {
-			length = fmt.Sprintf("%d chars", len([]rune(value)))
-		}
-		fmt.Fprintf(&b, "\n- %s (%s)", name, length)
+	fmt.Fprintf(&b, "%d stored secret(s):", len(metas))
+	for _, meta := range metas {
+		b.WriteString("\n" + meta.Describe())
 	}
 	return b.String(), nil
 }
+
+const noUserSecretsMessage = "No user secrets are stored. The person can add one with /setsecret, " +
+	"or from the Hub's Secrets menu."

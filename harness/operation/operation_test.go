@@ -655,6 +655,46 @@ func TestTheValueIsNotInTheCommandLine(t *testing.T) {
 	}
 }
 
+// An unknown name is usually a misremembered one: the error carries the
+// closest stored names, with date tags, and never a reserved name.
+func TestUnknownSecretErrorSuggestsSimilarNames(t *testing.T) {
+	openTestSecretStore(t)
+	if err := secret.SetUser("github_token", "user-token-value"); err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.SetUser("github_api_key", "user-key-value"); err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.Set("ceraa_github_token", "internal-credential-value"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := resolveUsableSecret("github_tokn")
+	if err == nil {
+		t.Fatal("an unknown name was accepted")
+	}
+	for _, want := range []string{"closest stored names:", "- github_token (", "added "} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("unknown-name error missing %q:\n%s", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "ceraa_github_token") {
+		t.Errorf("a reserved name was suggested:\n%s", err)
+	}
+	if strings.Contains(err.Error(), "user-token-value") {
+		t.Errorf("a secret value reached the error:\n%s", err)
+	}
+
+	// A reserved name is refused outright, with no suggestions attached.
+	_, err = resolveUsableSecret("ceraa_github_token")
+	if err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("reserved name error = %v, want a reserved refusal", err)
+	}
+	if strings.Contains(err.Error(), "closest stored names") {
+		t.Errorf("reserved refusal carried suggestions:\n%s", err)
+	}
+}
+
 func openTestSecretStore(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
