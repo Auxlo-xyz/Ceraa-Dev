@@ -447,12 +447,15 @@ func ListUser() []string {
 
 // SimilarUser returns up to limit stored user secrets whose names are most
 // similar to query, best first. Ranking is lexical and deterministic:
-// exact, then prefix, then substring, then shared name tokens, then small
-// edit distance, case-insensitive throughout, with name as the stable
-// tie-break. Reserved names are never candidates: the candidate set is
-// ListUserMeta, so a suggestion can never name one of Ceraa's own
-// credentials. A query nothing resembles returns nothing rather than the
-// least-bad names in the store.
+// exact, then prefix, then substring, then shared name tokens, then token
+// initials (gak for github_api_key), then a subsequence match in the fzf
+// style (gh and ghtkn for github_token), then small edit distance,
+// case-insensitive throughout, with name as the stable tie-break. The
+// initials and subsequence tiers need at least two query letters, so a
+// one-letter query cannot match half the store. Reserved names are never
+// candidates: the candidate set is ListUserMeta, so a suggestion can never
+// name one of Ceraa's own credentials. A query nothing resembles returns
+// nothing rather than the least-bad names in the store.
 func SimilarUser(query string, limit int) []UserSecret {
 	query = strings.TrimSpace(query)
 	if query == "" || limit <= 0 {
@@ -484,8 +487,16 @@ func SimilarUser(query string, limit int) []UserSecret {
 				s.tier = 3
 				// More shared tokens first, then the tighter token set.
 				s.score = -float64(shared)*10 - jaccard
-			} else if distance := editDistance(lowerQuery, lowerName); distance <= editDistanceLimit(lowerQuery, lowerName) {
+			} else if score, ok := initialsScore(lowerQuery, meta.Name); ok {
 				s.tier = 4
+				s.score = score
+			} else if score, ok := subsequenceScore(lowerQuery, meta.Name); ok {
+				s.tier = 5
+				// subsequenceScore rewards tightness, so higher is
+				// better; the tier sort wants lower first.
+				s.score = -score
+			} else if distance := editDistance(lowerQuery, lowerName); distance <= editDistanceLimit(lowerQuery, lowerName) {
+				s.tier = 6
 				s.score = float64(distance)
 			} else {
 				continue
@@ -537,6 +548,175 @@ func tokenOverlap(a, b map[string]bool) (shared int, jaccard float64) {
 	}
 	union := len(a) + len(b) - shared
 	return shared, float64(shared) / float64(union)
+}
+
+// isSecretNameSeparator reports the characters people use to join words in
+// a secret name. They carry no identity of their own, so the fuzzy tiers
+// ignore them in both the query and the name.
+func isSecretNameSeparator(r rune) bool {
+	return r == '_' || r == '-' || r == '.' || r == ' '
+}
+
+// secretNameRunes returns the name lowercased with separators removed, plus
+// a parallel flag for each rune that starts a word: the first rune, one
+// after a separator, or a camelCase hump. The word starts are what the
+// initials tier reads and what subsequence scoring rewards landing on.
+func secretNameRunes(name string) (runes []rune, wordStart []bool) {
+	original := []rune(name)
+	nextIsStart := true
+	for i, r := range original {
+		if isSecretNameSeparator(r) {
+			nextIsStart = true
+			continue
+		}
+		start := nextIsStart
+		if !start && i > 0 && isUpperRune(r) {
+			prev := original[i-1]
+			// A lower-to-upper step is a hump (gitHub). So is the last
+			// capital of an acronym run before a lowercase letter
+			// (APIKey splits as API, Key).
+			if isLowerRune(prev) || isDigitRune(prev) ||
+				(isUpperRune(prev) && i+1 < len(original) && isLowerRune(original[i+1])) {
+				start = true
+			}
+		}
+		runes = append(runes, lowerRune(r))
+		wordStart = append(wordStart, start)
+		nextIsStart = false
+	}
+	return runes, wordStart
+}
+
+func isUpperRune(r rune) bool { return r >= 'A' && r <= 'Z' }
+func isLowerRune(r rune) bool { return r >= 'a' && r <= 'z' }
+func isDigitRune(r rune) bool { return r >= '0' && r <= '9' }
+
+func lowerRune(r rune) rune {
+	if isUpperRune(r) {
+		return r + ('a' - 'A')
+	}
+	return r
+}
+
+// fuzzyQueryRunes is the query as the fuzzy tiers see it: lowercased,
+// separators dropped. Both fuzzy tiers require at least two letters, since
+// a single letter is a subsequence of nearly every name in the store.
+func fuzzyQueryRunes(query string) []rune {
+	var out []rune
+	for _, r := range query {
+		if !isSecretNameSeparator(r) {
+			out = append(out, lowerRune(r))
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// initialsScore matches the query against the first letters of the name's
+// words: gak is github_api_key, oak is openai_api_key. An exact initials
+// match beats a query that is only a prefix of the initials, and fewer
+// words beats more. Lower score is better, matching the tier sort.
+func initialsScore(query, name string) (float64, bool) {
+	letters := fuzzyQueryRunes(query)
+	if letters == nil {
+		return 0, false
+	}
+	runes, wordStart := secretNameRunes(name)
+	var initials []rune
+	for i, r := range runes {
+		if wordStart[i] {
+			initials = append(initials, r)
+		}
+	}
+	if len(letters) > len(initials) {
+		return 0, false
+	}
+	for i, r := range letters {
+		if initials[i] != r {
+			return 0, false
+		}
+	}
+	score := float64(len(initials)) * 0.01
+	if len(letters) < len(initials) {
+		score += 1
+	}
+	return score, true
+}
+
+// subsequenceScore matches the whole query as a subsequence of the name, in
+// order, the way fzf matches file names: gh, ghtkn, oai and tg find
+// github_token, openai_key and telegram_bot_token. The best alignment is
+// scored, not the first greedy one: landing on a word start pays most,
+// consecutive letters pay next, and skipped letters cost, the first skip
+// of a gap more than the rest, so a tight match beats a scattered one and
+// a match starting at the first letter beats one buried mid-name. Higher
+// score is better. The full query must match; a partial subsequence is a
+// different name, not an abbreviation of this one.
+func subsequenceScore(query, name string) (float64, bool) {
+	letters := fuzzyQueryRunes(query)
+	if letters == nil {
+		return 0, false
+	}
+	runes, wordStart := secretNameRunes(name)
+	const (
+		matchScore       = 10.0
+		wordStartBonus   = 8.0
+		consecutiveBonus = 4.0
+		gapStartPenalty  = 3.0
+		gapExtendPenalty = 1.0
+		impossible       = -1e18
+	)
+	// solve(qi, ni, prevMatched, inGap) is the best score for matching
+	// letters[qi:] inside runes[ni:]. Names are short, so a memoised
+	// search over every alignment is cheap and exact.
+	type state struct {
+		qi, ni             int
+		prevMatched, inGap bool
+	}
+	memo := map[state]float64{}
+	var solve func(qi, ni int, prevMatched, inGap bool) float64
+	solve = func(qi, ni int, prevMatched, inGap bool) float64 {
+		if qi == len(letters) {
+			return 0
+		}
+		if ni == len(runes) {
+			return impossible
+		}
+		key := state{qi, ni, prevMatched, inGap}
+		if best, seen := memo[key]; seen {
+			return best
+		}
+		// Skip this rune: opening a gap costs more than extending one.
+		penalty := gapExtendPenalty
+		if !inGap {
+			penalty = gapStartPenalty
+		}
+		best := solve(qi, ni+1, false, true) - penalty
+		if runes[ni] == letters[qi] {
+			gain := matchScore
+			if wordStart[ni] {
+				gain += wordStartBonus
+			}
+			if prevMatched {
+				gain += consecutiveBonus
+			}
+			if rest := solve(qi+1, ni+1, true, false); rest > impossible/2 {
+				if total := gain + rest; total > best {
+					best = total
+				}
+			}
+		}
+		memo[key] = best
+		return best
+	}
+	score := solve(0, 0, false, false)
+	if score < impossible/2 {
+		return 0, false
+	}
+	// A shorter name is the tighter fit for the same alignment.
+	return score - float64(len(runes))*0.01, true
 }
 
 // editDistanceLimit bounds the typo tier: a couple of edits on a short name,
