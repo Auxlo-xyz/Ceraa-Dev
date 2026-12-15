@@ -90,7 +90,28 @@ func (f *stubFactory) NewSubagent(kind string) (Subagent, string, error) {
 }
 
 func taskTool(factory SubagentFactory) *TaskTool {
-	return &TaskTool{Factory: factory, MaxConcurrent: 5, MaxDepth: 1, WallClock: 30 * time.Second}
+	// Background is the only mode, so every test tool carries a delivery
+	// hook; tests that assert on reports replace it with their own channel.
+	return &TaskTool{Factory: factory, MaxConcurrent: 5, MaxDepth: 1, WallClock: 30 * time.Second,
+		Deliver: func(TaskCompletion) {}}
+}
+
+// deliveries swaps in a capturing delivery hook and returns its channel.
+func deliveries(tt *TaskTool) chan TaskCompletion {
+	ch := make(chan TaskCompletion, 16)
+	tt.Deliver = func(c TaskCompletion) { ch <- c }
+	return ch
+}
+
+func nextDelivery(t *testing.T, ch chan TaskCompletion) TaskCompletion {
+	t.Helper()
+	select {
+	case done := <-ch:
+		return done
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background child never delivered its report")
+		return TaskCompletion{}
+	}
 }
 
 func spec(t *testing.T, tool *TaskTool, args map[string]any) map[string]any {
@@ -102,23 +123,37 @@ func spec(t *testing.T, tool *TaskTool, args map[string]any) map[string]any {
 	return s.Args
 }
 
-func TestTaskRunContextCancelsChild(t *testing.T) {
+// A hard stop cancels BaseContext, and the child reports as failed rather
+// than vanishing. The tool call context cannot do this job: the call
+// returns at once, so its context is gone before the child finishes.
+func TestTaskBaseContextCancelsChild(t *testing.T) {
 	factory := newStubFactory()
 	release := make(chan struct{})
 	factory.next = &stubSubagent{block: release}
 	tool := taskTool(factory)
-	sp := spec(t, tool, map[string]any{"subagent_type": "general", "description": "cancel child", "prompt": "wait"})
+	delivered := deliveries(tool)
 	ctx, cancel := context.WithCancel(context.Background())
+	tool.BaseContext = ctx
+	sp := spec(t, tool, map[string]any{"subagent_type": "general", "description": "cancel child", "prompt": "wait"})
+	out, err := tool.RunContext(context.Background(), operationSpec(sp))
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out, `state="running"`) {
+		t.Fatalf("the ack does not say the child is running:\n%s", out)
+	}
 	cancel()
-	_, err := tool.RunContext(ctx, operationSpec(sp))
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("RunContext error = %v, want context.Canceled", err)
+	done := nextDelivery(t, delivered)
+	if done.State != "failed" {
+		t.Errorf("cancelled child delivered state %q, want failed", done.State)
 	}
 }
-func TestTaskDelegatesAndReturnsAnEnvelopeCarryingTheID(t *testing.T) {
+
+func TestTaskDelegatesInBackgroundAndDeliversTheReport(t *testing.T) {
 	factory := newStubFactory()
 	factory.next = &stubSubagent{final: "the provider exposes xai under provider:xai", requests: 3}
 	tool := taskTool(factory)
+	delivered := deliveries(tool)
 
 	sp := spec(t, tool, map[string]any{
 		"subagent_type": "explore", "description": "find the xai routes", "prompt": "look in callback.go",
@@ -127,82 +162,64 @@ func TestTaskDelegatesAndReturnsAnEnvelopeCarryingTheID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	// The id is the only way to resume or send more context, so it must be in the
-	// envelope rather than buried in prose.
-	if !strings.Contains(out, `id="task-a"`) {
-		t.Errorf("the envelope does not carry the task id, so the child cannot be resumed:\n%s", out)
+	// The ack carries the id, the only way to resume, and says the child is
+	// still running: the report itself has not arrived yet.
+	if !strings.Contains(out, `id="task-a"`) || !strings.Contains(out, `state="running"`) {
+		t.Errorf("the ack does not identify the running task:\n%s", out)
 	}
-	if !strings.Contains(out, "the provider exposes xai") {
-		t.Errorf("the child's report is missing from the envelope:\n%s", out)
+	if strings.Contains(out, "the provider exposes xai") {
+		t.Errorf("the report leaked into the ack instead of arriving as a message:\n%s", out)
 	}
-	if !strings.Contains(out, `state="completed"`) {
-		t.Errorf("a finished child should say so:\n%s", out)
+	done := nextDelivery(t, delivered)
+	if done.ID != "task-a" || done.State != "completed" || !strings.Contains(done.Final, "the provider exposes xai") {
+		t.Errorf("delivery = %+v, want the completed report for task-a", done)
 	}
 }
 
 // A child stopped at its budget must not read as a finished one. Presenting a
 // partial report as complete is how a model proceeds on a wrong belief.
-func TestTaskEnvelopeMarksAStoppedChild(t *testing.T) {
+func TestTaskDeliveryMarksAStoppedChild(t *testing.T) {
 	factory := newStubFactory()
 	factory.next = &stubSubagent{final: "partial findings", requests: 30}
 	tool := taskTool(factory)
+	delivered := deliveries(tool)
 	sp := spec(t, tool, map[string]any{"subagent_type": "general", "description": "long job", "prompt": "go"})
-	out, err := tool.run(context.Background(), operationSpec(sp))
-	if err != nil {
+	if _, err := tool.run(context.Background(), operationSpec(sp)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `state="stopped"`) {
-		t.Errorf("a budget-stopped child reported as completed:\n%s", out)
+	done := nextDelivery(t, delivered)
+	if done.State != "stopped" {
+		t.Errorf("a budget-stopped child delivered as %q, want stopped", done.State)
 	}
-	if !strings.Contains(out, "partial") {
-		t.Errorf("the partial report should still be returned:\n%s", out)
+	if !strings.Contains(done.Final, "partial") {
+		t.Errorf("the partial report should still be delivered:\n%s", done.Final)
 	}
 }
 
 func TestTaskRefusesToExceedFiveConcurrentChildren(t *testing.T) {
 	factory := newStubFactory()
 	tool := taskTool(factory)
-
-	// Fill the ceiling from one goroutine, so the test cannot race itself. A
-	// concurrent version of this passed or failed depending on scheduling, which
-	// is the worst property a concurrency guard can have.
-	release := make(chan struct{})
-	factory.next = &stubSubagent{block: release}
-
 	if got := tool.MaxConcurrent; got != 5 {
 		t.Fatalf("ceiling is %d, want 5", got)
 	}
-
-	// Occupy every slot through the tool itself, each on its own goroutine, and
-	// wait for each to confirm it is holding one.
-	holding := make(chan struct{}, 5)
+	release := make(chan struct{})
 	factory.next = &stubSubagent{block: release}
 	for i := 0; i < 5; i++ {
-		go func() {
-			sp, err := tool.Translate(map[string]any{"subagent_type": "general", "description": "d", "prompt": "p"})
-			if err != nil {
-				return
-			}
-			holding <- struct{}{}
-			_, _ = tool.run(context.Background(), sp)
-		}()
-	}
-	for i := 0; i < 5; i++ {
-		select {
-		case <-holding:
-		case <-time.After(5 * time.Second):
-			t.Fatal("a child never took its slot")
+		sp, err := tool.Translate(map[string]any{"subagent_type": "general", "description": "d", "prompt": "p"})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	// Wait for the slots to be visible before asserting on the ceiling.
-	deadline := time.Now().Add(3 * time.Second)
-	for tool.LiveCount() < 5 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+		out, err := tool.run(context.Background(), sp)
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		if !strings.Contains(out, `state="running"`) {
+			t.Fatalf("start %d did not ack as running:\n%s", i, out)
+		}
 	}
 	if live := tool.LiveCount(); live != 5 {
 		t.Fatalf("%d slots held, want 5", live)
 	}
-
 	// The sixth is refused, not queued. A queued child is invisible spend: it
 	// keeps running after the parent has been told something else.
 	sp, err := tool.Translate(map[string]any{"subagent_type": "general", "description": "d", "prompt": "p"})
@@ -214,15 +231,8 @@ func TestTaskRefusesToExceedFiveConcurrentChildren(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "limit") {
 		t.Errorf("the refusal does not mention the limit: %v", err)
 	}
-
 	close(release)
-	deadline = time.Now().Add(5 * time.Second)
-	for tool.LiveCount() > 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if n := tool.LiveCount(); n != 0 {
-		t.Errorf("%d slots still held after every child returned", n)
-	}
+	waitFor(t, "the slots to free", func() bool { return tool.LiveCount() == 0 && tool.InflightCount() == 0 })
 }
 
 // The slot must be released when the factory fails, or one bad call leaks a slot
@@ -240,22 +250,22 @@ func TestTaskReleasesItsSlotWhenTheChildCannotStart(t *testing.T) {
 	}
 }
 
-func TestTaskResumeReusesTheSameChild(t *testing.T) {
+func TestTaskResumeReusesTheSameChildInBackground(t *testing.T) {
 	factory := newStubFactory()
 	original := &stubSubagent{final: "first pass", requests: 2}
 	factory.next = original
 	tool := taskTool(factory)
+	delivered := deliveries(tool)
 
 	sp, err := tool.Translate(map[string]any{"subagent_type": "general", "description": "d", "prompt": "start"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := tool.run(context.Background(), sp)
-	if err != nil {
+	if _, err := tool.run(context.Background(), sp); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(first, "first pass") {
-		t.Fatalf("the first run did not return the child's answer:\n%s", first)
+	if done := nextDelivery(t, delivered); !strings.Contains(done.Final, "first pass") {
+		t.Fatalf("the first run did not deliver the child's answer: %+v", done)
 	}
 
 	// The child keeps its own state, so a resumed call comes back from the same
@@ -264,9 +274,7 @@ func TestTaskResumeReusesTheSameChild(t *testing.T) {
 	factory.next = &stubSubagent{final: "a different child entirely", requests: 2}
 	original.final = "second pass, with what the first pass learned"
 
-	sp, err = tool.Translate(map[string]any{
-		"subagent_type": "general", "description": "d", "prompt": "more", "task_id": "task-a",
-	})
+	sp, err = tool.Translate(map[string]any{"prompt": "more", "task_id": "task-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,15 +282,39 @@ func TestTaskResumeReusesTheSameChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(out, `state="running"`) {
+		t.Fatalf("resume did not ack as running:\n%s", out)
+	}
+	done := nextDelivery(t, delivered)
 	if factory.issued != 1 {
 		t.Errorf("%d children were created, want 1; a resume must reuse the child", factory.issued)
 	}
-	if !strings.Contains(out, "second pass") {
-		t.Errorf("the resumed child did not answer:\n%s", out)
+	if !strings.Contains(done.Final, "second pass") {
+		t.Errorf("the resumed child did not answer: %+v", done)
 	}
-	if strings.Contains(out, "a different child entirely") {
-		t.Errorf("a second child answered the resume:\n%s", out)
+	if strings.Contains(done.Final, "a different child entirely") {
+		t.Errorf("a second child answered the resume: %+v", done)
 	}
+}
+
+// Resuming a child that is still running would drive one session from two
+// goroutines. Background makes that reachable, so it is refused by name.
+func TestTaskRefusesToResumeARunningChild(t *testing.T) {
+	factory := newStubFactory()
+	release := make(chan struct{})
+	factory.next = &stubSubagent{block: release}
+	tool := taskTool(factory)
+	sp := spec(t, tool, map[string]any{"subagent_type": "general", "description": "d", "prompt": "start"})
+	if _, err := tool.run(context.Background(), operationSpec(sp)); err != nil {
+		t.Fatal(err)
+	}
+	sp = spec(t, tool, map[string]any{"prompt": "more", "task_id": "task-a"})
+	if _, err := tool.run(context.Background(), operationSpec(sp)); err == nil ||
+		!strings.Contains(err.Error(), "still running") {
+		t.Errorf("resuming a running child produced %v, want a still-running refusal", err)
+	}
+	close(release)
+	waitFor(t, "the child to finish", func() bool { return tool.InflightCount() == 0 })
 }
 
 func TestTaskRefusesAnUnknownResumeID(t *testing.T) {
@@ -370,19 +402,17 @@ func TestTaskBriefListsConcurrentSiblingsByDescription(t *testing.T) {
 	factory.next = shared
 	tool := taskTool(factory)
 
-	start := func(description string) <-chan error {
-		errc := make(chan error, 1)
-		go func() {
-			sp, err := tool.Translate(map[string]any{"subagent_type": "general", "description": description, "prompt": "do the work"})
-			if err == nil {
-				_, err = tool.run(context.Background(), sp)
-			}
-			errc <- err
-		}()
-		return errc
+	start := func(description string) {
+		t.Helper()
+		sp, err := tool.Translate(map[string]any{"subagent_type": "general", "description": description, "prompt": "do the work"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tool.run(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	errA := start("find the routes")
+	start("find the routes")
 	waitFor(t, "the first child's brief", func() bool { return len(shared.seenBriefs()) == 1 })
 
 	// The description is stored on the record while the child runs, because the
@@ -397,7 +427,7 @@ func TestTaskBriefListsConcurrentSiblingsByDescription(t *testing.T) {
 		t.Errorf("stored description is %q, want %q", rec.description, "find the routes")
 	}
 
-	errB := start("summarise the config")
+	start("summarise the config")
 	waitFor(t, "the second child's brief", func() bool { return len(shared.seenBriefs()) == 2 })
 
 	briefs := shared.seenBriefs()
@@ -412,26 +442,23 @@ func TestTaskBriefListsConcurrentSiblingsByDescription(t *testing.T) {
 	}
 
 	close(release)
-	for _, errc := range []<-chan error{errA, errB} {
-		if err := <-errc; err != nil {
-			t.Errorf("run: %v", err)
-		}
-	}
 	// A record outliving its child describes a run nobody can see, and the map
 	// would grow for the life of the process.
 	waitFor(t, "the records to clear", func() bool {
 		tool.mu.Lock()
 		defer tool.mu.Unlock()
-		return len(tool.records) == 0
+		return len(tool.records) == 0 && tool.inflight == 0
 	})
 }
 
 func TestTaskRecordIsRemovedAfterCompletion(t *testing.T) {
 	tool := taskTool(newStubFactory())
+	delivered := deliveries(tool)
 	sp := spec(t, tool, map[string]any{"subagent_type": "general", "description": "quick job", "prompt": "p"})
 	if _, err := tool.run(context.Background(), operationSpec(sp)); err != nil {
 		t.Fatal(err)
 	}
+	nextDelivery(t, delivered)
 	tool.mu.Lock()
 	defer tool.mu.Unlock()
 	if n := len(tool.records); n != 0 {
@@ -439,16 +466,20 @@ func TestTaskRecordIsRemovedAfterCompletion(t *testing.T) {
 	}
 }
 
-// The failure path takes a different route out of run, so it needs its own
-// assertion: a failed child is the one most likely to be retried, and a stale
-// record would then be listed as a live sibling.
+// The failure path takes a different route out of runBackground, so it needs
+// its own assertion: a failed child is the one most likely to be retried, and
+// a stale record would then be listed as a live sibling.
 func TestTaskRecordIsRemovedWhenTheChildFails(t *testing.T) {
 	factory := newStubFactory()
 	factory.next = &stubSubagent{err: errors.New("provider exploded")}
 	tool := taskTool(factory)
+	delivered := deliveries(tool)
 	sp := spec(t, tool, map[string]any{"subagent_type": "general", "description": "doomed", "prompt": "p"})
-	if _, err := tool.run(context.Background(), operationSpec(sp)); err == nil {
-		t.Fatal("a failing child reported success")
+	if _, err := tool.run(context.Background(), operationSpec(sp)); err != nil {
+		t.Fatal(err)
+	}
+	if done := nextDelivery(t, delivered); done.State != "failed" {
+		t.Errorf("failing child delivered as %q, want failed", done.State)
 	}
 	tool.mu.Lock()
 	defer tool.mu.Unlock()

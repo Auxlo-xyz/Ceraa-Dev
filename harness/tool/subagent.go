@@ -57,9 +57,9 @@ type SubagentResult struct {
 	Yielded bool
 }
 
-// TaskCompletion is a finished child's outcome, handed back to the session when
-// the child ran in the background. State is one of completed, stopped, failed or
-// interrupted.
+// TaskCompletion is a finished child's outcome, handed back to the session.
+// Children always run in the background, so this is the only way a report
+// arrives. State is one of completed, stopped, failed or interrupted.
 type TaskCompletion struct {
 	ID       string
 	Kind     string
@@ -125,9 +125,10 @@ type TaskTool struct {
 	// makes cost worse rather than better, because the child keeps spending after
 	// the person stops watching.
 	WallClock time.Duration
-	// Deliver hands a background child's completion to the session that started
-	// it. Nil means background mode is unavailable and the tool refuses it
-	// instead of running a child whose report nobody would read.
+	// Deliver hands a child's completion to the session that started it.
+	// Nil means no surface wired delivery, and the tool refuses delegation
+	// instead of running a child whose report nobody would read. There is
+	// no foreground fallback: background is the only mode, on every surface.
 	Deliver func(TaskCompletion)
 	// BaseContext outlives one tool call: a background child derives from it so
 	// it keeps running after the turn moves on, and a hard stop that cancels it
@@ -138,6 +139,10 @@ type TaskTool struct {
 	live     map[string]struct{}
 	records  map[string]taskRecord
 	nextSlot int
+	// inflight counts children from spawn until their report has been
+	// delivered. It outlives the concurrency slot, which is released
+	// before delivery, so a surface waiting for reports waits on this.
+	inflight int
 }
 
 type taskRecord struct {
@@ -171,9 +176,9 @@ func (t *TaskTool) Name() string { return "subagent" }
 // what to do with the result all live in the prompt's toolrules section, per
 // TestDescriptionsCarryNoUsageGuidance.
 func (t *TaskTool) Description() string {
-	return "Delegate to a child agent and get its report. " +
-		"action=start: spawn with subagent_type, description and prompt. action=resume: continue by task_id. " +
-		"The child sees only prompt, never this conversation, and cannot delegate further. The result carries the id to resume it. " +
+	return "Delegate to a child agent. Delegation always runs in the background: the call returns at once with the task id, and the report arrives as a message when the child finishes. " +
+		"action=start: spawn with subagent_type, description and prompt. action=resume: continue by task_id, also in the background. " +
+		"The child sees only prompt, never this conversation, and cannot delegate further. Continue other work; do not start a duplicate. " +
 		`Example: {"action":"start","subagent_type":"explore","description":"scan auth","prompt":"..."}.`
 }
 
@@ -208,10 +213,6 @@ func (t *TaskTool) Schema() map[string]any {
 				"enum":        []string{"low", "normal", "high"},
 				"description": "any action: low, normal or high; high gives a bigger budget.",
 			},
-			"run_in_background": map[string]any{
-				"type":        "boolean",
-				"description": "start: return at once and let the report arrive as a message when the child finishes, instead of waiting for it.",
-			},
 		},
 		"required": []string{"prompt"},
 	}
@@ -222,7 +223,8 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 	description, _ := args["description"].(string)
 	prompt, _ := args["prompt"].(string)
 	resume, _ := args["task_id"].(string)
-	background, _ := args["run_in_background"].(bool)
+	// A stale run_in_background argument is ignored: background is the only
+	// mode, so the flag carries no choice worth honouring or refusing over.
 
 	kind = strings.TrimSpace(kind)
 	action, _ := args["action"].(string)
@@ -264,9 +266,6 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 	if urgency != "" && urgency != "low" && urgency != "normal" && urgency != "high" {
 		return operation.Spec{}, fmt.Errorf("urgency must be low, normal or high")
 	}
-	if background && action != "start" {
-		return operation.Spec{}, fmt.Errorf("run_in_background is only for action=start; a resumed child keeps its original delivery")
-	}
 	// Names and text only. The brief goes into SpecArgs, which is persisted, so
 	// this must never carry anything secret.
 	// The spec type must match the tool's registry name: dispatch resolves the
@@ -277,7 +276,6 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 		"prompt":        strings.TrimSpace(prompt),
 		"task_id":       strings.TrimSpace(resume),
 		"urgency":       urgency,
-		"background":    background,
 	}}, nil
 }
 
@@ -306,9 +304,19 @@ func (t *TaskTool) RunContext(ctx context.Context, spec operation.Spec) (string,
 	return t.run(ctx, spec)
 }
 
+// run spawns or resumes a child in the background and returns at once.
+// Background is the only mode, on every surface: the model has no
+// foreground option, and a surface with no delivery wired gets a refusal
+// rather than a synchronous child. The tool call context is deliberately
+// not the child's: the call returns immediately, and a context tied to it
+// would cancel the child the moment the turn moves on. BaseContext is the
+// hard-stop seam.
 func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error) {
 	if t.Factory == nil {
 		return "", fmt.Errorf("subagents are not available: no factory is attached")
+	}
+	if t.Deliver == nil {
+		return "", fmt.Errorf("subagents are not available here: no background delivery is wired for this surface")
 	}
 	t.ensure()
 	kind, _ := spec.Args["subagent_type"].(string)
@@ -317,64 +325,53 @@ func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error)
 	resume, _ := spec.Args["task_id"].(string)
 	urgency, _ := spec.Args["urgency"].(string)
 	budget := BudgetFor(urgency)
-	background, _ := spec.Args["background"].(bool)
 
+	// A resume counts against the same ceiling as a start: it is a live
+	// child spending requests either way, and the old foreground resume
+	// only escaped the slot because the parent blocked on it.
+	slot, err := t.acquire()
+	if err != nil {
+		return "", err
+	}
 	var child Subagent
 	var id string
-	var slot string
-	var err error
 	if resume != "" {
+		t.mu.Lock()
+		_, running := t.records[resume]
+		t.mu.Unlock()
+		if running {
+			t.release(slot)
+			return "", fmt.Errorf("task %s is still running; wait for its report instead of resuming it", resume)
+		}
 		child, err = t.Factory.SubagentFor(resume)
 		if err != nil {
+			t.release(slot)
 			return "", fmt.Errorf("cannot resume %q: %w", resume, err)
 		}
 		id = resume
-	} else {
-		// Assigned, not declared: a := here would shadow the outer slot and the
-		// release at the end of this function would then be handed an empty string,
-		// leaking every slot the first time a child finished.
-		var slotErr error
-		slot, slotErr = t.acquire()
-		if slotErr != nil {
-			return "", slotErr
+		if kind == "" {
+			kind = "task"
 		}
+		if strings.TrimSpace(description) == "" {
+			description = "resumed task"
+		}
+	} else {
 		child, id, err = t.Factory.NewSubagent(kind)
 		if err != nil {
 			t.release(slot)
 			return "", fmt.Errorf("cannot start a %s subagent: %w", kind, err)
 		}
-		t.mu.Lock()
-		t.records[id] = taskRecord{kind: kind, description: strings.TrimSpace(description), brief: brief, budget: budget.Soft}
-		t.mu.Unlock()
 	}
+	t.mu.Lock()
+	t.records[id] = taskRecord{kind: kind, description: strings.TrimSpace(description), brief: brief, budget: budget.Soft}
+	t.inflight++
+	t.mu.Unlock()
 
-	if background {
-		if t.Deliver == nil {
-			t.clearRecord(id)
-			t.release(slot)
-			return "", fmt.Errorf("background subagents are not available here; run it in the foreground")
-		}
-		// The brief is built now, while this child is the only one with its
-		// record live: computing it inside the goroutine would race with
-		// siblings finishing and changing the list under it.
-		go t.runBackground(id, kind, t.briefWithSiblings(id, brief), budget, child, slot)
-		return fmt.Sprintf("<task id=%q type=%q state=\"running\">\nStarted in the background. Its report will arrive as a message when it finishes. Continue with other work; do not start a duplicate.\n</task>", id, kind), nil
-	}
-	if t.WallClock > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, t.WallClock)
-		defer cancel()
-	}
-	result, runErr := child.Run(ctx, t.briefWithSiblings(id, brief), budget)
-	// The record goes before the slot: once a caller sees the slot freed the
-	// child is over, and a record outliving it would accumulate for the life of
-	// the process while describing a run nobody can see any more.
-	t.clearRecord(id)
-	t.release(slot)
-	if runErr != nil {
-		return "", fmt.Errorf("subagent %s failed: %w", id, runErr)
-	}
-	return renderTaskResult(id, kind, result, budget), nil
+	// The brief is built now, while this child is the only one with its
+	// record live: computing it inside the goroutine would race with
+	// siblings finishing and changing the list under it.
+	go t.runBackground(id, kind, t.briefWithSiblings(id, brief), budget, child, slot)
+	return fmt.Sprintf("<task id=%q type=%q state=\"running\">\nStarted in the background. Its report will arrive as a message when it finishes. Continue with other work; do not start a duplicate.\n</task>", id, kind), nil
 }
 
 // runBackground drives a child after its tool call already returned, then hands
@@ -404,12 +401,21 @@ func (t *TaskTool) runBackground(id, kind, brief string, budget RequestBudget, c
 		done.Final = fmt.Sprintf("The task failed before reporting: %v", runErr)
 	case result.Yielded:
 		done.State = "stopped"
+		// A stopped child must not read as a finished one: presenting a
+		// partial report as complete is how a model proceeds on a wrong
+		// belief, so the caveat rides inside the report itself.
+		done.Final = strings.TrimSpace(result.Final) + fmt.Sprintf("\nThis child was stopped at its request budget and asked to report early, "+
+			"so treat this as a partial result. It made %d of %d requests before being stopped.",
+			result.Requests, budget.Soft)
 	default:
 		done.State = "completed"
 	}
 	if t.Deliver != nil {
 		t.Deliver(done)
 	}
+	t.mu.Lock()
+	t.inflight--
+	t.mu.Unlock()
 }
 
 // briefWithSiblings appends the other live tasks to a child's brief, by id,
@@ -444,23 +450,6 @@ func (t *TaskTool) clearRecord(id string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.records, id)
-}
-
-// renderTaskResult wraps the child's report for the parent.
-//
-// The envelope carries the id so the parent can resume or send more context, and
-// the state so a stopped child is not read as a finished one.
-func renderTaskResult(id, kind string, result SubagentResult, budget RequestBudget) string {
-	state := "completed"
-	note := ""
-	if result.Yielded {
-		state = "stopped"
-		note = fmt.Sprintf("\nThis child was stopped at its request budget and asked to report early, "+
-			"so treat this as a partial result. It made %d of %d requests before being stopped.",
-			result.Requests, budget.Soft)
-	}
-	return fmt.Sprintf("<task id=\"%s\" type=\"%s\" state=\"%s\" requests=\"%d\">\n<task_result>%s\n</task_result>\n</task>%s",
-		id, kind, state, result.Requests, strings.TrimSpace(result.Final), note)
 }
 
 // acquire takes a concurrency slot, or refuses.
@@ -502,6 +491,16 @@ func (t *TaskTool) LiveCount() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.live)
+}
+
+// InflightCount reports children spawned whose report has not been
+// delivered yet. A surface with no idle wake (one-shot CLI, terminal)
+// waits on this before ending a turn, so a report is never stranded in a
+// process that is about to exit.
+func (t *TaskTool) InflightCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.inflight
 }
 
 // Sequential reports the tool as ordered. Two children touching the same files

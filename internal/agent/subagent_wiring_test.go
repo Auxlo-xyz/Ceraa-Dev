@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"testing"
 
 	"ceraa/harness/tool"
@@ -25,8 +26,14 @@ func TestCLIWiresASubagentFactoryIntoItsRegistry(t *testing.T) {
 	if wired.Factory != nil {
 		t.Fatal("a fresh registry already has a factory; the tool is meant to be inert until a run attaches one")
 	}
-	attachSubagents(registry, &config.Config{}, "u", config.LLMProvider{}, nil, nil, nil)
+	attachSubagents(context.Background(), registry, &config.Config{}, "u", config.LLMProvider{}, nil, nil, nil)
 	if wired.Factory == nil {
 		t.Error("attachSubagents left the CLI's subagent tool without a factory, so every subagent call would fail")
+	}
+	if wired.BaseContext == nil {
+		t.Error("attachSubagents left background children without a hard-stop context")
+	}
+	if cfg := agentRunnerConfig(agentRunDeps{cfg: &config.Config{}}); !cfg.WaitForBackgroundTasks {
+		t.Error("the CLI runner does not wait for background reports; a one-shot process would exit under them")
 	}
 }

@@ -1075,6 +1075,13 @@ here takes markdown and lets the server render it.
   `<session-id>.todos.json`/`.goal.json` files, to migrate them best-effort; on
   this machine only `7598252261.goal.json` existed and it was renamed to
   `global.goal.json` at deployment.
+- **Subagents always run in the background, globally.** The model has no
+  foreground option and the schema carries no flag for one, on Telegram, the
+  terminal, one-shot CLI, miniapp and scheduled runs alike. The coordinator
+  wires default delivery into the session inbox (`taskdelivery.go`); surfaces
+  with an idle wake (Telegram's supervisor) keep their own Deliver, surfaces
+  without one set `WaitForBackgroundTasks` so the turn holds open for reports
+  instead of stranding them. Do not reintroduce a synchronous path.
 - A child must never continue the goal: `internal/subagent` pins
   `StopWhenIdle: true` on the child runner, because the goal went global so a
   child that found it active would spend the owner's budget continuing another

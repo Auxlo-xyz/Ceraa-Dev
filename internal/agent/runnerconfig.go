@@ -34,9 +34,14 @@ type SessionRunnerDeps struct {
 	EvaluationStore     *evaluation.Store
 	Compactor           *compaction.Compactor
 	ForcedCompaction    func() bool
-	NeedsAuthorization  func(string, map[string]any) bool
-	AuthorizeTool       func(context.Context, string, string, map[string]any) (bool, error)
-	Callbacks           coordinator.Callbacks
+	// WaitForBackgroundTasks is set by surfaces with no idle wake
+	// (one-shot CLI, terminal): the turn holds open for background
+	// reports instead of stranding them. Telegram leaves it off; its
+	// supervisor wakes the session on delivery.
+	WaitForBackgroundTasks bool
+	NeedsAuthorization     func(string, map[string]any) bool
+	AuthorizeTool          func(context.Context, string, string, map[string]any) (bool, error)
+	Callbacks              coordinator.Callbacks
 }
 
 // BuildSessionRunner wires the runner-config fields every surface shares:
@@ -47,32 +52,33 @@ type SessionRunnerDeps struct {
 // the deps; ChatID and Inbox stay surface-only and are set by the caller.
 func BuildSessionRunner(d SessionRunnerDeps) coordinator.RunnerConfig {
 	return coordinator.RunnerConfig{
-		SessionID:           d.SessionID,
-		SystemPrompt:        prompt.System,
-		Model:               d.Model,
-		ResolveModel:        d.ResolveModel,
-		ContextLimit:        d.Provider.ContextLimit,
-		MaxOutputTokens:     d.Provider.MaxOutputTokens,
-		Reasoning:           d.Reasoning,
-		PlanMode:            d.PlanMode,
-		ReasoningEfforts:    d.Provider.ReasoningEfforts,
-		ReasoningDefault:    d.Provider.ReasoningDefault,
-		WorkDir:             d.WorkDir,
-		ToolOutputDir:       d.Cfg.ToolOutputDir,
-		MaxToolResultChars:  d.Cfg.MaxToolResultChars,
-		MaxConcurrentTools:  d.Cfg.MaxConcurrentTools,
-		GoalDir:             d.Cfg.SessionFile,
-		NotesDir:            config.NotesDir(),
-		ModelCatalogURL:     d.Cfg.ModelCatalogURL,
-		ModelCatalogCache:   d.Cfg.ModelCatalogCache,
-		ModelCatalogRefresh: time.Duration(d.Cfg.ModelCatalogRefreshHours) * time.Hour,
-		InstructionRules:    internal.InstructionRules(d.InstructionRoot, d.InstructionProposer),
-		InstructionStale:    internal.InstructionStale(d.InstructionRoot),
-		EvaluationStore:     d.EvaluationStore,
-		Compactor:           d.Compactor,
-		ForcedCompaction:    d.ForcedCompaction,
-		NeedsAuthorization:  d.NeedsAuthorization,
-		AuthorizeTool:       d.AuthorizeTool,
-		Callbacks:           d.Callbacks,
+		SessionID:              d.SessionID,
+		SystemPrompt:           prompt.System,
+		Model:                  d.Model,
+		ResolveModel:           d.ResolveModel,
+		ContextLimit:           d.Provider.ContextLimit,
+		MaxOutputTokens:        d.Provider.MaxOutputTokens,
+		Reasoning:              d.Reasoning,
+		PlanMode:               d.PlanMode,
+		ReasoningEfforts:       d.Provider.ReasoningEfforts,
+		ReasoningDefault:       d.Provider.ReasoningDefault,
+		WorkDir:                d.WorkDir,
+		ToolOutputDir:          d.Cfg.ToolOutputDir,
+		MaxToolResultChars:     d.Cfg.MaxToolResultChars,
+		MaxConcurrentTools:     d.Cfg.MaxConcurrentTools,
+		GoalDir:                d.Cfg.SessionFile,
+		NotesDir:               config.NotesDir(),
+		ModelCatalogURL:        d.Cfg.ModelCatalogURL,
+		ModelCatalogCache:      d.Cfg.ModelCatalogCache,
+		ModelCatalogRefresh:    time.Duration(d.Cfg.ModelCatalogRefreshHours) * time.Hour,
+		InstructionRules:       internal.InstructionRules(d.InstructionRoot, d.InstructionProposer),
+		InstructionStale:       internal.InstructionStale(d.InstructionRoot),
+		EvaluationStore:        d.EvaluationStore,
+		Compactor:              d.Compactor,
+		ForcedCompaction:       d.ForcedCompaction,
+		WaitForBackgroundTasks: d.WaitForBackgroundTasks,
+		NeedsAuthorization:     d.NeedsAuthorization,
+		AuthorizeTool:          d.AuthorizeTool,
+		Callbacks:              d.Callbacks,
 	}
 }
