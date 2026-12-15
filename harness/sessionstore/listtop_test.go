@@ -18,7 +18,9 @@ func TestListTopLevelExcludesSubagentChildren(t *testing.T) {
 	}
 	save(&Session{ID: "tg-1", Version: 2})
 	save(&Session{ID: "tg-1-sub-explore-1", ParentID: "tg-1", Kind: "explore", Version: 2})
-	save(&Session{ID: "tg-1-sub-general-2", ParentID: "tg-1", Kind: "general", Version: 2})
+	// The general child carries the factory's real minted shape, process
+	// stamp suffix included, and no Kind: the id alone must exclude it.
+	save(&Session{ID: "tg-1-sub-general-2-m8x2k9p4q7", ParentID: "tg-1", Version: 2})
 	save(&Session{ID: "tg-1-fork-3", ParentID: "tg-1", Version: 2})
 
 	all, err := store.List()
@@ -54,10 +56,21 @@ func TestIsSubagentID(t *testing.T) {
 		"tg-1-sub-general-2":               true,
 		"tg-1-sub-review-12":               true,
 		"tg-1-sub-explore-1-sub-general-2": true,
-		"tg-1-subagent-1":                  false,
-		"tg-1-sub-explore-x":               false,
-		"tg-1-sub-unknown-1":               false,
-		"tg-1-SUB-explore-1":               false,
+		// Real minted ids: counter plus the base36 process stamp suffix
+		// internal/subagent appends (FormatInt(UnixNano, 36)).
+		"tg-1-sub-explore-1-m8x2k9p4q7":                    true,
+		"tg-1-sub-general-23-m8x2k9p4q7":                   true,
+		"tg-1-sub-review-1-0":                              true,
+		"tg-1-sub-explore-1-m8x2k9p4q7-sub-general-2-m9y3": true,
+		"tg-1-sub-explore-1-":                              false,
+		"tg-1-sub-explore-1-M8X2K9":                        false,
+		"tg-1-sub-explore-1-m8x2-extra":                    false,
+		"tg-1-sub-explore-x-m8x2k9":                        false,
+		"tg-1-sub-unknown-1-m8x2k9":                        false,
+		"tg-1-subagent-1":                                  false,
+		"tg-1-sub-explore-x":                               false,
+		"tg-1-sub-unknown-1":                               false,
+		"tg-1-SUB-explore-1":                               false,
 	}
 	for id, want := range cases {
 		if got := IsSubagentID(id); got != want {
