@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"ceraa/harness/scheduler"
 	"strings"
 	"sync"
 	"time"
@@ -687,6 +688,7 @@ type Compactor struct {
 	Settings         Settings
 	ContextLimit     int
 	MaxOutputTokens  int
+	SchedulerFile    string
 	ResolveModel     func(context.Context) (llm.ProviderConfig, error)
 	LastPromptTokens int
 	// LastFitReported, LastFitMargin, and LastFitMemOutput are the fit
@@ -862,6 +864,39 @@ const memoryAttempts = 2
 // Mini App's button - never waits, because an operator pressing it is entitled
 // to the answer.
 var memoryCooldown = 5 * time.Minute
+
+// scheduleSetBlock lists the schedules still set for this session, so a
+// compaction can never make the agent forget one. The store is the source of
+// truth: the block is regenerated at every compaction and never stored in the
+// memory text, so it can never go stale or pile up.
+func (c *Compactor) scheduleSetBlock() string {
+	if c.SchedulerFile == "" {
+		return ""
+	}
+	store, err := scheduler.NewStore(c.SchedulerFile)
+	if err != nil {
+		return ""
+	}
+	jobs, err := store.List()
+	if err != nil || len(jobs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<schedule-set>\nSchedule(s) you've set:\n")
+	for _, job := range jobs {
+		cadence := job.Cron
+		if cadence == "" && job.Interval > 0 {
+			cadence = "every " + job.Interval.String()
+		}
+		if cadence == "" && !job.RunAt.IsZero() {
+			cadence = "at " + job.RunAt.Format(time.RFC3339)
+		}
+		fmt.Fprintf(&b, "- %s: %s (%s; next %s; last %s)\n", job.ID, job.Name, cadence,
+			job.NextRunAt.Format(time.RFC3339), job.LastStatus)
+	}
+	b.WriteString("</schedule-set>")
+	return b.String()
+}
 
 // New creates a compactor with default settings. Token sizing reads only
 // provider-reported usage (see ReportedContext); no transport is consulted
@@ -1066,6 +1101,9 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	text, err := c.writeMemory(ctx, mergeSession, c.memoryOutputTokens())
 	if err != nil || text == "" {
 		return
+	}
+	if block := c.scheduleSetBlock(); block != "" {
+		text += "\n\n" + block
 	}
 	merged := sessionstore.Message{
 		Role:    llm.RoleSystem,
