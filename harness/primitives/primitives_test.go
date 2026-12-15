@@ -36,7 +36,9 @@ func TestRunShellStatefulOmitsOutputPathWhenUntruncated(t *testing.T) {
 }
 
 func TestRunShellKeepsOutputPathWhenTruncated(t *testing.T) {
-	cmd := `i=0; while [ $i -lt 220 ]; do echo "line-$i-0123456789abcdef0123456789"; i=$((i+1)); done`
+	// Past the 4,096 head plus 4,096 tail budget, so the output really
+	// truncates and the full log is kept.
+	cmd := `i=0; while [ $i -lt 300 ]; do echo "line-$i-0123456789abcdef0123456789"; i=$((i+1)); done`
 	res, err := RunShellContextWithEnv(context.Background(), cmd, "", 5*time.Second, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -52,7 +54,7 @@ func TestRunShellKeepsOutputPathWhenTruncated(t *testing.T) {
 	if readErr != nil {
 		t.Fatalf("read log file: %v", readErr)
 	}
-	if !strings.Contains(string(full), "line-219-0123456789abcdef0123456789") {
+	if !strings.Contains(string(full), "line-299-0123456789abcdef0123456789") {
 		t.Fatalf("log file missing tail output")
 	}
 }
