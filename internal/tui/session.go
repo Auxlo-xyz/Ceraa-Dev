@@ -329,55 +329,13 @@ func (s *Session) callbacks() coordinator.Callbacks {
 	}
 }
 
-// needsAuthorization mirrors the Telegram gate: writes always, and commands that
-// are destructive or reach the network.
-//
-// The list is a substring test on the rendered command, which is crude and
-// deliberate. It is the same rule the bot applies, so a tool that asks the user on
-// Telegram asks the user here, and a rule that only existed in one surface would
-// be a rule the other surface walks around.
+// needsAuthorization is the shared gate table from harness/tool: the same
+// rule the bot applies, so a tool that asks the user on Telegram asks the
+// user here, and a rule that only existed in one surface would be a rule the
+// other surface walks around. It stays a method so the runner wiring and its
+// test keep one seam to point at.
 func (s *Session) needsAuthorization(name string, args map[string]any) bool {
-	switch name {
-	case "write", "edit_line", "batch_edit_file", "delete", "move", "copy":
-		return true
-	case "bash", "run_command_with_secret":
-		lower := strings.ToLower(renderArgs(args))
-		for _, risky := range riskyCommands {
-			if strings.Contains(lower, risky) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-var riskyCommands = []string{
-	"rm ", "rm\t", "unlink ", "shred ", "mv ", "cp ", "truncate ", "tee ",
-	"git clean", "git reset --hard", "git checkout --", "git restore",
-	"mkfs", "dd if=", "chmod ", "chown ", "kill ", "pkill ", "shutdown",
-	"reboot", "systemctl ", "docker ", "kubectl ", "sudo ", "curl ", "wget ",
-	"git push", " -delete", ":(){:|:&};:",
-}
-
-// renderArgs flattens args for the substring test without pulling in a formatter
-// that would print a whole file.
-func renderArgs(args map[string]any) string {
-	if cmd, ok := args["command"].(string); ok {
-		return cmd
-	}
-	var b strings.Builder
-	for k, v := range args {
-		if s, ok := v.(string); ok {
-			b.WriteString(k)
-			b.WriteString(" ")
-			if len(s) > 200 {
-				s = s[:200]
-			}
-			b.WriteString(s)
-			b.WriteString(" ")
-		}
-	}
-	return b.String()
+	return tool.NeedsPermission(name, args)
 }
 
 // authorizeTool asks on the terminal.

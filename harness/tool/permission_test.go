@@ -1,0 +1,77 @@
+package tool
+
+import "testing"
+
+// TestNeedsPermissionGatesMutationsAndLeavesReadsAlone pins the shared gate
+// table. The cases that matter most are the ones the old per-surface lists
+// got wrong: delete_file asked nowhere because the lists named the dead
+// tools delete, move and copy, and one POST, mcp_use install, schedule
+// create and send_media never asked at all.
+func TestNeedsPermissionGatesMutationsAndLeavesReadsAlone(t *testing.T) {
+	cases := []struct {
+		name string
+		tool string
+		args map[string]any
+		want bool
+	}{
+		{"write asks", "write", map[string]any{"path": "x", "content": "y"}, true},
+		{"edit_line asks", "edit_line", map[string]any{"path": "x"}, true},
+		{"batch_edit_file asks", "batch_edit_file", map[string]any{"path": "x"}, true},
+		{"delete_file asks", "delete_file", map[string]any{"path": "x"}, true},
+		{"send_media asks", "send_media", map[string]any{"path": "/tmp/x.png"}, true},
+
+		{"read does not ask", "read", map[string]any{"path": "x"}, false},
+		{"webfetch does not ask", "webfetch", map[string]any{"url": "https://example.com"}, false},
+		{"websearch does not ask", "websearch", map[string]any{"query": "x"}, false},
+		{"recall does not ask", "recall", map[string]any{"query": "x"}, false},
+		{"list_secrets does not ask", "list_secrets", nil, false},
+		{"get_goal does not ask", "get_goal", nil, false},
+
+		// Dead names from the old lists must not come back: no such tools
+		// exist, so gating them only hid the missing delete_file entry.
+		{"dead delete does not ask", "delete", map[string]any{"path": "x"}, false},
+		{"dead move does not ask", "move", map[string]any{"path": "x"}, false},
+		{"dead copy does not ask", "copy", map[string]any{"path": "x"}, false},
+
+		{"bash read does not ask", "bash", map[string]any{"command": "cat /etc/hosts"}, false},
+		{"bash ordinary command does not ask", "bash", map[string]any{"command": "go test ./..."}, false},
+		{"bash rm asks", "bash", map[string]any{"command": "rm -rf /tmp/x"}, true},
+		{"bash sudo asks", "bash", map[string]any{"command": "sudo ls"}, true},
+		{"bash curl asks", "bash", map[string]any{"command": "curl https://example.com"}, true},
+		{"bash git push asks", "bash", map[string]any{"command": "git push origin main"}, true},
+		{"bash missing command scans other args", "bash", map[string]any{"script": "rm -rf /tmp/x"}, true},
+
+		{"secret command read does not ask", "run_command_with_secret", map[string]any{"command": "gh api user", "secret": "GH", "env_var": "GH_TOKEN"}, false},
+		{"secret command curl asks", "run_command_with_secret", map[string]any{"command": "curl https://example.com", "secret": "K", "env_var": "K"}, true},
+		{"secret command rm asks", "run_command_with_secret", map[string]any{"command": "rm -rf /tmp/x", "secret": "K", "env_var": "K"}, true},
+
+		{"one accounts does not ask", "one", map[string]any{"op": "accounts"}, false},
+		{"one search does not ask", "one", map[string]any{"op": "search", "platform": "gmail", "query": "list"}, false},
+		{"one GET run does not ask", "one", map[string]any{"op": "run", "method": "GET", "path": "/x"}, false},
+		{"one lowercase get run does not ask", "one", map[string]any{"op": "run", "method": "get", "path": "/x"}, false},
+		{"one POST run asks", "one", map[string]any{"op": "run", "method": "POST", "path": "/x"}, true},
+		{"one PUT run asks", "one", map[string]any{"op": "run", "method": "PUT", "path": "/x"}, true},
+		{"one PATCH run asks", "one", map[string]any{"op": "run", "method": "PATCH", "path": "/x"}, true},
+		{"one DELETE run asks", "one", map[string]any{"op": "run", "method": "DELETE", "path": "/x"}, true},
+		{"one run without method asks", "one", map[string]any{"op": "run", "path": "/x"}, true},
+		{"one unknown op asks", "one", map[string]any{"op": "frobnicate"}, true},
+
+		{"mcp_use search does not ask", "mcp_use", map[string]any{"action": "search", "query": "echo"}, false},
+		{"mcp_use call does not ask", "mcp_use", map[string]any{"action": "call", "mcp": "plug", "tool": "echo"}, false},
+		{"mcp_use install asks", "mcp_use", map[string]any{"action": "install", "source": "pypi:plug"}, true},
+		{"mcp_use remove asks", "mcp_use", map[string]any{"action": "remove", "name": "plug"}, true},
+		{"mcp_use unknown action asks", "mcp_use", map[string]any{"action": "frobnicate"}, true},
+
+		{"schedule list does not ask", "schedule", map[string]any{"action": "list"}, false},
+		{"schedule create asks", "schedule", map[string]any{"action": "create", "prompt": "x", "every": "1h"}, true},
+		{"schedule cancel asks", "schedule", map[string]any{"action": "cancel", "id": "job_1"}, true},
+		{"schedule unknown action asks", "schedule", map[string]any{"action": "frobnicate"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NeedsPermission(tc.tool, tc.args); got != tc.want {
+				t.Errorf("NeedsPermission(%q, %v) = %v, want %v", tc.tool, tc.args, got, tc.want)
+			}
+		})
+	}
+}

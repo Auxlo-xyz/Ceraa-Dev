@@ -274,7 +274,7 @@ func TestSessionRemembersAllowAlways(t *testing.T) {
 func TestSessionNeedsAuthorizationCoversWritesAndRiskyCommands(t *testing.T) {
 	srv := stubProvider(t, func(int32) []string { return []string{"ok"} })
 	s := newTestSession(t, srv)
-	for _, name := range []string{"write", "edit_line", "batch_edit_file", "delete", "move", "copy"} {
+	for _, name := range []string{"write", "edit_line", "batch_edit_file", "delete_file", "send_media"} {
 		if !s.needsAuthorization(name, map[string]any{"path": "x"}) {
 			t.Errorf("%s should ask", name)
 		}

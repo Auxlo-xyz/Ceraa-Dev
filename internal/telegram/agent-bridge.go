@@ -213,9 +213,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		EvaluationStore:     d.evaluationStore,
 		Compactor:           d.compactor,
 		ForcedCompaction:    func() bool { return consumeForcedCompaction(d.sessionID) },
-		NeedsAuthorization: func(name string, args map[string]any) bool {
-			return needsPermission(name, fmt.Sprint(args))
-		},
+		NeedsAuthorization:  tool.NeedsPermission,
 		AuthorizeTool: func(ctx context.Context, callID, name string, args map[string]any) (bool, error) {
 			decision, err := permission.Default.Create(ctx, d.sessionID, callID, name, 5*time.Minute, func() {
 				event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: d.sessionID, Data: map[string]any{"tool": name, "args": args, "request_id": callID}})
@@ -946,28 +944,6 @@ func newCompactor(cfg *config.Config, providerID, sessionID string) *compaction.
 		compactor.Settings.CompactAtPercent = *percent
 	}
 	return compactor
-}
-
-// needsPermission decides which calls must be approved before they run.
-//
-// The browser tool is deliberately absent. It reads and renders pages, and the
-// approval prompt would fire on every screenshot, which makes UI work unusable;
-// a browser cannot modify this host's filesystem, and a page can only be fetched
-// over http or https, which is checked when the call is translated.
-func needsPermission(toolName, args string) bool {
-	switch toolName {
-	case "write", "edit_line", "batch_edit_file", "delete", "move", "copy":
-		return true
-	case "bash":
-		lower := strings.ToLower(args)
-		risky := []string{"rm ", "rm\t", "unlink ", "shred ", "mv ", "cp ", "truncate ", "tee ", "git clean", "git reset --hard", "git checkout --", "git restore", "mkfs", "dd if=", "chmod ", "chown ", "kill ", "pkill ", "shutdown", "reboot", "systemctl ", "docker ", "kubectl ", "sudo ", "curl ", "wget ", "git push", " -delete", ":(){:|:&};:"}
-		for _, r := range risky {
-			if strings.Contains(lower, r) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // shortProviderError keeps a retry notice to one readable line.
