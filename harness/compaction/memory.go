@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -127,9 +128,13 @@ const (
 	memoryIndexNamespace       = "memory-index"
 	legacyMemoryDocNamespace   = "archive"
 	legacyMemoryIndexNamespace = "memidx"
-	memoryNamespaceMarker      = "memory-namespace-migrated"
-	memoryKeysMarker           = "memory-keys-migrated"
-	legacyMemoryKeysMarker     = "archive-migrated"
+	// The v2 marker re-runs the namespace pass once on stores the first
+	// pass already marked: a store that diverged after that pass (new
+	// folds landing in the legacy namespace while migrated entries sat
+	// in the new one) only heals when the pass runs again and merges.
+	memoryNamespaceMarker  = "memory-namespace-migrated-v2"
+	memoryKeysMarker       = "memory-keys-migrated"
+	legacyMemoryKeysMarker = "archive-migrated"
 )
 
 // memoryDocName is the faze document holding a session's memory.
@@ -152,15 +157,101 @@ func legacyMemoryPath(dir, sessionID string) string {
 	return filepath.Join(dir, sessionID+legacyMemorySuffix)
 }
 
-// loadMemoryDoc reads a session's memory under its current name, falling back
-// to the pre-rename namespace and sidecar so a store the migration has not
-// reached still reads.
+// loadMemoryDoc reads a session's memory from both namespaces and merges
+// them when both hold entries. Preferring the new namespace hid every fold
+// written to the legacy one after the boot migration moved the old entries
+// across: recall kept answering from the migrated half while newer folds
+// sat unread in a fresh legacy document. A diverged store is one history
+// split across two documents, so the read is the union, deduplicated and
+// back in chronological order. Sidecars ride along as import sources for
+// their own namespace, the way DocLoad already treats them.
 func loadMemoryDoc(dir, sessionID string) ([]byte, bool, error) {
-	raw, ok, err := sessiondb.DocLoad(memoryDocName(dir, sessionID), memoryPath(dir, sessionID))
-	if ok || err != nil {
-		return raw, ok, err
+	raw, ok, _, err := loadMemoryDocState(dir, sessionID)
+	return raw, ok, err
+}
+
+// loadMemoryDocState is loadMemoryDoc plus whether both namespaces held a
+// document. Writers need that bit: a diverged store cannot take the fast
+// append path, and its index has to be rebuilt from the merged history
+// rather than appended to, because the index was written against whichever
+// half the last fold could see.
+func loadMemoryDocState(dir, sessionID string) (raw []byte, loaded, diverged bool, err error) {
+	current, currentOK, currentErr := sessiondb.DocLoad(memoryDocName(dir, sessionID), memoryPath(dir, sessionID))
+	legacy, legacyOK, legacyErr := sessiondb.DocLoad(legacyMemoryDocName(dir, sessionID), legacyMemoryPath(dir, sessionID))
+	switch {
+	case currentOK && legacyOK:
+		merged, merr := mergeMemoryDocs(sessionID, current, legacy)
+		if merr != nil {
+			// One side unreadable: the readable half is still history
+			// worth answering from, and hiding it behind the corrupt
+			// half's error loses both.
+			if _, cerr := decodeMemoryDoc(current); cerr == nil {
+				return current, true, true, nil
+			}
+			if _, lerr := decodeMemoryDoc(legacy); lerr == nil {
+				return legacy, true, true, nil
+			}
+			return nil, false, true, merr
+		}
+		return merged, true, true, nil
+	case currentOK:
+		return current, true, false, nil
+	case legacyOK:
+		return legacy, true, false, nil
+	case currentErr != nil:
+		return nil, false, false, currentErr
+	default:
+		return nil, false, false, legacyErr
 	}
-	return sessiondb.DocLoad(legacyMemoryDocName(dir, sessionID), legacyMemoryPath(dir, sessionID))
+}
+
+func decodeMemoryDoc(raw []byte) (MemoryFile, error) {
+	var mf MemoryFile
+	err := json.Unmarshal(raw, &mf)
+	return mf, err
+}
+
+// mergeMemoryDocs unions two stored memory documents for one session.
+func mergeMemoryDocs(sessionID string, docs ...[]byte) ([]byte, error) {
+	merged := MemoryFile{SessionID: sessionID}
+	for _, raw := range docs {
+		mf, err := decodeMemoryDoc(raw)
+		if err != nil {
+			return nil, err
+		}
+		merged.Entries = append(merged.Entries, mf.Entries...)
+	}
+	merged.Entries = dedupMemoryEntries(merged.Entries)
+	return json.Marshal(merged)
+}
+
+// dedupMemoryEntries drops exact repeats (the same entry present in both
+// namespaces after a partial migration) and restores chronological order,
+// which is the order entry numbers count in. Identity is the whole entry
+// as marshaled: two folds that merely share a seq are distinct history
+// and both stay.
+func dedupMemoryEntries(entries []MemoryEntry) []MemoryEntry {
+	seen := make(map[string]struct{}, len(entries))
+	out := entries[:0]
+	for _, entry := range entries {
+		key, err := json.Marshal(entry)
+		if err != nil {
+			out = append(out, entry)
+			continue
+		}
+		if _, dup := seen[string(key)]; dup {
+			continue
+		}
+		seen[string(key)] = struct{}{}
+		out = append(out, entry)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].At.Equal(out[j].At) {
+			return out[i].At.Before(out[j].At)
+		}
+		return out[i].Seq < out[j].Seq
+	})
+	return out
 }
 
 // memoryDocIDs lists a directory's memory session ids from the current
@@ -262,24 +353,35 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 		}
 	}
 
-	docName := sessiondb.DocName("archive", c.MemoryDir) + "/" + sessionID
-	path := memoryPath(c.MemoryDir, sessionID)
-	raw, loaded, lerr := sessiondb.DocLoad(docName, path)
+	// Writes land in the current namespace, the one reads prefer. This
+	// used to write the legacy namespace while reads preferred the new
+	// one, so after the boot migration moved the old entries across,
+	// every new fold landed where recall never looked. The load merges
+	// both namespaces, so a store that already diverged converges on
+	// this write instead of splitting further.
+	docName := memoryDocName(c.MemoryDir, sessionID)
+	raw, loaded, diverged, lerr := loadMemoryDocState(c.MemoryDir, sessionID)
 	idxName := memoryIndexDocName(c.MemoryDir, sessionID)
 	var prevIdxRaw []byte
 	canAppendIdx := false
-	if lerr == nil && loaded {
-		if archAt, aerr := sessiondb.DocMtime(docName); aerr == nil {
-			if idxAt, ierr := sessiondb.DocMtime(idxName); ierr == nil && !idxAt.Before(archAt) {
-				if existing, ok, gerr := sessiondb.DocGet(idxName); gerr == nil && ok && json.Valid(existing) && bytes.HasSuffix(bytes.TrimRight(existing, " \t\r\n"), []byte("]}")) {
-					prevIdxRaw = existing
-					canAppendIdx = true
-				}
-			}
+	if existing, ok, gerr := sessiondb.DocGet(idxName); gerr == nil && ok && json.Valid(existing) {
+		prevIdxRaw = existing
+	}
+	if lerr == nil && loaded && !diverged && prevIdxRaw != nil {
+		// The index can take a fast append only when it is at least as
+		// fresh as every document it summarises. A diverged store
+		// rebuilds instead: its index was written against one half of
+		// the history and appending would keep the other half missing
+		// from matching.
+		if idxAt, ierr := sessiondb.DocMtime(idxName); ierr == nil && !idxAt.Before(memoryDocMtime(c.MemoryDir, sessionID)) &&
+			bytes.HasSuffix(bytes.TrimRight(prevIdxRaw, " \t\r\n"), []byte("]}")) &&
+			!bytes.HasSuffix(bytes.TrimRight(prevIdxRaw, " \t\r\n"), []byte("[]}")) {
+			canAppendIdx = true
 		}
 	}
 	var out []byte
-	if lerr == nil && loaded && json.Valid(raw) && bytes.HasSuffix(bytes.TrimRight(raw, " \t\r\n"), []byte("]}")) {
+	if lerr == nil && loaded && json.Valid(raw) && bytes.HasSuffix(bytes.TrimRight(raw, " \t\r\n"), []byte("]}")) &&
+		!bytes.HasSuffix(bytes.TrimRight(raw, " \t\r\n"), []byte("[]}")) {
 		// Fast append. The stored memory is this marshaler's own output,
 		// so the new entry slots in before the closing bracket and the
 		// whole history is neither decoded nor re-encoded. Absent,
@@ -322,7 +424,14 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 		c.logf("memory: could not store %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 		return
 	}
-	c.updateMemoryIndex(sessionID, entry, out, now, lerr == nil && loaded, canAppendIdx, prevIdxRaw)
+	// The merged history now lives under the current name, so the legacy
+	// document has nothing left to add. Removing it converges a diverged
+	// store; if the removal fails the merged read still deduplicates, so
+	// this is best effort like the rest of the write.
+	if lerr == nil && loaded {
+		_ = sessiondb.DocDelete(legacyMemoryDocName(c.MemoryDir, sessionID))
+	}
+	c.updateMemoryIndex(sessionID, entry, out, now, lerr == nil && loaded, canAppendIdx, diverged, prevIdxRaw)
 }
 
 // memoryIndexEntry is the compact per-entry index stored under memidx in
@@ -353,21 +462,25 @@ func toMemoryIndexEntry(entry MemoryEntry) memoryIndexEntry {
 		Seq:       entry.Seq,
 		At:        entry.At,
 		WorkDir:   entry.WorkDir,
-		Memory:    strings.TrimSpace(stripMemoryBoilerplate(StripRelatedMemory(entry.Memory))),
-		Discarded: StripRelatedMemory(discardedExtract(entry.Discarded)),
+		Memory:    strings.TrimSpace(stripMemoryBoilerplate(stripScheduleSet(StripRelatedMemory(entry.Memory)))),
+		Discarded: stripScheduleSet(StripRelatedMemory(discardedExtract(entry.Discarded))),
 	}
 }
 
-// stripInjectedRecall removes harness-injected recall blocks from everything
-// an entry keeps. The archive is searched with the same lexical matcher, so a
-// stored block becomes a memory that matches itself.
+// stripInjectedRecall removes harness-injected blocks from everything an
+// entry keeps: related-memory blocks, because the memory is searched with
+// the same lexical matcher and a stored block becomes a memory that
+// matches itself, and schedule-set snapshots, because a job list frozen
+// into the stored memory goes stale there and matching would keep
+// surfacing jobs that no longer exist. The live checkpoint carries the
+// fresh snapshot; the stored entry is history and keeps neither.
 func stripInjectedRecall(entry MemoryEntry) MemoryEntry {
-	entry.Memory = StripRelatedMemory(entry.Memory)
+	entry.Memory = stripScheduleSet(StripRelatedMemory(entry.Memory))
 	for i := range entry.Discarded {
-		entry.Discarded[i].Content = StripRelatedMemory(entry.Discarded[i].Content)
+		entry.Discarded[i].Content = stripScheduleSet(StripRelatedMemory(entry.Discarded[i].Content))
 	}
 	for i := range entry.Absorbed {
-		entry.Absorbed[i] = StripRelatedMemory(entry.Absorbed[i])
+		entry.Absorbed[i] = stripScheduleSet(StripRelatedMemory(entry.Absorbed[i]))
 	}
 	return entry
 }
@@ -380,7 +493,50 @@ func memoryFileToIndex(af MemoryFile) memoryIndexFile {
 	return memoryIndexFile{SessionID: af.SessionID, Entries: entries}
 }
 
-func (c *Compactor) updateMemoryIndex(sessionID string, entry MemoryEntry, memoryRaw []byte, at time.Time, hadPrev, canAppend bool, prevIdxRaw []byte) {
+// memoryDocMtime is the newest write time across both namespaces, the
+// freshness bar an index has to clear before it can be trusted to cover
+// the whole history. Zero when neither document reports one.
+func memoryDocMtime(dir, sessionID string) time.Time {
+	var newest time.Time
+	for _, name := range []string{memoryDocName(dir, sessionID), legacyMemoryDocName(dir, sessionID)} {
+		if at, err := sessiondb.DocMtime(name); err == nil && at.After(newest) {
+			newest = at
+		}
+	}
+	return newest
+}
+
+// mergeMemoryIndexEntries unions index entries the way dedupMemoryEntries
+// unions full ones: exact repeats drop, chronological order returns.
+func mergeMemoryIndexEntries(lists ...[]memoryIndexEntry) []memoryIndexEntry {
+	var all []memoryIndexEntry
+	for _, list := range lists {
+		all = append(all, list...)
+	}
+	seen := make(map[string]struct{}, len(all))
+	out := all[:0]
+	for _, entry := range all {
+		key, err := json.Marshal(entry)
+		if err != nil {
+			out = append(out, entry)
+			continue
+		}
+		if _, dup := seen[string(key)]; dup {
+			continue
+		}
+		seen[string(key)] = struct{}{}
+		out = append(out, entry)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].At.Equal(out[j].At) {
+			return out[i].At.Before(out[j].At)
+		}
+		return out[i].Seq < out[j].Seq
+	})
+	return out
+}
+
+func (c *Compactor) updateMemoryIndex(sessionID string, entry MemoryEntry, memoryRaw []byte, at time.Time, hadPrev, canAppend, diverged bool, prevIdxRaw []byte) {
 	idxName := memoryIndexDocName(c.MemoryDir, sessionID)
 	idxEntry := toMemoryIndexEntry(entry)
 	var idxOut []byte
@@ -410,7 +566,17 @@ func (c *Compactor) updateMemoryIndex(sessionID string, entry MemoryEntry, memor
 		if err := json.Unmarshal(memoryRaw, &af); err != nil {
 			return
 		}
-		raw, err := json.Marshal(memoryFileToIndex(af))
+		idx := memoryFileToIndex(af)
+		if diverged && len(prevIdxRaw) > 0 {
+			// The stored index summarised one half of a split history.
+			// Union it with the rebuilt one so an entry only the index
+			// still names stays matchable; exact repeats deduplicate.
+			var prev memoryIndexFile
+			if err := json.Unmarshal(prevIdxRaw, &prev); err == nil {
+				idx.Entries = mergeMemoryIndexEntries(idx.Entries, prev.Entries)
+			}
+		}
+		raw, err := json.Marshal(idx)
 		if err != nil {
 			return
 		}
@@ -432,15 +598,20 @@ func readMemoryIndex(dir, sessionID string) (memoryIndexFile, bool) {
 		return idx, false
 	}
 	idxAt, ierr := sessiondb.DocMtime(idxName)
-	archName := sessiondb.DocName("archive", dir) + "/" + sessionID
-	if archAt, aerr := sessiondb.DocMtime(archName); aerr == nil {
-		if ierr != nil || idxAt.Before(archAt) {
+	// Fresh means at least as new as both namespaces' documents. Checking
+	// only the legacy one let an index written against the post-migration
+	// half pass as current while the migrated entries were missing from
+	// matching.
+	if docAt := memoryDocMtime(dir, sessionID); !docAt.IsZero() {
+		if ierr != nil || idxAt.Before(docAt) {
 			return idx, false
 		}
 	}
-	if fi, serr := os.Stat(memoryPath(dir, sessionID)); serr == nil {
-		if ierr != nil || fi.ModTime().After(idxAt) {
-			return idx, false
+	for _, path := range []string{memoryPath(dir, sessionID), legacyMemoryPath(dir, sessionID)} {
+		if fi, serr := os.Stat(path); serr == nil {
+			if ierr != nil || fi.ModTime().After(idxAt) {
+				return idx, false
+			}
 		}
 	}
 	if err := json.Unmarshal(raw, &idx); err != nil {
@@ -458,8 +629,8 @@ func backfillMemoryIndex(dir, sessionID string, af MemoryFile, stamp time.Time) 
 		return
 	}
 	if stamp.IsZero() {
-		if archAt, aerr := sessiondb.DocMtime(sessiondb.DocName("archive", dir) + "/" + sessionID); aerr == nil && !archAt.IsZero() {
-			stamp = archAt
+		if docAt := memoryDocMtime(dir, sessionID); !docAt.IsZero() {
+			stamp = docAt
 		} else {
 			stamp = time.Now()
 		}
@@ -631,6 +802,13 @@ func redactToolCallArgs(raw string) string {
 // namespaces to their memory names. Each document is written under the new
 // name before the old one is removed, so an interrupted pass loses nothing and
 // a re-run converges. Returns how many documents it moved.
+//
+// When both namespaces hold a document for one session the store has
+// diverged: folds kept landing in the legacy namespace after an earlier
+// pass moved the old entries across. Overwriting either side would lose
+// half the history, so the pass merges the entries instead, and rebuilds
+// the session's index from the merged document, because the stored index
+// was written against whichever half the last fold could see.
 func MigrateMemoryNamespaces(memoryDir string) (int, error) {
 	if memoryDir == "" {
 		return 0, nil
@@ -647,6 +825,7 @@ func MigrateMemoryNamespaces(memoryDir string) (int, error) {
 		}
 		for _, id := range ids {
 			oldName := sessiondb.DocName(pair[0], memoryDir) + "/" + id
+			newName := sessiondb.DocName(pair[1], memoryDir) + "/" + id
 			raw, ok, gerr := sessiondb.DocGet(oldName)
 			if gerr != nil {
 				return moved, gerr
@@ -654,16 +833,55 @@ func MigrateMemoryNamespaces(memoryDir string) (int, error) {
 			if !ok {
 				continue
 			}
-			if perr := sessiondb.DocPut(sessiondb.DocName(pair[1], memoryDir)+"/"+id, raw); perr != nil {
+			out := raw
+			diverged := false
+			if existing, eok, eerr := sessiondb.DocGet(newName); eerr == nil && eok {
+				merged, merr := mergeNamespaceDoc(pair[1], id, existing, raw)
+				if merr == nil {
+					out = merged
+					diverged = true
+				}
+				// An unmergeable pair keeps the current document and
+				// leaves the legacy one in place: the merged read
+				// still answers from the readable half, and deleting
+				// the other half would make the loss permanent.
+				if merr != nil {
+					continue
+				}
+			}
+			if perr := sessiondb.DocPut(newName, out); perr != nil {
 				return moved, perr
 			}
 			if derr := sessiondb.DocDelete(oldName); derr != nil {
 				return moved, derr
 			}
 			moved++
+			if diverged && pair[1] == memoryDocNamespace {
+				if mf, derr := decodeMemoryDoc(out); derr == nil {
+					backfillMemoryIndex(memoryDir, id, mf, time.Now())
+				}
+			}
 		}
 	}
 	return moved, nil
+}
+
+// mergeNamespaceDoc unions the two halves of a diverged document, by the
+// shape its namespace carries.
+func mergeNamespaceDoc(namespace, sessionID string, docs ...[]byte) ([]byte, error) {
+	if namespace == memoryIndexNamespace {
+		merged := memoryIndexFile{SessionID: sessionID}
+		for _, raw := range docs {
+			var idx memoryIndexFile
+			if err := json.Unmarshal(raw, &idx); err != nil {
+				return nil, err
+			}
+			merged.Entries = append(merged.Entries, idx.Entries...)
+		}
+		merged.Entries = mergeMemoryIndexEntries(merged.Entries)
+		return json.Marshal(merged)
+	}
+	return mergeMemoryDocs(sessionID, docs...)
 }
 
 // MigrateMemoryKeys rewrites stored memory documents that still carry
