@@ -35,6 +35,10 @@ type MemoryDoc struct {
 	// hit here says the work touched the topic, not that the memory says it,
 	// which is why it counts at the lower field weight.
 	Discarded string
+	// Uncompacted marks a live session document rather than a folded
+	// entry. The asking session never matches its own uncompacted
+	// document: it is already in context.
+	Uncompacted bool
 }
 
 // MemoryQuery is what a match runs against. Primary is the user's message
@@ -351,6 +355,9 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		}
 		docIdx := int(c.doc)
 		doc := ix.docs[docIdx]
+		if doc.Uncompacted && q.CurrentSession != "" && doc.SessionID == q.CurrentSession {
+			continue
+		}
 		score := rawScore + textTrigramWeight*trigramOverlapPrepared(primaryGrams, doc.Memory, doc.Discarded)
 		if score < textMinMatchScore {
 			continue
