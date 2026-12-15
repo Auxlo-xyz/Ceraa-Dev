@@ -971,15 +971,19 @@ func (s *Store) List() ([]string, error) {
 }
 
 // IsSubagentID reports whether id has the child-session shape the
-// subagent factory mints (<parent>-sub-<kind>-<counter>), the single
-// mint site being internal/subagent. Forks keep the -fork- shape and
-// stay top-level: they are copies a user picks from the same lists.
+// subagent factory mints (<parent>-sub-<kind>-<counter>-<stamp>), the
+// single mint site being internal/subagent. The stamp is the factory's
+// per-process base36 UnixNano suffix, so a counter restarted with the
+// process cannot reuse a previous child's id. Ids minted before the
+// stamp existed carry no suffix and still count. Forks keep the -fork-
+// shape and stay top-level: they are copies a user picks from the same
+// lists.
 func IsSubagentID(id string) bool {
 	i := strings.LastIndex(id, "-sub-")
 	if i < 0 {
 		return false
 	}
-	kind, counter, ok := strings.Cut(id[i+len("-sub-"):], "-")
+	kind, rest, ok := strings.Cut(id[i+len("-sub-"):], "-")
 	if !ok {
 		return false
 	}
@@ -988,11 +992,25 @@ func IsSubagentID(id string) bool {
 	default:
 		return false
 	}
+	counter, stamp, hasStamp := strings.Cut(rest, "-")
 	if counter == "" {
 		return false
 	}
 	for _, r := range counter {
 		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	if !hasStamp {
+		return true
+	}
+	// strconv.FormatInt(n, 36) emits lowercase digits and letters only,
+	// and the stamp is the last segment: anything else is not a minted id.
+	if stamp == "" {
+		return false
+	}
+	for _, r := range stamp {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'z') {
 			return false
 		}
 	}
