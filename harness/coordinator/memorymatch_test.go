@@ -319,3 +319,31 @@ func TestMemoryBlockAggregateBudget(t *testing.T) {
 		t.Fatalf("block over aggregate budget: %d chars", len(got))
 	}
 }
+
+// A fresh session gets yesterday's extracted decision only when the
+// message actually matches it, inside the same aggregate budget, and
+// gets silence when it does not. This is the cross-day contract.
+func TestCrossSessionDecisionSurfacesOnlyOnMatch(t *testing.T) {
+	dir := t.TempDir()
+	claimsFile := dir + "/claims.jsonl"
+	if _, _, err := config.AddClaim(claimsFile, config.Claim{
+		Type: config.ClaimDecision, Text: "The streamleap cutover uses the blue relay.",
+		SessionID: "ses-yesterday", Source: "extractor", Confidence: "high",
+		Triggers: []string{"streamleap", "cutover", "relay"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := newMemoryMatcher()
+	m.claimsFile = claimsFile
+	m.matchFn = func(string, config.MemoryQuery) []config.MemoryMatch { return nil }
+	if got := m.blockFor(dir, config.MemoryQuery{Primary: "what is for lunch", CurrentSession: "ses-today"}); got != "" {
+		t.Fatalf("unrelated message surfaced a claim: %q", got)
+	}
+	got := m.blockFor(dir, config.MemoryQuery{Primary: "streamleap cutover relay plan", CurrentSession: "ses-today"})
+	if !strings.Contains(got, "blue relay") {
+		t.Fatalf("yesterday decision missing from fresh session block: %q", got)
+	}
+	if len(got) > relatedMemoryBudgetChars+200 {
+		t.Fatalf("block over aggregate budget: %d chars", len(got))
+	}
+}

@@ -922,6 +922,20 @@ here takes markdown and lets the server render it.
   never fabricates personal claims. Corrections supersede: the old claim
   is retired in the same append, and superseded or forgotten claims
   never match. `recall` searches claims and opens one by id.
+- Learning does not wait for compaction. Idle extraction
+  (`harness/compaction/extract.go`) reads only the delta since a durable
+  per-session watermark, condensed and hard capped, behind a
+  deterministic signal prefilter, per-session and daily token budgets
+  (`CERAA_MEMORY_EXTRACT_DAILY_TOKENS`,
+  `CERAA_MEMORY_EXTRACT_SESSION_TOKENS`), and the
+  `CERAA_MEMORY_EXTRACT=off` kill switch. It rides the lightweight
+  note-learner model configuration, never the main model by default.
+  Uncompacted top-level sessions join the matcher corpus and recall, so
+  a short chat from days ago is matchable without a fold; the asking
+  session never matches its own uncompacted document. `ceraa memory
+  backfill` is the opt-in one-time walk for old stores, with `--dry-run`
+  reporting the estimate first. Delivery is unchanged: matched only,
+  inside the 1,800-char related-memory budget.
 - **A provider may put its reasoning on the content channel, and Atria does
   exactly that when no reasoning level was requested.** The run log records it as
   `reasoning=""`, and the symptom is an answer message that opens with the same
