@@ -9,9 +9,18 @@ import (
 )
 
 func TestNotesDirDefaultAndEnvOverride(t *testing.T) {
+	// The modern data-dir location wins once it exists. Asserting the legacy
+	// path unconditionally only passed on machines where the legacy
+	// directory happened to exist and the modern one did not.
+	home := t.TempDir()
+	t.Setenv("CERAA_HOME", home)
 	t.Setenv("CERAA_NOTES_DIR", "")
-	if got := NotesDir(); got != DefaultNotesDir {
-		t.Fatalf("NotesDir() = %q, want %q", got, DefaultNotesDir)
+	modern := filepath.Join(home, "notes")
+	if err := os.MkdirAll(modern, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := NotesDir(); got != modern {
+		t.Fatalf("NotesDir() = %q, want %q", got, modern)
 	}
 	custom := filepath.Join(t.TempDir(), "notes")
 	t.Setenv("CERAA_NOTES_DIR", custom)

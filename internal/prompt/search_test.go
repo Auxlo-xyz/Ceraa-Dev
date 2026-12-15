@@ -31,8 +31,8 @@ func TestTheSearchLineNamesRipgrepAndNothingElse(t *testing.T) {
 // The prompt must not vary by deployment. It is in the cached prefix for every
 // turn, so anything environment-dependent there costs on every request.
 func TestTheSearchLineIsStatic(t *testing.T) {
-	first := resolveSearchTool("{{SEARCH}}", "test")
-	second := resolveSearchTool("{{SEARCH}}", "test")
+	first := resolvePlaceholders("{{SEARCH}}", "test")
+	second := resolvePlaceholders("{{SEARCH}}", "test")
 	if first != second {
 		t.Error("the same input resolved to two different prompts")
 	}
@@ -44,7 +44,7 @@ func TestTheSearchLineIsStatic(t *testing.T) {
 // A prompt with no placeholder is passed through untouched.
 func TestAPromptWithNoPlaceholderIsUntouched(t *testing.T) {
 	text := "a prompt that says nothing about search"
-	if got := resolveSearchTool(text, "test"); got != text {
+	if got := resolvePlaceholders(text, "test"); got != text {
 		t.Errorf("got %q, want it unchanged", got)
 	}
 }

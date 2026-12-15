@@ -20,7 +20,7 @@ func TestLoadUsesTheEmbeddedPrompt(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(previous) })
 
-	want := resolveSearchTool(string(sourceprompt.System), "embedded prompt")
+	want := resolvePlaceholders(string(sourceprompt.System), "embedded prompt")
 	if got := load(); got != want {
 		t.Errorf("load() differs from embedded prompt: %d vs %d bytes", len(got), len(want))
 	}
