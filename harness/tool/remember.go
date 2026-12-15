@@ -1,0 +1,139 @@
+package tool
+
+import (
+	"fmt"
+	"strings"
+
+	"ceraa/harness/operation"
+	"ceraa/internal/config"
+)
+
+// RememberTool writes durable personal facts to the claim store. Claims are
+// matched per turn and surfaced only when relevant; nothing here enters
+// standing context. The model calls it when the user states a preference,
+// constraint, profile fact, decision, or asks to remember something, and
+// forget when the user corrects or retracts one.
+type RememberTool struct{}
+
+func (t *RememberTool) Name() string { return "remember" }
+
+func (t *RememberTool) Description() string {
+	return "Store or retire a durable fact about the user. action=remember: save one fact (type, text). action=forget: retire by id or exact text. " +
+		"Facts are matched and surfaced only when relevant, never always in context. " +
+		`Example: {"action":"remember","type":"preference","text":"User does not want em dashes used."}`
+}
+
+func (t *RememberTool) Schema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"action":     map[string]any{"type": "string", "enum": []string{"remember", "forget"}, "description": "remember | forget."},
+			"type":       map[string]any{"type": "string", "enum": []string{"profile", "preference", "constraint", "goal", "decision", "person"}, "description": "remember: claim type."},
+			"text":       map[string]any{"type": "string", "description": "remember: one fact, one sentence. forget: exact text to retire."},
+			"id":         map[string]any{"type": "string", "description": "forget: claim id from the related-memory block or recall."},
+			"scope":      map[string]any{"type": "string", "description": "global (default), project:<slug>, or person:<name>."},
+			"triggers":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "words a future message might use for this fact."},
+			"supersedes": map[string]any{"type": "string", "description": "remember: id of the claim this correction replaces."},
+		},
+	}
+}
+
+func (t *RememberTool) Translate(args map[string]any) (operation.Spec, error) {
+	action, _ := args["action"].(string)
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action == "" {
+		action = "remember"
+	}
+	spec := map[string]any{"action": action}
+	switch action {
+	case "remember":
+		typ, _ := args["type"].(string)
+		if _, ok := config.ClaimTypeFromName(typ); !ok {
+			return operation.Spec{}, fmt.Errorf("type must be one of profile, preference, constraint, goal, decision, person")
+		}
+		text, _ := args["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			return operation.Spec{}, fmt.Errorf("action=remember requires text, one fact in one sentence")
+		}
+		spec["type"] = strings.ToLower(strings.TrimSpace(typ))
+		spec["text"] = text
+		for _, k := range []string{"scope", "supersedes"} {
+			if v, _ := args[k].(string); strings.TrimSpace(v) != "" {
+				spec[k] = strings.TrimSpace(v)
+			}
+		}
+		if raw, ok := args["triggers"].([]any); ok {
+			var triggers []string
+			for _, r := range raw {
+				if s, ok := r.(string); ok && strings.TrimSpace(s) != "" {
+					triggers = append(triggers, strings.TrimSpace(s))
+				}
+			}
+			if len(triggers) > 0 {
+				spec["triggers"] = triggers
+			}
+		}
+	case "forget":
+		id, _ := args["id"].(string)
+		text, _ := args["text"].(string)
+		if strings.TrimSpace(id) == "" && strings.TrimSpace(text) == "" {
+			return operation.Spec{}, fmt.Errorf("action=forget requires id or exact text")
+		}
+		spec["id"] = strings.TrimSpace(id)
+		spec["text"] = text
+	default:
+		return operation.Spec{}, fmt.Errorf("unknown action %q: use remember or forget", action)
+	}
+	return operation.Spec{Type: "remember", Args: spec}, nil
+}
+
+func (t *RememberTool) TranslateResult(op operation.Operation) string { return op.Output }
+
+func (t *RememberTool) Run(spec operation.Spec) (string, error) {
+	path, _ := spec.Args["claims_file"].(string)
+	if strings.TrimSpace(path) == "" {
+		path = config.ClaimsFile()
+	}
+	action, _ := spec.Args["action"].(string)
+	switch action {
+	case "forget":
+		id, _ := spec.Args["id"].(string)
+		text, _ := spec.Args["text"].(string)
+		target := id
+		if target == "" {
+			target = text
+		}
+		c, err := config.ForgetClaim(path, target)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("forgotten %s: %s", c.ID, c.Text), nil
+	default:
+		typ, _ := spec.Args["type"].(string)
+		text, _ := spec.Args["text"].(string)
+		scope, _ := spec.Args["scope"].(string)
+		supersedes, _ := spec.Args["supersedes"].(string)
+		session, _ := spec.Args["session_id"].(string)
+		var triggers []string
+		if raw, ok := spec.Args["triggers"].([]string); ok {
+			triggers = raw
+		}
+		c, isNew, err := config.AddClaim(path, config.Claim{
+			Type:       config.ClaimType(typ),
+			Text:       text,
+			Scope:      scope,
+			SessionID:  session,
+			Source:     "remember",
+			Confidence: "high",
+			Triggers:   triggers,
+			Supersedes: supersedes,
+		})
+		if err != nil {
+			return "", err
+		}
+		if !isNew {
+			return fmt.Sprintf("already remembered %s: %s", c.ID, c.Text), nil
+		}
+		return fmt.Sprintf("remembered %s (%s): %s. It will surface when relevant.", c.ID, c.Type, c.Text), nil
+	}
+}
