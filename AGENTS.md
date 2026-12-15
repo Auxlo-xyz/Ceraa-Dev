@@ -902,26 +902,26 @@ here takes markdown and lets the server render it.
   the reader only ever saw the tail of the thinking, and every tool call a line in
   a list that grew into a wall. `toolMessageIDs` is a map keyed by call id, and a
   thought block is opened by `endThoughtBlock` being called on the transition.
-- Memory is an **append-only log** (`Memory.md` at the project root), never a
-  ranked store. The store re-rendered and re-ranked itself against a wall clock
-  on every request, and that volatility sat ahead of the cache seam and rebuilt
-  the cached prefix on every turn. The log cannot do that: nothing re-ranks,
-  nothing decays, and delivery reads the tail rather than the whole.
-- Memory reaches the model through **sidekick annotations on tool results**,
-  never through a prompt block. No mode renders memory into the prompt anymore;
-  `MemoryDelivery` "prompt" and "cached" deliver nothing, and only "sidekick"
-  delivers, from the log tail.
-- The extractor still emits a confidence and `VeracityForConfidence` maps it:
-  high reads as stated, medium as inferred. A `low` confidence still returns
-  empty: a weak guess is a guess, not a lesser fact, and writing it to a log
-  with no rewrite operation would make it permanent.
-- The **extractor still names the type**, because the log writer keeps only
-  durable kinds of claim (profile, preference, goal, constraint) and has to tell
-  task state apart from a durable fact about the person. `MemoryTypeFromName`
-  validates the answer; an invented type is discarded rather than written.
-- The log writer **dedups against the recent tail and caps one compaction's
-  write**, because a duplicate in a log with no rewrite operation is permanent.
-  A withheld sentence stays eligible rather than being retired unseen.
+- Memory is a **matching system, never a standing file**. Less context,
+  more work: durable facts are typed claim records (profile, preference,
+  constraint, goal, decision, person) in an append-only JSONL log
+  (`claims.jsonl` beside the notes dir, `internal/config/claims.go`), and
+  they surface only when a turn matches them, through the same lexical
+  evidence gate as compacted memories, as a pointer plus snippet in the
+  related-memory block under a hard aggregate budget. No USER.md style
+  file rides in context: it taxes every turn, grows by accretion, and
+  edits break the cache seam. The old ranked store re-rendered against a
+  wall clock ahead of the seam and rebuilt the cached prefix every turn;
+  matching ranks at match time, in the volatile tail, where volatility
+  is free.
+- Claims are written by the `remember` tool and by the compaction
+  extractor (`internal/notelearn.go`). The extractor names the type and a
+  confidence: invented types and low confidence are discarded, because a
+  weak guess in a durable store becomes a permanent false fact. One
+  compaction writes at most four claims. The deterministic note path
+  never fabricates personal claims. Corrections supersede: the old claim
+  is retired in the same append, and superseded or forgotten claims
+  never match. `recall` searches claims and opens one by id.
 - **A provider may put its reasoning on the content channel, and Atria does
   exactly that when no reasoning level was requested.** The run log records it as
   `reasoning=""`, and the symptom is an answer message that opens with the same

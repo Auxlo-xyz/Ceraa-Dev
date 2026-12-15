@@ -28,21 +28,28 @@ import (
 const (
 	memoryCooldownTurns = 10
 	memoryNotePrefix    = "[system note]"
+	// relatedMemoryBudgetChars is the hard aggregate cap on the whole
+	// block: claims, notes, and memories compete for it, lowest ranked
+	// lines drop first. Less context, more work is enforced here, in
+	// the open, not by hoping each source stays small.
+	relatedMemoryBudgetChars = 1800
 )
 
 // memoryMatcher holds the per-session dedup state and builds the block. The
 // match functions are seams so tests can pin the behavior without disk stores;
 // production uses compaction.MatchMemories and config.MatchNotes.
 type memoryMatcher struct {
-	mu          sync.Mutex
-	turn        int
-	epoch       int // the compaction generation the seen set belongs to
-	seen        map[string]int
-	statePath   string // where the seen set is mirrored; "" disables it
-	dirty       bool
-	notesDir    string
-	matchFn     func(dir string, q config.MemoryQuery) []config.MemoryMatch
-	noteMatchFn func(dir string, q config.MemoryQuery) []config.NoteMatch
+	mu           sync.Mutex
+	turn         int
+	epoch        int // the compaction generation the seen set belongs to
+	seen         map[string]int
+	statePath    string // where the seen set is mirrored; "" disables it
+	dirty        bool
+	notesDir     string
+	matchFn      func(dir string, q config.MemoryQuery) []config.MemoryMatch
+	noteMatchFn  func(dir string, q config.MemoryQuery) []config.NoteMatch
+	claimMatchFn func(path string, q config.MemoryQuery) []config.ClaimMatch
+	claimsFile   string
 }
 
 func newMemoryMatcher() *memoryMatcher {
@@ -84,7 +91,14 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		noteMatches = config.MatchNotes(m.notesDir, q)
 	}
 
-	if len(matches) == 0 && len(noteMatches) == 0 {
+	var claimMatches []config.ClaimMatch
+	if m.claimMatchFn != nil {
+		claimMatches = m.claimMatchFn(m.claimsFile, q)
+	} else if m.claimsFile != "" {
+		claimMatches = config.MatchClaims(m.claimsFile, q)
+	}
+
+	if len(matches) == 0 && len(noteMatches) == 0 && len(claimMatches) == 0 {
 		m.persistSeen()
 		return ""
 	}
@@ -99,6 +113,14 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 			continue
 		}
 		keptNotes = append(keptNotes, match)
+	}
+
+	keptClaims := make([]config.ClaimMatch, 0, len(claimMatches))
+	for _, match := range claimMatches {
+		if _, ok := m.seen[config.ClaimUsageKey(match.Claim)]; ok {
+			continue
+		}
+		keptClaims = append(keptClaims, match)
 	}
 
 	keptMemories := make([]config.MemoryMatch, 0, len(matches))
@@ -116,18 +138,26 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	rankedMemories := keptMemories
 	keptMemories = dedupMemoryMatches(keptMemories)
 
-	// Keep the combined block bounded when both notes and session archives fit.
-	if len(keptNotes) > 0 && len(keptMemories) > 2 {
+	// Keep the combined block bounded when several sources fit: claims
+	// are the densest facts, so memories yield slots first.
+	if (len(keptNotes) > 0 || len(keptClaims) > 0) && len(keptMemories) > 2 {
 		keptMemories = keptMemories[:2]
 	}
+	if len(keptClaims) > 0 && len(keptMemories) > 1 && len(keptNotes) > 0 {
+		keptMemories = keptMemories[:1]
+	}
 
-	if len(keptNotes) == 0 && len(keptMemories) == 0 {
+	if len(keptNotes) == 0 && len(keptMemories) == 0 && len(keptClaims) == 0 {
 		m.persistSeen()
 		return ""
 	}
 
 	for _, match := range keptNotes {
 		m.seen[noteSeenKey(match.Note)] = m.turn
+		m.dirty = true
+	}
+	for _, match := range keptClaims {
+		m.seen[config.ClaimUsageKey(match.Claim)] = m.turn
 		m.dirty = true
 	}
 	// Only what the block shows goes on cooldown, plus repeats of a shown
@@ -154,7 +184,10 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 
 	// What the block showed is what the ledger counts: a later open can only
 	// credit a key that was actually injected.
-	shownKeys := make([]string, 0, len(keptNotes)+len(keptMemories))
+	shownKeys := make([]string, 0, len(keptNotes)+len(keptMemories)+len(keptClaims))
+	for _, match := range keptClaims {
+		shownKeys = append(shownKeys, config.ClaimUsageKey(match.Claim))
+	}
 	for _, match := range keptNotes {
 		shownKeys = append(shownKeys, noteSeenKey(match.Note))
 	}
@@ -173,7 +206,14 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		compaction.NoteRecallSuggestion(q.CurrentSession, top.Doc.SessionID, top.Doc.EntryIndex, top.Doc.HasEntry)
 	}
 
-	lines := make([]string, 0, len(keptNotes)+len(keptMemories))
+	lines := make([]string, 0, len(keptNotes)+len(keptMemories)+len(keptClaims))
+	for _, match := range keptClaims {
+		line := "- claim " + match.Claim.ID + " (" + string(match.Claim.Type) + "): " + match.Claim.Text
+		if len(match.Terms) > 0 {
+			line += " · matched: " + strings.Join(match.Terms, ", ")
+		}
+		lines = append(lines, line)
+	}
 	for _, match := range keptNotes {
 		ref := match.Note.Path
 		if ref == "" {
@@ -213,9 +253,17 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		}
 	}
 
-	total := len(keptNotes) + len(keptMemories)
+	total := len(keptNotes) + len(keptMemories) + len(keptClaims)
 	var header string
 	switch {
+	case len(keptClaims) > 0 && (len(keptNotes) > 0 || len(keptMemories) > 0):
+		header = fmt.Sprintf("%d memories match. use recall for sessions and claims or read for notes:", total)
+	case len(keptClaims) > 0:
+		noun := "claims match"
+		if total == 1 {
+			noun = "claim matches"
+		}
+		header = fmt.Sprintf("%d %s. use recall to open one:", total, noun)
 	case len(keptNotes) > 0 && len(keptMemories) > 0:
 		header = fmt.Sprintf("%d memories match. use recall for sessions or read for notes:", total)
 	case len(keptNotes) > 0:
@@ -232,6 +280,12 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		header = fmt.Sprintf("%d %s. use recall to see full details:", total, noun)
 	}
 
+	// Aggregate budget: drop lowest ranked lines (the tail) until the
+	// block fits. Claims and notes rank ahead of memories in line order,
+	// so memory lines and the top snippet yield first.
+	for len(lines) > 1 && len(header)+len(strings.Join(lines, "\n")) > relatedMemoryBudgetChars {
+		lines = lines[:len(lines)-1]
+	}
 	return "<related-memory>\n" + header + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
 }
 
