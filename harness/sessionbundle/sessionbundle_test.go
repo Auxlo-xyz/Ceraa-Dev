@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"ceraa/harness/goal"
 	"ceraa/harness/sessionstore"
 )
 
@@ -93,7 +94,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 		},
 	}
 	sidecar := filepath.Join(store.dir, "sess-1.goal.json")
-	if err := os.WriteFile(sidecar, []byte(`{"goal":"ship it"}`), 0o644); err != nil {
+	if err := os.WriteFile(sidecar, []byte(`{"objective":"ship it","status":"active","todos":[{"content":"pack the bundle","status":"pending","priority":"high"}],"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,9 +148,15 @@ func TestExportImportRoundTrip(t *testing.T) {
 	if _, err := os.ReadFile(filepath.Join(targetFiles, "file_1.png")); err != nil {
 		t.Fatalf("files dir file not restored: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(target.dir, "sess-1.goal.json"))
-	if err != nil || string(raw) != `{"goal":"ship it"}` {
-		t.Fatalf("sidecar not restored: %q %v", raw, err)
+	// The goal restores through the goal store, where Load reads it, not
+	// as a plain sidecar file nothing loads.
+	targetGoals, err := goal.New(target.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredGoal, exists, err := targetGoals.Load(goal.SessionKey("sess-1"))
+	if err != nil || !exists || restoredGoal.Objective != "ship it" || len(restoredGoal.Todos) != 1 {
+		t.Fatalf("goal not restored: %+v exists=%t err=%v", restoredGoal, exists, err)
 	}
 }
 

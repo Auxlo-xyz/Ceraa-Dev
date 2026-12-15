@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/harness/goal"
 	"ceraa/harness/sessionstore"
 )
 
@@ -37,9 +38,13 @@ const (
 	Version = 1
 )
 
-// sidecarSuffixes are the documents the store keeps beside a session record.
-// They are exported with it because a session restored without its goal,
-// todos, or compaction archive is not the session that was exported.
+// sidecarSuffixes are the documents kept beside a session record. They are
+// exported with it because a session restored without its goal, todos, or
+// compaction archive is not the session that was exported. The goal entry
+// is the bundle's name for the goal document: current goals live in the
+// faze doc namespace, not in a <id>.goal.json file, so Export reads it
+// through the goal store and Import writes it back there. The plain file
+// is only a fallback for records written before that move.
 var sidecarSuffixes = []string{".memory.json", ".compacted.json", ".todos.json", ".goal.json"}
 
 // Store is the part of sessionstore.Store a bundle needs. It is an interface
@@ -160,6 +165,28 @@ func Export(store Store, id string, w io.Writer, opts Options) (*Manifest, error
 		}
 		sidecars[name] = raw
 		manifest.Sidecars = append(manifest.Sidecars, name)
+	}
+	// The goal lives in the faze doc namespace keyed by the session
+	// directory, which is also the goal store's directory in production.
+	// Reading only the <id>.goal.json sidecar file exported nothing for
+	// every current session, so a restored session lost its goal and plan
+	// while the manifest claimed completeness. The doc read wins over any
+	// plain file the loop above found; failing to read it fails the
+	// export rather than silently dropping the goal again.
+	goalStore, goalErr := goal.New(store.Dir())
+	if goalErr != nil {
+		return nil, fmt.Errorf("open goal store: %w", goalErr)
+	}
+	goalRaw, goalOK, goalErr := goalStore.Raw(goal.SessionKey(id))
+	if goalErr != nil {
+		return nil, fmt.Errorf("read goal for session %s: %w", id, goalErr)
+	}
+	if goalOK {
+		name := id + ".goal.json"
+		if _, seen := sidecars[name]; !seen {
+			manifest.Sidecars = append(manifest.Sidecars, name)
+		}
+		sidecars[name] = goalRaw
 	}
 	sort.Strings(manifest.Sidecars)
 
@@ -348,6 +375,32 @@ func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error)
 		raw, readErr := os.ReadFile(filepath.Join(tmp, "sidecars", name))
 		if readErr != nil {
 			return nil, fmt.Errorf("bundle is missing sidecar %s: %w", name, readErr)
+		}
+		if strings.HasSuffix(name, ".goal.json") {
+			// The goal document belongs in the faze doc namespace the
+			// goal store reads, keyed by this install's session
+			// directory. Writing it back as a plain <id>.goal.json file
+			// restored a document nothing loads.
+			sessionID := strings.TrimSuffix(name, ".goal.json")
+			goalStore, goalErr := goal.New(store.Dir())
+			if goalErr != nil {
+				return nil, fmt.Errorf("open goal store: %w", goalErr)
+			}
+			if !opts.Force {
+				// An unreadable namespace (the daemon holds the database
+				// and this import runs beside it) does not block the
+				// restore: PutRaw falls back to the legacy file, which
+				// the goal store imports on next load. The session
+				// collision check above already refused a live session,
+				// so only an orphan goal could be overwritten this way.
+				if _, exists, rawErr := goalStore.Raw(goal.SessionKey(sessionID)); rawErr == nil && exists {
+					continue
+				}
+			}
+			if putErr := goalStore.PutRaw(goal.SessionKey(sessionID), raw); putErr != nil {
+				return nil, fmt.Errorf("restore goal for session %s: %w", sessionID, putErr)
+			}
+			continue
 		}
 		target := filepath.Join(store.Dir(), name)
 		if _, statErr := os.Stat(target); statErr == nil && !opts.Force {
