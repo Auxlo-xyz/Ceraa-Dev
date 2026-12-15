@@ -79,6 +79,7 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	// "memory" here; best effort, and the decode side accepts the old key.
 	compaction.MigrateMemoryKeysAtBoot(cfg.SessionFile)
 	compactor.GoalDir = cfg.SessionFile
+	compactor.SchedulerFile = cfg.SchedulerFile
 	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
 	modelConfig.PromptCacheMode = provider.PromptCacheMode
 	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
