@@ -185,6 +185,65 @@ func (s *Store) load(sessionID string) (Goal, bool, error) {
 	return value, true, nil
 }
 
+// Raw returns the stored goal document for sessionID exactly as written,
+// from the faze doc namespace where goals now live (with the legacy file
+// as DocLoad's import source). Unlike Load it does not fall back to the
+// legacy global record: a caller moving one session between installs, the
+// session bundle, must carry that session's own goal and plan, not a
+// record every session would adopt.
+func (s *Store) Raw(sessionID string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sessiondb.DocLoad(s.docName(sessionID), s.path(sessionID))
+}
+
+// PutRaw stores a goal document produced by Raw on another install,
+// byte for byte, so the restored goal keeps its plan and timestamps
+// instead of looking freshly written. The bytes must decode as a Goal:
+// a bundle carrying garbage under the goal name is refused here rather
+// than restored into a record Load would fail on forever.
+func (s *Store) PutRaw(sessionID string, raw []byte) error {
+	var value Goal
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return fmt.Errorf("decode goal: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.putRawLocked(sessionID, raw)
+}
+
+// putRawLocked writes data to the faze doc namespace, falling back to the
+// legacy file beside the sessions when the document store is unreachable
+// or disabled, the same posture save has always had. Caller holds s.mu.
+func (s *Store) putRawLocked(sessionID string, data []byte) error {
+	if perr := sessiondb.DocPut(s.docName(sessionID), data); perr == nil {
+		return nil
+	}
+	path := s.path(sessionID)
+	tmp, err := os.CreateTemp(s.dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
 // Save persists the goal and returns what it persisted, with the timestamps the
 // store filled in. Returning the value matters because value is a parameter: a
 // caller that encodes its own copy after Save reports a zeroed created_at,
@@ -218,32 +277,7 @@ func (s *Store) save(sessionID string, value Goal) (Goal, error) {
 	if err != nil {
 		return Goal{}, err
 	}
-	if perr := sessiondb.DocPut(s.docName(sessionID), data); perr == nil {
-		return value, nil
-	}
-	path := s.path(sessionID)
-	tmp, err := os.CreateTemp(s.dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return Goal{}, err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return Goal{}, err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return Goal{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return Goal{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return Goal{}, err
-	}
-	if err := os.Rename(name, path); err != nil {
+	if err := s.putRawLocked(sessionID, data); err != nil {
 		return Goal{}, err
 	}
 	return value, nil
