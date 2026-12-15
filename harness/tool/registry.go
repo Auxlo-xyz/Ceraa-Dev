@@ -623,6 +623,7 @@ func DefaultRegistry() *Registry {
 	// pulled like a fetched page, never injected, so listing it beside the
 	// goals it resembles is honest about what it is.
 	r.Register(&RecallMemoryTool{})
+	r.Register(&RememberTool{})
 
 	// WebSearch with config from env
 	provider := envs.Get("WEBSEARCH_PROVIDER")

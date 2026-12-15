@@ -6,6 +6,7 @@ import (
 
 	"ceraa/harness/compaction"
 	"ceraa/harness/operation"
+	"ceraa/internal/config"
 )
 
 // RecallMemoryTool searches the compaction memory: the pre-compaction
@@ -15,7 +16,7 @@ type RecallMemoryTool struct{}
 func (t *RecallMemoryTool) Name() string { return "recall" }
 
 func (t *RecallMemoryTool) Description() string {
-	return "Read stored history. action=search: find by regex. action=open: read one entry whole. action=list: one session's memories. A bare call opens the related-memory match. " +
+	return "Read stored history. action=search: find by regex, also searches saved claims. action=open: read one entry whole, or one claim by claim id. action=list: one session's memories. A bare call opens the related-memory match. " +
 		`Example: {"action":"search","regex":"parser"} then {"action":"open","entry":3}.`
 }
 func (t *RecallMemoryTool) Schema() map[string]any {
@@ -30,6 +31,7 @@ func (t *RecallMemoryTool) Schema() map[string]any {
 			"before_seq": map[string]any{"type": "integer", "minimum": 0, "description": "search: only entries with a lower seq."},
 			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "search: only entries with a higher seq."},
 			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}, "description": "search: only this speaker."},
+			"claim":      map[string]any{"type": "string", "description": "open: claim id (clm_...) from the related-memory block."},
 		},
 	}
 }
@@ -55,6 +57,9 @@ func (t *RecallMemoryTool) Translate(args map[string]any) (operation.Spec, error
 	}
 	session, _ := args["session"].(string)
 	session = strings.TrimSpace(session)
+	if claimID, _ := args["claim"].(string); strings.TrimSpace(claimID) != "" {
+		return operation.Spec{Type: "recall", Args: map[string]any{"claim": strings.TrimSpace(claimID)}}, nil
+	}
 	// The explicit form names the mode; the flat form predates it and keeps
 	// the inference below. Explicit fields are checked against their action.
 	if action, _ := args["action"].(string); action != "" {
@@ -166,6 +171,20 @@ func intArg(args map[string]any, name string) (int, bool, error) {
 }
 func (t *RecallMemoryTool) TranslateResult(op operation.Operation) string { return op.Output }
 func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
+	if claimID, _ := spec.Args["claim"].(string); strings.TrimSpace(claimID) != "" {
+		path, _ := spec.Args["claims_file"].(string)
+		if strings.TrimSpace(path) == "" {
+			path = config.ClaimsFile()
+		}
+		c, ok, err := config.GetClaim(path, strings.TrimSpace(claimID))
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fmt.Errorf("no claim %s", claimID)
+		}
+		return formatClaim(c), nil
+	}
 	dir, _ := spec.Args["memory_dir"].(string)
 	if strings.TrimSpace(dir) == "" {
 		// Pre-rename callers still pass the old key.
@@ -197,7 +216,11 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	if session == "all" {
 		regex, _ := spec.Args["regex"].(string)
 		if strings.TrimSpace(regex) != "" {
-			return compaction.SearchAllMemories(dir, regex)
+			out, err := compaction.SearchAllMemories(dir, regex)
+			if err != nil {
+				return out, err
+			}
+			return out + searchClaimsSuffix(spec, regex), nil
 		}
 		if raw, ok := spec.Args["entry"]; ok && raw != nil {
 			return "", fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all memories with regex")
@@ -237,4 +260,37 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	opts.AfterSeq, _ = spec.Args["after_seq"].(int)
 	opts.Role, _ = spec.Args["role"].(string)
 	return compaction.SearchMemory(dir, session, regex, opts)
+}
+
+// formatClaim renders one claim with its provenance, so a superseded or
+// forgotten claim reads as retired instead of as current fact.
+func formatClaim(c config.Claim) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "claim %s (%s, %s, scope %s)\n%s\n", c.ID, c.Type, c.Status, c.Scope, c.Text)
+	if c.Source != "" || c.SessionID != "" {
+		fmt.Fprintf(&b, "source: %s session %s, %s\n", c.Source, c.SessionID, c.CreatedAt.Format("2006-01-02"))
+	}
+	if c.Supersedes != "" {
+		fmt.Fprintf(&b, "supersedes: %s\n", c.Supersedes)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// searchClaimsSuffix appends matching active claims to a recall search.
+// Claims are facts, memories are history; one search should find both.
+func searchClaimsSuffix(spec operation.Spec, query string) string {
+	path, _ := spec.Args["claims_file"].(string)
+	if strings.TrimSpace(path) == "" {
+		path = config.ClaimsFile()
+	}
+	hits, err := config.SearchClaims(path, query)
+	if err != nil || len(hits) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nclaims:\n")
+	for _, c := range hits {
+		fmt.Fprintf(&b, "- %s (%s): %s\n", c.ID, c.Type, c.Text)
+	}
+	return b.String()
 }
