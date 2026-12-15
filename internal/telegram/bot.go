@@ -1051,25 +1051,22 @@ func Run() error {
 				jobCtx := chatDispatcher.WorkContext(key)
 				done := make(chan error, 1)
 				chatDispatcher.SubmitScheduled(key, func() {
-					if job.ChatID != 0 {
-						// The same entry as a typed prompt: renderer, tool trail and
-						// the permission and question prompts are all wired, and
-						// handlePromptIn releases the slot itself.
-						handlePromptIn(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project)
-					} else {
+					// The run's real error travels back on done, so the
+					// scheduler records it as LastStatus. Reporting nil
+					// here fabricated success for failed runs, and removing
+					// every Interval == 0 job deleted cron jobs (which have
+					// no interval) after one firing: runScheduledJob owns
+					// both rules.
+					done <- runScheduledJob(schedulerStore, job, func() error {
+						if job.ChatID != 0 {
+							// The same entry as a typed prompt: renderer, tool trail and
+							// the permission and question prompts are all wired, and
+							// handlePromptIn releases the slot itself.
+							return handlePromptIn(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project)
+						}
 						defer chatDispatcher.Finish(key)
-						if runErr := runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, nil, nil, nil); runErr != nil {
-							logger.Warn("Scheduled job " + job.Name + " failed: " + runErr.Error())
-						}
-					}
-					// A one-shot has a zero next run after firing, so it can never
-					// fire again; leaving it would only clutter /schedule list.
-					if job.Interval == 0 {
-						if removed, rerr := schedulerStore.Remove(job.ID); rerr == nil && removed {
-							logger.Info("Scheduled job " + job.Name + " was one-shot; removed after firing")
-						}
-					}
-					done <- nil
+						return runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, nil, nil, nil)
+					})
 				})
 				// Hold the attempt open until the queued run executes, so the job
 				// record says what happened instead of just "submitted".
@@ -1669,20 +1666,22 @@ func bootstrapClaimAuthorized(allowID, userID, chatID int64, data string) bool {
 }
 
 func handlePrompt(token string, chatID int64, prompt string, updateID int) {
-	handlePromptIn(token, chatID, prompt, updateID, "", "")
+	_ = handlePromptIn(token, chatID, prompt, updateID, "", "")
 }
 
 // handlePromptIn is handlePrompt against an explicit session and project. A
 // scheduled job was created in one session and must not follow the chat if the
-// user switches later; an empty override keeps the chat's current pair.
-func handlePromptIn(token string, chatID int64, prompt string, updateID int, sessionID, project string) {
+// user switches later; an empty override keeps the chat's current pair. The
+// returned error is the run's real outcome: a typed prompt ignores it (the
+// chat already saw the failure), a scheduled job records it as LastStatus.
+func handlePromptIn(token string, chatID int64, prompt string, updateID int, sessionID, project string) error {
 	if project == "" {
 		project = defaultState.project(chatID)
 	}
 	if project == "" {
 		sessionRuns.clear(chatID)
 		sendMenuMarkup(token, chatID, "Choose a project before sending a task.", menus.InlineForChat("project", 0, chatID, currentSessionID(chatID)))
-		return
+		return errors.New("no project chosen for chat")
 	}
 	// Runs last, after the renderer and the active-run entry are gone, so the
 	// next queued run never inherits this one's cleanup.
@@ -1823,7 +1822,11 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 		}
 	}()
 	<-eventReady
-	doneCh := make(chan string, 1)
+	type promptResult struct {
+		answer string
+		err    error
+	}
+	doneCh := make(chan promptResult, 1)
 	// Kept alive for the whole run. A single sendChatAction expires after about
 	// five seconds, so a long task would otherwise appear to hang with no
 	// feedback. Stopped on every exit path below, including the timeout.
@@ -1832,29 +1835,35 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 	defer typing.Stop()
 	go func() {
 		err := runWithThinkingContext(runCtx, sessionID, prompt, renderer.content, renderer.reasoning, renderer.tool, func(answer string) {
-			doneCh <- answer
+			doneCh <- promptResult{answer: answer}
 		}, renderer.markReasoningOnly, renderer.streamRestart)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				doneCh <- ""
+				doneCh <- promptResult{err: err}
 			} else {
-				doneCh <- "error: " + err.Error()
+				doneCh <- promptResult{answer: "error: " + err.Error(), err: err}
 			}
 		}
 	}()
+	var runErr error
 	select {
-	case ans := <-doneCh:
+	case result := <-doneCh:
+		runErr = result.err
 		typing.Stop()
 		cancelRun()
 		close(eventDone)
 		if renderer.isStopped() {
 			renderer.fail()
-		} else if ans != "" {
-			renderer.finish(ans)
+			if runErr == nil {
+				runErr = context.Canceled
+			}
+		} else if result.answer != "" {
+			renderer.finish(result.answer)
 		} else {
 			renderer.fail()
 		}
 	case <-time.After(runCeiling()):
+		runErr = fmt.Errorf("cancelled after %s", runCeiling())
 		typing.Stop()
 		cancelRun()
 		select {
@@ -1874,6 +1883,7 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 		send(token, chatID, "Cancelled after "+runCeiling().String()+". Raise CERAA_RUN_TIMEOUT if this task legitimately runs longer.")
 	}
 	scheduleSessionTitle(sessionID)
+	return runErr
 }
 
 func enqueuePrompt(token string, chatID int64, prompt string, updateID int) {
