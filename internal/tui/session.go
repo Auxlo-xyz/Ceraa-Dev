@@ -26,8 +26,10 @@ import (
 	"ceraa/internal/agent"
 	"ceraa/internal/config"
 	"ceraa/internal/paths"
+	"ceraa/internal/prompt"
 	"ceraa/internal/providerresolve"
 	"ceraa/internal/secret"
+	"ceraa/internal/subagent"
 )
 
 // SessionController is the read-only controller seam used by the TUI.
@@ -204,6 +206,28 @@ func (s *Session) build() error {
 	// and the filesystem still decides what survives.
 	instructionProposer, _ := internal.ProposeScopes(modelConfig)
 
+	// Background delegation is global, terminal included: attach the
+	// factory here or the registered subagent tool is inert on this
+	// surface. Delivery is wired by the coordinator into the turn inbox,
+	// and the runner waits for reports at turn end (no idle wake here).
+	subagent.Attach(registry, &subagent.Factory{
+		ParentSession:    s.session,
+		ProjectRoot:      s.workDir,
+		Reasoning:        llm.ReasonLevel(s.Effort()),
+		ProviderID:       s.cfg.EffectiveProviderID(),
+		ProviderCfg:      provider,
+		ResolveModel:     resolveModel,
+		ParentPrompt:     prompt.System,
+		EvaluationStore:  evaluationStore,
+		Store:            s.store,
+		WallClock:        operation.TaskTimeout,
+		NewRegistry:      tool.DefaultRegistryForUser,
+		Cfg:              s.cfg,
+		User:             "cli",
+		InstructionRules: internal.InstructionRules(s.workDir, instructionProposer),
+		InstructionStale: internal.InstructionStale(s.workDir),
+	})
+
 	s.registry = func() (*tool.Registry, error) { return registry, nil }
 
 	cfg := s.runnerConfig(sessionRunnerDeps{
@@ -269,8 +293,11 @@ func (s *Session) runnerConfig(d sessionRunnerDeps) coordinator.RunnerConfig {
 		EvaluationStore:     d.evaluationStore,
 		Compactor:           d.compactor,
 		Callbacks:           s.callbacks(),
-		NeedsAuthorization:  s.needsAuthorization,
-		AuthorizeTool:       s.authorizeTool,
+		// No idle wake on the terminal: hold the turn open for
+		// background reports instead of stranding them at the prompt.
+		WaitForBackgroundTasks: true,
+		NeedsAuthorization:     s.needsAuthorization,
+		AuthorizeTool:          s.authorizeTool,
 	})
 }
 

@@ -71,7 +71,7 @@ func drainTaskResults(t *testing.T, r *Runner, sess *sessionstore.Session) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for len(sess.Messages) == 0 && time.Now().Before(deadline) {
-		if err := r.handleInbox(context.Background(), sess); err != nil {
+		if _, err := r.handleInbox(context.Background(), sess); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(5 * time.Millisecond)

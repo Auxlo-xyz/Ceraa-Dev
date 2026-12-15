@@ -125,8 +125,16 @@ type RunnerConfig struct {
 	InstructionStale func() bool
 	EvaluationStore  *evaluation.Store
 	Inbox            *inbox.Inbox
-	OperationPool    *operation.LocalManager
-	Compactor        *compaction.Compactor
+	// WaitForBackgroundTasks holds a finishing run open until the
+	// background children it spawned have delivered their reports.
+	// Children always run in the background, on every surface; this only
+	// decides how a report reaches a session with no idle wake. Telegram
+	// leaves it off and its supervisor starts a fresh run on the report.
+	// One-shot CLI and the terminal set it, because ending the turn or
+	// the process would strand the report.
+	WaitForBackgroundTasks bool
+	OperationPool          *operation.LocalManager
+	Compactor              *compaction.Compactor
 	// CacheWarmer keeps this session's prompt cache alive after a run finishes.
 	//
 	// One warmer per daemon, handed to every runner that shares a session, and
@@ -272,6 +280,11 @@ type Runner struct {
 	promptMu   sync.Mutex
 	promptTail []llm.Item
 	goalTail   []llm.Item
+
+	// taskSignals is pinged by the default background-delivery wiring
+	// after each report is submitted to the inbox, so a waiting run can
+	// tell a report in flight from no report at all.
+	taskSignals chan struct{}
 }
 
 // Launcher is the coordinator-owned execution seam used by transports that
@@ -442,7 +455,9 @@ func New(cfg RunnerConfig, store *sessionstore.Store, reg *tool.Registry) *Runne
 		}
 	}
 	catalog := llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, cfg.ModelCatalogRefresh)
-	r := &Runner{cfg: cfg, store: store, reg: reg, opMgr: opMgr, catalog: catalog, evaluation: cfg.EvaluationStore, cb: cfg.Callbacks}
+	taskSignals := make(chan struct{}, 64)
+	cfg = wireBackgroundDelivery(cfg, store, reg, taskSignals)
+	r := &Runner{cfg: cfg, store: store, reg: reg, opMgr: opMgr, catalog: catalog, evaluation: cfg.EvaluationStore, cb: cfg.Callbacks, taskSignals: taskSignals}
 	// The instruction source is built here, once, at the one place that knows a
 	// run has started.
 	//
@@ -653,7 +668,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				r.memory = newMemoryMatcher()
 			}
 			r.memory.notesDir = r.notesDir()
-		r.memory.claimsFile = config.ClaimsFile()
+			r.memory.claimsFile = config.ClaimsFile()
 			// The related-memory note rides inside the user message rather
 			// than beside it as an ephemeral turn: persisted content replays
 			// byte-identical on every later request, while an ephemeral turn
@@ -963,7 +978,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if err := r.store.Save(sess); err != nil {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 		}
-		if err := r.handleInbox(ctx, sess); err != nil {
+		if _, err := r.handleInbox(ctx, sess); err != nil {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunInterrupted, err)
 		}
 		if r.cfg.Compactor != nil {
@@ -1417,6 +1432,20 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				step++
 				continue
 			}
+			// A surface with no idle wake holds the turn open for the
+			// background reports it spawned, then lets the model read
+			// them and finish properly. Forced finals and budget yields
+			// are exempt: the run was told to stop, and waiting would
+			// spend past the stop.
+			if r.cfg.WaitForBackgroundTasks && !forcedFinal && !budgetYielded {
+				if taskTool := r.taskTool(); taskTool != nil && taskTool.InflightCount() > 0 {
+					if err := r.waitForTaskReports(ctx, sess); err != nil {
+						return Result{Final: answer, Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunCanceled, err)
+					}
+					step++
+					continue
+				}
+			}
 			if r.cb.OnDone != nil {
 				r.cb.OnDone(answer)
 			}
@@ -1610,9 +1639,12 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 // is the boundary the surfaces inject at - after a result, before the next
 // call - and not a queue the run finishes before it reads. Every pending
 // event is taken, so a burst of steers lands as separate turns in one pass.
-func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) error {
+// handleInbox returns how many background task reports it appended, so a
+// run waiting on children can tell delivery from silence.
+func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) (int, error) {
+	reports := 0
 	if r.cfg.Inbox == nil {
-		return nil
+		return 0, nil
 	}
 	for {
 		select {
@@ -1621,7 +1653,7 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 				// out is closed (the inbox context is done): nothing more
 				// will ever arrive, and a one-value receive here would spin
 				// on zero submissions forever.
-				return nil
+				return reports, nil
 			}
 			if sub.Kind == inbox.KindTaskResult {
 				var payload struct {
@@ -1641,8 +1673,9 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 				note := fmt.Sprintf("[system note] Background task %s (%s) %s:\n<task_result>%s\n</task_result>", payload.TaskID, payload.Kind, payload.State, report)
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
 				if err := r.store.Save(sess); err != nil {
-					return err
+					return reports, err
 				}
+				reports++
 				if r.cb.OnTaskResult != nil {
 					r.cb.OnTaskResult(payload.TaskID, payload.Kind, payload.State)
 				}
@@ -1659,7 +1692,7 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 				}
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: text})
 				if err := r.store.Save(sess); err != nil {
-					return err
+					return reports, err
 				}
 				if r.cb.OnSteerPrompt != nil {
 					r.cb.OnSteerPrompt(text)
@@ -1667,10 +1700,10 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) er
 				continue
 			}
 			if err := handleInboxEvent(sub, nil, nil, &r.cfg, r.cb); err != nil {
-				return err
+				return reports, err
 			}
 		default:
-			return nil
+			return reports, nil
 		}
 	}
 }
