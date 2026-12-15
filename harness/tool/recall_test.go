@@ -34,8 +34,10 @@ func writeTestMemory(t *testing.T, dir, session string) {
 
 func TestRecallMemoryNeedsAPatternOrAnEntry(t *testing.T) {
 	tool := &RecallMemoryTool{}
-	if _, err := tool.Translate(map[string]any{}); err == nil {
-		t.Error("empty arguments were accepted")
+	// Empty arguments are the bare call: translation marks it, and Run
+	// refuses it unless the calling session has a block suggestion.
+	if spec, err := tool.Translate(map[string]any{}); err != nil || spec.Args["bare"] != true {
+		t.Errorf("empty arguments did not translate to the bare call: %+v %v", spec.Args, err)
 	}
 	if _, err := tool.Translate(map[string]any{"entry": -1}); err == nil {
 		t.Error("a negative entry was accepted")
@@ -154,22 +156,72 @@ func writeListMemory(t *testing.T, dir, session string) {
 }
 
 func TestRecallBareCallRidesTheBlockTopMatch(t *testing.T) {
-	compaction.NoteRecallSuggestion("ses-9", 2, true)
-	defer compaction.ClearRecallSuggestion()
+	compaction.ClearRecallSuggestion("")
+	compaction.NoteRecallSuggestion("chat-a", "ses-9", 0, true)
+	defer compaction.ClearRecallSuggestion("")
+	dir := t.TempDir()
+	writeListMemory(t, dir, "ses-9")
 	tool := &RecallMemoryTool{}
 	spec, err := tool.Translate(map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.Args["session"] != "ses-9" || spec.Args["entry"] != 2 {
+	if spec.Args["bare"] != true {
 		t.Fatalf("bare call did not ride the block's top match: %+v", spec.Args)
+	}
+	// The runner stamps the calling session after translation; Run
+	// resolves the suggestion recorded for that session.
+	spec.Args["memory_dir"] = dir
+	spec.Args["session_id"] = "chat-a"
+	out, err := tool.Run(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "entry 0") || !strings.Contains(out, "Fix the index.") {
+		t.Fatalf("bare call did not open the block's top match: %q", out)
+	}
+}
+
+// A bare recall in a chat whose block never ran must not open another
+// chat's match. The suggestion used to be a process-global singleton, so
+// whichever chat matched last owned every bare call.
+func TestRecallBareCallCannotOpenAnotherChatsMatch(t *testing.T) {
+	compaction.ClearRecallSuggestion("")
+	compaction.NoteRecallSuggestion("chat-a", "ses-9", 0, true)
+	defer compaction.ClearRecallSuggestion("")
+	dir := t.TempDir()
+	writeListMemory(t, dir, "ses-9")
+	tool := &RecallMemoryTool{}
+	spec, err := tool.Translate(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Args["memory_dir"] = dir
+	spec.Args["session_id"] = "chat-b"
+	if out, err := tool.Run(spec); err == nil {
+		t.Fatalf("bare call in chat-b opened chat-a's match: %q", out)
+	}
+	// No calling session stamped at all resolves nothing either.
+	spec2, err := tool.Translate(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec2.Args["memory_dir"] = dir
+	if out, err := tool.Run(spec2); err == nil {
+		t.Fatalf("bare call with no caller opened a match: %q", out)
 	}
 }
 
 func TestRecallBareCallWithoutAMatchStillFails(t *testing.T) {
-	compaction.ClearRecallSuggestion()
+	compaction.ClearRecallSuggestion("")
 	tool := &RecallMemoryTool{}
-	if _, err := tool.Translate(map[string]any{}); err == nil {
+	spec, err := tool.Translate(map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Args["memory_dir"] = t.TempDir()
+	spec.Args["session_id"] = "chat-a"
+	if _, err := tool.Run(spec); err == nil {
 		t.Error("a bare call with no block suggestion was accepted")
 	}
 }

@@ -172,6 +172,9 @@ func (s *Session) build() error {
 	// "memory" here; best effort, and the decode side accepts the old key.
 	compaction.MigrateMemoryKeysAtBoot(s.cfg.SessionFile)
 	compactor.GoalDir = s.cfg.SessionFile
+	// Same scheduler store the daemon fires from, so a fold carries this
+	// session's set jobs across the checkpoint instead of dropping them.
+	compactor.SchedulerFile = s.cfg.SchedulerFile
 
 	resolveModel := func(ctx context.Context) (llm.ProviderConfig, error) {
 		return resolveProviderModel(ctx, provider)

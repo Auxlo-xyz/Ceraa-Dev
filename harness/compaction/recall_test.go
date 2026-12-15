@@ -347,3 +347,41 @@ func TestSearchAllMemoriesStreamsNewestFirstViaFaze(t *testing.T) {
 		t.Fatalf("expected tg-new hits before tg-old: %q", found)
 	}
 }
+
+// The suggestion used to be one process-global slot: a bare recall in one
+// chat opened the top match from another chat's block. It is keyed by the
+// session the block was shown in now.
+func TestRecallSuggestionIsKeyedBySession(t *testing.T) {
+	ClearRecallSuggestion("")
+	defer ClearRecallSuggestion("")
+	NoteRecallSuggestion("chat-a", "ses-9", 2, true)
+	NoteRecallSuggestion("chat-b", "ses-7", 0, false)
+
+	if sID, entry, hasEntry, ok := RecallSuggestion("chat-a"); !ok || sID != "ses-9" || entry != 2 || !hasEntry {
+		t.Fatalf("chat-a suggestion = %q %d %v %v", sID, entry, hasEntry, ok)
+	}
+	if sID, _, hasEntry, ok := RecallSuggestion("chat-b"); !ok || sID != "ses-7" || hasEntry {
+		t.Fatalf("chat-b suggestion = %q %v %v", sID, hasEntry, ok)
+	}
+	if _, _, _, ok := RecallSuggestion("chat-c"); ok {
+		t.Fatal("a session with no block read another session's suggestion")
+	}
+	if _, _, _, ok := RecallSuggestion(""); ok {
+		t.Fatal("an unscoped read returned a suggestion")
+	}
+	// Recording for one session does not disturb another, and clearing
+	// one leaves the rest standing.
+	NoteRecallSuggestion("chat-a", "ses-10", 1, true)
+	ClearRecallSuggestion("chat-b")
+	if sID, _, _, ok := RecallSuggestion("chat-a"); !ok || sID != "ses-10" {
+		t.Fatalf("chat-a suggestion after clear of chat-b = %q %v", sID, ok)
+	}
+	if _, _, _, ok := RecallSuggestion("chat-b"); ok {
+		t.Fatal("cleared suggestion still readable")
+	}
+	// An empty owner records nothing.
+	NoteRecallSuggestion("", "ses-11", 0, true)
+	if _, _, _, ok := RecallSuggestion(""); ok {
+		t.Fatal("empty-owner suggestion was recorded")
+	}
+}

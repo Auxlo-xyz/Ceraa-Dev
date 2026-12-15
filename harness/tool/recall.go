@@ -83,15 +83,14 @@ func (t *RecallMemoryTool) Translate(args map[string]any) (operation.Spec, error
 	}
 	// A bare call rides the related-memory block: its top match is already
 	// named, so recall opens it directly instead of the model re-typing the
-	// session id and entry number from the block's text.
+	// session id and entry number from the block's text. Translate does
+	// not know which session is calling (the runner stamps session_id
+	// into the spec after translation), and the suggestion is keyed by
+	// that session, so the bare marker rides the spec and Run resolves
+	// it against the caller. Resolving here read a process-global slot
+	// and could open another chat's match.
 	if strings.TrimSpace(regex) == "" && entry == nil && session == "" {
-		if sID, entryIndex, hasEntry, ok := compaction.RecallSuggestion(); ok {
-			session = sID
-			if hasEntry {
-				n := entryIndex
-				entry = &n
-			}
-		}
+		return operation.Spec{Type: "recall", Args: map[string]any{"bare": true}}, nil
 	}
 	if strings.TrimSpace(regex) == "" && entry == nil {
 		if session == "" {
@@ -173,6 +172,22 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 		dir, _ = spec.Args["archive_dir"].(string)
 	}
 	session, _ := spec.Args["session"].(string)
+	if bare, _ := spec.Args["bare"].(bool); bare {
+		// The runner stamps the calling session as session_id. Only a
+		// suggestion recorded for that session resolves; another chat's
+		// block is not this call's to open.
+		caller, _ := spec.Args["session_id"].(string)
+		sID, entryIndex, hasEntry, ok := compaction.RecallSuggestion(caller)
+		if !ok {
+			return "", fmt.Errorf("pass regex to search, entry to open, or a session to list its memories")
+		}
+		session = sID
+		if hasEntry {
+			spec.Args["entry"] = entryIndex
+		} else {
+			spec.Args["list"] = true
+		}
+	}
 	if strings.TrimSpace(session) == "" {
 		session, _ = spec.Args["session_id"].(string)
 	}

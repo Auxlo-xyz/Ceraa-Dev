@@ -488,46 +488,65 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-// The recall suggestion carries the top memory of the most recent
+// The recall suggestion carries the top memory of a session's most recent
 // related-memory block, so a bare recall call opens it instead of the model
-// re-deriving the session id and entry number from the block's text. Process
-// memory only: a restart drops it, and the next memory-bearing block rewrites
-// it.
+// re-deriving the session id and entry number from the block's text. It is
+// keyed by the session the block was shown in: this used to be one
+// process-global slot, so a bare recall in one chat could open the top
+// match from another chat's block, a memory that chat was never shown.
+// Process memory only: a restart drops it, and the next memory-bearing
+// block in that session rewrites it.
 type recallSuggestion struct {
-	mu       sync.Mutex
 	session  string
 	entry    int
 	hasEntry bool
-	set      bool
 }
 
-var lastRecallSuggestion recallSuggestion
+var recallSuggestions = struct {
+	sync.Mutex
+	byOwner map[string]recallSuggestion
+}{byOwner: map[string]recallSuggestion{}}
 
-// NoteRecallSuggestion records the block's top memory. hasEntry false means
-// the block named only a session, so a bare recall lists that session's
-// stored memories instead of opening an entry.
-func NoteRecallSuggestion(sessionID string, entryIndex int, hasEntry bool) {
-	lastRecallSuggestion.mu.Lock()
-	defer lastRecallSuggestion.mu.Unlock()
-	lastRecallSuggestion.session = sessionID
-	lastRecallSuggestion.entry = entryIndex
-	lastRecallSuggestion.hasEntry = hasEntry
-	lastRecallSuggestion.set = sessionID != ""
+// NoteRecallSuggestion records the block's top memory for the session the
+// block was shown in. hasEntry false means the block named only a session,
+// so a bare recall lists that session's stored memories instead of opening
+// an entry. An empty owner or target records nothing: a suggestion nobody
+// can be scoped to is the singleton bug wearing a map.
+func NoteRecallSuggestion(ownerSessionID, sessionID string, entryIndex int, hasEntry bool) {
+	recallSuggestions.Lock()
+	defer recallSuggestions.Unlock()
+	if ownerSessionID == "" || sessionID == "" {
+		delete(recallSuggestions.byOwner, ownerSessionID)
+		return
+	}
+	recallSuggestions.byOwner[ownerSessionID] = recallSuggestion{
+		session: sessionID, entry: entryIndex, hasEntry: hasEntry,
+	}
 }
 
-// RecallSuggestion reports the last block's top memory; ok is false when no
-// memory-bearing block has run.
-func RecallSuggestion() (sessionID string, entryIndex int, hasEntry, ok bool) {
-	lastRecallSuggestion.mu.Lock()
-	defer lastRecallSuggestion.mu.Unlock()
-	return lastRecallSuggestion.session, lastRecallSuggestion.entry, lastRecallSuggestion.hasEntry, lastRecallSuggestion.set
+// RecallSuggestion reports the top memory of the last block shown in
+// ownerSessionID; ok is false when that session has had no memory-bearing
+// block, whatever other sessions have seen.
+func RecallSuggestion(ownerSessionID string) (sessionID string, entryIndex int, hasEntry, ok bool) {
+	recallSuggestions.Lock()
+	defer recallSuggestions.Unlock()
+	s, ok := recallSuggestions.byOwner[ownerSessionID]
+	if !ok || ownerSessionID == "" {
+		return "", 0, false, false
+	}
+	return s.session, s.entry, s.hasEntry, true
 }
 
-// ClearRecallSuggestion drops the suggestion.
-func ClearRecallSuggestion() {
-	lastRecallSuggestion.mu.Lock()
-	defer lastRecallSuggestion.mu.Unlock()
-	lastRecallSuggestion.set = false
+// ClearRecallSuggestion drops one session's suggestion, or every
+// suggestion when ownerSessionID is empty.
+func ClearRecallSuggestion(ownerSessionID string) {
+	recallSuggestions.Lock()
+	defer recallSuggestions.Unlock()
+	if ownerSessionID == "" {
+		recallSuggestions.byOwner = map[string]recallSuggestion{}
+		return
+	}
+	delete(recallSuggestions.byOwner, ownerSessionID)
 }
 
 // ListSessionMemories lists one session's stored memories, newest entry
