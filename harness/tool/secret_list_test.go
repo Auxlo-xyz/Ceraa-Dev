@@ -91,3 +91,67 @@ func TestListSecretsEmptyStore(t *testing.T) {
 		t.Errorf("an empty store should say so plainly, got:\n%s", out)
 	}
 }
+
+func TestListSecretsQueryReturnsTopFiveSimilar(t *testing.T) {
+	dir := t.TempDir()
+	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
+		t.Fatalf("init store: %v", err)
+	}
+	for _, name := range []string{
+		"github_token", "github_token_a", "github_token_b", "github_token_c",
+		"github_token_d", "github_token_e", "github_token_f", "unrelated_thing",
+	} {
+		if err := secret.SetUser(name, "value-for-"+name); err != nil {
+			t.Fatalf("set %s: %v", name, err)
+		}
+	}
+	if err := secret.Set("ceraa_github_token", "internal-value"); err != nil {
+		t.Fatalf("set internal: %v", err)
+	}
+
+	spec, err := (&ListSecretsTool{}).Translate(map[string]any{"query": "github_tokn"})
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	out, err := (&ListSecretsTool{}).Run(spec)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out, `5 stored secret(s) similar to "github_tokn":`) {
+		t.Errorf("query listing should cap at five similar names:\n%s", out)
+	}
+	if strings.Count(out, "\n- ") != 5 {
+		t.Errorf("query listing should show exactly five lines:\n%s", out)
+	}
+	if !strings.Contains(out, "- github_token (") {
+		t.Errorf("the closest name should be listed:\n%s", out)
+	}
+	if strings.Contains(out, "ceraa_github_token") || strings.Contains(out, "unrelated_thing") {
+		t.Errorf("reserved or unrelated names leaked into the similar list:\n%s", out)
+	}
+	if !strings.Contains(out, "added ") {
+		t.Errorf("listed secrets should carry an added date tag:\n%s", out)
+	}
+
+	// A query nothing resembles says so instead of dumping the store.
+	spec, err = (&ListSecretsTool{}).Translate(map[string]any{"query": "zzzzzz"})
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	out, err = (&ListSecretsTool{}).Run(spec)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out, "No stored secret names are similar") {
+		t.Errorf("no-match query should say so plainly:\n%s", out)
+	}
+
+	// Without a query the full listing is unchanged.
+	out, err = (&ListSecretsTool{}).Run(operationSpecForTest(t))
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out, "8 stored secret(s):") || !strings.Contains(out, "unrelated_thing") {
+		t.Errorf("full listing without a query changed:\n%s", out)
+	}
+}

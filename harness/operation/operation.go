@@ -80,7 +80,31 @@ func resolveUsableSecret(name string) (string, error) {
 	}
 	value, err := secret.Get(name)
 	if err != nil {
-		return "", fmt.Errorf("no secret named %q", name)
+		// An unknown name is usually a misremembered one, so the error
+		// carries the closest stored names and the model corrects itself
+		// in one step instead of listing everything. Suggestions come
+		// from the user-secret metadata only, so a reserved name can
+		// never appear among them.
+		for _, stored := range secret.ListUser() {
+			if stored == name {
+				return "", fmt.Errorf("secret %q is stored but could not be read", name)
+			}
+		}
+		if len(secret.ListUser()) == 0 {
+			return "", fmt.Errorf("no secret named %q: no user secrets are stored; "+
+				"the person can add one with /setsecret, or from the Hub's Secrets menu", name)
+		}
+		similar := secret.SimilarUser(name, 5)
+		if len(similar) == 0 {
+			return "", fmt.Errorf("no secret named %q, and no stored names are similar; "+
+				"call list_secrets for the stored names", name)
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "no secret named %q; closest stored names:", name)
+		for _, meta := range similar {
+			b.WriteString("\n" + meta.Describe())
+		}
+		return "", fmt.Errorf("%s", b.String())
 	}
 	if strings.TrimSpace(value) == "" {
 		return "", fmt.Errorf("secret %q is stored but empty", name)

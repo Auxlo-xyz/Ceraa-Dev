@@ -383,23 +383,196 @@ func isInternalLocked(name string) bool {
 	return defaultStore.entries[name].Internal
 }
 
-// ListUser returns the stored names a person set, for display and for offering as
-// choices. Ceraa's own credentials are excluded rather than shown, since a menu
+// UserSecret is the metadata a surface may show about a person's secret:
+// its name, when it was added, and how long the value is. The value itself
+// never leaves this package through a listing; the length is computed here,
+// where decrypting is already the store's job, so callers never hold the
+// plaintext just to count it. Length is -1 when the value cannot be read.
+type UserSecret struct {
+	Name      string
+	CreatedAt int64
+	Length    int
+}
+
+// Describe renders one listing line: name, value length, and the date the
+// secret was added as dd-mm-yy. An entry with no recorded creation time
+// shows no date rather than a fabricated one.
+func (m UserSecret) Describe() string {
+	length := "unknown length"
+	if m.Length >= 0 {
+		length = fmt.Sprintf("%d chars", m.Length)
+	}
+	if m.CreatedAt > 0 {
+		added := time.Unix(m.CreatedAt, 0).Format("02-01-06")
+		return fmt.Sprintf("- %s (%s, added %s)", m.Name, length, added)
+	}
+	return fmt.Sprintf("- %s (%s)", m.Name, length)
+}
+
+// ListUserMeta returns metadata for the secrets a person set, sorted by
+// name. Ceraa's own credentials are excluded rather than shown, since a menu
 // that lists them invites picking one.
-func ListUser() []string {
+func ListUserMeta() []UserSecret {
 	mu.RLock()
 	defer mu.RUnlock()
 	if defaultStore == nil {
 		return nil
 	}
-	out := make([]string, 0, len(defaultStore.entries))
-	for name := range defaultStore.entries {
-		if !isInternalLocked(name) {
-			out = append(out, name)
+	out := make([]UserSecret, 0, len(defaultStore.entries))
+	for name, entry := range defaultStore.entries {
+		if isInternalLocked(name) {
+			continue
+		}
+		meta := UserSecret{Name: name, CreatedAt: entry.CreatedAt, Length: -1}
+		if value, err := decrypt(defaultStore.key, entry.Encrypted, entry.Nonce); err == nil {
+			meta.Length = len([]rune(value))
+		}
+		out = append(out, meta)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// ListUser returns the stored names a person set, for display and for offering as
+// choices. Ceraa's own credentials are excluded rather than shown, since a menu
+// that lists them invites picking one.
+func ListUser() []string {
+	metas := ListUserMeta()
+	out := make([]string, 0, len(metas))
+	for _, meta := range metas {
+		out = append(out, meta.Name)
+	}
+	return out
+}
+
+// SimilarUser returns up to limit stored user secrets whose names are most
+// similar to query, best first. Ranking is lexical and deterministic:
+// exact, then prefix, then substring, then shared name tokens, then small
+// edit distance, case-insensitive throughout, with name as the stable
+// tie-break. Reserved names are never candidates: the candidate set is
+// ListUserMeta, so a suggestion can never name one of Ceraa's own
+// credentials. A query nothing resembles returns nothing rather than the
+// least-bad names in the store.
+func SimilarUser(query string, limit int) []UserSecret {
+	query = strings.TrimSpace(query)
+	if query == "" || limit <= 0 {
+		return nil
+	}
+	type scored struct {
+		meta  UserSecret
+		tier  int
+		score float64
+	}
+	lowerQuery := strings.ToLower(query)
+	queryTokens := secretNameTokens(lowerQuery)
+	var ranked []scored
+	for _, meta := range ListUserMeta() {
+		lowerName := strings.ToLower(meta.Name)
+		var s scored
+		s.meta = meta
+		switch {
+		case lowerName == lowerQuery:
+			s.tier = 0
+		case strings.HasPrefix(lowerName, lowerQuery) || strings.HasPrefix(lowerQuery, lowerName):
+			s.tier = 1
+			s.score = float64(len(lowerName))
+		case strings.Contains(lowerName, lowerQuery) || strings.Contains(lowerQuery, lowerName):
+			s.tier = 2
+			s.score = float64(len(lowerName))
+		default:
+			if shared, jaccard := tokenOverlap(queryTokens, secretNameTokens(lowerName)); shared > 0 {
+				s.tier = 3
+				// More shared tokens first, then the tighter token set.
+				s.score = -float64(shared)*10 - jaccard
+			} else if distance := editDistance(lowerQuery, lowerName); distance <= editDistanceLimit(lowerQuery, lowerName) {
+				s.tier = 4
+				s.score = float64(distance)
+			} else {
+				continue
+			}
+		}
+		ranked = append(ranked, s)
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].tier != ranked[j].tier {
+			return ranked[i].tier < ranked[j].tier
+		}
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score < ranked[j].score
+		}
+		return ranked[i].meta.Name < ranked[j].meta.Name
+	})
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	out := make([]UserSecret, 0, len(ranked))
+	for _, s := range ranked {
+		out = append(out, s.meta)
+	}
+	return out
+}
+
+// secretNameTokens splits a lowercased secret name on the separators people
+// actually use, so github_token and github-api share the github token.
+func secretNameTokens(name string) map[string]bool {
+	tokens := map[string]bool{}
+	for _, token := range strings.FieldsFunc(name, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.'
+	}) {
+		if token != "" {
+			tokens[token] = true
 		}
 	}
-	sort.Strings(out)
-	return out
+	return tokens
+}
+
+func tokenOverlap(a, b map[string]bool) (shared int, jaccard float64) {
+	for token := range a {
+		if b[token] {
+			shared++
+		}
+	}
+	if shared == 0 {
+		return 0, 0
+	}
+	union := len(a) + len(b) - shared
+	return shared, float64(shared) / float64(union)
+}
+
+// editDistanceLimit bounds the typo tier: a couple of edits on a short name,
+// up to a third of the longer name on a long one. Past that the names are
+// different secrets, not a misremembering of one.
+func editDistanceLimit(a, b string) int {
+	longer := len([]rune(a))
+	if n := len([]rune(b)); n > longer {
+		longer = n
+	}
+	if limit := longer / 3; limit > 2 {
+		return limit
+	}
+	return 2
+}
+
+// editDistance is the Levenshtein distance between two names, in runes.
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur := make([]int, len(rb)+1)
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(cur[j-1]+1, prev[j]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(rb)]
 }
 
 // List returns all stored secret names.
