@@ -336,7 +336,14 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 	if !strings.Contains(gotUser, "<related-memory>") {
 		t.Fatalf("expected <related-memory> block on follow-up run user message: %q", gotUser)
 	}
-	if !strings.Contains(gotUser, "use read to see full details:") || !strings.Contains(gotUser, "- note ") {
+	// The header wording depends on what else matched: notes alone say
+	// "use read to see full details:", while a session or claim match
+	// alongside the note switches to "read for notes:". Either proves
+	// the note pointer is there; pinning one wording made this test
+	// fail in the full suite, where the earlier session also matches.
+	notePointer := strings.Contains(gotUser, "use read to see full details:") ||
+		strings.Contains(gotUser, "read for notes:")
+	if !notePointer || !strings.Contains(gotUser, "- note ") {
 		t.Fatalf("expected note pointer in <related-memory>: %q", gotUser)
 	}
 	if !strings.Contains(gotUser, "bun install") {
