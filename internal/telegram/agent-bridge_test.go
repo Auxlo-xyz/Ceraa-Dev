@@ -12,6 +12,7 @@ import (
 
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
+	"ceraa/harness/tool"
 	"ceraa/internal/config"
 )
 
@@ -124,12 +125,22 @@ func TestTelegramProviderUsesGeminiThoughtSignatures(t *testing.T) {
 	}
 }
 
+// TestNeedsPermissionProtectsDestructiveBashButAllowsSystemReads pins the
+// gate Telegram wires into its runner: the shared table in harness/tool, so
+// this surface cannot drift from the TUI again. The table itself is covered
+// case by case in harness/tool/permission_test.go.
 func TestNeedsPermissionProtectsDestructiveBashButAllowsSystemReads(t *testing.T) {
-	if !needsPermission("bash", "rm -rf /tmp/example") {
+	if !tool.NeedsPermission("bash", map[string]any{"command": "rm -rf /tmp/example"}) {
 		t.Fatal("destructive bash command should require approval")
 	}
-	if needsPermission("bash", "cat /etc/hosts") {
+	if tool.NeedsPermission("bash", map[string]any{"command": "cat /etc/hosts"}) {
 		t.Fatal("system read should not require approval")
+	}
+	if !tool.NeedsPermission("run_command_with_secret", map[string]any{"command": "curl https://example.com"}) {
+		t.Fatal("secret-bearing network command should require approval on Telegram")
+	}
+	if !tool.NeedsPermission("delete_file", map[string]any{"path": "/tmp/example"}) {
+		t.Fatal("delete_file should require approval")
 	}
 }
 
