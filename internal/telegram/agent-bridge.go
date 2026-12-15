@@ -940,6 +940,9 @@ func newCompactor(cfg *config.Config, providerID, sessionID string) *compaction.
 	// "memory" here; best effort, and the decode side accepts the old key.
 	compaction.MigrateMemoryKeysAtBoot(cfg.SessionFile)
 	compactor.GoalDir = cfg.SessionFile
+	// The schedule tool writes this store from the same surface, so a
+	// fold here can carry the session's set jobs across the checkpoint.
+	compactor.SchedulerFile = cfg.SchedulerFile
 	if percent := cfg.CompactAtPercent; percent != nil {
 		compactor.Settings.CompactAtPercent = *percent
 	}

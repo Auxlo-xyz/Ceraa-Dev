@@ -29,8 +29,11 @@ func TestMemoryBlockDedupsWithinCompactionEpoch(t *testing.T) {
 	if !strings.Contains(first, "use recall to see full details") {
 		t.Fatalf("missing recall pointer: %q", first)
 	}
-	if sID, _, hasEntry, ok := compaction.RecallSuggestion(); !ok || sID != "tg-a" || hasEntry {
+	if sID, _, hasEntry, ok := compaction.RecallSuggestion("sess-1"); !ok || sID != "tg-a" || hasEntry {
 		t.Fatalf("block with no entry did not suggest the session list: %q %v %v", sID, hasEntry, ok)
+	}
+	if _, _, _, ok := compaction.RecallSuggestion("sess-2"); ok {
+		t.Fatal("another session can read this session's recall suggestion")
 	}
 	// Within one compaction epoch the entry never repeats, however many turns
 	// pass: a session can run for days, so a fixed cooldown would recycle it.
@@ -159,7 +162,7 @@ func TestMemoryBlockDedupsIdenticalLinesAndNamesTheTopMatch(t *testing.T) {
 			{Doc: config.MemoryDoc{SessionID: "tg-b", Seq: 5}, Score: 1, Topic: "second"},
 		}
 	}
-	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "cutover"})
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "cutover", CurrentSession: "sess-owner"})
 	if strings.Count(got, "streamleap cutover") != 1 {
 		t.Fatalf("identical (session, topic) lines were not deduplicated: %q", got)
 	}
@@ -169,9 +172,12 @@ func TestMemoryBlockDedupsIdenticalLinesAndNamesTheTopMatch(t *testing.T) {
 	if !strings.Contains(got, "- session:tg-a [entry 0] (2026-11-28): streamleap cutover") {
 		t.Fatalf("top match line missing or mislabeled: %q", got)
 	}
-	session, entry, hasEntry, ok := compaction.RecallSuggestion()
+	session, entry, hasEntry, ok := compaction.RecallSuggestion("sess-owner")
 	if !ok || session != "tg-a" || !hasEntry || entry != 0 {
 		t.Fatalf("unexpected suggestion: %q %d %v %v", session, entry, hasEntry, ok)
+	}
+	if _, _, _, ok := compaction.RecallSuggestion("sess-other"); ok {
+		t.Fatal("another session can read this session's recall suggestion")
 	}
 }
 

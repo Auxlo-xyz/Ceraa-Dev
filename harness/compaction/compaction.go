@@ -1,10 +1,10 @@
 package compaction
 
 import (
+	"ceraa/harness/scheduler"
 	"context"
 	"errors"
 	"fmt"
-	"ceraa/harness/scheduler"
 	"strings"
 	"sync"
 	"time"
@@ -866,11 +866,14 @@ const memoryAttempts = 2
 var memoryCooldown = 5 * time.Minute
 
 // scheduleSetBlock lists the schedules still set for this session, so a
-// compaction can never make the agent forget one. The store is the source of
-// truth: the block is regenerated at every compaction and never stored in the
-// memory text, so it can never go stale or pile up.
-func (c *Compactor) scheduleSetBlock() string {
-	if c.SchedulerFile == "" {
+// compaction can never make the agent forget one. Only this session's jobs
+// ride: another chat's schedules are not this conversation's business, and
+// listing them taught the model to claim jobs it never set here. The block
+// is a snapshot framed with its as-of time, regenerated at every fold and
+// stripped from the stored memory, so what the checkpoint carries is
+// always the newest snapshot and never a pile of stale ones.
+func (c *Compactor) scheduleSetBlock(sessionID string) string {
+	if c.SchedulerFile == "" || sessionID == "" {
 		return ""
 	}
 	store, err := scheduler.NewStore(c.SchedulerFile)
@@ -881,9 +884,19 @@ func (c *Compactor) scheduleSetBlock() string {
 	if err != nil || len(jobs) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("<schedule-set>\nSchedule(s) you've set:\n")
+	var mine []scheduler.Job
 	for _, job := range jobs {
+		if job.SessionID == sessionID {
+			mine = append(mine, job)
+		}
+	}
+	if len(mine) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "<schedule-set>\nSchedule(s) you've set (as of %s; a snapshot that can go stale, the schedule tool's list is current):\n",
+		time.Now().UTC().Format(time.RFC3339))
+	for _, job := range mine {
 		cadence := job.Cron
 		if cadence == "" && job.Interval > 0 {
 			cadence = "every " + job.Interval.String()
@@ -896,6 +909,82 @@ func (c *Compactor) scheduleSetBlock() string {
 	}
 	b.WriteString("</schedule-set>")
 	return b.String()
+}
+
+// stripScheduleSet removes schedule-set blocks from text. A block is a
+// snapshot of the scheduler store at fold time; anywhere it would be
+// stored, replayed into a memory write, or left standing beside a newer
+// snapshot, it is stale text claiming to be current. An unclosed block is
+// cut to the end, the same rule StripRelatedMemory follows.
+func stripScheduleSet(text string) string {
+	const open, close = "<schedule-set>", "</schedule-set>"
+	for {
+		start := strings.Index(text, open)
+		if start < 0 {
+			return text
+		}
+		rest := text[start+len(open):]
+		end := strings.Index(rest, close)
+		if end < 0 {
+			return strings.TrimSpace(text[:start])
+		}
+		text = text[:start] + " " + rest[end+len(close):]
+	}
+}
+
+// appendScheduleSet puts the fresh block on a checkpoint memory, replacing
+// any snapshot the memory writer copied forward from the standing chain.
+func appendScheduleSet(text, block string) string {
+	if block == "" && !strings.Contains(text, "<schedule-set>") {
+		return text
+	}
+	text = strings.TrimSpace(stripScheduleSet(text))
+	if block == "" {
+		return text
+	}
+	if text == "" {
+		return block
+	}
+	return text + "\n\n" + block
+}
+
+// refreshScheduleBlocks leaves exactly one schedule snapshot standing in a
+// rewritten transcript: every checkpoint's old block is stripped, and the
+// fresh one rides the newest checkpoint. Without this, each fold kept the
+// previous checkpoints' snapshots in context beside the new one, and the
+// oldest, stalest list was the one a skim read first. Checkpoint infos
+// are copied before editing, because the messages may share pointers with
+// the session the rewrite is replacing.
+func refreshScheduleBlocks(messages []sessionstore.Message, block string) []sessionstore.Message {
+	newest := -1
+	for i, message := range messages {
+		if message.Compaction != nil {
+			newest = i
+		}
+	}
+	if newest < 0 {
+		return messages
+	}
+	out := make([]sessionstore.Message, len(messages))
+	copy(out, messages)
+	for i, message := range out {
+		if message.Compaction == nil {
+			continue
+		}
+		stripped := message.Compaction.Memory
+		if strings.Contains(stripped, "<schedule-set>") {
+			stripped = strings.TrimSpace(stripScheduleSet(stripped))
+		}
+		if i == newest && block != "" {
+			stripped = appendScheduleSet(stripped, block)
+		}
+		if stripped != message.Compaction.Memory {
+			info := *message.Compaction
+			info.Memory = stripped
+			out[i].Compaction = &info
+		}
+	}
+	return out
 }
 
 // New creates a compactor with default settings. Token sizing reads only
@@ -1086,7 +1175,10 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	// bug this field exists to prevent.
 	var delivered []string
 	for _, i := range indices {
-		parts = append(parts, sess.Messages[i].Compaction.Memory)
+		// A standing checkpoint's schedule snapshot is not memory: the
+		// merge writer must not recite a stale job list as history, and
+		// the fresh block appended below replaces it.
+		parts = append(parts, stripScheduleSet(sess.Messages[i].Compaction.Memory))
 		delivered = appendUnique(delivered, sess.Messages[i].Compaction.Delivered...)
 	}
 	joined := strings.Join(parts, "\n\n---\n\n")
@@ -1102,9 +1194,8 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	if err != nil || text == "" {
 		return
 	}
-	if block := c.scheduleSetBlock(); block != "" {
-		text += "\n\n" + block
-	}
+	block := c.scheduleSetBlock(sess.ID)
+	text = appendScheduleSet(text, block)
 	merged := sessionstore.Message{
 		Role:    llm.RoleSystem,
 		Content: "<conversation-checkpoint>",
@@ -1135,7 +1226,7 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	// a turn and its results after an earlier fold cut through one. Sweep here for
 	// the same reason the fold does: whatever produced the pairing, the request
 	// is refused while it is broken.
-	sess.Messages = dropOrphanToolResults(out)
+	sess.Messages = refreshScheduleBlocks(dropOrphanToolResults(out), block)
 	// A merge rewrites the front of the prompt, so it counts as a prefix rewrite
 	// for the same reason a fold does: the next request re-bills everything after
 	// the position it moved.
@@ -1436,7 +1527,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// for: appending them here costs no extra prefix shift, and every copy of
 	// the memory below carries the same facts.
 	paths, readSet, writeSet := SessionRecordedFiles(sess)
-	text = AppendRecorded(text, paths, readSet, writeSet)
+	text = AppendRecorded(stripScheduleSet(text), paths, readSet, writeSet)
 	// The memory is the only surviving account of this stretch, and without the
 	// discarded messages there is no way to check that account later. It is
 	// written below, once the new transcript exists, so the entry can say what
@@ -1444,6 +1535,14 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	if c.Learn != nil {
 		c.Learn(ctx, sess.ID, foldMessages, text)
 	}
+	// The schedule snapshot rides the checkpoint this fold writes, on the
+	// normal path and not only on a chain merge: a fold that dropped the
+	// jobs this session set would leave the agent denying its own
+	// follow-ups. It is appended after Learn, because a job list is not
+	// a preference to mine, and stripInjectedRecall keeps it out of the
+	// stored memory, where it would go stale in the index.
+	block := c.scheduleSetBlock(sess.ID)
+	text = appendScheduleSet(text, block)
 	var newMessages []sessionstore.Message
 	if rollDue {
 		// The chain is being consolidated into the new checkpoint below, so the
@@ -1497,6 +1596,9 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	newMessages = append(newMessages, middleMessages...)
 	newMessages = append(newMessages, recentMessages...)
 	newMessages = dropOrphanToolResults(newMessages)
+	// Standing checkpoints kept from before the fold carry their own
+	// snapshots; only the fresh one on the newest checkpoint stays.
+	newMessages = refreshScheduleBlocks(newMessages, block)
 	sess.Messages = newMessages
 	pruneRunHistory(sess)
 	// A fold is the one rewrite an epoch pays for: everything from the checkpoint

@@ -168,7 +168,9 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	// without an entry suggests the session's list instead.
 	if len(keptMemories) > 0 {
 		top := keptMemories[0]
-		compaction.NoteRecallSuggestion(top.Doc.SessionID, top.Doc.EntryIndex, top.Doc.HasEntry)
+		// Keyed by the session this block rides in, so a bare recall
+		// there opens this match and a bare recall anywhere else cannot.
+		compaction.NoteRecallSuggestion(q.CurrentSession, top.Doc.SessionID, top.Doc.EntryIndex, top.Doc.HasEntry)
 	}
 
 	lines := make([]string, 0, len(keptNotes)+len(keptMemories))
