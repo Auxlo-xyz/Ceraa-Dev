@@ -526,6 +526,7 @@ func registerSubcommands() {
 	attach(sessionsCmd)
 	attach(mcpCmd)
 	attach(memigrateCmd)
+	attach(memoryCmd)
 	attach(secretCmd)
 	attach(undoCmd)
 	attach(quickstartCmd)
