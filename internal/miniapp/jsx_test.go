@@ -928,3 +928,54 @@ func TestNoAnimationLibraryRidesThePage(t *testing.T) {
 		t.Error("asset script inlines GSAP again")
 	}
 }
+
+// Stored Secrets rows carry the File Browser icon pair (pencil edit, red
+// trash), editing opens the centred dialog, and typed names normalize live
+// to SCREAMING_SNAKE_CASE so underscores are never typed by hand.
+func TestStoredSecretsIconsEditAndNormalization(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		"function normalizeSecretName(raw)",
+		`.replace(/[^A-Z0-9]+/g, "_")`,
+		"setSecretNameInput(normalizeSecretName(e.target.value))",
+		"setEditSecretName(normalizeSecretName(e.target.value))",
+		"Saved as ",
+		"spaces become underscores for you",
+		`aria-label={"Edit " + sec.name}`,
+		`aria-label={"Delete " + sec.name}`,
+		"openEditSecret(sec)",
+		`Api.call("/api/secrets/" + encodeURIComponent(editingSecret.name), "PATCH", body)`,
+		"Leave blank to keep current",
+		"secret-edit",
+		".secret-edit .input-clean",
+		"secret-sheet-backdrop",
+		"sheet-handle",
+		"sheet-save",
+		"sheet-down",
+		"closeEditSecret",
+		"editingSecretClosing",
+		"font-family: var(--sf); font-size: 15px",
+		`aria-label={"Edit secret " + editingSecret.name}`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("stored secrets card lost %q", want)
+		}
+	}
+	// The pencil and trash paths appear for both File Browser rows and
+	// secret rows, same 14px stroke icons.
+	for _, path := range []string{
+		"M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z",
+		"M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14",
+	} {
+		if strings.Count(markup, path) < 2 {
+			t.Errorf("icon path %q is not shared by file and secret rows", path)
+		}
+	}
+	if strings.Contains(markup, "setConfirmDeleteSecret(sec.name)}\n                          >\n                            Delete") {
+		t.Error("stored secrets rows carry the Delete text button again")
+	}
+}

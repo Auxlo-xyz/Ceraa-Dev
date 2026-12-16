@@ -352,6 +352,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/secrets", s.handleSecrets)
 	mux.HandleFunc("GET /api/skills", s.handleSkills)
 	mux.HandleFunc("PUT /api/secrets/{name}", s.handleSecretPut)
+	mux.HandleFunc("PATCH /api/secrets/{name}", s.handleSecretPatch)
 	mux.HandleFunc("DELETE /api/secrets/{name}", s.handleSecretDelete)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
 	mux.HandleFunc("GET /api/subscriptions", s.handleSubscriptions)
@@ -1691,6 +1692,25 @@ func (s *Server) secretName(w http.ResponseWriter, r *http.Request) (string, boo
 	return name, true
 }
 
+// validSecretName is the shape a written name must take: SCREAMING_SNAKE_CASE,
+// the form the page normalizes typed names into. It is checked on writes
+// only, so a legacy entry under another shape can still be listed and
+// deleted. Reserved names are refused before this runs, keeping their 403.
+func validSecretName(name string) bool {
+	if name == "" || len(name) > maxSecretName {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'A' && r <= 'Z':
+		case i > 0 && ((r >= '0' && r <= '9') || r == '_'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // handleSecrets lists user secrets with lengths, never values. The lengths
 // are computed by the injected function, server-side, so the response carries
 // numbers: a leaked response body is not a leaked key.
@@ -1713,6 +1733,10 @@ func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSecretPut(w http.ResponseWriter, r *http.Request) {
 	name, ok := s.secretName(w, r)
 	if !ok {
+		return
+	}
+	if !validSecretName(name) {
+		http.Error(w, "secret name must be uppercase letters, digits, and underscores, starting with a letter", http.StatusBadRequest)
 		return
 	}
 	var body struct {
@@ -1738,6 +1762,77 @@ func (s *Server) handleSecretPut(w http.ResponseWriter, r *http.Request) {
 	// surface can write a credential and show that one exists; it cannot read
 	// one, so a leaked response body is not a leaked key.
 	writeJSON(w, map[string]any{"name": name, "stored": true})
+}
+
+// handleSecretPatch edits a stored secret: rename it, replace its value, or
+// both. The current value is never read back to the page; a rename moves the
+// encrypted entry server-side, and a replacement is write-only like the put.
+func (s *Server) handleSecretPatch(w http.ResponseWriter, r *http.Request) {
+	name, ok := s.secretName(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name  *string `json:"name"`
+		Value *string `json:"value"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSecretValue+1024)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	newName := name
+	if body.Name != nil {
+		newName = strings.TrimSpace(*body.Name)
+		if secret.IsInternal(newName) {
+			http.Error(w, "that name is reserved by Ceraa", http.StatusForbidden)
+			return
+		}
+		if !validSecretName(newName) {
+			http.Error(w, "secret name must be uppercase letters, digits, and underscores, starting with a letter", http.StatusBadRequest)
+			return
+		}
+	}
+	if body.Value != nil {
+		if *body.Value == "" {
+			http.Error(w, "value is empty", http.StatusBadRequest)
+			return
+		}
+		if len(*body.Value) > maxSecretValue {
+			http.Error(w, fmt.Sprintf("value is longer than %d bytes", maxSecretValue), http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
+	if newName == name && body.Value == nil {
+		http.Error(w, "nothing to change", http.StatusBadRequest)
+		return
+	}
+	exists := false
+	for _, existing := range secret.ListUser() {
+		if existing == name {
+			exists = true
+		}
+		if existing == newName && newName != name {
+			http.Error(w, "a secret with that name already exists", http.StatusConflict)
+			return
+		}
+	}
+	if !exists {
+		http.Error(w, "no such secret", http.StatusNotFound)
+		return
+	}
+	if newName != name {
+		if err := secret.RenameUser(name, newName); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	if body.Value != nil {
+		if err := secret.SetUser(newName, *body.Value); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	writeJSON(w, map[string]any{"name": newName, "stored": true})
 }
 
 func (s *Server) handleSecretDelete(w http.ResponseWriter, r *http.Request) {

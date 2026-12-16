@@ -1011,6 +1011,62 @@ func TestSecretsRoundTripNeverRevealsAValue(t *testing.T) {
 	}
 }
 
+// TestSecretPatchRenamesAndReplacesWithoutRevealing covers the edit dialog's
+// endpoint: rename moves the encrypted entry, replace overwrites the value,
+// and neither response carries a value.
+func TestSecretPatchRenamesAndReplacesWithoutRevealing(t *testing.T) {
+	dir := t.TempDir()
+	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
+		t.Fatal(err)
+	}
+	server, _, _ := newFixture(t, testUser)
+	initData := initDataFor(t, testToken, testUser, 0)
+
+	if got := sendJSON(t, server.Handler(), http.MethodPut, "/api/secrets/OLD_KEY", initData, `{"value":"first-value"}`); got.Code != http.StatusOK {
+		t.Fatalf("put = %d: %s", got.Code, got.Body.String())
+	}
+	renamed := sendJSON(t, server.Handler(), http.MethodPatch, "/api/secrets/OLD_KEY", initData, `{"name":"NEW_KEY"}`)
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("rename = %d: %s", renamed.Code, renamed.Body.String())
+	}
+	if strings.Contains(renamed.Body.String(), "first-value") {
+		t.Fatalf("rename echoed the value: %s", renamed.Body.String())
+	}
+	if value, err := secret.Get("NEW_KEY"); err != nil || value != "first-value" {
+		t.Fatalf("renamed read back %q/%v", value, err)
+	}
+	if _, err := secret.Get("OLD_KEY"); err == nil {
+		t.Fatal("old name still resolves after rename")
+	}
+
+	replaced := sendJSON(t, server.Handler(), http.MethodPatch, "/api/secrets/NEW_KEY", initData, `{"value":"second-value"}`)
+	if replaced.Code != http.StatusOK || strings.Contains(replaced.Body.String(), "second-value") {
+		t.Fatalf("replace = %d: %s", replaced.Code, replaced.Body.String())
+	}
+	if value, err := secret.Get("NEW_KEY"); err != nil || value != "second-value" {
+		t.Fatalf("replaced read back %q/%v", value, err)
+	}
+
+	if got := sendJSON(t, server.Handler(), http.MethodPut, "/api/secrets/TAKEN_KEY", initData, `{"value":"x"}`); got.Code != http.StatusOK {
+		t.Fatalf("put taken = %d", got.Code)
+	}
+	if got := sendJSON(t, server.Handler(), http.MethodPatch, "/api/secrets/NEW_KEY", initData, `{"name":"TAKEN_KEY"}`); got.Code != http.StatusConflict {
+		t.Fatalf("rename onto existing = %d, want 409", got.Code)
+	}
+	if got := sendJSON(t, server.Handler(), http.MethodPatch, "/api/secrets/NEW_KEY", initData, `{"name":"not valid!"}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("rename to invalid = %d, want 400", got.Code)
+	}
+	if got := sendJSON(t, server.Handler(), http.MethodPut, "/api/secrets/lower_key", initData, `{"value":"x"}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("put invalid name = %d, want 400", got.Code)
+	}
+	if got := sendJSON(t, server.Handler(), http.MethodPatch, "/api/secrets/MISSING_KEY", initData, `{"value":"x"}`); got.Code != http.StatusNotFound {
+		t.Fatalf("patch missing = %d, want 404", got.Code)
+	}
+	if got := sendJSON(t, server.Handler(), http.MethodPatch, "/api/secrets/NEW_KEY", "", `{"value":"x"}`); got.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous patch = %d, want 401", got.Code)
+	}
+}
+
 // TestSecretsRefuseTheNamesThisProcessOwns keeps a page from overwriting a
 // credential the bot uses to authenticate itself.
 func TestSecretsRefuseTheNamesThisProcessOwns(t *testing.T) {
