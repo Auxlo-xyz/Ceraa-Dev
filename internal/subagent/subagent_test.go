@@ -41,24 +41,30 @@ func TestSubagentsAreAttachedToTheRegistry(t *testing.T) {
 	}
 }
 
-// The child's tool list must stay identical to the parent's, so parent and
-// child can share one cached prefix where the provider allows it: a tools
-// array that differs by even one entry puts the child's requests in a
-// different provider-side cache bucket. Nesting is refused in the task tool's
-// Translate instead, which is the guard a crafted call actually hits.
-func TestChildRegistryMatchesTheParents(t *testing.T) {
-	if _, ok := tool.DefaultRegistryForUser("u").Get("subagent"); !ok {
-		t.Fatal("precondition: the parent should have the subagent tool")
+// The child's tool list is the parent's minus the delegation tools: a child
+// cannot delegate further, so subagent and research schemas would ride every
+// child request for calls Translate refuses. Everything else survives,
+// including question and the goal tools.
+func TestChildRegistryDropsDelegationToolsOnly(t *testing.T) {
+	parent := tool.DefaultRegistryForUser("u")
+	for _, name := range []string{"subagent", "research"} {
+		if _, ok := parent.Get(name); !ok {
+			t.Fatalf("precondition: the parent should have the %s tool", name)
+		}
 	}
 	child := (&Factory{User: "u"}).childRegistry()
-	if _, ok := child.Get("subagent"); !ok {
-		t.Error("the child's registry lost the subagent tool, so its tool list no longer matches the parent's")
+	for _, name := range []string{"subagent", "research"} {
+		if _, ok := child.Get(name); ok {
+			t.Errorf("the child's registry still offers %q, which it cannot use", name)
+		}
 	}
-	// Everything else has to survive too, or a child is crippled.
-	for _, want := range []string{"bash", "read", "write", "edit_line"} {
+	for _, want := range []string{"bash", "read", "write", "edit_line", "question", "create_goal", "get_goal", "update_goal"} {
 		if _, ok := child.Get(want); !ok {
 			t.Errorf("the child's registry lost %q", want)
 		}
+	}
+	if got, want := len(child.Offered()), len(parent.Offered())-2; got != want {
+		t.Errorf("child offers %d tools, want parent minus 2 = %d", got, want)
 	}
 }
 
