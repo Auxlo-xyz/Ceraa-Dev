@@ -49,7 +49,11 @@ func TestAppWSHandshakeAndPush(t *testing.T) {
 	}
 	defer conn.Close()
 
-	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n[REDACTED_TEST_SECRET]tok\r\n\r\n", addr)
+	// The token goes through the format verb rather than sitting in the
+	// literal after the scheme: a redaction sweep over the tree once
+	// replaced that literal with a placeholder, leaving a header line
+	// with no colon that the server refused with a bare 400.
+	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer %s\r\n\r\n", addr, "tok")
 	br := bufio.NewReader(conn)
 	status, err := br.ReadString('\n')
 	if err != nil || !strings.Contains(status, "101") {

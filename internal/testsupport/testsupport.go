@@ -12,7 +12,10 @@
 // rather than in each TestMain is the point: one implementation, and a package
 // that forgets cannot silently fall back to the real directory.
 //
-// Main also strips the CERAA_* variables a parent shell may have exported. The
+// Main also strips the CERAA_* variables a parent shell may have exported,
+// with one exception: CERAA_FAZE_SO names the shared library to dlopen, a
+// fixture path the tester supplies on purpose, and scrubbing it leaves every
+// faze-backed test unable to load the library at all. For the rest, the
 // redirect alone is not enough: the running supervisor puts its own CERAA_HOME
 // and CERAA_SESSION_FILE into any shell that shares its
 // environment, and those override the fixture a test just wrote. That is how
@@ -53,7 +56,8 @@ func Main(m *testing.M) {
 	os.Exit(code)
 }
 
-// ScrubCeraaEnv removes every inherited CERAA_* variable.
+// ScrubCeraaEnv removes every inherited CERAA_* variable except
+// CERAA_FAZE_SO, which only names the library binary to load.
 //
 // A test binary configures itself: each test calls t.Setenv for the variable it
 // depends on, and Main sets the data directory and log that follow. The values
@@ -63,7 +67,7 @@ func Main(m *testing.M) {
 // compaction tests.
 func ScrubCeraaEnv() {
 	for _, kv := range os.Environ() {
-		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "CERAA_") {
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "CERAA_") && name != "CERAA_FAZE_SO" {
 			os.Unsetenv(name)
 		}
 	}
