@@ -391,40 +391,47 @@ func binaryDistRef() string {
 	return ""
 }
 
-// downloadLibraryFallback fetches the library from a non-pinned URL and lands
-// it with the same atomic rename as the pinned path. It refuses anything that
-// is not an ELF object of plausible size, so a GitLab error page, an empty
+// downloadLibraryFallback fetches the library from a non-pinned URL. It
+// gets the same transport and file discipline as the pinned path (the
+// HTTPS-only redirect client, an unpredictable 0600 temporary file, a
+// size cap that errors instead of truncating, a sync, and an atomic
+// rename at an explicit 0644), and it refuses anything that is not an
+// ELF object of plausible size, so a GitLab error page, an empty
 // response or an HTML stub can never end up where dlopen looks.
+//
+// What it cannot get is a digest check: the fallback branch carries its
+// own copy of the library and publishes no digest this build can pin,
+// so integrity here rests on TLS to the repo host plus the ELF check
+// below. That is a weaker guarantee than the pinned path, stated
+// plainly rather than papered over with an invented digest.
 func downloadLibraryFallback(url, target string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	partial, written, _, err := downloadToTemp(ctx, url, filepath.Base(target), filepath.Dir(target), maxCompanionBytes)
 	if err != nil {
+		return fmt.Errorf("fallback fetch: %w", err)
+	}
+	refuse := func(err error) error {
+		_ = os.Remove(partial)
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	if written < 1024 {
+		return refuse(fmt.Errorf("fallback asset is only %d bytes", written))
+	}
+	file, err := os.Open(partial)
 	if err != nil {
-		return err
+		return refuse(err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fallback fetch got HTTP %d", resp.StatusCode)
+	var magic [4]byte
+	_, readErr := io.ReadFull(file, magic[:])
+	_ = file.Close()
+	if readErr != nil {
+		return refuse(readErr)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCompanionBytes))
-	if err != nil {
-		return err
+	if string(magic[:]) != "\x7fELF" {
+		return refuse(fmt.Errorf("fallback asset is not an ELF object (starts %q)", magic[:]))
 	}
-	if len(body) < 1024 {
-		return fmt.Errorf("fallback asset is only %d bytes", len(body))
-	}
-	if string(body[:4]) != "\x7fELF" {
-		return fmt.Errorf("fallback asset is not an ELF object (starts %q)", body[:4])
-	}
-	tmp := target + ".download"
-	if err := os.WriteFile(tmp, body, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, target)
+	return installVerifiedMode(partial, target, 0o644)
 }
 
 // onDiskName is the file name on disk: the companion's own name unless it
@@ -439,12 +446,7 @@ func (c companion) onDiskName() string {
 // fileDigestMatches hashes the file and compares it against the pinned size
 // and digest. A library cannot be probed the way a CLI can.
 func fileDigestMatches(path string, c companion) bool {
-	data, err := os.ReadFile(path)
-	if err != nil || int64(len(data)) != c.wantSize {
-		return false
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]) == c.wantSHA256
+	return fileMatchesPinned(path, pinnedAsset{name: c.onDiskName(), size: c.wantSize, sha256: c.wantSHA256})
 }
 
 // selfDir is the directory holding the running ceraa binary. A var so a test
@@ -477,40 +479,43 @@ func userBin(name string) (string, error) {
 	return filepath.Join(home, ".local", "bin", name), nil
 }
 
-// downloadCompanion fetches one asset, enforces the digest (and the size, when
-// one is known) before anything is executed, and lands it with an atomic
-// rename so a half-written file can never be the one on the path.
+// downloadCompanion fetches one asset and enforces the digest (and the
+// size, when one is known) before anything is executed or loaded. It
+// goes through the same downloadToTemp discipline as the pinned
+// cloudflared and ripgrep fetches: the HTTPS-only redirect client, an
+// unpredictable 0600 temporary file, streaming through the hash, a cap
+// that errors instead of truncating, a sync, and an atomic rename at
+// the intended mode, set explicitly only after verification. A failed
+// check leaves nothing behind, neither the target nor a partial.
 func downloadCompanion(url, target, wantDigest string, wantSize int64, mode os.FileMode) error {
+	if wantDigest == "" {
+		return fmt.Errorf("no digest to verify %s against", filepath.Base(target))
+	}
+	if wantSize > maxCompanionBytes {
+		return fmt.Errorf("%s is pinned at %d bytes, over the %d byte cap", filepath.Base(target), wantSize, maxCompanionBytes)
+	}
+	// A known size is also the cap, so an oversized body is refused as
+	// oversized; an unknown size is bounded by the companion cap and
+	// held to the digest alone.
+	capBytes := int64(maxCompanionBytes)
+	if wantSize > 0 {
+		capBytes = wantSize
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	partial, written, digest, err := downloadToTemp(ctx, url, filepath.Base(target), filepath.Dir(target), capBytes)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
+	if wantSize > 0 && written != wantSize {
+		_ = os.Remove(partial)
+		return fmt.Errorf("asset is %d bytes, want %d", written, wantSize)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("release fetch got HTTP %d", resp.StatusCode)
+	if digest != wantDigest {
+		_ = os.Remove(partial)
+		return fmt.Errorf("digest mismatch: got %s, want %s", digest, wantDigest)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCompanionBytes))
-	if err != nil {
-		return err
-	}
-	if wantSize > 0 && int64(len(body)) != wantSize {
-		return fmt.Errorf("asset is %d bytes, want %d", len(body), wantSize)
-	}
-	sum := sha256.Sum256(body)
-	if got := hex.EncodeToString(sum[:]); got != wantDigest {
-		return fmt.Errorf("digest mismatch: got %s, want %s", got, wantDigest)
-	}
-	tmp := target + ".download"
-	if err := os.WriteFile(tmp, body, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, target)
+	return installVerifiedMode(partial, target, mode)
 }
 
 // latestTag resolves a repo's newest release once per process: the daemon may
@@ -529,24 +534,14 @@ func (st *companionState) latestTag(repo string) (string, error) {
 func latestRelease(repo string) (string, error) {
 	path := strings.TrimPrefix(repo, "https://gitlab.com/")
 	api := "https://gitlab.com/api/v4/projects/" + strings.ReplaceAll(path, "/", "%2F") + "/releases?per_page=100"
-	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api, nil)
+	body, err := fetchBounded(api, "release list", maxCompanionBytes)
 	if err != nil {
 		return "", err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("release list got HTTP %d", resp.StatusCode)
 	}
 	var releases []struct {
 		TagName string `json:"tag_name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCompanionBytes)).Decode(&releases); err != nil {
+	if err := json.Unmarshal(body, &releases); err != nil {
 		return "", err
 	}
 	tags := make([]string, 0, len(releases))
@@ -584,31 +579,54 @@ func newestTag(tags []string) string {
 // remoteDigest reads a branch's SHA256SUMS and returns the digest listed for
 // asset, so a download is checked against the branch it actually came from.
 func remoteDigest(sumsURL, asset string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("checksum list got HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := fetchBounded(sumsURL, "checksum list", 1<<20)
 	if err != nil {
 		return "", err
 	}
 	for _, line := range strings.Split(string(body), "\n") {
 		fields := strings.Fields(line)
 		// sha256sum writes the path it was given, and the companion repos
-		// sign their assets as "./name" - strip the prefix before comparing.
+		// sign their assets as "./name": strip the prefix before comparing.
 		if len(fields) >= 2 && strings.TrimPrefix(fields[len(fields)-1], "./") == asset {
-			return fields[0], nil
+			digest := strings.ToLower(fields[0])
+			if decoded, err := hex.DecodeString(digest); err != nil || len(decoded) != sha256.Size {
+				return "", fmt.Errorf("digest for %s in its SHA256SUMS is not a sha256 digest", asset)
+			}
+			return digest, nil
 		}
 	}
 	return "", fmt.Errorf("no digest for %s in its SHA256SUMS", asset)
+}
+
+// fetchBounded reads a small companion document (the release list, a
+// SHA256SUMS) through the same HTTPS-only redirect client as the asset
+// downloads: the digest that verifies a binary is only as trustworthy
+// as the fetch that carried it, and a redirect down to plain http
+// would hand that fetch to whoever sits on the path. The cap errors
+// instead of truncating, so an oversized body is refused whole rather
+// than parsed as a plausible prefix. The client's transport is the
+// cloned default, so proxy environment behaviour is unchanged.
+func fetchBounded(url, what string, maxBytes int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpsRedirectClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s got HTTP %d", what, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("%s exceeds the %d byte cap", what, maxBytes)
+	}
+	return body, nil
 }

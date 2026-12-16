@@ -56,11 +56,6 @@ func httpsRedirectClient() *http.Client {
 // streaming through a hash, and returns its path only when the bytes are
 // exactly the pinned size and digest. Anything else, oversized, truncated,
 // or merely different, is an error and leaves nothing behind.
-//
-// The temporary name comes from CreateTemp rather than a fixed suffix: a
-// predictable partial path can be pre-planted as a symlink and followed.
-// The file is mode 0600 while it holds unverified bytes; callers chmod only
-// at install time, after verification.
 func downloadPinned(ctx context.Context, url string, asset pinnedAsset, maxBytes int64, dir string) (string, error) {
 	if asset.size <= 0 || asset.sha256 == "" {
 		return "", fmt.Errorf("no pinned size and digest for %s", asset.name)
@@ -68,59 +63,97 @@ func downloadPinned(ctx context.Context, url string, asset pinnedAsset, maxBytes
 	if asset.size > maxBytes {
 		return "", fmt.Errorf("%s is pinned at %d bytes, over the %d byte cap", asset.name, asset.size, maxBytes)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	partial, written, digest, err := downloadToTemp(ctx, url, asset.name, dir, asset.size)
 	if err != nil {
 		return "", err
+	}
+	if written != asset.size {
+		_ = os.Remove(partial)
+		return "", fmt.Errorf("%s is %d bytes, want exactly %d", asset.name, written, asset.size)
+	}
+	if digest != asset.sha256 {
+		_ = os.Remove(partial)
+		return "", fmt.Errorf("digest mismatch for %s: got %s, want %s", asset.name, digest, asset.sha256)
+	}
+	return partial, nil
+}
+
+// downloadToTemp is the shared transport and file discipline every
+// provisioning download goes through, pinned or not: the HTTPS-only
+// redirect client, an unpredictable temporary file in dir, streaming
+// through a hash, and a size cap that errors instead of truncating. It
+// returns the temporary path with the byte count and digest of what
+// landed, and the caller decides what verification those have to pass;
+// on any failure here, nothing is left behind.
+//
+// The temporary name comes from CreateTemp rather than a fixed suffix: a
+// predictable partial path can be pre-planted as a symlink and followed.
+// The file is mode 0600 while it holds unverified bytes; callers chmod
+// only at install time, after verification. The bytes are synced before
+// the path is handed back, so a rename cannot install a file whose
+// contents a crash would roll back.
+func downloadToTemp(ctx context.Context, url, name, dir string, maxBytes int64) (string, int64, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", 0, "", err
 	}
 	resp, err := httpsRedirectClient().Do(req)
 	if err != nil {
-		return "", err
+		return "", 0, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("fetching %s: HTTP %d", asset.name, resp.StatusCode)
+		return "", 0, "", fmt.Errorf("fetching %s: HTTP %d", name, resp.StatusCode)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return "", 0, "", err
 	}
 	out, err := os.CreateTemp(dir, ".download-*")
 	if err != nil {
-		return "", err
+		return "", 0, "", err
 	}
 	partial := out.Name()
-	cleanup := func(err error) (string, error) {
+	cleanup := func(err error) (string, int64, string, error) {
 		out.Close()
 		_ = os.Remove(partial)
-		return "", err
+		return "", 0, "", err
 	}
 	hash := sha256.New()
-	// One byte past the pinned size, so an oversized body is detected as
+	// One byte past the cap, so an oversized body is detected as
 	// oversized rather than silently truncated to something plausible.
-	written, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, asset.size+1))
+	written, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return cleanup(err)
 	}
-	if written != asset.size {
-		return cleanup(fmt.Errorf("%s is %d bytes, want exactly %d", asset.name, written, asset.size))
-	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != asset.sha256 {
-		return cleanup(fmt.Errorf("digest mismatch for %s: got %s, want %s", asset.name, got, asset.sha256))
+	if written > maxBytes {
+		return cleanup(fmt.Errorf("%s exceeds the %d byte cap", name, maxBytes))
 	}
 	if err := out.Sync(); err != nil {
 		return cleanup(err)
 	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(partial)
-		return "", err
+		return "", 0, "", err
 	}
-	return partial, nil
+	return partial, written, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // installVerified moves a verified temporary file to its destination:
 // executable only now, synced, and renamed so a half-installed file is
 // never the one on the path.
 func installVerified(partial, dest string) error {
-	if err := os.Chmod(partial, 0o755); err != nil {
+	return installVerifiedMode(partial, dest, 0o755)
+}
+
+// installVerifiedMode is installVerified for a file whose final mode is
+// not executable, a shared library at 0644 say. The mode is set with an
+// explicit chmod after verification, never left to the creation mode:
+// the process umask would otherwise decide it, and a library healed
+// under a restrictive umask can land unreadable where it needs to be
+// read. Setting it only now also means unverified bytes never sit on
+// disk at their final, usable mode.
+func installVerifiedMode(partial, dest string, mode os.FileMode) error {
+	if err := os.Chmod(partial, mode); err != nil {
 		_ = os.Remove(partial)
 		return err
 	}
