@@ -229,6 +229,20 @@ func (s *bridgeState) migrateGroup(oldID, newID int64) bool {
 type botIdentity struct {
 	ID       int64
 	Username string
+	// CanReadAllGroupMessages is nil when getMe did not report it (older
+	// local Bot API servers). False means privacy mode is on.
+	CanReadAllGroupMessages *bool
+	CanJoinGroups           *bool
+}
+
+// privacyHint is the short welcome addendum when privacy mode is known on:
+// mention and reply still work, full chat needs it off plus a re-add.
+func privacyHint() string {
+	id := botSelf()
+	if id.CanReadAllGroupMessages != nil && !*id.CanReadAllGroupMessages {
+		return " Privacy mode is on, so mention or reply to reach me; for full chat the owner turns it off in BotFather (/setprivacy) and re-adds me."
+	}
+	return ""
 }
 
 var currentBotIdentity atomic.Value // botIdentity
@@ -262,8 +276,10 @@ func fetchBotIdentity(token string) (botIdentity, error) {
 		Ok          bool   `json:"ok"`
 		Description string `json:"description"`
 		Result      struct {
-			ID       int64  `json:"id"`
-			Username string `json:"username"`
+			ID                      int64  `json:"id"`
+			Username                string `json:"username"`
+			CanReadAllGroupMessages *bool  `json:"can_read_all_group_messages"`
+			CanJoinGroups           *bool  `json:"can_join_groups"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -272,7 +288,7 @@ func fetchBotIdentity(token string) (botIdentity, error) {
 	if !out.Ok || out.Result.ID == 0 {
 		return botIdentity{}, fmt.Errorf("getMe: %s", out.Description)
 	}
-	return botIdentity{ID: out.Result.ID, Username: out.Result.Username}, nil
+	return botIdentity{ID: out.Result.ID, Username: out.Result.Username, CanReadAllGroupMessages: out.Result.CanReadAllGroupMessages, CanJoinGroups: out.Result.CanJoinGroups}, nil
 }
 
 // startBotIdentity resolves the bot identity in the background, retrying
@@ -285,7 +301,15 @@ func startBotIdentity(token string) {
 			id, err := fetchBotIdentity(token)
 			if err == nil {
 				setBotIdentity(id)
-				logger.Info(fmt.Sprintf("telegram: bot identity @%s (%d)", id.Username, id.ID))
+				privacy := "unknown"
+				if id.CanReadAllGroupMessages != nil {
+					if *id.CanReadAllGroupMessages {
+						privacy = "off"
+					} else {
+						privacy = "on"
+					}
+				}
+				logger.Info(fmt.Sprintf("telegram: bot identity @%s (%d), privacy mode %s", id.Username, id.ID, privacy))
 				return
 			}
 			logger.Warn("telegram: getMe failed, group addressing degraded until it succeeds: " + err.Error())
@@ -1170,7 +1194,7 @@ func sendGroupEnablePrompt(token string, chatID int64, title string) {
 		{{"text": "Enable in this group", "callback_data": "group:enable"}},
 	}}
 	sendMessageWithMarkup(token, chatID,
-		"Ceraa is not enabled in this group yet. The owner can enable it here; after that, mention me with a task or reply to one of my messages. This group gets its own session.",
+		"Ceraa is not enabled in this group yet. The owner can enable it here; after that, mention me with a task or reply to one of my messages. This group gets its own session."+privacyHint(),
 		markup)
 }
 

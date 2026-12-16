@@ -175,3 +175,66 @@ func TestEnsureBotProfilePhotoFailureKeepsNoMarker(t *testing.T) {
 		t.Fatalf("a rejected upload left a marker: %v", statErr)
 	}
 }
+
+func TestEnsureBotGroupSettingsSetsOnceAndVerifies(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+	var settingsCalls atomic.Int32
+	var payload map[string]bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/setMySettings"):
+			settingsCalls.Add(1)
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":777000,"username":"CeraaBot","can_read_all_group_messages":true,"can_join_groups":true}}`))
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	previous := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = previous }()
+
+	if err := ensureBotGroupSettings("TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if !payload["can_read_all_group_messages"] || !payload["can_join_groups"] {
+		t.Fatalf("payload = %v, want privacy off and join groups", payload)
+	}
+	if id := botSelf(); id.CanReadAllGroupMessages == nil || !*id.CanReadAllGroupMessages {
+		t.Fatalf("identity privacy not verified: %+v", id)
+	}
+	if err := ensureBotGroupSettings("TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsCalls.Load(); got != 1 {
+		t.Fatalf("settings calls = %d, want 1", got)
+	}
+}
+
+func TestEnsureBotGroupSettingsFailureKeepsNoMarker(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"ok":false,"description":"Bad Request: method not found"}`))
+	}))
+	defer server.Close()
+	previous := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = previous }()
+
+	err := ensureBotGroupSettings("TOKEN")
+	if err == nil {
+		t.Fatal("a rejected settings call reported success")
+	}
+	if !strings.Contains(err.Error(), "BotFather /setprivacy") {
+		t.Fatalf("error lacks manual route hint: %v", err)
+	}
+	if _, statErr := os.Stat(groupSettingsMarkerPath()); !os.IsNotExist(statErr) {
+		t.Fatalf("a rejected settings call left a marker: %v", statErr)
+	}
+}
