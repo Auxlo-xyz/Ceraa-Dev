@@ -402,6 +402,10 @@ func TestWhiteModeGetsItsOwnAurora(t *testing.T) {
 		".app-bg svg.dark-bg { display: none; }",
 		"html.dark .app-bg svg.dark-bg { display: block; }",
 		"html.dark .app-bg svg.light-bg { display: none; }",
+		// The section head's right-hand meta flips with its heading, or a
+		// count stays dark ink on the blue band beside a white heading.
+		"html:not(.dark) .sec-head .t-mono",
+		"animation-name: ink2-over-aurora;",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("the theme switch is missing %q", want)
@@ -640,14 +644,12 @@ func TestStatusCopyIsLean(t *testing.T) {
 	if got := cssValue(cssSelector(t, css, "html.dark .brand-title .brand-sans"), "color"); got != "var(--ink)" {
 		t.Errorf("dark .brand-sans color = %q, want var(--ink)", got)
 	}
-	// The endpoint dials and the Todos/Snapshots/Run History inspector each
-	// sit inside their own layout card instead of floating on the aurora.
+	// The endpoint dials sit inside their own layout card instead of
+	// floating on the aurora.
 	for _, want := range []string{
 		`<div className="card" style={{ marginTop: 12 }}>
                 <div className="hairline-list">
-                  {endpointCacheStats.map((ep) => {`,
-		`<div className="card" style={{ marginTop: 24 }}>
-                <div className="filter-bar" style={{ marginTop: 0 }}>`,
+                  {cachePager.items.map((ep) => {`,
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("a section lost its layout card: %q", want[:60])
@@ -685,5 +687,154 @@ func TestStatusCopyIsLean(t *testing.T) {
 	}
 	if !strings.Contains(markup, `color: "var(--accent)", fontSize: 32, fontWeight: 700`) {
 		t.Error("the USD readout is not enlarged")
+	}
+}
+
+// The session ledger is Goals only: the old Todos/Snapshots/Run History tab
+// bar is gone, Goals carries the same section-head heading structure as
+// Active Sessions, Snapshots sit below Scheduled Jobs as their own layout
+// card, and run history is not displayed anywhere.
+func TestGoalsSnapshotsAndNoRunHistory(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, banned := range []string{
+		"RUN HISTORY", "sessionInspectorTab", "activeSession.history",
+		"TODOS (", "SNAPSHOTS (",
+	} {
+		if strings.Contains(markup, banned) {
+			t.Errorf("the old inspector is back: %q", banned)
+		}
+	}
+	goalsHead := `<div className="sec-head">
+                  <h2 className="t-sec">Goals</h2>`
+	if !strings.Contains(markup, goalsHead) {
+		t.Error("Goals lost its section-head heading, the Active Sessions structure")
+	}
+	snapHead := `<div className="sec-head">
+                  <h2 className="t-sec">Snapshots</h2>`
+	if !strings.Contains(markup, snapHead) {
+		t.Error("Snapshots lost its section-head heading")
+	}
+	jobs := strings.Index(markup, `<h2 className="t-sec">Scheduled Jobs</h2>`)
+	snaps := strings.Index(markup, snapHead)
+	if jobs < 0 || snaps < 0 || snaps < jobs {
+		t.Errorf("Snapshots (at %d) do not sit below Scheduled Jobs (at %d)", snaps, jobs)
+	}
+	// Goal rows carry SVG marks, not status dots: a tick inside a filled
+	// circle once done, the empty circle outline while open.
+	for _, want := range []string{
+		`className="goal-mark done"`, `aria-label="Done"`,
+		`d="M16.5 8.5L10.5 14.5L7.5 11.5"`,
+		`className="goal-mark"`, `aria-label="Open"`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("goal rows lost their SVG mark: %q", want)
+		}
+	}
+	if strings.Contains(markup, `dot ${td.done`) {
+		t.Error("goal rows are back to a plain status dot")
+	}
+	// A card list stacked under a card keeps a stacking gap matching the
+	// gap between the list's own cards (list gap plus sibling margin): the
+	// column has no flex gap, so without this rule the Scheduled Jobs hero
+	// card touches the first job card below it.
+	if !strings.Contains(markup, ".card + .card-list {\n      margin-top: 24px;") {
+		t.Error("a card list after a card lost its stacking gap")
+	}
+	// The goal rows keep their status word, and snapshot revert stays wired.
+	for _, want := range []string{`td.done ? "DONE" : "OPEN"`, "/api/snapshots/revert", "No snapshots recorded yet."} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("missing %q after the ledger split", want)
+		}
+	}
+}
+
+// Every added-data card pages with the File Browser's prev/next sectioning:
+// one shared usePager hook (clamping page, slice) and one shared Pager
+// control (seg-item circle-arrow buttons, mono page indicator, hidden at
+// one page). Row lists page at eight like the File Browser; tall-row cards
+// page at six like Sessions. Subagents nested in a session row cap at
+// five with a "+N more" line instead of a pager inside a row.
+func TestEveryAddedDataCardPagesLikeTheFileBrowser(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		"function usePager(items, perPage, resetKey)",
+		"const maxPage = Math.max(0, Math.ceil(items.length / perPage) - 1);",
+		"const shownPage = Math.min(page, maxPage);",
+		"function Pager({ pager })",
+		"if (pager.total <= pager.perPage) return null;",
+		`disabled={pager.page === 0}`,
+		`disabled={pager.page >= pager.maxPage}`,
+		`<span className="t-mono tnum">{pager.page + 1} / {pager.maxPage + 1}</span>`,
+		"Math.ceil(fileEntries.length / 8)",
+		"fileEntries.slice(shownFilePage * 8, shownFilePage * 8 + 8)",
+		"{fileEntries.length > 8 && (",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("the shared pager lost %q", want)
+		}
+	}
+	cards := map[string]string{
+		"goalsPager":         "usePager(activeSession.todos, 8, activeSession.id)",
+		"cachePager":         "usePager(endpointCacheStats, 6)",
+		"rootsPager":         "usePager(projectRoots, 8)",
+		"worktreesPager":     "usePager(worktrees, 8)",
+		"skillsPager":        "usePager(skills, 6)",
+		"mcpsPager":          "usePager(mcps, 8)",
+		"toolsPager":         "usePager(toolInventory, 8)",
+		"jobsPager":          "usePager(scheduledJobs, 6)",
+		"snapshotsPager":     "usePager(snapshots, 8)",
+		"profilesPager":      "usePager(providerProfiles, 6)",
+		"subscriptionsPager": "usePager(subscriptions, 6)",
+		"secretsPager":       "usePager(secrets, 8)",
+	}
+	for name, decl := range cards {
+		if !strings.Contains(markup, decl) {
+			t.Errorf("%s lost its pager declaration %q", name, decl)
+		}
+		if !strings.Contains(markup, name+".items.map(") {
+			t.Errorf("%s renders the full list again, not its page", name)
+		}
+		if !strings.Contains(markup, "<Pager pager={"+name+"} />") {
+			t.Errorf("%s lost its prev/next controls", name)
+		}
+	}
+	for _, banned := range []string{
+		"activeSession.todos.map(", "endpointCacheStats.map(",
+		"projectRoots.map(", "worktrees.map(", "skills.map(",
+		"mcps.map(", "toolInventory.map(", "scheduledJobs.map(",
+		"snapshots.map(", "providerProfiles.map(",
+		"subscriptions.map(", "secrets.map(", "sess.subagents.map(",
+	} {
+		if strings.Contains(markup, banned) {
+			t.Errorf("an added-data list renders unbounded again: %q", banned)
+		}
+	}
+	if !strings.Contains(markup, "sess.subagents.slice(0, 5).map(") ||
+		!strings.Contains(markup, "+{sess.subagents.length - 5} more") {
+		t.Error("nested subagents lost their cap and +N more line")
+	}
+	// Four pagers (Saved Skills, Scheduled Jobs, Configured Profiles,
+	// Subscription Auth States) render directly after a card list, not
+	// inside a card. Their row takes the card frame as a footer card, so
+	// it sits on the card surface at the inside-card 26px control inset
+	// instead of floating on the page background at 8px. Dark mode mirrors
+	// the card surface in both override blocks. The Pager returns null at
+	// one page, so the footer card never renders empty.
+	for _, want := range []string{
+		".card-list + .h-row {\n      background: #F6F6F6;\n      border: 1px solid var(--rule);\n      border-radius: 16px;\n      margin-top: 24px;\n      padding: 13px 26px;\n    }",
+		".card-list + .h-row { background: #1B1B20; }",
+		"html.dark .card-list + .h-row { background: #1B1B20; }",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("the card-list footer pager lost its card frame: %q", want)
+		}
 	}
 }

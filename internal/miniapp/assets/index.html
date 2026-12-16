@@ -124,7 +124,8 @@
        mode keeps its single ink. Browsers without scroll-driven animations
        simply keep the ink. */
     @supports (animation-timeline: view()) {
-      html:not(.dark) .sec-head .t-sec {
+      html:not(.dark) .sec-head .t-sec,
+      html:not(.dark) .sec-head .t-mono {
         animation: ink-over-aurora steps(1, end) both;
         animation-timeline: view();
         /* The flip sits near half the viewport height, just below the first
@@ -136,9 +137,19 @@
            not a fade, so a heading is never parked half-gray. */
         animation-range: cover 48% cover 49%;
       }
+      /* The right-hand meta (a count, a label) rides the same flip as the
+         heading it sits beside, or it stays dark ink on the blue band while
+         the heading turns white. Its resting color is the softer ink-2. */
+      html:not(.dark) .sec-head .t-mono {
+        animation-name: ink2-over-aurora;
+      }
     }
     @keyframes ink-over-aurora {
       from { color: var(--ink); }
+      to   { color: #FFFFFF; }
+    }
+    @keyframes ink2-over-aurora {
+      from { color: var(--ink-2); }
       to   { color: #FFFFFF; }
     }
     .t-row {
@@ -1051,7 +1062,7 @@
 
     /* Resource cards: icon plus title plus status pill, a description line,
        and pill actions. Reserved for content with identity: skill proposals,
-       provider profiles, schedules, subscriptions, run history.
+       provider profiles, schedules, subscriptions.
        Ledgers, toggles, forms and secrets stay rows. */
     .card-list {
       display: flex;
@@ -1071,6 +1082,30 @@
        after a card gets the same gap the sections have always had. */
     .card + .card {
       margin-top: 12px;
+    }
+    /* A card list after a card (the Scheduled Jobs hero over its jobs) is
+       the same stack wearing a wrapper, and the column has no flex gap, so
+       without this the hero card and the first job card touch. The margin
+       matches the gap between the list's own cards, which is the list gap
+       plus the sibling margin above. */
+    .card + .card-list {
+      margin-top: 24px;
+    }
+    /* Four pagers (Saved Skills, Scheduled Jobs, Configured Profiles,
+       Subscription Auth States) sit directly after a card list instead of
+       inside a card, so their row floated on the page background at an 8px
+       inset while every inside-card pager sits on the card surface at 26px
+       (card padding 18px plus row padding 8px). The pager row itself takes
+       the card frame here: same surface, border and radius, the same 24px
+       stack gap the list's own cards have, and 26px side padding so the
+       controls line up with the inside-card pagers. The Pager renders
+       nothing at one page, so this never leaves an empty footer card. */
+    .card-list + .h-row {
+      background: #F6F6F6;
+      border: 1px solid var(--rule);
+      border-radius: 16px;
+      margin-top: 24px;
+      padding: 13px 26px;
     }
     /* Inside a card the frame is the separator, so the old horizontal rules
        retire: no list top border, no row bottom borders, no grid outline.
@@ -1256,6 +1291,16 @@
     }
     .h-left .dot {
       margin-top: 6px;
+    }
+    /* Goal marks: a tick in a filled circle once done, the empty circle
+       outline while open, drawn as SVG like the rest of the icon set. */
+    .goal-mark {
+      flex: none;
+      margin-top: 2px;
+      color: var(--ink-3);
+    }
+    .goal-mark.done {
+      color: var(--accent);
     }
 
     .h-right {
@@ -1710,6 +1755,7 @@
       .capsule-dock { background: rgba(23, 23, 27, 0.96); border-color: rgba(255, 255, 255, 0.09); }
       .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
       .card { background: #1B1B20; }
+      .card-list + .h-row { background: #1B1B20; }
       .pick-row { background: #1B1B20; }
       .pick-row.is-active { background: #26262C; }
       .mobile-capsule-wrapper .capsule-dock { background: rgba(23, 23, 27, 0.96); }
@@ -1728,6 +1774,7 @@
     html.dark .capsule-dock { background: rgba(23, 23, 27, 0.96); border-color: rgba(255, 255, 255, 0.09); }
     html.dark .h-row.clickable:hover { background: rgba(255, 255, 255, 0.03); }
     html.dark .card { background: #1B1B20; }
+    html.dark .card-list + .h-row { background: #1B1B20; }
     html.dark .pick-row { background: #1B1B20; }
     html.dark .pick-row.is-active { background: #26262C; }
     html.dark .brand-title .brand-sans { color: var(--ink); }
@@ -2785,6 +2832,54 @@
       );
     }
 
+    // Prev/next sectioning for added-data cards, modelled on the File
+    // Browser: eight rows a page unless the card's rows are tall, controls
+    // only when the list spills past one page, and the page clamps itself
+    // when the list shrinks instead of rendering an empty page.
+    function usePager(items, perPage, resetKey) {
+      const [page, setPage] = useState(0);
+      useEffect(() => { setPage(0); }, [resetKey]);
+      const maxPage = Math.max(0, Math.ceil(items.length / perPage) - 1);
+      const shownPage = Math.min(page, maxPage);
+      return {
+        items: items.slice(shownPage * perPage, shownPage * perPage + perPage),
+        page: shownPage,
+        maxPage,
+        total: items.length,
+        perPage,
+        setPage,
+      };
+    }
+
+    function Pager({ pager }) {
+      if (pager.total <= pager.perPage) return null;
+      return (
+        <div className="h-row">
+          <div className="h-left">
+            <button
+              type="button"
+              className="seg-item"
+              disabled={pager.page === 0}
+              onClick={() => pager.setPage(Math.max(0, pager.page - 1))}
+            >
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="m11.25 9l-3 3m0 0l3 3m-3-3h7.5M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0" /></svg>
+</button>
+          </div>
+          <div className="h-right">
+            <span className="t-mono tnum">{pager.page + 1} / {pager.maxPage + 1}</span>
+            <button
+              type="button"
+              className="seg-item"
+              disabled={pager.page >= pager.maxPage}
+              onClick={() => pager.setPage(Math.min(pager.maxPage, pager.page + 1))}
+            >
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" style={{ transform: "scaleX(-1)" }}><path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="m11.25 9l-3 3m0 0l3 3m-3-3h7.5M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0" /></svg>
+</button>
+          </div>
+        </div>
+      );
+    }
+
     function App() {
       // =======================================================================
       // NAVIGATION: 4 GROUNDED TABS (All, Context, Tools, Agents)
@@ -3155,7 +3250,6 @@
       }, [sessions]);
       const [renamingSessionId, setRenamingSessionId] = useState(null);
       const [renameValue, setRenameValue] = useState("");
-      const [sessionInspectorTab, setSessionInspectorTab] = useState("todos");
 
       // Session bundles: one busy slot, because an import writes the store and
       // an export reads it; two at once would only make the UI lie about which
@@ -3214,13 +3308,13 @@
       const blankSession = {
         id: "", title: "—", active: false, runs: 0, toolCalls: 0, errors: 0,
         inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0,
-        spend: 0, pricingUsable: true, snapshots: [], todos: [], history: []
+        spend: 0, pricingUsable: true, todos: []
       };
       const activeSession = useMemo(() => {
         const found = sessions.find((s) => s.id === selectedSessionId) || sessions[0] || blankSession;
-        const extra = inspect[found.id] || { todos: [], history: [] };
-        return { ...found, todos: extra.todos, history: extra.history, snapshots };
-      }, [sessions, selectedSessionId, inspect, snapshots]);
+        const extra = inspect[found.id] || { todos: [] };
+        return { ...found, todos: extra.todos };
+      }, [sessions, selectedSessionId, inspect]);
       const maxSessionPage = Math.max(0, Math.ceil(sessionTree.length / 6) - 1);
       const shownSessionPage = Math.min(sessionPage, maxSessionPage);
       const maxChatSessionPage = Math.max(0, Math.ceil(sessionTree.length / 8) - 1);
@@ -3230,7 +3324,7 @@
       const [workspaceFiles, setWorkspaceFiles] = useState({ "files/": [], "workspace/": [] });
       const [filePage, setFilePage] = useState(0);
       const fileEntries = workspaceFiles[fileScope] || [];
-      const maxFilePage = Math.max(0, Math.ceil(fileEntries.length / 10) - 1);
+      const maxFilePage = Math.max(0, Math.ceil(fileEntries.length / 8) - 1);
       const shownFilePage = Math.min(filePage, maxFilePage);
       const [editorPath, setEditorPath] = useState(null);
       const [editorContent, setEditorContent] = useState("");
@@ -3318,6 +3412,23 @@
       // 8. STATS
       // =======================================================================
       const [endpointCacheStats, setEndpointCacheStats] = useState([]);
+
+      // One pager per added-data card. Tall-row cards (skills, jobs,
+      // profiles, subscriptions, cache dials) page at six like Sessions;
+      // row lists page at ten like the File Browser. Goals reset when the
+      // selected session changes so a new session starts on page one.
+      const goalsPager = usePager(activeSession.todos, 8, activeSession.id);
+      const cachePager = usePager(endpointCacheStats, 6);
+      const rootsPager = usePager(projectRoots, 8);
+      const worktreesPager = usePager(worktrees, 8);
+      const skillsPager = usePager(skills, 6);
+      const mcpsPager = usePager(mcps, 8);
+      const toolsPager = usePager(toolInventory, 8);
+      const jobsPager = usePager(scheduledJobs, 6);
+      const snapshotsPager = usePager(snapshots, 8);
+      const profilesPager = usePager(providerProfiles, 6);
+      const subscriptionsPager = usePager(subscriptions, 6);
+      const secretsPager = usePager(secrets, 8);
 
       const totals = useMemo(() => {
         const spend = sessions.reduce((acc, s) => acc + s.spend, 0);
@@ -3572,24 +3683,13 @@ contextLimit: p.context_limit || 0,
       async function loadInspect(id) {
         if (!id) return;
         try {
-          const [detailBody, todosBody] = await Promise.all([
-            Api.call("/api/sessions/" + encodeURIComponent(id)),
-            Api.call("/api/todos?session=" + encodeURIComponent(id))
-          ]);
-          const d = (detailBody && detailBody.detail) || {};
-          const history = ((d.runs) || []).map((r) => ({
-            id: r.id,
-            time: Api.relTime(r.updated_at || r.created_at),
-            tools: r.requests || 0,
-            status: r.status === "completed" ? "OK" : r.status === "failed" || r.error ? "ERR" : String(r.status || "").toUpperCase(),
-            summary: (r.pricing_model || "run") + (r.error ? " · " + r.error : "")
-          }));
+          const todosBody = await Api.call("/api/todos?session=" + encodeURIComponent(id));
           const todos = ((todosBody && todosBody.todos) || []).map((t) => ({
             id: t.id, text: t.text, done: !!t.done
           }));
-          setInspect((prev) => ({ ...prev, [id]: { todos, history } }));
+          setInspect((prev) => ({ ...prev, [id]: { todos } }));
         } catch (err) {
-          setInspect((prev) => ({ ...prev, [id]: { todos: [], history: [] } }));
+          setInspect((prev) => ({ ...prev, [id]: { todos: [] } }));
         }
       }
 
@@ -3934,11 +4034,9 @@ contextLimit: p.context_limit || 0,
       // animates the old tab's height while the new one is already mounted, so
       // the tab visibly jumps before it settles.
       //
-      // Both levels are listed because the session inspector swaps its content
-      // in the same document, so it carries the identical fault.
       useEffect(() => {
         window.scrollTo(0, 0);
-      }, [activeTab, sessionInspectorTab]);
+      }, [activeTab]);
 
       // Chart buckets: per-run instants grouped by timeframe. Sparse data
       // renders sparse bars rather than invented ones.
@@ -4757,7 +4855,7 @@ contextLimit: p.context_limit || 0,
                 </div>
               </section>
 
-              {/* COLUMN 2: 5. SESSIONS LEDGER + SNAPSHOTS, TODOS & RUN HISTORY */}
+              {/* COLUMN 2: 5. SESSIONS LEDGER + GOALS */}
               <section className="col col-center">
                 <div className="sec-head">
                   <h2 className="t-sec">Active Sessions</h2>
@@ -4861,7 +4959,7 @@ contextLimit: p.context_limit || 0,
                         </div>
                         {sess.subagents.length ? (
                           <div className="subagent-list">
-                            {sess.subagents.map((sub) => (
+                            {sess.subagents.slice(0, 5).map((sub) => (
                               <div
                                 key={sub.id}
                                 className={`subagent-row ${sub.id === activeSession.id ? "active-row" : ""}`}
@@ -4872,6 +4970,11 @@ contextLimit: p.context_limit || 0,
                                 <span className="subagent-meta">{sub.runs} runs</span>
                               </div>
                             ))}
+                            {sess.subagents.length > 5 ? (
+                              <div className="subagent-row">
+                                <span className="subagent-meta">+{sess.subagents.length - 5} more</span>
+                              </div>
+                            ) : null}
                           </div>
                         ) : null}
                         <div className="card-actions" style={{ justifyContent: "space-between", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
@@ -4970,29 +5073,20 @@ contextLimit: p.context_limit || 0,
                   </div>
                 )}
 
-                {/* Selected Session Inspector: Todos, Snapshots, Run History */}
-                <div className="card" style={{ marginTop: 24 }}>
-                <div className="filter-bar" style={{ marginTop: 0 }}>
-                  <div className="filter-group">
-                    {[
-                      { id: "todos", label: `TODOS (${activeSession.todos.length})` },
-                      { id: "snapshots", label: `SNAPSHOTS (${activeSession.snapshots.length})` },
-                      { id: "history", label: `RUN HISTORY (${activeSession.history.length})` }
-                    ].map((tab) => (
-                      <button
-                        key={tab.id}
-                        onClick={() => setSessionInspectorTab(tab.id)}
-                        className={`filter-item ${sessionInspectorTab === tab.id ? "active" : ""}`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
+                {/* Selected Session Goals */}
+                <div className="sec-head">
+                  <h2 className="t-sec">Goals</h2>
+                  <span className="t-mono tnum">{activeSession.todos.length}</span>
                 </div>
 
+                <div className="card">
                 <div className="hairline-list">
-                  {sessionInspectorTab === "todos" &&
-                    activeSession.todos.map((td) => (
+                  {activeSession.todos.length === 0 ? (
+                    <div className="h-row">
+                      <span className="t-body">No goals recorded yet.</span>
+                    </div>
+                  ) : null}
+                  {goalsPager.items.map((td) => (
                     <div
                       key={td.id}
                       className="h-row clickable"
@@ -5005,12 +5099,21 @@ contextLimit: p.context_limit || 0,
                           });
                           await loadInspect(activeSession.id);
                         } catch (err) {
-                          setApiError("Todo update failed: " + (err.message || err));
+                          setApiError("Goal update failed: " + (err.message || err));
                         }
                       }}
                     >
                         <div className="h-left">
-                          <span className={`dot ${td.done ? "done" : ""}`} />
+                          {td.done ? (
+                            <svg className="goal-mark done" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label="Done">
+                              <circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" />
+                              <path d="M16.5 8.5L10.5 14.5L7.5 11.5" stroke="var(--ground)" strokeWidth="2.4" />
+                            </svg>
+                          ) : (
+                            <svg className="goal-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label="Open">
+                              <circle cx="12" cy="12" r="9" />
+                            </svg>
+                          )}
                           <span
                             className="t-row"
                             style={{ textDecoration: td.done ? "line-through" : "none", color: td.done ? "var(--ink-3)" : "var(--ink)" }}
@@ -5023,73 +5126,7 @@ contextLimit: p.context_limit || 0,
                         </div>
                       </div>
                     ))}
-
-                  {sessionInspectorTab === "snapshots" &&
-                    (activeSession.snapshots.length > 0 ? (
-                      activeSession.snapshots.map((snap) => (
-                        <div key={snap.id} className="h-row">
-                          <div className="h-left">
-                            <span className="dot done" />
-                            <div>
-                              <div className="t-row">{snap.label}</div>
-                              <div className="t-body tnum">Snapshot ID: {snap.id}</div>
-                            </div>
-                          </div>
-                          <div className="h-right">
-                            <button
-                              type="button"
-                              className="action-link"
-                              onClick={async () => {
-                                try {
-                                  await Api.call("/api/snapshots/revert", "POST", { path: snap.label });
-                                  await refreshSnapshots();
-                                } catch (err) {
-                                  setApiError("Revert failed: " + (err.message || err));
-                                }
-                              }}
-                            >
-                              Revert
-                            </button>
-                            <span className="t-mono tnum">{snap.time}</span>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="h-row">
-                        <span className="t-body">No snapshots recorded yet.</span>
-                      </div>
-                    ))}
-
-                  {sessionInspectorTab === "history" &&
-                    <div className="card-list">
-                    {activeSession.history.map((h) => (
-                      <div key={h.id} className="card">
-                        <div className="card-top">
-                          {h.status === "ERR" ? (
-                            <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="var(--fault)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                              <circle cx="12" cy="12" r="10" />
-                              <line x1="15" y1="9" x2="9" y2="15" />
-                              <line x1="9" y1="9" x2="15" y2="15" />
-                            </svg>
-                          ) : (
-                            <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                              <circle cx="12" cy="12" r="10" />
-                              <polyline points="8.5 12.5 11 15 16 9.5" />
-                            </svg>
-                          )}
-                          <span className="card-title">{h.summary}</span>
-                          {h.status === "ERR" ? (
-                            <span className="card-pill bad">ERR</span>
-                          ) : (
-                            <span className="card-pill">{h.status}</span>
-                          )}
-                        </div>
-                        <div className="card-meta">
-                          {h.id} · {h.tools} requests · {h.time}
-                        </div>
-                      </div>
-                    ))}
-                    </div>}
+                  <Pager pager={goalsPager} />
                 </div>
                 </div>
               </section>
@@ -5139,7 +5176,7 @@ contextLimit: p.context_limit || 0,
 
                 <div className="card" style={{ marginTop: 12 }}>
                 <div className="hairline-list">
-                  {endpointCacheStats.map((ep) => {
+                  {cachePager.items.map((ep) => {
                     const radius = 16;
                     const circum = 2 * Math.PI * radius;
                     const offset = circum - (ep.hitRate / 100) * circum;
@@ -5188,6 +5225,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     );
                   })}
+                  <Pager pager={cachePager} />
                 </div>
                 </div>
 
@@ -5289,7 +5327,7 @@ contextLimit: p.context_limit || 0,
 
                 <div className="card">
                 <div className="hairline-list">
-                  {projectRoots.map((rootPath) => (
+                  {rootsPager.items.map((rootPath) => (
                     <div key={rootPath} className="h-row stack-mobile">
                       <div className="h-left">
                         <span className={`dot ${rootPath === projectCurrent ? "" : "done"}`} />
@@ -5302,6 +5340,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
+                  <Pager pager={rootsPager} />
                 </div>
                 </div>
 
@@ -5323,7 +5362,7 @@ contextLimit: p.context_limit || 0,
                       </span>
                     </div>
                   ) : (
-                    worktrees.map((wt) => (
+                    worktreesPager.items.map((wt) => (
                       <div key={wt.path} className="h-row stack-mobile">
                         <div className="h-left">
                           <span className={`dot ${wt.path === worktrees[0].path ? "" : "done"}`} />
@@ -5343,6 +5382,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     ))
                   )}
+                  <Pager pager={worktreesPager} />
                 </div>
                 </div>
 
@@ -5385,7 +5425,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   )}
-                  {fileEntries.slice(shownFilePage * 10, shownFilePage * 10 + 10).map((f) => (
+                  {fileEntries.slice(shownFilePage * 8, shownFilePage * 8 + 8).map((f) => (
                     <div
                       key={f.name}
                       className="h-row files-row"
@@ -5437,7 +5477,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
-                  {fileEntries.length > 10 && (
+                  {fileEntries.length > 8 && (
                     <div className="h-row">
                       <div className="h-left">
                         <button
@@ -5524,7 +5564,7 @@ contextLimit: p.context_limit || 0,
 </div>
 
                 <div className="card-list">
-                                    {skills.map((sk) => (
+                                    {skillsPager.items.map((sk) => (
                     <div key={sk.name} className="card">
                       <div className="card-top">
                         <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -5536,6 +5576,7 @@ contextLimit: p.context_limit || 0,
                     </div>
                   ))}
                 </div>
+                <Pager pager={skillsPager} />
               </section>
 
             </main>
@@ -5565,7 +5606,7 @@ contextLimit: p.context_limit || 0,
                       <div className="t-body">No mcps installed.</div>
                     </div>
                   )}
-                  {mcps.map((p) => (
+                  {mcpsPager.items.map((p) => (
                     <div key={p.name} className="h-row">
                       <div className="h-left">
                         <span className={`dot ${p.ready ? "" : "idle"}`} />
@@ -5584,6 +5625,7 @@ contextLimit: p.context_limit || 0,
                       </span>
                     </div>
                   ))}
+                  <Pager pager={mcpsPager} />
                 </div>
                 </div>
 
@@ -5677,7 +5719,7 @@ contextLimit: p.context_limit || 0,
 
                 <div className="card">
                 <div className="hairline-list">
-                  {toolInventory.map((tool) => {
+                  {toolsPager.items.map((tool) => {
                     const allowed = alwaysAllow.includes(tool.id);
                     return (
                       <div
@@ -5698,6 +5740,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     );
                   })}
+                  <Pager pager={toolsPager} />
                 </div>
                 </div>
               </section>
@@ -5748,7 +5791,7 @@ contextLimit: p.context_limit || 0,
                 )}
 
                 <div className="card-list">
-                  {scheduledJobs.map((job) => (
+                  {jobsPager.items.map((job) => (
                     <div key={job.id} className="card">
                       <div className="card-top">
                         <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -5770,6 +5813,53 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
+                </div>
+                <Pager pager={jobsPager} />
+
+                {/* Snapshots, below Scheduled Jobs */}
+                <div className="sec-head">
+                  <h2 className="t-sec">Snapshots</h2>
+                  <span className="t-mono tnum">{snapshots.length}</span>
+                </div>
+
+                <div className="card">
+                <div className="hairline-list">
+                  {snapshots.length > 0 ? (
+                    snapshotsPager.items.map((snap) => (
+                      <div key={snap.id} className="h-row">
+                        <div className="h-left">
+                          <span className="dot done" />
+                          <div>
+                            <div className="t-row">{snap.label}</div>
+                            <div className="t-body tnum">Snapshot ID: {snap.id}</div>
+                          </div>
+                        </div>
+                        <div className="h-right">
+                          <button
+                            type="button"
+                            className="action-link"
+                            onClick={async () => {
+                              try {
+                                await Api.call("/api/snapshots/revert", "POST", { path: snap.label });
+                                await refreshSnapshots();
+                              } catch (err) {
+                                setApiError("Revert failed: " + (err.message || err));
+                              }
+                            }}
+                          >
+                            Revert
+                          </button>
+                          <span className="t-mono tnum">{snap.time}</span>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="h-row">
+                      <span className="t-body">No snapshots recorded yet.</span>
+                    </div>
+                  )}
+                  <Pager pager={snapshotsPager} />
+                </div>
                 </div>
               </section>
             </main>
@@ -5869,7 +5959,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card-list">
-                  {providerProfiles.map((prof) => {
+                  {profilesPager.items.map((prof) => {
                     const isAct = prof.id === activeProviderId;
                     return (
                       <div key={prof.id} className="card">
@@ -5942,6 +6032,7 @@ contextLimit: p.context_limit || 0,
                     );
                   })}
                 </div>
+                <Pager pager={profilesPager} />
 
                 {/* Subscription Auth States */}
                 <div className="sec-head">
@@ -5950,7 +6041,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card-list">
-                  {subscriptions.map((sub) => (
+                  {subscriptionsPager.items.map((sub) => (
                     <div key={sub.id} className="card">
                       <div className="card-top">
                         <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -5969,6 +6060,7 @@ contextLimit: p.context_limit || 0,
                     </div>
                   ))}
                 </div>
+                <Pager pager={subscriptionsPager} />
 
               </section>
 
@@ -6235,7 +6327,7 @@ contextLimit: p.context_limit || 0,
 
                 <div className="card">
                   <div className="hairline-list">
-                  {secrets.map((sec) => (
+                  {secretsPager.items.map((sec) => (
                     <div key={sec.name} className="h-row">
                       <div className="h-left">
                         <span className="dot" />
@@ -6276,6 +6368,7 @@ contextLimit: p.context_limit || 0,
                       </div>
                     </div>
                   ))}
+                  <Pager pager={secretsPager} />
                   </div>
                 </div>
               </section>
