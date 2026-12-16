@@ -3,12 +3,9 @@
 package provision
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +17,10 @@ import (
 
 // The release to fetch. Pinned rather than "latest", because a tool that decides
 // at runtime what to download is a tool that can be made to download something
-// else, and a provisioning step should not have that property.
+// else, and a provisioning step should not have that property. The per-asset
+// size and digest in ripgrepAssets are pinned with it and move together, so
+// the archive bytes must be exactly the published ones before anything is
+// extracted or executed.
 const ripgrepVersion = "14.1.1"
 
 const releaseBase = "https://github.com/BurntSushi/ripgrep/releases/download/" + ripgrepVersion
@@ -109,11 +109,10 @@ func ensure() (bool, string) {
 		addToPath(dir)
 		return true, "using the copy in " + dir
 	}
-	target, err := releaseTarget()
-	if err != nil {
+	if _, err := releaseAsset(); err != nil {
 		return false, err.Error()
 	}
-	if err := download(target, dir); err != nil {
+	if err := download(dir); err != nil {
 		// Not fatal and not noisy. The prompt names grep instead, which is
 		// slower and works. An agent that refuses to start because a search
 		// tool could not be fetched is worse than one that searches more slowly.
@@ -175,113 +174,76 @@ func addToPath(dir string) {
 	_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+current)
 }
 
-// releaseTarget maps this build to a published ripgrep asset.
+// ripgrepAssets pins every published asset this build may fetch, with the
+// exact size and SHA256 of the 14.1.1 tarballs. Version, size and digest
+// move together; see the note on ripgrepVersion.
 //
-// musl is chosen deliberately for Linux amd64: it is a static build, so it runs
-// on a distribution with a different libc, which is the same reason the Go
-// binary is built with CGO disabled.
-func releaseTarget() (string, error) {
-	arch, ok := map[string]string{
-		"amd64": "x86_64",
-		"arm64": "aarch64",
-		"386":   "i686",
-		"arm":   "armv7",
-	}[runtime.GOARCH]
-	if !ok {
-		return "", fmt.Errorf("no published ripgrep build for %s", runtime.GOARCH)
-	}
-	var target string
-	switch runtime.GOOS {
-	case "linux":
-		switch runtime.GOARCH {
-		case "amd64":
-			target = "x86_64-unknown-linux-musl"
-		case "arm64":
-			target = "aarch64-unknown-linux-gnu"
-		case "386":
-			target = "i686-unknown-linux-musl"
-		case "arm":
-			target = "armv7-unknown-linux-gnueabihf"
-		}
-	case "darwin":
-		switch runtime.GOARCH {
-		case "amd64":
-			target = "x86_64-apple-darwin"
-		case "arm64":
-			target = "aarch64-apple-darwin"
-		}
-	}
-	if target == "" {
-		return "", fmt.Errorf("no published ripgrep build for %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	_ = arch
-	return fmt.Sprintf("ripgrep-%s-%s.tar.gz", ripgrepVersion, target), nil
+// musl is chosen deliberately for Linux amd64: it is a static build, so it
+// runs on a distribution with a different libc, which is the same reason
+// the Go binary is built with CGO disabled.
+//
+// linux/386 is absent on purpose: 14.1.1 publishes no i686 musl asset, and
+// the table previously named one anyway, which would have 404ed at a user's
+// first search. An honest error beats a broken URL.
+var ripgrepAssets = map[string]pinnedAsset{
+	"linux/amd64":  {name: "ripgrep-" + ripgrepVersion + "-x86_64-unknown-linux-musl.tar.gz", size: 2566310, sha256: "4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e"},
+	"linux/arm64":  {name: "ripgrep-" + ripgrepVersion + "-aarch64-unknown-linux-gnu.tar.gz", size: 2047405, sha256: "c827481c4ff4ea10c9dc7a4022c8de5db34a5737cb74484d62eb94a95841ab2f"},
+	"linux/arm":    {name: "ripgrep-" + ripgrepVersion + "-armv7-unknown-linux-gnueabihf.tar.gz", size: 2039117, sha256: "06ee65ce9c63ebfb37f199d09783ebbdf6548f82d2fe127551a4b37d52447cb5"},
+	"darwin/amd64": {name: "ripgrep-" + ripgrepVersion + "-x86_64-apple-darwin.tar.gz", size: 2082672, sha256: "fc87e78f7cb3fea12d69072e7ef3b21509754717b746368fd40d88963630e2b3"},
+	"darwin/arm64": {name: "ripgrep-" + ripgrepVersion + "-aarch64-apple-darwin.tar.gz", size: 1787248, sha256: "24ad76777745fbff131c8fbc466742b011f925bfa4fffa2ded6def23b5b937be"},
 }
 
-// download fetches the pinned release and writes the single binary it contains.
-//
-// Entries are rejected unless they resolve inside the destination directory. A
-// tarball is untrusted input and an entry named "../../bin/sh" would otherwise
-// write outside it.
-func download(asset, dir string) error {
-	target, err := releaseTarget()
+// releaseTarget maps this build to a published ripgrep asset.
+func releaseTarget() (string, error) {
+	asset, err := releaseAsset()
+	return asset.name, err
+}
+
+func releaseAsset() (pinnedAsset, error) {
+	return releaseAssetFor(runtime.GOOS, runtime.GOARCH)
+}
+
+func releaseAssetFor(goos, goarch string) (pinnedAsset, error) {
+	asset, ok := ripgrepAssets[goos+"/"+goarch]
+	if !ok {
+		return pinnedAsset{}, fmt.Errorf("no published ripgrep build for %s/%s in %s; install ripgrep yourself", goos, goarch, ripgrepVersion)
+	}
+	return asset, nil
+}
+
+// download fetches the pinned release and installs the single binary it
+// contains, verifying the archive's exact size and digest before extraction.
+func download(dir string) error {
+	asset, err := releaseAsset()
 	if err != nil {
 		return err
 	}
-	_ = asset
+	return downloadFrom(releaseBase+"/"+asset.name, asset, dir)
+}
+
+// downloadFrom is download with the source named, so a test can serve
+// fixture bytes and pin their digest instead of the release's.
+//
+// The archive lands in an unpredictable temporary file, mode 0600, and the
+// binary is extracted to another beside its destination and renamed into
+// place. Entry names are never used as paths, so an archive entry named
+// ../../bin/sh has nowhere to go.
+//
+// Note the digest covers the archive, not the installed binary, so an
+// existing local copy cannot be re-verified against it later; the
+// functional isRipgrep check is what stands in for that.
+func downloadFrom(url string, asset pinnedAsset, dir string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), downloadBudget)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseBase+"/"+target, nil)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	partial, err := downloadPinned(ctx, url, asset, maxArchiveBytes, dir)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetching %s: HTTP %d", target, resp.StatusCode)
-	}
-
-	gz, err := gzip.NewReader(io.LimitReader(resp.Body, maxArchiveBytes))
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-	reader := tar.NewReader(gz)
-	destination, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	for {
-		header, err := reader.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if header.Typeflag != tar.TypeReg || filepath.Base(header.Name) != "rg" {
-			continue
-		}
-		name := filepath.Join(dir, "rg")
-		if !withinDir(destination, name) {
-			return fmt.Errorf("archive entry %q resolves outside the destination", header.Name)
-		}
-		// 0o755, and the file is created rather than opened for append, so a
-		// leftover from a previous run cannot be appended to.
-		out, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(out, io.LimitReader(reader, maxArchiveBytes)); err != nil {
-			out.Close()
-			return err
-		}
-		return out.Close()
-	}
-	return fmt.Errorf("no ripgrep binary inside %s", target)
+	defer os.Remove(partial)
+	return extractOneBinary(partial, "rg", filepath.Join(dir, "rg"), maxArchiveBytes)
 }
 
 func withinDir(dir, name string) bool {

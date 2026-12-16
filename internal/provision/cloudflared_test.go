@@ -118,10 +118,14 @@ func TestEnsureCloudflaredUsesWhatIsOnPath(t *testing.T) {
 	}
 }
 
-// The copy this process placed in the data directory is the second choice, so
-// a restart does not fetch again. It lands in the same bin directory ripgrep
-// uses, which is what makes uninstalling Ceraa one folder rather than a list.
-func TestEnsureCloudflaredFallsBackToTheLocalCopy(t *testing.T) {
+// The copy this process placed in the data directory is the second choice,
+// so a restart does not fetch again, but only when it is still exactly the
+// pinned artefact. A local file that merely answers --version, an older
+// provision or a swapped binary, is re-fetched rather than trusted.
+func TestEnsureCloudflaredDoesNotTrustAnUnpinnedLocalCopy(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the local digest check applies where the installed file is the pinned artefact")
+	}
 	home := t.TempDir()
 	t.Setenv("CERAA_HOME", home)
 	t.Setenv("PATH", "/nonexistent-for-this-test")
@@ -131,16 +135,23 @@ func TestEnsureCloudflaredFallsBackToTheLocalCopy(t *testing.T) {
 	}
 	writeFakeCloudflared(t, local)
 	resetCloudflaredForTest()
+	defer resetCloudflaredForTest()
+
+	previous := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusNotFound,
+			Body:       io.NopCloser(strings.NewReader("not found")),
+		}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
 
 	path, note := EnsureCloudflared()
-	if path != local {
-		t.Errorf("path = %q, want %q", path, local)
+	if path != "" {
+		t.Errorf("path = %q, want empty: the unpinned local copy was trusted", path)
 	}
-	if note != "" {
-		t.Errorf("note = %q, want empty when a working copy was already there", note)
-	}
-	if filepath.Dir(path) != binDir() {
-		t.Errorf("installed beside %q, want the same directory ripgrep uses (%q)", filepath.Dir(path), binDir())
+	if !strings.Contains(note, "CERAA_CLOUDFLARED") {
+		t.Errorf("note = %q, want the fetch failure explained", note)
 	}
 }
 
@@ -154,14 +165,14 @@ func TestAFailedFetchIsNotRemembered(t *testing.T) {
 	resetCloudflaredForTest()
 	defer resetCloudflaredForTest()
 
-	previous := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	previous := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusNotFound,
 			Body:       io.NopCloser(strings.NewReader("not found")),
 		}, nil
-	})}
-	t.Cleanup(func() { http.DefaultClient = previous })
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
 
 	_, note := EnsureCloudflared()
 	if note == "" {
