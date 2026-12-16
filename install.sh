@@ -171,43 +171,96 @@ case "$selfup" in
     ;;
 esac
 
-# The faze store lives in a Rust cdylib that must sit next to the binary:
-# ceraa dlopens libfaze_cdylib.so from its own directory at startup. Same
-# dist branch as the binary, same checksum discipline; a leg that cannot
-# resolve warns and leaves the ceraa install standing (a static-era binary
-# runs without the library).
-if [ "$os/$arch" = "linux/amd64" ]; then
-  solib=libfaze_cdylib.so
-  if curl -fsSL -o "$tmp/$solib" "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-$VERSION/dist/$solib"; then
-    if curl -fsSL -o "$tmp/$solib.sum" "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-$VERSION/dist/SHA256SUMS"; then
-      sowant="$(awk -v f="$solib" '{n=$2; sub(/^\.\//,"",n)} n==f{print $1}' "$tmp/$solib.sum")"
-      sogot="$(sha256sum "$tmp/$solib" | awk '{print $1}')"
-      if [ "$sowant" = "$sogot" ] && [ -n "$sowant" ]; then
-        if mv "$tmp/$solib" "$INSTALL_DIR/$solib"; then
-          info "installed $INSTALL_DIR/$solib"
-        else
-          info "could not write $INSTALL_DIR/$solib: ceraa will not start if its binary needs it"
-        fi
-      else
-        rm -f "$tmp/$solib"
-        info "skipping $solib: checksum missing or mismatch, do not trust the download"
-      fi
-    else
-      rm -f "$tmp/$solib"
-      info "skipping $solib: could not download the dist branch SHA256SUMS"
-    fi
+# Companions and the faze library resolve from GitHub releases, the same
+# way the binary provisions them at runtime: the releases/latest redirect
+# names the newest tag (no API call, no token), and the assets live at
+# predictable releases/download/v<version>/ URLs beside a SHA256SUMS that
+# lists them. Every leg below warns and leaves the ceraa install standing
+# when it cannot resolve: no release yet, assets not attached yet, or a
+# checksum that does not match.
+
+# gh_latest REPO: print the newest release version, without the v, by
+# following the releases/latest redirect to its tag URL.
+gh_latest() {
+  _url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
+  case "$_url" in
+    */releases/tag/v*) printf '%s' "${_url##*/releases/tag/v}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# sha256_of FILE: print the file digest, with whichever tool exists.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
   else
-    info "skipping $solib: could not download it from the dist-$VERSION branch"
+    return 1
   fi
-else
-  info "skipping libfaze_cdylib.so: it ships a linux/amd64 build only (this platform is $os/$arch)"
-fi
+}
+
+# sum_ok FILE SUMS NAME: the digest SHA256SUMS lists for NAME matches FILE.
+sum_ok() {
+  _want="$(awk -v f="$3" '{n=$2; sub(/^\.\//,"",n)} n==f{print $1}' "$2")"
+  _got="$(sha256_of "$1")" || return 1
+  [ -n "$_want" ] && [ "$_want" = "$_got" ]
+}
+
+# The faze store lives in a Rust cdylib that must sit next to the binary:
+# ceraa dlopens libfaze_cdylib.so from its own directory at startup. It
+# ships as a tarball on the Faze release; a leg that cannot resolve warns
+# and leaves the ceraa install standing (the binary provisions the
+# library itself on first start).
+install_faze_lib() {
+  solib=libfaze_cdylib.so
+  if [ "$os/$arch" != "linux/amd64" ]; then
+    info "skipping $solib: it ships a linux/amd64 build only (this platform is $os/$arch)"
+    return 0
+  fi
+  if ! fver="$(gh_latest EmperorMK/Faze)"; then
+    info "skipping $solib: could not resolve the latest Faze release from GitHub"
+    return 0
+  fi
+  tarball="faze-cdylib-$fver-linux-amd64.tar.gz"
+  base="https://github.com/EmperorMK/Faze/releases/download/v$fver"
+  curl -fsSL -o "$tmp/$tarball" "$base/$tarball" 2>/dev/null || {
+    info "skipping $solib: could not download $tarball from the Faze v$fver release"
+    return 0
+  }
+  curl -fsSL -o "$tmp/faze-SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null || {
+    info "skipping $solib: could not download the Faze v$fver SHA256SUMS"
+    return 0
+  }
+  if ! sum_ok "$tmp/$tarball" "$tmp/faze-SHA256SUMS" "$tarball"; then
+    info "skipping $solib: checksum missing or mismatch, do not trust the download"
+    return 0
+  fi
+  # Extract into a scratch directory and move only the named library out
+  # of it; tar entry names are never used as install paths.
+  mkdir -p "$tmp/faze-lib"
+  tar -xzf "$tmp/$tarball" -C "$tmp/faze-lib" || {
+    info "skipping $solib: could not extract $tarball"
+    return 0
+  }
+  found="$(find "$tmp/faze-lib" -name "$solib" -type f | head -1)"
+  if [ -z "$found" ]; then
+    info "skipping $solib: $tarball does not contain it"
+    return 0
+  fi
+  chmod 0644 "$found"
+  if mv "$found" "$INSTALL_DIR/$solib"; then
+    info "installed $INSTALL_DIR/$solib (faze $fver)"
+  else
+    info "could not write $INSTALL_DIR/$solib: ceraa will provision it on first start"
+  fi
+}
+install_faze_lib
 
 # Companions. Browsing lives in the standalone ocellus CLI (the inbuilt
 # browser was removed) and the security set lives in the anomis CLI, so a
-# ceraa install pulls both alongside. Each comes from its own latest release,
-# checksum-verified the same way; a leg that cannot resolve (no release yet,
-# no build for this platform) warns and leaves the ceraa install standing.
+# ceraa install pulls both alongside. Each comes from its own latest
+# GitHub release, checksum-verified the same way.
 companion() { # name repo note
   name="$1"
   repo="$2"
@@ -216,36 +269,22 @@ companion() { # name repo note
     info "skipping $name: it ships linux/amd64 builds only (this platform is $os/$arch)"
     return 0
   fi
-  api_repo="$(printf '%s' "$repo" | sed 's|/|%2F|g')"
-  cver="$(curl -fsSL "https://gitlab.com/api/v4/projects/$api_repo/releases" | grep -o '"tag_name":"[^"]*"' | sed 's/"tag_name":"\(.*\)"/\1/' | awk '
-    {
-      v = $0; sub(/^v/, "", v)
-      split(v, a, ".")
-      k = (a[1] + 0) * 1000000 + (a[2] + 0) * 1000 + (a[3] + 0)
-      if (k > bestk) { bestk = k; best = "v" v }
-    }
-    END { print best }')" || {
-    info "skipping $name: could not read its release list from gitlab"
-    return 0
-  }
-  if [ -z "$cver" ]; then
-    info "skipping $name: no release published yet"
+  if ! cver="$(gh_latest "$repo")"; then
+    info "skipping $name: could not resolve its latest release from GitHub"
     return 0
   fi
-  # The dist branches name their files with the version: ocellus-0.1.1-linux-amd64.
-  cas="$name-${cver#v}-$os-$arch"
-  curl -fsSL -o "$tmp/$cas" "https://gitlab.com/$repo/-/raw/dist-$cver/$cas" || {
-    info "skipping $name: could not download $cas from its dist-$cver branch"
+  cas="$name-linux-amd64"
+  base="https://github.com/$repo/releases/download/v$cver"
+  curl -fsSL -o "$tmp/$cas" "$base/$cas" 2>/dev/null || {
+    info "skipping $name: could not download $cas from its v$cver release"
     return 0
   }
-  curl -fsSL -o "$tmp/$cas.sum" "https://gitlab.com/$repo/-/raw/dist-$cver/SHA256SUMS" || {
+  curl -fsSL -o "$tmp/$cas.sum" "$base/SHA256SUMS" 2>/dev/null || {
     info "skipping $name: could not download its SHA256SUMS"
     return 0
   }
-  cwant="$(awk -v f="$cas" '{n=$2; sub(/^\.\//,"",n)} n==f{print $1}' "$tmp/$cas.sum")"
-  cgot="$(sha256sum "$tmp/$cas" | awk '{print $1}')"
-  if [ "$cwant" != "$cgot" ]; then
-    info "skipping $name: checksum mismatch, do not trust the download"
+  if ! sum_ok "$tmp/$cas" "$tmp/$cas.sum" "$cas"; then
+    info "skipping $name: checksum missing or mismatch, do not trust the download"
     return 0
   fi
   chmod 0755 "$tmp/$cas"
@@ -257,8 +296,8 @@ companion() { # name repo note
   info "$note"
 }
 
-companion ocellus "emperormk01/ocellus" "first \`ocellus open\` downloads its own chrome build (~615 MB) to ~/.config/ocellus/browser"
-companion anomis "emperormk01/anomis" "anomis keeps its state under ~/.config/anomis"
+companion ocellus "EmperorMK/ocellus" "first \`ocellus open\` downloads its own chrome build (~615 MB) to ~/.config/ocellus/browser"
+companion anomis "EmperorMK/anomis" "anomis keeps its state under ~/.config/anomis"
 
 # The prompt is compiled into the binary and cannot be overridden at runtime.
 
