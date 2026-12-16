@@ -105,14 +105,11 @@ func TestThePromptNamesRangedReadRatherThanSed(t *testing.T) {
 	if !strings.Contains(text, "sed to read or edit") {
 		t.Error("the prompt does not steer the model away from the sed workaround")
 	}
-	// A search line that does not exclude the noise directories fills results with
-	// lines nobody reads, which is what made the offload notice necessary.
-	// The search instruction is substituted at startup, so the raw file carries a
-	// placeholder where the guidance lives. Resolved, because the guidance is what
-	// is under test and the placeholder is not what the model reads.
+	// Resolved, because placeholders are not what the model reads; none may
+	// survive into the shipped prompt.
 	resolved := systemprompt.Resolve(text)
-	if strings.Contains(resolved, "{{SEARCH}}") {
-		t.Error("the search instruction did not resolve, so the model would be told to search for a placeholder")
+	if strings.Contains(resolved, "{{") {
+		t.Error("a placeholder did not resolve, so the model would be told to read a placeholder path")
 	}
 	// ripgrep respects .gitignore, so the model must be told not to exclude by
 	// hand. Without it, it repeats --exclude-dir on every call, which is what the

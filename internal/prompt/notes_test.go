@@ -43,3 +43,31 @@ func TestPromptNamesTheNotesDirTheCodeReads(t *testing.T) {
 		t.Errorf("the shipped prompt hardcodes the legacy notes path %q", config.DefaultNotesDir)
 	}
 }
+
+// Skills and docs paths hardcoded one machine layout while config.SkillsDir
+// and featuredocs.DefaultDir resolve per install, the same drift the notes
+// placeholder fixed. The shipped source carries placeholders, not literals.
+func TestPromptNamesTheSkillsAndDocsDirsTheCodeReads(t *testing.T) {
+	skillsDir := filepath.Join(t.TempDir(), "skills")
+	docsDir := filepath.Join(t.TempDir(), "docs")
+	t.Setenv("CERAA_SKILLS_DIR", skillsDir)
+	t.Setenv("CERAA_FEATURE_DOCS_DIR", docsDir)
+	resolved := load()
+	if !strings.Contains(resolved, skillsDir) {
+		t.Errorf("the loaded prompt does not name SkillsDir %q", skillsDir)
+	}
+	if !strings.Contains(resolved, docsDir) {
+		t.Errorf("the loaded prompt does not name the feature docs dir %q", docsDir)
+	}
+	source := string(sourceprompt.System)
+	for _, placeholder := range []string{"{{SKILLS_DIR}}", "{{DOCS_DIR}}"} {
+		if !strings.Contains(source, placeholder) {
+			t.Errorf("the shipped prompt does not carry the %s placeholder", placeholder)
+		}
+	}
+	for _, literal := range []string{"/workspace/ceraa/skills", "/workspace/ceraa/docs", "/workspace/ceraa/anomis"} {
+		if strings.Contains(source, literal) {
+			t.Errorf("the shipped prompt still hardcodes %q", literal)
+		}
+	}
+}

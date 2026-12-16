@@ -42,13 +42,13 @@ import (
 // inherited that would pay for all of it on its first turn at the cold cache rate,
 // for a subtask that usually needs three files. The brief is the whole input.
 //
-// Its tool list and stable system block stay **byte-identical to the parent's**,
-// so parent and child can share one cached prefix where the provider allows it:
-// a tools array that differs by even one entry, or a system prompt with the
-// child's role appended, puts the child's requests in a different provider-side
-// cache bucket from the conversation that spawned them, and the shared head is
-// re-billed at full price. Nesting is refused in the task tool's Translate,
-// where a crafted call actually executes.
+// Its stable system block stays **byte-identical to the parent's**. Its tool
+// list is the parent's minus the two delegation tools, subagent and research:
+// a child cannot delegate further, so advertising them paid their full schema
+// on every child request for calls Translate would refuse. The trade is the
+// shared provider cache bucket for the tools array; the saving per child
+// request is the larger number. Nesting is still refused in Translate, where
+// a crafted call actually executes.
 //
 // It gets a **request budget**, graduated rather than hard, so a confused child
 // cannot spend indefinitely and still returns what it found.
@@ -243,12 +243,8 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 		defer cancel()
 	}
 
-	// The child's tool list is built the way the parent built its own, and
-	// nothing is taken out of it. Removing the task tool here would fork the
-	// tools array from the parent's and put the child's requests in a
-	// different provider-side cache bucket from the conversation that
-	// spawned them; nesting is refused in the task tool's Translate instead,
-	// which is the guard a crafted call actually hits.
+	// The child's tool list is built the way the parent built its own, minus
+	// the delegation tools it cannot use; see childRegistry.
 	registry := f.childRegistry()
 
 	runner := coordinator.New(c.runnerConfig(budget), f.Store, registry)
@@ -400,13 +396,19 @@ func childCompactor(f *Factory) *compaction.Compactor {
 }
 
 // childRegistry builds the child's tool set the way its front-end builds the
-// parent's, and takes nothing out of it.
+// parent's, then removes the two delegation tools. A child cannot delegate
+// further: subagent and research both refuse at Translate when depth is set,
+// so carrying their schemas on every child request bought nothing. Everything
+// else stays, including question and the goal tools.
 func (f *Factory) childRegistry() *tool.Registry {
 	newRegistry := f.NewRegistry
 	if newRegistry == nil {
 		newRegistry = tool.DefaultRegistryForUser
 	}
-	return newRegistry(f.User)
+	registry := newRegistry(f.User)
+	registry.Remove("subagent")
+	registry.Remove("research")
+	return registry
 }
 
 // childBrief assembles the user text a child run starts from. The role prompt
