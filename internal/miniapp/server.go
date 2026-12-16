@@ -256,6 +256,11 @@ type Config struct {
 	// live run is held under, and returns whether one was found so the button
 	// can say "nothing to stop" instead of claiming a success that did nothing.
 	StopActiveRun func(chatID int64) (bool, string)
+	// Groups lists the Telegram groups the bot knows, and SetGroup applies
+	// one partial write (enable, answer-all, daily cap). Injected like the
+	// rest: group state lives with the bridge. Nil answers 503.
+	Groups   func() ([]GroupEntry, error)
+	SetGroup func(update GroupUpdate) error
 }
 
 // Server is the loopbound HTTP surface. One per process, started once and shut
@@ -398,6 +403,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
 	mux.HandleFunc("POST /api/projects", s.handleSetProject)
 	mux.HandleFunc("POST /api/stop", s.handleStop)
+	mux.HandleFunc("GET /api/groups", s.handleGroups)
+	mux.HandleFunc("POST /api/groups", s.handleSetGroup)
 	mux.HandleFunc("POST /api/sessions/{id}", s.handleRenameSession)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/sessions/{id}", s.handleSession)

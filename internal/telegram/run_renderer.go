@@ -15,7 +15,6 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/redact"
 	"ceraa/internal/logger"
-	"ceraa/internal/telegram/keyboard"
 	"ceraa/internal/textutil"
 )
 
@@ -180,7 +179,7 @@ func (r *runRenderer) ensureMessageLocked() int {
 	// Carry the reply keyboard from creation. Every later step of the run only
 	// edits this message, and an edit that omits reply_markup leaves the existing
 	// one in place, so this one call covers the streamed text and the final answer.
-	r.messageID = sendWithKeyboard(r.token, r.chatID, seed, keyboard.Main())
+	r.messageID = sendWithKeyboard(r.token, r.chatID, seed, mainKeyboardFor(r.chatID))
 	return r.messageID
 }
 
@@ -1514,6 +1513,9 @@ func sendRichMessage(token string, chatID int64, markdown string) (int, error) {
 		"rich_message": map[string]any{
 			"markdown": markdown,
 		},
+	}
+	if threadID := groupThreadFor(chatID); threadID != 0 {
+		payload["message_thread_id"] = threadID
 	}
 	body, _ := json.Marshal(payload)
 	resp, err := doTelegramPost(api("sendRichMessage", token), body)

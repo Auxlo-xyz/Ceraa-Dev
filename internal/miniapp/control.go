@@ -136,6 +136,32 @@ type TodoEntry struct {
 	Done bool   `json:"done"`
 }
 
+// GroupEntry is one Telegram group as the dashboard renders it. ChatID is
+// a string: supergroup ids outgrow exact JSON numbers in a browser, and a
+// rounded id would toggle the wrong group. DailyCap is resolved (-1 is
+// unlimited); CapIsDefault says the owner never set one.
+type GroupEntry struct {
+	ChatID       string `json:"chat_id"`
+	Title        string `json:"title"`
+	Enabled      bool   `json:"enabled"`
+	Approved     bool   `json:"approved"`
+	Present      bool   `json:"present"`
+	AnswerAll    bool   `json:"answer_all"`
+	DailyCap     int    `json:"daily_cap"`
+	CapIsDefault bool   `json:"cap_is_default"`
+	UsedToday    int    `json:"used_today"`
+	Sessions     int    `json:"sessions"`
+	Topics       int    `json:"topics"`
+}
+
+// GroupUpdate is a partial group write; nil fields are left alone.
+type GroupUpdate struct {
+	ChatID    string `json:"chat_id"`
+	Enabled   *bool  `json:"enabled"`
+	AnswerAll *bool  `json:"answer_all"`
+	DailyCap  *int   `json:"daily_cap"`
+}
+
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Meta == nil {
 		http.Error(w, "metadata is not exposed on this surface", http.StatusServiceUnavailable)
@@ -1047,4 +1073,41 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"cancelled": true, "session": sessionID})
+}
+
+func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Groups == nil {
+		http.Error(w, "groups are not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	entries, err := s.cfg.Groups()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if entries == nil {
+		entries = []GroupEntry{}
+	}
+	writeJSON(w, map[string]any{"groups": entries})
+}
+
+func (s *Server) handleSetGroup(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.SetGroup == nil {
+		http.Error(w, "groups cannot be changed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	var body GroupUpdate
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(body.ChatID) == "" {
+		http.Error(w, "a group chat id is required", http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.SetGroup(body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"chat_id": body.ChatID, "updated": true})
 }

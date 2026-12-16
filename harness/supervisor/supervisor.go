@@ -134,6 +134,28 @@ func (s *Supervisor) Enqueue(key, text string, updateID int) {
 	s.launch(key, Event{Class: Prompt, Text: text, UpdateID: updateID})
 }
 
+// EnqueueRun is Enqueue for a prompt that must run as itself, not as the
+// key's default text run: a group topic prompt carries the session it was
+// accepted for, and resolving that at execution time would let a later
+// /new or topic switch move it. steer, when set, decides whether the text
+// may ride the live run; nil means never steer, always queue.
+func (s *Supervisor) EnqueueRun(key, text string, updateID int, run func(), steer func(string) bool) {
+	s.mu.Lock()
+	if s.busy[key] {
+		s.mu.Unlock()
+		if steer != nil && steer(text) {
+			return
+		}
+		s.mu.Lock()
+		s.pending[key] = append(s.pending[key], Event{Class: Prompt, Text: text, UpdateID: updateID, Run: run})
+		s.mu.Unlock()
+		return
+	}
+	s.busy[key] = true
+	s.mu.Unlock()
+	s.launch(key, Event{Class: Prompt, Text: text, UpdateID: updateID, Run: run})
+}
+
 // Requeue puts a prompt the run could not read back in line.
 func (s *Supervisor) Requeue(key, text string) {
 	s.mu.Lock()

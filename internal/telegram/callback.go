@@ -28,8 +28,9 @@ func answerCallback(token, id string) {
 		return
 	}
 	body, _ := json.Marshal(map[string]string{"callback_query_id": id})
+	url := api("answerCallbackQuery", token)
 	go func() {
-		resp, err := doTelegramPost(api("answerCallbackQuery", token), body)
+		resp, err := doTelegramPost(url, body)
 		if err != nil {
 			logger.Warn("Telegram answerCallbackQuery failed: " + err.Error())
 		}
@@ -173,14 +174,18 @@ type callbackQuery struct {
 	From struct {
 		ID int64 `json:"id"`
 	} `json:"from"`
-	Data    string `json:"data"`
-	Message *struct {
-		Chat struct {
-			ID int64 `json:"id"`
-		} `json:"chat"`
-		MessageID int    `json:"message_id"`
-		Text      string `json:"text"`
-	} `json:"message"`
+	Data    string             `json:"data"`
+	Message *tgCallbackMessage `json:"message"`
+}
+
+// tgCallbackMessage is the message a tapped button was attached to. Chat
+// type decides whether the tap is private furniture or a group tap, and
+// the thread id routes the reply back into its topic.
+type tgCallbackMessage struct {
+	Chat            tgChat `json:"chat"`
+	MessageID       int    `json:"message_id"`
+	MessageThreadID int    `json:"message_thread_id"`
+	Text            string `json:"text"`
 }
 
 func handleCallback(token string, q *callbackQuery) {
@@ -802,7 +807,7 @@ func handleCallback(token string, q *callbackQuery) {
 		dropCallbackToken(ref)
 		// A question with no options is already free-form, so the prompt is just a
 		// reminder; one with options now allows an answer outside them.
-		defaultState.expectAnswer(pending.RequestID, chatID)
+		defaultState.expectAnswerForSession(pending.RequestID, chatID, pending.SessionID)
 		editCallback(token, chatID, q.Message.MessageID, "✍️ Reply with your answer.", nil)
 		return
 	}

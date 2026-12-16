@@ -93,6 +93,8 @@ func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
 	cfg.Projects = webProjects
 	cfg.SetProject = webSetProject
 	cfg.StopActiveRun = stopActiveRun
+	cfg.Groups = webGroups
+	cfg.SetGroup = webSetGroup
 }
 
 func webMeta() map[string]any {
@@ -1884,4 +1886,26 @@ func webSuggest(path, before, after string) (string, error) {
 		suggestion = strings.TrimRight(suggestion, "\n")
 	}
 	return suggestion, nil
+}
+
+// webGroups converts bridge group state to the dashboard shape.
+func webGroups() ([]miniapp.GroupEntry, error) {
+	entries := groupEntries()
+	out := make([]miniapp.GroupEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, miniapp.GroupEntry{
+			ChatID: e.ChatID, Title: e.Title, Enabled: e.Enabled,
+			Approved: e.Approved, Present: e.Present, AnswerAll: e.AnswerAll,
+			DailyCap: e.DailyCap, CapIsDefault: e.CapIsDefault,
+			UsedToday: e.UsedToday, Sessions: e.Sessions, Topics: e.Topics,
+		})
+	}
+	return out, nil
+}
+
+func webSetGroup(update miniapp.GroupUpdate) error {
+	return applyGroupUpdate(GroupUpdate{
+		ChatID: update.ChatID, Enabled: update.Enabled,
+		AnswerAll: update.AnswerAll, DailyCap: update.DailyCap,
+	})
 }

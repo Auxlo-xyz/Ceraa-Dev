@@ -1,0 +1,1420 @@
+package telegram
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf16"
+
+	"ceraa/harness/sessionstore"
+	"ceraa/harness/todo"
+	"ceraa/internal/config"
+	"ceraa/internal/logger"
+	"ceraa/internal/telegram/menus"
+)
+
+// Group support.
+//
+// The private chat is the owner's alone, so every message there is a task.
+// A group is the opposite: many people, most messages not for the bot, and
+// the run spends the owner's provider budget. So a group is inert until the
+// owner approves it, silent unless addressed (mention, reply, command) or
+// the owner turns answer-all on, capped per day, and rate limited. Anything
+// that touches credentials, sessions outside the group, or the process
+// itself stays owner-only, and permission prompts for a group run go to the
+// owner's private chat, never to the group.
+//
+// Sessions: one per group, one per forum topic inside it. Runs serialize
+// per group chat (the existing chat queue), so two topics never race the
+// renderer, the active-run registry, or each other; each queued prompt
+// carries the session it was accepted for, so a topic switch or /new while
+// a run waits cannot move it.
+
+// defaultGroupDailyCap bounds accepted group runs per local day when the
+// owner has not set a cap. Runs, not tokens: a run is what the bridge
+// accepts and can count exactly at the gate, while token spend is only
+// known after the fact and varies by provider. Fifty is a busy group day
+// that still bounds a runaway loop to a number the owner chose to allow.
+const defaultGroupDailyCap = 50
+
+// groupRateLimit bounds accepted group runs in any rolling minute. The
+// queue already serializes execution; this bounds how deep the queue can
+// grow from a burst, which is the shape abuse and accidents both take.
+const (
+	groupRateLimit  = 10
+	groupRateWindow = time.Minute
+)
+
+// groupConfig is one group's persisted state. Approved is the owner's
+// decision, Present is whether the bot is currently in the chat, and
+// Disabled is the owner switching it off without revoking approval. The
+// group answers only when all three line up, which is what makes kick and
+// re-add, and disable and re-enable, distinct events with distinct results.
+type groupConfig struct {
+	Title    string `json:"title,omitempty"`
+	Approved bool   `json:"approved,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+	Present  bool   `json:"present,omitempty"`
+	// AnswerAll drops the addressing requirement: every member message is
+	// a prompt. Owner-set only, off by default.
+	AnswerAll bool `json:"answer_all,omitempty"`
+	// DailyCap is accepted runs per local day. Zero means the default,
+	// negative means unlimited, both spelled out wherever it is shown.
+	DailyCap int `json:"daily_cap,omitempty"`
+	// Sessions maps a topic key ("0" for the group itself, else the
+	// message_thread_id) to the session bound to it.
+	Sessions map[string]string `json:"sessions,omitempty"`
+	// UsageDay and UsageRuns are the daily counter. The day is the local
+	// calendar date, so rollover is a string compare, not a timer.
+	UsageDay  string `json:"usage_day,omitempty"`
+	UsageRuns int    `json:"usage_runs,omitempty"`
+	// CapNotifiedDay records the day the cap message was sent, so the
+	// group hears it once and then gets silence until rollover.
+	CapNotifiedDay string `json:"cap_notified_day,omitempty"`
+}
+
+// enabled reports whether the group may run tasks right now.
+func (g *groupConfig) enabled() bool {
+	return g != nil && g.Approved && g.Present && !g.Disabled
+}
+
+// capLimit resolves the stored cap: zero is the default, negative is
+// unlimited (reported as -1).
+func (g *groupConfig) capLimit() int {
+	if g == nil || g.DailyCap == 0 {
+		return defaultGroupDailyCap
+	}
+	return g.DailyCap
+}
+
+// groupKey is the bridge-state map key for a group chat.
+func groupKey(chatID int64) string { return strconv.FormatInt(chatID, 10) }
+
+// topicKey is the Sessions map key for one topic, "0" for the group itself.
+func topicKey(threadID int) string { return strconv.Itoa(threadID) }
+
+// groupSnapshot is a copy of one group for readers outside the state lock.
+type groupSnapshot struct {
+	ChatID int64
+	Config groupConfig
+}
+
+// group returns a copy of the group's config, or nil when unknown.
+func (s *bridgeState) group(chatID int64) *groupConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g := s.Groups[groupKey(chatID)]
+	if g == nil {
+		return nil
+	}
+	cp := *g
+	if g.Sessions != nil {
+		cp.Sessions = make(map[string]string, len(g.Sessions))
+		for k, v := range g.Sessions {
+			cp.Sessions[k] = v
+		}
+	}
+	return &cp
+}
+
+// mutateGroup applies fn to the group, creating it when absent, and
+// persists. Every group write goes through here so no caller holds the
+// state lock across a save.
+func (s *bridgeState) mutateGroup(chatID int64, title string, fn func(*groupConfig)) error {
+	s.mu.Lock()
+	if s.Groups == nil {
+		s.Groups = make(map[string]*groupConfig)
+	}
+	g := s.Groups[groupKey(chatID)]
+	if g == nil {
+		g = &groupConfig{}
+		s.Groups[groupKey(chatID)] = g
+	}
+	if title != "" {
+		g.Title = title
+	}
+	if g.Sessions == nil {
+		g.Sessions = make(map[string]string)
+	}
+	fn(g)
+	s.mu.Unlock()
+	return s.save()
+}
+
+// listGroups snapshots every known group, enabled first, then by title, so
+// the Mini App order is stable between loads.
+func (s *bridgeState) listGroups() []groupSnapshot {
+	s.mu.RLock()
+	out := make([]groupSnapshot, 0, len(s.Groups))
+	for key, g := range s.Groups {
+		chatID, err := strconv.ParseInt(key, 10, 64)
+		if err != nil || g == nil {
+			continue
+		}
+		cp := *g
+		if g.Sessions != nil {
+			cp.Sessions = make(map[string]string, len(g.Sessions))
+			for k, v := range g.Sessions {
+				cp.Sessions[k] = v
+			}
+		}
+		out = append(out, groupSnapshot{ChatID: chatID, Config: cp})
+	}
+	s.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Config.enabled() != out[j].Config.enabled() {
+			return out[i].Config.enabled()
+		}
+		if out[i].Config.Title != out[j].Config.Title {
+			return out[i].Config.Title < out[j].Config.Title
+		}
+		return out[i].ChatID < out[j].ChatID
+	})
+	return out
+}
+
+// migrateGroup rebinds a group's config, sessions, and chat-keyed state
+// from the old chat id to the supergroup id Telegram issued. The session
+// history itself is keyed by session id, not chat, so nothing moves there;
+// what must not be lost is the mapping that finds it again.
+func (s *bridgeState) migrateGroup(oldID, newID int64) bool {
+	if oldID == 0 || newID == 0 || oldID == newID {
+		return false
+	}
+	s.mu.Lock()
+	g := s.Groups[groupKey(oldID)]
+	if g == nil {
+		s.mu.Unlock()
+		return false
+	}
+	if existing := s.Groups[groupKey(newID)]; existing != nil && existing != g {
+		// The new id already has a config (a my_chat_member beat the
+		// migration message). The old config carries approval, sessions,
+		// and usage, so it wins; the newcomer only proves presence.
+		g.Present = g.Present || existing.Present
+		if g.Title == "" {
+			g.Title = existing.Title
+		}
+	}
+	if s.Groups == nil {
+		s.Groups = make(map[string]*groupConfig)
+	}
+	s.Groups[groupKey(newID)] = g
+	delete(s.Groups, groupKey(oldID))
+	for _, m := range []map[string]string{s.ActiveSessions, s.Projects, s.Timezones} {
+		if v, ok := m[groupKey(oldID)]; ok {
+			if _, taken := m[groupKey(newID)]; !taken {
+				m[groupKey(newID)] = v
+			}
+			delete(m, groupKey(oldID))
+		}
+	}
+	s.mu.Unlock()
+	if err := s.save(); err != nil {
+		logger.Warn("telegram: group migration save failed: " + err.Error())
+	}
+	return true
+}
+
+// botIdentity is who the bot is, from getMe. Group gating needs the id
+// (reply-to-bot, text mentions) and the username (mention and command
+// addressing). Private chat needs neither, so a getMe failure degrades
+// groups, never the owner's chat.
+type botIdentity struct {
+	ID       int64
+	Username string
+}
+
+var currentBotIdentity atomic.Value // botIdentity
+
+func botSelf() botIdentity {
+	if v := currentBotIdentity.Load(); v != nil {
+		if id, ok := v.(botIdentity); ok {
+			return id
+		}
+	}
+	return botIdentity{}
+}
+
+func setBotIdentity(id botIdentity) {
+	id.Username = strings.TrimPrefix(strings.TrimSpace(id.Username), "@")
+	currentBotIdentity.Store(id)
+}
+
+// fetchBotIdentity asks Telegram who the bot is.
+func fetchBotIdentity(token string) (botIdentity, error) {
+	resp, err := telegramClient.Get(api("getMe", token))
+	if err != nil {
+		return botIdentity{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return botIdentity{}, err
+	}
+	var out struct {
+		Ok          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      struct {
+			ID       int64  `json:"id"`
+			Username string `json:"username"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return botIdentity{}, err
+	}
+	if !out.Ok || out.Result.ID == 0 {
+		return botIdentity{}, fmt.Errorf("getMe: %s", out.Description)
+	}
+	return botIdentity{ID: out.Result.ID, Username: out.Result.Username}, nil
+}
+
+// startBotIdentity resolves the bot identity in the background, retrying
+// with backoff. Until it lands, group mentions cannot be verified and
+// groups stay silent; the private chat is unaffected either way.
+func startBotIdentity(token string) {
+	go func() {
+		delay := 2 * time.Second
+		for {
+			id, err := fetchBotIdentity(token)
+			if err == nil {
+				setBotIdentity(id)
+				logger.Info(fmt.Sprintf("telegram: bot identity @%s (%d)", id.Username, id.ID))
+				return
+			}
+			logger.Warn("telegram: getMe failed, group addressing degraded until it succeeds: " + err.Error())
+			if !sleepCtx(shutdown, delay) {
+				return
+			}
+			if delay < time.Minute {
+				delay *= 2
+			}
+		}
+	}()
+}
+
+// resolvedOwnerID is the allow id Run resolved from env, config, and state.
+// Group code outside the poll loop (permission routing, callbacks) needs it
+// without threading it through every handler.
+var resolvedOwnerID atomic.Int64
+
+func setResolvedOwnerID(id int64) {
+	if id > 0 {
+		resolvedOwnerID.Store(id)
+	}
+}
+
+func ownerID() int64 {
+	if id := resolvedOwnerID.Load(); id > 0 {
+		return id
+	}
+	return defaultState.allowedUserID()
+}
+
+// groupThreads remembers the topic each group chat last spoke from, so a
+// send addressed to the chat lands in that topic. Runs serialize per group
+// and command handling is synchronous, so the last writer is the current
+// conversation in all but one race: a streaming renderer send landing
+// while a command from another topic is handled. That message goes to the
+// command's topic; edits, which carry the message id, are unaffected.
+var groupThreads sync.Map // int64 chatID -> int threadID
+
+func noteGroupThread(chatID int64, threadID int) {
+	if chatID < 0 {
+		groupThreads.Store(chatID, threadID)
+	}
+}
+
+func groupThreadFor(chatID int64) int {
+	if chatID >= 0 {
+		return 0
+	}
+	if v, ok := groupThreads.Load(chatID); ok {
+		if threadID, ok := v.(int); ok {
+			return threadID
+		}
+	}
+	return 0
+}
+
+// isGroupChat reports whether a chat type is a group the bot can serve.
+// Channels are not: a channel post has no sender to gate on.
+func isGroupChat(chatType string) bool {
+	return chatType == "group" || chatType == "supergroup"
+}
+
+// utf16Slice returns the substring an entity spans. Entity offsets count
+// UTF-16 code units; converting through utf16 is the only slicing that
+// survives an emoji or other astral character before the span.
+func utf16Slice(text string, offset, length int) string {
+	units := utf16.Encode([]rune(text))
+	if offset < 0 || length < 0 || offset > len(units) {
+		return ""
+	}
+	end := offset + length
+	if end > len(units) {
+		end = len(units)
+	}
+	return string(utf16.Decode(units[offset:end]))
+}
+
+// stripUTF16Spans removes the given entity spans from text, highest offset
+// first so earlier spans keep their coordinates.
+func stripUTF16Spans(text string, spans []tgEntity) string {
+	if len(spans) == 0 {
+		return text
+	}
+	units := utf16.Encode([]rune(text))
+	sorted := append([]tgEntity(nil), spans...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Offset > sorted[j].Offset })
+	for _, span := range sorted {
+		if span.Offset < 0 || span.Length < 0 || span.Offset > len(units) {
+			continue
+		}
+		end := span.Offset + span.Length
+		if end > len(units) {
+			end = len(units)
+		}
+		units = append(units[:span.Offset], units[end:]...)
+	}
+	return string(utf16.Decode(units))
+}
+
+// mentionSpans returns the entities that mention the bot: a plain mention
+// whose text is the bot username, or a text_mention carrying the bot id.
+// Entities only, never a substring search: a member quoting "@bot" inside a
+// code span or another word is not addressing the bot.
+func mentionSpans(text string, entities []tgEntity, self botIdentity) []tgEntity {
+	var spans []tgEntity
+	for _, e := range entities {
+		switch e.Type {
+		case "mention":
+			if self.Username == "" {
+				continue
+			}
+			if strings.EqualFold(utf16Slice(text, e.Offset, e.Length), "@"+self.Username) {
+				spans = append(spans, e)
+			}
+		case "text_mention":
+			if e.User != nil && self.ID != 0 && e.User.ID == self.ID {
+				spans = append(spans, e)
+			}
+		}
+	}
+	return spans
+}
+
+// parseGroupCommand reads a leading /command, with its optional @target.
+// addressed reports whether the command names this bot. A bare command in a
+// group is delivered to every bot in it, so it is not addressed here; the
+// welcome message and help say to use the @ form. While the bot username is
+// unknown (getMe has not landed), any command form is accepted in an
+// enabled group rather than locking the owner out of their own group.
+func parseGroupCommand(text string, self botIdentity) (name, args string, isCommand, addressed bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "/") {
+		return "", "", false, false
+	}
+	head, rest, _ := strings.Cut(trimmed, " ")
+	head = strings.TrimPrefix(head, "/")
+	name, target, hasTarget := strings.Cut(head, "@")
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return "", "", false, false
+	}
+	args = strings.TrimSpace(rest)
+	switch {
+	case self.Username == "":
+		addressed = true
+	case !hasTarget:
+		addressed = false
+	default:
+		addressed = strings.EqualFold(target, self.Username)
+	}
+	return name, args, true, addressed
+}
+
+// senderLabel names a group sender for the prompt prefix. The name is
+// member-controlled text, so brackets and newlines come out before it is
+// wrapped in the prefix the model reads as attribution.
+func senderLabel(from tgUser, isOwner bool) string {
+	name := strings.TrimSpace(from.FirstName + " " + from.LastName)
+	if name == "" && from.Username != "" {
+		name = "@" + from.Username
+	}
+	if name == "" {
+		name = "Member"
+	}
+	name = strings.Map(func(r rune) rune {
+		if r == '[' || r == ']' || r == '\n' || r == '\r' {
+			return ' '
+		}
+		return r
+	}, name)
+	name = strings.Join(strings.Fields(name), " ")
+	if isOwner {
+		return name + " (owner)"
+	}
+	return name
+}
+
+// groupAction is the gating verdict for one group message.
+type groupAction int
+
+const (
+	groupDrop groupAction = iota
+	groupPrompt
+	groupCommand
+	groupOwnerHint // addressed by the owner before approval: explain, once per ask
+)
+
+// classifyGroupMessage is the gating matrix in one place: enabled group,
+// and addressed by mention, reply, command, or answer-all. Everything else
+// is silence, including every member message before approval. The owner
+// keeps two doors before approval: addressed commands (so /group enable
+// works when the button was missed) and a hint on an addressed prompt.
+func classifyGroupMessage(msg *tgMessage, cfg *groupConfig, self botIdentity, allowID int64) (groupAction, string, string, string) {
+	if msg == nil || !isGroupChat(msg.Chat.Type) {
+		return groupDrop, "", "", ""
+	}
+	if msg.From.ID == 0 || msg.From.IsBot {
+		return groupDrop, "", "", ""
+	}
+	if self.ID != 0 && msg.From.ID == self.ID {
+		return groupDrop, "", "", ""
+	}
+	isOwner := allowID > 0 && msg.From.ID == allowID
+	text := msg.Text
+	entities := msg.Entities
+	if text == "" {
+		text = msg.Caption
+		entities = msg.CaptionEntities
+	}
+	name, args, isCommand, addressed := parseGroupCommand(text, self)
+	mentioned := len(mentionSpans(text, entities, self)) > 0
+	replied := msg.ReplyToMessage != nil && self.ID != 0 && msg.ReplyToMessage.From.ID == self.ID
+
+	if cfg == nil || !cfg.enabled() {
+		if isOwner && isCommand && addressed {
+			return groupCommand, "", name, args
+		}
+		if isOwner && (mentioned || replied) {
+			return groupOwnerHint, "", "", ""
+		}
+		return groupDrop, "", "", ""
+	}
+	if isCommand {
+		if addressed {
+			return groupCommand, "", name, args
+		}
+		// A command for another bot, or a bare command, is not a prompt
+		// even under answer-all: running "/deploy" as prose helps nobody.
+		return groupDrop, "", "", ""
+	}
+	if !mentioned && !replied && !cfg.AnswerAll {
+		return groupDrop, "", "", ""
+	}
+	prompt := strings.TrimSpace(stripUTF16Spans(text, mentionSpans(text, entities, self)))
+	return groupPrompt, prompt, "", ""
+}
+
+// groupSessionName names a fresh group session after the group, and a topic
+// session after group and topic, so the session ledger reads as the chat it
+// came from. The title source is manual: the automatic namer must not
+// rename a group session after its first prompt.
+func groupSessionName(title, topic string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "Group"
+	}
+	if topic = strings.TrimSpace(topic); topic != "" {
+		return title + " / " + topic
+	}
+	return title
+}
+
+// topicNameOf reads the forum topic name off a message when Telegram
+// carries it: the reply target is the topic creation service message.
+func topicNameOf(msg *tgMessage) string {
+	if msg == nil {
+		return ""
+	}
+	if msg.ForumTopicCreated != nil && msg.ForumTopicCreated.Name != "" {
+		return msg.ForumTopicCreated.Name
+	}
+	if msg.ReplyToMessage != nil && msg.ReplyToMessage.ForumTopicCreated != nil {
+		return msg.ReplyToMessage.ForumTopicCreated.Name
+	}
+	return ""
+}
+
+// ensureGroupSession returns the session bound to a group topic, creating
+// and naming it on first use. The group-level session is also bound as the
+// chat's active session, so existing owner handlers that resolve by chat
+// (status, model, abort) land on the group session, not a phantom one
+// named after the chat id.
+func ensureGroupSession(chatID int64, title string, threadID int, topic string) (string, error) {
+	if cfg := defaultState.group(chatID); cfg != nil {
+		if id := cfg.Sessions[topicKey(threadID)]; id != "" {
+			return id, nil
+		}
+	}
+	store, err := configuredStore()
+	if err != nil {
+		return "", err
+	}
+	id := fmt.Sprintf("tg-%d", time.Now().UnixNano())
+	sess := &sessionstore.Session{
+		ID: id, Version: 2,
+		Title: groupSessionName(title, topic), TitleSource: "manual",
+	}
+	if err := store.Save(sess); err != nil {
+		return "", err
+	}
+	err = defaultState.mutateGroup(chatID, title, func(g *groupConfig) {
+		if g.Sessions[topicKey(threadID)] == "" {
+			g.Sessions[topicKey(threadID)] = id
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	// A concurrent first message may have bound its own session first; the
+	// bound one wins so the topic never splits across two histories.
+	if cfg := defaultState.group(chatID); cfg != nil {
+		if bound := cfg.Sessions[topicKey(threadID)]; bound != "" {
+			id = bound
+		}
+	}
+	if threadID == 0 {
+		_ = defaultState.setSession(chatID, id)
+	}
+	return id, nil
+}
+
+// freshGroupSession starts a new session for a group topic (/new), named
+// like the one it replaces. The old session stays in the store.
+func freshGroupSession(chatID int64, title string, threadID int, topic string) (string, error) {
+	store, err := configuredStore()
+	if err != nil {
+		return "", err
+	}
+	id := fmt.Sprintf("tg-%d", time.Now().UnixNano())
+	if err := store.Save(&sessionstore.Session{
+		ID: id, Version: 2,
+		Title: groupSessionName(title, topic), TitleSource: "manual",
+	}); err != nil {
+		return "", err
+	}
+	if err := defaultState.mutateGroup(chatID, title, func(g *groupConfig) {
+		g.Sessions[topicKey(threadID)] = id
+	}); err != nil {
+		return "", err
+	}
+	if threadID == 0 {
+		_ = defaultState.setSession(chatID, id)
+	}
+	return id, nil
+}
+
+// groupUsageToday resolves the counter for a day, rolling it over when the
+// stored day is stale. Pure, so the rollover is testable without a clock.
+func groupUsageToday(cfg *groupConfig, today string) int {
+	if cfg == nil || cfg.UsageDay != today {
+		return 0
+	}
+	return cfg.UsageRuns
+}
+
+func groupToday(now time.Time) string { return now.Format("2006-01-02") }
+
+// admitGroupRun counts one accepted run against the daily cap. It reports
+// whether the run may proceed and whether this refusal is the one that
+// earns the cap message (once per day, then silence).
+func admitGroupRun(chatID int64, now time.Time) (admitted, notify bool) {
+	today := groupToday(now)
+	cfg := defaultState.group(chatID)
+	limit := cfg.capLimit()
+	used := groupUsageToday(cfg, today)
+	if limit >= 0 && used >= limit {
+		notify = cfg == nil || cfg.CapNotifiedDay != today
+		if notify {
+			_ = defaultState.mutateGroup(chatID, "", func(g *groupConfig) {
+				if g.UsageDay != today {
+					g.UsageDay = today
+					g.UsageRuns = used
+				}
+				g.CapNotifiedDay = today
+			})
+		}
+		return false, notify
+	}
+	_ = defaultState.mutateGroup(chatID, "", func(g *groupConfig) {
+		if g.UsageDay != today {
+			g.UsageDay = today
+			g.UsageRuns = 0
+			g.CapNotifiedDay = ""
+		}
+		g.UsageRuns++
+	})
+	return true, false
+}
+
+// groupRate tracks accepted-run instants per group for the rolling window,
+// and when the rate notice last went out so it is not itself spam.
+var (
+	groupRateMu     sync.Mutex
+	groupRateHits   = map[int64][]time.Time{}
+	groupRateNotice = map[int64]time.Time{}
+)
+
+// admitGroupRate reports whether a run fits the rolling window, and
+// whether a refusal may be announced (at most once a minute per group).
+func admitGroupRate(chatID int64, now time.Time) (admitted, notify bool) {
+	groupRateMu.Lock()
+	defer groupRateMu.Unlock()
+	cutoff := now.Add(-groupRateWindow)
+	hits := groupRateHits[chatID][:0]
+	for _, at := range groupRateHits[chatID] {
+		if at.After(cutoff) {
+			hits = append(hits, at)
+		}
+	}
+	if len(hits) >= groupRateLimit {
+		groupRateHits[chatID] = hits
+		if now.Sub(groupRateNotice[chatID]) >= groupRateWindow {
+			groupRateNotice[chatID] = now
+			return false, true
+		}
+		return false, false
+	}
+	groupRateHits[chatID] = append(hits, now)
+	return true, false
+}
+
+// enqueueGroupPrompt is the one door a group prompt runs through: session
+// resolution, rate limit, daily cap, sender attribution, then the chat
+// queue with the session captured. It reports whether the prompt was
+// accepted, so media paths can tell a queued album from a refused one.
+func enqueueGroupPrompt(token string, msg *tgMessage, prompt string, updateID int) bool {
+	chatID := msg.Chat.ID
+	threadID := 0
+	if msg.IsTopicMessage {
+		threadID = msg.MessageThreadID
+	}
+	noteGroupThread(chatID, threadID)
+	now := time.Now()
+	if ok, notify := admitGroupRate(chatID, now); !ok {
+		if notify {
+			send(token, chatID, "Rate limit: too many requests in this group right now. Try again in a minute.")
+		}
+		return false
+	}
+	if ok, notify := admitGroupRun(chatID, now); !ok {
+		if notify {
+			cfg := defaultState.group(chatID)
+			send(token, chatID, fmt.Sprintf(
+				"Daily cap reached for this group (%d runs). I will stay silent until tomorrow, or until the owner raises the cap with /group cap.",
+				cfg.capLimit()))
+		}
+		return false
+	}
+	sessionID, err := ensureGroupSession(chatID, msg.Chat.Title, threadID, topicNameOf(msg))
+	if err != nil {
+		logger.Warn("telegram: group session failed: " + err.Error())
+		send(token, chatID, "Failed to open the group session: "+err.Error())
+		return false
+	}
+	label := senderLabel(msg.From, ownerID() > 0 && msg.From.ID == ownerID())
+	full := "[" + label + "] " + prompt
+	chatTokens.Store(sessionKey(chatID), token)
+	chatDispatcher.EnqueueRun(sessionKey(chatID), full, updateID, func() {
+		noteGroupThread(chatID, threadID)
+		_ = handlePromptIn(token, chatID, full, updateID, sessionID, "")
+	}, func(text string) bool {
+		// Steer only into a live run of the same session: a prompt for
+		// another topic must queue, not ride into the wrong history.
+		value, ok := activeRuns.Load(chatID)
+		if !ok {
+			return false
+		}
+		run, ok := value.(*activeRun)
+		if !ok || run == nil || run.sessionID != sessionID {
+			return false
+		}
+		return steerPrompt(chatID, text)
+	})
+	return true
+}
+
+// handleGroupMessage owns every group and supergroup message update. It
+// always consumes the update: a group message must never fall through to
+// the private path, whose answer to a stranger is a public "Unauthorized."
+func handleGroupMessage(token string, allowID int64, u update) {
+	msg := u.Message
+	if msg == nil {
+		return
+	}
+	chatID := msg.Chat.ID
+	threadID := 0
+	if msg.IsTopicMessage {
+		threadID = msg.MessageThreadID
+	}
+	noteGroupThread(chatID, threadID)
+
+	// Migration service messages carry no sender task; they rebind the
+	// group to its new supergroup id and are otherwise silent.
+	if msg.MigrateToChatID != 0 {
+		defaultState.migrateGroup(chatID, msg.MigrateToChatID)
+		return
+	}
+	if msg.MigrateFromChatID != 0 {
+		defaultState.migrateGroup(msg.MigrateFromChatID, chatID)
+		// The bot is present in the new chat by construction.
+		_ = defaultState.mutateGroup(chatID, msg.Chat.Title, func(g *groupConfig) {
+			g.Present = true
+		})
+		return
+	}
+	if msg.ForumTopicCreated != nil && msg.Text == "" {
+		return // topic creation service message
+	}
+
+	cfg := defaultState.group(chatID)
+	if cfg != nil && msg.Chat.Title != "" && cfg.Title != msg.Chat.Title {
+		_ = defaultState.mutateGroup(chatID, msg.Chat.Title, func(g *groupConfig) {})
+		cfg = defaultState.group(chatID)
+	}
+	isOwner := allowID > 0 && msg.From.ID == allowID
+
+	// A pending owner flow (provider setup, rename, search) consumes the
+	// owner's next message in this chat before gating, so a value typed
+	// for a menu can never become a group prompt. Members never have one:
+	// every flow that arms it is owner-only.
+	if isOwner && msg.Text != "" && handlePendingInput(token, chatID, int64(msg.MessageID), strings.TrimSpace(msg.Text)) {
+		GetDefaultInbox().CheckAndRecord(u.UpdateID)
+		return
+	}
+
+	action, prompt, name, args := classifyGroupMessage(msg, cfg, botSelf(), allowID)
+	switch action {
+	case groupDrop:
+		return
+	case groupOwnerHint:
+		GetDefaultInbox().CheckAndRecord(u.UpdateID)
+		sendGroupEnablePrompt(token, chatID, msg.Chat.Title)
+		return
+	case groupCommand:
+		GetDefaultInbox().CheckAndRecord(u.UpdateID)
+		handleGroupCommand(token, allowID, msg, name, args)
+		return
+	}
+
+	// Prompt path. Media rides the same gate: the caption is the prompt,
+	// and a bare file with no caption only arrives here under answer-all
+	// or as a reply to the bot.
+	GetDefaultInbox().CheckAndRecord(u.UpdateID)
+	if len(msg.Photo) > 0 {
+		caption := prompt
+		if caption == "" {
+			caption = "Describe what you see in these images."
+		}
+		if gid := msg.MediaGroupID; gid != "" {
+			submit := func(text string) { enqueueGroupPrompt(token, msg, text, u.UpdateID) }
+			queueAlbumPhotoSubmit(token, gid, chatID, u.UpdateID, msg.Photo[len(msg.Photo)-1].FileID, caption, submit)
+			return
+		}
+		noticeID := downloadNoticeStart(token, chatID)
+		path, err := downloadTelegramFile(token, msg.Photo[len(msg.Photo)-1].FileID, 0, "")
+		if err != nil {
+			logger.Warn("telegram: group photo download failed: " + err.Error())
+			downloadNoticeDone(token, chatID, noticeID, false)
+			return
+		}
+		defaultState.noteUpload(chatID, "photo", path, "")
+		downloadNoticeDone(token, chatID, noticeID, true)
+		enqueueGroupPrompt(token, msg, caption, u.UpdateID)
+		return
+	}
+	if msg.Document != nil {
+		saveGroupMedia(token, msg, u.UpdateID, msg.Document.FileID, msg.Document.FileSize, "document", msg.Document.FileName, prompt)
+		return
+	}
+	if msg.Voice != nil {
+		saveGroupMedia(token, msg, u.UpdateID, msg.Voice.FileID, msg.Voice.FileSize, "voice", "", prompt)
+		return
+	}
+	if msg.Audio != nil {
+		name := strings.TrimSpace(msg.Audio.FileName)
+		if name == "" {
+			name = strings.TrimSpace(msg.Audio.Title)
+		}
+		saveGroupMedia(token, msg, u.UpdateID, msg.Audio.FileID, msg.Audio.FileSize, "audio", name, prompt)
+		return
+	}
+	if msg.Video != nil {
+		saveGroupMedia(token, msg, u.UpdateID, msg.Video.FileID, msg.Video.FileSize, "video", strings.TrimSpace(msg.Video.FileName), prompt)
+		return
+	}
+	if msg.Animation != nil {
+		saveGroupMedia(token, msg, u.UpdateID, msg.Animation.FileID, msg.Animation.FileSize, "animation", strings.TrimSpace(msg.Animation.FileName), prompt)
+		return
+	}
+	if prompt == "" {
+		// Addressed with nothing to do: a bare mention or a reply with no
+		// text. Answer once, briefly, so the addressing form is confirmed.
+		self := botSelf()
+		hint := "Mention me with a task, or reply to one of my messages."
+		if self.Username != "" {
+			hint = "Mention me with a task: @" + self.Username + " summarise this thread. Commands take the same form, like /help@" + self.Username + "."
+		}
+		send(token, chatID, hint)
+		return
+	}
+	enqueueGroupPrompt(token, msg, prompt, u.UpdateID)
+}
+
+// saveGroupMedia downloads a group file like the private path, then runs
+// the caption as the prompt when there is one. Without a caption the file
+// waits as an upload for the next addressed prompt, same as private.
+func saveGroupMedia(token string, msg *tgMessage, updateID int, fileID string, size int64, kind, name, caption string) {
+	chatID := msg.Chat.ID
+	noticeID := downloadNoticeStart(token, chatID)
+	path, err := downloadTelegramFile(token, fileID, size, name)
+	if err != nil {
+		logger.Warn("telegram: group media download failed: " + err.Error())
+		downloadNoticeDone(token, chatID, noticeID, false)
+		return
+	}
+	path = saveWithSenderName(path, name)
+	defaultState.noteUpload(chatID, kind, path, name)
+	downloadNoticeDone(token, chatID, noticeID, true)
+	if caption != "" {
+		enqueueGroupPrompt(token, msg, caption, updateID)
+	}
+}
+
+// memberGroupCommands work for any member of an enabled group. Everything
+// else is owner-only: provider and model menus, sessions, schedules,
+// skills, snapshots, revert, status, purge, restart, and group config.
+var memberGroupCommands = map[string]bool{
+	"start": true, "help": true, "new": true,
+	"stop": true, "cancel": true, "abort": true,
+	"todos": true, "group": true,
+}
+
+// handleGroupCommand dispatches an addressed command in a group. A member
+// reaching for an owner command gets silence, the same as every other
+// unauthorized group message: the group is not told what exists.
+func handleGroupCommand(token string, allowID int64, msg *tgMessage, name, args string) {
+	chatID := msg.Chat.ID
+	isOwner := allowID > 0 && msg.From.ID == allowID
+	threadID := 0
+	if msg.IsTopicMessage {
+		threadID = msg.MessageThreadID
+	}
+	cfg := defaultState.group(chatID)
+
+	if name == "group" {
+		handleGroupConfigCommand(token, msg, args, isOwner)
+		return
+	}
+	if !cfg.enabled() {
+		// Before approval only the owner gets an answer, and only the
+		// enable path: every other command waits for approval.
+		if isOwner {
+			sendGroupEnablePrompt(token, chatID, msg.Chat.Title)
+		}
+		return
+	}
+	if !isOwner && !memberGroupCommands[name] {
+		return
+	}
+
+	switch name {
+	case "start", "help":
+		send(token, chatID, groupHelpText(isOwner))
+	case "new":
+		if _, err := freshGroupSession(chatID, msg.Chat.Title, threadID, topicNameOf(msg)); err != nil {
+			send(token, chatID, "Failed to start a new session: "+err.Error())
+			return
+		}
+		if threadID != 0 {
+			send(token, chatID, "🆕 New session started for this topic.")
+		} else {
+			send(token, chatID, "🆕 New session started for this group.")
+		}
+	case "stop", "cancel", "abort":
+		handleAbort(token, chatID, msg.MessageID)
+	case "todos":
+		handleGroupTodos(token, msg, threadID)
+	case "hub", "menu":
+		sendHub(token, chatID)
+	case "status":
+		handleStatus(token, chatID)
+	case "sessions":
+		handleSessions(token, chatID)
+	case "model":
+		handleModelCommand(token, chatID, strings.TrimSpace("/model "+args))
+	case "agent":
+		handleAgentCommand(token, chatID, strings.TrimSpace("/agent "+args))
+	case "skill":
+		handleSkillsCommand(token, chatID)
+	case "schedule":
+		handleScheduleCommand(token, chatID, strings.TrimSpace("/schedule "+args))
+	case "snapshots":
+		handleSnapshotsCommand(token, chatID)
+	case "revert":
+		handleRevertCommand(token, chatID, strings.TrimSpace("/revert "+args))
+	case "restart":
+		handleRestart(token, chatID)
+	case "purge", "keyboard", "keyboard_reset", "apilog",
+		"codex-login", "codex_login", "codex-status", "codex_status",
+		"hermes-login", "hermes_login", "hermes-status", "hermes_status":
+		// These mint addresses, print sign-in codes, or only make sense in
+		// the private chat. Owner-only is not enough when the output would
+		// land in front of every member.
+		send(token, chatID, "That one runs in our private chat, not in a group.")
+	default:
+		for _, m := range menus.All {
+			if m == name {
+				sendMessageWithMarkup(token, chatID, m, menus.InlineForChat(m, 0, chatID, currentSessionID(chatID)))
+				return
+			}
+		}
+		send(token, chatID, "Unknown command. Try /help"+botAtSuffix())
+	}
+}
+
+func botAtSuffix() string {
+	if self := botSelf(); self.Username != "" {
+		return "@" + self.Username
+	}
+	return ""
+}
+
+func groupHelpText(isOwner bool) string {
+	at := botAtSuffix()
+	lines := []string{
+		"Ceraa in this group:",
+		"Mention me with a task, or reply to one of my messages.",
+		"/new" + at + " - fresh session for this group or topic",
+		"/stop" + at + " - stop the current run",
+		"/todos" + at + " - session todos",
+		"/group" + at + " - group status and today's usage",
+	}
+	if isOwner {
+		lines = append(lines,
+			"",
+			"Owner: /group"+at+" enable|disable|answerall on|off|cap <n>",
+			"/hub"+at+", /model"+at+", /status"+at+", /restart"+at+" also work here.",
+		)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// handleGroupTodos is /todos against the group or topic session, as plain
+// text: the private version attaches a menu whose taps are owner-only here.
+func handleGroupTodos(token string, msg *tgMessage, threadID int) {
+	chatID := msg.Chat.ID
+	sessionID, err := ensureGroupSession(chatID, msg.Chat.Title, threadID, topicNameOf(msg))
+	if err != nil {
+		send(token, chatID, "Failed to open the group session: "+err.Error())
+		return
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		send(token, chatID, "Config error: "+err.Error())
+		return
+	}
+	store, err := todo.New(cfg.SessionFile)
+	if err != nil {
+		send(token, chatID, "Todo store error: "+err.Error())
+		return
+	}
+	items, err := store.Load(sessionID)
+	if err != nil || len(items) == 0 {
+		send(token, chatID, "No todos in this session")
+		return
+	}
+	lines := make([]string, 0, len(items)+1)
+	lines = append(lines, "Todos:")
+	for i, item := range items {
+		lines = append(lines, fmt.Sprintf("%d. [%s] %s", i+1, item.Status, item.Content))
+	}
+	send(token, chatID, strings.Join(lines, "\n"))
+}
+
+// handleGroupConfigCommand is /group: status for members, configuration
+// for the owner. It works before approval so the owner can enable from the
+// keyboard when the welcome button is gone.
+func handleGroupConfigCommand(token string, msg *tgMessage, args string, isOwner bool) {
+	chatID := msg.Chat.ID
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		cfg := defaultState.group(chatID)
+		if !cfg.enabled() {
+			if isOwner {
+				sendGroupEnablePrompt(token, chatID, msg.Chat.Title)
+			}
+			return
+		}
+		send(token, chatID, groupStatusText(cfg))
+		return
+	}
+	if !isOwner {
+		return // configuration is owner-only, and silence is the refusal
+	}
+	switch strings.ToLower(fields[0]) {
+	case "enable":
+		enableGroup(token, chatID, msg.Chat.Title)
+	case "disable":
+		_ = defaultState.mutateGroup(chatID, msg.Chat.Title, func(g *groupConfig) {
+			g.Disabled = true
+		})
+		send(token, chatID, "Group disabled. I will stay silent here until the owner enables it again.")
+	case "answerall":
+		if len(fields) < 2 || (fields[1] != "on" && fields[1] != "off") {
+			send(token, chatID, "Usage: /group answerall on|off")
+			return
+		}
+		on := fields[1] == "on"
+		_ = defaultState.mutateGroup(chatID, msg.Chat.Title, func(g *groupConfig) {
+			g.AnswerAll = on
+		})
+		if on {
+			send(token, chatID, "Answer-all on: every member message is a prompt now. The daily cap still applies.")
+		} else {
+			send(token, chatID, "Answer-all off: mention me, reply to me, or use a command.")
+		}
+	case "cap":
+		if len(fields) < 2 {
+			cfg := defaultState.group(chatID)
+			send(token, chatID, fmt.Sprintf("Daily cap: %s. Set it with /group cap <n>, 0 for the default (%d), -1 for unlimited.",
+				groupCapLabel(cfg), defaultGroupDailyCap))
+			return
+		}
+		n, err := strconv.Atoi(fields[1])
+		if err != nil || n < -1 {
+			send(token, chatID, "Usage: /group cap <n> (0 = default, -1 = unlimited)")
+			return
+		}
+		_ = defaultState.mutateGroup(chatID, msg.Chat.Title, func(g *groupConfig) {
+			g.DailyCap = n
+			// Raising the cap after the message went out must let the
+			// group run again today, not tomorrow.
+			g.CapNotifiedDay = ""
+		})
+		send(token, chatID, "Daily cap set: "+groupCapLabel(defaultState.group(chatID))+".")
+	default:
+		send(token, chatID, "Usage: /group [enable|disable|answerall on|off|cap <n>]")
+	}
+}
+
+func groupCapLabel(cfg *groupConfig) string {
+	limit := cfg.capLimit()
+	if limit < 0 {
+		return "unlimited"
+	}
+	return fmt.Sprintf("%d runs/day", limit)
+}
+
+func groupStatusText(cfg *groupConfig) string {
+	used := groupUsageToday(cfg, groupToday(time.Now()))
+	mode := "mention, reply, or command"
+	if cfg.AnswerAll {
+		mode = "answer-all"
+	}
+	topics := 0
+	for key := range cfg.Sessions {
+		if key != "0" {
+			topics++
+		}
+	}
+	text := fmt.Sprintf("Group enabled. Mode: %s. Today: %d of %s used.",
+		mode, used, groupCapLabel(cfg))
+	if topics > 0 {
+		text += fmt.Sprintf(" Topic sessions: %d.", topics)
+	}
+	return text
+}
+
+// enableGroup records owner approval, opens the group session, and says so
+// in the group. Shared by the welcome button, /group enable, and the Mini
+// App toggle (which passes no token and gets no message).
+func enableGroup(token string, chatID int64, title string) {
+	_ = defaultState.mutateGroup(chatID, title, func(g *groupConfig) {
+		g.Approved = true
+		g.Disabled = false
+		g.Present = true
+	})
+	if _, err := ensureGroupSession(chatID, title, 0, ""); err != nil {
+		logger.Warn("telegram: group session on enable failed: " + err.Error())
+	}
+	if token != "" {
+		at := botAtSuffix()
+		send(token, chatID, "Enabled. Mention me with a task, reply to one of my messages, or use /help"+at+". This group has its own session, and forum topics each get their own.")
+	}
+}
+
+// sendGroupEnablePrompt posts the approval ask with the owner-only button.
+// Members see the text; only the owner's tap counts.
+func sendGroupEnablePrompt(token string, chatID int64, title string) {
+	markup := map[string]any{"inline_keyboard": [][]map[string]string{
+		{{"text": "Enable in this group", "callback_data": "group:enable"}},
+	}}
+	sendMessageWithMarkup(token, chatID,
+		"Ceraa is not enabled in this group yet. The owner can enable it here; after that, mention me with a task or reply to one of my messages. This group gets its own session.",
+		markup)
+}
+
+// membershipPresent reports whether a my_chat_member status means the bot
+// is in the chat and can post.
+func membershipPresent(status string) bool {
+	switch status {
+	case "member", "administrator", "creator", "restricted":
+		return true
+	}
+	return false
+}
+
+// handleMyChatMember owns join and leave events. Joining posts one welcome
+// with the enable button when the group is not approved, and re-enables
+// silently-but-for-a-line when it was approved before. Leaving marks the
+// group not present and keeps approval, sessions, and usage, so a re-add
+// resumes where it left off.
+func handleMyChatMember(token string, allowID int64, u update) {
+	ev := u.MyChatMember
+	if ev == nil || !isGroupChat(ev.Chat.Type) {
+		return
+	}
+	chatID := ev.Chat.ID
+	was := membershipPresent(ev.OldChatMember.Status)
+	now := membershipPresent(ev.NewChatMember.Status)
+	cfg := defaultState.group(chatID)
+	_ = defaultState.mutateGroup(chatID, ev.Chat.Title, func(g *groupConfig) {
+		g.Present = now
+	})
+	switch {
+	case now && !was:
+		if cfg != nil && cfg.Approved && !cfg.Disabled {
+			if _, err := ensureGroupSession(chatID, ev.Chat.Title, 0, ""); err != nil {
+				logger.Warn("telegram: group session on rejoin failed: " + err.Error())
+			}
+			send(token, chatID, "Back in this group. Mention me with a task, or reply to one of my messages.")
+			return
+		}
+		if cfg != nil && cfg.Approved && cfg.Disabled {
+			send(token, chatID, "Ceraa is disabled in this group. The owner can enable it with /group"+botAtSuffix()+" enable.")
+			return
+		}
+		sendGroupEnablePrompt(token, chatID, ev.Chat.Title)
+	case !now && was:
+		logger.Info(fmt.Sprintf("telegram: removed from group %d (%s), session history kept", chatID, ev.Chat.Title))
+	}
+}
+
+// groupCallbackBlocked lists callback families that never run from a
+// group, even for the owner: credential entry, sign-in flows, and actions
+// that would bind this chat to a session or project outside the group.
+// The owner does these in the private chat.
+var groupCallbackBlocked = []string{
+	"onboarding:", "title_key:", "provider:custom", "codex:login",
+	"attach_session:", "open_session:", "session_delete", "session_rename:",
+	"project:", "browse:", "show_messages:",
+}
+
+func groupCallbackAllowed(data string) bool {
+	for _, prefix := range groupCallbackBlocked {
+		if strings.HasPrefix(data, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// handleGroupCallback owns every callback tap in a group chat. All of them
+// are owner-only: menus are owner furniture, and permission and question
+// prompts for group runs are routed to the owner's private chat, so a
+// member tap here is never a legitimate answer. A member tap is answered
+// with silence in the chat and a closed spinner.
+func handleGroupCallback(token string, allowID int64, q *callbackQuery) {
+	chatID := q.Message.Chat.ID
+	noteGroupThread(chatID, q.Message.MessageThreadID)
+	if allowID <= 0 || q.From.ID != allowID {
+		answerCallback(token, q.ID)
+		return
+	}
+	if q.Data == "group:enable" {
+		answerCallback(token, q.ID)
+		enableGroup(token, chatID, q.Message.Chat.Title)
+		editCallback(token, chatID, q.Message.MessageID,
+			"Ceraa enabled in this group. Mention me with a task, or reply to one of my messages.", nil)
+		return
+	}
+	if !groupCallbackAllowed(q.Data) {
+		answerCallback(token, q.ID)
+		send(token, chatID, "That one runs in our private chat, not in a group.")
+		return
+	}
+	handleCallback(token, q)
+}
+
+// GroupEntry is one group as the Mini App renders it. ChatID travels as a
+// string: supergroup ids exceed what a JSON number holds exactly in a
+// browser, and a rounded id would toggle the wrong group.
+type GroupEntry struct {
+	ChatID       string `json:"chat_id"`
+	Title        string `json:"title"`
+	Enabled      bool   `json:"enabled"`
+	Approved     bool   `json:"approved"`
+	Present      bool   `json:"present"`
+	AnswerAll    bool   `json:"answer_all"`
+	DailyCap     int    `json:"daily_cap"` // resolved: -1 unlimited
+	CapIsDefault bool   `json:"cap_is_default"`
+	UsedToday    int    `json:"used_today"`
+	Sessions     int    `json:"sessions"`
+	Topics       int    `json:"topics"`
+}
+
+// groupEntries snapshots groups for the Mini App.
+func groupEntries() []GroupEntry {
+	today := groupToday(time.Now())
+	out := []GroupEntry{}
+	for _, snap := range defaultState.listGroups() {
+		cfg := snap.Config
+		topics := 0
+		for key := range cfg.Sessions {
+			if key != "0" {
+				topics++
+			}
+		}
+		title := cfg.Title
+		if title == "" {
+			title = "Group " + groupKey(snap.ChatID)
+		}
+		out = append(out, GroupEntry{
+			ChatID:       groupKey(snap.ChatID),
+			Title:        title,
+			Enabled:      cfg.enabled(),
+			Approved:     cfg.Approved,
+			Present:      cfg.Present,
+			AnswerAll:    cfg.AnswerAll,
+			DailyCap:     cfg.capLimit(),
+			CapIsDefault: cfg.DailyCap == 0,
+			UsedToday:    groupUsageToday(&cfg, today),
+			Sessions:     len(cfg.Sessions),
+			Topics:       topics,
+		})
+	}
+	return out
+}
+
+// GroupUpdate is a partial Mini App write. Nil fields are left alone.
+type GroupUpdate struct {
+	ChatID    string `json:"chat_id"`
+	Enabled   *bool  `json:"enabled"`
+	AnswerAll *bool  `json:"answer_all"`
+	DailyCap  *int   `json:"daily_cap"`
+}
+
+// applyGroupUpdate applies one Mini App group write. Enabling from the app
+// is owner approval, the same as the welcome button.
+func applyGroupUpdate(update GroupUpdate) error {
+	chatID, err := strconv.ParseInt(strings.TrimSpace(update.ChatID), 10, 64)
+	if err != nil || chatID >= 0 {
+		return fmt.Errorf("unknown group")
+	}
+	if defaultState.group(chatID) == nil {
+		return fmt.Errorf("unknown group")
+	}
+	if update.DailyCap != nil && *update.DailyCap < -1 {
+		return fmt.Errorf("daily cap must be -1, 0, or a positive number")
+	}
+	err = defaultState.mutateGroup(chatID, "", func(g *groupConfig) {
+		if update.Enabled != nil {
+			if *update.Enabled {
+				g.Approved = true
+				g.Disabled = false
+			} else {
+				g.Disabled = true
+			}
+		}
+		if update.AnswerAll != nil {
+			g.AnswerAll = *update.AnswerAll
+		}
+		if update.DailyCap != nil {
+			g.DailyCap = *update.DailyCap
+			g.CapNotifiedDay = ""
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if update.Enabled != nil && *update.Enabled {
+		cfg := defaultState.group(chatID)
+		title := ""
+		if cfg != nil {
+			title = cfg.Title
+		}
+		if _, err := ensureGroupSession(chatID, title, 0, ""); err != nil {
+			logger.Warn("telegram: group session on mini app enable failed: " + err.Error())
+		}
+	}
+	return nil
+}
+
+// promptDestination is where a run's permission and question prompts go:
+// the chat itself in private, the owner's private chat for a group run,
+// prefixed with the group so the owner knows which run is asking. When no
+// owner is known the group chat is the fallback, and group callback gating
+// still keeps member taps from counting.
+func promptDestination(chatID int64) (int64, string) {
+	if chatID >= 0 {
+		return chatID, ""
+	}
+	oid := ownerID()
+	if oid <= 0 {
+		return chatID, ""
+	}
+	if cfg := defaultState.group(chatID); cfg != nil && cfg.Title != "" {
+		return oid, "From group " + cfg.Title + ":\n"
+	}
+	return oid, "From a group run:\n"
+}
+
+// privateGroupSummary answers /group in the private chat, where the command
+// is registered but no group is in scope: the known groups and their state,
+// so the owner can see approvals without opening the Mini App.
+func privateGroupSummary() string {
+	groups := defaultState.listGroups()
+	if len(groups) == 0 {
+		return "No groups yet. Add me to a Telegram group and I will ask for approval there."
+	}
+	lines := []string{"Telegram groups:"}
+	for _, snap := range groups {
+		cfg := snap.Config
+		status := "pending approval"
+		switch {
+		case !cfg.Present:
+			status = "not in group"
+		case cfg.enabled():
+			status = "enabled, " + groupStatusText(&cfg)
+		case cfg.Approved:
+			status = "disabled"
+		}
+		title := cfg.Title
+		if title == "" {
+			title = groupKey(snap.ChatID)
+		}
+		lines = append(lines, "• "+title+": "+status)
+	}
+	lines = append(lines, "", "Manage them in the group with /group"+botAtSuffix()+" or in the Mini App.")
+	return strings.Join(lines, "\n")
+}

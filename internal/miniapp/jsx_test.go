@@ -726,9 +726,9 @@ func TestGoalsSnapshotsAndNoRunHistory(t *testing.T) {
 	// Goal rows carry SVG marks, not status dots: a tick inside a filled
 	// circle once done, the empty circle outline while open.
 	for _, want := range []string{
-		`className="goal-mark done"`, `aria-label="Done"`,
-		`d="M16.5 8.5L10.5 14.5L7.5 11.5"`,
-		`className="goal-mark"`, `aria-label="Open"`,
+		`"goal-mark done" : "goal-mark"`, `done ? "Done" : "Open"`,
+		`GOAL_TICK_D = "M16.5 8.5L10.5 14.5L7.5 11.5"`,
+		"<GoalMark done={td.done} />",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("goal rows lost their SVG mark: %q", want)
@@ -794,6 +794,7 @@ func TestEveryAddedDataCardPagesLikeTheFileBrowser(t *testing.T) {
 		"profilesPager":      "usePager(providerProfiles, 6)",
 		"subscriptionsPager": "usePager(subscriptions, 6)",
 		"secretsPager":       "usePager(secrets, 8)",
+		"groupsPager":        "usePager(groups, 8)",
 	}
 	for name, decl := range cards {
 		if !strings.Contains(markup, decl) {
@@ -811,7 +812,7 @@ func TestEveryAddedDataCardPagesLikeTheFileBrowser(t *testing.T) {
 		"projectRoots.map(", "worktrees.map(", "skills.map(",
 		"mcps.map(", "toolInventory.map(", "scheduledJobs.map(",
 		"snapshots.map(", "providerProfiles.map(",
-		"subscriptions.map(", "secrets.map(", "sess.subagents.map(",
+		"subscriptions.map(", "secrets.map(", "groups.map(", "sess.subagents.map(",
 	} {
 		if strings.Contains(markup, banned) {
 			t.Errorf("an added-data list renders unbounded again: %q", banned)
@@ -835,6 +836,94 @@ func TestEveryAddedDataCardPagesLikeTheFileBrowser(t *testing.T) {
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("the card-list footer pager lost its card frame: %q", want)
+		}
+	}
+}
+
+// The Telegram Groups card follows the layout-card design: a section-head
+// heading with the count, rows inside a card, SVG marks instead of dots,
+// one enabled switch per row, answer-all and the cap stepper behind a
+// per-row expand, and the shared pager at eight. Group ids travel as strings, so the write must not coerce them.
+func TestTelegramGroupsCard(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	head := "<div className=\"sec-head\">\n                  <h2 className=\"t-sec\">Telegram Groups</h2>"
+	if !strings.Contains(markup, head) {
+		t.Error("Telegram Groups lost its section-head heading")
+	}
+	for _, want := range []string{
+		`Api.call("/api/groups")`,
+		`Api.call("/api/groups", "POST", { chat_id: chatId, ...patch })`,
+		"refreshGroups, loadChatSession",
+		`updateGroup(g.chat_id, { enabled: !g.enabled })`,
+		`updateGroup(g.chat_id, { answer_all: !g.answer_all })`,
+		"stepGroupCap(g, -1)",
+		"stepGroupCap(g, 1)",
+		"const groupCapSteps = [10, 25, 50, 100, 250, -1];",
+		`"Pending approval"`,
+		`"Removed · history kept"`,
+		"const [expandedGroup, setExpandedGroup] = useState(null);",
+		"setExpandedGroup(open ? null : g.chat_id)",
+		"aria-expanded={open}",
+		"No groups yet. Add Ceraa to a Telegram group",
+		`aria-label={"Enabled in " + g.title}`,
+		`aria-label={"Answer all in " + g.title}`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("groups card lost %q", want)
+		}
+	}
+	// The card sits with the sessions it controls: after Goals, in the same
+	// column, before the stats column opens.
+	goals := strings.Index(markup, `<h2 className="t-sec">Goals</h2>`)
+	groups := strings.Index(markup, `<h2 className="t-sec">Telegram Groups</h2>`)
+	stats := strings.Index(markup, `<h2 className="t-sec">Token Spend</h2>`)
+	if goals < 0 || groups < goals || stats < groups {
+		t.Errorf("groups card order: goals=%d groups=%d stats=%d", goals, groups, stats)
+	}
+}
+
+// GSAP core, Flip, and MorphSVG are vendored (pinned 3.15.1, standard
+// license file alongside) and inlined by the asset script. Animation is
+// progressive enhancement: every helper no-ops without GSAP or under
+// prefers-reduced-motion, Flip drives group expand and pager transitions,
+// MorphSVG morphs the goal mark, and core tweens ease AnimatedNumber.
+func TestGSAPFeelUpgrades(t *testing.T) {
+	for _, f := range []string{"gsap.min.js", "Flip.min.js", "MorphSVGPlugin.min.js", "gsap-LICENSE.txt"} {
+		if _, err := os.Stat(filepath.Join("assets", "vendor", f)); err != nil {
+			t.Errorf("vendored GSAP file missing: %s", f)
+		}
+	}
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := string(page)
+	for _, want := range []string{
+		`src="vendor/gsap.min.js"`, `src="vendor/Flip.min.js"`, `src="vendor/MorphSVGPlugin.min.js"`,
+		"prefers-reduced-motion: reduce",
+		"const gsapReady = () => !!window.gsap && !prefersReducedMotion();",
+		"window.gsap.registerPlugin(...plugins)",
+		"window.Flip.getState(rows)", "window.Flip.from(state,",
+		`data-flip-list="goals"`, `data-flip-list="groups"`,
+		"morphSVG: done ? GOAL_TICK_D : GOAL_CIRCLE_D",
+		`ease: "power3.out"`,
+		"data-chevron={open ? \"open\" : \"closed\"}",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("GSAP wiring lost %q", want)
+		}
+	}
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "miniapp-assets.sh"))
+	if err != nil {
+		t.Fatalf("read asset script: %v", err)
+	}
+	for _, want := range []string{"vendor/gsap.min.js", "vendor/Flip.min.js", "vendor/MorphSVGPlugin.min.js", "inline(gsap)", "inline(flip)", "inline(morph)"} {
+		if !strings.Contains(string(script), want) {
+			t.Errorf("asset script lost GSAP inlining: %q", want)
 		}
 	}
 }

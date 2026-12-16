@@ -161,3 +161,42 @@ func TestClearDropsWaitingWork(t *testing.T) {
 		t.Fatalf("queued after clear = %d, want 0", got)
 	}
 }
+
+// EnqueueRun carries the run closure through the queue, and its steer gate
+// decides riding versus waiting: a prompt for another session must queue
+// behind the live run, not steer into it.
+func TestEnqueueRunQueuesWhenSteerRefuses(t *testing.T) {
+	started := make(chan Event, 4)
+	release := make(chan struct{})
+	var s *Supervisor
+	s = New(Hooks{Start: func(key string, ev Event) {
+		started <- ev
+		if ev.Text == "first" {
+			<-release
+		}
+		s.Finish(key)
+	}})
+	ran := make(chan string, 2)
+	s.EnqueueRun("g", "first", 1, func() { ran <- "first" }, nil)
+	<-started
+	s.EnqueueRun("g", "second", 2, func() { ran <- "second" }, func(string) bool { return false })
+	if got := s.Queued(); got != 1 {
+		t.Fatalf("queued = %d, want 1", got)
+	}
+	close(release)
+	ev := <-started
+	if ev.Text != "second" || ev.Run == nil {
+		t.Fatalf("second event = %+v", ev)
+	}
+	ev.Run()
+	if got := <-ran; got != "second" {
+		t.Fatalf("ran = %q", got)
+	}
+	// A steer that accepts consumes the prompt without queueing.
+	s.EnqueueRun("g", "third", 3, func() { ran <- "third" }, nil)
+	<-started
+	s.EnqueueRun("g", "ride", 4, func() { ran <- "ride" }, func(string) bool { return true })
+	if got := s.Queued(); got != 0 {
+		t.Fatalf("queued after accepted steer = %d", got)
+	}
+}

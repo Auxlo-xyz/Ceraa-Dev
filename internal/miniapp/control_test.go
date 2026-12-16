@@ -2,6 +2,7 @@ package miniapp
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -89,6 +90,15 @@ func controlFixture(t *testing.T) *Server {
 	}
 	cfg.SetProject = func(root string) error { return nil }
 	cfg.StopActiveRun = func(chatID int64) (bool, string) { return true, "ses-live" }
+	cfg.Groups = func() ([]GroupEntry, error) {
+		return []GroupEntry{{ChatID: "-1001234567890", Title: "Builders", Enabled: true, Approved: true, Present: true, DailyCap: 50, CapIsDefault: true, UsedToday: 3, Sessions: 2, Topics: 1}}, nil
+	}
+	cfg.SetGroup = func(update GroupUpdate) error {
+		if update.ChatID != "-1001234567890" {
+			return errUnknownGroup
+		}
+		return nil
+	}
 	return New(cfg)
 }
 
@@ -120,6 +130,7 @@ func TestControlReadsEverySurface(t *testing.T) {
 		"/api/snapshots": "snapshots",
 		"/api/worktrees": "worktrees",
 		"/api/todos":     "todos",
+		"/api/groups":    "groups",
 	} {
 		code, body := getJSON(t, server, target)
 		if code != http.StatusOK {
@@ -156,6 +167,7 @@ func TestControlWritesRoundTrip(t *testing.T) {
 		{http.MethodPost, "/api/snapshots/revert", `{"path":"a.go"}`},
 		{http.MethodPost, "/api/projects", `{"root":"/w/a"}`},
 		{http.MethodPost, "/api/stop", `{"chat":42}`},
+		{http.MethodPost, "/api/groups", `{"chat_id":"-1001234567890","enabled":true,"answer_all":false,"daily_cap":25}`},
 	}
 	for _, c := range cases {
 		rec := sendJSON(t, server.Handler(), c.method, c.target, initData, c.payload)
@@ -179,7 +191,7 @@ func TestControlWithoutWiringReportsItself(t *testing.T) {
 		"/api/meta", "/api/providers", "/api/runparams", "/api/tools",
 		"/api/schedules", "/api/stats", "/api/activity",
 		"/api/files", "/api/status", "/api/subscriptions", "/api/catalog",
-		"/api/snapshots", "/api/todos", "/api/worktrees",
+		"/api/snapshots", "/api/todos", "/api/worktrees", "/api/groups",
 	} {
 		rec := do(t, server.Handler(), http.MethodGet, target, initData)
 		if rec.Code != http.StatusServiceUnavailable {
@@ -247,5 +259,22 @@ func TestStopWithoutWiringReportsItself(t *testing.T) {
 	rec := sendJSON(t, server.Handler(), http.MethodPost, "/api/stop", initData, `{"chat":42}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("POST /api/stop without wiring = %d, want 503", rec.Code)
+	}
+}
+
+var errUnknownGroup = errors.New("unknown group")
+
+// The group write carries the chat id as a string end to end: a supergroup
+// id rounded through a JSON number would toggle the wrong group.
+func TestGroupWriteRejectsUnknownGroup(t *testing.T) {
+	server := controlFixture(t)
+	initData := initDataFor(t, testToken, testUser, 0)
+	rec := sendJSON(t, server.Handler(), http.MethodPost, "/api/groups", initData, `{"chat_id":"-999","enabled":true}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown group write = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	rec = sendJSON(t, server.Handler(), http.MethodPost, "/api/groups", initData, `{"enabled":true}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("group write without id = %d, want 400", rec.Code)
 	}
 }
