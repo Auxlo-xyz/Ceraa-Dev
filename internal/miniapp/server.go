@@ -708,28 +708,17 @@ func (s *Server) StartTunnel() (string, error) {
 		return "", errors.New("the Mini App surface is not listening")
 	}
 	address := "http://" + s.Address()
-	backend := tunnelBackend()
-	command := ""
-	if backend != "tunnl" && backend != "localhost.run" {
-		// Resolved once rather than per attempt, so that a copy fetched for
-		// this request is logged by something that knows it was this request
-		// that fetched it.
-		var provisioning string
-		command, provisioning = resolveTunnelClient()
-		if command == "" {
-			return "", errors.New(provisioning)
-		}
-		if provisioning != "" {
-			note("Mini App tunnel client: " + provisioning)
-		}
+	// Resolved once rather than per attempt, so that a copy fetched for
+	// this request is logged by something that knows it was this request
+	// that fetched it.
+	command, provisioning := resolveTunnelClient()
+	if command == "" {
+		return "", errors.New(provisioning)
+	}
+	if provisioning != "" {
+		note("Mini App tunnel client: " + provisioning)
 	}
 	start := func() (*Tunnel, error) {
-		switch backend {
-		case "tunnl":
-			return startTunnl(s.base, address)
-		case "localhost.run":
-			return startLocalhostRun(s.base, address)
-		}
 		return startTunnel(s.base, command, address)
 	}
 	tunnel, err := retryTunnel(s.base, start)

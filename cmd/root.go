@@ -15,7 +15,6 @@ import (
 	"ceraa/internal/build"
 	"ceraa/internal/config"
 	"ceraa/internal/featuredocs"
-	"ceraa/internal/miniapp"
 	"ceraa/internal/paths"
 	"ceraa/internal/procfile"
 	"ceraa/internal/telegram"
@@ -99,17 +98,6 @@ var verCmd = &cobra.Command{
 		// Through cobra's writer, not fmt.Printf: cobra's own redirection then works,
 		// which is what makes this assertable in a test and redirectable in a wrapper.
 		fmt.Fprintf(cmd.OutOrStdout(), "ceraa %s\n\n%s\n%s\n", build.Version, build.Notice, build.LicenseURL)
-	},
-}
-
-// tunnelRelayCmd is invoked internally by ssh's ProxyCommand. It is hidden
-// because it is a byte relay, not an operator-facing service command.
-var tunnelRelayCmd = &cobra.Command{
-	Use:    "tunnel-relay host port",
-	Hidden: true,
-	Args:   cobra.ExactArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return miniapp.RunTunnelRelay(args[0], args[1])
 	},
 }
 
@@ -509,7 +497,6 @@ func registerSubcommands() {
 		useWrappedHelp(command)
 		recordSubcommand(command)
 	}
-	attach(tunnelRelayCmd)
 	attach(verCmd)
 	attach(startCmd)
 	attach(stopCmd)
