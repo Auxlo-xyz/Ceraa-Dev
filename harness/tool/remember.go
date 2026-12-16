@@ -18,22 +18,20 @@ type RememberTool struct{}
 func (t *RememberTool) Name() string { return "remember" }
 
 func (t *RememberTool) Description() string {
-	return "Store or retire a durable fact about the user. action=remember: save one fact (type, text). action=forget: retire by id or exact text. " +
-		"Facts are matched and surfaced only when relevant, never always in context. " +
-		`Example: {"action":"remember","type":"preference","text":"User does not want em dashes used."}`
+	return "Store/retire a durable user fact. remember: type+text; forget: id or exact text. Surfaced only when relevant, never standing context."
 }
 
 func (t *RememberTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action":     map[string]any{"type": "string", "enum": []string{"remember", "forget"}, "description": "remember | forget."},
-			"type":       map[string]any{"type": "string", "enum": []string{"profile", "preference", "constraint", "goal", "decision", "person"}, "description": "remember: claim type."},
-			"text":       map[string]any{"type": "string", "description": "remember: one fact, one sentence. forget: exact text to retire."},
-			"id":         map[string]any{"type": "string", "description": "forget: claim id from the related-memory block or recall."},
+			"action":     map[string]any{"type": "string", "enum": []string{"remember", "forget"}},
+			"type":       map[string]any{"type": "string", "enum": []string{"profile", "preference", "constraint", "goal", "decision", "person"}},
+			"text":       map[string]any{"type": "string", "description": "One sentence; forget: exact text."},
+			"id":         map[string]any{"type": "string", "description": "forget: claim id."},
 			"scope":      map[string]any{"type": "string", "description": "global (default), project:<slug>, or person:<name>."},
-			"triggers":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "words a future message might use for this fact."},
-			"supersedes": map[string]any{"type": "string", "description": "remember: id of the claim this correction replaces."},
+			"triggers":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Future matching words."},
+			"supersedes": map[string]any{"type": "string", "description": "Id this correction replaces."},
 		},
 	}
 }

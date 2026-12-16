@@ -718,27 +718,23 @@ type mcpUseTool struct{}
 func (t *mcpUseTool) Name() string { return mcpName }
 
 func (t *mcpUseTool) Description() string {
-	return "Third-party mcp tools through one tool. " +
-		"action=search: list tools; query words or a mcp name show a tool's schema. " +
-		"action=call: run it with mcp, tool and args matching that schema. " +
-		"action=install: add an mcp server from source (https URL, pypi:<pkg>, npm:<pkg>), optional name and version; needs the install lane. " +
-		"action=remove: uninstall an auto-installed mcp by name; needs the lane. " +
-		"Search before calling; never guess an argument. " +
-		`Example: {"action":"search","query":"echo"} then {"action":"call","mcp":"plug","tool":"echo","args":{"text":"hi"}}.`
+	return "Third-party mcp tools. search lists tools/schemas; call runs mcp+tool+args per schema; " +
+		"install adds from source (https, pypi:<pkg>, npm:<pkg>), remove uninstalls auto-installed; both need the install lane. " +
+		"Search before calling; never guess args."
 }
 
 func (t *mcpUseTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action":  map[string]any{"type": "string", "enum": []string{"search", "call", "install", "remove"}, "description": "search | call | install | remove."},
-			"query":   map[string]any{"type": "string", "description": "search: words to match tool names."},
-			"mcp":     map[string]any{"type": "string", "description": "search: restrict to one mcp. call: the mcp name."},
-			"tool":    map[string]any{"type": "string", "description": "call: tool name, as search showed."},
-			"args":    map[string]any{"type": "object", "description": "call: arguments matching the schema search returned."},
-			"source":  map[string]any{"type": "string", "description": "install: https URL, or pypi:<package>[==<version>] / npm:<package>[@<version>]."},
-			"name":    map[string]any{"type": "string", "description": "install: mcp name (derived from source when omitted). remove: the mcp to uninstall."},
-			"version": map[string]any{"type": "string", "description": "install: version pin where the source form takes one."},
+			"action":  map[string]any{"type": "string", "enum": []string{"search", "call", "install", "remove"}},
+			"query":   map[string]any{"type": "string", "description": "search: match words."},
+			"mcp":     map[string]any{"type": "string", "description": "search: restrict; call: name."},
+			"tool":    map[string]any{"type": "string", "description": "call: name from search."},
+			"args":    map[string]any{"type": "object", "description": "call: per returned schema."},
+			"source":  map[string]any{"type": "string", "description": "install: https, pypi:<pkg>[==<v>], npm:<pkg>[@<v>]."},
+			"name":    map[string]any{"type": "string", "description": "install: derived if omitted; remove: target."},
+			"version": map[string]any{"type": "string", "description": "install: pin."},
 		},
 		"required": []string{"action"},
 	}

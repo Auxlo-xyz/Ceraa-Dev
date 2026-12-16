@@ -45,29 +45,26 @@ type OneTool struct{}
 func (t *OneTool) Name() string { return "one" }
 
 func (t *OneTool) Description() string {
-	return "Call One (withone.ai), the connector layer over the user's connected apps (Gmail, Slack, Notion, HubSpot, ...). " +
-		"op=accounts lists the connections this account can reach; op=search finds an app's actions from plain words (returns systemId, method, path, access); " +
-		"op=run executes one action through One's passthrough, which attaches the connection's credentials and enforces the grant. " +
-		"Requires the stored secret ONE_KEY. PUT/PATCH/DELETE need confirm=true. " +
-		"Typical flow: accounts -> search <platform> <what you want> -> run with the action's systemId, method and path."
+	return "One connector over the user's connected apps (Gmail, Slack, Notion, HubSpot). " +
+		"Flow: accounts, then search platform+query, then run with returned systemId/method/path; credentials and grant enforced by One. " +
+		"Requires stored ONE_KEY secret. PUT/PATCH/DELETE need confirm=true."
 }
 
 func (t *OneTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"op": map[string]any{"type": "string", "enum": []string{"accounts", "search", "run"},
-				"description": "accounts: list reachable connections. search: find actions of one app. run: execute one action."},
-			"platform":          map[string]any{"type": "string", "description": "App name for search, e.g. gmail or hubspot."},
-			"query":             map[string]any{"type": "string", "description": "What you want to do, in plain words (search)."},
-			"include_knowledge": map[string]any{"type": "boolean", "description": "Search: include each match's knowledge guide."},
-			"action_id":         map[string]any{"type": "string", "description": "The action's systemId from search (run)."},
-			"connection_key":    map[string]any{"type": "string", "description": "The connection key from accounts, e.g. live::hubspot::default::abc123 (run)."},
-			"method":            map[string]any{"type": "string", "description": "The action's HTTP method from search (run)."},
-			"path":              map[string]any{"type": "string", "description": "The action's path with placeholders filled in, e.g. /crm/v3/objects/contacts (run)."},
-			"query_string":      map[string]any{"type": "string", "description": "Optional query string forwarded to the app, e.g. limit=10 (run)."},
-			"body":              map[string]any{"type": "string", "description": "Optional request body, forwarded unchanged (JSON or form-encoded)."},
-			"confirm":           map[string]any{"type": "boolean", "description": "Required for PUT, PATCH and DELETE: says the caller means to change or remove data."},
+			"op":                map[string]any{"type": "string", "enum": []string{"accounts", "search", "run"}},
+			"platform":          map[string]any{"type": "string", "description": "search: app, e.g. gmail."},
+			"query":             map[string]any{"type": "string", "description": "search: plain words."},
+			"include_knowledge": map[string]any{"type": "boolean", "description": "search: include knowledge guides."},
+			"action_id":         map[string]any{"type": "string", "description": "run: systemId from search."},
+			"connection_key":    map[string]any{"type": "string", "description": "run: key from accounts."},
+			"method":            map[string]any{"type": "string", "description": "run: method from search."},
+			"path":              map[string]any{"type": "string", "description": "run: path, placeholders filled."},
+			"query_string":      map[string]any{"type": "string", "description": "run: optional, e.g. limit=10."},
+			"body":              map[string]any{"type": "string", "description": "run: forwarded unchanged (JSON/form)."},
+			"confirm":           map[string]any{"type": "boolean", "description": "Required for PUT/PATCH/DELETE."},
 		},
 		"required": []string{"op"},
 	}

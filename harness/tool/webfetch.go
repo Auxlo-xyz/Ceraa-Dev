@@ -326,17 +326,17 @@ func (w *WebFetchTool) currentScope() string {
 
 func (w *WebFetchTool) Name() string { return "webfetch" }
 func (w *WebFetchTool) Description() string {
-	return "Fetch an HTTP(S) URL and return text, markdown (default) or html. A recently fetched URL returns a cached note unless refresh is set. Keyless sources: X post, profile, profile tabs and search URLs (f=live means Latest) via the FxTwitter API, with X syndication as fallback; reddit thread links via the Arctic Shift archive; news.ycombinator.com/item links via Algolia HN; apps.apple.com app links via iTunes lookup. To search, fetch: api.fxtwitter.com/2/search?q=...&feed=latest|top&count=100, hn.algolia.com/api/v1/search?query=...&tags=story, itunes.apple.com/search?term=...&entity=software."
+	return "Fetch HTTP(S) URL as markdown (default), text or html; recent fetch returns cached note unless refresh. Keyless: X posts/profiles/search (f=live=Latest) via FxTwitter, reddit via Arctic Shift, HN items via Algolia, App Store via iTunes. Search: api.fxtwitter.com/2/search?q=..&feed=latest|top&count=100, hn.algolia.com/api/v1/search?query=..&tags=story, itunes.apple.com/search?term=..&entity=software."
 }
 
 func (w *WebFetchTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"url":     map[string]any{"type": "string", "description": "The HTTP or HTTPS URL to fetch content from"},
-			"format":  map[string]any{"type": "string", "enum": []string{"text", "markdown", "html"}, "description": "Output format; defaults to markdown."},
-			"timeout": map[string]any{"type": "integer", "description": fmt.Sprintf("Optional timeout in seconds (maximum: %d)", maxTimeoutSecs)},
-			"refresh": map[string]any{"type": "boolean", "description": "Set true to bypass the session page cache and fetch a fresh copy"},
+			"url":     map[string]any{"type": "string"},
+			"format":  map[string]any{"type": "string", "enum": []string{"text", "markdown", "html"}},
+			"timeout": map[string]any{"type": "integer", "description": fmt.Sprintf("Seconds, max %d.", maxTimeoutSecs)},
+			"refresh": map[string]any{"type": "boolean", "description": "Bypass session cache."},
 		},
 		"required": []string{"url"},
 	}

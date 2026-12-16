@@ -176,10 +176,8 @@ func (t *TaskTool) Name() string { return "subagent" }
 // what to do with the result all live in the prompt's toolrules section, per
 // TestDescriptionsCarryNoUsageGuidance.
 func (t *TaskTool) Description() string {
-	return "Delegate to a child agent. Delegation always runs in the background: the call returns at once with the task id, and the report arrives as a message when the child finishes. " +
-		"action=start: spawn with subagent_type, description and prompt. action=resume: continue by task_id, also in the background. " +
-		"The child sees only prompt, never this conversation, and cannot delegate further. Continue other work; do not start a duplicate. " +
-		`Example: {"action":"start","subagent_type":"explore","description":"scan auth","prompt":"..."}.`
+	return "Delegate to a child agent, always background: returns task id at once, report arrives as a message. " +
+		"start needs subagent_type, description, prompt; resume by task_id. Child sees only prompt, cannot delegate. Continue other work; no duplicates."
 }
 
 func (t *TaskTool) Schema() map[string]any {
@@ -189,29 +187,29 @@ func (t *TaskTool) Schema() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"start", "resume"},
-				"description": "start | resume; inferred from task_id when omitted.",
+				"description": "Inferred from task_id if omitted.",
 			},
 			"subagent_type": map[string]any{
 				"type":        "string",
 				"enum":        SubagentTypes,
-				"description": "start: explore reads and searches, general takes a job, review critiques a draft.",
+				"description": "start: explore reads, general works, review critiques.",
 			},
 			"description": map[string]any{
 				"type":        "string",
-				"description": "start: a short label, three to five words.",
+				"description": "start: 3-5 word label.",
 			},
 			"prompt": map[string]any{
 				"type":        "string",
-				"description": "start and resume: the brief; the child has no memory of this conversation, so be complete.",
+				"description": "Complete brief; child lacks this conversation.",
 			},
 			"task_id": map[string]any{
 				"type":        "string",
-				"description": "resume: the id a previous result returned.",
+				"description": "resume: id from prior result.",
 			},
 			"urgency": map[string]any{
 				"type":        "string",
 				"enum":        []string{"low", "normal", "high"},
-				"description": "any action: low, normal or high; high gives a bigger budget.",
+				"description": "high = bigger budget.",
 			},
 		},
 		"required": []string{"prompt"},
