@@ -31,7 +31,7 @@ type bridgeState struct {
 	path           string
 	loadErr        error
 	AllowedUserID  int64 `json:"allowed_user_id,omitempty"`
-	answerRequests map[string]int64
+	answerRequests map[string]answerExpectation
 	// pendingUploads holds files the user sent since the last run, oldest
 	// first, keyed by chat. A save notice goes to the chat as a message, which
 	// the next run never sees, so without this "check that file out" resolves
@@ -50,6 +50,10 @@ type bridgeState struct {
 	// UpdateCheck persists the release-check preference. Nil means enabled, so
 	// an install that predates the setting behaves as it always did.
 	UpdateCheck *bool `json:"update_check,omitempty"`
+	// Groups is the per-group config, keyed by chat id. Additive: a state
+	// file from before group support simply has no key, and private chat
+	// state is untouched by its presence.
+	Groups map[string]*groupConfig `json:"groups,omitempty"`
 }
 
 var defaultState = loadBridgeState()
@@ -60,7 +64,7 @@ func loadBridgeState() *bridgeState {
 }
 
 func loadBridgeStateFromFile(path string) *bridgeState {
-	state := &bridgeState{path: path, ActiveSessions: make(map[string]string), Projects: make(map[string]string), SessionProjects: make(map[string]string), AlwaysAllow: make(map[string]bool), Timezones: make(map[string]string)}
+	state := &bridgeState{path: path, ActiveSessions: make(map[string]string), Projects: make(map[string]string), SessionProjects: make(map[string]string), AlwaysAllow: make(map[string]bool), Timezones: make(map[string]string), Groups: make(map[string]*groupConfig)}
 	data, err := os.ReadFile(path)
 	// Whether the file names the allow list at all. The in-memory map starts
 	// non-nil, so its nilness after load says nothing: only the raw bytes
@@ -98,6 +102,9 @@ func loadBridgeStateFromFile(path string) *bridgeState {
 	}
 	if state.Projects == nil {
 		state.Projects = make(map[string]string)
+	}
+	if state.Groups == nil {
+		state.Groups = make(map[string]*groupConfig)
 	}
 	if state.SessionProjects == nil {
 		state.SessionProjects = make(map[string]string)
@@ -523,16 +530,29 @@ func consumeForcedCompaction(sessionID string) bool {
 	return loaded
 }
 
+// answerExpectation is where a typed answer is expected, and which session
+// asked. The session matters now that a group run's question is answered in
+// the owner's private chat: the chat that types the answer is not the chat
+// whose session is waiting.
+type answerExpectation struct {
+	chatID    int64
+	sessionID string
+}
+
 // awaitingAnswer records that the user's next plain message answers a question
 // rather than starting a new task. Without this, a typed answer would be run as
 // if it were a prompt.
 func (s *bridgeState) expectAnswer(requestID string, chatID int64) {
+	s.expectAnswerForSession(requestID, chatID, "")
+}
+
+func (s *bridgeState) expectAnswerForSession(requestID string, chatID int64, sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.answerRequests == nil {
-		s.answerRequests = make(map[string]int64)
+		s.answerRequests = make(map[string]answerExpectation)
 	}
-	s.answerRequests[requestID] = chatID
+	s.answerRequests[requestID] = answerExpectation{chatID: chatID, sessionID: sessionID}
 }
 
 // clearAnswer forgets the typed-answer expectation for one request. A
@@ -548,15 +568,22 @@ func (s *bridgeState) clearAnswer(requestID string) {
 // takeAnswer returns the chat a typed answer belongs to, and clears it so a
 // second message is treated as a task again.
 func (s *bridgeState) takeAnswer(chatID int64) (string, bool) {
+	requestID, _, ok := s.takeAnswerSession(chatID)
+	return requestID, ok
+}
+
+// takeAnswerSession also returns the asking session, empty when the
+// expectation predates session recording and the chat's own session applies.
+func (s *bridgeState) takeAnswerSession(chatID int64) (string, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for requestID, owner := range s.answerRequests {
-		if owner == chatID {
+	for requestID, want := range s.answerRequests {
+		if want.chatID == chatID {
 			delete(s.answerRequests, requestID)
-			return requestID, true
+			return requestID, want.sessionID, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // uploadContext renders waiting uploads as a prompt prefix. It names the

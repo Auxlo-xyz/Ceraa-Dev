@@ -56,54 +56,114 @@ import (
 	"time"
 )
 
+// tgChat is the chat an update arrived in. Type is "private", "group",
+// "supergroup" or "channel"; Title and IsForum only ride on group chats.
+type tgChat struct {
+	ID      int64  `json:"id"`
+	Type    string `json:"type"`
+	Title   string `json:"title"`
+	IsForum bool   `json:"is_forum"`
+}
+
+// tgUser is a message sender. IsBot separates the bot's own messages (and
+// other bots) from people, which group gating depends on.
+type tgUser struct {
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Username  string `json:"username"`
+}
+
+// tgEntity is one formatting or mention span. Offset and Length count
+// UTF-16 code units, not bytes or runes: that is the Bot API contract, and
+// slicing the Go string with them directly corrupts any text carrying an
+// emoji before the entity.
+type tgEntity struct {
+	Type   string  `json:"type"`
+	Offset int     `json:"offset"`
+	Length int     `json:"length"`
+	User   *tgUser `json:"user"`
+}
+
+// tgMessage is one incoming message, private or group. The group fields
+// (thread, entities, reply target, migration service fields) are empty on a
+// private message, which is what keeps the private path unchanged.
+type tgMessage struct {
+	Chat            tgChat     `json:"chat"`
+	From            tgUser     `json:"from"`
+	MessageID       int        `json:"message_id"`
+	MediaGroupID    string     `json:"media_group_id"`
+	Text            string     `json:"text"`
+	Caption         string     `json:"caption"`
+	Entities        []tgEntity `json:"entities"`
+	CaptionEntities []tgEntity `json:"caption_entities"`
+	// MessageThreadID names the forum topic, 0 outside one. IsTopicMessage
+	// separates a real topic message from a reply that merely carries a
+	// thread id in a non-forum supergroup.
+	MessageThreadID int  `json:"message_thread_id"`
+	IsTopicMessage  bool `json:"is_topic_message"`
+	ReplyToMessage  *struct {
+		MessageID int    `json:"message_id"`
+		From      tgUser `json:"from"`
+		// A message inside a topic replies to the topic's creation service
+		// message, which is where the topic name lives.
+		ForumTopicCreated *struct {
+			Name string `json:"name"`
+		} `json:"forum_topic_created"`
+	} `json:"reply_to_message"`
+	ForumTopicCreated *struct {
+		Name string `json:"name"`
+	} `json:"forum_topic_created"`
+	// Migration service fields: a basic group upgraded to a supergroup gets
+	// a new chat id, announced on a service message in each chat.
+	MigrateToChatID   int64 `json:"migrate_to_chat_id"`
+	MigrateFromChatID int64 `json:"migrate_from_chat_id"`
+	Photo             []struct {
+		FileID string `json:"file_id"`
+	} `json:"photo"`
+	Document *struct {
+		FileID   string `json:"file_id"`
+		FileName string `json:"file_name"`
+		FileSize int64  `json:"file_size"`
+	} `json:"document"`
+	Voice *struct {
+		FileID   string `json:"file_id"`
+		FileSize int64  `json:"file_size"`
+	} `json:"voice"`
+	// Audio, video and animation each arrive on their own field, never as a
+	// document. None of them was parsed until now, so a music file sent to
+	// the bot came through with every field empty and was dropped by the
+	// empty-text case below without a word.
+	Audio *struct {
+		FileID   string `json:"file_id"`
+		FileName string `json:"file_name"`
+		Title    string `json:"title"`
+		FileSize int64  `json:"file_size"`
+	} `json:"audio"`
+	Video *struct {
+		FileID   string `json:"file_id"`
+		FileName string `json:"file_name"`
+		FileSize int64  `json:"file_size"`
+	} `json:"video"`
+	Animation *struct {
+		FileID   string `json:"file_id"`
+		FileName string `json:"file_name"`
+		FileSize int64  `json:"file_size"`
+	} `json:"animation"`
+}
+
+// tgChatMember is one side of a my_chat_member update: the bot's membership
+// status before and after. Status is "member", "administrator", "left",
+// "kicked" and friends.
+type tgChatMember struct {
+	Status string `json:"status"`
+	User   tgUser `json:"user"`
+}
+
 type update struct {
-	UpdateID int `json:"update_id"`
-	Message  *struct {
-		Chat struct {
-			ID int64 `json:"id"`
-		} `json:"chat"`
-		From struct {
-			ID        int64  `json:"id"`
-			FirstName string `json:"first_name"`
-			Username  string `json:"username"`
-		} `json:"from"`
-		MessageID    int    `json:"message_id"`
-		MediaGroupID string `json:"media_group_id"`
-		Text         string `json:"text"`
-		Caption      string `json:"caption"`
-		Photo        []struct {
-			FileID string `json:"file_id"`
-		} `json:"photo"`
-		Document *struct {
-			FileID   string `json:"file_id"`
-			FileName string `json:"file_name"`
-			FileSize int64  `json:"file_size"`
-		} `json:"document"`
-		Voice *struct {
-			FileID   string `json:"file_id"`
-			FileSize int64  `json:"file_size"`
-		} `json:"voice"`
-		// Audio, video and animation each arrive on their own field, never as a
-		// document. None of them was parsed until now, so a music file sent to
-		// the bot came through with every field empty and was dropped by the
-		// empty-text case below without a word.
-		Audio *struct {
-			FileID   string `json:"file_id"`
-			FileName string `json:"file_name"`
-			Title    string `json:"title"`
-			FileSize int64  `json:"file_size"`
-		} `json:"audio"`
-		Video *struct {
-			FileID   string `json:"file_id"`
-			FileName string `json:"file_name"`
-			FileSize int64  `json:"file_size"`
-		} `json:"video"`
-		Animation *struct {
-			FileID   string `json:"file_id"`
-			FileName string `json:"file_name"`
-			FileSize int64  `json:"file_size"`
-		} `json:"animation"`
-	} `json:"message"`
+	UpdateID        int            `json:"update_id"`
+	Message         *tgMessage     `json:"message"`
 	CallbackQuery   *callbackQuery `json:"callback_query"`
 	MessageReaction *struct {
 		Chat struct {
@@ -122,7 +182,21 @@ type update struct {
 			Emoji string `json:"emoji"`
 		} `json:"new_reaction"`
 	} `json:"message_reaction"`
+	// MyChatMember reports the bot being added to, removed from, or
+	// promoted in a chat. It is the only signal that a group exists before
+	// anyone speaks in it.
+	MyChatMember *struct {
+		Chat          tgChat       `json:"chat"`
+		From          tgUser       `json:"from"`
+		OldChatMember tgChatMember `json:"old_chat_member"`
+		NewChatMember tgChatMember `json:"new_chat_member"`
+	} `json:"my_chat_member"`
 }
+
+// allowedUpdatesParam is the getUpdates subscription, URL-encoded. Group
+// support needs my_chat_member: without it the bot learns about a group only
+// when a message arrives, and by then the join moment has passed.
+const allowedUpdatesParam = "%5B%22message%22%2C%22callback_query%22%2C%22message_reaction%22%2C%22my_chat_member%22%5D"
 
 // photoAlbum collects one Telegram album (media_group_id): albums arrive as
 // one update per photo, and each used to become its own turn. The timer armed
@@ -133,6 +207,10 @@ type photoAlbum struct {
 	caption  string
 	updateID int
 	fileIDs  []string
+	// submit, when set, replaces the private enqueue: a group album runs
+	// against the group or topic session with the sender named, which the
+	// plain chat enqueue cannot express.
+	submit func(caption string)
 }
 
 const (
@@ -147,10 +225,14 @@ var (
 
 // queueAlbumPhoto adds one photo of an album, arming the flush on its first.
 func queueAlbumPhoto(token, groupID string, chatID int64, updateID int, fileID, caption string) {
+	queueAlbumPhotoSubmit(token, groupID, chatID, updateID, fileID, caption, nil)
+}
+
+func queueAlbumPhotoSubmit(token, groupID string, chatID int64, updateID int, fileID, caption string, submit func(string)) {
 	albumMu.Lock()
 	ab, ok := albumGroups[groupID]
 	if !ok {
-		ab = &photoAlbum{chatID: chatID}
+		ab = &photoAlbum{chatID: chatID, submit: submit}
 		albumGroups[groupID] = ab
 		go func() {
 			time.Sleep(albumFlushWindow)
@@ -194,6 +276,10 @@ func flushAlbum(token string, ab *photoAlbum) {
 	caption := ab.caption
 	if caption == "" {
 		caption = "Describe what you see in these images."
+	}
+	if ab.submit != nil {
+		ab.submit(caption)
+		return
 	}
 	enqueuePrompt(token, ab.chatID, caption, ab.updateID)
 }
@@ -630,8 +716,18 @@ func discardTelegramResponse(resp *http.Response) {
 	_ = resp.Body.Close()
 }
 
+// mainKeyboardFor is the reply keyboard a chat may carry. It is private
+// furniture: in a group it would offer every member buttons that only the
+// owner may use, so group chats (negative ids) get none.
+func mainKeyboardFor(chatID int64) map[string]any {
+	if chatID < 0 {
+		return nil
+	}
+	return keyboard.Main()
+}
+
 func send(token string, chatID int64, text string) int {
-	return sendWithKeyboard(token, chatID, text, keyboard.Main())
+	return sendWithKeyboard(token, chatID, text, mainKeyboardFor(chatID))
 }
 func sendHub(token string, chatID int64) {
 	// Named, so Back into the hub re-renders it. Replaying a snapshot left every
@@ -641,6 +737,9 @@ func sendHub(token string, chatID int64) {
 
 func sendMessagePayload(token string, chatID int64, text string, parseMode string, kb map[string]any) (int, error) {
 	payload := map[string]any{"chat_id": chatID, "text": text}
+	if threadID := groupThreadFor(chatID); threadID != 0 {
+		payload["message_thread_id"] = threadID
+	}
 	if parseMode != "" {
 		payload["parse_mode"] = parseMode
 	}
@@ -762,7 +861,7 @@ func sendHTML(token string, chatID int64, text string, kb map[string]any) int {
 // keyboard only disappears once all of them are gone, which is what makes it
 // survive the deletion of any single command message.
 func sendPlainMessage(token string, chatID int64, text string) int {
-	messageID, err := sendMessagePayload(token, chatID, text, "", keyboard.Main())
+	messageID, err := sendMessagePayload(token, chatID, text, "", mainKeyboardFor(chatID))
 	if err != nil {
 		logger.Warn("Telegram sendMessage failed: " + err.Error())
 		return 0
@@ -1016,6 +1115,10 @@ func Run() error {
 		return err
 	}
 	applyStateOverrides()
+	setResolvedOwnerID(allowID)
+	// Group addressing needs the bot id and username; resolve them in the
+	// background so a slow or failing getMe never holds up the private chat.
+	startBotIdentity(token)
 	if err := registerCommands(token); err != nil {
 		logger.Warn("Telegram command registration failed: " + err.Error())
 	} else {
@@ -1242,7 +1345,7 @@ func Run() error {
 			fmt.Printf("poll tick offset=%d\n", offset)
 		}
 		req, reqErr := getUpdatesRequest(shutdown,
-			api(fmt.Sprintf("getUpdates?timeout=30&offset=%d&allowed_updates=%s", offset, "%5B%22message%22%2C%22callback_query%22%2C%22message_reaction%22%5D"), token))
+			api(fmt.Sprintf("getUpdates?timeout=30&offset=%d&allowed_updates=%s", offset, allowedUpdatesParam), token))
 		var resp *http.Response
 		var err error
 		if reqErr != nil {
@@ -1318,10 +1421,18 @@ func Run() error {
 			if u.CallbackQuery != nil {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				chatID := int64(0)
+				chatType := ""
 				if u.CallbackQuery.Message != nil {
 					chatID = u.CallbackQuery.Message.Chat.ID
+					chatType = u.CallbackQuery.Message.Chat.Type
 				}
 				fmt.Printf("callback update=%d data=%q message=%d\n", u.UpdateID, u.CallbackQuery.Data, chatID)
+				if isGroupChat(chatType) {
+					// Group taps are owner-only and member taps are
+					// silence, never a public refusal.
+					handleGroupCallback(token, allowID, u.CallbackQuery)
+					continue
+				}
 				if !authorized(allowID, u.CallbackQuery.From.ID, chatID) && !bootstrapClaimAuthorized(allowID, u.CallbackQuery.From.ID, chatID, u.CallbackQuery.Data) {
 					send(token, chatID, "Unauthorized.")
 					continue
@@ -1332,12 +1443,29 @@ func Run() error {
 				}
 				continue
 			}
+			if u.MyChatMember != nil {
+				GetDefaultInbox().CheckAndRecord(u.UpdateID)
+				handleMyChatMember(token, allowID, u)
+				continue
+			}
+			if u.Message != nil && isGroupChat(u.Message.Chat.Type) {
+				handleGroupMessage(token, allowID, u)
+				if configured := defaultState.allowedUserID(); configured > 0 {
+					allowID = configured
+					setResolvedOwnerID(allowID)
+				}
+				continue
+			}
 			if u.MessageReaction != nil {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				chatID := u.MessageReaction.Chat.ID
 				// A reaction is not chat: an unauthorised one is skipped in
 				// silence rather than answered, and nothing starts a run.
-				if authorized(allowID, u.MessageReaction.From.ID, chatID) {
+				reactionOK := authorized(allowID, u.MessageReaction.From.ID, chatID)
+				if chatID < 0 {
+					reactionOK = allowID > 0 && u.MessageReaction.From.ID == allowID && defaultState.group(chatID).enabled()
+				}
+				if reactionOK {
 					recordIncomingReaction(incomingReaction{
 						chatID:    chatID,
 						messageID: int64(u.MessageReaction.MessageID),
@@ -1362,8 +1490,11 @@ func Run() error {
 			// A pending question takes precedence over a new task: the user was
 			// asked something, so their next message is the answer.
 			if text := strings.TrimSpace(u.Message.Text); text != "" {
-				if requestID, waiting := defaultState.takeAnswer(u.Message.Chat.ID); waiting {
-					if question.Default.Answer(currentSessionID(u.Message.Chat.ID), requestID, text) {
+				if requestID, answerSession, waiting := defaultState.takeAnswerSession(u.Message.Chat.ID); waiting {
+					if answerSession == "" {
+						answerSession = currentSessionID(u.Message.Chat.ID)
+					}
+					if question.Default.Answer(answerSession, requestID, text) {
 						GetDefaultInbox().CheckAndRecord(u.UpdateID)
 						send(token, u.Message.Chat.ID, "✓ Answered: "+text)
 						continue
@@ -1399,13 +1530,16 @@ func Run() error {
 					// through to the prompt path and the run kept waiting on the
 					// question. The answer carries the caption and the saved path,
 					// so the resumed run can read the file it was asked about.
-					if requestID, waiting := defaultState.takeAnswer(u.Message.Chat.ID); waiting {
+					if requestID, answerSession, waiting := defaultState.takeAnswerSession(u.Message.Chat.ID); waiting {
+						if answerSession == "" {
+							answerSession = currentSessionID(u.Message.Chat.ID)
+						}
 						answer := strings.TrimSpace(u.Message.Caption)
 						if answer == "" {
 							answer = "The user sent a photo as the answer."
 						}
 						answer += "\n[photo attached: saved at " + path + ", read the file to see it]"
-						if question.Default.Answer(currentSessionID(u.Message.Chat.ID), requestID, answer) {
+						if question.Default.Answer(answerSession, requestID, answer) {
 							send(token, u.Message.Chat.ID, "\u2705 Answered with the photo")
 							continue
 						}
@@ -1543,6 +1677,9 @@ func Run() error {
 			case "/hub", "/menu":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				sendHub(token, u.Message.Chat.ID)
+			case "/group":
+				GetDefaultInbox().CheckAndRecord(u.UpdateID)
+				send(token, u.Message.Chat.ID, privateGroupSummary())
 			case "/purge":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handlePurge(token, u.Message.Chat.ID, startMiniApp)
@@ -1709,6 +1846,10 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 
 	// SSE-like event subscription -> maps to soraacode soraacode/events.js subscribeToEvents + event-subscription-service.js
 	// Subscribe to harness event bus for this session, with reconnect like soraacode 1s->15s backoff, 30s idle
+	// Permission and question prompts for a group run go to the owner's
+	// private chat, named with the group: the tool request can carry paths
+	// and arguments no member should see, and only the owner's tap counts.
+	promptChatID, promptPrefix := promptDestination(chatID)
 	eventDone := make(chan struct{})
 	eventReady := make(chan struct{})
 	go func() {
@@ -1750,9 +1891,9 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 						// Telegram rejects the entire message rather than the button.
 						// The prompt therefore never appeared, and the tool sat on its
 						// five minute timeout with nothing on screen to answer.
-						sendWithKeyboard(token, chatID,
-							"🔒 Permission required for `"+tool+"`\n"+summariseToolRequest(tool, e.Data["args"]),
-							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: chatID, Tool: tool}))
+						sendWithKeyboard(token, promptChatID,
+							promptPrefix+"🔒 Permission required for `"+tool+"`\n"+summariseToolRequest(tool, e.Data["args"]),
+							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, Tool: tool}))
 					case event.TypeQuestion:
 						ques, _ := e.Data["question"].(string)
 						if ques == "" {
@@ -1776,13 +1917,13 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 							}
 						}
 						freeForm, _ := e.Data["free_form"].(bool)
-						kb := questionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: chatID}, opts, freeForm)
+						kb := questionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID}, opts, freeForm)
 						if freeForm {
 							// Mark the message as one whose next plain reply is an
 							// answer, so the typed text is not mistaken for a task.
-							defaultState.expectAnswer(reqID, chatID)
+							defaultState.expectAnswerForSession(reqID, promptChatID, sessionID)
 						}
-						sendMessageWithMarkup(token, chatID, "❓ "+ques, kb)
+						sendMessageWithMarkup(token, promptChatID, promptPrefix+"❓ "+ques, kb)
 					}
 				case <-idleTimer.C:
 					consecutiveTimeouts++
@@ -1904,7 +2045,7 @@ func steerPrompt(chatID int64, prompt string) bool {
 }
 
 func getInitialOffset(token string) int {
-	resp, err := telegramClient.Get(api("getUpdates?timeout=0&offset=-1&allowed_updates=%5B%22message%22%2C%22callback_query%22%2C%22message_reaction%22%5D", token))
+	resp, err := telegramClient.Get(api("getUpdates?timeout=0&offset=-1&allowed_updates="+allowedUpdatesParam, token))
 	if err != nil {
 		return 0
 	}

@@ -25,5 +25,6 @@ func Commands() []CommandSpec {
 		{"revert", "Restore the latest snapshot"},
 		{"stop", "Stop the current run"},
 		{"restart", "Restart the bot process"},
+		{"group", "Group status and settings"},
 	}
 }

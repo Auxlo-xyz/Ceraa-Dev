@@ -125,13 +125,7 @@ func tap(t *testing.T, data string) {
 	t.Helper()
 	q := &callbackQuery{ID: "cb1", Data: data}
 	q.From.ID = 1
-	q.Message = &struct {
-		Chat struct {
-			ID int64 `json:"id"`
-		} `json:"chat"`
-		MessageID int    `json:"message_id"`
-		Text      string `json:"text"`
-	}{MessageID: 5}
+	q.Message = &tgCallbackMessage{MessageID: 5}
 	q.Message.Chat.ID = 1
 	handleCallback("test-token", q)
 }

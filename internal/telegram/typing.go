@@ -136,7 +136,11 @@ func postChatAction(token string, chatID int64, action string) error {
 	if token == "" || chatID == 0 || action == "" {
 		return nil
 	}
-	body, err := json.Marshal(map[string]any{"chat_id": chatID, "action": action})
+	payload := map[string]any{"chat_id": chatID, "action": action}
+	if threadID := groupThreadFor(chatID); threadID != 0 {
+		payload["message_thread_id"] = threadID
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
