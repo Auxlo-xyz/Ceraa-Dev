@@ -17,7 +17,7 @@ type CreateGoalTool struct{}
 
 func (t *CreateGoalTool) Name() string { return "create_goal" }
 func (t *CreateGoalTool) Description() string {
-	return "Create a persistent active goal."
+	return "Create a persistent active goal. reset wipes standing plan/invariants/decisions; todos replace previous plan."
 }
 
 // goalTodoItems, goalInvariantItems and goalDecisionItems build the plan and
@@ -30,9 +30,9 @@ func goalTodoItems() map[string]any {
 			"content":         map[string]any{"type": "string"},
 			"status":          map[string]any{"type": "string", "enum": []string{goal.TodoPending, goal.TodoInProgress, goal.TodoCompleted, goal.TodoCancelled}},
 			"priority":        map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
-			"critical_path":   map[string]any{"type": "boolean", "description": "True when the rest of the plan waits on this item."},
-			"blocked_by":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Other plan items this one waits on."},
-			"timebox_minutes": map[string]any{"type": "integer", "minimum": 0, "description": "Minutes this item should take at most."},
+			"critical_path":   map[string]any{"type": "boolean"},
+			"blocked_by":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"timebox_minutes": map[string]any{"type": "integer", "minimum": 0},
 		},
 		"required": []string{"content", "status", "priority"},
 	}
@@ -58,25 +58,19 @@ func (t *CreateGoalTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"objective": map[string]any{"type": "string", "minLength": 1, "description": "The goal, in one sentence."},
-			"reset": map[string]any{
-				"type":        "boolean",
-				"description": "Wipes the standing plan, invariants and decisions; leave unset to keep them.",
-			},
+			"objective": map[string]any{"type": "string", "minLength": 1},
+			"reset":     map[string]any{"type": "boolean"},
 			"todos": map[string]any{
-				"type":        "array",
-				"description": "The opening plan; replaces any plan the previous objective left.",
-				"items":       goalTodoItems(),
+				"type":  "array",
+				"items": goalTodoItems(),
 			},
 			"invariants": map[string]any{
-				"type":        "array",
-				"description": "Non-negotiable constraints this goal holds to.",
-				"items":       goalInvariantItems(),
+				"type":  "array",
+				"items": goalInvariantItems(),
 			},
 			"decisions": map[string]any{
-				"type":        "array",
-				"description": "Settled architecture choices with the alternative they beat.",
-				"items":       goalDecisionItems(),
+				"type":  "array",
+				"items": goalDecisionItems(),
 			},
 		},
 		"required": []string{"objective"},
@@ -120,37 +114,34 @@ type UpdateGoalTool struct{}
 
 func (t *UpdateGoalTool) Name() string { return "update_goal" }
 func (t *UpdateGoalTool) Description() string {
-	return "Update the goal with one action. " +
-		"status: change state (completed folds open todos; the gate may run first; paused or blocked need only status and reason). " +
-		"plan: replace the todo plan. architecture: replace the invariants and decisions compaction must carry forward. budget: set deadline, target_end_at or run_budget_duration. " +
-		"Lists replace, never merge; get_goal reads back. " +
-		`Example: {"action":"status","status":"paused","reason":"waiting"} then {"action":"plan","todos":[...]}.`
+	return "Update goal, one action per call. status: completed folds open todos, gate may run first; paused/blocked need status+reason only. " +
+		"plan/architecture/budget replace their fields, never merge. get_goal reads back."
 }
 func (t *UpdateGoalTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"status", "plan", "architecture", "budget"}, "description": "status | plan | architecture | budget."},
-			"status": map[string]any{"type": "string", "enum": []string{"active", "paused", "completed", "blocked"}, "description": "status: the new state."},
-			"reason": map[string]any{"type": "string", "description": "any action: why."},
+			"action": map[string]any{"type": "string", "enum": []string{"status", "plan", "architecture", "budget"}},
+			"status": map[string]any{"type": "string", "enum": []string{"active", "paused", "completed", "blocked"}},
+			"reason": map[string]any{"type": "string"},
 			"todos": map[string]any{
 				"type":        "array",
-				"description": "plan: replaces the plan.",
+				"description": "plan action.",
 				"items":       goalTodoItems(),
 			},
 			"invariants": map[string]any{
 				"type":        "array",
-				"description": "architecture: replaces the locked invariants.",
+				"description": "architecture action.",
 				"items":       goalInvariantItems(),
 			},
 			"decisions": map[string]any{
 				"type":        "array",
-				"description": "architecture: replaces the locked decisions.",
+				"description": "architecture action.",
 				"items":       goalDecisionItems(),
 			},
-			"deadline":            map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 date the goal must land by."},
-			"target_end_at":       map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 time the run should stop."},
-			"run_budget_duration": map[string]any{"type": "string", "description": "budget: wall-clock budget, like 15m."},
+			"deadline":            map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 deadline."},
+			"target_end_at":       map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 stop time."},
+			"run_budget_duration": map[string]any{"type": "string", "description": "budget: duration, e.g. 15m."},
 		},
 	}
 }

@@ -16,22 +16,21 @@ type RecallMemoryTool struct{}
 func (t *RecallMemoryTool) Name() string { return "recall" }
 
 func (t *RecallMemoryTool) Description() string {
-	return "Read stored history. action=search: find by regex, also searches saved claims. action=open: read one entry whole, or one claim by claim id. action=list: one session's memories. A bare call opens the related-memory match. " +
-		`Example: {"action":"search","regex":"parser"} then {"action":"open","entry":3}.`
+	return "Read stored history/claims. search by regex; open entry whole or claim by id; list one session. Bare call opens related-memory match."
 }
 func (t *RecallMemoryTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action":     map[string]any{"type": "string", "enum": []string{"search", "open", "list"}, "description": "search | open | list; omit to open the related-memory match."},
-			"regex":      map[string]any{"type": "string", "description": "search: case-insensitive pattern."},
-			"entry":      map[string]any{"type": "integer", "minimum": 0, "description": "open: entry number; search results name it."},
-			"session":    map[string]any{"type": "string", "description": "list: session id or \"all\". search or open: scope to it."},
-			"skip":       map[string]any{"type": "integer", "minimum": 0, "description": "search: skip N hits to page."},
-			"before_seq": map[string]any{"type": "integer", "minimum": 0, "description": "search: only entries with a lower seq."},
-			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "search: only entries with a higher seq."},
-			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}, "description": "search: only this speaker."},
-			"claim":      map[string]any{"type": "string", "description": "open: claim id (clm_...) from the related-memory block."},
+			"action":     map[string]any{"type": "string", "enum": []string{"search", "open", "list"}},
+			"regex":      map[string]any{"type": "string", "description": "search: case-insensitive."},
+			"entry":      map[string]any{"type": "integer", "minimum": 0, "description": "open: number from search."},
+			"session":    map[string]any{"type": "string", "description": "list: id or all; else scope."},
+			"skip":       map[string]any{"type": "integer", "minimum": 0, "description": "search: page offset."},
+			"before_seq": map[string]any{"type": "integer", "minimum": 0, "description": "search: seq below."},
+			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "search: seq above."},
+			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}},
+			"claim":      map[string]any{"type": "string", "description": "open: clm_ id."},
 		},
 	}
 }

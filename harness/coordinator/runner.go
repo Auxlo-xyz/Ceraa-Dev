@@ -2796,19 +2796,19 @@ const (
 
 var runBatchDefinition = llm.ToolDef{
 	Name:        runBatchToolName,
-	Description: "Run several tool calls in one turn. Each call goes through the same validation and permissions as a direct call, and the results come back together, in the order given.",
+	Description: "Run several tool calls in one turn, same validation/permissions as direct calls; results return together, in order.",
 	Parameters: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"calls": map[string]any{
 				"type":        "array",
 				"maxItems":    maxBatchCalls,
-				"description": "Calls to run, in order.",
+				"description": "In order.",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"tool":      map[string]any{"type": "string", "description": "Canonical tool name."},
-						"arguments": map[string]any{"type": "object", "description": "Arguments for that tool."},
+						"tool":      map[string]any{"type": "string"},
+						"arguments": map[string]any{"type": "object"},
 					},
 					"required": []string{"tool", "arguments"},
 				},
