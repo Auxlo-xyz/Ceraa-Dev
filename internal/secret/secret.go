@@ -769,6 +769,50 @@ func List() []string {
 	return names
 }
 
+// RenameUser moves a user secret to a new name without decrypting it: the
+// encrypted entry is written under the new name first, then the old name is
+// removed, so a failure mid-move leaves the secret reachable under at least
+// one name. Reserved names are refused on both sides, and an existing target
+// is never overwritten.
+func RenameUser(oldName, newName string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if defaultStore == nil {
+		return fmt.Errorf("secret store not initialized")
+	}
+	if isInternalLocked(oldName) || isInternalLocked(newName) {
+		return fmt.Errorf("secret name is reserved by Ceraa")
+	}
+	entry, ok := defaultStore.entries[oldName]
+	if !ok {
+		return fmt.Errorf("secret %q not found", oldName)
+	}
+	if _, exists := defaultStore.entries[newName]; exists {
+		return fmt.Errorf("secret %q already exists", newName)
+	}
+	if err := defaultStore.persist(newName, entry); err != nil {
+		return err
+	}
+	var err error
+	if defaultStore.remote != nil {
+		_, err = defaultStore.remote.call("secret-delete", oldName, nil)
+	} else {
+		err = defaultStore.db.Delete(sessiondb.SecKey(oldName))
+	}
+	if err != nil {
+		// Roll the new name back so the store is not left with two copies.
+		if defaultStore.remote != nil {
+			_, _ = defaultStore.remote.call("secret-delete", newName, nil)
+		} else {
+			_ = defaultStore.db.Delete(sessiondb.SecKey(newName))
+		}
+		return fmt.Errorf("secret store rename: %w", err)
+	}
+	delete(defaultStore.entries, oldName)
+	defaultStore.entries[newName] = entry
+	return nil
+}
+
 // Delete removes a secret.
 func Delete(name string) error {
 	mu.Lock()

@@ -505,6 +505,78 @@
       max-width: 100%;
       transition: border-color 0.15s ease, background 0.15s ease;
     }
+
+
+    /* Secret edit bottom sheet: drag handle, centered key icon, bold title,
+       muted subtitle, generous whitespace, one large pill Save, plain
+       Cancel. Fredoka throughout. */
+    .secret-sheet-backdrop {
+      align-items: flex-end; padding: 0;
+      animation: sheet-fade-in 0.24s ease-out;
+    }
+    .secret-sheet-backdrop.is-closing { animation: sheet-fade-out 0.24s ease-in forwards; }
+    @keyframes sheet-fade-in { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes sheet-fade-out { from { opacity: 1; } to { opacity: 0; } }
+    .secret-edit {
+      font-family: var(--sf); width: 100%; max-width: 560px;
+      border-radius: 28px 28px 0 0; border: none;
+      padding: 12px 24px calc(20px + env(safe-area-inset-bottom, 0px));
+      animation: sheet-up 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .secret-edit.is-closing { animation: sheet-down 0.24s cubic-bezier(0.55, 0, 0.85, 0.36) forwards; }
+    @keyframes sheet-up {
+      from { transform: translateY(100%); }
+      to { transform: translateY(0); }
+    }
+    @keyframes sheet-down {
+      from { transform: translateY(0); }
+      to { transform: translateY(100%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .secret-edit, .secret-edit.is-closing,
+      .secret-sheet-backdrop, .secret-sheet-backdrop.is-closing { animation: none; }
+    }
+    .sheet-handle {
+      width: 44px; height: 5px; border-radius: 999px;
+      background: var(--rule); margin: 2px auto 20px;
+    }
+    .sheet-icon {
+      width: 56px; height: 56px; border-radius: 50%;
+      background: rgba(42, 166, 242, 0.12); color: var(--accent);
+      display: flex; align-items: center; justify-content: center;
+      margin: 0 auto 14px;
+    }
+    .sheet-title {
+      font-family: var(--sf); font-size: 22px; font-weight: 600;
+      letter-spacing: -0.015em; color: var(--ink); text-align: center;
+    }
+    .sheet-subtitle {
+      font-family: var(--sf); font-size: 14px; font-weight: 400;
+      color: var(--ink-3); text-align: center; margin-top: 4px;
+    }
+    .secret-edit-field { display: flex; flex-direction: column; gap: 6px; }
+    .secret-edit-label {
+      font-family: var(--sf); font-size: 13px; font-weight: 600; color: var(--ink-2);
+    }
+    .secret-edit .input-clean {
+      font-family: var(--sf); font-size: 15px; font-weight: 500;
+      padding: 13px 15px; border-radius: 14px; width: 100%;
+    }
+    .secret-edit-hint {
+      font-family: var(--sf); font-size: 13px; font-weight: 400; color: var(--ink-3);
+      text-align: center;
+    }
+    .sheet-save {
+      font-family: var(--sf); font-size: 16px; font-weight: 600;
+      width: 100%; padding: 15px; border-radius: 999px;
+      background: var(--ink); color: var(--ground); cursor: pointer;
+    }
+    .sheet-cancel {
+      font-family: var(--sf); font-size: 15px; font-weight: 500;
+      width: 100%; padding: 12px; color: var(--ink-2); cursor: pointer;
+      background: none; border: none;
+    }
+
     .input-clean:focus {
       border-color: var(--accent);
       background: var(--ground);
@@ -2608,6 +2680,20 @@
     // the server re-checks everything on write.
     const RESERVED_SECRET_PREFIXES = ["ceraa_", "provider_api_key_", "codex_", "hermes_", "xai_", "cline_", "minimax_"];
 
+    // Typed secret names normalize live to SCREAMING_SNAKE_CASE, so nobody
+    // has to type underscores on a phone keyboard: spaces, hyphens, and any
+    // other separator run become one underscore, lowercase becomes uppercase,
+    // and leading separators or digits are dropped so the name starts with
+    // a letter, the shape the server accepts.
+    function normalizeSecretName(raw) {
+      // A trailing underscore survives while typing (it is the space just
+      // typed, waiting for the next word); save paths trim it.
+      return String(raw || "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, "_")
+        .replace(/^[^A-Z]+/, "");
+    }
+
     function isInternalSecretName(name, prefixes) {
       const list = (prefixes && prefixes.length ? prefixes : RESERVED_SECRET_PREFIXES);
       const trimmed = name.trim();
@@ -3130,11 +3216,16 @@
       const [secretNameInput, setSecretNameInput] = useState("");
       const [secretError, setSecretError] = useState(null);
       const [confirmDeleteSecret, setConfirmDeleteSecret] = useState(null);
+      const [editingSecret, setEditingSecret] = useState(null);
+      const [editingSecretClosing, setEditingSecretClosing] = useState(false);
+      const [editSecretName, setEditSecretName] = useState("");
+      const [editSecretError, setEditSecretError] = useState(null);
       const secretValueRef = useRef(null);
+      const editSecretValueRef = useRef(null);
 
       const handleSaveSecret = async (e) => {
         e.preventDefault();
-        const cleanName = secretNameInput.trim().toUpperCase();
+        const cleanName = normalizeSecretName(secretNameInput).replace(/_+$/, "");
         const validationError = isInternalSecretName(cleanName, meta && meta.reserved_prefixes);
         if (validationError) {
           if (secretValueRef.current) secretValueRef.current.value = "";
@@ -3160,6 +3251,61 @@
         setSecretNameInput("");
         setSecretError(null);
         setAddingSecret(false);
+      };
+
+      const openEditSecret = (sec) => {
+        setEditingSecretClosing(false);
+        setEditingSecret(sec);
+        setEditSecretName(sec.name);
+        setEditSecretError(null);
+        setConfirmDeleteSecret(null);
+      };
+
+      // Close plays the slide-down first, then unmounts. Duration matches
+      // the sheet-down animation; reduced motion unmounts at once.
+      const closeEditSecret = () => {
+        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          setEditingSecret(null);
+          return;
+        }
+        setEditingSecretClosing(true);
+        setTimeout(() => {
+          setEditingSecret(null);
+          setEditingSecretClosing(false);
+        }, 240);
+      };
+
+      // Edit replaces the value, renames, or both, in one PATCH. The current
+      // value is never shown: a blank value field keeps it, so a pure rename
+      // never needs the secret retyped.
+      const handleEditSecret = async (e) => {
+        e.preventDefault();
+        if (!editingSecret) return;
+        const cleanName = normalizeSecretName(editSecretName).replace(/_+$/, "");
+        const validationError = isInternalSecretName(cleanName, meta && meta.reserved_prefixes);
+        const rawVal = editSecretValueRef.current ? editSecretValueRef.current.value : "";
+        if (editSecretValueRef.current) editSecretValueRef.current.value = "";
+        if (validationError) {
+          setEditSecretError(validationError);
+          return;
+        }
+        const renamed = cleanName !== editingSecret.name;
+        if (!renamed && rawVal.length === 0) {
+          setEditSecretError("Change the name or enter a new value.");
+          return;
+        }
+        const body = {};
+        if (renamed) body.name = cleanName;
+        if (rawVal.length > 0) body.value = rawVal;
+        try {
+          await Api.call("/api/secrets/" + encodeURIComponent(editingSecret.name), "PATCH", body);
+        } catch (err) {
+          setEditSecretError("Save failed: " + (err.message || err));
+          return;
+        }
+        closeEditSecret();
+        setSecretError(null);
+        await refreshSecrets();
       };
 
       const deleteSecret = async (name) => {
@@ -6438,9 +6584,9 @@ contextLimit: p.context_limit || 0,
                     <input
                       type="text"
                       className="input-clean"
-                      placeholder="NAME (e.g. STRIPE_KEY)"
+                      placeholder="Name (e.g. stripe key)"
                       value={secretNameInput}
-                      onChange={(e) => setSecretNameInput(e.target.value)}
+                      onChange={(e) => setSecretNameInput(normalizeSecretName(e.target.value))}
                       autoComplete="off"
                       spellCheck="false"
                       style={{ flex: "1 1 130px" }}
@@ -6456,6 +6602,12 @@ contextLimit: p.context_limit || 0,
                       style={{ flex: "1 1 160px" }}
                     />
                     <button type="submit" className="btn-solid">Seal</button>
+                    {secretNameInput.replace(/_+$/, "") && (
+                      <div className="t-body" style={{ flex: "1 1 100%" }}>
+                        Saved as <span className="t-mono" style={{ color: "var(--ink)" }}>{secretNameInput.replace(/_+$/, "")}</span>
+                        {" "}· spaces become underscores for you
+                      </div>
+                    )}
                   </form>
                 )}
 
@@ -6503,13 +6655,26 @@ contextLimit: p.context_limit || 0,
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            className="mini-btn danger"
-                            onClick={() => setConfirmDeleteSecret(sec.name)}
-                          >
-                            Delete
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              title="Edit"
+                              aria-label={"Edit " + sec.name}
+                              onClick={() => openEditSecret(sec)}
+                              style={{ background: "none", border: 0, padding: 4, cursor: "pointer", display: "inline-flex", color: "var(--ink-2)" }}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z" /></svg>
+                            </button>
+                            <button
+                              type="button"
+                              title="Delete"
+                              aria-label={"Delete " + sec.name}
+                              onClick={() => setConfirmDeleteSecret(sec.name)}
+                              style={{ background: "none", border: 0, padding: 4, cursor: "pointer", display: "inline-flex", color: "var(--fault)" }}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14" /></svg>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -6517,6 +6682,60 @@ contextLimit: p.context_limit || 0,
                   <Pager pager={secretsPager} />
                   </div>
                 </div>
+
+                {editingSecret && (
+                  <div className={"pick-backdrop secret-sheet-backdrop" + (editingSecretClosing ? " is-closing" : "")} onClick={closeEditSecret} role="presentation">
+                    <form
+                      className={"pick secret-edit" + (editingSecretClosing ? " is-closing" : "")}
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label={"Edit secret " + editingSecret.name}
+                      onClick={(e) => e.stopPropagation()}
+                      onSubmit={handleEditSecret}
+                      autoComplete="off"
+                    >
+                      <div className="sheet-handle" />
+                      <div className="sheet-icon">
+                        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="15" r="4.5" /><path d="M11.2 11.8 20 3" /><path d="M16 7l3 3" /></svg>
+                      </div>
+                      <div className="sheet-title">Edit secret</div>
+                      <div className="sheet-subtitle">{editingSecret.name} · {editingSecret.length} chars · value never shown</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 24 }}>
+                        <label className="secret-edit-field">
+                          <span className="secret-edit-label">Name</span>
+                          <input
+                            type="text"
+                            className="input-clean"
+                            placeholder="stripe key"
+                            value={editSecretName}
+                            onChange={(e) => setEditSecretName(normalizeSecretName(e.target.value))}
+                            autoComplete="off"
+                            spellCheck="false"
+                            autoFocus
+                          />
+                        </label>
+                        <label className="secret-edit-field">
+                          <span className="secret-edit-label">New value</span>
+                          <input
+                            type="password"
+                            ref={editSecretValueRef}
+                            className="input-clean"
+                            placeholder="Leave blank to keep current"
+                            autoComplete="new-password"
+                            data-lpignore="true"
+                          />
+                        </label>
+                        {editSecretError && (
+                          <div className="secret-edit-hint" style={{ color: "var(--fault)", fontWeight: 600 }}>{editSecretError}</div>
+                        )}
+                        <div>
+                          <button type="submit" className="sheet-save">Save</button>
+                          <button type="button" className="sheet-cancel" onClick={closeEditSecret}>Cancel</button>
+                        </div>
+                      </div>
+                    </form>
+                  </div>
+                )}
               </section>
             </main>
           )}
