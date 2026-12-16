@@ -1,0 +1,16 @@
+Ceraa
+
+Required Notice: Copyright emperormk01 (https://gitlab.com/emperormk01/ceraa)
+
+Binary releases are published at https://gitlab.com/auxloxyz/ceraa; the source
+repository above is private and stays that way.
+
+Ceraa is licensed under the PolyForm Noncommercial License 1.0.0:
+https://polyformproject.org/licenses/noncommercial/1.0.0
+
+The license permits noncommercial use, including personal use, research, testing,
+hobby projects, and use by qualifying noncommercial organizations. Commercial use
+is not permitted under this license. See LICENSE for the complete terms.
+
+Third-party components used by this project remain under their own licenses; see
+go.mod for the dependency list and each dependency's own repository for its terms.
