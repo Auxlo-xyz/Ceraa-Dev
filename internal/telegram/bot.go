@@ -1135,6 +1135,9 @@ func Run() error {
 		if err := ensureBotName(token); err != nil {
 			logger.Warn("Telegram bot name not updated: " + err.Error())
 		}
+		if err := ensureBotGroupSettings(token); err != nil {
+			logger.Warn("Telegram group settings not updated: " + err.Error())
+		}
 	}()
 	schedulerStore, schedulerErr := scheduler.New(cfg.SchedulerFile)
 	if schedulerErr != nil {
