@@ -186,6 +186,12 @@ func installVerifiedMode(partial, dest string, mode os.FileMode) error {
 // an entry named ../../bin/sh has nowhere to go. The extracted size is
 // capped and exceeding the cap is an error, not a truncation.
 func extractOneBinary(archivePath, entryBase, dest string, maxBytes int64) error {
+	return extractOneFileMode(archivePath, entryBase, dest, maxBytes, 0o755)
+}
+
+// extractOneFileMode is extractOneBinary for a file whose final mode is
+// not executable, a shared library at 0644 say.
+func extractOneFileMode(archivePath, entryBase, dest string, maxBytes int64, mode os.FileMode) error {
 	archive, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -231,9 +237,9 @@ func extractOneBinary(archivePath, entryBase, dest string, maxBytes int64) error
 			_ = os.Remove(partial)
 			return err
 		}
-		return installVerified(partial, dest)
+		return installVerifiedMode(partial, dest, mode)
 	}
-	return fmt.Errorf("no %s binary inside the archive", entryBase)
+	return fmt.Errorf("no %s file inside the archive", entryBase)
 }
 
 // fileMatchesPinned reports whether the file at path is exactly the pinned
