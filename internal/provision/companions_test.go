@@ -268,3 +268,156 @@ func TestLiveProvisionOcellus(t *testing.T) {
 	}
 	t.Log("ocellus: " + note)
 }
+
+// A companion download lands at its intended mode, set explicitly after
+// verification, and a pre-planted symlink at the old predictable partial
+// path is neither followed nor replaced: the temporary file is
+// unpredictable, so there is no fixed name to plant.
+func TestDownloadCompanionInstallsAtTheIntendedMode(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "ocellus")
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("do not touch"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, target+".download"); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("companion bytes")
+	sum := sha256.Sum256(body)
+	if err := downloadCompanion(serveBytes(t, body), target, hex.EncodeToString(sum[:]), 0, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Errorf("mode = %v, want 0755 set explicitly, whatever the umask", info.Mode().Perm())
+	}
+	got, err := os.ReadFile(victim)
+	if err != nil || string(got) != "do not touch" {
+		t.Errorf("the planted symlink was followed: victim = %q, %v", got, err)
+	}
+	if entries := dirEntries(t, dir); len(entries) != 3 {
+		t.Errorf("entries = %v, want the target, the victim and the untouched symlink", entries)
+	}
+}
+
+// A digest mismatch, a truncated body and an oversized body are all
+// refused with nothing left behind: no target, no partial.
+func TestDownloadCompanionRefusalsLeaveNothingBehind(t *testing.T) {
+	body := []byte("exactly these companion bytes")
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	cases := map[string]struct {
+		served   []byte
+		wantSize int64
+		want     string
+	}{
+		"digest mismatch": {[]byte("exactly these companion bytex"), 0, "digest mismatch"},
+		"truncated":       {body[:len(body)-1], int64(len(body)), "want"},
+		"oversized":       {append(append([]byte{}, body...), '!'), int64(len(body)), "cap"},
+	}
+	for name, tc := range cases {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "ocellus")
+		err := downloadCompanion(serveBytes(t, tc.served), target, digest, tc.wantSize, 0o755)
+		if err == nil {
+			t.Errorf("%s: installed anyway", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, tc.want)
+		}
+		if entries := dirEntries(t, dir); len(entries) != 0 {
+			t.Errorf("%s: left behind %v", name, entries)
+		}
+	}
+}
+
+// The companions fetches refuse a redirect down to plain http, the
+// asset download and the checksum list alike: the digest is only as
+// trustworthy as the fetch that carried it.
+func TestCompanionFetchesRefuseRedirectDowngrade(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "http://"+r.Host+"/final", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("downgraded"))
+	}))
+	t.Cleanup(server.Close)
+
+	dir := t.TempDir()
+	body := []byte("downgraded")
+	sum := sha256.Sum256(body)
+	err := downloadCompanion(server.URL+"/start", filepath.Join(dir, "ocellus"),
+		hex.EncodeToString(sum[:]), 0, 0o755)
+	if err == nil || !strings.Contains(err.Error(), "non-https") {
+		t.Errorf("downloadCompanion err = %v, want the downgrade named", err)
+	}
+	if entries := dirEntries(t, dir); len(entries) != 0 {
+		t.Errorf("left behind %v", entries)
+	}
+	if _, err := remoteDigest(server.URL+"/start", "ocellus"); err == nil ||
+		!strings.Contains(err.Error(), "non-https") {
+		t.Errorf("remoteDigest err = %v, want the downgrade named", err)
+	}
+}
+
+// The checksum list is read whole or refused whole: an oversized body
+// is an error, never a silently truncated prefix that might still
+// parse, and a listed digest that is not a sha256 is refused by name.
+func TestRemoteDigestRefusesOversizedAndMalformedLists(t *testing.T) {
+	big := serveBytes(t, []byte(strings.Repeat("x", (1<<20)+1)))
+	if _, err := remoteDigest(big, "ocellus"); err == nil ||
+		!strings.Contains(err.Error(), "cap") {
+		t.Errorf("oversized list err = %v, want the cap named", err)
+	}
+	malformed := serveBytes(t, []byte("not-a-digest  ./ocellus\n"))
+	if _, err := remoteDigest(malformed, "ocellus"); err == nil ||
+		!strings.Contains(err.Error(), "not a sha256") {
+		t.Errorf("malformed list err = %v, want the digest refused", err)
+	}
+	body := []byte("companion bytes")
+	sum := sha256.Sum256(body)
+	good := serveBytes(t, []byte(hex.EncodeToString(sum[:])+"  ./ocellus\n"))
+	digest, err := remoteDigest(good, "ocellus")
+	if err != nil || digest != hex.EncodeToString(sum[:]) {
+		t.Errorf("remoteDigest = %q, %v, want the listed digest", digest, err)
+	}
+}
+
+// The library fallback has no digest to pin, so its discipline is the
+// transport and file handling plus the ELF check: a real ELF object
+// lands at an explicit 0644, and a non-ELF body leaves nothing behind.
+func TestDownloadLibraryFallbackDiscipline(t *testing.T) {
+	lib := append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 2048)...)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "libfaze_cdylib.so")
+	if err := downloadLibraryFallback(serveBytes(t, lib), target); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, want 0644 set explicitly, whatever the umask", info.Mode().Perm())
+	}
+	if entries := dirEntries(t, dir); len(entries) != 1 {
+		t.Errorf("entries = %v, want only the installed library", entries)
+	}
+
+	dir = t.TempDir()
+	target = filepath.Join(dir, "libfaze_cdylib.so")
+	page := append([]byte("<html>error page, padded out to a plausible size"), make([]byte, 2048)...)
+	if err := downloadLibraryFallback(serveBytes(t, page), target); err == nil ||
+		!strings.Contains(err.Error(), "not an ELF") {
+		t.Errorf("non-ELF fallback err = %v, want the ELF check named", err)
+	}
+	if entries := dirEntries(t, dir); len(entries) != 0 {
+		t.Errorf("left behind %v", entries)
+	}
+}
