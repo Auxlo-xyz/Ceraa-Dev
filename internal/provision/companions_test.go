@@ -1,252 +1,289 @@
 package provision
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-// The library digest check is the whole functional test a .so gets: it cannot
-// be asked its version the way a CLI can, so the pinned digest has to catch a
-// truncated download and a corrupted one.
-func TestTheLibraryDigestCheckAcceptsOnlyThePinnedCopy(t *testing.T) {
-	dir := t.TempDir()
-	body := []byte("library bytes")
-	sum := sha256.Sum256(body)
-	c := companion{name: "faze-cdylib", wantSHA256: hex.EncodeToString(sum[:]), wantSize: int64(len(body))}
+// fakeGitHub serves the three routes resolution uses: the latest
+// redirect, SHA256SUMS and the asset itself, for one repo and version.
+func fakeGitHub(t *testing.T, repo, version string, assets map[string][]byte) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/"+repo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/"+repo+"/releases/tag/v"+version, http.StatusFound)
+	})
+	for name, body := range assets {
+		body := body
+		mux.HandleFunc("/"+repo+"/releases/download/v"+version+"/"+name,
+			func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) })
+	}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	old := githubBaseURL
+	githubBaseURL = srv.URL
+	t.Cleanup(func() { githubBaseURL = old })
+	return srv
+}
 
-	path := filepath.Join(dir, "libfaze_cdylib.so")
-	if err := os.WriteFile(path, body, 0o644); err != nil {
+func sumsFor(name string, body []byte) []byte {
+	sum := sha256.Sum256(body)
+	return []byte(hex.EncodeToString(sum[:]) + "  " + name + "\n")
+}
+
+func tarGz(t *testing.T, entry string, body []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: entry, Mode: 0o644, Size: int64(len(body))}); err != nil {
 		t.Fatal(err)
 	}
-	if !fileDigestMatches(path, c) {
-		t.Error("a matching copy did not verify")
-	}
-	if fileDigestMatches(filepath.Join(dir, "absent.so"), c) {
-		t.Error("a missing file verified")
-	}
-	bad := append([]byte(nil), body...)
-	bad[0] ^= 0xff
-	corrupt := filepath.Join(dir, "corrupt.so")
-	if err := os.WriteFile(corrupt, bad, 0o644); err != nil {
+	if _, err := tw.Write(body); err != nil {
 		t.Fatal(err)
 	}
-	if fileDigestMatches(corrupt, c) {
-		t.Error("a corrupted copy verified")
-	}
-	short := filepath.Join(dir, "short.so")
-	if err := os.WriteFile(short, body[:len(body)-1], 0o644); err != nil {
+	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if fileDigestMatches(short, c) {
-		t.Error("a truncated copy verified")
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func elfLib() []byte {
+	return append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 2048)...)
+}
+
+func libraryCompanion() companion {
+	return companion{
+		name: "test-faze", file: "libfaze_cdylib.so", library: true,
+		repo: "EmperorMK/Faze", floorVersion: "0.3.0", ceilingVersion: "1.0.0",
 	}
 }
 
-// The pinned library entry has to carry its own on-disk name, a real digest
-// and a size, and name the file it fetches.
-func TestTheLibraryEntryIsPinnedConsistently(t *testing.T) {
+func useSelfDir(t *testing.T) string {
+	t.Helper()
+	oldSelf := selfDir
+	dir := t.TempDir()
+	selfDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { selfDir = oldSelf })
+	t.Setenv("CERAA_HOME", t.TempDir())
+	return dir
+}
+
+func freshState(t *testing.T, name string) {
+	t.Helper()
+	companionStates[name] = &companionState{}
+	t.Cleanup(func() { delete(companionStates, name) })
+}
+
+// The latest redirect names the version, with no API call involved.
+func TestResolveLatestVersionParsesTheRedirect(t *testing.T) {
+	fakeGitHub(t, "EmperorMK/ocellus", "0.3.0", nil)
+	version, err := resolveLatestVersion("EmperorMK/ocellus")
+	if err != nil || version != "0.3.0" {
+		t.Fatalf("version = %q, err = %v", version, err)
+	}
+	if _, err := resolveLatestVersion("EmperorMK/anomis"); err == nil {
+		t.Error("a repo with no release resolved anyway")
+	}
+}
+
+// Version ordering and the compatible range gate.
+func TestVersionCompareAndRange(t *testing.T) {
+	if !versionNewer("0.4.0", "0.3.9") || versionNewer("0.3.0", "0.3.0") || versionNewer("0.2.0", "0.3.0") {
+		t.Error("versionNewer ordering is wrong")
+	}
+	if !versionInRange("0.4.0", "0.3.0", "1.0.0") {
+		t.Error("0.4.0 should be in range")
+	}
+	if versionInRange("0.2.9", "0.3.0", "1.0.0") {
+		t.Error("below the floor was accepted")
+	}
+	if versionInRange("1.0.0", "0.3.0", "1.0.0") {
+		t.Error("at the ceiling was accepted")
+	}
+	if _, ok := parseVersion("0.4.0-rc1"); ok {
+		t.Error("a prerelease tag parsed as a version")
+	}
+}
+
+// A fresh box heals the library from the latest Faze release tarball,
+// verified against its SHA256SUMS, mode 0644, beside the binary.
+func TestEnsureLibraryInstallsLatestRelease(t *testing.T) {
+	dir := useSelfDir(t)
+	lib := elfLib()
+	asset := "faze-cdylib-0.4.0-linux-amd64.tar.gz"
+	archive := tarGz(t, "libfaze_cdylib.so", lib)
+	fakeGitHub(t, "EmperorMK/Faze", "0.4.0", map[string][]byte{
+		asset: archive, "SHA256SUMS": sumsFor(asset, archive),
+	})
+	freshState(t, "test-faze")
+	ok, note := ensureLibrary(libraryCompanion())
+	if !ok {
+		t.Fatalf("ensureLibrary: %v", note)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "libfaze_cdylib.so"))
+	if err != nil || !bytes.Equal(got, lib) {
+		t.Fatalf("installed library is wrong: %v", err)
+	}
+	info, _ := os.Stat(filepath.Join(dir, "libfaze_cdylib.so"))
+	if info.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, want 0644", info.Mode().Perm())
+	}
+	if cachedVersion("test-faze") != "0.4.0" {
+		t.Errorf("cache version = %q, want 0.4.0", cachedVersion("test-faze"))
+	}
+}
+
+// Missing release assets (the state while assets are being attached)
+// keep an existing library and say so; nothing is replaced.
+func TestEnsureLibraryKeepsExistingWhenAssetsMissing(t *testing.T) {
+	dir := useSelfDir(t)
+	lib := elfLib()
+	if err := os.WriteFile(filepath.Join(dir, "libfaze_cdylib.so"), lib, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recordInstalled("test-faze", "0.3.0")
+	// Backdate the check so resolution runs again.
+	cache := loadCompanionCache()
+	entry := cache["test-faze"]
+	entry.CheckedAt = time.Now().Add(-48 * time.Hour)
+	cache["test-faze"] = entry
+	saveCompanionCache(cache)
+	fakeGitHub(t, "EmperorMK/Faze", "0.4.0", nil) // release exists, no assets
+	freshState(t, "test-faze")
+	ok, note := ensureLibrary(libraryCompanion())
+	if !ok || !strings.Contains(note, "keeping the installed") {
+		t.Fatalf("ok=%v note=%q, want kept-with-note", ok, note)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "libfaze_cdylib.so"))
+	if !bytes.Equal(got, lib) {
+		t.Error("the existing library was replaced")
+	}
+}
+
+// A digest mismatch refuses the download and keeps the existing library.
+func TestEnsureLibraryRefusesDigestMismatch(t *testing.T) {
+	dir := useSelfDir(t)
+	lib := elfLib()
+	if err := os.WriteFile(filepath.Join(dir, "libfaze_cdylib.so"), lib, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recordInstalled("test-faze", "0.3.0")
+	cache := loadCompanionCache()
+	entry := cache["test-faze"]
+	entry.CheckedAt = time.Now().Add(-48 * time.Hour)
+	cache["test-faze"] = entry
+	saveCompanionCache(cache)
+	asset := "faze-cdylib-0.4.0-linux-amd64.tar.gz"
+	archive := tarGz(t, "libfaze_cdylib.so", elfLib())
+	fakeGitHub(t, "EmperorMK/Faze", "0.4.0", map[string][]byte{
+		asset: archive, "SHA256SUMS": sumsFor(asset, []byte("different bytes")),
+	})
+	freshState(t, "test-faze")
+	ok, note := ensureLibrary(libraryCompanion())
+	if !ok || !strings.Contains(note, "digest mismatch") {
+		t.Fatalf("ok=%v note=%q, want digest mismatch named", ok, note)
+	}
+}
+
+// Never downgrade: a newer installed library survives an older latest,
+// and an out-of-range latest is refused the same way.
+func TestEnsureLibraryNeverDowngradesOrLeavesTheRange(t *testing.T) {
+	for _, latest := range []string{"0.3.0", "1.0.0", "0.2.0"} {
+		dir := useSelfDir(t)
+		lib := elfLib()
+		if err := os.WriteFile(filepath.Join(dir, "libfaze_cdylib.so"), lib, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		recordInstalled("test-faze", "0.4.0")
+		cache := loadCompanionCache()
+		entry := cache["test-faze"]
+		entry.CheckedAt = time.Now().Add(-48 * time.Hour)
+		cache["test-faze"] = entry
+		saveCompanionCache(cache)
+		asset := fmt.Sprintf("faze-cdylib-%s-linux-amd64.tar.gz", latest)
+		archive := tarGz(t, "libfaze_cdylib.so", []byte{0x7f, 'E', 'L', 'F', 9})
+		fakeGitHub(t, "EmperorMK/Faze", latest, map[string][]byte{
+			asset: archive, "SHA256SUMS": sumsFor(asset, archive),
+		})
+		freshState(t, "test-faze")
+		ok, _ := ensureLibrary(libraryCompanion())
+		if !ok {
+			t.Fatalf("latest %s: ensureLibrary failed", latest)
+		}
+		got, _ := os.ReadFile(filepath.Join(dir, "libfaze_cdylib.so"))
+		if !bytes.Equal(got, lib) {
+			t.Errorf("latest %s replaced the installed library", latest)
+		}
+	}
+}
+
+// No library and no release assets: the pinned bootstrap copy heals a
+// fresh install, verified against its compiled-in digest.
+func TestEnsureLibraryBootstrapFallback(t *testing.T) {
+	dir := useSelfDir(t)
+	lib := elfLib()
+	sum := sha256.Sum256(lib)
+	fakeGitHub(t, "EmperorMK/Faze", "0.4.0", nil)
+	c := libraryCompanion()
+	c.bootstrapURL = serveBytes(t, lib)
+	c.bootstrapSHA256 = hex.EncodeToString(sum[:])
+	c.bootstrapSize = int64(len(lib))
+	freshState(t, "test-faze")
+	ok, note := ensureLibrary(c)
+	if !ok || !strings.Contains(note, "bootstrap") {
+		t.Fatalf("ok=%v note=%q, want bootstrap heal", ok, note)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "libfaze_cdylib.so"))
+	if !bytes.Equal(got, lib) {
+		t.Error("bootstrap copy is wrong")
+	}
+}
+
+// The library entry carries the range and bootstrap pin consistently.
+func TestTheLibraryEntryIsConsistent(t *testing.T) {
 	found := 0
 	for _, c := range companions {
 		if !c.library {
 			continue
 		}
 		found++
-		if c.file == "" {
-			t.Errorf("%s names no on-disk file", c.name)
+		if c.file == "" || c.repo == "" {
+			t.Errorf("%s is missing its file or repo", c.name)
 		}
-		if decoded, err := hex.DecodeString(c.wantSHA256); err != nil || len(decoded) != 32 {
-			t.Errorf("%s carries %q, not a sha256 digest", c.name, c.wantSHA256)
+		if !versionInRange("0.4.0", c.floorVersion, c.ceilingVersion) {
+			t.Errorf("range %s to %s excludes the current faze line", c.floorVersion, c.ceilingVersion)
 		}
-		if c.wantSize <= 0 {
-			t.Errorf("%s carries no size", c.name)
+		if decoded, err := hex.DecodeString(c.bootstrapSHA256); err != nil || len(decoded) != 32 {
+			t.Errorf("bootstrap digest %q is not a sha256", c.bootstrapSHA256)
 		}
-		if !strings.HasSuffix(c.asset, c.file) {
-			t.Errorf("%s fetches %q, which does not end in its own file name", c.name, c.asset)
+		if c.bootstrapSize <= 0 || c.bootstrapURL == "" {
+			t.Error("bootstrap fallback is incomplete")
+		}
+		if got := c.assetName("0.4.0"); got != "faze-cdylib-0.4.0-linux-amd64.tar.gz" {
+			t.Errorf("assetName = %q", got)
 		}
 	}
 	if found != 1 {
 		t.Errorf("expected exactly one library companion, found %d", found)
 	}
-}
-
-// A heal lands the library next to the binary with the pinned bytes, mode
-// 0644, and reports it.
-func TestEnsureLibraryHealsBesideTheBinary(t *testing.T) {
-	oldSelf := selfDir
-	dir := t.TempDir()
-	selfDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { selfDir = oldSelf })
-
-	lib := []byte("cdylib bytes")
-	sum := sha256.Sum256(lib)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write(lib)
-	}))
-	defer srv.Close()
-	c := companion{
-		name: "test-lib", library: true, version: "9.9.9",
-		repo: srv.URL, asset: "dist/libtest.so",
-		wantSHA256: hex.EncodeToString(sum[:]), wantSize: int64(len(lib)),
-	}
-	companionStates["test-lib"] = &companionState{}
-	defer delete(companionStates, "test-lib")
-
-	ok, note := ensureLibrary(c)
-	if !ok {
-		t.Fatalf("ensureLibrary: %v", note)
-	}
-	got, err := os.ReadFile(filepath.Join(dir, "test-lib"))
-	if err != nil || string(got) != string(lib) {
-		t.Fatalf("the healed copy is wrong: %v", err)
-	}
-	info, err := os.Stat(filepath.Join(dir, "test-lib"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o644 {
-		t.Errorf("mode = %v, want 0644", info.Mode())
-	}
-	if !strings.Contains(note, "provisioned") {
-		t.Errorf("note = %q, want it to say what was provisioned", note)
-	}
-}
-
-// A copy already beside the binary with the pinned digest wins without a
-// download, and the note stays empty the way a found CLI's does.
-func TestEnsureLibraryUsesTheCopyNextToTheBinary(t *testing.T) {
-	oldSelf := selfDir
-	dir := t.TempDir()
-	selfDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { selfDir = oldSelf })
-
-	lib := []byte("cdylib bytes")
-	sum := sha256.Sum256(lib)
-	if err := os.WriteFile(filepath.Join(dir, "test-lib2"), lib, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	c := companion{
-		name: "test-lib2", library: true,
-		wantSHA256: hex.EncodeToString(sum[:]), wantSize: int64(len(lib)),
-	}
-	companionStates["test-lib2"] = &companionState{}
-	defer delete(companionStates, "test-lib2")
-
-	ok, note := ensureLibrary(c)
-	if !ok || note != "" {
-		t.Fatalf("ok=%v note=%q, want found-with-empty-note", ok, note)
-	}
-}
-
-// binaryDistRef parses the ref out of CERAA_BIN_URL and comes back empty when
-// the variable carries nothing it understands.
-func TestBinaryDistRefParsesTheRunningBinaryURL(t *testing.T) {
-	t.Setenv("CERAA_BIN_URL", "https://gitlab.com/auxloxyz/ceraa/-/raw/dist-v1.3.9/dist/ceraa-linux-amd64.upx")
-	if got := binaryDistRef(); got != "dist-v1.3.9" {
-		t.Fatalf("binaryDistRef = %q, want dist-v1.3.9", got)
-	}
-	t.Setenv("CERAA_BIN_URL", "")
-	if got := binaryDistRef(); got != "" {
-		t.Fatalf("binaryDistRef with no URL = %q, want empty", got)
-	}
-	t.Setenv("CERAA_BIN_URL", "https://example.com/no-raw-marker")
-	if got := binaryDistRef(); got != "" {
-		t.Fatalf("binaryDistRef with a foreign URL = %q, want empty", got)
-	}
-}
-
-// When the pinned URL is gone, ensureLibrary heals from the dist branch the
-// running binary came from (CERAA_BIN_URL), accepting a real ELF object
-// without the pinned digest, and says so in the note.
-func TestEnsureLibraryFallsBackToTheBinaryDistBranch(t *testing.T) {
-	oldSelf := selfDir
-	dir := t.TempDir()
-	selfDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { selfDir = oldSelf })
-
-	lib := append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 2048)...)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write(lib)
-	}))
-	defer srv.Close()
-	t.Setenv("CERAA_BIN_URL", srv.URL+"/-/raw/dist-v1.3.9/dist/ceraa-linux-amd64.upx")
-	c := companion{
-		name: "test-lib3", library: true, version: "9.9.9",
-		repo: srv.URL, asset: "dist/libtest3.so",
-		wantSHA256: strings.Repeat("0", 64), wantSize: 1,
-	}
-	companionStates["test-lib3"] = &companionState{}
-	defer delete(companionStates, "test-lib3")
-
-	ok, note := ensureLibrary(c)
-	if !ok {
-		t.Fatalf("ensureLibrary fallback: %v", note)
-	}
-	got, err := os.ReadFile(filepath.Join(dir, "test-lib3"))
-	if err != nil || string(got) != string(lib) {
-		t.Fatalf("the fallback copy is wrong: %v", err)
-	}
-	if !strings.Contains(note, "dist-v1.3.9 fallback") {
-		t.Errorf("note = %q, want it to name the fallback branch", note)
-	}
-}
-
-// A fallback that serves an error page instead of a library is refused: the
-// note carries both failures and nothing lands beside the binary.
-func TestEnsureLibraryRefusesANonElfFallback(t *testing.T) {
-	oldSelf := selfDir
-	dir := t.TempDir()
-	selfDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { selfDir = oldSelf })
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("<html>404 Not Found</html>"))
-	}))
-	defer srv.Close()
-	t.Setenv("CERAA_BIN_URL", srv.URL+"/-/raw/dist-v1.3.9/dist/ceraa-linux-amd64.upx")
-	c := companion{
-		name: "test-lib4", library: true, version: "9.9.9",
-		repo: srv.URL, asset: "dist/libtest4.so",
-		wantSHA256: strings.Repeat("0", 64), wantSize: 1,
-	}
-	companionStates["test-lib4"] = &companionState{}
-	defer delete(companionStates, "test-lib4")
-
-	ok, note := ensureLibrary(c)
-	if ok {
-		t.Fatalf("ensureLibrary accepted a non-ELF fallback")
-	}
-	if !strings.Contains(note, "could not provision") || !strings.Contains(note, "fallback") {
-		t.Errorf("note = %q, want both failures named", note)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "test-lib4")); !os.IsNotExist(err) {
-		t.Errorf("a file landed beside the binary anyway: %v", err)
-	}
-}
-
-// The newest release wins regardless of the order GitLab returns them in,
-// and tags that are not plain major.minor.patch are ignored rather than
-// sorting above a real release.
-func TestNewestTagPicksTheHighestRealRelease(t *testing.T) {
-	cases := []struct {
-		tags []string
-		want string
-	}{
-		{[]string{"v0.1.2", "v0.2.0", "v0.1.10"}, "v0.2.0"},
-		{[]string{"v0.2.0", "v0.10.0", "v0.9.9"}, "v0.10.0"},
-		{[]string{"v0.3.0-rc1", "v0.2.1"}, "v0.2.1"},
-		{[]string{"nightly", "v1.0.0"}, "v1.0.0"},
-		{[]string{"v1"}, ""},
-		{nil, ""},
-	}
-	for _, c := range cases {
-		if got := newestTag(c.tags); got != c.want {
-			t.Errorf("newestTag(%v) = %q, want %q", c.tags, got, c.want)
+	for _, c := range companions {
+		if strings.Contains(c.repo, "gitlab") {
+			t.Errorf("%s still resolves through GitLab", c.name)
 		}
 	}
 }
@@ -386,38 +423,5 @@ func TestRemoteDigestRefusesOversizedAndMalformedLists(t *testing.T) {
 	digest, err := remoteDigest(good, "ocellus")
 	if err != nil || digest != hex.EncodeToString(sum[:]) {
 		t.Errorf("remoteDigest = %q, %v, want the listed digest", digest, err)
-	}
-}
-
-// The library fallback has no digest to pin, so its discipline is the
-// transport and file handling plus the ELF check: a real ELF object
-// lands at an explicit 0644, and a non-ELF body leaves nothing behind.
-func TestDownloadLibraryFallbackDiscipline(t *testing.T) {
-	lib := append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 2048)...)
-	dir := t.TempDir()
-	target := filepath.Join(dir, "libfaze_cdylib.so")
-	if err := downloadLibraryFallback(serveBytes(t, lib), target); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o644 {
-		t.Errorf("mode = %v, want 0644 set explicitly, whatever the umask", info.Mode().Perm())
-	}
-	if entries := dirEntries(t, dir); len(entries) != 1 {
-		t.Errorf("entries = %v, want only the installed library", entries)
-	}
-
-	dir = t.TempDir()
-	target = filepath.Join(dir, "libfaze_cdylib.so")
-	page := append([]byte("<html>error page, padded out to a plausible size"), make([]byte, 2048)...)
-	if err := downloadLibraryFallback(serveBytes(t, page), target); err == nil ||
-		!strings.Contains(err.Error(), "not an ELF") {
-		t.Errorf("non-ELF fallback err = %v, want the ELF check named", err)
-	}
-	if entries := dirEntries(t, dir); len(entries) != 0 {
-		t.Errorf("left behind %v", entries)
 	}
 }

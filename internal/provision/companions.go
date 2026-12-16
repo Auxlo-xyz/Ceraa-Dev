@@ -1,16 +1,17 @@
 package provision
 
-// The two companion CLIs: ocellus for browsing (the inbuilt browser was
-// retired) and anomis for the security and recon set. ocellus is driven over
-// bash; anomis is driven as a mcp addon - ceraa spawns `anomis serve` and
-// calls the tool set over mcp with typed arguments (harness/tool), with the
-// bash route kept as the fallback.
-// install.sh normally lands both next to ceraa (and the standalone repo
-// installers into ~/.local/bin). This provisioning exists for the box that
-// only ever got the ceraa binary, or whose install.sh companion legs were
-// skipped or failed: the model reaches for `ocellus`, gets "command not
-// found", goes hunting, and answers nothing. A missing companion is a silent
-// dead end, so the binary heals it itself.
+// The companion tools: ocellus for browsing (the inbuilt browser was
+// retired), anomis for the security and recon set, and the faze cdylib
+// the secret store dlopens. ocellus is driven over bash; anomis is driven
+// as a mcp addon, ceraa spawns `anomis serve` and calls the tool set over
+// mcp with typed arguments (harness/tool), with the bash route kept as
+// the fallback.
+// install.sh normally lands all three next to ceraa (and the standalone
+// repo installers into ~/.local/bin). This provisioning exists for the
+// box that only ever got the ceraa binary, or whose install.sh companion
+// legs were skipped or failed: the model reaches for `ocellus`, gets
+// "command not found", goes hunting, and answers nothing. A missing
+// companion is a silent dead end, so the binary heals it itself.
 
 import (
 	"bufio"
@@ -31,60 +32,106 @@ import (
 	"time"
 )
 
-// The companion CLIs are not pinned to a version: their repos keep only the
-// newest dist branch, so a pinned URL 404s the day a new release lands (which
-// is exactly how ocellus-0.1.4 vanished). The release list is read at
-// provisioning time instead, and the asset is still verified against the
-// SHA256SUMS of the branch it came from, so a truncated or swapped download
-// is caught before it runs. install.sh resolves the same way.
+// Companions auto-resolve their latest release from GitHub. GitHub is
+// where the users and the releases already are, and release downloads
+// there cost the project nothing; resolving through auxlo.xyz would
+// spend Cloudflare quota on every install's startup check, and GitLab
+// is kept as a mirror, not the hot path.
+//
+// Resolution uses no GitHub API call and no token: the
+// /releases/latest redirect names the newest tag, and the assets live
+// at predictable /releases/download/<tag>/ URLs. That keeps installs
+// clear of the unauthenticated API rate limit entirely. Every download
+// is still verified against the SHA256SUMS published with that release,
+// so a truncated or swapped download is caught before it runs.
+//
+// Expected release assets, per companion, linux-amd64:
+//   - ocellus: ocellus-linux-amd64, plus SHA256SUMS listing it
+//   - anomis: anomis-linux-amd64, plus SHA256SUMS listing it
+//   - faze: faze-cdylib-<version>-linux-amd64.tar.gz containing
+//     libfaze_cdylib.so, plus SHA256SUMS listing the tarball
+//
+// A release that carries no such asset yet (the state of the world
+// while assets are being attached) is a graceful note, never a startup
+// failure: an existing working copy is kept, and a missing one is
+// reported the same way any other provisioning failure is.
 const (
 	companionBudget   = 90 * time.Second
 	maxCompanionBytes = 16 << 20
+	// companionCheckTTL bounds how often a start re-resolves latest.
+	// The resolved version and check time are cached on disk, so a
+	// daemon that restarts often does not ping GitHub every boot.
+	companionCheckTTL = 24 * time.Hour
 )
+
+// githubBaseURL is a var so tests point resolution at a local server.
+var githubBaseURL = "https://github.com"
 
 type companion struct {
 	name        string
-	repo        string // GitLab project base URL, public, no auth needed
+	repo        string // GitHub owner/repo, public, no auth needed
 	versionNeed string // prefix a healthy binary prints under `version`
 	library     bool   // a shared library healed beside the binary, not a CLI resolved on PATH
 	file        string // on-disk name when it differs from the reported name (empty: name)
 
-	// Library only. A release list says nothing about a shared object, so its
-	// dist branch, asset, digest and size stay pinned to the ceraa release
-	// whose binary was built against it.
-	version    string
-	asset      string
-	wantSHA256 string
-	wantSize   int64
+	// Library only: the compatible range auto-resolution may install.
+	// The cdylib is dlopened into this process and speaks a C ABI to
+	// the secret store, so latest is gated, not blind: below the floor
+	// is older than this build was made against, at or above the
+	// ceiling is a new major line whose ABI is not promised. The floor
+	// is the oldest faze release line carrying the cdylib tarball this
+	// resolver knows how to read; the ceiling moves only with a build
+	// that was made against that major.
+	floorVersion   string
+	ceilingVersion string // exclusive
+
+	// Library bootstrap fallback, used only when no library exists at
+	// all and latest-resolution failed: a pinned copy with a compiled-in
+	// digest, so a fresh install still self-heals offline of the
+	// release assets. It is never used to replace an existing library.
+	bootstrapURL    string
+	bootstrapSHA256 string
+	bootstrapSize   int64
 }
 
 var companions = []companion{
 	{
 		name:        "ocellus",
-		repo:        "https://gitlab.com/emperormk01/ocellus",
+		repo:        "EmperorMK/ocellus",
 		versionNeed: "ocellus ",
 	},
 	{
 		name:        "anomis",
-		repo:        "https://gitlab.com/emperormk01/anomis",
+		repo:        "EmperorMK/anomis",
 		versionNeed: "anomis v",
 	},
 	// The faze store lives in a Rust cdylib the binary dlopens at startup
 	// (internal/fazeffi). It is a library, not a CLI: none of the PATH
-	// resolution applies, and it only has to sit next to ceraa, which is the
-	// first place the loader looks. Pinned to the ceraa dist branch whose
-	// binary it was built to match; the version and digest move together with
-	// the next build that ships a changed library.
+	// resolution applies, and it only has to sit next to ceraa, which is
+	// the first place the loader looks.
 	{
-		name:       "faze-cdylib",
-		file:       "libfaze_cdylib.so",
-		library:    true,
-		version:    "1.3.2",
-		repo:       "https://gitlab.com/auxloxyz/ceraa",
-		asset:      "dist/libfaze_cdylib.so",
-		wantSHA256: "358c3ebf0951627160025ac29e971565a56b6b8847bf1009fe20fd4e06c5dded",
-		wantSize:   1293304,
+		name:           "faze-cdylib",
+		file:           "libfaze_cdylib.so",
+		library:        true,
+		repo:           "EmperorMK/Faze",
+		floorVersion:   "0.3.0",
+		ceilingVersion: "1.0.0",
+		bootstrapURL:   "https://github.com/Auxlo-xyz/ceraa/raw/dist-v1.4.9/dist/libfaze_cdylib.so",
+		// The library shipped with ceraa dist-v1.3.2, the copy this
+		// build line was made against.
+		bootstrapSHA256: "358c3ebf0951627160025ac29e971565a56b6b8847bf1009fe20fd4e06c5dded",
+		bootstrapSize:   1293304,
 	},
+}
+
+// assetName names the release asset a companion downloads for version.
+// The names are the contract with the release process; see the package
+// comment above for the full list.
+func (c companion) assetName(version string) string {
+	if c.library {
+		return "faze-cdylib-" + version + "-linux-amd64.tar.gz"
+	}
+	return c.name + "-linux-amd64"
 }
 
 // companionState holds the one download attempt each companion gets per
@@ -92,12 +139,9 @@ var companions = []companion{
 // on every call, so a companion that lands on disk mid-flight is found without
 // waiting for a restart.
 type companionState struct {
-	once        sync.Once
-	resolveOnce sync.Once
-	latest      string
-	resolveErr  error
-	ok          bool
-	note        string
+	once sync.Once
+	ok   bool
+	note string
 }
 
 var companionStates = map[string]*companionState{
@@ -106,10 +150,6 @@ var companionStates = map[string]*companionState{
 	"faze-cdylib": {},
 }
 
-// ReportCompanions makes the companions visible at startup, one line each,
-// same contract as ripgrep's Report: present-and-where and installed-now are
-// different facts, and an operator debugging a box that cannot browse needs to
-// tell them apart.
 func ReportCompanions(w io.Writer) {
 	for _, c := range companions {
 		ok, note := ensureCompanion(c)
@@ -245,8 +285,9 @@ func EnsureFazeLibrary() bool {
 //  3. The copy the standalone repo installers leave in ~/.local/bin.
 //  4. A copy this process provisioned earlier into Ceraa's data directory,
 //     which survives a restart without a second download.
-//  5. Download the pinned release, verify its digest and size, and install it
-//     into Ceraa's data directory.
+//  5. Resolve the latest GitHub release, verify its digest, and install it
+//     into Ceraa's data directory. A working provisioned copy is only
+//     replaced by a newer release, and only once the cached check is stale.
 //
 // Wherever the winner lives, its directory is put ahead of PATH in the process
 // environment, so the shell tool's `bash -c` resolves the bare name the same
@@ -272,41 +313,67 @@ func ensureCompanion(c companion) (bool, string) {
 	}
 	dir := binDir()
 	local := filepath.Join(dir, c.name)
-	if works(local, c) {
+	haveLocal := works(local, c)
+	if haveLocal && cacheFresh(c.name) {
 		addToPath(dir)
 		return true, "using the copy in " + dir
 	}
 	st := companionStates[c.name]
 	st.once.Do(func() {
-		tag, err := st.latestTag(c.repo)
+		version, err := resolveLatestVersion(c.repo)
 		if err != nil {
-			st.note = fmt.Sprintf("could not resolve the latest %s release (%v)", c.name, err)
+			st.note = keepOrNote(c, haveLocal, fmt.Sprintf("could not resolve the latest %s release (%v)", c.name, err))
+			st.ok = haveLocal
 			return
 		}
-		version := strings.TrimPrefix(tag, "v")
-		asset := c.name + "-" + version + "-linux-amd64"
-		base := c.repo + "/-/raw/dist-" + tag
+		installed := cachedVersion(c.name)
+		recordCheck(c.name, version)
+		if haveLocal && installed != "" && !versionNewer(version, installed) {
+			addToPath(dir)
+			st.note = "using the copy in " + dir
+			st.ok = true
+			return
+		}
+		asset := c.assetName(version)
+		base := releaseDownloadBase(c.repo, version)
 		digest, err := remoteDigest(base+"/SHA256SUMS", asset)
 		if err != nil {
-			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
+			st.note = keepOrNote(c, haveLocal, fmt.Sprintf("could not provision %s %s (%v)", c.name, version, err))
+			st.ok = haveLocal
 			return
 		}
 		if err := downloadCompanion(base+"/"+asset, local, digest, 0, 0o755); err != nil {
 			// Not fatal and not noisy: the model sees "command not found"
 			// and the startup log carries the reason. Ceraa itself starts.
-			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
+			st.note = keepOrNote(c, haveLocal, fmt.Sprintf("could not provision %s %s (%v)", c.name, version, err))
+			st.ok = haveLocal
 			return
 		}
 		if !works(local, c) {
 			_ = os.Remove(local)
-			st.note = "the downloaded file is not a working " + c.name
+			st.note = keepOrNote(c, haveLocal, "the downloaded file is not a working "+c.name)
+			st.ok = haveLocal
 			return
 		}
+		recordInstalled(c.name, version)
 		addToPath(dir)
 		st.note = "provisioned " + c.name + " " + version + " into " + dir
 		st.ok = true
 	})
+	if st.ok {
+		addToPath(dir)
+	}
 	return st.ok, st.note
+}
+
+// keepOrNote phrases a provisioning failure around what is already on
+// disk: a working copy kept is a different fact from nothing at all,
+// and the startup log has to tell them apart.
+func keepOrNote(c companion, haveLocal bool, failure string) string {
+	if haveLocal {
+		return "keeping the installed " + c.name + "; " + failure
+	}
+	return failure
 }
 
 // works is a functional check rather than a file test: a truncated download
@@ -321,117 +388,133 @@ func works(path string, c companion) bool {
 
 // ensureLibrary heals the faze cdylib. It is a library, not a CLI: none of
 // the PATH resolution applies, and the file only has to sit next to the ceraa
-// binary, which is the first place fazeffi's dlopen looks. The digest is the
-// functional check: a library cannot be asked its version the way a CLI can,
-// and a truncated download would pass an existence check.
+// binary, which is the first place fazeffi's dlopen looks.
+//
+// The primary path auto-resolves the latest Faze release from GitHub,
+// gated by the compatible range on the companion entry. A replacement
+// lands by atomic rename beside the binary, so the running process keeps
+// the inode it already mapped and the new library takes effect on the
+// next start. An existing library is never downgraded and never replaced
+// on a failed check: offline, missing assets and digest mismatches all
+// keep what is there and record why. Only a box with no library at all
+// falls back to the pinned bootstrap copy.
 func ensureLibrary(c companion) (bool, string) {
 	path, err := nextToSelf(c.onDiskName())
 	if err != nil {
 		return false, err.Error()
 	}
-	if fileDigestMatches(path, c) {
+	have := isELFFile(path)
+	if have && cacheFresh(c.name) {
 		return true, ""
 	}
 	st := companionStates[c.name]
 	st.once.Do(func() {
-		url := c.repo + "/-/raw/dist-v" + c.version + "/" + c.asset
-		err := downloadCompanion(url, path, c.wantSHA256, c.wantSize, 0o644)
+		version, err := resolveLatestVersion(c.repo)
 		if err != nil {
-			// The pinned URL is one file on one branch, and a missing branch
-			// is a boot-killing outage, not an inconvenience: the Dec 1 2026
-			// aux mirror rebuild dropped the pinned dist branch, every fresh
-			// boot fetched a GitLab error page instead of the library, and
-			// ceraa could not open its session database. The dist branch the
-			// running binary itself came from carries the library this exact
-			// binary was linked against, so that URL is the fallback. It
-			// cannot carry the pinned digest (it is the branch's own copy),
-			// so it is checked the way a file is checked before anything can
-			// load it: it must be a real ELF object, not an error page.
-			if ref := binaryDistRef(); ref != "" && ref != "dist-v"+c.version {
-				fallback := c.repo + "/-/raw/" + ref + "/" + c.asset
-				if ferr := downloadLibraryFallback(fallback, path); ferr != nil {
-					st.note = fmt.Sprintf("could not provision %s (%v; fallback %v)", c.name, err, ferr)
-					return
-				}
-				st.note = fmt.Sprintf("provisioned %s from the %s fallback (pinned URL unavailable)", c.onDiskName(), ref)
-				st.ok = true
+			st.ok, st.note = libraryFallback(c, path, have,
+				fmt.Sprintf("could not resolve the latest faze release (%v)", err))
+			return
+		}
+		recordCheck(c.name, version)
+		if !versionInRange(version, c.floorVersion, c.ceilingVersion) {
+			st.ok, st.note = libraryFallback(c, path, have,
+				fmt.Sprintf("latest faze %s is outside the compatible range %s to %s", version, c.floorVersion, c.ceilingVersion))
+			return
+		}
+		if have {
+			installed := cachedVersion(c.name)
+			if installed != "" && !versionNewer(version, installed) {
+				st.ok, st.note = true, ""
 				return
 			}
-			// Not fatal: ReportCompanions carries the reason, and ceraa
-			// without the library fails at its own open with the same story.
-			st.note = fmt.Sprintf("could not provision %s (%v)", c.name, err)
+			if installed == "" && !fileDigestMatches(path, c) {
+				// A library this resolver did not install, of unknown
+				// version: replacing it could be a downgrade, so it
+				// stays until an operator or install.sh moves it.
+				st.ok = true
+				st.note = "keeping the installed " + c.onDiskName() + " (version unknown, not replaced)"
+				return
+			}
+		}
+		if err := installLibraryRelease(c, path, version); err != nil {
+			st.ok, st.note = libraryFallback(c, path, have,
+				fmt.Sprintf("could not provision faze %s (%v)", version, err))
 			return
 		}
-		if !fileDigestMatches(path, c) {
-			_ = os.Remove(path)
-			st.note = "the downloaded file is not the pinned " + c.onDiskName()
-			return
-		}
-		st.note = "provisioned " + c.onDiskName() + " next to the binary"
+		recordInstalled(c.name, version)
 		st.ok = true
+		st.note = "provisioned " + c.onDiskName() + " " + version + " next to the binary"
 	})
 	return st.ok, st.note
 }
 
-// binaryDistRef names the dist branch the running binary came from, when the
-// environment carries it (Railway deployments set CERAA_BIN_URL; bare
-// installs do not need it, because install.sh lands the library beside the
-// binary in the first place). The URL's shape is
-// <repo>/-/raw/<ref>/<asset>, and only the ref is wanted here.
-func binaryDistRef() string {
-	url := os.Getenv("CERAA_BIN_URL")
-	i := strings.Index(url, "/-/raw/")
-	if i < 0 {
-		return ""
+// libraryFallback decides what a failed latest-resolution means: an
+// existing library is kept and the failure is a note; no library at all
+// tries the pinned bootstrap copy before giving up.
+func libraryFallback(c companion, path string, have bool, failure string) (bool, string) {
+	if have {
+		return true, "keeping the installed " + c.onDiskName() + "; " + failure
 	}
-	rest := url[i+len("/-/raw/"):]
-	if j := strings.Index(rest, "/"); j > 0 {
-		return rest[:j]
+	if err := downloadCompanion(c.bootstrapURL, path, c.bootstrapSHA256, c.bootstrapSize, 0o644); err != nil {
+		return false, fmt.Sprintf("could not provision %s (%v; bootstrap %v)", c.name, failure, err)
 	}
-	return ""
+	if !isELFFile(path) {
+		_ = os.Remove(path)
+		return false, "the bootstrap file is not an ELF object"
+	}
+	return true, "provisioned " + c.onDiskName() + " from the pinned bootstrap copy"
 }
 
-// downloadLibraryFallback fetches the library from a non-pinned URL. It
-// gets the same transport and file discipline as the pinned path (the
-// HTTPS-only redirect client, an unpredictable 0600 temporary file, a
-// size cap that errors instead of truncating, a sync, and an atomic
-// rename at an explicit 0644), and it refuses anything that is not an
-// ELF object of plausible size, so a GitLab error page, an empty
-// response or an HTML stub can never end up where dlopen looks.
-//
-// What it cannot get is a digest check: the fallback branch carries its
-// own copy of the library and publishes no digest this build can pin,
-// so integrity here rests on TLS to the repo host plus the ELF check
-// below. That is a weaker guarantee than the pinned path, stated
-// plainly rather than papered over with an invented digest.
-func downloadLibraryFallback(url, target string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
-	defer cancel()
-	partial, written, _, err := downloadToTemp(ctx, url, filepath.Base(target), filepath.Dir(target), maxCompanionBytes)
+// installLibraryRelease downloads one Faze release's cdylib tarball,
+// verifies it against the release SHA256SUMS, and extracts only the
+// library entry beside the binary. The tar entry name is never used as
+// a path; the destination is the one this code chose.
+func installLibraryRelease(c companion, path, version string) error {
+	asset := c.assetName(version)
+	base := releaseDownloadBase(c.repo, version)
+	digest, err := remoteDigest(base+"/SHA256SUMS", asset)
 	if err != nil {
-		return fmt.Errorf("fallback fetch: %w", err)
-	}
-	refuse := func(err error) error {
-		_ = os.Remove(partial)
 		return err
 	}
-	if written < 1024 {
-		return refuse(fmt.Errorf("fallback asset is only %d bytes", written))
-	}
-	file, err := os.Open(partial)
+	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
+	defer cancel()
+	partial, _, got, err := downloadToTemp(ctx, base+"/"+asset, asset, filepath.Dir(path), maxCompanionBytes)
 	if err != nil {
-		return refuse(err)
+		return err
+	}
+	defer os.Remove(partial)
+	if got != digest {
+		return fmt.Errorf("digest mismatch: got %s, want %s", got, digest)
+	}
+	if err := extractOneFileMode(partial, c.onDiskName(), path, maxCompanionBytes, 0o644); err != nil {
+		return err
+	}
+	if !isELFFile(path) {
+		_ = os.Remove(path)
+		return fmt.Errorf("the extracted %s is not an ELF object", c.onDiskName())
+	}
+	return nil
+}
+
+// isELFFile reports whether path is a plausible shared library: a
+// regular file of plausible size starting with the ELF magic. It is
+// the check a library gets where a CLI gets a version probe; an error
+// page or truncated download must never be treated as installed.
+func isELFFile(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1024 {
+		return false
 	}
 	var magic [4]byte
-	_, readErr := io.ReadFull(file, magic[:])
-	_ = file.Close()
-	if readErr != nil {
-		return refuse(readErr)
+	if _, err := io.ReadFull(file, magic[:]); err != nil {
+		return false
 	}
-	if string(magic[:]) != "\x7fELF" {
-		return refuse(fmt.Errorf("fallback asset is not an ELF object (starts %q)", magic[:]))
-	}
-	return installVerifiedMode(partial, target, 0o644)
+	return string(magic[:]) == "\x7fELF"
 }
 
 // onDiskName is the file name on disk: the companion's own name unless it
@@ -443,10 +526,11 @@ func (c companion) onDiskName() string {
 	return c.name
 }
 
-// fileDigestMatches hashes the file and compares it against the pinned size
-// and digest. A library cannot be probed the way a CLI can.
+// fileDigestMatches hashes the file and compares it against the pinned
+// bootstrap size and digest. A library cannot be probed the way a CLI
+// can, so identity with the known-good copy is the check.
 func fileDigestMatches(path string, c companion) bool {
-	return fileMatchesPinned(path, pinnedAsset{name: c.onDiskName(), size: c.wantSize, sha256: c.wantSHA256})
+	return fileMatchesPinned(path, pinnedAsset{name: c.onDiskName(), size: c.bootstrapSize, sha256: c.bootstrapSHA256})
 }
 
 // selfDir is the directory holding the running ceraa binary. A var so a test
@@ -518,66 +602,198 @@ func downloadCompanion(url, target, wantDigest string, wantSize int64, mode os.F
 	return installVerifiedMode(partial, target, mode)
 }
 
-// latestTag resolves a repo's newest release once per process: the daemon may
-// ask for the same companion from several paths, and a failed lookup must not
-// hit the network again on every call.
-func (st *companionState) latestTag(repo string) (string, error) {
-	st.resolveOnce.Do(func() {
-		st.latest, st.resolveErr = latestRelease(repo)
-	})
-	return st.latest, st.resolveErr
-}
-
-// latestRelease reads a companion repo's release list and returns the newest
-// tag, the same choice install.sh makes. Only the newest dist branch survives
-// on those repos, so the newest tag is the only URL that reliably exists.
-func latestRelease(repo string) (string, error) {
-	path := strings.TrimPrefix(repo, "https://gitlab.com/")
-	api := "https://gitlab.com/api/v4/projects/" + strings.ReplaceAll(path, "/", "%2F") + "/releases?per_page=100"
-	body, err := fetchBounded(api, "release list", maxCompanionBytes)
+// resolveLatestVersion reads a repo's newest release tag from the
+// /releases/latest redirect. No API call, no token: the redirect target
+// is the answer, and installs stay clear of the unauthenticated API
+// rate limit. A repo with no release answers 404, which is a note, not
+// an outage.
+func resolveLatestVersion(repo string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
+	defer cancel()
+	url := githubBaseURL + "/" + repo + "/releases/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	var releases []struct {
-		TagName string `json:"tag_name"`
+	client := httpsRedirectClient()
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// Stop at the first hop and read the Location ourselves; the
+		// tag lives there, the release page body is not needed.
+		return http.ErrUseLastResponse
 	}
-	if err := json.Unmarshal(body, &releases); err != nil {
+	resp, err := client.Do(req)
+	if err != nil {
 		return "", err
 	}
-	tags := make([]string, 0, len(releases))
-	for _, r := range releases {
-		tags = append(tags, r.TagName)
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusMovedPermanently {
+		return "", fmt.Errorf("latest release lookup got HTTP %d", resp.StatusCode)
 	}
-	if tag := newestTag(tags); tag != "" {
-		return tag, nil
+	location := resp.Header.Get("Location")
+	i := strings.LastIndex(location, "/releases/tag/")
+	if i < 0 {
+		return "", fmt.Errorf("latest release redirect %q names no tag", location)
 	}
-	return "", fmt.Errorf("no release published")
+	version := strings.TrimPrefix(location[i+len("/releases/tag/"):], "v")
+	if _, ok := parseVersion(version); !ok {
+		return "", fmt.Errorf("latest release tag %q is not a version", version)
+	}
+	return version, nil
 }
 
-// newestTag picks the highest major.minor.patch tag and ignores anything it
-// cannot read as one (a prerelease suffix, a date tag).
-func newestTag(tags []string) string {
-	best, bestKey := "", -1
-	for _, tag := range tags {
-		a := strings.SplitN(strings.TrimPrefix(tag, "v"), ".", 4)
-		if len(a) < 3 {
-			continue
-		}
-		major, e1 := strconv.Atoi(a[0])
-		minor, e2 := strconv.Atoi(a[1])
-		patch, e3 := strconv.Atoi(a[2])
-		if e1 != nil || e2 != nil || e3 != nil {
-			continue
-		}
-		if k := major*1000000 + minor*1000 + patch; k > bestKey {
-			best, bestKey = tag, k
-		}
-	}
-	return best
+// releaseDownloadBase is where one release's assets live.
+func releaseDownloadBase(repo, version string) string {
+	return githubBaseURL + "/" + repo + "/releases/download/v" + version
 }
 
-// remoteDigest reads a branch's SHA256SUMS and returns the digest listed for
-// asset, so a download is checked against the branch it actually came from.
+// parseVersion reads a plain major.minor.patch version. Anything else
+// (a prerelease suffix, a date tag) is not a version this resolver
+// installs.
+func parseVersion(version string) ([3]int, bool) {
+	var out [3]int
+	parts := strings.Split(strings.TrimPrefix(version, "v"), ".")
+	if len(parts) != 3 {
+		return out, false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return out, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+// compareVersions orders two plain versions: -1, 0 or 1. An unparseable
+// side sorts below a parseable one, so a garbled cache never blocks a
+// real release.
+func compareVersions(a, b string) int {
+	pa, oka := parseVersion(a)
+	pb, okb := parseVersion(b)
+	if oka != okb {
+		if oka {
+			return 1
+		}
+		return -1
+	}
+	for i := range pa {
+		if pa[i] != pb[i] {
+			if pa[i] < pb[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func versionNewer(candidate, installed string) bool {
+	return compareVersions(candidate, installed) > 0
+}
+
+// versionInRange reports whether version is at or above floor and below
+// ceiling (exclusive). An empty bound is open.
+func versionInRange(version, floor, ceiling string) bool {
+	if floor != "" && compareVersions(version, floor) < 0 {
+		return false
+	}
+	if ceiling != "" && compareVersions(version, ceiling) >= 0 {
+		return false
+	}
+	return true
+}
+
+// The companion check cache: what version was last resolved or
+// installed, and when the last check ran. It lives in the data
+// directory with the rest of Ceraa's state, so uninstalling is still
+// deleting one directory. A missing or garbled cache is not an error:
+// it just means the next start checks again.
+type companionCacheEntry struct {
+	Version   string    `json:"version,omitempty"` // last version this resolver installed
+	CheckedAt time.Time `json:"checked_at"`        // last latest-resolution attempt
+	Latest    string    `json:"latest,omitempty"`  // last version resolution named
+}
+
+func companionCachePath() string {
+	return filepath.Join(dataDir(), "companions.json")
+}
+
+func loadCompanionCache() map[string]companionCacheEntry {
+	cache := map[string]companionCacheEntry{}
+	body, err := os.ReadFile(companionCachePath())
+	if err != nil {
+		return cache
+	}
+	_ = json.Unmarshal(body, &cache)
+	return cache
+}
+
+func saveCompanionCache(cache map[string]companionCacheEntry) {
+	body, err := json.Marshal(cache)
+	if err != nil {
+		return
+	}
+	dir := dataDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	partial, err := os.CreateTemp(dir, ".companions-*")
+	if err != nil {
+		return
+	}
+	name := partial.Name()
+	if _, err := partial.Write(body); err != nil {
+		partial.Close()
+		_ = os.Remove(name)
+		return
+	}
+	if err := partial.Close(); err != nil {
+		_ = os.Remove(name)
+		return
+	}
+	_ = os.Chmod(name, 0o644)
+	if err := os.Rename(name, companionCachePath()); err != nil {
+		_ = os.Remove(name)
+	}
+}
+
+func cacheFresh(name string) bool {
+	entry, ok := loadCompanionCache()[name]
+	return ok && time.Since(entry.CheckedAt) < companionCheckTTL
+}
+
+func cachedVersion(name string) string {
+	return loadCompanionCache()[name].Version
+}
+
+// recordCheck stamps a resolution attempt so the next start inside the
+// TTL does not repeat it.
+func recordCheck(name, latest string) {
+	cache := loadCompanionCache()
+	entry := cache[name]
+	entry.CheckedAt = time.Now()
+	entry.Latest = latest
+	cache[name] = entry
+	saveCompanionCache(cache)
+}
+
+// recordInstalled remembers which version this resolver put on disk, so
+// a later check can tell an upgrade from a downgrade.
+func recordInstalled(name, version string) {
+	cache := loadCompanionCache()
+	entry := cache[name]
+	entry.Version = version
+	entry.CheckedAt = time.Now()
+	entry.Latest = version
+	cache[name] = entry
+	saveCompanionCache(cache)
+}
+
+// remoteDigest reads a release's SHA256SUMS and returns the digest listed
+// for asset, so a download is checked against the release it actually
+// came from.
 func remoteDigest(sumsURL, asset string) (string, error) {
 	body, err := fetchBounded(sumsURL, "checksum list", 1<<20)
 	if err != nil {
@@ -585,8 +801,8 @@ func remoteDigest(sumsURL, asset string) (string, error) {
 	}
 	for _, line := range strings.Split(string(body), "\n") {
 		fields := strings.Fields(line)
-		// sha256sum writes the path it was given, and the companion repos
-		// sign their assets as "./name": strip the prefix before comparing.
+		// sha256sum writes the path it was given, and release assets
+		// are sometimes signed as "./name": strip the prefix first.
 		if len(fields) >= 2 && strings.TrimPrefix(fields[len(fields)-1], "./") == asset {
 			digest := strings.ToLower(fields[0])
 			if decoded, err := hex.DecodeString(digest); err != nil || len(decoded) != sha256.Size {
@@ -598,14 +814,14 @@ func remoteDigest(sumsURL, asset string) (string, error) {
 	return "", fmt.Errorf("no digest for %s in its SHA256SUMS", asset)
 }
 
-// fetchBounded reads a small companion document (the release list, a
-// SHA256SUMS) through the same HTTPS-only redirect client as the asset
-// downloads: the digest that verifies a binary is only as trustworthy
-// as the fetch that carried it, and a redirect down to plain http
-// would hand that fetch to whoever sits on the path. The cap errors
-// instead of truncating, so an oversized body is refused whole rather
-// than parsed as a plausible prefix. The client's transport is the
-// cloned default, so proxy environment behaviour is unchanged.
+// fetchBounded reads a small companion document (a SHA256SUMS) through
+// the same HTTPS-only redirect client as the asset downloads: the digest
+// that verifies a binary is only as trustworthy as the fetch that
+// carried it, and a redirect down to plain http would hand that fetch
+// to whoever sits on the path. The cap errors instead of truncating, so
+// an oversized body is refused whole rather than parsed as a plausible
+// prefix. The client's transport is the cloned default, so proxy
+// environment behaviour is unchanged.
 func fetchBounded(url, what string, maxBytes int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
 	defer cancel()
