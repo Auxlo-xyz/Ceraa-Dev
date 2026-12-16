@@ -207,6 +207,23 @@ sum_ok() {
   [ -n "$_want" ] && [ "$_want" = "$_got" ]
 }
 
+# faze_in_range VERSION: the library is dlopened into ceraa and speaks a
+# C ABI to the secret store, so latest is gated, not blind. This mirrors
+# the runtime gate in internal/provision/companions.go (floor 0.3.0,
+# ceiling below 1.0.0); keep the two in sync. Without it, a reinstall
+# after a Faze 1.0 release would drop an incompatible library beside the
+# binary, and the runtime deliberately never replaces a library whose
+# version it does not know.
+faze_in_range() {
+  awk -v v="$1" 'BEGIN {
+    n = split(v, a, ".")
+    if (n != 3) exit 1
+    for (i = 1; i <= 3; i++) if (a[i] !~ /^[0-9]+$/) exit 1
+    if (a[1] != 0) exit 1
+    exit !(a[2] >= 3)
+  }'
+}
+
 # The faze store lives in a Rust cdylib that must sit next to the binary:
 # ceraa dlopens libfaze_cdylib.so from its own directory at startup. It
 # ships as a tarball on the Faze release; a leg that cannot resolve warns
@@ -220,6 +237,10 @@ install_faze_lib() {
   fi
   if ! fver="$(gh_latest EmperorMK/Faze)"; then
     info "skipping $solib: could not resolve the latest Faze release from GitHub"
+    return 0
+  fi
+  if ! faze_in_range "$fver"; then
+    info "skipping $solib: latest Faze $fver is outside the compatible range 0.3.0 to below 1.0.0, ceraa will provision a compatible library itself"
     return 0
   fi
   tarball="faze-cdylib-$fver-linux-amd64.tar.gz"
