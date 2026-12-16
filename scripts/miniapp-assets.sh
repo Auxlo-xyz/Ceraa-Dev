@@ -18,7 +18,7 @@ set -eu
 
 cd "$(dirname "$0")/../internal/miniapp/assets"
 
-for src in index.html mascot.svg vendor/react.production.min.js vendor/react-dom.production.min.js vendor/telegram-web-app.js vendor/gsap.min.js vendor/Flip.min.js vendor/MorphSVGPlugin.min.js vendor/gsap-LICENSE.txt; do
+for src in index.html mascot.svg vendor/react.production.min.js vendor/react-dom.production.min.js vendor/telegram-web-app.js; do
   [ -f "$src" ] || { echo "miniapp-assets: missing $src" >&2; exit 1; }
 done
 command -v esbuild >/dev/null 2>&1 || { echo "miniapp-assets: esbuild not found" >&2; exit 1; }
@@ -37,7 +37,7 @@ esbuild --minify --log-level=warning vendor/telegram-web-app.js --outfile="$tmpd
 
 marker="<!-- miniapp-assets: built from index.html sha256=$(sha256sum index.html | cut -d' ' -f1) -->"
 
-awk -v jsx="$tmpdir/app.js" -v react="vendor/react.production.min.js" -v reactdom="vendor/react-dom.production.min.js" -v tg="$tmpdir/tg.js" -v gsap="vendor/gsap.min.js" -v flip="vendor/Flip.min.js" -v morph="vendor/MorphSVGPlugin.min.js" -v marker="$marker" '
+awk -v jsx="$tmpdir/app.js" -v react="vendor/react.production.min.js" -v reactdom="vendor/react-dom.production.min.js" -v tg="$tmpdir/tg.js" -v marker="$marker" '
   function inline(path) {
     print "<script>"
     while ((getline line < path) > 0) print line
@@ -58,9 +58,6 @@ awk -v jsx="$tmpdir/app.js" -v react="vendor/react.production.min.js" -v reactdo
   /unpkg\.com\/react@18/ { inline(react); next }
   /unpkg\.com\/react-dom@18/ { inline(reactdom); next }
   /unpkg\.com\/@babel/ { next }
-  /vendor\/gsap\.min\.js/ { inline(gsap); next }
-  /vendor\/Flip\.min\.js/ { inline(flip); next }
-  /vendor\/MorphSVGPlugin\.min\.js/ { inline(morph); next }
   /<head>/ { print; print marker; next }
   { print }
 ' index.html > "$tmpdir/index.served.html"
@@ -70,7 +67,7 @@ if ! gzip -dc index.html.gz | cmp -s - "$tmpdir/index.served.html"; then
   echo "miniapp-assets: index.html.gz does not round-trip" >&2
   exit 1
 fi
-echo "miniapp-assets: index.html -> index.html.gz (React, GSAP and Telegram bridge inlined, JSX compiled)"
+echo "miniapp-assets: index.html -> index.html.gz (React and Telegram bridge inlined, JSX compiled)"
 
 tmp="mascot.svg.gz.tmp"
 gzip -9 -n -c mascot.svg > "$tmp"

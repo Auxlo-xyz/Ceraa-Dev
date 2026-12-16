@@ -726,8 +726,9 @@ func TestGoalsSnapshotsAndNoRunHistory(t *testing.T) {
 	// Goal rows carry SVG marks, not status dots: a tick inside a filled
 	// circle once done, the empty circle outline while open.
 	for _, want := range []string{
-		`"goal-mark done" : "goal-mark"`, `done ? "Done" : "Open"`,
-		`GOAL_TICK_D = "M16.5 8.5L10.5 14.5L7.5 11.5"`,
+		`className="goal-mark done"`, `aria-label="Done"`,
+		`className="goal-mark"`, `aria-label="Open"`,
+		`d="M16.5 8.5L10.5 14.5L7.5 11.5"`,
 		"<GoalMark done={td.done} />",
 	} {
 		if !strings.Contains(markup, want) {
@@ -886,15 +887,14 @@ func TestTelegramGroupsCard(t *testing.T) {
 	}
 }
 
-// GSAP core, Flip, and MorphSVG are vendored (pinned 3.15.1, standard
-// license file alongside) and inlined by the asset script. Animation is
-// progressive enhancement: every helper no-ops without GSAP or under
-// prefers-reduced-motion, Flip drives group expand and pager transitions,
-// MorphSVG morphs the goal mark, and core tweens ease AnimatedNumber.
-func TestGSAPFeelUpgrades(t *testing.T) {
+// No animation library rides the page: GSAP was tried and removed after
+// live testing found it slower with no visible gain. Group expand is a
+// plain CSS transition that respects prefers-reduced-motion, and the
+// vendored GSAP files stay gone.
+func TestNoAnimationLibraryRidesThePage(t *testing.T) {
 	for _, f := range []string{"gsap.min.js", "Flip.min.js", "MorphSVGPlugin.min.js", "gsap-LICENSE.txt"} {
-		if _, err := os.Stat(filepath.Join("assets", "vendor", f)); err != nil {
-			t.Errorf("vendored GSAP file missing: %s", f)
+		if _, err := os.Stat(filepath.Join("assets", "vendor", f)); !os.IsNotExist(err) {
+			t.Errorf("vendored GSAP file is back: %s", f)
 		}
 	}
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
@@ -902,28 +902,29 @@ func TestGSAPFeelUpgrades(t *testing.T) {
 		t.Fatalf("read the dashboard: %v", err)
 	}
 	markup := string(page)
+	for _, banned := range []string{
+		"window.gsap", "MorphSVG", "data-flip", "flipList",
+		`src="vendor/gsap.min.js"`, `src="vendor/Flip.min.js"`,
+	} {
+		if strings.Contains(markup, banned) {
+			t.Errorf("GSAP wiring is back: %q", banned)
+		}
+	}
 	for _, want := range []string{
-		`src="vendor/gsap.min.js"`, `src="vendor/Flip.min.js"`, `src="vendor/MorphSVGPlugin.min.js"`,
+		".group-detail {",
+		"@keyframes group-detail-in",
 		"prefers-reduced-motion: reduce",
-		"const gsapReady = () => !!window.gsap && !prefersReducedMotion();",
-		"window.gsap.registerPlugin(...plugins)",
-		"window.Flip.getState(rows)", "window.Flip.from(state,",
-		`data-flip-list="goals"`, `data-flip-list="groups"`,
-		"morphSVG: done ? GOAL_TICK_D : GOAL_CIRCLE_D",
-		`ease: "power3.out"`,
 		"data-chevron={open ? \"open\" : \"closed\"}",
 	} {
 		if !strings.Contains(markup, want) {
-			t.Errorf("GSAP wiring lost %q", want)
+			t.Errorf("group expand lost its CSS transition: %q", want)
 		}
 	}
 	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "miniapp-assets.sh"))
 	if err != nil {
 		t.Fatalf("read asset script: %v", err)
 	}
-	for _, want := range []string{"vendor/gsap.min.js", "vendor/Flip.min.js", "vendor/MorphSVGPlugin.min.js", "inline(gsap)", "inline(flip)", "inline(morph)"} {
-		if !strings.Contains(string(script), want) {
-			t.Errorf("asset script lost GSAP inlining: %q", want)
-		}
+	if strings.Contains(strings.ToLower(string(script)), "gsap") {
+		t.Error("asset script inlines GSAP again")
 	}
 }

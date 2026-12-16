@@ -1302,6 +1302,18 @@
     .goal-mark.done {
       color: var(--accent);
     }
+    /* Group row detail expands in place with a short fade and settle.
+       Plain CSS only: no animation library rides the page. */
+    .group-detail {
+      animation: group-detail-in 0.24s cubic-bezier(0.33, 1, 0.68, 1);
+    }
+    @keyframes group-detail-in {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .group-detail { animation: none; }
+    }
 
     .h-right {
       display: flex;
@@ -1987,9 +1999,6 @@
   <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-  <script src="vendor/gsap.min.js"></script>
-  <script src="vendor/Flip.min.js"></script>
-  <script src="vendor/MorphSVGPlugin.min.js"></script>
 
   <script>
     // Token counts scale to the largest unit that keeps them readable: a billion
@@ -2332,68 +2341,22 @@
     // SMOOTH ANIMATED NUMBER COUNTER HOOK & COMPONENT
     // =========================================================================
 
-    // GSAP 3.15.1 core + Flip + MorphSVG, vendored under the GSAP Standard
-    // License (vendor/gsap-LICENSE.txt). Progressive enhancement only: every
-    // helper no-ops when GSAP failed to load or the user prefers reduced
-    // motion, and the dashboard renders identically without it.
-    const prefersReducedMotion = () =>
-      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const gsapReady = () => !!window.gsap && !prefersReducedMotion();
-    if (window.gsap) {
-      try {
-        const plugins = [window.Flip, window.MorphSVGPlugin].filter(Boolean);
-        if (plugins.length) window.gsap.registerPlugin(...plugins);
-      } catch (err) { /* animation is optional, never break the page */ }
-    }
-    // Capture row layout before a state change, then Flip the new layout in.
-    // Rows carry data-flip-id so entering rows fade and settle instead of
-    // jumping; without GSAP this is a plain state change.
-    function flipList(listEl, change) {
-      if (!gsapReady() || !window.Flip || !listEl) { change(); return; }
-      const rows = listEl.querySelectorAll("[data-flip-id]");
-      const state = window.Flip.getState(rows);
-      change();
-      requestAnimationFrame(() => {
-        window.Flip.from(state, {
-          targets: listEl.querySelectorAll("[data-flip-id]"),
-          duration: 0.32, ease: "power2.out", absolute: true, fade: true,
-          onEnter: (els) => window.gsap.fromTo(els, { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.28, ease: "power2.out", stagger: 0.03 }),
-          onLeave: (els) => window.gsap.to(els, { opacity: 0, duration: 0.18 }),
-        });
-      });
-    }
-    const GOAL_TICK_D = "M16.5 8.5L10.5 14.5L7.5 11.5";
-    const GOAL_CIRCLE_D = "M12 3a9 9 0 1 1-0.01 0";
+    // Goal mark: a tick inside a filled circle once done, the empty
+    // circle outline while open, swapped as plain SVG.
     function GoalMark({ done }) {
-      const pathRef = useRef(null);
-      const fillRef = useRef(null);
-      const prevRef = useRef(done);
-      useEffect(() => {
-        const prev = prevRef.current;
-        prevRef.current = done;
-        if (prev === done || !gsapReady() || !pathRef.current) return;
-        const path = pathRef.current;
-        const fill = fillRef.current;
-        if (window.MorphSVGPlugin) {
-          path.setAttribute("d", prev ? GOAL_TICK_D : GOAL_CIRCLE_D);
-          path.setAttribute("opacity", "1");
-          window.gsap.to(path, { duration: 0.32, ease: "power2.inOut", morphSVG: done ? GOAL_TICK_D : GOAL_CIRCLE_D,
-            onComplete: () => path.setAttribute("opacity", done ? "1" : "0") });
-        } else {
-          window.gsap.fromTo(path, { scale: 0.6, transformOrigin: "50% 50%" }, { scale: 1, duration: 0.28, ease: "power2.out" });
-        }
-        if (fill) window.gsap.fromTo(fill, { opacity: prev ? 1 : 0 }, { opacity: done ? 1 : 0, duration: 0.28, ease: "power2.out" });
-      }, [done]);
-      return (
-        <svg className={done ? "goal-mark done" : "goal-mark"} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label={done ? "Done" : "Open"}>
-          <circle ref={fillRef} cx="12" cy="12" r="9" fill="currentColor" stroke="none" opacity={done ? 1 : 0} />
-          <circle cx="12" cy="12" r="9" opacity={done ? 0 : 1} />
-          <path ref={pathRef} d={done ? GOAL_TICK_D : GOAL_CIRCLE_D} stroke={done ? "var(--ground)" : "currentColor"} strokeWidth={done ? "2.4" : "1.8"} opacity={done ? 1 : 0} />
+      return done ? (
+        <svg className="goal-mark done" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label="Done">
+          <circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" />
+          <path d="M16.5 8.5L10.5 14.5L7.5 11.5" stroke="var(--ground)" strokeWidth="2.4" />
+        </svg>
+      ) : (
+        <svg className="goal-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label="Open">
+          <circle cx="12" cy="12" r="9" />
         </svg>
       );
     }
 
-    function useAnimatedNumber(target, duration = 350) {
+    function useAnimatedNumber(target, duration = 620) {
       const [val, setVal] = useState(target);
       const prevRef = useRef(target);
 
@@ -2403,15 +2366,6 @@
         if (startVal === endVal) {
           setVal(endVal);
           return;
-        }
-        if (gsapReady()) {
-          const obj = { v: startVal };
-          const tween = window.gsap.to(obj, {
-            v: endVal, duration: duration / 1000, ease: "power3.out",
-            onUpdate: () => setVal(obj.v),
-            onComplete: () => { prevRef.current = endVal; setVal(endVal); },
-          });
-          return () => tween.kill();
         }
         let rafId;
         const startTime = performance.now();
@@ -2927,10 +2881,7 @@
 
     function Pager({ pager }) {
       if (pager.total <= pager.perPage) return null;
-      const go = (ev, next) => {
-        const list = ev.currentTarget.closest("[data-flip-list]");
-        flipList(list, () => pager.setPage(next));
-      };
+      const go = (next) => pager.setPage(next);
       return (
         <div className="h-row">
           <div className="h-left">
@@ -2938,7 +2889,7 @@
               type="button"
               className="seg-item"
               disabled={pager.page === 0}
-              onClick={(ev) => go(ev, Math.max(0, pager.page - 1))}
+              onClick={() => go(Math.max(0, pager.page - 1))}
             >
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="m11.25 9l-3 3m0 0l3 3m-3-3h7.5M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0" /></svg>
 </button>
@@ -2949,7 +2900,7 @@
               type="button"
               className="seg-item"
               disabled={pager.page >= pager.maxPage}
-              onClick={(ev) => go(ev, Math.min(pager.maxPage, pager.page + 1))}
+              onClick={() => go(Math.min(pager.maxPage, pager.page + 1))}
             >
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" style={{ transform: "scaleX(-1)" }}><path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="m11.25 9l-3 3m0 0l3 3m-3-3h7.5M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0" /></svg>
 </button>
@@ -5190,7 +5141,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card">
-                <div className="hairline-list" data-flip-list="goals">
+                <div className="hairline-list">
                   {activeSession.todos.length === 0 ? (
                     <div className="h-row">
                       <span className="t-body">No goals recorded yet.</span>
@@ -5199,7 +5150,6 @@ contextLimit: p.context_limit || 0,
                   {goalsPager.items.map((td) => (
                     <div
                       key={td.id}
-                      data-flip-id={"goal-" + td.id}
                       className="h-row clickable"
                       onClick={async () => {
                         try {
@@ -5239,7 +5189,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card">
-                <div className="hairline-list" data-flip-list="groups">
+                <div className="hairline-list">
                   {groups.length === 0 ? (
                     <div className="h-row">
                       <span className="t-body">No groups yet. Add Ceraa to a Telegram group and it will appear here for approval.</span>
@@ -5258,11 +5208,11 @@ contextLimit: p.context_limit || 0,
                         ? "Pending approval"
                         : usage;
                     return (
-                      <div key={g.chat_id} data-flip-id={"group-" + g.chat_id} className="h-row" style={{ flexDirection: "column", alignItems: "stretch", gap: open ? 14 : 0, paddingTop: 16, paddingBottom: 16 }}>
+                      <div key={g.chat_id} className="h-row" style={{ flexDirection: "column", alignItems: "stretch", gap: open ? 14 : 0, paddingTop: 16, paddingBottom: 16 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                           <button
                             type="button"
-                            onClick={(ev) => flipList(ev.currentTarget.closest("[data-flip-list]"), () => setExpandedGroup(open ? null : g.chat_id))}
+                            onClick={() => setExpandedGroup(open ? null : g.chat_id)}
                             aria-expanded={open}
                             aria-label={(open ? "Hide details for " : "Show details for ") + g.title}
                             style={{ display: "flex", alignItems: "center", gap: 14, flex: 1, minWidth: 0, padding: "6px 0", background: "none", border: "none", cursor: "pointer", textAlign: "left", color: "inherit", font: "inherit" }}
@@ -5291,7 +5241,7 @@ contextLimit: p.context_limit || 0,
                           />
                         </div>
                         {open ? (
-                          <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingLeft: 34 }}>
+                          <div className="group-detail" style={{ display: "flex", flexDirection: "column", gap: 14, paddingLeft: 34 }}>
                             <span className="t-body">{shape}</span>
                             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
                               <span className="t-body">Answer all</span>
