@@ -1833,6 +1833,7 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 	prompt = withReactionNotes(chatID, prompt)
 	runCtx, cancelRun := context.WithCancel(withTelegramRunOwner(context.Background(), chatID))
 	renderer := newRunRenderer(token, chatID)
+	renderer.sessionID = sessionID
 	renderer.setCancel(cancelRun)
 	defer renderer.close()
 
