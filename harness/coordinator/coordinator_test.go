@@ -1058,7 +1058,10 @@ func TestTheSystemPromptStaysSmall(t *testing.T) {
 	// Raised from 8100 for the session backup line: one line that makes
 	// backup and move requests use the bash export recipe with a dry-run
 	// import instead of shell archaeology. Same trade, same record.
-	const budget = 8300
+	// Raised from 8300 for the narration line: one line that makes the
+	// model write interim prose before tool batches, so clean-mode
+	// Telegram shows why, not only summary lines. Same trade, same record.
+	const budget = 8500
 	if len(raw) > budget {
 		t.Errorf("prompt/system.txt is %d bytes, over the %d budget; cut something before adding",
 			len(raw), budget)
