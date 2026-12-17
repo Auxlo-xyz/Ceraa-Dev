@@ -2714,13 +2714,6 @@
       return null;
     }
 
-    // The tunnel hostname is shown without its scheme.
-//
-// A quick tunnel address is 45-odd characters and the status row is a narrow
-// column on a phone, so "https://" is eight characters of pure overhead that
-// pushed the hostname onto a third line and orphaned a trailing letter. The full
-// address stays on the element's title, so it is still one hover or long-press
-// away from being copied.
     // What a reasoning level costs, in one line.
     //
     // The level names alone do not say whether a change is worth the tokens, and
@@ -2737,11 +2730,6 @@
         case "max": return "The most the model will think. Slowest of all.";
         default: return "";
       }
-    }
-
-    function displayTunnelURL(url) {
-      if (!url) return "";
-      return url.replace(/^https?:\/\//, "");
     }
 
     // BOARD TABS: one source for both navs.
@@ -3043,7 +3031,7 @@
       // runner behind it, not an orphaned client.
 
       // =======================================================================
-      // 9. STATUS AND CONTROL (Bot status, /stop, version, Mini App tunnel, queue)
+      // 9. STATUS AND CONTROL (Bot status, /stop, version, queue)
       // =======================================================================
       const [botStatus, setBotStatus] = useState({
         running: true,
@@ -3052,9 +3040,7 @@
         version: "",
         updateCheckEnabled: true,
         devModeEnabled: false,
-        updateStatus: "",
-        miniAppEndpoint: "",
-        tunnelState: ""
+        updateStatus: ""
       });
 
       // The Stop button stops the run the page is displaying, which is a Telegram
@@ -3677,8 +3663,6 @@
           updateStatus: st.update_available
             ? "Update available: " + (st.update_latest || "")
             : "Up to date",
-          miniAppEndpoint: st.tunnel || "",
-          tunnelState: st.tunnel ? "TUNNEL UP" : "NO TUNNEL",
           updateCheckPin: !!st.update_check_pin
         });
         if (st.workspace) setEnvWorkspaceRoot(st.workspace);
@@ -4968,23 +4952,6 @@ contextLimit: p.context_limit || 0,
                     </div>
                   </div>
 
-                  <div className="h-row">
-                    <div className="h-left">
-                      <svg className="status-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5" /><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1.5-1.5" /></svg>
-                      <div>
-                        <div className="t-row">Mini App Tunnel URL</div>
-                        <div
-                          className="t-body t-url"
-                          title={botStatus.miniAppEndpoint || undefined}
-                        >
-                          {displayTunnelURL(botStatus.miniAppEndpoint)}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="h-right">
-                      <span className="t-mono" style={{ color: botStatus.miniAppEndpoint ? "var(--accent)" : "var(--ink-3)" }}>{botStatus.tunnelState || "—"}</span>
-                    </div>
-                  </div>
 
                   <div className="h-row">
                     <div className="h-left">
@@ -5105,7 +5072,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card">
-                <div className="hero-band" style={{ paddingBottom: 0 }}>
+                <div className="hero-band flush">
                   <div>
                     <div className="t-hero tnum">
                       <AnimatedNumber value={topSessionCount} padStart={2} />
@@ -5466,7 +5433,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card">
-                <div className="hero-band" style={{ justifyContent: "center" }}>
+                <div className="hero-band flush" style={{ justifyContent: "center" }}>
                   <div style={{ textAlign: "center", width: "100%" }}>
                     <div className="tnum" style={{ color: "var(--accent)", fontSize: 32, fontWeight: 700, lineHeight: 1.1 }}>
                       <AnimatedNumber

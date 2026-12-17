@@ -270,8 +270,8 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 
 	total := strings.Count(markup, `className="hero-band"`)
 	flush := strings.Count(markup, `className="hero-band flush"`)
-	if flush != 12 {
-		t.Errorf("%d bands are flush, want the 12 that hold a whole card", flush)
+	if flush != 14 {
+		t.Errorf("%d bands are flush, want the 14 that hold a whole card", flush)
 	}
 	if total+flush != 14 {
 		t.Errorf("found %d bands total (%d plain, %d flush), want 14; a card was added or lost", total+flush, total, flush)
@@ -607,7 +607,7 @@ func TestStatusCopyIsLean(t *testing.T) {
 	markup := string(page)
 	// The corrections pass of Dec 2: no QUEUE counter beside Live Runs, no
 	// CACHE REPORT tag, no polling label at all on the Status row, and the
-	// tunnel row says just TUNNEL UP.
+	// tunnel row is gone from Status entirely.
 	if strings.Contains(markup, "CACHE REPORT") {
 		t.Error("CACHE REPORT tag survived")
 	}
@@ -623,11 +623,10 @@ func TestStatusCopyIsLean(t *testing.T) {
 	if strings.Contains(markup, "Connecting…") {
 		t.Error("the dead Connecting… state survived")
 	}
-	if strings.Contains(markup, "TLS TUNNEL UP") {
-		t.Error(`the tunnel row still reads "TLS TUNNEL UP"`)
-	}
-	if !strings.Contains(markup, `"TUNNEL UP"`) {
-		t.Error(`the tunnel row lost its "TUNNEL UP" label`)
+	for _, gone := range []string{"Mini App Tunnel URL", "TUNNEL UP", "miniAppEndpoint", "tunnelState", "displayTunnelURL"} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("the removed tunnel row left %q behind", gone)
+		}
 	}
 	if strings.Contains(markup, "promptQueueDepth") {
 		t.Error("the dead promptQueueDepth state survived")
@@ -679,7 +678,7 @@ func TestStatusCopyIsLean(t *testing.T) {
                 </div>`) {
 		t.Error("the spend band lost its shape")
 	}
-	if !strings.Contains(markup, `<div className="hero-band" style={{ justifyContent: "center" }}>`) {
+	if !strings.Contains(markup, `<div className="hero-band flush" style={{ justifyContent: "center" }}>`) {
 		t.Error("the spend band is not centered")
 	}
 	if !strings.Contains(markup, `{ marginTop: 8, color: "var(--ink)", fontSize: 15 }`) {
