@@ -35,6 +35,17 @@ func TestRunShellStatefulOmitsOutputPathWhenUntruncated(t *testing.T) {
 	}
 }
 
+func TestRunShellStateCarriesSessionAndBinaryPath(t *testing.T) {
+	res, err := RunShellState(context.Background(), `printf '%s|%s' "$CERAA_SESSION_ID" "$CERAA_BIN"`, t.TempDir(), 5*time.Second, nil, "sess-42")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	self, _ := os.Executable()
+	if want := "sess-42|" + self; res.Content != want {
+		t.Fatalf("shell env = %q, want %q", res.Content, want)
+	}
+}
+
 func TestRunShellKeepsOutputPathWhenTruncated(t *testing.T) {
 	// Past the 4,096 head plus 4,096 tail budget, so the output really
 	// truncates and the full log is kept.

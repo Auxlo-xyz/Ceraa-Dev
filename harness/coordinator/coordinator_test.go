@@ -1055,9 +1055,9 @@ func TestTheSystemPromptStaysSmall(t *testing.T) {
 	// Raised from 7900 for the tool summary style line: one line that makes
 	// clean-mode Telegram lines varied and intent-level instead of a repeated
 	// template. Same trade, same record.
-	// Raised from 8100 for the session_bundle line: one line that makes
-	// backup and move requests use the bundle tool with a dry-run import
-	// instead of shell archaeology. Same trade, same record.
+	// Raised from 8100 for the session backup line: one line that makes
+	// backup and move requests use the bash export recipe with a dry-run
+	// import instead of shell archaeology. Same trade, same record.
 	const budget = 8300
 	if len(raw) > budget {
 		t.Errorf("prompt/system.txt is %d bytes, over the %d budget; cut something before adding",

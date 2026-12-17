@@ -58,7 +58,9 @@ func DocGet(name string) ([]byte, bool, error) {
 	}
 	db, err := DB()
 	if err != nil {
-		return nil, false, err
+		// Second process beside a live daemon: the engine refuses the
+		// live WAL, so the daemon answers over its socket instead.
+		return docViaSocket("doc-get", name, "", nil)
 	}
 	raw, err := db.Get(docKey(name))
 	if errors.Is(err, faze.ErrNotFound) {
@@ -107,7 +109,8 @@ func DocPutAt(name string, raw []byte, at time.Time) error {
 	}
 	db, err := DB()
 	if err != nil {
-		return err
+		_, _, serr := docViaSocket("doc-put", name, "", raw)
+		return serr
 	}
 	meta := make([]byte, 8)
 	binary.BigEndian.PutUint64(meta, uint64(at.UnixNano()))
@@ -124,7 +127,8 @@ func DocDelete(name string) error {
 	}
 	db, err := DB()
 	if err != nil {
-		return err
+		_, _, serr := docViaSocket("doc-delete", name, "", nil)
+		return serr
 	}
 	for _, key := range [][]byte{docKey(name), docMetaKey(name)} {
 		if err := db.Delete(key); err != nil && !errors.Is(err, faze.ErrNotFound) {
@@ -142,6 +146,13 @@ func DocDelete(name string) error {
 // imported and the document replaced — the same freshness rule the session
 // import follows, so a stale copy can never clobber fresher state.
 func DocLoad(name, legacyPath string) ([]byte, bool, error) {
+	if _, err := DB(); err != nil && !docsDisabled.Load() {
+		// Live daemon holds the WAL: its doc-get runs this same
+		// freshness rule daemon-side and returns the winning bytes.
+		if raw, ok, serr := docViaSocket("doc-get", name, legacyPath, nil); serr == nil {
+			return raw, ok, nil
+		}
+	}
 	doc, ok, derr := DocGet(name)
 	if derr == nil && ok {
 		docAt, merr := DocMtime(name)

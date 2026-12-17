@@ -24,7 +24,6 @@ import (
 
 	"ceraa/harness/question"
 	"ceraa/harness/redact"
-	"ceraa/harness/sessionbundle"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
@@ -32,7 +31,6 @@ import (
 	"ceraa/internal/agent"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
-	"ceraa/internal/paths"
 	"ceraa/internal/prompt"
 	"ceraa/internal/providerresolve"
 	"ceraa/internal/secret"
@@ -588,11 +586,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	// what was asked for.
 	logger.Info(fmt.Sprintf("agent run: provider=%s model=%s reasoning=%q native_gemini=%v host=%s",
 		providerID, providerConfig.Model, string(reasoning), llm.UsesGeminiNative(providerConfig.Model, providerConfig.URL), providerConfig.URL))
-	chatID, hasChat := telegramRunOwner(parent)
-	if !hasChat {
-		chatID = defaultState.chatIDForSession(sessionID)
-	}
-	registry := telegramRegistry(cfg, user, store, chatID)
+	registry := telegramRegistry(cfg, user)
 	// Subagents are attached here, where a run knows its provider, its project and
 	// its stores. Without this the task tool is registered and answers every call
 	// with "no factory is attached", which is the same failure the browser tool had:
@@ -619,7 +613,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		Store:           store,
 		WallClock:       operation.TaskTimeout,
 		NewRegistry: func(user string) *tool.Registry {
-			return telegramRegistry(cfg, user, store, chatID)
+			return telegramRegistry(cfg, user)
 		},
 		// Children inherit the project's rules, resolved from the same root
 		// the parent's instruction store reads.
@@ -627,6 +621,10 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		InstructionStale: internal.InstructionStale(projectRoot),
 	})
 
+	chatID, hasChat := telegramRunOwner(parent)
+	if !hasChat {
+		chatID = defaultState.chatIDForSession(sessionID)
+	}
 	runConfig := agentRunnerConfig(agentRunDeps{
 		sessionID:           sessionID,
 		chatID:              chatID,
@@ -804,11 +802,7 @@ func resolveMediaToken(cfg *config.Config) string {
 	return config.Secret(cfg.Telegram.BotToken)
 }
 
-// runChatID is the chat this run answers in: negative for a group, the
-// owner's id for private, zero when no chat owns the run (a scheduled
-// fire). It decides only whether session_bundle may act; delivery always
-// goes to the owner.
-func telegramRegistry(cfg *config.Config, user string, store *sessionstore.Store, runChatID int64) *tool.Registry {
+func telegramRegistry(cfg *config.Config, user string) *tool.Registry {
 	registry := tool.DefaultRegistryForUser(user)
 	token := resolveMediaToken(cfg)
 	chatID := cfg.Telegram.AllowedUserID
@@ -828,23 +822,6 @@ func telegramRegistry(cfg *config.Config, user string, store *sessionstore.Store
 		// tg_react rides the same binding: the model names an emoji and a
 		// target, and the reactor holds the chat and the token.
 		registry.Register(&tool.TgReactTool{Reactor: newTelegramReactor(token, chatID)})
-		if store != nil {
-			bundle := &tool.SessionBundleTool{
-				Store:  store,
-				Sender: newTelegramMediaSender(token, chatID),
-				Roots: []sessionbundle.Root{
-					{Name: "workspace", Path: cfg.WorkspaceRootPath()},
-					{Name: "files", Path: paths.FilesDir()},
-				},
-				TempDir: store.Dir(),
-			}
-			if runChatID < 0 {
-				bundle.Blocked = "session bundles move a full transcript, so they run from the owner's private chat, never a group"
-			} else if runChatID != 0 && runChatID != chatID {
-				bundle.Blocked = "only the owner's private chat may move sessions"
-			}
-			registry.Register(bundle)
-		}
 	}
 	return registry
 }
