@@ -960,10 +960,25 @@ func TestStoredSecretsIconsEditAndNormalization(t *testing.T) {
 		"editingSecretClosing",
 		"font-family: var(--sf); font-size: 15px",
 		`aria-label={"Edit secret " + editingSecret.name}`,
+		// The sheet is fixed to the viewport, flush with its edges and
+		// above the nav dock (z-index 260): backdrop 320, no padding,
+		// anchored to the bottom edge.
+		"z-index: 320",
+		".secret-sheet-backdrop {\n      align-items: flex-end; padding: 0;",
+		// Length already carries its unit ("51 chars") from the API.
+		"{editingSecret.name} · {editingSecret.length} · value never shown",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("stored secrets card lost %q", want)
 		}
+	}
+	// A retained animation fill on .board keeps a transform alive and
+	// traps fixed sheets inside the padded shell instead of the viewport.
+	if strings.Contains(markup, "animation: fadeSlideUp 0.36s cubic-bezier(0.22, 1, 0.36, 1) both") {
+		t.Error("board animation fill both traps fixed sheets inside the shell padding")
+	}
+	if strings.Contains(markup, "{editingSecret.length} chars") {
+		t.Error("sheet subtitle duplicates the chars unit the API already sends")
 	}
 	// The pencil and trash paths appear for both File Browser rows and
 	// secret rows, same 14px stroke icons.
