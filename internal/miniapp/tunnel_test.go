@@ -14,21 +14,80 @@ import (
 	"time"
 )
 
+const fakeOrigin = "https://miniapp.testid123.opentunnel.xyz"
+
 // fakeClient writes a stand-in for the tunnel client. It is a shell script so
-// that the tests below drive the real seam: a process started, its output
-// read from both streams, and an origin parsed out of a line the way the real
-// client prints one. Driving a stub instead would pass while the parsing, the
-// stream wiring or the reap were all wrong.
+// that the tests below drive the real seam: a process started with the
+// isolated environment, its output read from both streams, and an origin
+// parsed out of a line the way the real client prints one.
 func fakeClient(t *testing.T, body string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in is a shell script")
 	}
-	path := filepath.Join(t.TempDir(), "cloudflared")
+	path := filepath.Join(t.TempDir(), "opentunnel")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatalf("write stand-in: %v", err)
 	}
 	return path
+}
+
+// fakeOpentunnel is a stand-in that behaves like the real client where it
+// matters here: route add prints the stable origin and brings the service
+// up, status reports the service state, and down disconnects while the state
+// (and so the origin) persists. Its state lives under XDG_STATE_HOME, which
+// is also how the tests prove the environment really is isolated.
+func fakeOpentunnel(t *testing.T) string {
+	t.Helper()
+	return fakeClient(t, `
+mkdir -p "$XDG_STATE_HOME"
+printf '%s\n' "$*" >> "$XDG_STATE_HOME/fake-calls"
+printf 'HOME=%s\nXDG_CONFIG_HOME=%s\nXDG_DATA_HOME=%s\nXDG_STATE_HOME=%s\n' \
+  "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" >> "$XDG_STATE_HOME/fake-env"
+state="$XDG_STATE_HOME/fake-service"
+case "$*" in
+  *"--version"*)
+    echo "opentunnel 0.7.0"
+    ;;
+  *"route add"*)
+    printf 'connected\n' > "$state"
+    echo "`+fakeOrigin+`"
+    ;;
+  *"status"*)
+    if [ -f "$state" ]; then
+      echo "Service: $(cat "$state")"
+    else
+      echo "Service: stopped"
+    fi
+    ;;
+  *"down"*)
+    printf 'stopped\n' > "$state"
+    echo "disconnected"
+    ;;
+  *)
+    echo "unknown command: $*" >&2
+    exit 2
+    ;;
+esac
+`)
+}
+
+// isolateTunnel points the data directory at a fresh folder, so the tunnel
+// state a test creates is its own.
+func isolateTunnel(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("CERAA_HOME", home)
+	return home
+}
+
+func fakeCalls(t *testing.T, home string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(home, "opentunnel", "state", "fake-calls"))
+	if err != nil {
+		t.Fatalf("read fake calls: %v", err)
+	}
+	return string(raw)
 }
 
 // quietTunnel turns the log line a failure would write into a recording, so a
@@ -43,66 +102,90 @@ func quietTunnel(t *testing.T) *[]string {
 }
 
 func TestTunnelReadsTheOriginTheClientAnnounces(t *testing.T) {
-	// The banner is printed first, by an older client's habit of advertising
-	// its terms before it has anything to advertise. A parser that takes the
-	// first https link in the output returns that page instead, and returns it
-	// in a fraction of a second, so it is part of this fixture rather than a
-	// separate case: the sequence is what was wrong.
-	client := fakeClient(t, `
-printf '%s\n' "2026-10-02T09:41:29Z INF Thank you for trying Cloudflare Tunnel. These account-less Tunnels are subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right to investigate your use of Tunnels."
-printf '%s\n' "2026-10-02T08:32:08Z INF Requesting new quick Tunnel on trycloudflare.com..."
-printf '%s\n' "+--------------------------------------------------------------+"
-printf '%s\n' "|  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |"
-printf '%s\n' "|  https://metric-refinance-lady-buck.trycloudflare.com                                       |"
-printf '%s\n' "+--------------------------------------------------------------+"
-sleep 30
-`)
-	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:0")
+	home := isolateTunnel(t)
+	client := fakeOpentunnel(t)
+	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787")
 	if err != nil {
 		t.Fatalf("startTunnel: %v", err)
 	}
 	defer tunnel.Close()
 
-	want := "https://metric-refinance-lady-buck.trycloudflare.com"
-	if got := tunnel.Origin(); got != want {
-		t.Fatalf("origin = %q, want %q", got, want)
+	if got := tunnel.Origin(); got != fakeOrigin {
+		t.Fatalf("origin = %q, want %q", got, fakeOrigin)
+	}
+	// The route asked for is the miniapp route on the ceraa profile, aimed at
+	// the loopback target with no scheme on it.
+	calls := fakeCalls(t, home)
+	if !strings.Contains(calls, "--profile ceraa route add --name miniapp 127.0.0.1:8787") {
+		t.Errorf("calls = %q, want the profile route add for the loopback target", calls)
+	}
+	// The origin is persisted beside the identity, for doctor and later boots.
+	if got := recordedTunnelOrigin(); got != fakeOrigin {
+		t.Errorf("recorded origin = %q, want %q", got, fakeOrigin)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "opentunnel", "origin"))
+	if err != nil {
+		t.Fatalf("read origin file: %v", err)
+	}
+	if strings.TrimSpace(string(raw)) != fakeOrigin {
+		t.Errorf("origin file = %q, want %q", raw, fakeOrigin)
 	}
 }
 
-// The client repeats the address in its request log once it is serving, always
-// with a path on the end. Taking that one would report a URL a browser cannot
-// open, so the first announcement has to be the one that wins.
-func TestTunnelKeepsTheAnnouncementOverTheRequestLog(t *testing.T) {
-	client := fakeClient(t, `
-printf '%s\n' "|  https://plain-refinance-oval-fox.trycloudflare.com  |"
-printf '%s\n' "ERR Request failed dest=https://plain-refinance-oval-fox.trycloudflare.com/events"
-sleep 30
-`)
-	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:0")
+// The client's state must land inside Ceraa's data directory, in directories
+// only the owner can read, never in the operator's real home where it would
+// adopt or disturb a profile Ceraa did not create.
+func TestTunnelStateIsIsolatedAndPrivate(t *testing.T) {
+	home := isolateTunnel(t)
+	client := fakeOpentunnel(t)
+	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787")
 	if err != nil {
 		t.Fatalf("startTunnel: %v", err)
 	}
 	defer tunnel.Close()
 
-	want := "https://plain-refinance-oval-fox.trycloudflare.com"
-	if got := tunnel.Origin(); got != want {
-		t.Fatalf("origin = %q, want %q", got, want)
+	root := filepath.Join(home, "opentunnel")
+	for _, dir := range []string{root, filepath.Join(root, "home"), filepath.Join(root, "config"),
+		filepath.Join(root, "data"), filepath.Join(root, "state"), filepath.Join(root, "cache")} {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat %s: %v", dir, err)
+		}
+		if info.Mode().Perm() != 0o700 {
+			t.Errorf("%s mode = %v, want 0700 around identity material", dir, info.Mode().Perm())
+		}
+	}
+	envRaw, err := os.ReadFile(filepath.Join(root, "state", "fake-env"))
+	if err != nil {
+		t.Fatalf("read fake env: %v", err)
+	}
+	env := string(envRaw)
+	for _, want := range []string{
+		"HOME=" + filepath.Join(root, "home"),
+		"XDG_CONFIG_HOME=" + filepath.Join(root, "config"),
+		"XDG_DATA_HOME=" + filepath.Join(root, "data"),
+		"XDG_STATE_HOME=" + filepath.Join(root, "state"),
+	} {
+		if !strings.Contains(env, want) {
+			t.Errorf("client env missing %q:\n%s", want, env)
+		}
 	}
 }
 
-// A client that fails rather than announces must say so, and the reason has to
-// reach the log. The answer a caller is handed is one sentence, so the lines
-// behind it are the part that would otherwise be lost.
+// A client that fails rather than announces must say so, and the reason has
+// to reach the log. The answer a caller is handed is one sentence, so the
+// lines behind it are the part that would otherwise be lost.
 func TestTunnelReportsAClientThatExitsWithoutAnnouncing(t *testing.T) {
+	isolateTunnel(t)
 	said := quietTunnel(t)
-	client := fakeClient(t, `echo 'ERR protocol negotiation failed'
+	client := fakeClient(t, `echo 'certificate request refused' >&2
 exit 3
 `)
-	if _, err := startTunnel(context.Background(), client, "http://127.0.0.1:0"); err == nil {
+	if _, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787"); err == nil {
 		t.Fatal("startTunnel succeeded for a client that never announced an address")
 	}
 	joined := strings.Join(*said, "\n")
-	if !strings.Contains(joined, "protocol negotiation failed") {
+	if !strings.Contains(joined, "certificate request refused") {
 		t.Fatalf("logged %q, want the client's own reason for failing", joined)
 	}
 }
@@ -111,7 +194,7 @@ exit 3
 // download the real client instead, and an operator who named a binary would
 // have their decision overruled by a fetch they did not ask for.
 func TestTheTunnelOverrideBeatsProvisioning(t *testing.T) {
-	t.Setenv("CERAA_CLOUDFLARED", "/definitely/not/a/client")
+	t.Setenv("CERAA_OPENTUNNEL", "/definitely/not/a/client")
 	command, provisioning := tunnelCommand()
 	if command != "/definitely/not/a/client" {
 		t.Errorf("command = %q, want the override", command)
@@ -121,9 +204,9 @@ func TestTheTunnelOverrideBeatsProvisioning(t *testing.T) {
 	}
 }
 
-// A client that could not be provisioned is the common case on a machine that
-// has never shared a tunnel and has no network, and the reply costs a round
-// trip if it does not say what to do about it.
+// A client that could not be provisioned is the common case on a machine
+// that has never shared a tunnel and has no network, and the reply costs a
+// round trip if it does not say what to do about it.
 func TestStartTunnelReportsWhyThereIsNoClient(t *testing.T) {
 	server, _, _ := newFixture(t, testUser)
 	if err := server.Start(); err != nil {
@@ -133,7 +216,7 @@ func TestStartTunnelReportsWhyThereIsNoClient(t *testing.T) {
 
 	previous := resolveTunnelClient
 	resolveTunnelClient = func() (string, string) {
-		return "", "could not provision cloudflared (404); install it yourself or set CERAA_CLOUDFLARED"
+		return "", "could not provision opentunnel (404); install it yourself or set CERAA_OPENTUNNEL"
 	}
 	t.Cleanup(func() { resolveTunnelClient = previous })
 
@@ -141,33 +224,71 @@ func TestStartTunnelReportsWhyThereIsNoClient(t *testing.T) {
 	if err == nil {
 		t.Fatal("StartTunnel succeeded with no client to run")
 	}
-	if !strings.Contains(err.Error(), "CERAA_CLOUDFLARED") {
+	if !strings.Contains(err.Error(), "CERAA_OPENTUNNEL") {
 		t.Errorf("err = %q, want it to name the setting that fills the gap", err)
 	}
 }
 
-// Close has to take the child with it. A tunnel left running after the surface
-// is gone is a process holding an origin that forwards to a port nothing is
-// listening on, which fails as a connection reset the user has to diagnose.
-func TestTunnelCloseEndsTheClient(t *testing.T) {
-	client := fakeClient(t, `
-printf '%s\n' "|  https://quiet-hill-tan-moth.trycloudflare.com  |"
-sleep 60
-`)
-	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:0")
+// Close runs down, exactly once, and the next start comes back to the same
+// stable origin because the identity and route persist.
+func TestTunnelCloseRunsDownAndRestartKeepsTheOrigin(t *testing.T) {
+	home := isolateTunnel(t)
+	client := fakeOpentunnel(t)
+	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787")
 	if err != nil {
 		t.Fatalf("startTunnel: %v", err)
 	}
+	if tunnel.Gone() {
+		t.Fatal("a connected tunnel reports itself gone")
+	}
 
-	closed := make(chan struct{})
-	go func() {
-		tunnel.Close()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not end the client")
+	tunnel.Close()
+	tunnel.Close()
+	if !tunnel.Gone() {
+		t.Error("a closed tunnel does not report itself gone")
+	}
+	calls := fakeCalls(t, home)
+	if got := strings.Count(calls, "--profile ceraa down"); got != 1 {
+		t.Errorf("down ran %d times, want exactly once:\n%s", got, calls)
+	}
+
+	again, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787")
+	if err != nil {
+		t.Fatalf("restart startTunnel: %v", err)
+	}
+	defer again.Close()
+	if again.Origin() != fakeOrigin {
+		t.Errorf("origin after restart = %q, want the stable %q", again.Origin(), fakeOrigin)
+	}
+	if again.Gone() {
+		t.Error("the restarted tunnel reports itself gone")
+	}
+}
+
+// Gone reads the service state: connected and connecting are alive, stopped
+// is gone. The origin keeps resolving either way, so this read is the only
+// thing standing between the watchdog and a button that answers nothing.
+func TestAGoneTunnelReportsItselfGone(t *testing.T) {
+	home := isolateTunnel(t)
+	client := fakeOpentunnel(t)
+	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787")
+	if err != nil {
+		t.Fatalf("startTunnel: %v", err)
+	}
+	defer tunnel.Close()
+
+	statePath := filepath.Join(home, "opentunnel", "state", "fake-service")
+	for state, wantGone := range map[string]bool{
+		"connected":  false,
+		"connecting": false,
+		"stopped":    true,
+	} {
+		if err := os.WriteFile(statePath, []byte(state+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := tunnel.Gone(); got != wantGone {
+			t.Errorf("Gone() with service %q = %v, want %v", state, got, wantGone)
+		}
 	}
 }
 
@@ -187,9 +308,10 @@ func TestStartTunnelRefusesAfterTheSurfaceIsClosed(t *testing.T) {
 	}
 }
 
-// StartTunnel is the only thing that creates a tunnel, so the endpoint and the
-// chat command both read the same value off it. This asserts they agree, and
-// that a surface nobody has shared reports the absence rather than a guess.
+// StartTunnel is the only thing that creates a tunnel, so the endpoint and
+// the chat command both read the same value off it. This asserts they agree,
+// and that a surface nobody has shared reports the absence rather than a
+// guess.
 func TestTheTunnelEndpointReportsWhatStartTunnelAdvertised(t *testing.T) {
 	server, _, _ := newFixture(t, testUser)
 	initData := initDataFor(t, testToken, testUser, 0)
@@ -216,16 +338,12 @@ func TestTheTunnelEndpointReportsWhatStartTunnelAdvertised(t *testing.T) {
 		t.Fatalf("TunnelAddress() = %q, want empty before anything has been shared", got)
 	}
 
-	// Standing in for a started child: the wiring under test is the field and
-	// its two readers, and a real handshake is the previous test's subject.
-	server.tunnel = &Tunnel{origin: "https://small-lake-red-owl.trycloudflare.com"}
-
-	want := "https://small-lake-red-owl.trycloudflare.com"
-	if got := read(); got != want {
-		t.Fatalf("url = %q, want %q", got, want)
+	server.tunnel = &Tunnel{origin: fakeOrigin}
+	if got := read(); got != fakeOrigin {
+		t.Fatalf("url = %q, want %q", got, fakeOrigin)
 	}
-	if got := server.TunnelAddress(); got != want {
-		t.Fatalf("TunnelAddress() = %q, want %q", got, want)
+	if got := server.TunnelAddress(); got != fakeOrigin {
+		t.Fatalf("TunnelAddress() = %q, want %q", got, fakeOrigin)
 	}
 }
 
@@ -244,20 +362,21 @@ func TestTheTunnelEndpointIsNotOpenToTheMachine(t *testing.T) {
 
 func TestTunnelOriginFrom(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
-		// The announcement, inside its box, with the padding after it.
-		{"2026-10-02T08:32:13Z INF |  https://metric-refinance-lady-buck.trycloudflare.com                                      |", "https://metric-refinance-lady-buck.trycloudflare.com"},
-		// The terms banner the client prints before it has anything to say.
-		{"INF Thank you for trying Cloudflare Tunnel. Subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right.", ""},
-		// A later request log line, with a path, must not be preferred.
-		{"ERR Request failed dest=https://lucky-river-owl.trycloudflare.com/events event=0", "https://lucky-river-owl.trycloudflare.com"},
-		// Two candidates on one line: the real one still wins.
-		{"INF terms (https://www.cloudflare.com/website-terms/) now serving https://small-lake-red-fox.trycloudflare.com", "https://small-lake-red-fox.trycloudflare.com"},
-		{"https://bare.example.test", ""},
-		{"https://trycloudflare.com", ""},
-		{"INF Requesting new quick Tunnel on trycloudflare.com...", ""},
+		{fakeOrigin, fakeOrigin},
+		{"route miniapp is live at " + fakeOrigin + " now", fakeOrigin},
+		// A path on the end reduces to the origin.
+		{"ERR request failed dest=" + fakeOrigin + "/events", fakeOrigin},
+		// Another address the client prints is not the surface's address.
+		{"see https://opentunnel.xyz/docs for help", ""},
+		{"https://other.testid123.opentunnel.xyz", ""},
+		{"https://miniapp.opentunnel.xyz", ""},
+		{"https://miniapp.testid123.example.xyz", ""},
+		{"https://miniapp..opentunnel.xyz", ""},
+		{"https://miniapp.-bad-.opentunnel.xyz", ""},
+		{"https://miniapp.test_id.opentunnel.xyz", ""},
+		{"only http://miniapp.testid123.opentunnel.xyz", ""},
 		{"", ""},
 		{"   ", ""},
-		{"only http:// insecure.example.test", ""},
 	} {
 		if got := tunnelOriginFrom(tc.line); got != tc.want {
 			t.Errorf("tunnelOriginFrom(%q) = %q, want %q", tc.line, got, tc.want)
@@ -286,47 +405,91 @@ func TestTunnelEnabledIsOnUnlessExplicitlyOff(t *testing.T) {
 	}
 }
 
-// A client that has exited keeps its origin readable, and that hostname resolves
-// nowhere. Trusting it is how a menu button ends up advertising something that
-// answers Cloudflare 1033, so the dead state has to be distinguishable.
-func TestAGoneTunnelReportsItselfGone(t *testing.T) {
-	tunnel := &Tunnel{origin: "https://dead.trycloudflare.com", cancel: func() {}, done: make(chan struct{})}
-	if tunnel.Gone() {
-		t.Fatal("a tunnel whose client is running reports itself gone")
-	}
-	close(tunnel.done)
-	if !tunnel.Gone() {
-		t.Error("a tunnel whose client exited still reports itself alive")
-	}
-}
-
-// StartTunnel hands back a recorded origin without checking whether anything is
-// still serving it. EnsureTunnel is the variant that replaces a dead one, which
-// is the whole reason it exists.
-func TestEnsureTunnelReplacesAClientThatExited(t *testing.T) {
+// EnsureTunnel replaces a tunnel whose service stopped, and the replacement
+// answers at the same stable origin. StartTunnel alone hands back the
+// recorded origin without checking, which is the trap EnsureTunnel exists
+// for.
+func TestEnsureTunnelReplacesAStoppedClient(t *testing.T) {
+	home := isolateTunnel(t)
+	client := fakeOpentunnel(t)
 	srv, _, _ := newFixture(t, testUser)
-	const dead = "https://dead.trycloudflare.com"
-	stopped := &Tunnel{origin: dead, cancel: func() {}, done: make(chan struct{})}
-	close(stopped.done)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer srv.Close()
+
+	stopped, err := startTunnel(context.Background(), client, srv.Address())
+	if err != nil {
+		t.Fatalf("startTunnel: %v", err)
+	}
+	stopped.Close()
 	srv.tunnelMu.Lock()
 	srv.tunnel = stopped
 	srv.tunnelMu.Unlock()
 
 	if !srv.TunnelGone() {
-		t.Fatal("the surface does not report a tunnel that has exited")
+		t.Fatal("the surface does not report a tunnel that has stopped")
 	}
-	// The trap, stated as a fact rather than a hope: the old entry point answers
-	// with an origin nothing is serving. If this ever starts failing, the trap
-	// has changed and EnsureTunnel may no longer be needed.
-	if got, err := srv.StartTunnel(); err != nil || got != dead {
-		t.Skipf("StartTunnel no longer answers with the recorded origin (got %q, %v), so the "+
-			"reason EnsureTunnel exists has changed", got, err)
+	if got, err := srv.StartTunnel(); err != nil || got != fakeOrigin {
+		t.Fatalf("StartTunnel = (%q, %v), want the recorded origin", got, err)
 	}
-	// The fix: EnsureTunnel must not hand that origin back. Opening a replacement
-	// is expected to fail here, because there is no tunnel client in a test, and
-	// failing is the correct answer. Returning the dead origin would not be.
-	if got, err := srv.EnsureTunnel(); err == nil && got == dead {
-		t.Fatalf("EnsureTunnel answered with the origin of a client that exited: %q", got)
+
+	previous := resolveTunnelClient
+	resolveTunnelClient = func() (string, string) { return client, "" }
+	t.Cleanup(func() { resolveTunnelClient = previous })
+
+	got, err := srv.EnsureTunnel()
+	if err != nil {
+		t.Fatalf("EnsureTunnel: %v", err)
+	}
+	if got != fakeOrigin {
+		t.Errorf("EnsureTunnel origin = %q, want the stable %q", got, fakeOrigin)
+	}
+	if srv.TunnelGone() {
+		t.Error("the replacement tunnel reports itself gone")
+	}
+	// The replacement really ran route add again rather than trusting the
+	// stopped record.
+	if calls := fakeCalls(t, home); strings.Count(calls, "route add") < 2 {
+		t.Errorf("route add did not run again:\n%s", calls)
+	}
+}
+
+// Doctor's read downloads nothing, creates no state, and still names the
+// recorded origin and the service state when both exist.
+func TestTunnelDoctorStatusReadsWithoutStarting(t *testing.T) {
+	home := isolateTunnel(t)
+	client := fakeOpentunnel(t)
+	t.Setenv("CERAA_OPENTUNNEL", client)
+
+	status := TunnelDoctorStatus()
+	if !status.Enabled {
+		t.Errorf("status not enabled: %+v", status)
+	}
+	if status.Binary != client {
+		t.Errorf("binary = %q, want the override %q", status.Binary, client)
+	}
+	if status.StatePresent || status.Origin != "" || status.Service != "not started" {
+		t.Errorf("fresh status = %+v, want no state, no origin, not started", status)
+	}
+	if _, err := os.Stat(filepath.Join(home, "opentunnel")); !os.IsNotExist(err) {
+		t.Errorf("doctor read created state: %v", err)
+	}
+
+	tunnel, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787")
+	if err != nil {
+		t.Fatalf("startTunnel: %v", err)
+	}
+	defer tunnel.Close()
+
+	status = TunnelDoctorStatus()
+	if !status.StatePresent || status.Origin != fakeOrigin || status.Service != "connected" {
+		t.Errorf("live status = %+v, want state, origin %q, connected", status, fakeOrigin)
+	}
+
+	t.Setenv("CERAA_MINIAPP_TUNNEL", "0")
+	if status := TunnelDoctorStatus(); status.Enabled || status.DisabledReason == "" {
+		t.Errorf("disabled status = %+v, want disabled with a reason", status)
 	}
 }
 
@@ -334,25 +497,25 @@ func TestEnsureTunnelReplacesAClientThatExited(t *testing.T) {
 // the whole wall of output.
 func TestLineSinkKeepsTheLastError(t *testing.T) {
 	sink := &lineSink{}
-	if _, err := sink.Write([]byte("INF starting\nERR dial tcp: connection refused\n")); err != nil {
+	if _, err := sink.Write([]byte("starting\ncertificate request refused\n")); err != nil {
 		t.Fatal(err)
 	}
-	if got := sink.lastError(); got != "ERR dial tcp: connection refused" {
+	if got := sink.lastError(); got != "certificate request refused" {
 		t.Fatalf("lastError = %q", got)
 	}
 }
 
 func TestTunnelFailureCarriesTheLastLine(t *testing.T) {
 	sink := &lineSink{}
-	_, _ = sink.Write([]byte("one\nthe edge refused the request\n"))
-	err := tunnelFailure("the tunnel client exited before announcing an address", sink)
-	if !strings.Contains(err.Error(), "the edge refused the request") {
+	_, _ = sink.Write([]byte("one\nthe service refused the request\n"))
+	err := tunnelFailure("the tunnel client could not open the tunnel", sink)
+	if !strings.Contains(err.Error(), "the service refused the request") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-// The retry exists because a refusal at the far end is usually transient: the
-// second and third attempts must actually be made.
+// The retry exists because a refusal at the far end is usually transient:
+// the second and third attempts must actually be made.
 func TestRetryTunnelKeepsTrying(t *testing.T) {
 	calls := 0
 	want := &Tunnel{}
@@ -404,15 +567,16 @@ func TestRetryTunnelStopsWhenTheSurfaceCloses(t *testing.T) {
 // The stderr capture is the half a person reads after the fact: the message
 // carries one line, the file keeps everything the client said.
 func TestTunnelClientStderrLandsInTheLog(t *testing.T) {
-	client := fakeClient(t, `echo "ERR no route to the edge" >&2; exit 1`)
-	if _, err := startTunnel(context.Background(), client, "http://127.0.0.1:0"); err == nil {
+	isolateTunnel(t)
+	client := fakeClient(t, `echo "no route to the service" >&2; exit 1`)
+	if _, err := startTunnel(context.Background(), client, "http://127.0.0.1:8787"); err == nil {
 		t.Fatal("startTunnel succeeded for a client that never announced an address")
 	}
 	data, err := os.ReadFile(tunnelLogPath())
 	if err != nil {
 		t.Fatalf("read tunnel log: %v", err)
 	}
-	if !strings.Contains(string(data), "ERR no route to the edge") {
+	if !strings.Contains(string(data), "no route to the service") {
 		t.Fatalf("tunnel log missing the client's stderr:\n%s", data)
 	}
 }

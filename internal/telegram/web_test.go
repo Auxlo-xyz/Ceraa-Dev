@@ -9,11 +9,9 @@ import (
 	"testing"
 )
 
-// A quick tunnel mints a new hostname every time it starts. Publishing the
-// address only as text therefore leaves a URL that works until the next restart
-// and then fails as Cloudflare 1033, which names the symptom and nothing that
-// caused it. The menu button is the one surface Telegram lets the bot rewrite, so
-// publishing has to move it.
+// Publishing the address only as text leaves the button wherever it was
+// last pointed. The menu button is the one surface Telegram lets the bot
+// rewrite, so publishing has to move it to the stable origin.
 //
 // Asserted through the request body rather than through the reply, because the
 // reply was already correct before this change and would pass either way.
@@ -36,7 +34,7 @@ func TestPublishingTheAddressMovesTheMenuButton(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = previous }()
 
-	const address = "https://example.trycloudflare.com"
+	const address = "https://miniapp.testid123.opentunnel.xyz"
 	publishMiniAppAddress("test-token", 1, address)
 
 	mu.Lock()
@@ -79,7 +77,7 @@ func TestTheAddressIsSentEvenWhenTheButtonCannotBeMoved(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = previous }()
 
-	const address = "https://example.trycloudflare.com"
+	const address = "https://miniapp.testid123.opentunnel.xyz"
 	publishMiniAppAddress("test-token", 1, address)
 
 	mu.Lock()
@@ -93,18 +91,18 @@ func TestTheAddressIsSentEvenWhenTheButtonCannotBeMoved(t *testing.T) {
 		"sent %d message(s)", len(delivered))
 }
 
-// The watchdog is the only thing standing between a dead tunnel client and a
-// menu button that advertises a hostname resolving nowhere. It runs on its own
+// The watchdog is the only thing standing between a stopped tunnel service
+// and a menu button that advertises an address answering nothing. It runs on its own
 // goroutine against state the command path also writes, so the two agreeing on
 // one recorded address is the property worth asserting.
 func TestTheWatchdogAndTheCommandPathAgreeOnOnePublishedAddress(t *testing.T) {
 	isolateState(t)
-	noteMiniAppPublished("https://first.trycloudflare.com")
-	if got := miniAppPublishedOrigin(); got != "https://first.trycloudflare.com" {
+	noteMiniAppPublished("https://miniapp.first123.opentunnel.xyz")
+	if got := miniAppPublishedOrigin(); got != "https://miniapp.first123.opentunnel.xyz" {
 		t.Fatalf("published origin = %q, want the first address", got)
 	}
-	noteMiniAppPublished("https://second.trycloudflare.com")
-	if got := miniAppPublishedOrigin(); got != "https://second.trycloudflare.com" {
+	noteMiniAppPublished("https://miniapp.second123.opentunnel.xyz")
+	if got := miniAppPublishedOrigin(); got != "https://miniapp.second123.opentunnel.xyz" {
 		t.Fatalf("published origin = %q, want the second address", got)
 	}
 }
@@ -130,7 +128,7 @@ func TestPublishingRecordsTheAddressTheWatchdogComparesAgainst(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = previous }()
 
-	const address = "https://recorded.trycloudflare.com"
+	const address = "https://miniapp.recorded123.opentunnel.xyz"
 	publishMiniAppAddress("test-token", 1, address)
 
 	mu.Lock()

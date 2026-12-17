@@ -324,14 +324,14 @@ func setMyCommandsBody() ([]byte, error) {
 // watchMiniAppButton keeps the menu button pointing at an address something is
 // actually serving.
 //
-// The button is written once, when a tunnel announces itself, and a quick tunnel
-// is a child process that can be reaped by a reboot, a signal or nothing more
-// sinister. When that happens the hostname keeps resolving on paper and stops
-// answering in fact, and the button is left advertising it — which is what a
-// person sees as Cloudflare 1033 and cannot connect back to anything here.
+// The button is written once, when a tunnel announces itself, and the service
+// behind the stable origin can stop while the origin keeps resolving on paper
+// and stops answering in fact. The button is then left advertising an address
+// that answers nothing, which reads as Ceraa being down.
 //
-// So it is checked rather than trusted. A dead client is replaced, and a changed
-// origin is published. The chat is not told, because a repair that sent a message
+// So it is checked rather than trusted. A stopped service is restarted, which
+// returns the same origin, and the button is repointed only when the origin
+// actually changes. The chat is not told, because a repair that sent a message
 // every few minutes would be worse than the fault it fixes; the log records it.
 func watchMiniAppButton(srv miniAppWatcher, token string) {
 	ticker := time.NewTicker(miniAppWatchInterval)
@@ -372,9 +372,10 @@ func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
 	if origin == "" || origin == miniAppPublishedOrigin() {
 		return
 	}
-	// The tunnel moved, or a failed boot handshake just came back. The
-	// button is moved to match, because the client holding the old one is
-	// already answering 1033 and no API call makes it refetch.
+	// The origin changed, or a failed boot handshake just came back. The
+	// button is moved to match, because a client holding the old address
+	// keeps opening it and no API call makes it refetch. An unchanged origin
+	// needs no repoint, which is the ordinary restart case.
 	republishMiniAppAddress(token, origin)
 }
 
@@ -419,18 +420,17 @@ var bootTunnelWanted atomic.Bool
 // miniAppWatchInterval is how often the tunnel is checked for having died.
 //
 // Long enough that a healthy surface costs nothing worth noticing, short enough
-// that a dead one is repaired before someone taps the button and is told
-// Cloudflare cannot find it. Two minutes is well inside the gap between opening
-// the app and deciding it is broken.
+// that a stopped one is repaired before someone taps the button and gets an
+// address that answers nothing. Two minutes is well inside the gap between
+// opening the app and deciding it is broken.
 const miniAppWatchInterval = 2 * time.Minute
 
 // setChatMenuButton points the button beside the input field at url.
 //
-// A quick tunnel mints a new hostname every time it starts, so a URL configured
-// once in BotFather is stale the moment the process restarts, and the symptom is
-// Cloudflare's 1033 rather than anything that points at the cause. The button is
-// the one surface Telegram lets the bot rewrite, so the address goes there and
-// BotFather is never involved.
+// The origin is stable across restarts, but it is still this process that
+// knows it, and the button is the one surface Telegram lets the bot rewrite.
+// The address goes there and BotFather is never involved, so the button
+// follows the identity even if that identity is ever recreated.
 //
 // Failing is not fatal: the address has already been sent to the chat, and a
 // button that did not move is better than a command that reports no address at
@@ -472,11 +472,11 @@ func setChatMenuButton(token string, text string, url string) error {
 // behind it.
 //
 // It exists because the button Telegram is holding outlives the process that
-// set it. A quick tunnel's hostname is minted per boot, so a restart leaves the
-// button pointing at a URL that is already dead, and every tap in the startup
-// window answers 1033. A label that does nothing is visibly incomplete; a dead
-// link reads as Ceraa being down. The boot path clears first and sets the real
-// address the moment the tunnel announces, so the button is never wrong.
+// set it. The address is stable, but during the startup window nothing is
+// serving it yet, and a tap then fails in a way that reads as Ceraa being
+// down. A label that does nothing is visibly incomplete, which is the honest
+// state. The boot path clears first and sets the address back the moment the
+// tunnel is up, so the button is never wrong for longer than the start.
 func clearChatMenuButton(token string, text string) error {
 	body, err := json.Marshal(map[string]any{
 		"menu_button": map[string]any{
@@ -511,8 +511,8 @@ func clearChatMenuButton(token string, text string) error {
 // publishMiniAppAddress tells the chat where the surface is, and moves the menu
 // button to match so the next launch does not depend on remembering a hostname.
 //
-// One place, because the address arrives twice — immediately when a tunnel is
-// already up, and later when one had to be opened — and the button has to follow
+// One place, because the address arrives twice, immediately when a tunnel is
+// already up and later when one had to be opened, and the button has to follow
 // whichever happened. Sending the address and setting the button from the same
 // function is what keeps them from disagreeing.
 func publishMiniAppAddress(token string, chatID int64, address string) {
@@ -534,11 +534,11 @@ type bootTunnel interface {
 // settleBootMiniAppButton is the boot handshake's follow-through. The boot
 // path clears the button to a provisional "App (starting)" before the
 // handshake; whichever way the handshake ends, that label must not be the
-// last word. A success points the button at the real address. A failure
-// takes it back to a plain default-type button: a quick tunnel's hostname is
-// minted per boot, so nothing here can resurrect a dead one. The failed
-// handshake is recorded, and the watchdog retries it until a tunnel
-// announces, then publishes the address on its own.
+// last word. A success points the button at the stable address. A failure
+// takes it back to a plain default-type button rather than advertising an
+// address nothing is serving yet. The failed handshake is recorded, and the
+// watchdog retries it until a tunnel is up, then publishes the address on
+// its own.
 func settleBootMiniAppButton(token string, srv bootTunnel) {
 	address, err := srv.StartTunnel()
 	if err != nil {
@@ -548,7 +548,7 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 		}
 		// The boot path asked for a public surface, so the failed handshake
 		// is not the end of it: the watchdog now owns the retry and moves
-		// the button to the address of whichever tunnel comes back.
+		// the button to the stable address once the tunnel comes back.
 		bootTunnelWanted.Store(true)
 		return
 	}
@@ -1274,19 +1274,16 @@ func Run() error {
 			// the background: a cold handshake is seconds of wall clock and the
 			// poll loop below still has not started.
 			//
-			// The button is moved here as well as in /web. A tunnel opened at
-			// boot has a hostname nobody has been told yet, and a stale one from
-			// a previous boot is the failure this whole arrangement removes.
+			// The button is moved here as well as in /web, so it is correct
+			// even on a boot where nobody runs a command.
 			//
-			// The stale one is cleared before the handshake rather than left to
-			// be overwritten by it. A quick tunnel's hostname lives only as long
-			// as the process that minted it, so the button Telegram is still
-			// holding after a restart points at a URL that is already dead, and
-			// it keeps pointing there for the whole of the startup window. That
-			// window is seconds on a good boot and a minute on a bad one, and
-			// either way every second of it serves 1033. The button is taken
-			// back to a plain label first, so it is never wrong, only briefly
-			// incomplete.
+			// It is cleared before the handshake rather than left as it was.
+			// The address is stable, but nothing serves it during the startup
+			// window, and a tap in that window fails as if Ceraa were down.
+			// That window is seconds on a good boot and longer on a first run
+			// that creates the identity. The button is taken back to a plain
+			// label first, so it is never wrong, only briefly incomplete, and
+			// the same address is set back when the tunnel is up.
 			if err := clearChatMenuButton(token, "App (starting)"); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}

@@ -16,7 +16,7 @@ import (
 // pinnedAsset is one published release artefact, identified by more than its
 // name. The version, size and digest move together: bumping a version pin
 // without the other two would either fail every download or, worse, verify
-// nothing. Companions already hold this standard; cloudflared and ripgrep
+// nothing. Companions already hold this standard; opentunnel and ripgrep
 // now match it.
 type pinnedAsset struct {
 	name   string
