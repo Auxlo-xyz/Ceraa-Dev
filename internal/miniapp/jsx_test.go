@@ -1038,6 +1038,11 @@ func TestDailyUsageBoard(t *testing.T) {
 		"usage-stat-label\">Tokens",
 		"d.requests += p.req || 0",
 		"No usage recorded in this range yet.",
+		// Polish pins: opaque card surface over the aurora, accent bars,
+		// readout defaults to the latest nonzero day.
+		".usage-stat { background: #FFFFFF;",
+		"usage-readout",
+		"days[i].tokens > 0 || days[i].cost > 0",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("daily usage board lost %q", want)
