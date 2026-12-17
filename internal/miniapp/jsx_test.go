@@ -1092,8 +1092,6 @@ func TestSystemMetricsCards(t *testing.T) {
 		"↑ Up",
 		"Storage",
 		"sys-card wide",
-		"data volume",
-		"io capped",
 		"if (!system || !system.available) return null;",
 		`Api.call("/api/system")`,
 		"setInterval(pollSystem, 2500)",
@@ -1102,6 +1100,11 @@ func TestSystemMetricsCards(t *testing.T) {
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("system metrics cards lost %q", want)
+		}
+	}
+	for _, banned := range []string{"data volume", "io capped", "store.source", "store.io_limited"} {
+		if strings.Contains(markup, banned) {
+			t.Errorf("storage subline tag %q should not render", banned)
 		}
 	}
 }
