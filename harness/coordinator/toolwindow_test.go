@@ -100,3 +100,68 @@ func TestDeclaredInWindowTellsRemovedFromUnknown(t *testing.T) {
 		t.Error("an unknown tool was reported as declared")
 	}
 }
+
+// A Dev Mode flip, and only a flip, unfreezes an existing window: the next
+// run rebuilds declarations once under the new generation, then freezes
+// again. No flip keeps the frozen snapshot even if the registry drifted.
+func TestToolWindowUnfreezesOnlyOnDevModeFlip(t *testing.T) {
+	reg := tool.NewRegistry()
+	reg.Register(windowTestTool{name: "alpha", desc: "first"})
+	sess := &sessionstore.Session{}
+
+	// Baseline frozen under generation 0 without summaries, like a session
+	// that predates Dev Mode.
+	r := New(RunnerConfig{}, nil, reg)
+	r.syncToolWindow(sess)
+	hasSummary := func() bool {
+		for _, d := range r.toolDefs(sess) {
+			if d.Name != "alpha" {
+				continue
+			}
+			props, _ := d.Parameters["properties"].(map[string]any)
+			_, ok := props["summary"]
+			return ok
+		}
+		return false
+	}
+	if hasSummary() {
+		t.Fatal("baseline window unexpectedly carries summary")
+	}
+
+	// Registry drift without a flip: still frozen, summary still absent.
+	reg.Register(windowTestTool{name: "beta", desc: "second"})
+	r.cfg.ToolSummaries = true
+	if notice := r.syncToolWindow(sess); notice == "" {
+		t.Fatal("drift without a flip should still announce deviation")
+	}
+	if hasSummary() {
+		t.Fatal("window unfroze without a Dev Mode flip")
+	}
+
+	// Flip: generation bumps, next sync rebuilds silently with summary.
+	r.cfg.ToolWindowGeneration = 1
+	if notice := r.syncToolWindow(sess); notice != "" {
+		t.Fatalf("flip rebuild announced a deviation: %q", notice)
+	}
+	if !hasSummary() {
+		t.Fatal("flip did not rebuild declarations with summary")
+	}
+	if sess.ToolWindow.Generation != 1 {
+		t.Fatalf("window generation = %d, want 1", sess.ToolWindow.Generation)
+	}
+
+	// Frozen again under the new generation.
+	reg.Register(windowTestTool{name: "gamma", desc: "third"})
+	if notice := r.syncToolWindow(sess); notice == "" {
+		t.Fatal("post-flip drift should announce, window must be frozen again")
+	}
+
+	// Flip back: rebuilds once more under generation 2.
+	r.cfg.ToolWindowGeneration = 2
+	if notice := r.syncToolWindow(sess); notice != "" {
+		t.Fatalf("flip-back rebuild announced a deviation: %q", notice)
+	}
+	if sess.ToolWindow.Generation != 2 {
+		t.Fatalf("window generation = %d, want 2", sess.ToolWindow.Generation)
+	}
+}

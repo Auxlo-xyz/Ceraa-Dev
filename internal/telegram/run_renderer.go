@@ -1936,18 +1936,76 @@ func formatToolActivity(tools []toolActivity) string {
 	return formatToolActivityMode(tools, true)
 }
 
+// cleanToolLabel is the generic action shown in clean mode when the model
+// wrote no summary. It names the kind of action and nothing else: the raw
+// arguments are exactly what clean mode exists to hide, so the fallback must
+// never borrow the dev line.
+func cleanToolLabel(name string) string {
+	switch name {
+	case "bash", "run_command_with_secret":
+		return "Running a command"
+	case "read":
+		return "Reading a file"
+	case "write":
+		return "Writing a file"
+	case "edit", "edit_line", "batch_edit_file":
+		return "Editing a file"
+	case "delete_file":
+		return "Deleting a file"
+	case "glob":
+		return "Finding files"
+	case "grep":
+		return "Searching files"
+	case "webfetch":
+		return "Fetching a page"
+	case "websearch":
+		return "Searching the web"
+	case "one":
+		return "Using a connected app"
+	case "mcp_use":
+		return "Using a connected tool"
+	case "subagent":
+		return "Delegating a task"
+	case "research":
+		return "Researching"
+	case "question":
+		return "Asking a question"
+	case "create_goal":
+		return "Setting a goal"
+	case "get_goal":
+		return "Checking the goal"
+	case "update_goal":
+		return "Updating the goal"
+	case "schedule":
+		return "Setting a schedule"
+	case "recall":
+		return "Recalling memory"
+	case "remember":
+		return "Saving to memory"
+	case "list_secrets":
+		return "Listing stored secrets"
+	case "send_media":
+		return "Sending media"
+	case "tg_react":
+		return "Reacting"
+	case "run_batch":
+		return "Running a batch"
+	default:
+		if name == "" {
+			return "Working"
+		}
+		return "Using " + strings.ReplaceAll(name, "_", " ")
+	}
+}
+
 // formatToolActivityMode renders the trail. Dev Mode: summary headline over
 // the raw line, so a lying summary is visible against the real call. Clean:
 // status mark, summary, counts, elapsed, and nothing raw; a missing summary
-// falls back to the template line, never blank.
+// falls back to a generic action label, never the raw call, never blank.
 func formatToolActivityMode(tools []toolActivity, dev bool) string {
 	if !dev {
 		lines := make([]string, 0, len(tools))
 		for _, tool := range tools {
-			if tool.summary == "" {
-				lines = append(lines, formatToolActivity([]toolActivity{tool}))
-				continue
-			}
 			mark := "…"
 			switch tool.status {
 			case "✓":
@@ -1955,7 +2013,15 @@ func formatToolActivityMode(tools []toolActivity, dev bool) string {
 			case "⚠", "✕":
 				mark = "✕"
 			}
-			line := mark + " " + html.EscapeString(tool.summary)
+			text := tool.summary
+			if text == "" {
+				name := tool.name
+				if name == "" {
+					name = tool.label
+				}
+				text = cleanToolLabel(name)
+			}
+			line := mark + " " + html.EscapeString(text)
 			if tool.counts != "" {
 				line += " " + tool.counts
 			}
