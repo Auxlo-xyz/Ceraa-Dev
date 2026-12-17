@@ -966,6 +966,9 @@ func TestStoredSecretsIconsEditAndNormalization(t *testing.T) {
 		".secret-sheet-backdrop {\n      align-items: flex-end; padding: 0;",
 		// Length already carries its unit ("51 chars") from the API.
 		"{editingSecret.name} · {editingSecret.length} · value never shown",
+		// Zero secrets hides the whole Stored Secrets section, heading,
+		// empty card, and pager; the AES hero with Add secret stays.
+		"{secrets.length > 0 && (",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("stored secrets card lost %q", want)
@@ -978,6 +981,9 @@ func TestStoredSecretsIconsEditAndNormalization(t *testing.T) {
 	}
 	if strings.Contains(markup, "{editingSecret.length} chars") {
 		t.Error("sheet subtitle duplicates the chars unit the API already sends")
+	}
+	if strings.Contains(markup, "OAUTH / KEY") {
+		t.Error("Subscription Auth States heading carries the dead OAUTH / KEY meta again")
 	}
 	// The pencil and trash paths appear for both File Browser rows and
 	// secret rows, same 14px stroke icons.

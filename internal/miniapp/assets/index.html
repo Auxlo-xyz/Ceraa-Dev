@@ -6332,7 +6332,6 @@ contextLimit: p.context_limit || 0,
                 {/* Subscription Auth States */}
                 <div className="sec-head">
                   <h2 className="t-sec">Subscription Auth States</h2>
-                  <span className="t-mono">OAUTH / KEY</span>
                 </div>
 
                 <div className="card-list">
@@ -6622,6 +6621,8 @@ contextLimit: p.context_limit || 0,
                   </div>
                 )}
 
+                {secrets.length > 0 && (
+                  <>
                 <div className="sec-head">
                   <h2 className="t-sec">Stored Secrets</h2>
                 </div>
@@ -6685,6 +6686,8 @@ contextLimit: p.context_limit || 0,
                   <Pager pager={secretsPager} />
                   </div>
                 </div>
+                  </>
+                )}
 
                 {editingSecret && (
                   <div className={"pick-backdrop secret-sheet-backdrop" + (editingSecretClosing ? " is-closing" : "")} onClick={closeEditSecret} role="presentation">
