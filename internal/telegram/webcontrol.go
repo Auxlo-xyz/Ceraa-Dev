@@ -640,7 +640,7 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 	// and the filesystem still decides what survives.
 	instructionProposer, _ := internal.ProposeScopes(modelConfig)
 
-	registry := telegramRegistry(cfg, "", store, 0)
+	registry := telegramRegistry(cfg, "")
 	builder := coordinator.LiveRequestFor(webLiveRunnerConfig(webLiveDeps{
 		sessionID:           sess.ID,
 		cfg:                 cfg,

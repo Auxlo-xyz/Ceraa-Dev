@@ -236,6 +236,11 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 		// never need the model to know or invent its own id. Stamped
 		// last so a stale inherited value cannot shadow it.
 		cmd.Env = append(cmd.Env, "CERAA_SESSION_ID="+stateKey)
+		// The binary may not be on PATH (a flat sandbox binary), so the
+		// shell also carries its own path: "$CERAA_BIN" sessions export.
+		if self, err := os.Executable(); err == nil {
+			cmd.Env = append(cmd.Env, "CERAA_BIN="+self)
+		}
 	}
 	if workDir != "" && stateKey == "" {
 		cmd.Dir = workDir
@@ -251,7 +256,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	err := cmd.Run()
 	content := output.String()
 	if stateKey != "" && baseFile != nil && snapFile != nil {
-		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID="))); ok {
+		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID=", "CERAA_BIN="))); ok {
 			shellStateStore.Lock()
 			shellStateStore.m[stateKey] = next
 			shellStateStore.Unlock()
