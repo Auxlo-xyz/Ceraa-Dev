@@ -260,3 +260,57 @@ func TestSystemSampleCgroupV1Limits(t *testing.T) {
 		t.Fatalf("v1 cpu percent = %v, want 50 of quota", second["cpu_percent"])
 	}
 }
+
+func TestSystemSampleStorageQuotaAndIOCapped(t *testing.T) {
+	root := t.TempDir()
+	writeHostFixtures(t, root)
+	writeFixture(t, root, "proc/self/cgroup", "0::/sandbox/ceraa\n")
+	writeFixture(t, root, "proc/self/mountinfo",
+		"36 25 0:32 / /sys/fs/cgroup rw shared:9 - cgroup2 cgroup rw\n"+
+			"50 25 0:40 / /data rw,relatime shared:20 - xfs /dev/sda1 rw,prjquota\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/io.max", "8:0 rbps=max wbps=10485760 riops=max wiops=max\n")
+	const gib = 1073741824
+	s := &systemSampler{root: root, now: time.Now, storagePath: "/data/ceraa",
+		statfs: func(string) (storageInfo, bool) {
+			return storageInfo{totalBytes: 20 * gib, usedBytes: 9 * gib, freeBytes: 11 * gib}, true
+		}}
+	out := s.sample()
+	store, _ := out["storage"].(map[string]any)
+	if store == nil || store["percent"] != 45.0 || store["source"] != "quota" || store["io_limited"] != true {
+		t.Fatalf("storage = %v, want 45%% quota io capped", store)
+	}
+	if store["total_bytes"] != uint64(20*gib) || store["free_bytes"] != uint64(11*gib) {
+		t.Fatalf("storage bytes = %v", store)
+	}
+}
+
+func TestSystemSampleStorageOverlayAndAbsent(t *testing.T) {
+	root := t.TempDir()
+	writeHostFixtures(t, root)
+	writeFixture(t, root, "proc/self/mountinfo",
+		"50 25 0:40 / / rw,relatime shared:20 - overlay overlay rw,lowerdir=/lower,upperdir=/upper\n")
+	s := &systemSampler{root: root, now: time.Now, storagePath: "/home/user/.config/ceraa",
+		statfs: func(string) (storageInfo, bool) {
+			return storageInfo{totalBytes: 100, usedBytes: 7, freeBytes: 93}, true
+		}}
+	store, _ := s.sample()["storage"].(map[string]any)
+	if store["source"] != "overlay" || store["io_limited"] != false {
+		t.Fatalf("storage = %v, want overlay source, no io cap", store)
+	}
+	// No storage path configured: the card is absent, never invented.
+	bare := &systemSampler{root: root, now: time.Now}
+	if _, present := bare.sample()["storage"]; present {
+		t.Fatal("storage must be absent without a data path")
+	}
+}
+
+func TestStatfsStorageRealVolume(t *testing.T) {
+	got, ok := statfsStorage(t.TempDir())
+	if !ok || got.totalBytes == 0 || got.usedBytes+got.freeBytes != got.totalBytes {
+		t.Fatalf("statfsStorage = %+v, %v", got, ok)
+	}
+	// A not-yet-created data directory resolves through its parent.
+	if _, ok := statfsStorage(filepath.Join(t.TempDir(), "nope", "ceraa")); !ok {
+		t.Fatal("statfsStorage must walk up to an existing ancestor")
+	}
+}

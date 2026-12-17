@@ -2585,6 +2585,7 @@
     function SystemCards({ system, cpuHistory }) {
       if (!system || !system.available) return null;
       const mem = system.memory || null;
+      const store = system.storage || null;
       const net = system.network || null;
       const batt = system.battery || null;
       const cpu = typeof system.cpu_percent === "number" ? system.cpu_percent : null;
@@ -2647,6 +2648,18 @@
                   <span className="sys-rate down tnum"><span>↓ Down</span><span>{fmtRate(net.down_bps)}</span></span>
                   <span className="sys-rate up tnum"><span>↑ Up</span><span>{fmtRate(net.up_bps)}</span></span>
                 </div>
+              </div>
+            )}
+            {store && (
+              <div className="sys-card wide">
+                <div className="sys-head">
+                  <span className="sys-label"><span className="sys-dot" style={{ background: "#A855F7" }} />Storage</span>
+                  <span className="sys-value tnum">{Math.round(store.percent)}%</span>
+                </div>
+                <div className="sys-bar">
+                  <div className="sys-bar-fill" style={{ width: Math.min(100, store.percent) + "%", background: "#A855F7" }} />
+                </div>
+                <div className="sys-sub tnum">{fmtGB(store.used_bytes).replace(/ (GiB|MiB)$/, "")} / {fmtGB(store.total_bytes)} · {fmtGB(store.free_bytes).replace(/ (GiB|MiB)$/, "")} free{store.source && store.source !== "filesystem" ? " · " + store.source : " · data volume"}{store.io_limited ? " · io capped" : ""}</div>
               </div>
             )}
           </div>
