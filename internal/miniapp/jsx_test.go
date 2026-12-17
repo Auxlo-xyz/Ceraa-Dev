@@ -1066,3 +1066,36 @@ func TestLegacyTokenConsumptionRemoved(t *testing.T) {
 		}
 	}
 }
+
+// System metrics cards on the Activity board: CPU sparkline, memory bar,
+// battery only when hardware exists, network rates with uptime. The whole
+// section hides when the host exposes nothing, and polling runs only
+// while the board is open.
+func TestSystemMetricsCards(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		"function SystemCards",
+		"CPU Load",
+		"sys-spark",
+		"Memory",
+		"free</div>",
+		"{batt && (",
+		"Plugged In",
+		"Network & Uptime",
+		"↓ Down",
+		"↑ Up",
+		"if (!system || !system.available) return null;",
+		`Api.call("/api/system")`,
+		"setInterval(pollSystem, 2500)",
+		"<SystemCards system={systemMetrics} cpuHistory={cpuHistory} />",
+		".sys-card { background: #FFFFFF;",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("system metrics cards lost %q", want)
+		}
+	}
+}
