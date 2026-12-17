@@ -1085,6 +1085,8 @@ func TestSystemMetricsCards(t *testing.T) {
 		"free</div>",
 		"{batt && (",
 		"Plugged In",
+		`system.scope === "cgroup"`,
+		"sys-pill scope",
 		"Network & Uptime",
 		"↓ Down",
 		"↑ Up",

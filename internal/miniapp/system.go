@@ -11,8 +11,10 @@ import (
 )
 
 // System metrics for the Activity board: CPU, memory, network, uptime and
-// battery, read from the host the daemon runs on. Linux first, through
-// /proc and /sys; anywhere those files do not exist the section reports
+// battery, read from the host the daemon runs on, or from the cgroup
+// slice it is limited to when a finite limit applies (system_cgroup.go).
+// Linux first, through /proc and /sys; anywhere those files do not exist
+// the section reports
 // unavailable and the page hides it. Nothing is estimated or seeded: a
 // value the host does not expose is absent, never invented.
 
@@ -35,7 +37,11 @@ type systemSampler struct {
 	prevCPU *cpuTimes
 	prevNet *netTotals
 	prevAt  time.Time
-	now     func() time.Time
+	// Cgroup CPU usage is a cumulative counter like the host one, with
+	// its own previous sample so a scope change never mixes counters.
+	prevCgroupCPU   *uint64
+	prevCgroupCPUAt time.Time
+	now             func() time.Time
 }
 
 func newSystemSampler() *systemSampler {
@@ -210,11 +216,37 @@ func (s *systemSampler) sample() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	out := map[string]any{"available": false}
+	out := map[string]any{"available": false, "scope": "host"}
+	cg := s.readCgroup()
+	if cg.memory != nil || cg.cpuOK {
+		out["scope"] = "cgroup"
+	}
 
-	if body, ok := s.read("proc/stat"); ok {
+	if cg.cpuOK {
+		out["available"] = true
+		out["cpu_source"] = "cgroup"
+		out["cpu_quota_cores"] = cg.cpuQuota
+		if s.prevCgroupCPU != nil && !s.prevCgroupCPUAt.IsZero() && cg.cpuUsageUsec >= *s.prevCgroupCPU {
+			elapsedUsec := float64(now.Sub(s.prevCgroupCPUAt).Microseconds())
+			if elapsedUsec > 0 {
+				pct := float64(cg.cpuUsageUsec-*s.prevCgroupCPU) / elapsedUsec / cg.cpuQuota * 100
+				if pct > 100 {
+					pct = 100
+				}
+				out["cpu_percent"] = pct
+			} else {
+				out["cpu_percent"] = nil
+			}
+		} else {
+			out["cpu_percent"] = nil
+		}
+		usage := cg.cpuUsageUsec
+		s.prevCgroupCPU = &usage
+		s.prevCgroupCPUAt = now
+	} else if body, ok := s.read("proc/stat"); ok {
 		if cur, ok := parseCPUStat(body); ok {
 			out["available"] = true
+			out["cpu_source"] = "host"
 			if s.prevCPU != nil && cur.total > s.prevCPU.total {
 				totalDelta := float64(cur.total - s.prevCPU.total)
 				idleDelta := float64(cur.idle - s.prevCPU.idle)
@@ -233,15 +265,27 @@ func (s *systemSampler) sample() map[string]any {
 			s.prevCPU = &c
 		}
 	}
-	if body, ok := s.read("proc/meminfo"); ok {
-		if mem, ok := parseMemInfo(body); ok {
-			out["available"] = true
-			out["memory"] = map[string]any{
-				"total_bytes": mem.totalBytes,
-				"used_bytes":  mem.usedBytes,
-				"free_bytes":  mem.freeBytes,
-				"percent":     float64(mem.usedBytes) / float64(mem.totalBytes) * 100,
+	mem, memSource := cg.memory, "cgroup"
+	if mem == nil {
+		memSource = "host"
+		if body, ok := s.read("proc/meminfo"); ok {
+			if parsed, ok := parseMemInfo(body); ok {
+				mem = &parsed
 			}
+		}
+	}
+	if mem != nil && mem.totalBytes > 0 {
+		out["available"] = true
+		pct := float64(mem.usedBytes) / float64(mem.totalBytes) * 100
+		if pct > 100 {
+			pct = 100
+		}
+		out["memory"] = map[string]any{
+			"total_bytes": mem.totalBytes,
+			"used_bytes":  mem.usedBytes,
+			"free_bytes":  mem.freeBytes,
+			"percent":     pct,
+			"source":      memSource,
 		}
 	}
 	net := map[string]any{}

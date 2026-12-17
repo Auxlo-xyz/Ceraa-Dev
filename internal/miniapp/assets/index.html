@@ -1811,6 +1811,8 @@
     .sys-spark { display: block; width: 100%; height: 44px; margin-top: 8px; }
     .sys-pill { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(34, 197, 94, 0.14); color: #16A34A; white-space: nowrap; }
     html.dark .sys-pill { color: #4ADE80; }
+    .sys-pill.scope { background: rgba(255, 255, 255, 0.92); color: #0284C7; }
+    html.dark .sys-pill.scope { color: #38BDF8; }
     .sys-rates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
     .sys-card:not(.wide) .sys-rates { grid-template-columns: 1fr; gap: 6px; margin-top: 10px; }
     .sys-card:not(.wide) .sys-rate { padding: 7px 10px; }
@@ -2554,13 +2556,17 @@
       );
     }
 
-    // System metrics cards for the Activity board: host CPU with a live
-    // sparkline, memory, battery when the hardware has one, and network
+    // System metrics cards for the Activity board: CPU with a live
+    // sparkline, memory, battery when the hardware has one, and network.
+    // Inside a cgroup slice the CPU and memory cards report against the
+    // slice limits and the heading carries a cgroup tag.
     // rates with uptime. Values come from /api/system, polled only while
     // this board is open. A metric the host does not expose is absent,
     // and the whole section hides when the host exposes none of them.
     function fmtGB(bytes) {
-      const gb = (Number(bytes) || 0) / 1073741824;
+      const n = Number(bytes) || 0;
+      if (n < 1073741824) return Math.round(n / 1048576) + " MiB";
+      const gb = n / 1073741824;
       return (gb >= 100 ? gb.toFixed(0) : gb.toFixed(1)) + " GiB";
     }
     function fmtRate(bps) {
@@ -2594,6 +2600,7 @@
         <section className="sys-board">
           <div className="sec-head">
             <h2 className="t-sec">System</h2>
+            {system.scope === "cgroup" && <span className="sys-pill scope">cgroup</span>}
           </div>
           <div className="sys-grid">
             <div className="sys-card">
@@ -2614,7 +2621,7 @@
                 <div className="sys-bar">
                   <div className="sys-bar-fill" style={{ width: Math.min(100, mem.percent) + "%", background: "#F59E0B" }} />
                 </div>
-                <div className="sys-sub tnum">{fmtGB(mem.used_bytes).replace(" GiB", "")} / {fmtGB(mem.total_bytes)} · {fmtGB(mem.free_bytes).replace(" GiB", "")} free</div>
+                <div className="sys-sub tnum">{fmtGB(mem.used_bytes).replace(/ (GiB|MiB)$/, "")} / {fmtGB(mem.total_bytes)} · {fmtGB(mem.free_bytes).replace(/ (GiB|MiB)$/, "")} free</div>
               </div>
             )}
             {batt && (

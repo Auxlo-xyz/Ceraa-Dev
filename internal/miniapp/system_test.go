@@ -132,3 +132,131 @@ func TestHandleSystemEndpoint(t *testing.T) {
 		t.Fatalf("endpoint body = %s", rec.Body.String())
 	}
 }
+
+// Cgroup fixtures: a sandbox slice with finite limits must report
+// against the slice, not the 323 GiB host behind it.
+func writeHostFixtures(t *testing.T, root string) {
+	t.Helper()
+	writeFixture(t, root, "proc/stat", "cpu  100 0 50 800 50 0 0 0 0 0\n")
+	writeFixture(t, root, "proc/meminfo", "MemTotal: 338899712 kB\nMemAvailable: 115343360 kB\n")
+	writeFixture(t, root, "proc/net/dev", "  eth0: 1000000 0 0 0 0 0 0 0 200000 0 0 0 0 0 0 0\n")
+	writeFixture(t, root, "proc/uptime", "9068400.00 200000.00\n")
+}
+
+func TestSystemSampleCgroupV2Limits(t *testing.T) {
+	root := t.TempDir()
+	writeHostFixtures(t, root)
+	writeFixture(t, root, "proc/self/cgroup", "0::/sandbox/ceraa\n")
+	writeFixture(t, root, "proc/self/mountinfo",
+		"36 25 0:32 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:9 - cgroup2 cgroup rw,nsdelegate\n")
+	const gib = 1073741824
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/memory.max", "6442450944\n") // 6 GiB
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/memory.current", "3435973837\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/cpu.max", "150000 100000\n") // 1.5 cores
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/cpu.stat", "usage_usec 1000000\nuser_usec 600000\n")
+
+	now := time.Unix(2000, 0)
+	s := &systemSampler{root: root, now: func() time.Time { return now }}
+	first := s.sample()
+	if first["scope"] != "cgroup" || first["cpu_source"] != "cgroup" {
+		t.Fatalf("scope = %v cpu_source = %v", first["scope"], first["cpu_source"])
+	}
+	if first["cpu_percent"] != nil {
+		t.Fatalf("first cgroup cpu must be null, got %v", first["cpu_percent"])
+	}
+	mem, _ := first["memory"].(map[string]any)
+	if mem["source"] != "cgroup" || mem["total_bytes"] != uint64(6*gib) {
+		t.Fatalf("memory = %v, want 6 GiB cgroup limit", mem)
+	}
+	if pct, _ := mem["percent"].(float64); pct < 53 || pct > 54 {
+		t.Fatalf("memory percent = %v, want about 53.3", mem["percent"])
+	}
+
+	// Two seconds later the slice burned 1.5 CPU-seconds: half its
+	// 1.5-core quota over the window.
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/cpu.stat", "usage_usec 2500000\n")
+	now = now.Add(2 * time.Second)
+	second := s.sample()
+	if pct, _ := second["cpu_percent"].(float64); pct < 49.9 || pct > 50.1 {
+		t.Fatalf("cgroup cpu percent = %v, want 50 of quota", second["cpu_percent"])
+	}
+	if second["cpu_quota_cores"] != 1.5 {
+		t.Fatalf("quota = %v, want 1.5", second["cpu_quota_cores"])
+	}
+}
+
+func TestSystemSampleCgroupUnlimitedFallsBackToHost(t *testing.T) {
+	root := t.TempDir()
+	writeHostFixtures(t, root)
+	writeFixture(t, root, "proc/self/cgroup", "0::/sandbox/ceraa\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/memory.max", "max\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/memory.current", "3435973837\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/cpu.max", "max 100000\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/cpu.stat", "usage_usec 1000000\n")
+
+	s := &systemSampler{root: root, now: time.Now}
+	out := s.sample()
+	if out["scope"] != "host" || out["cpu_source"] != "host" {
+		t.Fatalf("unlimited cgroup must fall back to host: %v", out)
+	}
+	mem, _ := out["memory"].(map[string]any)
+	if mem["source"] != "host" || mem["total_bytes"] != uint64(338899712*1024) {
+		t.Fatalf("memory = %v, want host total", mem)
+	}
+}
+
+func TestSystemSampleCgroupNestedAncestorTighter(t *testing.T) {
+	root := t.TempDir()
+	writeHostFixtures(t, root)
+	writeFixture(t, root, "proc/self/cgroup", "0::/sandbox/ceraa/worker\n")
+	// Own limit is generous, the parent slice binds: usage must be the
+	// parent aggregate, not this leaf's own current.
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/worker/memory.max", "17179869184\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/worker/memory.current", "1073741824\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/memory.max", "4294967296\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/memory.current", "3221225472\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/worker/cpu.max", "400000 100000\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/worker/cpu.stat", "usage_usec 500000\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/cpu.max", "100000 100000\n")
+	writeFixture(t, root, "sys/fs/cgroup/sandbox/ceraa/cpu.stat", "usage_usec 9000000\n")
+
+	s := &systemSampler{root: root, now: time.Now}
+	out := s.sample()
+	mem, _ := out["memory"].(map[string]any)
+	if mem["total_bytes"] != uint64(4294967296) || mem["used_bytes"] != uint64(3221225472) {
+		t.Fatalf("memory = %v, want parent 4 GiB limit with parent usage", mem)
+	}
+	if out["cpu_quota_cores"] != 1.0 {
+		t.Fatalf("quota = %v, want parent 1 core", out["cpu_quota_cores"])
+	}
+}
+
+func TestSystemSampleCgroupV1Limits(t *testing.T) {
+	root := t.TempDir()
+	writeHostFixtures(t, root)
+	writeFixture(t, root, "proc/self/cgroup",
+		"5:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/init.scope\n")
+	writeFixture(t, root, "proc/self/mountinfo",
+		"40 25 0:35 / /sys/fs/cgroup/memory rw shared:9 - cgroup cgroup rw,memory\n"+
+			"41 25 0:36 / /sys/fs/cgroup/cpu rw shared:10 - cgroup cgroup rw,cpu,cpuacct\n")
+	writeFixture(t, root, "sys/fs/cgroup/memory/docker/abc/memory.limit_in_bytes", "2147483648\n")
+	writeFixture(t, root, "sys/fs/cgroup/memory/docker/abc/memory.usage_in_bytes", "1073741824\n")
+	writeFixture(t, root, "sys/fs/cgroup/cpu/docker/abc/cpu.cfs_quota_us", "50000\n")
+	writeFixture(t, root, "sys/fs/cgroup/cpu/docker/abc/cpu.cfs_period_us", "100000\n")
+	writeFixture(t, root, "sys/fs/cgroup/cpu/docker/abc/cpuacct.usage", "1000000000\n")
+
+	now := time.Unix(3000, 0)
+	s := &systemSampler{root: root, now: func() time.Time { return now }}
+	first := s.sample()
+	mem, _ := first["memory"].(map[string]any)
+	if first["scope"] != "cgroup" || mem["total_bytes"] != uint64(2147483648) || mem["percent"] != 50.0 {
+		t.Fatalf("v1 memory = %v scope = %v", mem, first["scope"])
+	}
+	// One second later, 0.25 CPU-seconds burned against a 0.5-core quota.
+	writeFixture(t, root, "sys/fs/cgroup/cpu/docker/abc/cpuacct.usage", "1250000000\n")
+	now = now.Add(time.Second)
+	second := s.sample()
+	if pct, _ := second["cpu_percent"].(float64); pct < 49.9 || pct > 50.1 {
+		t.Fatalf("v1 cpu percent = %v, want 50 of quota", second["cpu_percent"])
+	}
+}
