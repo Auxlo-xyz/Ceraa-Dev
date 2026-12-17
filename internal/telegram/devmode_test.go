@@ -42,21 +42,21 @@ func TestCleanAndDevToolLineShapes(t *testing.T) {
 		counts: "+3 -1", elapsed: "4s",
 	}}
 	clean := formatToolActivityMode(tools, false)
-	if clean != "✓ Verifying the sheet fix +3 -1 · 🕐 4s" {
+	if clean != "verifying the sheet fix +3 -1 · 🕐 4s" {
 		t.Fatalf("clean line = %q", clean)
 	}
 	if strings.Contains(clean, "go test") {
 		t.Fatal("clean line leaked the raw command")
 	}
 	dev := formatToolActivityMode(tools, true)
-	if !strings.HasPrefix(dev, "Verifying the sheet fix\n") || !strings.Contains(dev, "go test ./internal/miniapp/") {
+	if !strings.HasPrefix(dev, "verifying the sheet fix\n") || !strings.Contains(dev, "go test ./internal/miniapp/") {
 		t.Fatalf("dev line = %q, want summary headline over raw", dev)
 	}
 	// Missing summary falls back to a generic action label in clean mode:
 	// never blank, and never the raw command clean mode exists to hide.
 	tools[0].summary = ""
 	got := formatToolActivityMode(tools, false)
-	if got != "✓ Running a command +3 -1 · 🕐 4s" {
+	if got != "running a command +3 -1 · 🕐 4s" {
 		t.Fatalf("clean fallback line = %q", got)
 	}
 	if strings.Contains(got, "go test") {
@@ -305,5 +305,23 @@ func TestAnswerPreviewLoggedOnceRedacted(t *testing.T) {
 	kept.endAnswerBlock()
 	if got := count("PreviewLogKeptMarker"); got != 1 {
 		t.Fatalf("kept preview logged %d times, want 1", got)
+	}
+}
+
+func TestCleanSummaryMarksGoneAndAcronymsKept(t *testing.T) {
+	tools := []toolActivity{
+		{name: "bash", status: "🔄", summary: "Listing the workspace"},
+		{name: "bash", status: "✕", summary: "Checking WAL records"},
+		{name: "bash", status: "✓", summary: "Calling API endpoints"},
+	}
+	got := formatToolActivityMode(tools, false)
+	want := "listing the workspace\n\nchecking WAL records (failed)\n\ncalling API endpoints"
+	if got != want {
+		t.Fatalf("clean trail = %q, want %q", got, want)
+	}
+	for _, mark := range []string{"…", "✓", "✕"} {
+		if strings.Contains(got, mark) {
+			t.Fatalf("clean trail still carries mark %q: %q", mark, got)
+		}
 	}
 }
