@@ -193,7 +193,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		WaitForBackgroundTasks: true,
 		Callbacks: coordinator.Callbacks{
 			OnContent: func(content string) { fmt.Print(content) },
-			OnToolStart: func(_, name string, _ map[string]any) {
+			OnToolStart: func(_, name string, _ map[string]any, _ string) {
 				fmt.Printf("\n» %s\n", name)
 			},
 			OnToolDone: func(_, name string, result operation.ResultEvent) {

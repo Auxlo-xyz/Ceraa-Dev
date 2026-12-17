@@ -118,6 +118,7 @@ func (c *countingTelegram) newRenderer(t *testing.T) (*runRenderer, func()) {
 	old := telegramAPIBase
 	telegramAPIBase = srv.URL + "/bot"
 	r := newRunRenderer("token", 42)
+	r.devMode = true
 	return r, func() {
 		r.close()
 		telegramAPIBase = old
@@ -230,6 +231,7 @@ func TestAnAnswerIsNotReplacedByAnIdenticalEdit(t *testing.T) {
 
 	const answer = "the completed answer"
 	r := newRunRenderer("token", 42)
+	r.devMode = true
 	r.content(answer)
 	time.Sleep(300 * time.Millisecond)
 	r.finish(answer)
@@ -271,10 +273,10 @@ func TestRejectedEditIsRetriedRatherThanTreatedAsSent(t *testing.T) {
 	// edits this test is about to happen at all, and the signals have to clear the
 	// outbound floor, which production sets to a second.
 	r.throttleOverride = 5 * time.Millisecond
-	r.tool("call-1", "🔄 📚 Read · /tmp/other")
+	r.tool("call-1", toolLine{text: "🔄 📚 Read · /tmp/other"})
 	time.Sleep(50 * time.Millisecond)
 	for i := 0; i < 2; i++ {
-		r.tool("call-1", "✅ 📚 Read completed · /tmp/retryme")
+		r.tool("call-1", toolLine{text: "✅ 📚 Read completed · /tmp/retryme"})
 		time.Sleep(50 * time.Millisecond)
 	}
 	r.close()
@@ -301,7 +303,7 @@ func TestToolBurstIsThrottled(t *testing.T) {
 	defer done()
 
 	for i := 0; i < 40; i++ {
-		r.tool("call-"+string(rune('a'+i%4)), "🔄 📚 Read file · /tmp/f"+string(rune('0'+i%10)))
+		r.tool("call-"+string(rune('a'+i%4)), toolLine{text: "🔄 📚 Read file · /tmp/f" + string(rune('0'+i%10))})
 		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(500 * time.Millisecond)

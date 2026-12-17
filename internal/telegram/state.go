@@ -50,6 +50,10 @@ type bridgeState struct {
 	// UpdateCheck persists the release-check preference. Nil means enabled, so
 	// an install that predates the setting behaves as it always did.
 	UpdateCheck *bool `json:"update_check,omitempty"`
+	// DevMode persists the Dev Mode preference. Nil means off: clean
+	// rendering (model-written summaries, no thoughts) is the default
+	// for every install, including ones that predate the setting.
+	DevMode *bool `json:"dev_mode,omitempty"`
 	// Groups is the per-group config, keyed by chat id. Additive: a state
 	// file from before group support simply has no key, and private chat
 	// state is untouched by its presence.
@@ -437,6 +441,20 @@ func (s *bridgeState) updateCheckEnabled() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.UpdateCheck == nil || *s.UpdateCheck
+}
+
+// devModeEnabled reports the persisted Dev Mode preference, nil meaning off.
+func (s *bridgeState) devModeEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.DevMode != nil && *s.DevMode
+}
+
+func (s *bridgeState) setDevMode(enabled bool) error {
+	s.mu.Lock()
+	s.DevMode = &enabled
+	s.mu.Unlock()
+	return s.save()
 }
 
 func (s *bridgeState) setUpdateCheck(enabled bool) error {

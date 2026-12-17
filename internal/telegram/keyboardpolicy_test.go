@@ -196,6 +196,7 @@ func TestTheAgentAnswerCarriesTheReplyKeyboard(t *testing.T) {
 func TestARunMakesNoDoomedKeyboardEdit(t *testing.T) {
 	cap := beginCapture(t)
 	renderer := newRunRenderer("test-token", 1)
+	renderer.devMode = true
 	renderer.content("the answer")
 	renderer.finish("the answer")
 	renderer.close()
@@ -222,6 +223,7 @@ func TestEveryUserFacingReplyIsACarrier(t *testing.T) {
 	send("test-token", 1, "command reply")
 	sendPlainMessage("test-token", 1, "answer to the prompt")
 	renderer := newRunRenderer("test-token", 1)
+	renderer.devMode = true
 	renderer.content("the streamed answer")
 	renderer.finish("the streamed answer")
 	renderer.close()
@@ -398,6 +400,7 @@ func TestTheRichEditPayloadStaysClean(t *testing.T) {
 func TestARichRunMakesNoDoomedKeyboardEdit(t *testing.T) {
 	cap := beginCapture(t)
 	renderer := newRunRenderer("test-token", 1)
+	renderer.devMode = true
 	renderer.content("the streamed answer")
 	renderer.finish("the streamed answer")
 	renderer.close()

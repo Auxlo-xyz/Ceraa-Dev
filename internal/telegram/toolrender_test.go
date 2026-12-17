@@ -103,7 +103,7 @@ func TestMediaSecretsAndCommandsShowTheirCompletionStatus(t *testing.T) {
 			t.Run(name+outcome.mark, func(t *testing.T) {
 				renderer := &runRenderer{messageID: 1}
 				label := toolDisplayName(name)
-				renderer.tool("call-1", "🔄 "+toolNameToken(name)+label+" · target")
+				renderer.tool("call-1", toolLine{text: "🔄 " + toolNameToken(name) + label + " · target"})
 				wantName := strings.ReplaceAll(name, "_", " ")
 				if boldWordTool(name) {
 					wantName = "<b>" + wantName + "</b>"
@@ -115,7 +115,7 @@ func TestMediaSecretsAndCommandsShowTheirCompletionStatus(t *testing.T) {
 				if outcome.mark == "✕" {
 					result = " failed"
 				}
-				renderer.tool("call-1", outcome.prefix+" "+toolNameToken(name)+label+result)
+				renderer.tool("call-1", toolLine{text: outcome.prefix + " " + toolNameToken(name) + label + result})
 				if got, want := formatToolActivity(renderer.tools), outcome.mark+" "+wantName+" target"; got != want {
 					t.Errorf("finished tool = %q, want %q", got, want)
 				}
@@ -178,26 +178,26 @@ func TestOtherToolMarksAreUnchanged(t *testing.T) {
 func TestOcellusCallsRenderTheirInvocation(t *testing.T) {
 	renderer := &runRenderer{messageID: 1}
 	start := "🔄 " + toolNameToken("bash") + toolDisplayName("bash") + " · ocellus open https://example.com"
-	renderer.tool("call-1", start)
+	renderer.tool("call-1", toolLine{text: start})
 	if got, want := formatToolActivity(renderer.tools), "<b>ocellus open</b> https://example.com"; got != want {
 		t.Fatalf("running ocellus call = %q, want %q", got, want)
 	}
-	renderer.tool("call-1", "✅ "+toolNameToken("bash")+toolDisplayName("bash")+" completed")
+	renderer.tool("call-1", toolLine{text: "✅ " + toolNameToken("bash") + toolDisplayName("bash") + " completed"})
 	if got, want := formatToolActivity(renderer.tools), "<b>ocellus open</b> https://example.com"; got != want {
 		t.Fatalf("finished ocellus call = %q, want %q", got, want)
 	}
 	plain := &runRenderer{messageID: 1}
-	plain.tool("call-2", "🔄 "+toolNameToken("bash")+toolDisplayName("bash")+" · ls -la")
+	plain.tool("call-2", toolLine{text: "🔄 " + toolNameToken("bash") + toolDisplayName("bash") + " · ls -la"})
 	if got, want := formatToolActivity(plain.tools), "<b>bash</b> ls -la"; got != want {
 		t.Fatalf("plain bash = %q, want %q", got, want)
 	}
 	flagged := &runRenderer{messageID: 1}
-	flagged.tool("call-3", "🔄 "+toolNameToken("bash")+toolDisplayName("bash")+" · ocellus open --file /tmp/a.html")
+	flagged.tool("call-3", toolLine{text: "🔄 " + toolNameToken("bash") + toolDisplayName("bash") + " · ocellus open --file /tmp/a.html"})
 	if got, want := formatToolActivity(flagged.tools), "<b>ocellus open</b> --file /tmp/a.html"; got != want {
 		t.Fatalf("file open = %q, want %q", got, want)
 	}
 	bare := &runRenderer{messageID: 1}
-	bare.tool("call-4", "🔄 "+toolNameToken("bash")+toolDisplayName("bash")+" · ocellus close")
+	bare.tool("call-4", toolLine{text: "🔄 " + toolNameToken("bash") + toolDisplayName("bash") + " · ocellus close"})
 	if got, want := formatToolActivity(bare.tools), "<b>ocellus close</b>"; got != want {
 		t.Fatalf("bare ocellus = %q, want %q", got, want)
 	}

@@ -185,7 +185,7 @@ func TestRunExecutesRunBatchAsOneTurn(t *testing.T) {
 		GoalDir:         t.TempDir(),
 		MaxRequests:     4,
 		Callbacks: Callbacks{
-			OnToolStart: func(id, name string, args map[string]any) {
+			OnToolStart: func(id, name string, args map[string]any, _ string) {
 				evMu.Lock()
 				events = append(events, "start:"+name)
 				evMu.Unlock()

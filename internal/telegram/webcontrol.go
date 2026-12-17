@@ -1723,6 +1723,7 @@ func webStatus(tunnelAddr func() string) func() (map[string]any, error) {
 			"running":          true,
 			"version":          build.Version,
 			"update_check":     updateCheckActive(),
+			"dev_mode":         defaultState.devModeEnabled(),
 			"update_check_pin": os.Getenv("CERAA_DISABLE_UPDATE_CHECK") != "",
 			"update_available": updateChecked && update.Available,
 			"update_latest":    update.Latest,

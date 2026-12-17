@@ -23,6 +23,7 @@ func webSettings() map[string]any {
 		"agent":          agent,
 		"reasoning":      defaultState.reasoning(),
 		"workspace":      configuredWorkspaceRoot(),
+		"dev_mode":       defaultState.devModeEnabled(),
 		"session":        miniapp.WebSessionID,
 	}
 }
@@ -35,6 +36,7 @@ var webSettingKeys = map[string]string{
 	"agent":        "string",
 	"model":        "string",
 	"update_check": "bool",
+	"dev_mode":     "bool",
 }
 
 // applyWebSettings changes what the next run uses.
@@ -62,7 +64,7 @@ func applyWebSettings(update map[string]any) error {
 		}
 	}
 
-	order := []string{"reasoning", "provider", "agent", "model", "update_check"}
+	order := []string{"reasoning", "provider", "agent", "model", "update_check", "dev_mode"}
 	for _, key := range order {
 		raw, ok := update[key]
 		if !ok {
@@ -87,6 +89,10 @@ func applyWebSettings(update map[string]any) error {
 			}
 		case "update_check":
 			if err := defaultState.setUpdateCheck(raw.(bool)); err != nil {
+				return err
+			}
+		case "dev_mode":
+			if err := defaultState.setDevMode(raw.(bool)); err != nil {
 				return err
 			}
 		}
