@@ -329,3 +329,24 @@ func craftBundle(t *testing.T, manifest Manifest, extra map[string][]byte) []byt
 	}
 	return buf.Bytes()
 }
+
+func TestInspectReportsCollisionAndWritesNothing(t *testing.T) {
+	source := newFakeStore(t)
+	root := t.TempDir()
+	touched := writeTestFile(t, filepath.Join(root, "main.go"), "package main\n")
+	source.sessions["alpha"] = &sessionstore.Session{ID: "alpha", RecordedReads: []string{touched}}
+	var buf bytes.Buffer
+	if _, err := Export(source, "alpha", &buf, Options{WithFiles: true, Roots: []Root{{Name: "workspace", Path: root}}}); err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := Inspect(source, bytes.NewReader(buf.Bytes()), ImportOptions{Roots: []Root{{Name: "workspace", Path: root}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inspection.NeedsForce || len(inspection.Existing) != 1 || inspection.Existing[0] != "alpha" {
+		t.Fatalf("inspection = %+v", inspection)
+	}
+	if len(inspection.FilesSkip) != 1 || len(inspection.FilesRestore) != 0 {
+		t.Fatalf("existing file should skip without force: %+v", inspection)
+	}
+}

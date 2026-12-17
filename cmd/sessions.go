@@ -216,13 +216,33 @@ func singleLine(value string) string {
 var sessionsExportOutput outputFlags
 
 var sessionsExportCmd = &cobra.Command{
-	Use:   "export <session-id>",
+	Use:   "export [session-id]",
 	Short: "Export a session and the files it touched as a bundle",
-	Args:  cobra.ExactArgs(1),
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out, _ := cmd.Flags().GetString("out")
 		noFiles, _ := cmd.Flags().GetBool("no-files")
-		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], out, !noFiles, sessionsExportOutput)
+		current, _ := cmd.Flags().GetBool("current")
+		id := ""
+		if len(args) == 1 {
+			id = args[0]
+		}
+		if current {
+			if id != "" {
+				return fmt.Errorf("give a session id or --current, not both")
+			}
+			// The agent shell carries its session id in the environment
+			// the harness stamps, so a run can back itself up without
+			// knowing or inventing its own id.
+			id = os.Getenv("CERAA_SESSION_ID")
+			if id == "" {
+				return fmt.Errorf("--current needs CERAA_SESSION_ID set (the harness stamps it in agent shells)")
+			}
+		}
+		if id == "" {
+			return fmt.Errorf("name a session id or pass --current")
+		}
+		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), id, out, !noFiles, sessionsExportOutput)
 	},
 }
 
@@ -241,8 +261,7 @@ var sessionsImportCmd = &cobra.Command{
 			}
 		}
 		if sessionsImportMutation.dryRun {
-			fmt.Fprintf(cmd.OutOrStdout(), "would import %s (force=%v)\n", args[0], force)
-			return nil
+			return runSessionImportDryRun(cmd.OutOrStdout(), args[0], force, sessionsImportOutput)
 		}
 		return runSessionImport(cmd.OutOrStdout(), args[0], force, sessionsImportOutput)
 	},
@@ -253,6 +272,7 @@ func init() {
 	sessionsCmd.AddCommand(sessionsExportCmd, sessionsImportCmd)
 	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <session-id>.session.tar.gz, - for stdout)")
 	sessionsExportCmd.Flags().Bool("no-files", false, "leave the associated file contents out of the bundle")
+	sessionsExportCmd.Flags().Bool("current", false, "export the session named by CERAA_SESSION_ID")
 	sessionsImportCmd.Flags().Bool("force", false, "overwrite sessions, sidecars and files that already exist")
 	sessionsImportMutation.add(sessionsImportCmd)
 	addOutputFlags(sessionsExportCmd, &sessionsExportOutput)
@@ -361,6 +381,45 @@ func printBundleSummary(out io.Writer, manifest *sessionbundle.Manifest, destina
 		}
 	}
 	fmt.Fprintf(out, "Exported session %s to %s\nFiles: %d referenced, %d included (%d bytes)\nSidecars: %d\n", manifest.Session, destination, referenced, included, bytes, len(manifest.Sidecars))
+}
+
+// runSessionImportDryRun inspects a bundle and reports what an import
+// would restore, skip, or collide with. It writes nothing, so an agent
+// can run it unprompted and show the user before asking to overwrite.
+func runSessionImportDryRun(out io.Writer, bundlePath string, force bool, o outputFlags) error {
+	cfg, store, err := openSessionsStore()
+	if err != nil {
+		return err
+	}
+	var reader io.Reader
+	if bundlePath == "-" {
+		reader = os.Stdin
+	} else {
+		file, err := os.Open(bundlePath)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		reader = file
+	}
+	inspection, err := sessionbundle.Inspect(store, reader, sessionbundle.ImportOptions{
+		Roots:   sessionBundleRoots(cfg),
+		Force:   force,
+		TempDir: filepath.Dir(cfg.SessionFile),
+	})
+	if err != nil {
+		return err
+	}
+	if o.json {
+		return writeJSON(out, inspection)
+	}
+	manifest := inspection.Manifest
+	fmt.Fprintf(out, "Dry run: bundle of session %s carries %d session(s), %d sidecar(s), %d file(s)\n", manifest.Session, len(manifest.Sessions), len(manifest.Sidecars), len(manifest.Files))
+	fmt.Fprintf(out, "Files: %d would restore, %d would skip\n", len(inspection.FilesRestore), len(inspection.FilesSkip))
+	if len(inspection.Existing) > 0 {
+		fmt.Fprintf(out, "Existing session(s) would collide: %s (import needs --force --yes after the user agrees)\n", strings.Join(inspection.Existing, ", "))
+	}
+	return nil
 }
 
 func runSessionImport(out io.Writer, bundlePath string, force bool, o outputFlags) error {

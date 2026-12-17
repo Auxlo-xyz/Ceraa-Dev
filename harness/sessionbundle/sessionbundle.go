@@ -124,6 +124,16 @@ type ImportResult struct {
 	FilesSkipped  []string `json:"files_skipped,omitempty"`
 }
 
+// Inspection is a dry-run import report: what the bundle carries and what
+// an import would restore, skip, or collide with, computed without writing.
+type Inspection struct {
+	Manifest     *Manifest `json:"manifest"`
+	Existing     []string  `json:"existing_sessions,omitempty"`
+	FilesRestore []string  `json:"files_restore,omitempty"`
+	FilesSkip    []string  `json:"files_skip,omitempty"`
+	NeedsForce   bool      `json:"needs_force"`
+}
+
 // ExistsError says an import would overwrite sessions that already exist.
 type ExistsError struct{ IDs []string }
 
@@ -266,60 +276,130 @@ func Export(store Store, id string, w io.Writer, opts Options) (*Manifest, error
 	return manifest, nil
 }
 
-// Import restores a bundle into store. Nothing is written until the whole
-// bundle has been unpacked and validated, so a corrupt or traversal-carrying
-// archive leaves the install untouched.
-func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error) {
-	tmp, err := os.MkdirTemp(opts.TempDir, "ceraa-session-import-")
+// unpackBundle extracts and validates a bundle without writing anywhere
+// outside its temp dir. The caller removes tmp.
+func unpackBundle(r io.Reader, opts ImportOptions) (tmp string, manifest *Manifest, sessions []*sessionstore.Session, ids map[string]bool, err error) {
+	tmp, err = os.MkdirTemp(opts.TempDir, "ceraa-session-import-")
 	if err != nil {
-		return nil, err
+		return "", nil, nil, nil, err
 	}
-	defer os.RemoveAll(tmp)
+	fail := func(e error) (string, *Manifest, []*sessionstore.Session, map[string]bool, error) {
+		os.RemoveAll(tmp)
+		return "", nil, nil, nil, e
+	}
 	if err := extract(r, tmp, opts.MaxBytes); err != nil {
-		return nil, err
+		return fail(err)
 	}
-
 	rawManifest, err := os.ReadFile(filepath.Join(tmp, "manifest.json"))
 	if err != nil {
-		return nil, fmt.Errorf("bundle has no manifest: %w", err)
+		return fail(fmt.Errorf("bundle has no manifest: %w", err))
 	}
-	var manifest Manifest
-	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
-		return nil, fmt.Errorf("decode manifest: %w", err)
+	manifest = &Manifest{}
+	if err := json.Unmarshal(rawManifest, manifest); err != nil {
+		return fail(fmt.Errorf("decode manifest: %w", err))
 	}
 	if manifest.Format != Format {
-		return nil, fmt.Errorf("not a Ceraa session bundle: %q", manifest.Format)
+		return fail(fmt.Errorf("not a Ceraa session bundle: %q", manifest.Format))
 	}
 	if manifest.Version < 1 || manifest.Version > Version {
-		return nil, fmt.Errorf("bundle version %d is not supported (this build reads up to %d)", manifest.Version, Version)
+		return fail(fmt.Errorf("bundle version %d is not supported (this build reads up to %d)", manifest.Version, Version))
 	}
 	if len(manifest.Sessions) == 0 {
-		return nil, errors.New("bundle carries no sessions")
+		return fail(errors.New("bundle carries no sessions"))
 	}
-
-	ids := map[string]bool{}
-	var sessions []*sessionstore.Session
+	ids = map[string]bool{}
 	for _, entry := range manifest.Sessions {
 		if !validSessionID(entry.ID) {
-			return nil, fmt.Errorf("invalid session id %q", entry.ID)
+			return fail(fmt.Errorf("invalid session id %q", entry.ID))
 		}
 		if ids[entry.ID] {
-			return nil, fmt.Errorf("session %q appears twice", entry.ID)
+			return fail(fmt.Errorf("session %q appears twice", entry.ID))
 		}
 		ids[entry.ID] = true
 		raw, readErr := os.ReadFile(filepath.Join(tmp, "sessions", entry.ID+".json"))
 		if readErr != nil {
-			return nil, fmt.Errorf("bundle is missing session %s: %w", entry.ID, readErr)
+			return fail(fmt.Errorf("bundle is missing session %s: %w", entry.ID, readErr))
 		}
 		var sess sessionstore.Session
 		if jsonErr := json.Unmarshal(raw, &sess); jsonErr != nil {
-			return nil, fmt.Errorf("decode session %s: %w", entry.ID, jsonErr)
+			return fail(fmt.Errorf("decode session %s: %w", entry.ID, jsonErr))
 		}
 		if sess.ID != entry.ID {
-			return nil, fmt.Errorf("session file %s carries id %q", entry.ID, sess.ID)
+			return fail(fmt.Errorf("session file %s carries id %q", entry.ID, sess.ID))
 		}
 		sessions = append(sessions, &sess)
 	}
+	for _, name := range manifest.Sidecars {
+		if !validSidecar(name, ids) {
+			return fail(fmt.Errorf("invalid sidecar name %q", name))
+		}
+		if _, statErr := os.Stat(filepath.Join(tmp, "sidecars", name)); statErr != nil {
+			return fail(fmt.Errorf("bundle is missing sidecar %s: %w", name, statErr))
+		}
+	}
+	return tmp, manifest, sessions, ids, nil
+}
+
+// Inspect reports what an import would do, writing nothing. It is the
+// dry-run an agent shows the user before asking to overwrite.
+func Inspect(store Store, r io.Reader, opts ImportOptions) (*Inspection, error) {
+	tmp, manifest, _, ids, err := unpackBundle(r, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	out := &Inspection{Manifest: manifest}
+	for id := range ids {
+		if store.Exists(id) {
+			out.Existing = append(out.Existing, id)
+		}
+	}
+	sort.Strings(out.Existing)
+	out.NeedsForce = len(out.Existing) > 0
+	roots := map[string]string{}
+	for _, root := range opts.Roots {
+		roots[root.Name] = root.Path
+	}
+	for _, entry := range manifest.Files {
+		if !entry.Included {
+			out.FilesSkip = append(out.FilesSkip, entry.Path)
+			continue
+		}
+		rootPath, known := roots[entry.Root]
+		if !known {
+			out.FilesSkip = append(out.FilesSkip, entry.Path)
+			continue
+		}
+		rel := filepath.Clean(entry.Rel)
+		if !safeRel(rel) {
+			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
+		}
+		rootReal, resolveErr := filepath.EvalSymlinks(rootPath)
+		if resolveErr != nil {
+			rootReal = rootPath
+		}
+		target := filepath.Join(rootReal, rel)
+		if !within(rootReal, target) {
+			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
+		}
+		if _, statErr := os.Stat(target); statErr == nil && !opts.Force {
+			out.FilesSkip = append(out.FilesSkip, entry.Path)
+			continue
+		}
+		out.FilesRestore = append(out.FilesRestore, entry.Path)
+	}
+	return out, nil
+}
+
+// Import restores a bundle into store. Nothing is written until the whole
+// bundle has been unpacked and validated, so a corrupt or traversal-carrying
+// archive leaves the install untouched.
+func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error) {
+	tmp, manifest, sessions, ids, err := unpackBundle(r, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
 
 	var existing []string
 	for id := range ids {

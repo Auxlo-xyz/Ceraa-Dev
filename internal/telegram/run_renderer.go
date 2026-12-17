@@ -1986,6 +1986,8 @@ func cleanToolLabel(name string) string {
 		return "Listing stored secrets"
 	case "send_media":
 		return "Sending media"
+	case "session_bundle":
+		return "Moving a session"
 	case "tg_react":
 		return "Reacting"
 	case "run_batch":

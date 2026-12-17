@@ -12,7 +12,7 @@ import (
 // only in this daemon, so the registration must happen here.
 func TestTelegramRegistryOffersSelfScheduling(t *testing.T) {
 	cfg := &config.Config{SchedulerFile: filepath.Join(t.TempDir(), "scheduler.json")}
-	registry := telegramRegistry(cfg, "u")
+	registry := telegramRegistry(cfg, "u", nil, 0)
 	if _, ok := registry.Get("schedule"); !ok {
 		t.Fatal("the schedule tool is not registered, so the agent cannot schedule its own follow-ups")
 	}

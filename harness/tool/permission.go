@@ -71,6 +71,16 @@ func NeedsPermission(name string, args map[string]any) bool {
 		}
 	case "schedule":
 		return argString(args, "action") != "list"
+	case "session_bundle":
+		// Export delivers a full transcript to the user and import
+		// overwrites sessions and files: both ask. A dry-run import
+		// writes nothing and stays ungated so the agent can always
+		// show the user what an import would do first.
+		if argString(args, "action") == "import" {
+			dry, _ := args["dry_run"].(bool)
+			return !dry
+		}
+		return true
 	}
 	return false
 }
