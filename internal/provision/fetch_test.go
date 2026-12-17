@@ -30,6 +30,30 @@ func serveBytes(t *testing.T, body []byte) string {
 	return server.URL
 }
 
+// fixtureTarball wraps one entry in a tar.gz the way a release tarball does,
+// so the extraction path is exercised rather than bypassed.
+func fixtureTarball(t *testing.T, entry string, body []byte) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: entry, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archive.Bytes()
+}
+
 func dirEntries(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -52,8 +76,8 @@ func TestDigestMismatchIsRejectedAndCleaned(t *testing.T) {
 		t.Fatal("fixture sizes differ, so size alone would catch it")
 	}
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "cloudflared")
-	err := fetchCloudflaredFrom(dest, serveBytes(t, bad), fixtureAsset("cloudflared-linux-amd64", good))
+	dest := filepath.Join(dir, "opentunnel")
+	err := fetchOpentunnelFrom(dest, serveBytes(t, bad), fixtureAsset("opentunnel-linux-x64.tar.gz", good))
 	if err == nil {
 		t.Fatal("a digest mismatch was installed")
 	}
@@ -69,14 +93,14 @@ func TestDigestMismatchIsRejectedAndCleaned(t *testing.T) {
 // renamed into place.
 func TestOversizedAndTruncatedDownloadsAreRejected(t *testing.T) {
 	body := []byte("exactly these bytes")
-	asset := fixtureAsset("cloudflared-linux-amd64", body)
+	asset := fixtureAsset("opentunnel-linux-x64.tar.gz", body)
 	for name, served := range map[string][]byte{
 		"oversized": append(append([]byte{}, body...), '!'),
 		"truncated": body[:len(body)-1],
 	} {
 		dir := t.TempDir()
-		dest := filepath.Join(dir, "cloudflared")
-		err := fetchCloudflaredFrom(dest, serveBytes(t, served), asset)
+		dest := filepath.Join(dir, "opentunnel")
+		err := fetchOpentunnelFrom(dest, serveBytes(t, served), asset)
 		if err == nil {
 			t.Errorf("%s: installed anyway", name)
 			continue
@@ -101,8 +125,8 @@ func TestRedirectDowngradeIsRejected(t *testing.T) {
 
 	body := []byte("downgraded")
 	dir := t.TempDir()
-	err := fetchCloudflaredFrom(filepath.Join(dir, "cloudflared"),
-		server.URL+"/start", fixtureAsset("cloudflared-linux-amd64", body))
+	err := fetchOpentunnelFrom(filepath.Join(dir, "opentunnel"),
+		server.URL+"/start", fixtureAsset("opentunnel-linux-x64.tar.gz", body))
 	if err == nil {
 		t.Fatal("a redirect to http was followed")
 	}
@@ -113,11 +137,12 @@ func TestRedirectDowngradeIsRejected(t *testing.T) {
 
 // The happy path: correct bytes install, executable, with no temporary
 // files left beside the destination.
-func TestCorrectDigestInstallsCloudflared(t *testing.T) {
-	script := []byte("#!/bin/sh\necho 'cloudflared version " + cloudflaredVersion + "'\n")
+func TestCorrectDigestInstallsOpentunnel(t *testing.T) {
+	script := []byte("#!/bin/sh\necho 'opentunnel " + opentunnelVersion + "'\n")
+	archive := fixtureTarball(t, "opentunnel", script)
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "cloudflared")
-	if err := fetchCloudflaredFrom(dest, serveBytes(t, script), fixtureAsset("cloudflared-linux-amd64", script)); err != nil {
+	dest := filepath.Join(dir, "opentunnel")
+	if err := fetchOpentunnelFrom(dest, serveBytes(t, archive), fixtureAsset("opentunnel-linux-x64.tar.gz", archive)); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(dest)
@@ -127,27 +152,27 @@ func TestCorrectDigestInstallsCloudflared(t *testing.T) {
 	if info.Mode().Perm() != 0o755 {
 		t.Errorf("mode = %v, want 0755 after verification", info.Mode().Perm())
 	}
-	if !cloudflaredVersionMatches(dest) {
+	if !opentunnelVersionMatches(dest) {
 		t.Error("the installed fixture does not pass the version assertion")
 	}
-	if entries := dirEntries(t, dir); len(entries) != 1 || entries[0] != "cloudflared" {
+	if entries := dirEntries(t, dir); len(entries) != 1 || entries[0] != "opentunnel" {
 		t.Errorf("entries = %v, want only the installed binary", entries)
 	}
 }
 
-// The version assertion is pinned, not cosmetic: a cloudflared of some
-// other version does not pass for a copy this process provisioned.
-func TestCloudflaredVersionAssertionRejectsAnotherVersion(t *testing.T) {
+// The version assertion is pinned and exact, not cosmetic: an opentunnel of
+// some other version does not pass for a copy this process provisioned.
+func TestOpentunnelVersionAssertionRejectsAnotherVersion(t *testing.T) {
 	dir := t.TempDir()
-	fake := filepath.Join(dir, "cloudflared")
-	script := "#!/bin/sh\necho 'cloudflared version 1999.1.1'\n"
+	fake := filepath.Join(dir, "opentunnel")
+	script := "#!/bin/sh\necho 'opentunnel 0.6.0'\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !isCloudflared(fake) {
-		t.Error("the loose PATH check should accept any working cloudflared")
+	if !isOpentunnel(fake) {
+		t.Error("the loose PATH check should accept any working opentunnel")
 	}
-	if cloudflaredVersionMatches(fake) {
+	if opentunnelVersionMatches(fake) {
 		t.Error("another version passed the pinned assertion")
 	}
 }
@@ -193,9 +218,9 @@ func TestCorrectDigestInstallsRipgrep(t *testing.T) {
 // hole stays a hole: ripgrep 14.1.1 publishes no linux/386 asset, so the
 // table must not name one.
 func TestProvisionTablesAreComplete(t *testing.T) {
-	for platform, asset := range cloudflaredAssets {
+	for platform, asset := range opentunnelAssets {
 		if asset.name == "" || asset.size <= 0 || len(asset.sha256) != 64 {
-			t.Errorf("cloudflared %s is incompletely pinned: %+v", platform, asset)
+			t.Errorf("opentunnel %s is incompletely pinned: %+v", platform, asset)
 		}
 	}
 	for platform, asset := range ripgrepAssets {

@@ -12,7 +12,7 @@ func Commands() []CommandSpec {
 		{"keyboard", "Force the reply keyboard to reappear"},
 		{"apilog", "Toggle Telegram API call tracing"},
 		{"hub", "Open the control hub"},
-		{"purge", "Mint a fresh web address and republish it"},
+		{"purge", "Restart the web tunnel and republish its address"},
 		{"new", "Start a fresh session"},
 		{"sessions", "List stored sessions"},
 		{"session", "Open session controls"},

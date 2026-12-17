@@ -24,6 +24,7 @@ import (
 	"ceraa/internal/config"
 	"ceraa/internal/deepseekauth"
 	"ceraa/internal/hermesauth"
+	"ceraa/internal/miniapp"
 	"ceraa/internal/opencodeauth"
 )
 
@@ -81,6 +82,7 @@ func collectDoctorReport(timeout time.Duration) doctorReport {
 	report.Checks = append(report.Checks, checkProvider(cfg, timeout))
 	report.Checks = append(report.Checks, checkTelegram(cfg, timeout))
 	report.Checks = append(report.Checks, checkStorage(cfg)...)
+	report.Checks = append(report.Checks, checkTunnel())
 	return report
 }
 
@@ -301,6 +303,42 @@ func checkTelegram(cfg *config.Config, timeout time.Duration) doctorCheck {
 		return doctorCheck{"telegram", "FAIL", fmt.Sprintf("Telegram returned HTTP %d", resp.StatusCode)}
 	}
 	return doctorCheck{"telegram", "OK", "Telegram token accepted"}
+}
+
+// checkTunnel reports the Mini App tunnel as it stands, without provisioning
+// a client or starting the service: doctor observes, it does not publish.
+// A missing binary is a warning rather than a failure because the client is
+// provisioned on first tunnel start, and a stopped service is the ordinary
+// state between runs; the stable origin is named either way so the operator
+// can see which address the button should carry.
+func checkTunnel() doctorCheck {
+	status := miniapp.TunnelDoctorStatus()
+	if !status.Enabled {
+		return doctorCheck{"tunnel", "OK", "disabled: " + status.DisabledReason}
+	}
+	origin := status.Origin
+	if origin == "" {
+		origin = "no origin recorded yet"
+	}
+	state := "no state yet at " + status.StateDir
+	if status.StatePresent {
+		state = "state at " + status.StateDir
+	}
+	if status.Binary == "" {
+		return doctorCheck{"tunnel", "WARN", fmt.Sprintf("opentunnel %s; %s; %s", status.BinaryNote, origin, state)}
+	}
+	detail := fmt.Sprintf("binary %s (%s); %s; %s; service %s",
+		status.Binary, status.BinaryNote, origin, state, status.Service)
+	switch status.Service {
+	case "connected":
+		return doctorCheck{"tunnel", "OK", detail}
+	case "connecting":
+		return doctorCheck{"tunnel", "WARN", detail + "; still connecting"}
+	case "stopped", "not started":
+		return doctorCheck{"tunnel", "WARN", detail + "; starts on demand"}
+	default:
+		return doctorCheck{"tunnel", "WARN", detail + "; status could not be read"}
+	}
 }
 
 func checkStorage(cfg *config.Config) []doctorCheck {

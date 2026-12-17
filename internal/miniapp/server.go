@@ -287,15 +287,15 @@ type Server struct {
 	logOnce sync.Once
 	logMu   sync.Mutex
 	logStop context.CancelFunc
-	// base is what a tunnel handshake hangs off. Closing the surface cancels
-	// it, which is how a start still waiting for an announcement gives up at
+	// base is what a tunnel start hangs off. Closing the surface cancels it,
+	// which is how a start still waiting on a first certificate gives up at
 	// once instead of holding shutdown open for the whole of its allowance.
 	base       context.Context
 	baseCancel context.CancelFunc
 	// tunnel is the public front, when one has been asked for. tunnelMu is
 	// held across the whole start rather than only around the field: two chat
-	// messages arriving together must produce one child and one origin, not
-	// two children and an origin that went stale between them.
+	// messages arriving together must produce one route start, not two racing
+	// the same profile.
 	tunnelMu sync.Mutex
 	tunnel   *Tunnel
 	// sessions holds the sessions minted from fresh initData, keyed by a
@@ -686,11 +686,13 @@ func (s *Server) Address() string {
 	return s.listener.Addr().String()
 }
 
-// StartTunnel puts this surface on the internet and returns where it landed.
+// StartTunnel puts this surface on the internet and returns its stable
+// origin.
 //
-// Idempotent on purpose. The origin is assigned by the other end and lives only
-// as long as the child does, so starting twice would hand out two addresses for
-// one page and leave the first one dead without saying so.
+// Idempotent on purpose. Route add is idempotent for the same target and the
+// identity behind the origin persists, so a restart returns the same address;
+// recording the tunnel here as well means a second caller is handed that
+// address without another round trip to the client.
 //
 // The whole start runs under tunnelMu, so a second caller waits for the first
 // rather than racing it. That is also why the handshake does not run inside
@@ -733,31 +735,33 @@ func (s *Server) StartTunnel() (string, error) {
 	return tunnel.Origin(), nil
 }
 
-// EnsureTunnel returns the public origin, opening a new one when the client
-// that was serving it has exited or the address it serves no longer answers.
+// EnsureTunnel returns the public origin, restarting the tunnel when the
+// service behind it has stopped or the address no longer answers. The origin
+// is stable, so the restart returns the same address it replaces.
 //
-// StartTunnel alone cannot do this, because it hands back the existing origin
-// whenever a tunnel is recorded — including one whose process died minutes ago,
-// whose hostname resolves nowhere. That is the difference between a caller that
-// recovers and one that republishes a corpse on every tick.
+// StartTunnel alone cannot do this, because it hands back the recorded origin
+// whenever a tunnel is recorded, including one whose service stopped minutes
+// ago. That is the difference between a caller that recovers and one that
+// republishes a corpse on every tick.
 func (s *Server) EnsureTunnel() (string, error) {
 	s.tunnelMu.Lock()
 	if s.tunnel != nil {
 		if !s.tunnel.Gone() {
 			origin := s.tunnel.Origin()
-			// An alive client can still front a dead address: the edge
-			// connection drops without the process noticing it is unserved.
+			// A connected service can still front a dead address: the
+			// connection drops without the status noticing it is unserved.
 			// Probe before trusting the origin.
 			if err := probeOrigin(origin); err == nil {
 				s.tunnelMu.Unlock()
 				return origin, nil
 			} else {
-				logger.Info("Mini App tunnel address unreachable (" + err.Error() + "); opening another")
+				logger.Info("Mini App tunnel address unreachable (" + err.Error() + "); restarting the tunnel")
 			}
 		} else {
-			// The client is gone. Closing reclaims its context; done is
-			// already closed, so the wait cannot block.
-			logger.Info("Mini App tunnel client exited; opening another")
+			// The service is stopped. Closing runs down, which is harmless
+			// over a stopped service, and the restart below brings the same
+			// origin back.
+			logger.Info("Mini App tunnel service stopped; restarting the tunnel")
 		}
 		s.tunnel.Close()
 		s.tunnel = nil
@@ -769,16 +773,16 @@ func (s *Server) EnsureTunnel() (string, error) {
 // probeOrigin checks that a tunnel's public address still answers over the
 // internet.
 //
-// Gone only sees a client whose process has exited. A quick tunnel can die
-// the other way: the child keeps running while its edge connection drops,
-// leaving an origin that no longer resolves behind a process that looks
+// Gone only sees what the client's status reports. A tunnel can die the other
+// way: the service reports connected while its connection has dropped,
+// leaving a stable origin that answers nothing behind a status that looks
 // perfectly alive. Probing is the read that distinguishes the two, so a
 // caller that would otherwise republish a corpse asks here first.
 //
 // Conservative on purpose: transport errors and 5xx count as dead, anything
-// else, including the 4xx a healthy tunnel can answer when Cloudflare
-// challenges an unusual client, counts as alive. Two attempts ride out a
-// momentary blip so a live tunnel is not torn down behind a caller's back.
+// else, including the 4xx a healthy surface can answer to an unusual client,
+// counts as alive. Two attempts ride out a momentary blip so a live tunnel is
+// not torn down behind a caller's back.
 func probeOrigin(origin string) error {
 	client := httppool.With(6 * time.Second)
 	var err error
@@ -802,7 +806,7 @@ func probeOrigin(origin string) error {
 	return err
 }
 
-// TunnelGone reports whether a tunnel was opened and has since exited.
+// TunnelGone reports whether a tunnel was opened and its service has since stopped.
 func (s *Server) TunnelGone() bool {
 	s.tunnelMu.Lock()
 	defer s.tunnelMu.Unlock()
@@ -822,14 +826,13 @@ func (s *Server) TunnelAddress() string {
 	return s.tunnel.Origin()
 }
 
-// CloseTunnel releases the current tunnel so the next StartTunnel mints a fresh
-// hostname, and reports the origin that was in use.
+// CloseTunnel disconnects the current tunnel and reports the origin that was
+// in use.
 //
-// It exists because a quick tunnel's hostname cannot be re-advertised: it is
-// assigned per client process, and the old one is dead the moment that process
-// exits. A client holding a cached address has no way to be told "same link,
-// new place" - it can only be handed a different link. Closing is what makes
-// the next open produce one.
+// Closing runs down: the service disconnects, while the identity and route
+// persist. The next StartTunnel therefore brings back the same stable
+// address, which is what makes a purge a restart of the tunnel rather than a
+// change of address.
 func (s *Server) CloseTunnel() string {
 	s.tunnelMu.Lock()
 	tunnel := s.tunnel

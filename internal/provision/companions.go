@@ -566,7 +566,7 @@ func userBin(name string) (string, error) {
 // downloadCompanion fetches one asset and enforces the digest (and the
 // size, when one is known) before anything is executed or loaded. It
 // goes through the same downloadToTemp discipline as the pinned
-// cloudflared and ripgrep fetches: the HTTPS-only redirect client, an
+// opentunnel and ripgrep fetches: the HTTPS-only redirect client, an
 // unpredictable 0600 temporary file, streaming through the hash, a cap
 // that errors instead of truncating, a sync, and an atomic rename at
 // the intended mode, set explicitly only after verification. A failed

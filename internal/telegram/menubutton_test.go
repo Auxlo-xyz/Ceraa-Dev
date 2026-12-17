@@ -11,10 +11,10 @@ import (
 	"testing"
 )
 
-// A quick tunnel's hostname is minted per boot, so the button Telegram is
-// holding after a restart points at a URL that is already dead. It has to be
-// taken back to a plain label before the new handshake, or every tap in the
-// startup window answers 1033 and reads as Ceraa being down.
+// The address is stable, but nothing serves it during the startup window,
+// so the button Telegram is holding has to be taken back to a plain label
+// before the handshake, or a tap in that window fails and reads as Ceraa
+// being down.
 func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,8 +87,7 @@ func isEmoji(r rune) bool {
 // path clears the button to a provisional "App (starting)" before the tunnel
 // handshake; when the handshake fails, the button is re-pointed to a plain
 // default-type button rather than left advertising a surface that will never
-// arrive, and it is never pointed back at the dead quick-tunnel URL a
-// previous boot minted.
+// arrive, and it is never pointed at an address nothing is serving yet.
 func TestBootTunnelFailureRepointsTheButton(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
@@ -136,7 +135,7 @@ func TestBootTunnelFailureRepointsTheButton(t *testing.T) {
 type failingBootTunnel struct{}
 
 func (failingBootTunnel) StartTunnel() (string, error) {
-	return "", errors.New("cloudflared exited before announcing a hostname")
+	return "", errors.New("opentunnel could not open the tunnel")
 }
 
 // A failed boot tunnel is not left dark. The boot path declared the surface
@@ -163,7 +162,7 @@ func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = oldBase }()
 
-	const origin = "https://fresh-tunnel.trycloudflare.com"
+	const origin = "https://miniapp.testid123.opentunnel.xyz"
 	bootTunnelWanted.Store(true)
 	sweepMiniAppTunnel(&stubWatcher{ensureOrigin: origin}, "t")
 

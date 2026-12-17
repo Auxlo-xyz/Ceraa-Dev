@@ -21,12 +21,12 @@ func TestPurgeCommandListed(t *testing.T) {
 	t.Error("purge missing from the command catalog")
 }
 
-// The whole point of the purge is a link that cannot be serving a dead
-// hostname, so the inline button must carry a web_app URL rather than a plain
-// url. Telegram resolves an inline web_app at tap time; a plain link is fetched
-// and cached like the menu button, which is the failure being fixed.
+// The purge restarts the tunnel at the same stable address, and the inline
+// button must carry a web_app URL rather than a plain url. Telegram resolves
+// an inline web_app at tap time; a plain link is fetched and cached like the
+// menu button, which is the failure being fixed.
 func TestPurgeKeyboardCarriesAWebApp(t *testing.T) {
-	markup := purgeKeyboard("https://fresh.trycloudflare.com")
+	markup := purgeKeyboard("https://miniapp.testid123.opentunnel.xyz")
 	rows, ok := markup["inline_keyboard"].([][]map[string]any)
 	if !ok || len(rows) == 0 || len(rows[0]) == 0 {
 		t.Fatalf("markup shape wrong: %#v", markup)
@@ -36,7 +36,7 @@ func TestPurgeKeyboardCarriesAWebApp(t *testing.T) {
 	if !ok {
 		t.Fatalf("button has no web_app: %#v", button)
 	}
-	if webApp["url"] != "https://fresh.trycloudflare.com" {
+	if webApp["url"] != "https://miniapp.testid123.opentunnel.xyz" {
 		t.Errorf("web_app url = %v", webApp["url"])
 	}
 	if _, hasPlainURL := button["url"]; hasPlainURL {
@@ -75,7 +75,7 @@ func TestAutomaticRepublishSendsNoMessage(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	t.Cleanup(func() { telegramAPIBase = previousBase })
 
-	republishMiniAppAddress("t", "https://fresh.trycloudflare.com")
+	republishMiniAppAddress("t", "https://miniapp.testid123.opentunnel.xyz")
 
 	if menuCalls != 1 {
 		t.Errorf("menu button set %d time(s), want 1", menuCalls)
