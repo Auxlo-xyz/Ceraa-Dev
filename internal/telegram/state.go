@@ -54,6 +54,11 @@ type bridgeState struct {
 	// rendering (model-written summaries, no thoughts) is the default
 	// for every install, including ones that predate the setting.
 	DevMode *bool `json:"dev_mode,omitempty"`
+	// DevModeGeneration counts Dev Mode flips. It rides into each run so a
+	// flip, and only a flip, unfreezes existing sessions' tool windows on
+	// their next run: declarations rebuild once with the summary field
+	// matching the new mode, then freeze again. No flip, no migration.
+	DevModeGeneration int `json:"dev_mode_generation,omitempty"`
 	// Groups is the per-group config, keyed by chat id. Additive: a state
 	// file from before group support simply has no key, and private chat
 	// state is untouched by its presence.
@@ -452,9 +457,20 @@ func (s *bridgeState) devModeEnabled() bool {
 
 func (s *bridgeState) setDevMode(enabled bool) error {
 	s.mu.Lock()
+	changed := (s.DevMode == nil && enabled) || (s.DevMode != nil && *s.DevMode != enabled)
 	s.DevMode = &enabled
+	if changed {
+		s.DevModeGeneration++
+	}
 	s.mu.Unlock()
 	return s.save()
+}
+
+// devModeGeneration reports the flip counter runs carry into the coordinator.
+func (s *bridgeState) devModeGeneration() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.DevModeGeneration
 }
 
 func (s *bridgeState) setUpdateCheck(enabled bool) error {

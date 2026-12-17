@@ -81,14 +81,19 @@ type RunnerConfig struct {
 	// model-written summary per tool call (Dev Mode off in Telegram).
 	// Children leave it false: nobody renders their summaries, so they
 	// neither pay the schema bytes nor the output tokens.
-	ToolSummaries      bool
-	Model              llm.ProviderConfig
-	ContextLimit       int
-	MaxOutputTokens    int
-	WorkDir            string
-	ToolOutputDir      string
-	MaxToolResultChars int
-	MaxConcurrentTools int
+	ToolSummaries bool
+	// ToolWindowGeneration is the Dev Mode flip counter from the front-end.
+	// A frozen window stamped with an older generation rebuilds once on the
+	// next run; equal generation keeps the frozen behaviour untouched.
+	// Children leave it zero and never flip, so their windows stay frozen.
+	ToolWindowGeneration int
+	Model                llm.ProviderConfig
+	ContextLimit         int
+	MaxOutputTokens      int
+	WorkDir              string
+	ToolOutputDir        string
+	MaxToolResultChars   int
+	MaxConcurrentTools   int
 	// MaxRequests is a soft ceiling on model requests for one run, graduated rather
 	// than hard: past MaxRequests the run is told to wrap up, past YieldAt it is
 	// driven to a single final answer so partial findings still come back, and only
@@ -1787,7 +1792,8 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 		return nil
 	}
 	declarations := currentToolDeclarations(r.reg, r.cfg.ToolSummaries)
-	if sess != nil && sess.ToolWindow != nil && sess.ToolWindow.Epoch == sess.PrefixRewrites {
+	if sess != nil && sess.ToolWindow != nil && sess.ToolWindow.Epoch == sess.PrefixRewrites &&
+		sess.ToolWindow.Generation == r.cfg.ToolWindowGeneration {
 		declarations = sess.ToolWindow.Declarations
 	}
 	definitions := make([]llm.ToolDef, 0, len(declarations)+1)
@@ -1949,7 +1955,7 @@ func extractToolSummary(toolName string, schema map[string]any, args map[string]
 		strings.EqualFold(text, toolName) || strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " ")) {
 		if !summaryExemptTools[toolName] {
 			n := summaryOmissions.Add(1)
-			logger.Debug(fmt.Sprintf("tool summary omitted or junk for %s (total %d)", toolName, n))
+			logger.Info(fmt.Sprintf("tool summary omitted or junk for %s (total %d)", toolName, n))
 		}
 		return ""
 	}
@@ -1971,8 +1977,15 @@ func (r *Runner) syncToolWindow(sess *sessionstore.Session) string {
 		return ""
 	}
 	current := currentToolDeclarations(r.reg, r.cfg.ToolSummaries)
-	if sess.ToolWindow == nil || sess.ToolWindow.Epoch != sess.PrefixRewrites {
-		sess.ToolWindow = &sessionstore.ToolWindow{Epoch: sess.PrefixRewrites, Declarations: current}
+	if sess.ToolWindow == nil || sess.ToolWindow.Epoch != sess.PrefixRewrites ||
+		sess.ToolWindow.Generation != r.cfg.ToolWindowGeneration {
+		// A generation mismatch means Dev Mode flipped since this window
+		// froze: rebuild silently once so the summary field matches the
+		// new mode, then freeze again. Nothing else unfreezes a window.
+		sess.ToolWindow = &sessionstore.ToolWindow{
+			Epoch: sess.PrefixRewrites, Generation: r.cfg.ToolWindowGeneration,
+			Declarations: current,
+		}
 		return ""
 	}
 	notice := toolWindowDeviation(sess.ToolWindow.Declarations, current)

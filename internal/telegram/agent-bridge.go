@@ -236,6 +236,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 	rc.UserTimezone = defaultState.timezoneForSession(d.sessionID)
 	// Telegram is the user-facing surface that renders summaries.
 	rc.ToolSummaries = true
+	rc.ToolWindowGeneration = defaultState.devModeGeneration()
 	rc.Callbacks = coordinator.Callbacks{
 		OnRunStarted:  d.onRunStarted,
 		OnRunFinished: d.onRunFinished,

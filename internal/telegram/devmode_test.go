@@ -44,10 +44,19 @@ func TestCleanAndDevToolLineShapes(t *testing.T) {
 	if !strings.HasPrefix(dev, "Verifying the sheet fix\n") || !strings.Contains(dev, "go test ./internal/miniapp/") {
 		t.Fatalf("dev line = %q, want summary headline over raw", dev)
 	}
-	// Missing summary falls back to the template line, never blank.
+	// Missing summary falls back to a generic action label in clean mode:
+	// never blank, and never the raw command clean mode exists to hide.
 	tools[0].summary = ""
-	if got := formatToolActivityMode(tools, false); !strings.Contains(got, "go test") {
-		t.Fatalf("fallback line = %q", got)
+	got := formatToolActivityMode(tools, false)
+	if got != "✓ Running a command +3 -1 · 🕐 4s" {
+		t.Fatalf("clean fallback line = %q", got)
+	}
+	if strings.Contains(got, "go test") {
+		t.Fatal("clean fallback leaked the raw command")
+	}
+	// Dev fallback is unchanged: the raw line, no headline.
+	if dev := formatToolActivityMode(tools, true); !strings.Contains(dev, "go test ./internal/miniapp/") {
+		t.Fatalf("dev fallback line = %q", dev)
 	}
 }
 
@@ -85,5 +94,43 @@ func TestGroupForcesCleanMode(t *testing.T) {
 	defer private.close()
 	if !private.devMode {
 		t.Fatal("private renderer should honour the toggle")
+	}
+}
+
+// Only an actual flip bumps the generation runs carry into the coordinator;
+// re-applying the same value must not unfreeze every session again.
+func TestDevModeGenerationBumpsOnlyOnFlip(t *testing.T) {
+	restore := stubBothState(t)
+	defer restore()
+	if got := defaultState.devModeGeneration(); got != 0 {
+		t.Fatalf("initial generation = %d", got)
+	}
+	if err := applyWebSettings(map[string]any{"dev_mode": false}); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultState.devModeGeneration(); got != 0 {
+		t.Fatalf("setting the already-default value bumped generation to %d", got)
+	}
+	if err := applyWebSettings(map[string]any{"dev_mode": true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultState.devModeGeneration(); got != 1 {
+		t.Fatalf("flip on generation = %d, want 1", got)
+	}
+	if err := applyWebSettings(map[string]any{"dev_mode": true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultState.devModeGeneration(); got != 1 {
+		t.Fatalf("re-applying same value bumped generation to %d", got)
+	}
+	if err := applyWebSettings(map[string]any{"dev_mode": false}); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultState.devModeGeneration(); got != 2 {
+		t.Fatalf("flip back generation = %d, want 2", got)
+	}
+	reloaded := loadBridgeStateFromFile(defaultState.path)
+	if reloaded.devModeGeneration() != 2 {
+		t.Fatal("generation did not survive reload")
 	}
 }

@@ -261,7 +261,11 @@ type ToolDeclaration struct {
 // coming or going); the snapshot is what the request declares, and the
 // deviation reaches the model as one appended notice instead.
 type ToolWindow struct {
-	Epoch        int               `json:"epoch"`
+	Epoch int `json:"epoch"`
+	// Generation is the Dev Mode flip counter the window froze under. A
+	// later flip bumps the counter and the next run rebuilds the window
+	// once; without a flip the frozen declarations stand.
+	Generation   int               `json:"generation,omitempty"`
 	Declarations []ToolDeclaration `json:"declarations,omitempty"`
 	// Notice is the digest of the deviation the model was last told about, so
 	// one deviation is announced once rather than every turn.
