@@ -310,6 +310,9 @@ type Server struct {
 	authCount  int
 	// app is the transcript behind the Ceraa Android app surface.
 	app *appTranscript
+	// system samples host CPU, memory, network and battery for the
+	// Activity board, holding previous counters for delta rates.
+	system *systemSampler
 }
 
 // miniSession is one minted session: who it belongs to and when it ends.
@@ -330,7 +333,7 @@ func New(cfg Config) *Server {
 	if strings.TrimSpace(cfg.SessionID) == "" {
 		cfg.SessionID = WebSessionID
 	}
-	s := &Server{cfg: cfg, log: newEventLog()}
+	s := &Server{cfg: cfg, log: newEventLog(), system: newSystemSampler()}
 	transcriptPath := ""
 	if cfg.FilesDir != "" {
 		transcriptPath = cfg.FilesDir + "/app-messages.json"
@@ -396,6 +399,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/files/diff", s.handleFileDiff)
 	mux.HandleFunc("POST /api/files/suggest", s.handleFileSuggest)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("POST /api/snapshots/revert", s.handleRevertSnapshot)
 	mux.HandleFunc("GET /api/worktrees", s.handleWorktrees)
