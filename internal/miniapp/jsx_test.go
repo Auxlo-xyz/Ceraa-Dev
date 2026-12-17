@@ -558,10 +558,8 @@ func TestTheIdleRunRowSaysItOnceAndShortly(t *testing.T) {
 // a "k" suffix, so a large total rendered as five digits the reader has to divide
 // before they can judge the bar beside it.
 //
-// The boundaries matter and are easy to get wrong by a factor of a thousand: the
-// chart readout holds tokens ALREADY divided into thousands, while fmtK holds raw
-// tokens. Both must agree, so both are asserted against the same rule, and the
-// readout's extra multiply is the thing that would silently break it.
+// fmtK holds raw tokens and scales them through scaleTokens, so a large
+// count renders with an M or B suffix instead of an unreadable k number.
 func TestTokenCountsScaleToMillionsAndBillions(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
@@ -582,20 +580,7 @@ func TestTokenCountsScaleToMillionsAndBillions(t *testing.T) {
 	}
 	// fmtK takes raw tokens and must not divide by a thousand itself any more.
 	if strings.Contains(markup, `(n / 1000).toFixed`) {
-		t.Error("fmtK still formats in thousands by hand, so it and the chart readout can disagree")
-	}
-	// The readout holds thousands, so it must lift them before scaling. Without
-	// this multiply, 25637 would scale as 25637 raw (i.e. "25.6k") instead of
-	// 25.6 million - the same unreadable number wearing a different letter.
-	if !strings.Contains(markup, "scaleTokens(animated * 1000)") {
-		t.Error("the readout passes thousands to scaleTokens without lifting them to raw tokens")
-	}
-	// No call site may hardcode the unit any more.
-	if got := strings.Count(markup, `suffix="k"`); got != 0 {
-		t.Errorf("%d readouts still hardcode a k suffix, so they cannot scale", got)
-	}
-	if got := strings.Count(markup, "autoScale />"); got != 3 {
-		t.Errorf("%d readouts opt into scaling, want 3 (total, cache read, in/out)", got)
+		t.Error("fmtK still formats in thousands by hand, so it can disagree with scaleTokens")
 	}
 }
 
@@ -1046,6 +1031,38 @@ func TestDailyUsageBoard(t *testing.T) {
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("daily usage board lost %q", want)
+		}
+	}
+}
+
+// The first board no longer carries the legacy Token Consumption chart;
+// the Activity usage board replaced it. Token Spend and Cache Hit Rate
+// stay, and the usage board carries no priced-runs note or plus marker.
+func TestLegacyTokenConsumptionRemoved(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{
+		"Token Consumption",
+		"TokenConsumptionChart",
+		"token-chart-card",
+		"tokenTimeframe",
+		"Cost covers priced runs only",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("legacy token consumption left %q behind", gone)
+		}
+	}
+	for _, want := range []string{
+		"Token Spend",
+		"Cache Hit Rate",
+		"tokenSpend.spend",
+		"tokenSpend.hitRate",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("stats column lost %q", want)
 		}
 	}
 }
