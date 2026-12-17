@@ -408,6 +408,9 @@ func (f *Factory) childRegistry() *tool.Registry {
 	registry := newRegistry(f.User)
 	registry.Remove("subagent")
 	registry.Remove("research")
+	// A child moving whole sessions is never its job, and its export
+	// would deliver a transcript the parent never asked to send.
+	registry.Remove("session_bundle")
 	return registry
 }
 

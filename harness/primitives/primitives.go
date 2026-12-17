@@ -230,6 +230,13 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	}
 	cmd := exec.CommandContext(ctx, "bash", "-c", wrapped)
 	cmd.Env = append(sanitizedEnv(), extraEnv...)
+	if stateKey != "" {
+		// The shell knows which session it belongs to, so commands that
+		// act on the current session (ceraa sessions export --current)
+		// never need the model to know or invent its own id. Stamped
+		// last so a stale inherited value cannot shadow it.
+		cmd.Env = append(cmd.Env, "CERAA_SESSION_ID="+stateKey)
+	}
 	if workDir != "" && stateKey == "" {
 		cmd.Dir = workDir
 	}
@@ -244,7 +251,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	err := cmd.Run()
 	content := output.String()
 	if stateKey != "" && baseFile != nil && snapFile != nil {
-		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(extraEnv)); ok {
+		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID="))); ok {
 			shellStateStore.Lock()
 			shellStateStore.m[stateKey] = next
 			shellStateStore.Unlock()
