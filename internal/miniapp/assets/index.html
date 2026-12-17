@@ -1767,68 +1767,6 @@
       transform: scale(0.992);
     }
 
-    /* Interactive Token Consumption Chart */
-    .token-chart-card {
-      padding: 16px 0 18px;
-      margin-top: 14px;
-    }
-    .token-chart-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 12px;
-      flex-wrap: wrap;
-    }
-    .token-chart-legend {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      flex-wrap: wrap;
-      margin-bottom: 10px;
-    }
-    .legend-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--ink-2);
-    }
-    .legend-swatch {
-      width: 9px;
-      height: 9px;
-      border-radius: 2px;
-      display: inline-block;
-    }
-    .chart-svg-wrap {
-      position: relative;
-      width: 100%;
-      user-select: none;
-    }
-    .chart-path-anim {
-      transition: d 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    .chart-bar-group {
-      cursor: pointer;
-    }
-    .chart-bar-rect {
-      transition: y 0.45s cubic-bezier(0.22, 1, 0.36, 1), height 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
-    }
-    .chart-readout-strip {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 8px 10px;
-      background: var(--well);
-      border-radius: 7px;
-      border: 1px solid var(--rule);
-      margin-top: 10px;
-      flex-wrap: wrap;
-    }
-
     /* Daily usage: stat cards and bars, fifth board. The cards sit on the
        aurora band, so they take the strong opaque card surface (white in
        light, the dark card tone in dark) rather than the recessed well,
@@ -2492,15 +2430,10 @@
       return val;
     }
 
-        function AnimatedNumber({ value, decimals = 0, prefix = "", suffix = "", padStart = 0, locale = false, autoScale = false }) {
+        function AnimatedNumber({ value, decimals = 0, prefix = "", suffix = "", padStart = 0, locale = false, }) {
       const animated = useAnimatedNumber(value);
       let formatted;
-      if (autoScale) {
-        // The chart holds thousands; scaleTokens wants raw tokens.
-        const unit = scaleTokens(animated * 1000);
-        formatted = formatScaled(unit.value);
-        suffix = unit.suffix;
-      } else if (decimals > 0) {
+      if (decimals > 0) {
         formatted = animated.toFixed(decimals);
       } else {
         const rounded = Math.round(animated);
@@ -2517,188 +2450,6 @@
         </span>
       );
     }
-
-    // STYLISH INTERACTIVE TOKEN CONSUMPTION STACKED BAR CHART COMPONENT
-    // =========================================================================
-    function TokenConsumptionChart({ timeframe, setTimeframe, buckets }) {
-      const [hoverIdx, setHoverIdx] = useState(null);
-      const pts = buckets && buckets.length
-        ? buckets
-        : [{ label: "—", cacheRead: 0, input: 0, output: 0, cacheWrite: 0 }];
-
-      const maxTotal = useMemo(() => {
-        return Math.max(
-          ...pts.map((p) => p.cacheRead + p.input + p.output + p.cacheWrite),
-          1
-        );
-      }, [pts]);
-
-      const activePoint = hoverIdx !== null && pts[hoverIdx] ? pts[hoverIdx] : pts[pts.length - 1];
-      const activeTotalK = activePoint.cacheRead + activePoint.input + activePoint.output + activePoint.cacheWrite;
-
-      const W = 340;
-      const H = 136;
-      const padT = 14;
-      const padB = 22;
-      const plotH = H - padT - padB;
-
-      return (
-        <div className="token-chart-card">
-          <div className="token-chart-header">
-            <div className="seg-group" role="tablist" aria-label="Token consumption timeframe">
-              {[
-                { id: "1d", label: "1d" },
-                { id: "7d", label: "7d" },
-                { id: "30d", label: "30d" },
-                { id: "All", label: "All time" }
-              ].map((tf) => (
-                <button
-                  key={tf.id}
-                  type="button"
-                  onClick={() => {
-                    setTimeframe(tf.id);
-                    setHoverIdx(null);
-                  }}
-                  className={`seg-item ${timeframe === tf.id ? "active" : ""}`}
-                >
-                  {tf.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="token-chart-legend">
-            <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "#2AA6F2" }} />
-              Cache Read
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "var(--ink)" }} />
-              Input + Output
-            </span>
-            <span className="legend-item">
-              <span className="legend-swatch" style={{ background: "#8C867B" }} />
-              Cache Write
-            </span>
-          </div>
-
-          <div className="chart-svg-wrap" onMouseLeave={() => setHoverIdx(null)}>
-            <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`} overflow="visible">
-              {/* Architectural horizontal graticule lines */}
-              {[0.2, 0.55, 0.9].map((ratio, idx) => (
-                <line
-                  key={idx}
-                  x1="0"
-                  y1={padT + plotH * ratio}
-                  x2={W}
-                  y2={padT + plotH * ratio}
-                  stroke="#E1E1E1"
-                  strokeDasharray="3 3"
-                />
-              ))}
-
-              {/* Stacked Editorial Bar Columns */}
-              {pts.map((p, i) => {
-                const step = W / pts.length;
-                const barW = Math.min(26, step * 0.58);
-                const x = i * step + (step - barW) / 2;
-                const cx = i * step + step / 2;
-                const hCache = (p.cacheRead / maxTotal) * plotH;
-                const hInOut = ((p.input + p.output) / maxTotal) * plotH;
-                const hWrite = (p.cacheWrite / maxTotal) * plotH;
-
-                const yCache = padT + plotH - hCache;
-                const yInOut = yCache - hInOut;
-                const yWrite = yInOut - hWrite;
-                const isActive = (hoverIdx !== null ? hoverIdx : pts.length - 1) === i;
-                const isFocused = hoverIdx === null || hoverIdx === i;
-
-                return (
-                  <g
-                    key={p.label}
-                    className="chart-bar-group"
-                    onMouseEnter={() => setHoverIdx(i)}
-                    onClick={() => setHoverIdx(i)}
-                  >
-                    <g style={{ opacity: isFocused ? 1 : 0.45 }}>
-                      <rect
-                        className="chart-bar-rect"
-                        x={x}
-                        y={yCache}
-                        width={barW}
-                        height={Math.max(2, hCache)}
-                        rx="2"
-                        fill="#2AA6F2"
-                      />
-                      <rect
-                        className="chart-bar-rect"
-                        x={x}
-                        y={yInOut}
-                        width={barW}
-                        height={Math.max(2, hInOut)}
-                        rx="2"
-                        fill="#121110"
-                      />
-                      <rect
-                        className="chart-bar-rect"
-                        x={x}
-                        y={yWrite}
-                        width={barW}
-                        height={Math.max(1.5, hWrite)}
-                        rx="2"
-                        fill="#8C867B"
-                      />
-                    </g>
-
-                    {/* X-Axis Bucket Label */}
-                    <text
-                      x={cx}
-                      y={H - 4}
-                      textAnchor="middle"
-                      fontSize="10"
-                      fontFamily="JetBrains Mono"
-                      fontWeight={isActive ? "700" : "600"}
-                      fill={isActive ? "#2AA6F2" : "#757575"}
-                    >
-                      {p.label}
-                    </text>
-
-                    {/* Wide hit-area for touch & mouse scrubbing */}
-                    <rect
-                      x={i * step}
-                      y="0"
-                      width={step}
-                      height={H}
-                      fill="transparent"
-                    />
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
-
-          {/* Live Scrubbing Telemetry Readout Bar */}
-          <div className="chart-readout-strip">
-            <span className="t-mono" style={{ color: "var(--ink)" }}>
-              BUCKET: <span style={{ color: "var(--accent)" }}>{activePoint.label}</span>
-            </span>
-            <span className="t-mono tnum">
-              TOTAL:{" "}
-              <strong style={{ color: "var(--ink)" }}>
-                <AnimatedNumber value={activeTotalK} autoScale />
-              </strong>
-            </span>
-            <span className="t-mono tnum" style={{ color: "var(--accent)" }}>
-              CACHE R: <AnimatedNumber value={activePoint.cacheRead} autoScale />
-            </span>
-            <span className="t-mono tnum">
-              IN/OUT: <AnimatedNumber value={activePoint.input + activePoint.output} autoScale />
-            </span>
-          </div>
-        </div>
-      );
-    }
-
 
     // Daily usage chart for the Activity board: one bar per day, Cost or
     // Tokens, tap a bar for that day's exact numbers. The readout defaults
@@ -2765,7 +2516,7 @@
               </svg>
               <div className="usage-readout tnum">
                 <span className="usage-readout-date">{fmtDay(active)}</span>
-                <span><b>${active.cost.toFixed(2)}{active.known ? "" : "+"}</b><span className="usage-dot">·</span>{Api.fmtK(active.tokens)} tokens<span className="usage-dot">·</span>{active.requests.toLocaleString("en-US")} requests</span>
+                <span><b>${active.cost.toFixed(2)}</b><span className="usage-dot">·</span>{Api.fmtK(active.tokens)} tokens<span className="usage-dot">·</span>{active.requests.toLocaleString("en-US")} requests</span>
               </div>
             </React.Fragment>
           )}
@@ -3098,7 +2849,6 @@
       // it wants to choose between, and there is still only one overlay.
       const [choice, setChoice] = useState(null);
       const openChoice = (cfg) => setChoice(cfg);
-      const [tokenTimeframe, setTokenTimeframe] = useState("7d");
       const [deletedStats, setDeletedStats] = useState(null);
       const [meta, setMeta] = useState(null);
       const [apiError, setApiError] = useState(null);
@@ -3527,8 +3277,7 @@
       }, [sessions]);
 
       // Daily usage for the Activity board, bucketed client-side from the
-      // per-run chart points. Cost counts priced runs only; an unpriced run
-      // marks its day unknown so the total reads as a floor, never invented.
+      // per-run chart points. Cost counts priced runs only, never invented.
       const [usageMetric, setUsageMetric] = useState("cost");
       const [usageRange, setUsageRange] = useState(30);
       const usageDaily = useMemo(() => {
@@ -3536,7 +3285,7 @@
         const today = new Date(); today.setHours(0, 0, 0, 0);
         for (let i = usageRange - 1; i >= 0; i--) {
           const date = new Date(today); date.setDate(today.getDate() - i);
-          days.push({ key: date.toDateString(), date, cost: 0, tokens: 0, requests: 0, known: true });
+          days.push({ key: date.toDateString(), date, cost: 0, tokens: 0, requests: 0 });
         }
         const byKey = {}; days.forEach((d) => { byKey[d.key] = d; });
         for (const p of chartPoints) {
@@ -3546,12 +3295,12 @@
           const fresh = (p.read || 0) > (p.in || 0) ? (p.in || 0) : (p.in || 0) - (p.read || 0);
           d.tokens += fresh + (p.read || 0) + (p.out || 0) + (p.write || 0);
           d.requests += p.req || 0;
-          if (p.known) d.cost += p.cost || 0; else d.known = false;
+          if (p.known) d.cost += p.cost || 0;
         }
         const totals = days.reduce((a, d) => ({
           cost: a.cost + d.cost, tokens: a.tokens + d.tokens,
-          requests: a.requests + d.requests, known: a.known && d.known
-        }), { cost: 0, tokens: 0, requests: 0, known: true });
+          requests: a.requests + d.requests
+        }), { cost: 0, tokens: 0, requests: 0 });
         return { days, totals };
       }, [chartPoints, usageRange]);
       const [renamingSessionId, setRenamingSessionId] = useState(null);
@@ -4373,63 +4122,24 @@ contextLimit: p.context_limit || 0,
         window.scrollTo(0, 0);
       }, [activeTab]);
 
-      // Chart buckets: per-run instants grouped by timeframe. Sparse data
-      // renders sparse bars rather than invented ones.
-      const chartBuckets = useMemo(() => {
-        const spans = {
-          "1d": { span: 24 * 3600 * 1000, n: 8, fmt: (t) => new Date(t).getHours() + ":00" },
-          "7d": { span: 7 * 24 * 3600 * 1000, n: 7, fmt: (t) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(t).getDay()] },
-          "30d": { span: 30 * 24 * 3600 * 1000, n: 10, fmt: (t) => (new Date(t).getMonth() + 1) + "/" + new Date(t).getDate() },
-          "All": { span: 0, n: 12, fmt: (t) => (new Date(t).getMonth() + 1) + "/" + new Date(t).getDate() }
-        };
-        const conf = spans[tokenTimeframe] || spans["1d"];
-        const now = Date.now();
-        const start = conf.span ? now - conf.span : (chartPoints.length ? new Date(chartPoints[0].t).getTime() : now);
-        const width = conf.span || Math.max(1, now - start);
-        const buckets = [];
-        for (let i = 0; i < conf.n; i++) {
-          const from = start + (width * i) / conf.n;
-          const to = start + (width * (i + 1)) / conf.n;
-          buckets.push({ label: conf.fmt(from), cacheRead: 0, input: 0, output: 0, cacheWrite: 0, cost: 0, known: true });
-          buckets[i].from = from;
-        }
+      // Token Spend hero: priced spend and cache hit rate over the last
+      // 7 days, from the same per-run points the Activity board buckets.
+      const tokenSpend = useMemo(() => {
+        const start = Date.now() - 7 * 24 * 3600 * 1000;
+        let spend = 0, readSum = 0, inSum = 0;
         for (const p of chartPoints) {
           const t = new Date(p.t).getTime();
           if (isNaN(t) || t < start) continue;
-          let idx = Math.floor(((t - start) / width) * conf.n);
-          if (idx >= conf.n) idx = conf.n - 1;
-          if (idx < 0) idx = 0;
-          const b = buckets[idx];
-          // Fresh input is convention-aware. Inclusive endpoints report the
-          // whole prompt in p.in, so fresh is p.in minus the cached prefix.
-          // Split endpoints (DeepSeek, native Anthropic) report fresh tokens
-          // in p.in already, and subtracting the prefix double-counts into the
-          // negative, which then shrinks this bucket's stack, hands maxTotal
-          // to a smaller bucket, and renders this bar past the plot. read can
-          // only exceed in under split reporting, so that selects the branch.
           const fresh = (p.read || 0) > (p.in || 0) ? (p.in || 0) : (p.in || 0) - (p.read || 0);
-          b.cacheRead += (p.read || 0) / 1000;
-          b.input += fresh / 1000;
-          b.output += (p.out || 0) / 1000;
-          b.cacheWrite += (p.write || 0) / 1000;
-          b.cost += p.known ? p.cost || 0 : 0;
-          if (!p.known) b.known = false;
-        }
-        let spend = 0, known = true, readSum = 0, inSum = 0;
-        for (const b of buckets) {
-          spend += b.cost;
-          if (!b.known) known = false;
-          readSum += b.cacheRead;
-          inSum += b.input;
+          readSum += p.read || 0;
+          inSum += fresh;
+          if (p.known) spend += p.cost || 0;
         }
         return {
-          buckets,
           spend,
-          hitRate: inSum + readSum > 0 ? Math.round((readSum / (inSum + readSum)) * 100) : 0,
-          known,
-          label: { "1d": "Last 24 Hours", "7d": "Last 7 Days", "30d": "Last 30 Days", "All": "All Time" }[tokenTimeframe] || "Last 24 Hours"
+          hitRate: inSum + readSum > 0 ? Math.round((readSum / (inSum + readSum)) * 100) : 0
         };
-      }, [chartPoints, tokenTimeframe]);
+      }, [chartPoints]);
 
       // Locked replaces the whole dashboard: without Telegram credentials every
       // section below would render empty, and an empty dashboard with an error
@@ -5553,7 +5263,7 @@ contextLimit: p.context_limit || 0,
                 </div>
               </section>
 
-              {/* COLUMN 3: 8. STATS (Spend, Interactive Token Chart 1d/7d/30d/All, Cache Hit Dials) */}
+              {/* COLUMN 3: 8. STATS (Spend, Cache Hit Dials) */}
               <section className="col col-right">
                 <div className="sec-head">
                   <h2 className="t-sec">Token Spend</h2>
@@ -5564,32 +5274,18 @@ contextLimit: p.context_limit || 0,
                   <div style={{ textAlign: "center", width: "100%" }}>
                     <div className="tnum" style={{ color: "var(--accent)", fontSize: 32, fontWeight: 700, lineHeight: 1.1 }}>
                       <AnimatedNumber
-                        value={chartBuckets.spend}
+                        value={tokenSpend.spend}
                         decimals={2}
                         prefix="$"
                       />
                       <span className="hero-unit">USD</span>
                     </div>
                     <div className="tnum" style={{ marginTop: 8, color: "var(--ink)", fontSize: 15 }}>
-                      <AnimatedNumber value={chartBuckets.hitRate} suffix="% CACHE HIT" />
+                      <AnimatedNumber value={tokenSpend.hitRate} suffix="% CACHE HIT" />
                     </div>
                   </div>
                 </div>
                 </div>
-
-                {/* Stylish Token Consumption Chart with 1d, 7d, 30d, and All Time Views */}
-                <div className="sec-head" style={{ marginBottom: 4 }}>
-                  <h2 className="t-sec">Token Consumption</h2>
-                  <span className="t-mono">
-                    {chartBuckets.label}
-                  </span>
-                </div>
-
-                <TokenConsumptionChart
-                  timeframe={tokenTimeframe}
-                  setTimeframe={setTokenTimeframe}
-                  buckets={chartBuckets.buckets}
-                />
 
                 {/* Per-Endpoint Cache Hit Rate Dials */}
                 <div className="sec-head">
@@ -6905,7 +6601,7 @@ contextLimit: p.context_limit || 0,
                 <div className="usage-stats">
                   <div className="usage-stat">
                     <div className="usage-stat-label">Cost</div>
-                    <div className="usage-stat-value tnum">${usageDaily.totals.cost.toFixed(2)}{usageDaily.totals.known ? "" : "+"}</div>
+                    <div className="usage-stat-value tnum">${usageDaily.totals.cost.toFixed(2)}</div>
                   </div>
                   <div className="usage-stat">
                     <div className="usage-stat-label">Requests</div>
@@ -6917,9 +6613,6 @@ contextLimit: p.context_limit || 0,
                   </div>
                 </div>
                 <DailyUsageChart days={usageDaily.days} metric={usageMetric} setMetric={setUsageMetric} range={usageRange} />
-                {!usageDaily.totals.known && (
-                  <div className="t-body" style={{ marginTop: 8 }}>Cost covers priced runs only; unpriced runs add tokens without a dollar figure.</div>
-                )}
               </section>
 
               {/* COLUMN 1: DAILY ACTIVITY — the mounted project's own git history */}
