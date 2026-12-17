@@ -42,6 +42,24 @@ func TestVoiceSectionLeadsThePrompt(t *testing.T) {
 	}
 }
 
+// Clean-mode Telegram publishes interim prose previews, but only when the
+// model emits content text before tool calls. Reasoning-heavy models put
+// narration in the thought channel, which clean mode hides, so the prompt
+// has to ask for visible narration in the same turn. Pin the line so a
+// compression pass cannot trim it silently.
+func TestNarrationLinePresent(t *testing.T) {
+	text := string(sourceprompt.System)
+	want := "- Before a batch of tool calls, write one or two sentences in your reply saying what you are about to do and why, then call the tools in the same turn. Never end a turn on narration alone."
+	if !strings.Contains(text, want) {
+		t.Errorf("embedded prompt is missing narration rule %q", want)
+	}
+	summary := strings.Index(text, "Every tool call carries summary")
+	narration := strings.Index(text, "Before a batch of tool calls")
+	if summary < 0 || narration < summary {
+		t.Errorf("narration rule at %d does not follow summary rule at %d", narration, summary)
+	}
+}
+
 // The prompt rides in the cached prefix of every request, so its size is a
 // standing cost. The ceiling leaves room for deliberate edits while making
 // accretion a conscious decision rather than drift.
