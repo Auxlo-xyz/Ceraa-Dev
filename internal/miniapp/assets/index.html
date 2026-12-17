@@ -1829,18 +1829,29 @@
       flex-wrap: wrap;
     }
 
-    /* Daily usage: stat cards and bars, fifth board. */
-    .usage-board { grid-column: 1 / -1; padding: 36px 0 0; min-width: 0; }
-    @media (max-width: 820px) { .usage-board { padding-top: 28px; } }
-    .usage-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-    .usage-stat { background: var(--well); border: 1px solid var(--rule); border-radius: 14px; padding: 14px 16px; min-width: 0; }
-    html.dark .usage-stat { background: #1B1B20; }
-    .usage-stat-label { font-family: var(--sf); font-size: 13px; color: var(--ink-3); }
-    .usage-stat-value { font-family: var(--sf); font-size: clamp(20px, 6vw, 28px); font-weight: 700; color: var(--ink); margin-top: 4px; white-space: nowrap; }
-    .usage-chart-card { background: var(--well); border: 1px solid var(--rule); border-radius: 14px; padding: 16px; margin-top: 12px; }
-    html.dark .usage-chart-card { background: #1B1B20; }
-    .usage-chart-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    /* Daily usage: stat cards and bars, fifth board. The cards sit on the
+       aurora band, so they take the strong opaque card surface (white in
+       light, the dark card tone in dark) rather than the recessed well,
+       which washed out against the blue. */
+    .usage-board { grid-column: 1 / -1; padding: 0; min-width: 0; }
+    .usage-board .sec-head { align-items: center; margin-top: 18px; }
+    .usage-board .seg-group { background: #FFFFFF; border-color: rgba(18, 17, 16, 0.10); box-shadow: 0 1px 2px rgba(18, 17, 16, 0.05); flex: none; }
+    html.dark .usage-board .seg-group { background: #1B1B20; border-color: var(--rule); box-shadow: none; }
+    .usage-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .usage-stat { background: #FFFFFF; border: 1px solid rgba(18, 17, 16, 0.08); border-radius: 16px; padding: 13px 14px; min-width: 0; box-shadow: 0 1px 2px rgba(18, 17, 16, 0.04); }
+    html.dark .usage-stat { background: #1B1B20; border-color: var(--rule); box-shadow: none; }
+    .usage-stat-label { font-family: var(--sf); font-size: 12px; font-weight: 500; letter-spacing: 0.01em; color: var(--ink-2); }
+    .usage-stat-value { font-family: var(--sf); font-size: clamp(19px, 5.6vw, 26px); font-weight: 700; letter-spacing: -0.01em; color: var(--ink); margin-top: 3px; white-space: nowrap; }
+    .usage-chart-card { background: #FFFFFF; border: 1px solid rgba(18, 17, 16, 0.08); border-radius: 16px; padding: 18px 16px 14px; margin-top: 12px; box-shadow: 0 1px 2px rgba(18, 17, 16, 0.04); }
+    html.dark .usage-chart-card { background: #1B1B20; border-color: var(--rule); box-shadow: none; }
+    .usage-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap; }
+    .usage-chart-head .seg-group { background: var(--well); border-color: var(--rule); box-shadow: none; }
+    .usage-chart-sub { font-family: var(--sf); font-size: 12.5px; line-height: 1.45; color: var(--ink-2); margin-top: 2px; }
     .usage-bar { transition: opacity 0.18s ease; cursor: pointer; }
+    .usage-readout { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 11px 2px 1px; border-top: 1px solid var(--rule); margin-top: 8px; font-family: var(--sf); font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+    .usage-readout-date { font-weight: 600; color: var(--ink); }
+    .usage-readout b { font-weight: 700; color: var(--ink); }
+    .usage-readout .usage-dot { color: var(--ink-3); padding: 0 5px; }
   /* ---- native dark (stops android force-dark from inverting) ---- */
     @media (prefers-color-scheme: dark) {
       :root {
@@ -2690,13 +2701,20 @@
 
 
     // Daily usage chart for the Activity board: one bar per day, Cost or
-    // Tokens, tap a bar for that day's exact numbers.
-    function DailyUsageChart({ days, metric, setMetric }) {
+    // Tokens, tap a bar for that day's exact numbers. The readout defaults
+    // to the latest day that actually has usage, never a row of zeros.
+    function DailyUsageChart({ days, metric, setMetric, range }) {
       const [sel, setSel] = useState(null);
+      useEffect(() => { setSel(null); }, [metric, range]);
       const val = (d) => metric === "cost" ? d.cost : d.tokens;
       const max = Math.max(...days.map(val), metric === "cost" ? 0.01 : 1);
-      const active = sel !== null && days[sel] ? days[sel] : days[days.length - 1];
-      const W = 340, H = 150, padL = 34, padT = 10, padB = 20;
+      let latest = days.length - 1;
+      for (let i = days.length - 1; i >= 0; i--) {
+        if (days[i].tokens > 0 || days[i].cost > 0) { latest = i; break; }
+      }
+      const activeIdx = sel !== null && days[sel] ? sel : latest;
+      const active = days[activeIdx];
+      const W = 340, H = 196, padL = 46, padT = 14, padB = 24;
       const plotW = W - padL, plotH = H - padT - padB;
       const fmtAxis = metric === "cost" ? "$" + max.toFixed(max < 10 ? 2 : 0) : Api.fmtK(max);
       const fmtDay = (d) => (d.date.getMonth() + 1) + "/" + d.date.getDate();
@@ -2704,9 +2722,9 @@
       return (
         <div className="usage-chart-card">
           <div className="usage-chart-head">
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div className="t-sec">{metric === "cost" ? "Daily Cost" : "Daily Tokens"}</div>
-              <div className="t-body" style={{ marginTop: 2 }}>Cost and token usage for the selected range.</div>
+              <div className="usage-chart-sub">Selected range totals.</div>
             </div>
             <div className="seg-group" role="tablist" aria-label="Daily usage metric">
               {[{ id: "cost", label: "Cost" }, { id: "tokens", label: "Tokens" }].map((m) => (
@@ -2716,41 +2734,38 @@
             </div>
           </div>
           {empty ? (
-            <div className="t-body" style={{ padding: "28px 0 18px", textAlign: "center" }}>No usage recorded in this range yet.</div>
+            <div className="t-body" style={{ padding: "34px 0 24px", textAlign: "center" }}>No usage recorded in this range yet.</div>
           ) : (
             <React.Fragment>
-              <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`} style={{ marginTop: 12 }}>
-                {[0, 0.5, 1].map((r) => (
-                  <line key={r} x1={padL} y1={padT + plotH * (1 - r)} x2={W} y2={padT + plotH * (1 - r)}
-                    stroke="var(--rule)" strokeDasharray="3 3" />
-                ))}
-                <text x={padL - 5} y={padT + 4} textAnchor="end" fontSize="10" fontFamily="JetBrains Mono" fill="var(--ink-3)">{fmtAxis}</text>
-                <text x={padL - 5} y={padT + plotH} textAnchor="end" fontSize="10" fontFamily="JetBrains Mono" fill="var(--ink-3)">0</text>
+              <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`} style={{ marginTop: 14, display: "block" }}>
+                <line x1={padL} y1={padT} x2={W} y2={padT} stroke="var(--rule)" strokeDasharray="3 4" />
+                <line x1={padL} y1={padT + plotH} x2={W} y2={padT + plotH} stroke="var(--rule)" />
+                <text x={padL - 6} y={padT + 4} textAnchor="end" fontSize="10.5" fontFamily="Fredoka" fill="var(--ink-3)">{fmtAxis}</text>
+                <text x={padL - 6} y={padT + plotH} textAnchor="end" fontSize="10.5" fontFamily="Fredoka" fill="var(--ink-3)">0</text>
                 {days.map((d, i) => {
                   const step = plotW / days.length;
-                  const barW = Math.max(3, Math.min(18, step * 0.62));
+                  const barW = Math.max(4, Math.min(20, step * 0.78));
                   const x = padL + i * step + (step - barW) / 2;
-                  const h = Math.max(val(d) > 0 ? 2 : 0, (val(d) / max) * plotH);
-                  const isActive = active === d;
+                  const h = Math.max(val(d) > 0 ? 3 : 0, (val(d) / max) * plotH);
+                  const isActive = i === activeIdx;
                   const showLabel = i === 0 || i === days.length - 1 || i % 5 === 0;
                   return (
                     <g key={d.key} onClick={() => setSel(i)} onMouseEnter={() => setSel(i)}>
-                      <rect className="usage-bar" x={x} y={padT + plotH - h} width={barW} height={h} rx="2"
-                        fill={isActive ? "var(--accent)" : "var(--ink-3)"} opacity={sel === null || isActive ? 0.9 : 0.45} />
+                      <rect className="usage-bar" x={x} y={padT + plotH - h} width={barW} height={h} rx="3"
+                        fill="var(--accent)" opacity={isActive ? 1 : sel === null ? 0.78 : 0.45} />
                       {showLabel && (
-                        <text x={padL + i * step + step / 2} y={H - 5} textAnchor={i === days.length - 1 ? "end" : "middle"} fontSize="10"
-                          fontFamily="JetBrains Mono" fill={isActive ? "var(--accent)" : "var(--ink-3)"}>{fmtDay(d)}</text>
+                        <text x={padL + i * step + step / 2} y={H - 6} textAnchor={i === days.length - 1 ? "end" : "middle"} fontSize="10.5"
+                          fontFamily="Fredoka" fontWeight={isActive ? "600" : "400"}
+                          fill={isActive ? "var(--accent)" : "var(--ink-3)"}>{fmtDay(d)}</text>
                       )}
                       <rect x={padL + i * step} y="0" width={step} height={H} fill="transparent" />
                     </g>
                   );
                 })}
               </svg>
-              <div className="chart-readout-strip">
-                <span className="t-mono">{fmtDay(active)}</span>
-                <span className="t-mono tnum">${active.cost.toFixed(2)}{active.known ? "" : "+"}</span>
-                <span className="t-mono tnum">{Api.fmtK(active.tokens)} tokens</span>
-                <span className="t-mono tnum">{active.requests.toLocaleString("en-US")} requests</span>
+              <div className="usage-readout tnum">
+                <span className="usage-readout-date">{fmtDay(active)}</span>
+                <span><b>${active.cost.toFixed(2)}{active.known ? "" : "+"}</b><span className="usage-dot">·</span>{Api.fmtK(active.tokens)} tokens<span className="usage-dot">·</span>{active.requests.toLocaleString("en-US")} requests</span>
               </div>
             </React.Fragment>
           )}
@@ -6901,7 +6916,7 @@ contextLimit: p.context_limit || 0,
                     <div className="usage-stat-value tnum">{Api.fmtK(usageDaily.totals.tokens)}</div>
                   </div>
                 </div>
-                <DailyUsageChart days={usageDaily.days} metric={usageMetric} setMetric={setUsageMetric} />
+                <DailyUsageChart days={usageDaily.days} metric={usageMetric} setMetric={setUsageMetric} range={usageRange} />
                 {!usageDaily.totals.known && (
                   <div className="t-body" style={{ marginTop: 8 }}>Cost covers priced runs only; unpriced runs add tokens without a dollar figure.</div>
                 )}
