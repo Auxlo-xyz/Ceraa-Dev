@@ -2659,7 +2659,7 @@
                 <div className="sys-bar">
                   <div className="sys-bar-fill" style={{ width: Math.min(100, store.percent) + "%", background: "#A855F7" }} />
                 </div>
-                <div className="sys-sub tnum">{fmtGB(store.used_bytes).replace(/ (GiB|MiB)$/, "")} / {fmtGB(store.total_bytes)} · {fmtGB(store.free_bytes).replace(/ (GiB|MiB)$/, "")} free{store.source && store.source !== "filesystem" ? " · " + store.source : " · data volume"}{store.io_limited ? " · io capped" : ""}</div>
+                <div className="sys-sub tnum">{fmtGB(store.used_bytes).replace(/ (GiB|MiB)$/, "")} / {fmtGB(store.total_bytes)} · {fmtGB(store.free_bytes).replace(/ (GiB|MiB)$/, "")} free</div>
               </div>
             )}
           </div>
