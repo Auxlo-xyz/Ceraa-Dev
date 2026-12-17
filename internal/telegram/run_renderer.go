@@ -979,6 +979,14 @@ func (r *runRenderer) content(delta string) {
 // what it had just written. So a preview that has a message keeps that message,
 // and a step whose preview never opened one folds instead, because there is
 // nothing on screen to keep and discarding the text would lose it.
+//
+// Clean mode is the exception. The fold lands in a thought block clean mode
+// never opens, so interim prose whose preview bubble had not opened yet (the
+// stream throttle drops signals, and a short step ends inside the window)
+// vanished entirely: the chat showed summary tool lines with none of the
+// couple of sentences between them. Clean mode hides thoughts and raw tool
+// arguments, not the assistant's prose, so there the unopened preview is
+// published as a message of its own instead of folded.
 func (r *runRenderer) markReasoningOnly() {
 	r.mu.Lock()
 	content := r.streamContent
@@ -1003,6 +1011,10 @@ func (r *runRenderer) markReasoningOnly() {
 		return
 	}
 	if messageID == 0 {
+		if !r.devMode {
+			r.publishPreviewBlock(truncateStream(strings.TrimSpace(content)))
+			return
+		}
 		r.reasoning(content)
 		return
 	}
@@ -1017,6 +1029,25 @@ func (r *runRenderer) markReasoningOnly() {
 			if fallbackErr := editTelegramMessage(r.token, r.chatID, messageID, final); fallbackErr != nil {
 				logger.Warn("Telegram reasoning preview publication failed: " + fallbackErr.Error())
 			}
+		}
+	}
+}
+
+// publishPreviewBlock posts interim prose whose preview bubble never opened,
+// so clean mode shows the sentences between tool calls instead of folding
+// them into a thought block it hides. The message is released immediately:
+// the next block opens a bubble of its own, and finish does not reuse this
+// one, matching a preview that was kept on screen.
+func (r *runRenderer) publishPreviewBlock(text string) {
+	r.mu.Lock()
+	stopped := r.stopped
+	r.mu.Unlock()
+	if stopped || text == "" {
+		return
+	}
+	if _, err := sendRichMessage(r.token, r.chatID, text); err != nil {
+		if sendWithKeyboard(r.token, r.chatID, text, mainKeyboardFor(r.chatID)) == 0 {
+			logger.Warn("Telegram answer preview publication failed")
 		}
 	}
 }

@@ -1,7 +1,12 @@
 package telegram
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -132,5 +137,105 @@ func TestDevModeGenerationBumpsOnlyOnFlip(t *testing.T) {
 	reloaded := loadBridgeStateFromFile(defaultState.path)
 	if reloaded.devModeGeneration() != 2 {
 		t.Fatal("generation did not survive reload")
+	}
+}
+
+// captureRendererMessages points the Bot API at a local server and records
+// every created message text, rich or plain.
+func captureRendererMessages(t *testing.T) *[]string {
+	t.Helper()
+	var mu sync.Mutex
+	created := make([]string, 0)
+	nextID := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		text, _ := body["text"].(string)
+		if rich, ok := body["rich_message"].(map[string]any); ok {
+			text, _ = rich["markdown"].(string)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:] {
+		case "sendRichMessage", "sendMessage":
+			nextID++
+			created = append(created, text)
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"ok":true,"result":{"message_id":%d}}`, 100+nextID)))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	t.Cleanup(server.Close)
+	oldBase := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	t.Cleanup(func() { telegramAPIBase = oldBase })
+	return &created
+}
+
+// Clean mode hides thoughts, not prose. Interim sentences whose preview
+// bubble never opened used to fold into the hidden thought at the tool
+// boundary and vanish, leaving only summary tool lines.
+func TestCleanModeShowsInterimProsePreview(t *testing.T) {
+	created := captureRendererMessages(t)
+	renderer := &runRenderer{token: "token", chatID: 42, devMode: false}
+	renderer.reasoning("secret reasoning")
+	renderer.content("The export refused the live WAL. Checking how the daemon serves it instead.")
+	renderer.markReasoningOnly()
+
+	if renderer.thoughtID != 0 {
+		t.Fatal("clean mode opened a thought message")
+	}
+	if strings.Contains(renderer.thought, "export refused") {
+		t.Fatalf("interim prose folded into the hidden thought: %q", renderer.thought)
+	}
+	found := false
+	for _, text := range *created {
+		if strings.Contains(text, "The export refused the live WAL.") {
+			found = true
+		}
+		if strings.Contains(text, "secret reasoning") {
+			t.Fatalf("clean mode published reasoning: %q", text)
+		}
+	}
+	if !found {
+		t.Fatalf("clean mode never published the prose preview: %q", *created)
+	}
+}
+
+// Dev mode keeps the old fold: content-channel text at a tool boundary
+// extends the thought block instead of opening a prose bubble.
+func TestDevModeStillFoldsInterimProseIntoThought(t *testing.T) {
+	created := captureRendererMessages(t)
+	renderer := &runRenderer{token: "token", chatID: 42, devMode: true}
+	renderer.reasoning("The first attempt failed.")
+	renderer.content(" A retry should be much faster.")
+	renderer.markReasoningOnly()
+
+	if !strings.Contains(renderer.thought, "A retry should be much faster.") {
+		t.Fatalf("dev thought lost the folded prose: %q", renderer.thought)
+	}
+	for _, text := range *created {
+		if strings.TrimSpace(text) == "A retry should be much faster." {
+			t.Fatal("dev mode published the folded prose as its own bubble")
+		}
+	}
+}
+
+// Groups are always clean, and clean includes prose previews.
+func TestGroupCleanModeShowsInterimProsePreview(t *testing.T) {
+	created := captureRendererMessages(t)
+	renderer := &runRenderer{token: "token", chatID: -100123, devMode: false}
+	renderer.content("Checking the session store now. The bundle comes next.")
+	renderer.markReasoningOnly()
+
+	found := false
+	for _, text := range *created {
+		if strings.Contains(text, "Checking the session store now.") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("group clean mode never published the prose preview: %q", *created)
 	}
 }
