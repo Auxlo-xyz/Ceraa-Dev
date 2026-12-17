@@ -999,3 +999,24 @@ func TestStoredSecretsIconsEditAndNormalization(t *testing.T) {
 		t.Error("stored secrets rows carry the Delete text button again")
 	}
 }
+
+// Empty orphans hide like Stored Secrets: Project Roots keeps its heading
+// and Add action but drops the empty card, Configured Profiles and
+// Subscription Auth States drop heading, list, and pager at zero.
+func TestEmptyOrphanSectionsHide(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		"{projectRoots.length > 0 && (",
+		"{providerProfiles.length > 0 && (",
+		"{subscriptions.length > 0 && (",
+		"+ Add project root",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("empty orphan guard lost %q", want)
+		}
+	}
+}

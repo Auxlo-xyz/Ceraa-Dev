@@ -5620,6 +5620,7 @@ contextLimit: p.context_limit || 0,
                   </div>
                 )}
 
+                {projectRoots.length > 0 && (
                 <div className="card">
                 <div className="hairline-list">
                   {rootsPager.items.map((rootPath) => (
@@ -5638,6 +5639,7 @@ contextLimit: p.context_limit || 0,
                   <Pager pager={rootsPager} />
                 </div>
                 </div>
+                )}
 
                 {/* Git worktrees of the mounted project: the page's copy of
                     the chat's worktree menu, flagged the way git reports them. */}
@@ -6249,6 +6251,8 @@ contextLimit: p.context_limit || 0,
                   </form>
                 )}
 
+                {providerProfiles.length > 0 && (
+                <>
                 <div className="sec-head">
                   <h2 className="t-sec">Configured Profiles</h2>
                 </div>
@@ -6328,8 +6332,12 @@ contextLimit: p.context_limit || 0,
                   })}
                 </div>
                 <Pager pager={profilesPager} />
+                </>
+                )}
 
                 {/* Subscription Auth States */}
+                {subscriptions.length > 0 && (
+                <>
                 <div className="sec-head">
                   <h2 className="t-sec">Subscription Auth States</h2>
                 </div>
@@ -6355,6 +6363,8 @@ contextLimit: p.context_limit || 0,
                   ))}
                 </div>
                 <Pager pager={subscriptionsPager} />
+                </>
+                )}
 
               </section>
 
