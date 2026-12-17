@@ -59,6 +59,9 @@ type toolActivity struct {
 type runRenderer struct {
 	token  string
 	chatID int64
+	// sessionID names the run in the log line a published answer preview
+	// leaves behind. Empty when the caller does not know it.
+	sessionID string
 	// devMode is snapshotted at creation: flipping the toggle mid-run
 	// applies to the next run, never half-converts a live trail. Groups
 	// are always clean, whatever the toggle says.
@@ -754,10 +757,15 @@ func (r *runRenderer) endAnswerBlock() {
 		return
 	}
 	r.mu.Unlock()
+	published := true
 	if err := r.editRichOrUnavailable(messageID, truncateStream(content)); err != nil {
 		if err := editTelegramMessage(r.token, r.chatID, messageID, truncateStream(content)); err != nil {
+			published = false
 			logger.Warn("Telegram answer block publication failed: " + err.Error())
 		}
+	}
+	if published {
+		r.logAnswerPreview(truncateStream(content))
 	}
 	r.mu.Lock()
 	r.messageID = 0
@@ -1015,6 +1023,7 @@ func (r *runRenderer) markReasoningOnly() {
 			r.publishPreviewBlock(truncateStream(strings.TrimSpace(content)))
 			return
 		}
+		r.logAnswerPreview(truncateStream(strings.TrimSpace(content)))
 		r.reasoning(content)
 		return
 	}
@@ -1024,13 +1033,44 @@ func (r *runRenderer) markReasoningOnly() {
 	// modified" (404 of those in the recorded incident, ending in 429 retry after
 	// 227s). The comparison is per message, not per text: the seed of a replacement
 	// message would otherwise read as this text already having been delivered.
+	published := true
 	if sentID != messageID || sent != final {
 		if err := r.editRichOrUnavailable(messageID, final); err != nil {
 			if fallbackErr := editTelegramMessage(r.token, r.chatID, messageID, final); fallbackErr != nil {
+				published = false
 				logger.Warn("Telegram reasoning preview publication failed: " + fallbackErr.Error())
 			}
 		}
 	}
+	if published {
+		r.logAnswerPreview(final)
+	}
+}
+
+// logAnswerPreview records one published interim preview in ceraa.log, once
+// per step at finalisation, never per streaming edit. The agent debugging its
+// own rendering reads the log, and a preview that left no trace there is how
+// a phantom character limit got invented. Text is secret-redacted and quoted,
+// so one preview is always one grep-able line.
+func (r *runRenderer) logAnswerPreview(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	session := r.sessionID
+	if session == "" {
+		session = "unknown"
+	}
+	chat := "private"
+	if r.chatID < 0 {
+		chat = "group"
+	}
+	mode := "clean"
+	if r.devMode {
+		mode = "dev"
+	}
+	logger.Info(fmt.Sprintf("Telegram answer preview published session=%s chat=%s mode=%s chars=%d text=%q",
+		session, chat, mode, len([]rune(text)), redact.SecretsInText(text)))
 }
 
 // publishPreviewBlock posts interim prose whose preview bubble never opened,
@@ -1048,8 +1088,10 @@ func (r *runRenderer) publishPreviewBlock(text string) {
 	if _, err := sendRichMessage(r.token, r.chatID, text); err != nil {
 		if sendWithKeyboard(r.token, r.chatID, text, mainKeyboardFor(r.chatID)) == 0 {
 			logger.Warn("Telegram answer preview publication failed")
+			return
 		}
 	}
+	r.logAnswerPreview(text)
 }
 
 func (r *runRenderer) finish(answer string) {

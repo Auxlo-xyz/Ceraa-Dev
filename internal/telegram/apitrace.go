@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"ceraa/harness/redact"
 	"ceraa/internal/logger"
 	"ceraa/internal/textutil"
 )
@@ -117,7 +118,7 @@ func traceAPICall(method string, body []byte, status int, response string, apiOK
 // without reconstructing it. Newlines are folded rather than dropped: the content
 // of a message is largely where its line breaks are.
 func previewForTrace(value string) string {
-	value = strings.ReplaceAll(strings.TrimSpace(value), "\n", "\\n")
+	value = strings.ReplaceAll(redact.SecretsInText(strings.TrimSpace(value)), "\n", "\\n")
 	runes := []rune(value)
 	if len(runes) > 110 {
 		return string(runes[:110]) + "..."

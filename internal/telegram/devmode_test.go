@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+
+	"ceraa/internal/logger"
 )
 
 func TestDevModeTogglePersistsThroughSettings(t *testing.T) {
@@ -237,5 +240,70 @@ func TestGroupCleanModeShowsInterimProsePreview(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("group clean mode never published the prose preview: %q", *created)
+	}
+}
+
+// A published preview leaves exactly one line in ceraa.log, redacted and
+// single-line, so the agent can find its own narration when debugging
+// rendering. Streaming edits and repeat finalisation add nothing.
+func TestAnswerPreviewLoggedOnceRedacted(t *testing.T) {
+	captureRendererMessages(t)
+	readLog := func() string {
+		t.Helper()
+		if err := logger.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(logger.Get().Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	count := func(marker string) int {
+		n := 0
+		for _, line := range strings.Split(readLog(), "\n") {
+			if strings.Contains(line, "Telegram answer preview published") && strings.Contains(line, marker) {
+				n++
+			}
+		}
+		return n
+	}
+
+	clean := &runRenderer{token: "token", chatID: 42, devMode: false, sessionID: "sess-preview-log"}
+	clean.content("PreviewLogCleanMarker checking the store.\nSecond line with ghp_1234567890abcdefghij1234567890abcd inside.")
+	clean.markReasoningOnly()
+	clean.markReasoningOnly()
+	if got := count("PreviewLogCleanMarker"); got != 1 {
+		t.Fatalf("clean preview logged %d times, want 1", got)
+	}
+	logged := readLog()
+	if strings.Contains(logged, "ghp_1234567890abcdefghij1234567890abcd") {
+		t.Fatal("preview log leaked a secret-shaped value")
+	}
+	for _, want := range []string{
+		"Telegram answer preview published session=sess-preview-log chat=private mode=clean chars=",
+		`PreviewLogCleanMarker checking the store.\nSecond line`,
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("preview log missing %q", want)
+		}
+	}
+
+	dev := &runRenderer{token: "token", chatID: -100123, devMode: true, sessionID: "sess-preview-dev"}
+	dev.content("PreviewLogDevMarker folded into the thought.")
+	dev.markReasoningOnly()
+	if got := count("PreviewLogDevMarker"); got != 1 {
+		t.Fatalf("dev folded preview logged %d times, want 1", got)
+	}
+	if !strings.Contains(readLog(), "session=sess-preview-dev chat=group mode=dev") {
+		t.Fatal("dev preview log line missing session, chat, or mode")
+	}
+
+	kept := &runRenderer{token: "token", chatID: 42, devMode: false, sessionID: "sess-preview-kept", messageID: 555}
+	kept.content("PreviewLogKeptMarker already on screen.")
+	kept.markReasoningOnly()
+	kept.endAnswerBlock()
+	if got := count("PreviewLogKeptMarker"); got != 1 {
+		t.Fatalf("kept preview logged %d times, want 1", got)
 	}
 }
