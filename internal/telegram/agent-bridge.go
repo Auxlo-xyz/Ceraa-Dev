@@ -174,6 +174,7 @@ func refreshAgentCache(sessionID string, ctx context.Context, signature string) 
 // would wire the wrong store into the runner with nothing failing to compile.
 type agentRunDeps struct {
 	sessionID           string
+	chatID              int64
 	cfg                 *config.Config
 	providerConfig      config.LLMProvider
 	modelConfig         llm.ProviderConfig
@@ -224,6 +225,14 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			return decision == "allowOnce" || decision == "allowAlways", nil
 		},
 	})
+	if d.chatID != 0 {
+		rc.ChatID = strconv.FormatInt(d.chatID, 10)
+	} else {
+		// No chat known for this session: clear the owner default the
+		// shared builder stamped. A group session whose binding is
+		// lost must resolve to no scope, never to owner.
+		rc.Scope = ""
+	}
 	rc.UserTimezone = defaultState.timezoneForSession(d.sessionID)
 	rc.Callbacks = coordinator.Callbacks{
 		OnRunStarted:  d.onRunStarted,
@@ -609,8 +618,13 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		InstructionStale: internal.InstructionStale(projectRoot),
 	})
 
+	chatID, hasChat := telegramRunOwner(parent)
+	if !hasChat {
+		chatID = defaultState.chatIDForSession(sessionID)
+	}
 	runConfig := agentRunnerConfig(agentRunDeps{
 		sessionID:           sessionID,
+		chatID:              chatID,
 		cfg:                 cfg,
 		providerConfig:      providerConfig,
 		modelConfig:         modelConfig,
@@ -659,7 +673,6 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	// One inbox per chat for the session's whole life: the supervisor and the
 	// live run take turns reading it, and it is never cleared at run end, so a
 	// report delivered in the run's last moments still lands.
-	chatID, hasChat := telegramRunOwner(parent)
 	var runInbox *inbox.Inbox
 	if hasChat {
 		runInbox = sessionRuns.inbox(chatID)

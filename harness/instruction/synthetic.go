@@ -44,19 +44,32 @@ func IsSyntheticUserTurn(text string) bool {
 	return false
 }
 
-// TrimRecallBlock removes the <related-memory> block the harness attaches
-// inside a persisted user message ahead of the operator's words. The block
-// must ride inside the message for the provider cache's sake, but every
-// consumer that judges or records the operator's words wants the words, not
-// the block attached ahead of them. Text without the block returns as is.
+// TrimRecallBlock removes the <related-memory> and <recent-sessions>
+// blocks the harness attaches inside a persisted user message ahead of
+// the operator's words. The blocks must ride inside the message for the
+// provider cache's sake, but every consumer that judges or records the
+// operator's words wants the words, not the blocks attached ahead of
+// them. Text without a block returns as is.
 func TrimRecallBlock(text string) string {
-	start := strings.Index(text, "<related-memory>")
-	if start < 0 {
+	original := text
+	for _, pair := range [][2]string{
+		{"<related-memory>", "</related-memory>"},
+		{"<recent-sessions>", "</recent-sessions>"},
+	} {
+		for {
+			start := strings.Index(text, pair[0])
+			if start < 0 {
+				break
+			}
+			end := strings.Index(text[start:], pair[1])
+			if end < 0 {
+				break
+			}
+			text = text[:start] + " " + text[start+end+len(pair[1]):]
+		}
+	}
+	if text == original {
 		return text
 	}
-	end := strings.Index(text[start:], "</related-memory>")
-	if end < 0 {
-		return text
-	}
-	return strings.TrimSpace(text[:start] + " " + text[start+end+len("</related-memory>"):])
+	return strings.TrimSpace(text)
 }

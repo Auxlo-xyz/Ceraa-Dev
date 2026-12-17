@@ -26,7 +26,8 @@ type sessionAction struct {
 // block. Those were produced before the namer stripped the blocks, and an old
 // session keeps its title until something renames it.
 func titleNeedsRefresh(title string) bool {
-	return strings.HasPrefix(strings.TrimSpace(title), "<related-memory>")
+	t := strings.TrimSpace(title)
+	return strings.HasPrefix(t, "<related-memory>") || strings.HasPrefix(t, "<recent-sessions>")
 }
 
 // sweepInjectedTitles renames the sessions left with an injected-block title,

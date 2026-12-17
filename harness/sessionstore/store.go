@@ -288,6 +288,28 @@ type Session struct {
 	Version          int              `json:"version"`
 	ParentID         string           `json:"parent_id,omitempty"`
 
+	// Scope is the privacy scope the session belongs to, stamped by the
+	// runner from the surface that owns the run: "owner" for the operator's
+	// own surfaces (CLI, TUI, Mini App, Telegram DM) and
+	// "telegram-group:<chat id>" for a Telegram group. The recent-sessions
+	// block only ever excerpts sessions whose scope matches the receiving
+	// session exactly, so a group conversation can never surface in a DM
+	// or another group. Empty means unstamped (a record that predates the
+	// field, or a tg-<nano> session whose chat is not recoverable from the
+	// id); unstamped sessions are neither excerpted nor shown excerpts
+	// until a run stamps them. omitempty so unstamped records write the
+	// bytes they always wrote.
+	Scope string `json:"scope,omitempty"`
+	// WorkDir is the base name of the working directory the session last
+	// ran in, for display in session digests. Base name only: the digest
+	// is shown to the model, and a full path is noise there.
+	WorkDir string `json:"work_dir,omitempty"`
+	// RecentWatermark is when this session last received a
+	// <recent-sessions> block (first message or idle-resume refresh).
+	// The idle refresh fires only when other in-scope sessions changed
+	// after it. Pointer because omitempty never omits a zero time.Time.
+	RecentWatermark *time.Time `json:"recent_watermark,omitempty"`
+
 	// UserFirstName and UserUsername are the Telegram sender profile captured
 	// from message updates and rendered into the stable prompt as a <user>
 	// block. First name is untrusted free-form text and is sanitized at

@@ -1831,7 +1831,7 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 	}
 	prompt = withUploadContext(chatID, prompt)
 	prompt = withReactionNotes(chatID, prompt)
-	runCtx, cancelRun := context.WithCancel(context.Background())
+	runCtx, cancelRun := context.WithCancel(withTelegramRunOwner(context.Background(), chatID))
 	renderer := newRunRenderer(token, chatID)
 	renderer.setCancel(cancelRun)
 	defer renderer.close()

@@ -18,6 +18,8 @@ const ToolHeartbeatInterval = 10 * time.Minute
 func RunAsync(ctx context.Context, cfg Config, store *sessionstore.Store, reg *tool.Registry, opMgr *operation.LocalManager, ib *inbox.Inbox, cb Callbacks) error {
 	_, err := New(RunnerConfig{
 		SessionID:           cfg.SessionID,
+		ChatID:              cfg.ChatID,
+		Scope:               cfg.Scope,
 		SystemPrompt:        cfg.SystemPrompt,
 		Reasoning:           cfg.Reasoning,
 		StopWhenIdle:        cfg.StopWhenIdle,

@@ -11,6 +11,7 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/textutil"
 )
 
 // The memory matcher's corpus loader. MatchMemories scores a query against
@@ -317,8 +318,8 @@ func discardedExtract(msgs []sessionstore.Message) string {
 		}
 		switch {
 		case msg.Role == llm.RoleUser:
-			text := strings.TrimSpace(msg.Content)
-			if strings.HasPrefix(text, "[system note]") {
+			text := strings.TrimSpace(textutil.StripInjectedBlocks(msg.Content))
+			if text == "" || strings.HasPrefix(text, "[system note]") {
 				continue
 			}
 			add(text, discardedTurnMax)
