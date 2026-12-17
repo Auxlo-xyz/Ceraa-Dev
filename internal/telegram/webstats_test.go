@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
@@ -93,5 +94,16 @@ func TestWebStatsIncludesSubagentUsage(t *testing.T) {
 	}
 	if !foundKind {
 		t.Fatalf("no subagent summary in stats sessions: %+v", sessions)
+	}
+}
+
+// Chart points carry the run's request count so the daily usage board can
+// total requests beside cost and tokens.
+func TestWebSessionStatsPointsCarryRequests(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s1"}
+	sess.Runs = []sessionstore.Run{{ID: "r", Status: sessionstore.RunCompleted, Requests: 7, UpdatedAt: time.Now(), Usage: llm.UsageInfo{InputTokens: 10}}}
+	_, points := webSessionStats(sess, map[string]*endpointAggregate{})
+	if len(points) != 1 || points[0]["req"] != 7 {
+		t.Fatalf("points = %+v, want one point with req 7", points)
 	}
 }

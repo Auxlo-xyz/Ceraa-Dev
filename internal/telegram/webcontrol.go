@@ -1025,6 +1025,7 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 				"write": run.Usage.CacheWriteTokens,
 				"cost":  run.Cost.TotalUSD,
 				"known": run.Cost.Known,
+				"req":   run.Requests,
 			})
 		}
 		host := strings.TrimSpace(run.ProviderHost)

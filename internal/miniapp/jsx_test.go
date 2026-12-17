@@ -1020,3 +1020,27 @@ func TestEmptyOrphanSectionsHide(t *testing.T) {
 		}
 	}
 }
+
+// The Activity board leads with usage stat cards and a daily Cost/Tokens
+// bar chart bucketed from the per-run points, requests included.
+func TestDailyUsageBoard(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		"function DailyUsageChart",
+		"Daily Cost",
+		"Daily Tokens",
+		"usage-stat-label\">Cost",
+		"usage-stat-label\">Requests",
+		"usage-stat-label\">Tokens",
+		"d.requests += p.req || 0",
+		"No usage recorded in this range yet.",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("daily usage board lost %q", want)
+		}
+	}
+}
