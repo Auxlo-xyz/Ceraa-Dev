@@ -228,6 +228,7 @@ func TestAThoughtOnlyRedrawsOncePerSecond(t *testing.T) {
 	})
 
 	renderer := newRunRenderer("token", 1)
+	renderer.devMode = true
 	renderer.mu.Lock()
 	renderer.thoughtID = 55
 	renderer.messageID = 56

@@ -2313,7 +2313,7 @@ func rememberSenderProfile(chatID int64, firstName, username string) {
 	_ = store.Save(sess)
 }
 
-func runWithThinkingContext(ctx context.Context, sessionID string, prompt string, onContent func(string), onReasoning func(string), onTool func(string, string), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
+func runWithThinkingContext(ctx context.Context, sessionID string, prompt string, onContent func(string), onReasoning func(string), onTool func(string, toolLine), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
 	return runAgentContext(ctx, sessionID, prompt, onContent, onReasoning, onTool, onAnswer, onStepReasoningOnly, onStreamRestart)
 }
 

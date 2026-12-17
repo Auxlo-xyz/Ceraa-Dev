@@ -18,6 +18,16 @@ import (
 	"ceraa/internal/textutil"
 )
 
+// toolLine is one activity report crossing from the agent bridge to the
+// renderer: the flattened raw line, the model-written summary beside it
+// (never encoded into the text, where the detail splitter would mangle
+// it), and a kind for notices that are not tool calls.
+type toolLine struct {
+	text    string
+	summary string
+	kind    string
+}
+
 type toolActivity struct {
 	id string
 	// name is the tool as the harness named it, so the line can carry the same
@@ -31,6 +41,9 @@ type toolActivity struct {
 	// everything that did not change a file. It arrives on the completion line
 	// rather than the start line, so it is only present once the call is done.
 	counts string
+	// summary is the model-written intent line, empty when the model
+	// omitted it and the template line stands in.
+	summary string
 	// startedAt is when this call first appeared. A tool that blocks without
 	// printing anything emits no events at all, so elapsed time has to be read
 	// off a clock rather than off the event stream.
@@ -46,6 +59,10 @@ type toolActivity struct {
 type runRenderer struct {
 	token  string
 	chatID int64
+	// devMode is snapshotted at creation: flipping the toggle mid-run
+	// applies to the next run, never half-converts a live trail. Groups
+	// are always clean, whatever the toggle says.
+	devMode bool
 	// started is when the run began. The outbound throttle widens with the age
 	// of the run rather than staying flat, so a long run slows its own cadence
 	// down instead of walking into Telegram's rate limit.
@@ -128,6 +145,7 @@ func newRunRenderer(token string, chatID int64) *runRenderer {
 	renderer := &runRenderer{
 		token:        token,
 		chatID:       chatID,
+		devMode:      chatID >= 0 && defaultState.devModeEnabled(),
 		started:      time.Now(),
 		streamSignal: make(chan struct{}, 1),
 		streamDone:   make(chan struct{}),
@@ -260,7 +278,7 @@ func (r *runRenderer) renderTools() {
 	}
 	work := make([]pending, 0, len(r.tools))
 	for _, tool := range r.tools {
-		text := formatToolActivity([]toolActivity{tool})
+		text := formatToolActivityMode([]toolActivity{tool}, r.devMode)
 		if text == "" {
 			continue
 		}
@@ -602,7 +620,7 @@ func (r *runRenderer) toolTextLocked() string {
 	if len(r.tools) == 0 {
 		return ""
 	}
-	return formatToolActivity(r.tools)
+	return formatToolActivityMode(r.tools, r.devMode)
 }
 
 func (r *runRenderer) thoughtTextLocked() string {
@@ -787,6 +805,17 @@ func (r *runRenderer) reasoning(value string) {
 		return
 	}
 	now := time.Now()
+	if !r.devMode {
+		// Clean mode: reasoning still accumulates for bookkeeping, but no
+		// thought message is ever opened.
+		r.mu.Lock()
+		if !r.stopped {
+			r.thought += value
+			r.lastStatus = now
+		}
+		r.mu.Unlock()
+		return
+	}
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
@@ -821,8 +850,19 @@ func (r *runRenderer) reasoning(value string) {
 	r.signalStream()
 }
 
-func (r *runRenderer) tool(callID, value string) {
-	activity, ok := parseToolActivity(value)
+func (r *runRenderer) tool(callID string, line toolLine) {
+	if !r.devMode {
+		switch line.kind {
+		case "compaction":
+			return
+		case "retry":
+			line = toolLine{text: "⚡ " + toolNameToken("Retrying") + "upstream hiccup, trying again"}
+		}
+	}
+	activity, ok := parseToolActivity(line.text)
+	if ok && line.summary != "" {
+		activity.summary = line.summary
+	}
 	if !ok {
 		return
 	}
@@ -868,6 +908,9 @@ func (r *runRenderer) tool(callID, value string) {
 		}
 		if activity.counts != "" {
 			entry.counts = activity.counts
+		}
+		if activity.summary != "" {
+			entry.summary = activity.summary
 		}
 		// The elapsed time shown on a running line is frozen when the call ends.
 		// A call that never crossed the threshold has nothing on screen to freeze,
@@ -1890,6 +1933,50 @@ var ocellusActions = map[string]bool{
 }
 
 func formatToolActivity(tools []toolActivity) string {
+	return formatToolActivityMode(tools, true)
+}
+
+// formatToolActivityMode renders the trail. Dev Mode: summary headline over
+// the raw line, so a lying summary is visible against the real call. Clean:
+// status mark, summary, counts, elapsed, and nothing raw; a missing summary
+// falls back to the template line, never blank.
+func formatToolActivityMode(tools []toolActivity, dev bool) string {
+	if !dev {
+		lines := make([]string, 0, len(tools))
+		for _, tool := range tools {
+			if tool.summary == "" {
+				lines = append(lines, formatToolActivity([]toolActivity{tool}))
+				continue
+			}
+			mark := "…"
+			switch tool.status {
+			case "✓":
+				mark = "✓"
+			case "⚠", "✕":
+				mark = "✕"
+			}
+			line := mark + " " + html.EscapeString(tool.summary)
+			if tool.counts != "" {
+				line += " " + tool.counts
+			}
+			if tool.elapsed != "" {
+				line += " · 🕐 " + tool.elapsed
+			}
+			lines = append(lines, line)
+		}
+		return strings.Join(lines, "\n\n")
+	}
+	raw := formatToolActivityRaw(tools)
+	lines := strings.Split(raw, "\n\n")
+	for i, tool := range tools {
+		if tool.summary != "" && i < len(lines) {
+			lines[i] = html.EscapeString(tool.summary) + "\n" + lines[i]
+		}
+	}
+	return strings.Join(lines, "\n\n")
+}
+
+func formatToolActivityRaw(tools []toolActivity) string {
 	lines := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		name := tool.name

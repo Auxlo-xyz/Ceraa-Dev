@@ -343,7 +343,7 @@ func (s *Session) callbacks() coordinator.Callbacks {
 	return coordinator.Callbacks{
 		OnContent:         s.render.Content,
 		OnReasoning:       s.render.Reasoning,
-		OnToolStart:       func(_, name string, args map[string]any) { s.render.ToolStart(name, args) },
+		OnToolStart:       func(_, name string, args map[string]any, _ string) { s.render.ToolStart(name, args) },
 		OnToolDone:        func(_, name string, res operation.ResultEvent) { s.render.ToolDone(name, res) },
 		OnRetry:           s.render.Retry,
 		OnCompactionStart: func() { s.render.Compaction(false, nil) },

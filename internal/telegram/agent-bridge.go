@@ -187,7 +187,7 @@ type agentRunDeps struct {
 	compactor           *compaction.Compactor
 	onContent           func(string)
 	onReasoning         func(string)
-	onTool              func(string, string)
+	onTool              func(string, toolLine)
 	onAnswer            func(string)
 	onStepReasoningOnly func()
 	onStreamRestart     func()
@@ -234,6 +234,8 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		rc.Scope = ""
 	}
 	rc.UserTimezone = defaultState.timezoneForSession(d.sessionID)
+	// Telegram is the user-facing surface that renders summaries.
+	rc.ToolSummaries = true
 	rc.Callbacks = coordinator.Callbacks{
 		OnRunStarted:  d.onRunStarted,
 		OnRunFinished: d.onRunFinished,
@@ -270,7 +272,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		OnTaskResult: func(id, kind, state string) {
 			event.Default.Publish(event.Event{Type: event.TypeSubagent, SessionID: d.sessionID, Data: map[string]any{"task_id": id, "kind": kind, "state": state}})
 			if d.onTool != nil {
-				d.onTool("task:"+id, "\U0001F916 "+taskResultLabel(kind, state))
+				d.onTool("task:"+id, toolLine{text: "\U0001F916 " + taskResultLabel(kind, state)})
 			}
 		},
 		OnSteerPrompt: func(text string) {
@@ -279,14 +281,14 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			// pasted paragraph would flood the thread it was injected into.
 			event.Default.Publish(event.Event{Type: event.TypeSteer, SessionID: d.sessionID, Data: map[string]any{"text": text}})
 			if d.onTool != nil {
-				d.onTool("steer", "\U0001F4E8 "+steerLabel(text))
+				d.onTool("steer", toolLine{text: "\U0001F4E8 " + steerLabel(text)})
 			}
 		},
-		OnToolStart: func(callID, name string, args map[string]any) {
+		OnToolStart: func(callID, name string, args map[string]any, summary string) {
 			if silentTools[name] {
 				return
 			}
-			event.Default.Publish(event.Event{Type: event.TypeToolStart, SessionID: d.sessionID, Data: map[string]any{"call_id": callID, "tool": name, "args": args}})
+			event.Default.Publish(event.Event{Type: event.TypeToolStart, SessionID: d.sessionID, Data: map[string]any{"call_id": callID, "tool": name, "args": args, "summary": summary}})
 			if d.onTool != nil {
 				// The tool name is carried ahead of the label so the line can
 				// read "💻 bash <command>" rather than the harness's sentence
@@ -297,7 +299,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 					// The verb is the useful bold word here, not the noun.
 					shown, label = label, ""
 				}
-				d.onTool(callID, "🔄 "+toolNameToken(shown)+label+toolArgsSummary(name, args))
+				d.onTool(callID, toolLine{text: "🔄 " + toolNameToken(shown) + label + toolArgsSummary(name, args), summary: summary})
 			}
 		},
 		OnToolDone: func(callID, name string, result operation.ResultEvent) {
@@ -327,29 +329,29 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 					// name, so the confirmation replaces the generic line.
 					switch {
 					case result.Status != operation.StatusCompleted:
-						d.onTool(callID, "✕ "+toolNameToken("Setting schedule failed"))
+						d.onTool(callID, toolLine{text: "✕ " + toolNameToken("Setting schedule failed")})
 					case strings.HasPrefix(result.Output, "Scheduled "):
 						if when := scheduledTimeFromOutput(result.Output); when != "" {
-							d.onTool(callID, "✓ "+toolNameToken("Schedule set")+"at · "+when)
+							d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule set") + "at · " + when})
 						} else {
-							d.onTool(callID, "✓ "+toolNameToken("Schedule set"))
+							d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule set")})
 						}
 					case strings.HasPrefix(result.Output, "Cancelled "):
-						d.onTool(callID, "✓ "+toolNameToken("Schedule cancelled"))
+						d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule cancelled")})
 					default:
-						d.onTool(callID, "✓ "+toolNameToken("Schedule"))
+						d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule")})
 					}
 				} else if name == "create_goal" && result.Status == operation.StatusCompleted {
 					// A goal commits the conversation, not just this run: name
 					// it and say how to pause or cancel it, in the same line.
 					objective := goalObjectiveFromOutput(result.Output)
 					if objective != "" {
-						d.onTool(callID, fmt.Sprintf("%s %s🎯 Goal set: %s. It stays active across replies until done; say 'pause the goal' to pause it or 'stop the goal' to cancel it.", status, toolNameToken(name), truncateStatus(objective, 160)))
+						d.onTool(callID, toolLine{text: fmt.Sprintf("%s %s🎯 Goal set: %s. It stays active across replies until done; say 'pause the goal' to pause it or 'stop the goal' to cancel it.", status, toolNameToken(name), truncateStatus(objective, 160))})
 					} else {
-						d.onTool(callID, fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts))
+						d.onTool(callID, toolLine{text: fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts)})
 					}
 				} else {
-					d.onTool(callID, fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts))
+					d.onTool(callID, toolLine{text: fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts)})
 				}
 			}
 		},
@@ -359,12 +361,12 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			}
 			// Shown rather than logged, because a gateway backoff can be a
 			// minute and the alternative is a silent wait.
-			d.onTool("retry", fmt.Sprintf("\u23f3 Upstream error, retrying (%d) in %s: %s",
-				attempt, delay.Round(time.Second), shortProviderError(err)))
+			d.onTool("retry", toolLine{text: fmt.Sprintf("\u23f3 Upstream error, retrying (%d) in %s: %s",
+				attempt, delay.Round(time.Second), shortProviderError(err)), kind: "retry"})
 		},
 		OnCompactionStart: func() {
 			if d.onTool != nil {
-				d.onTool("compaction", "⚡ Compacting context...")
+				d.onTool("compaction", toolLine{text: "⚡ Compacting context...", kind: "compaction"})
 			}
 		},
 		OnCompactionDone: func(ok bool, err error) {
@@ -387,12 +389,12 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			}
 			switch {
 			case ok:
-				d.onTool("compaction", "✅ Compaction completed")
+				d.onTool("compaction", toolLine{text: "✅ Compaction completed", kind: "compaction"})
 			case err != nil:
 				// The detail matters: "skipped" without it sent me looking
 				// for a cooldown when the fold had failed for want of a
 				// summary.
-				d.onTool("compaction", "⚠️ Compaction failed: "+err.Error())
+				d.onTool("compaction", toolLine{text: "⚠️ Compaction failed: " + err.Error(), kind: "compaction"})
 			default:
 				// ok=false with no error is a real outcome, four of them,
 				// and this branch used to be absent, so the chat was left
@@ -403,7 +405,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 				if d.compactor != nil {
 					outcome = string(d.compactor.LastOutcome)
 				}
-				d.onTool("compaction", "⚠️ Compaction made no changes ("+outcome+")")
+				d.onTool("compaction", toolLine{text: "⚠️ Compaction made no changes (" + outcome + ")", kind: "compaction"})
 			}
 		},
 		// Usage and cost still stay off the bus. That was written when the
@@ -516,7 +518,7 @@ func steerLabel(text string) string {
 	return line
 }
 
-func runAgentContext(parent context.Context, sessionID string, user string, onContent func(string), onReasoning func(string), onTool func(string, string), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
+func runAgentContext(parent context.Context, sessionID string, user string, onContent func(string), onReasoning func(string), onTool func(string, toolLine), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -524,11 +526,11 @@ func runAgentContext(parent context.Context, sessionID string, user string, onCo
 	return runAgentWithConfigContext(parent, sessionID, user, cfg, onContent, onReasoning, onTool, onAnswer, onStepReasoningOnly, onStreamRestart)
 }
 
-func runAgentWithConfigContext(parent context.Context, sessionID string, user string, cfg *config.Config, onContent func(string), onReasoning func(string), onTool func(string, string), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
+func runAgentWithConfigContext(parent context.Context, sessionID string, user string, cfg *config.Config, onContent func(string), onReasoning func(string), onTool func(string, toolLine), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
 	return runAgentWithConfigContextAt(parent, sessionID, user, cfg, "", onContent, onReasoning, onTool, onAnswer, onStepReasoningOnly, onStreamRestart)
 }
 
-func runAgentWithConfigContextAt(parent context.Context, sessionID string, user string, cfg *config.Config, workdirOverride string, onContent func(string), onReasoning func(string), onTool func(string, string), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
+func runAgentWithConfigContextAt(parent context.Context, sessionID string, user string, cfg *config.Config, workdirOverride string, onContent func(string), onReasoning func(string), onTool func(string, toolLine), onAnswer func(string), onStepReasoningOnly func(), onStreamRestart func()) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}

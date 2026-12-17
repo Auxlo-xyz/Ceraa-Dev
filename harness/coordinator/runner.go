@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -28,6 +29,7 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/operator"
 	"ceraa/harness/question"
+	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
 
@@ -74,7 +76,12 @@ type RunnerConfig struct {
 	// produce more plan text, which is the one shape guaranteed to spend turns
 	// without ever converging. The front-end knows the mode and passes it here;
 	// the runner does not infer it from the prompt text.
-	PlanMode           bool
+	PlanMode bool
+	// ToolSummaries marks a user-facing run whose renderer shows a
+	// model-written summary per tool call (Dev Mode off in Telegram).
+	// Children leave it false: nobody renders their summaries, so they
+	// neither pay the schema bytes nor the output tokens.
+	ToolSummaries      bool
 	Model              llm.ProviderConfig
 	ContextLimit       int
 	MaxOutputTokens    int
@@ -180,9 +187,12 @@ type Callbacks struct {
 	// answer by looking at it, because the two interleave and the split lands
 	// mid-word. It can be told.
 	OnStepReasoningOnly func()
-	OnToolStart         func(string, string, map[string]any)
-	OnToolDone          func(string, string, operation.ResultEvent)
-	OnCompactionStart   func()
+	// OnToolStart carries the model-written summary (sanitized, may be
+	// empty) beside the raw args, so a renderer can headline the intent
+	// without parsing it back out of a flattened line.
+	OnToolStart       func(string, string, map[string]any, string)
+	OnToolDone        func(string, string, operation.ResultEvent)
+	OnCompactionStart func()
 	// OnRetry fires before each provider retry wait, with the error, the attempt
 	// number and the delay. A gateway backoff runs to about a minute and a silent
 	// wait that long is indistinguishable from a hang.
@@ -1776,7 +1786,7 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 	if r.reg == nil {
 		return nil
 	}
-	declarations := currentToolDeclarations(r.reg)
+	declarations := currentToolDeclarations(r.reg, r.cfg.ToolSummaries)
 	if sess != nil && sess.ToolWindow != nil && sess.ToolWindow.Epoch == sess.PrefixRewrites {
 		declarations = sess.ToolWindow.Declarations
 	}
@@ -1786,7 +1796,7 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 	}
 	// The batch envelope is the harness's own tool, not a registry entry, so it
 	// is added after the frozen declarations and never enters the window.
-	definitions = append(definitions, runBatchDefinition)
+	definitions = append(definitions, runBatchDefinitionFor(r.cfg.ToolSummaries))
 	return definitions
 }
 
@@ -1795,16 +1805,158 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 // Offered, not All: a tool kept registered so old history can still execute it
 // must not appear in the catalogue, because showing the model both shapes
 // teaches it the one that caused the problem.
-func currentToolDeclarations(reg *tool.Registry) []sessionstore.ToolDeclaration {
+func currentToolDeclarations(reg *tool.Registry, summaries bool) []sessionstore.ToolDeclaration {
 	if reg == nil {
 		return nil
 	}
 	items := reg.Offered()
 	declarations := make([]sessionstore.ToolDeclaration, 0, len(items))
 	for _, item := range items {
-		declarations = append(declarations, sessionstore.ToolDeclaration{Name: item.Name(), Description: item.Description(), Parameters: item.Schema()})
+		params := item.Schema()
+		if summaries {
+			params = injectSummaryProperty(item.Name(), params)
+		}
+		declarations = append(declarations, sessionstore.ToolDeclaration{Name: item.Name(), Description: item.Description(), Parameters: params})
 	}
 	return declarations
+}
+
+// summaryExemptTools never carry the summary field: silent tools render
+// nothing, and question/goal tools keep their bespoke chat lines.
+var summaryExemptTools = map[string]bool{
+	"tg_react": true, "question": true,
+	"create_goal": true, "get_goal": true, "update_goal": true,
+}
+
+const summaryPropertyDescription = "One present-tense line telling the user what this call does, specific, under 90 chars."
+
+// schemaDeclaresSummary reports whether a tool's own schema already owns a
+// summary property (an MCP server tool can). Injection skips those and the
+// strip must not eat their real argument.
+func schemaDeclaresSummary(schema map[string]any) bool {
+	props, _ := schema["properties"].(map[string]any)
+	_, ok := props["summary"]
+	return ok
+}
+
+func deepCopySchema(schema map[string]any) map[string]any {
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return schema
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return schema
+	}
+	return out
+}
+
+// injectSummaryProperty adds the required summary field to a deep copy of
+// the schema. No maxLength: Gemini rejects unsupported keywords, so the
+// 90-rune cap is enforced harness-side at extraction.
+func injectSummaryProperty(name string, schema map[string]any) map[string]any {
+	if summaryExemptTools[name] || schemaDeclaresSummary(schema) {
+		return schema
+	}
+	out := deepCopySchema(schema)
+	props, _ := out["properties"].(map[string]any)
+	if props == nil {
+		props = map[string]any{}
+		out["properties"] = props
+	}
+	props["summary"] = map[string]any{"type": "string", "description": summaryPropertyDescription}
+	required := []any{}
+	switch raw := out["required"].(type) {
+	case []string:
+		for _, r := range raw {
+			required = append(required, r)
+		}
+	case []any:
+		required = append(required, raw...)
+	}
+	for _, r := range required {
+		if r == "summary" {
+			out["required"] = required
+			return out
+		}
+	}
+	out["required"] = append(required, "summary")
+	return out
+}
+
+// stripSummaryProperty removes the injected field for deviation comparison,
+// so a summary-only delta never announces every tool as changed.
+func stripSummaryProperty(schema map[string]any) map[string]any {
+	if !schemaDeclaresSummary(schema) {
+		return schema
+	}
+	out := deepCopySchema(schema)
+	if props, ok := out["properties"].(map[string]any); ok {
+		delete(props, "summary")
+	}
+	switch raw := out["required"].(type) {
+	case []string:
+		kept := raw[:0]
+		for _, r := range raw {
+			if r != "summary" {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) == 0 {
+			delete(out, "required")
+		} else {
+			out["required"] = kept
+		}
+	case []any:
+		kept := raw[:0]
+		for _, r := range raw {
+			if r != "summary" {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) == 0 {
+			delete(out, "required")
+		} else {
+			out["required"] = kept
+		}
+	}
+	return out
+}
+
+var summaryOmissions atomic.Int64
+
+var genericSummaries = map[string]bool{
+	"running tool": true, "run tool": true, "doing a task": true,
+	"working": true, "processing": true, "executing": true,
+	"running command": true, "using tool": true, "tool call": true,
+}
+
+// extractToolSummary pulls the model-written summary out of args and deletes
+// it, so validation, Translate, permission prompts and MCP forwarding never
+// see it. A tool whose own schema declares summary keeps its real argument.
+// Anything missing or junk returns "" and the renderer falls back to the
+// template line; a cosmetic field never costs an error turn.
+func extractToolSummary(toolName string, schema map[string]any, args map[string]any) string {
+	if schemaDeclaresSummary(schema) {
+		return ""
+	}
+	raw, present := args["summary"]
+	delete(args, "summary")
+	text, _ := raw.(string)
+	text = strings.Join(strings.Fields(text), " ")
+	text = strings.Trim(text, "\"'")
+	if !present || len([]rune(text)) < 3 || genericSummaries[strings.ToLower(text)] ||
+		strings.EqualFold(text, toolName) || strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " ")) {
+		if !summaryExemptTools[toolName] {
+			n := summaryOmissions.Add(1)
+			logger.Debug(fmt.Sprintf("tool summary omitted or junk for %s (total %d)", toolName, n))
+		}
+		return ""
+	}
+	if runes := []rune(text); len(runes) > 90 {
+		text = strings.TrimSpace(string(runes[:90]))
+	}
+	return redact.SecretsInText(text)
 }
 
 // syncToolWindow freezes the declarations for this epoch and reports the
@@ -1818,7 +1970,7 @@ func (r *Runner) syncToolWindow(sess *sessionstore.Session) string {
 	if r.reg == nil || sess == nil {
 		return ""
 	}
-	current := currentToolDeclarations(r.reg)
+	current := currentToolDeclarations(r.reg, r.cfg.ToolSummaries)
 	if sess.ToolWindow == nil || sess.ToolWindow.Epoch != sess.PrefixRewrites {
 		sess.ToolWindow = &sessionstore.ToolWindow{Epoch: sess.PrefixRewrites, Declarations: current}
 		return ""
@@ -1896,8 +2048,8 @@ func sameDeclaration(a, b sessionstore.ToolDeclaration) bool {
 	if a.Description != b.Description {
 		return false
 	}
-	ab, _ := json.Marshal(a.Parameters)
-	bb, _ := json.Marshal(b.Parameters)
+	ab, _ := json.Marshal(stripSummaryProperty(a.Parameters))
+	bb, _ := json.Marshal(stripSummaryProperty(b.Parameters))
 	return string(ab) == string(bb)
 }
 
@@ -2561,6 +2713,9 @@ type preparedTool struct {
 	tool    tool.Tool
 	args    map[string]any
 	rawArgs string
+	// summary is the model-written line for the renderer, already
+	// stripped out of args.
+	summary string
 	// batchParent and batchIndex mark a sub-call expanded from one
 	// run_batch envelope: the parent's single result is assembled from
 	// them, in index order.
@@ -2875,6 +3030,24 @@ var runBatchDefinition = llm.ToolDef{
 	},
 }
 
+// runBatchDefinitionFor returns the batch envelope, with the summary field
+// on each sub-call when summaries are on. The envelope itself is not a
+// registry tool, so central injection never reaches it.
+func runBatchDefinitionFor(summaries bool) llm.ToolDef {
+	if !summaries {
+		return runBatchDefinition
+	}
+	def := runBatchDefinition
+	def.Parameters = deepCopySchema(runBatchDefinition.Parameters)
+	props := def.Parameters["properties"].(map[string]any)
+	calls := props["calls"].(map[string]any)
+	items := calls["items"].(map[string]any)
+	itemProps := items["properties"].(map[string]any)
+	itemProps["summary"] = map[string]any{"type": "string", "description": summaryPropertyDescription}
+	items["required"] = []any{"tool", "arguments", "summary"}
+	return def
+}
+
 // batchPosition records where a prepared sub-call came from, so its result can
 // be folded back into the parent's one answer.
 type batchPosition struct {
@@ -2889,6 +3062,7 @@ func expandRunBatch(call llm.StreamedToolCall) ([]llm.StreamedToolCall, string) 
 		Calls []struct {
 			Tool      string         `json:"tool"`
 			Arguments map[string]any `json:"arguments"`
+			Summary   string         `json:"summary"`
 		} `json:"calls"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &envelope); err != nil {
@@ -2908,6 +3082,11 @@ func expandRunBatch(call llm.StreamedToolCall) ([]llm.StreamedToolCall, string) 
 		}
 		if name == runBatchToolName {
 			return nil, "Error: run_batch cannot call itself"
+		}
+		if entry.Summary != "" {
+			if _, exists := entry.Arguments["summary"]; !exists {
+				entry.Arguments["summary"] = entry.Summary
+			}
 		}
 		raw, err := json.Marshal(entry.Arguments)
 		if err != nil {
@@ -2968,10 +3147,19 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		// prepared item (its sub-calls do), so without this line the batch
 		// itself would be invisible in the UI. The failure path below finishes
 		// the line when the envelope is rejected.
-		if r.cb.OnToolStart != nil {
-			r.cb.OnToolStart(call.ID, runBatchToolName, map[string]any{"tool": runBatchToolName, "args": call.Arguments})
-		}
 		units, errMsg := expandRunBatch(call)
+		if r.cb.OnToolStart != nil {
+			parentSummary := ""
+			if len(units) > 0 {
+				var peek map[string]any
+				if json.Unmarshal([]byte(units[0].Arguments), &peek) == nil {
+					if text, ok := peek["summary"].(string); ok {
+						parentSummary = strings.Join(strings.Fields(text), " ")
+					}
+				}
+			}
+			r.cb.OnToolStart(call.ID, runBatchToolName, map[string]any{"tool": runBatchToolName, "args": call.Arguments}, parentSummary)
+		}
 		if errMsg != "" {
 			corrective = true
 			results[call.ID] = errMsg
@@ -3056,6 +3244,10 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			}
 			continue
 		}
+		summary := extractToolSummary(toolName, t.Schema(), args)
+		if cleaned, err := json.Marshal(args); err == nil {
+			rawArgs = cleaned
+		}
 		// Coerced after the registry lookup because it needs the tool's schema,
 		// and before validation because coercion exists to prevent the failures
 		// validation reports. Aliases ran earlier: they need only the name.
@@ -3124,7 +3316,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 				break
 			}
 		}
-		item := preparedTool{call: call, spec: spec, tool: t, args: args, rawArgs: string(rawArgs)}
+		item := preparedTool{call: call, spec: spec, tool: t, args: args, rawArgs: string(rawArgs), summary: summary}
 		if pos, ok := batchPositions[call.ID]; ok {
 			item.batchParent, item.batchIndex = pos.parent, pos.index
 		}
@@ -3137,7 +3329,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 	dispatched := make([]preparedTool, 0, len(prepared))
 	start := func(item preparedTool) error {
 		if r.cb.OnToolStart != nil {
-			r.cb.OnToolStart(item.call.ID, item.tool.Name(), map[string]any{"tool": item.tool.Name(), "args": item.rawArgs})
+			r.cb.OnToolStart(item.call.ID, item.tool.Name(), map[string]any{"tool": item.tool.Name(), "args": item.rawArgs}, item.summary)
 		}
 		for i := range sess.Operations {
 			if sess.Operations[i].ID == item.call.ID {

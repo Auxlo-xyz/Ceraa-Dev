@@ -57,6 +57,7 @@ func TestEditTransportUsesOneFinalMessage(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	renderer := newRunRenderer("token", 42)
+	renderer.devMode = true
 	defer renderer.close()
 	answer := "## Heading\n\n1. Step\n\nTelegram Message\n    ↓"
 	renderer.throttleOverride = 5 * time.Millisecond
@@ -138,6 +139,7 @@ func TestFinishDrainsPreviewBeforeFinalEdit(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	renderer := newRunRenderer("token", 42)
+	renderer.devMode = true
 	answer := "Complete answer"
 	renderer.throttleOverride = 5 * time.Millisecond
 	renderer.content("Partial preview")
@@ -206,6 +208,7 @@ func TestRichMessageFallbackReplacesPreview(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	renderer := newRunRenderer("token", 42)
+	renderer.devMode = true
 	answer := "## Heading\n\n1. Step"
 	renderer.content("## Heading")
 	time.Sleep(150 * time.Millisecond)
@@ -284,6 +287,7 @@ func TestThoughtStreamsInSeparateMessage(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	renderer := newRunRenderer("token", 42)
+	renderer.devMode = true
 	renderer.reasoning("first step")
 	renderer.reasoning("\nsecond step")
 	renderer.content("the answer")
@@ -395,8 +399,9 @@ func TestToolActivityGetsItsOwnMessage(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	renderer := newRunRenderer("token", 42)
-	renderer.tool("read-1", "🔄 "+toolNameToken("read")+"📚 Read file · /workspace/ceraa")
-	renderer.tool("read-1", "✅ "+toolNameToken("read")+"📚 Read file completed")
+	renderer.devMode = true
+	renderer.tool("read-1", toolLine{text: "🔄 " + toolNameToken("read") + "📚 Read file · /workspace/ceraa"})
+	renderer.tool("read-1", toolLine{text: "✅ " + toolNameToken("read") + "📚 Read file completed"})
 	renderer.finish("Done")
 	renderer.close()
 
@@ -481,8 +486,8 @@ func TestToolActivityKeepsOneLinePerCallAndEveryCall(t *testing.T) {
 	renderer := &runRenderer{messageID: 1}
 	for i := 1; i <= 7; i++ {
 		callID := fmt.Sprintf("read-%d", i)
-		renderer.tool(callID, fmt.Sprintf("🔄 %sread %s file-%d", toolNameToken("read"), "📚 Read file · ", i))
-		renderer.tool(callID, "✅ "+toolNameToken("read")+"📚 Read file completed")
+		renderer.tool(callID, toolLine{text: fmt.Sprintf("🔄 %sread %s file-%d", toolNameToken("read"), "📚 Read file · ", i)})
+		renderer.tool(callID, toolLine{text: "✅ " + toolNameToken("read") + "📚 Read file completed"})
 	}
 	activity := formatToolActivity(renderer.tools)
 	lines := strings.Split(activity, "\n\n")
@@ -506,8 +511,8 @@ func TestToolActivityKeepsOneLinePerCallAndEveryCall(t *testing.T) {
 
 func TestToolActivityPreservesCommandDetailOnCompletion(t *testing.T) {
 	renderer := &runRenderer{messageID: 1}
-	renderer.tool("run-1", "🔄 "+toolNameToken("bash")+">_ Run command · find /workspace -name config.json")
-	renderer.tool("run-1", "✅ "+toolNameToken("bash")+">_ Run command completed")
+	renderer.tool("run-1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · find /workspace -name config.json"})
+	renderer.tool("run-1", toolLine{text: "✅ " + toolNameToken("bash") + ">_ Run command completed"})
 	want := "<b>bash</b> find /workspace -name config.json"
 	if got := formatToolActivity(renderer.tools); got != want {
 		t.Fatalf("tool activity = %q, want %q", got, want)
@@ -516,8 +521,8 @@ func TestToolActivityPreservesCommandDetailOnCompletion(t *testing.T) {
 
 func TestToolActivityRendersInspectLikeBash(t *testing.T) {
 	renderer := &runRenderer{messageID: 1}
-	renderer.tool("run-1", "🔄 "+toolNameToken("inspect")+"inspect · rg main.go pattern")
-	renderer.tool("run-1", "✅ "+toolNameToken("inspect")+"inspect completed")
+	renderer.tool("run-1", toolLine{text: "🔄 " + toolNameToken("inspect") + "inspect · rg main.go pattern"})
+	renderer.tool("run-1", toolLine{text: "✅ " + toolNameToken("inspect") + "inspect completed"})
 	want := "<b>inspect</b> rg main.go pattern"
 	if got := formatToolActivity(renderer.tools); got != want {
 		t.Fatalf("tool activity = %q, want %q", got, want)
@@ -581,12 +586,12 @@ func TestGoalToolNamesRenderBold(t *testing.T) {
 		t.Fatal("goal tools must render bold")
 	}
 	renderer := &runRenderer{messageID: 1}
-	renderer.tool("goal-1", "🔄 "+toolNameToken("create_goal")+"🎯 Set goal · Ship the thing")
-	renderer.tool("goal-1", "✅ "+toolNameToken("create_goal")+"🎯 Set goal completed")
-	renderer.tool("goal-2", "🔄 "+toolNameToken("get_goal")+"Goal status")
-	renderer.tool("goal-2", "✅ "+toolNameToken("get_goal")+"Goal status completed")
-	renderer.tool("goal-3", "🔄 "+toolNameToken("update_goal")+"⟳ Update goal")
-	renderer.tool("goal-3", "✅ "+toolNameToken("update_goal")+"⟳ Update goal completed")
+	renderer.tool("goal-1", toolLine{text: "🔄 " + toolNameToken("create_goal") + "🎯 Set goal · Ship the thing"})
+	renderer.tool("goal-1", toolLine{text: "✅ " + toolNameToken("create_goal") + "🎯 Set goal completed"})
+	renderer.tool("goal-2", toolLine{text: "🔄 " + toolNameToken("get_goal") + "Goal status"})
+	renderer.tool("goal-2", toolLine{text: "✅ " + toolNameToken("get_goal") + "Goal status completed"})
+	renderer.tool("goal-3", toolLine{text: "🔄 " + toolNameToken("update_goal") + "⟳ Update goal"})
+	renderer.tool("goal-3", toolLine{text: "✅ " + toolNameToken("update_goal") + "⟳ Update goal completed"})
 	want := "<b>create goal</b> Ship the thing\n\n<b>get goal</b>\n\n⟳ <b>update goal</b>"
 	if got := formatToolActivity(renderer.tools); got != want {
 		t.Fatalf("tool activity = %q, want %q", got, want)
@@ -627,7 +632,7 @@ func TestStreamThrottleWidensWithTheAgeOfTheRun(t *testing.T) {
 func TestRunningToolKeepsOneLinePerCall(t *testing.T) {
 	renderer := &runRenderer{messageID: 1}
 	for i := 0; i < 5; i++ {
-		renderer.tool("run-1", fmt.Sprintf("🔄 >_ Run command · find /x -name f%d", i))
+		renderer.tool("run-1", toolLine{text: fmt.Sprintf("🔄 >_ Run command · find /x -name f%d", i)})
 	}
 	if len(renderer.tools) != 1 {
 		t.Fatalf("running lines = %d, want 1 for one call: %q", len(renderer.tools), formatToolActivity(renderer.tools))
@@ -637,11 +642,11 @@ func TestRunningToolKeepsOneLinePerCall(t *testing.T) {
 	}
 	// Two calls that share a label are still two calls: a running line must not
 	// be merged by label, or one of them would silently vanish.
-	renderer.tool("run-2", "🔄 >_ Run command · find /x -name other")
+	renderer.tool("run-2", toolLine{text: "🔄 >_ Run command · find /x -name other"})
 	if len(renderer.tools) != 2 {
 		t.Fatalf("running lines = %d, want 2 distinct calls: %q", len(renderer.tools), formatToolActivity(renderer.tools))
 	}
-	renderer.tool("run-1", "✅ >_ Run command completed")
+	renderer.tool("run-1", toolLine{text: "✅ >_ Run command completed"})
 	if len(renderer.tools) != 2 {
 		t.Fatalf("completion grew the list to %d: %q", len(renderer.tools), formatToolActivity(renderer.tools))
 	}
@@ -656,7 +661,7 @@ func TestRunningToolKeepsOneLinePerCall(t *testing.T) {
 // duration on every line would be noise.
 func TestRunningToolEarnsADurationOnlyAfterTheThreshold(t *testing.T) {
 	renderer := &runRenderer{messageID: 1}
-	renderer.tool("run-1", "🔄 >_ Run command · find /x -name f0")
+	renderer.tool("run-1", toolLine{text: "🔄 >_ Run command · find /x -name f0"})
 
 	oldThreshold, oldTick, _ := toolTimings()
 	setToolTimings(time.Hour, oldTick)
@@ -683,7 +688,7 @@ func TestRunningToolEarnsADurationOnlyAfterTheThreshold(t *testing.T) {
 		t.Fatalf("an unchanged bucket redrew the line: %q -> %q", before, after)
 	}
 
-	renderer.tool("run-1", "✅ >_ Run command completed")
+	renderer.tool("run-1", toolLine{text: "✅ >_ Run command completed"})
 	elapsed := renderer.tools[0].elapsed
 	if elapsed == "" {
 		t.Fatal("a call that showed a duration did not keep one on completion")
@@ -719,8 +724,9 @@ func TestRunningToolTickerReachesThePreview(t *testing.T) {
 	})
 
 	renderer := newRunRenderer("token", 1)
+	renderer.devMode = true
 	defer renderer.close()
-	renderer.tool("run-1", "🔄 >_ Run command · find /x -name f0")
+	renderer.tool("run-1", toolLine{text: "🔄 >_ Run command · find /x -name f0"})
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -788,6 +794,7 @@ func TestAnAbandonedPreviewIsNeverLeftTyping(t *testing.T) {
 			defer func() { telegramAPIBase = oldBase }()
 
 			renderer := newRunRenderer("token", 42)
+			renderer.devMode = true
 			renderer.content("half an answer")
 			tc.leave(renderer)
 			renderer.close()
@@ -868,13 +875,14 @@ func TestEveryThoughtBlockAndToolCallGetsItsOwnMessage(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	r := newRunRenderer("token", 42)
+	r.devMode = true
 	r.reasoning("first block of reasoning")
-	r.tool("c1", "🔄 "+toolNameToken("bash")+">_ Run command · ls -la /workspace")
-	r.tool("c1", "✅ "+toolNameToken("bash")+">_ Run command completed")
+	r.tool("c1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · ls -la /workspace"})
+	r.tool("c1", toolLine{text: "✅ " + toolNameToken("bash") + ">_ Run command completed"})
 	r.content("an answer in progress")
 	r.reasoning("second block of reasoning")
-	r.tool("c2", "🔄 "+toolNameToken("bash")+">_ Run command · du -sh /workspace")
-	r.tool("c2", "✅ "+toolNameToken("bash")+">_ Run command completed")
+	r.tool("c2", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · du -sh /workspace"})
+	r.tool("c2", toolLine{text: "✅ " + toolNameToken("bash") + ">_ Run command completed"})
 	r.finish("the final answer")
 	r.close()
 
@@ -960,6 +968,7 @@ func TestReasoningArrivingOnTheContentChannelIsShownOnce(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	renderer := newRunRenderer("token", 42)
+	renderer.devMode = true
 	renderer.reasoning("The first cold build exceeded the timeout. The module cache should")
 	// The provider keeps reasoning, but on the content channel.
 	renderer.content(" be partially populated now, so a retry should be much faster.")
@@ -1156,6 +1165,7 @@ func TestEveryBlockGetsItsOwnMessageAndNothingIsOverwritten(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	r := newRunRenderer("token", 42)
+	r.devMode = true
 	// A step whose reasoning arrives on the content channel, the shape the log
 	// recorded for this provider.
 	r.reasoning("The user wants a machine inventory.")
@@ -1167,14 +1177,14 @@ func TestEveryBlockGetsItsOwnMessageAndNothingIsOverwritten(t *testing.T) {
 	r.mu.Lock()
 	foldedInto := r.thought
 	r.mu.Unlock()
-	r.tool("c1", "🔄 "+toolNameToken("bash")+">_ Run command · df -h")
-	r.tool("c1", "✅ "+toolNameToken("bash")+">_ Run command completed")
+	r.tool("c1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · df -h"})
+	r.tool("c1", toolLine{text: "✅ " + toolNameToken("bash") + ">_ Run command completed"})
 	// Prose written between two tool calls is its own block, not an edit of an
 	// earlier one.
 	r.content("Disk: 66G free on /workspace.")
 	r.reasoning("Let me check the listeners.")
-	r.tool("c2", "🔄 "+toolNameToken("bash")+">_ Run command · ss -tulnp")
-	r.tool("c2", "✅ "+toolNameToken("bash")+">_ Run command completed")
+	r.tool("c2", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · ss -tulnp"})
+	r.tool("c2", toolLine{text: "✅ " + toolNameToken("bash") + ">_ Run command completed"})
 	r.finish("Inventory complete.")
 	r.close()
 
@@ -1304,13 +1314,14 @@ func TestTheFinalAnswerLandsOnTheMessageThatStreamedIt(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	r := newRunRenderer("token", 42)
+	r.devMode = true
 	r.throttleOverride = 5 * time.Millisecond
 	// A step that ends in a tool call: reasoning on the content channel, folded.
 	r.reasoning("Checking the file.")
 	r.content(" It is clean.")
 	r.markReasoningOnly()
-	r.tool("c1", "🔄 "+toolNameToken("bash")+">_ Run command · wc -l apitrace.go")
-	r.tool("c1", "✅ "+toolNameToken("bash")+">_ Run command completed")
+	r.tool("c1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · wc -l apitrace.go"})
+	r.tool("c1", toolLine{text: "✅ " + toolNameToken("bash") + ">_ Run command completed"})
 	// The final step: the answer streams, and the boundary callback fires here too.
 	r.throttleOverride = 5 * time.Millisecond
 	r.content("It is clean and matches its last commit.")
@@ -1548,6 +1559,7 @@ func TestEncryptedThoughtBlocksNeverRender(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	renderer := newRunRenderer("token", 42)
+	renderer.devMode = true
 	defer renderer.close()
 
 	envelope := "rt1.0." + strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk+", 6)

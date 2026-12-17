@@ -1052,7 +1052,10 @@ func TestTheSystemPromptStaysSmall(t *testing.T) {
 	// Raised from 7700 for the remember tool guidance: one line that makes
 	// stated preferences and corrections land in the claim store instead of
 	// evaporating with the session. Same trade, same record.
-	const budget = 7900
+	// Raised from 7900 for the tool summary style line: one line that makes
+	// clean-mode Telegram lines varied and intent-level instead of a repeated
+	// template. Same trade, same record.
+	const budget = 8100
 	if len(raw) > budget {
 		t.Errorf("prompt/system.txt is %d bytes, over the %d budget; cut something before adding",
 			len(raw), budget)
