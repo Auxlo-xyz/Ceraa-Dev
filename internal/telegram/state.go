@@ -370,6 +370,28 @@ func (s *bridgeState) timezone(chatID int64) string {
 	return value
 }
 
+// chatIDForSession finds the chat bound to a session, the reverse of
+// sessionID. A tg-<timestamp> id carries no chat, so this binding is
+// the only place the association exists; 0 means unbound or unknown,
+// and callers must treat that as no scope rather than guessing one.
+func (s *bridgeState) chatIDForSession(sessionID string) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for key, id := range s.ActiveSessions {
+		if id == sessionID {
+			chatID, err := strconv.ParseInt(key, 10, 64)
+			if err == nil {
+				return chatID
+			}
+			return 0
+		}
+	}
+	if chatID, err := strconv.ParseInt(sessionID, 10, 64); err == nil {
+		return chatID
+	}
+	return 0
+}
+
 // timezoneForSession finds the zone reported for whichever chat is bound to
 // the session, since a run only knows its session id.
 func (s *bridgeState) timezoneForSession(sessionID string) string {

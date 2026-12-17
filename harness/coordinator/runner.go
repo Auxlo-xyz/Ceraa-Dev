@@ -45,7 +45,14 @@ type RunnerConfig struct {
 	// destination is that chat, such as send_media, and is bound here rather
 	// than accepted as a tool argument, so a model can name a file and
 	// nothing else.
-	ChatID       string
+	ChatID string
+	// Scope is the privacy scope of this run for the recent-sessions
+	// block: "owner" for the operator's own surfaces, or
+	// "telegram-group:<chat id>" for a group. ChatID, when set, wins
+	// over Scope, so a group run can never inherit an owner default.
+	// Empty leaves resolution to the session stamp and id shape; an
+	// unresolvable scope gets no block and is never excerpted.
+	Scope        string
 	SystemPrompt string
 	// UserTimezone is the IANA zone of the person in the chat, when the front
 	// end knows it. Telegram updates carry none; the Mini App reports it. It
@@ -663,12 +670,51 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	}
 	if user != "" {
 		content := user
-		if !strings.HasPrefix(user, memoryNotePrefix) && !strings.HasPrefix(user, "<related-memory>") {
+		if !strings.HasPrefix(user, memoryNotePrefix) && !strings.HasPrefix(user, "<related-memory>") && !strings.HasPrefix(user, "<recent-sessions>") {
 			if r.memory == nil {
 				r.memory = newMemoryMatcher()
 			}
 			r.memory.notesDir = r.notesDir()
 			r.memory.claimsFile = config.ClaimsFile()
+			// Recent-sessions selection happens before related-memory so
+			// the excerpted sessions can be suppressed there for this
+			// turn; rendering happens after, so the two blocks share
+			// one combined budget. First message of a top-level
+			// session, or a resume after a day idle with in-scope
+			// movement since the watermark: those are the only
+			// injecting turns, and the block then persists inside this
+			// message like related-memory, replaying byte-identical.
+			scope := r.resolveScope(sess)
+			r.stampSessionScope(sess, scope)
+			var recentDigests []recentDigest
+			var recentCfg recentSessionsConfig
+			injecting := false
+			if scope != "" && !sess.IsSubagent() && !sessionstore.IsSubagentID(r.cfg.SessionID) {
+				now := time.Now()
+				first, lastActive := sessionActivity(sess)
+				switch {
+				case first:
+					recentDigests, recentCfg = r.recentSelection(scope, nil, now)
+					injecting = true
+				case !lastActive.IsZero() && now.Sub(lastActive) >= recentSessionsIdleAfter:
+					since := lastActive
+					if sess.RecentWatermark != nil {
+						since = *sess.RecentWatermark
+					}
+					recentDigests, recentCfg = r.recentSelection(scope, &since, now)
+					injecting = true
+				}
+				if injecting {
+					watermark := now
+					sess.RecentWatermark = &watermark
+				}
+			}
+			if len(recentDigests) > 0 {
+				r.memory.suppressSessions = make(map[string]bool, len(recentDigests))
+				for _, d := range recentDigests {
+					r.memory.suppressSessions[d.ID] = true
+				}
+			}
 			// The related-memory note rides inside the user message rather
 			// than beside it as an ephemeral turn: persisted content replays
 			// byte-identical on every later request, while an ephemeral turn
@@ -679,13 +725,24 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			if r.cfg.WorkDir != "" {
 				workDir = filepath.Base(r.cfg.WorkDir)
 			}
-			if block := r.memory.blockFor(r.store.Dir(), config.MemoryQuery{
+			related := r.memory.blockFor(r.store.Dir(), config.MemoryQuery{
 				Primary:        user,
 				Secondary:      r.memoryContext(sess),
 				CurrentSession: r.cfg.SessionID,
 				WorkDir:        workDir,
-			}); block != "" {
-				content = block + "\n\n" + user
+			})
+			r.memory.suppressSessions = nil
+			if related != "" {
+				content = related + "\n\n" + user
+			}
+			if len(recentDigests) > 0 {
+				budget := recentCfg.budget
+				if combined := recentCombinedBudget - len(related); combined < budget {
+					budget = combined
+				}
+				if block := renderRecentSessions(recentDigests, time.Now(), budget); block != "" {
+					content = block + "\n\n" + content
+				}
 			}
 		}
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: content})
@@ -3049,6 +3106,11 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if r.store != nil {
 			spec.Args["memory_dir"] = r.store.Dir()
 			spec.Args["sessionstore_dir"] = r.store.Dir()
+			// The recall tail reads a live transcript, so it is
+			// scope-checked like the recent-sessions block. The scope
+			// is stamped here, after Translate, so a model-supplied
+			// argument can never widen it.
+			spec.Args["recent_scope"] = r.resolveScope(sess)
 		}
 		if r.cfg.AdjustSpec != nil {
 			r.cfg.AdjustSpec(&spec)

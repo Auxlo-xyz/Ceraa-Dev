@@ -52,7 +52,11 @@ type SessionRunnerDeps struct {
 // the deps; ChatID and Inbox stay surface-only and are set by the caller.
 func BuildSessionRunner(d SessionRunnerDeps) coordinator.RunnerConfig {
 	return coordinator.RunnerConfig{
-		SessionID:              d.SessionID,
+		SessionID: d.SessionID,
+		// The operator's own surfaces share the owner scope. Telegram
+		// overrides through ChatID, which wins over Scope in the
+		// coordinator, so a group run never inherits this default.
+		Scope:                  "owner",
 		SystemPrompt:           prompt.System,
 		Model:                  d.Model,
 		ResolveModel:           d.ResolveModel,

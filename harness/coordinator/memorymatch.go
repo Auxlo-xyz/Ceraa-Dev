@@ -50,6 +50,12 @@ type memoryMatcher struct {
 	noteMatchFn  func(dir string, q config.MemoryQuery) []config.NoteMatch
 	claimMatchFn func(path string, q config.MemoryQuery) []config.ClaimMatch
 	claimsFile   string
+	// suppressSessions names sessions the <recent-sessions> block is
+	// excerpting on this turn. Their memories stay out of the
+	// related-memory block for that one turn: the model already has
+	// their headline, and printing both is paying twice for one fact.
+	// Set by the runner before blockFor, cleared after.
+	suppressSessions map[string]bool
 }
 
 func newMemoryMatcher() *memoryMatcher {
@@ -125,6 +131,9 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 
 	keptMemories := make([]config.MemoryMatch, 0, len(matches))
 	for _, match := range matches {
+		if m.suppressSessions[match.Doc.SessionID] {
+			continue
+		}
 		key := memorySeenKey(match.Doc)
 		if _, ok := m.seen[key]; ok {
 			continue

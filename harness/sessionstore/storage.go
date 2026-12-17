@@ -20,7 +20,10 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/harness/llm"
+	"ceraa/harness/redact"
 	"ceraa/internal/logger"
+	"ceraa/internal/textutil"
 )
 
 // storage is the record-level backend a Store is built over.
@@ -43,6 +46,18 @@ type SessionMeta struct {
 	Messages int    `json:"messages"`
 	Runs     int    `json:"runs"`
 	MtimeNS  int64  `json:"mtime_ns"`
+	// The recent-sessions digest, folded at save time beside the title so
+	// building a <recent-sessions> block reads this index instead of
+	// decoding every transcript. Scope and Kind gate who may see the
+	// excerpts; LastUser and LastAssistant are already stripped of
+	// injected blocks, redacted, collapsed and truncated, so the digest
+	// never carries more of a conversation than the block would print.
+	Scope         string `json:"scope,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	ParentID      string `json:"parent_id,omitempty"`
+	WorkDir       string `json:"work_dir,omitempty"`
+	LastUser      string `json:"last_user,omitempty"`
+	LastAssistant string `json:"last_assistant,omitempty"`
 }
 
 // memoryWriter is a backend that can store the memory beside the record in
@@ -74,12 +89,52 @@ func sessionMetaOf(sess *Session) []byte {
 		Messages: len(sess.Messages),
 		Runs:     len(sess.Runs),
 		MtimeNS:  time.Now().UnixNano(),
+		Scope:    sess.Scope,
+		Kind:     sess.Kind,
+		ParentID: sess.ParentID,
+		WorkDir:  sess.WorkDir,
 	}
+	meta.LastUser, meta.LastAssistant = LastExcerpts(sess)
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return nil
 	}
 	return raw
+}
+
+// LastExcerpts returns the last user and assistant texts of a session,
+// cleaned for digest display: injected blocks stripped, secrets redacted,
+// whitespace collapsed, truncated to 240 and 320 runes. Tool results,
+// system notes and goal continuations never qualify. It is the one
+// excerpt rule, shared by the save-time digest and the recall tail, so
+// the two surfaces cannot drift on what a session's last words were.
+func LastExcerpts(sess *Session) (user, assistant string) {
+	for i := len(sess.Messages) - 1; i >= 0 && (user == "" || assistant == ""); i-- {
+		m := sess.Messages[i]
+		switch m.Role {
+		case llm.RoleUser:
+			if user == "" {
+				user = cleanExcerpt(m.Content, 240)
+			}
+		case llm.RoleAssistant:
+			if assistant == "" {
+				assistant = cleanExcerpt(m.Content, 320)
+			}
+		}
+	}
+	return user, assistant
+}
+
+// cleanExcerpt is LastExcerpts' per-message rule. Empty means the message
+// carried nothing a person said: only an injected block, a system note,
+// or a goal continuation.
+func cleanExcerpt(content string, limit int) string {
+	text := strings.TrimSpace(textutil.StripInjectedBlocks(content))
+	if text == "" || strings.HasPrefix(text, "[system note]") || strings.HasPrefix(text, "[goal continuation]") {
+		return ""
+	}
+	text = strings.Join(strings.Fields(redact.SecretsInText(text)), " ")
+	return textutil.TruncateRunes(text, limit, "...")
 }
 
 // metaTime reads the write time out of a session metadata record: the
