@@ -7,12 +7,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"ceraa/internal/paths"
 )
 
-// System metrics for the Activity board: CPU, memory, network, uptime and
-// battery, read from the host the daemon runs on, or from the cgroup
-// slice it is limited to when a finite limit applies (system_cgroup.go).
+// System metrics for the Activity board: CPU, memory, storage, network,
+// uptime and battery, read from the host the daemon runs on, or from the
+// cgroup slice it is limited to when a finite limit applies
+// (system_cgroup.go). Storage capacity is the exception: cgroups throttle
+// IO rate (io.max) but do not cap filesystem capacity. That cap, when one
+// exists, comes from a filesystem project quota, a tmpfs size, or the
+// container overlay, and statfs on the data volume already reflects all
+// three, so the card reports statfs and names the source it detected.
 // Linux first, through /proc and /sys; anywhere those files do not exist
 // the section reports
 // unavailable and the page hides it. Nothing is estimated or seeded: a
@@ -42,10 +50,101 @@ type systemSampler struct {
 	prevCgroupCPU   *uint64
 	prevCgroupCPUAt time.Time
 	now             func() time.Time
+	// storagePath is the data volume to statfs; statfs is injectable so
+	// tests never depend on the machine running them.
+	storagePath string
+	statfs      func(path string) (storageInfo, bool)
 }
 
 func newSystemSampler() *systemSampler {
-	return &systemSampler{root: "/", now: time.Now}
+	return &systemSampler{root: "/", now: time.Now, storagePath: paths.DataDir(), statfs: statfsStorage}
+}
+
+type storageInfo struct {
+	totalBytes uint64
+	usedBytes  uint64
+	freeBytes  uint64 // available to an unprivileged writer (Bavail)
+}
+
+// statfsStorage reads capacity for the volume holding path, walking up
+// to the nearest existing ancestor when the data directory has not been
+// created yet. Used is total minus available, so reserved blocks count
+// as used: that is the space a write can actually still claim.
+func statfsStorage(path string) (storageInfo, bool) {
+	for {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(path, &st); err == nil {
+			total := uint64(st.Blocks) * uint64(st.Bsize)
+			free := uint64(st.Bavail) * uint64(st.Bsize)
+			if total == 0 {
+				return storageInfo{}, false
+			}
+			if free > total {
+				free = total
+			}
+			return storageInfo{totalBytes: total, usedBytes: total - free, freeBytes: free}, true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return storageInfo{}, false
+		}
+		path = parent
+	}
+}
+
+// storageSource names what caps the data volume, from its mount entry:
+// a project quota or tmpfs size is a real capacity cap statfs already
+// reflects, an overlay is the container layer, anything else is the
+// plain filesystem. It never claims a cgroup capacity limit, because
+// cgroups do not have one.
+func (s *systemSampler) storageSource() string {
+	body, ok := s.read("proc/self/mountinfo")
+	if !ok || s.storagePath == "" {
+		return "filesystem"
+	}
+	bestLen := -1
+	source := "filesystem"
+	for _, line := range strings.Split(body, "\n") {
+		fields := strings.Fields(line)
+		sep := -1
+		for i, f := range fields {
+			if f == "-" {
+				sep = i
+				break
+			}
+		}
+		if sep < 5 || len(fields) < sep+4 {
+			continue
+		}
+		mountpoint := unescapeMountPath(fields[4])
+		prefix := mountpoint
+		if prefix != "/" {
+			prefix += "/"
+		}
+		if s.storagePath != mountpoint && !strings.HasPrefix(s.storagePath, prefix) {
+			continue
+		}
+		if len(mountpoint) < bestLen {
+			continue
+		}
+		bestLen = len(mountpoint)
+		fstype := fields[sep+1]
+		opts := fields[5]
+		superOpts := ""
+		if len(fields) > sep+3 {
+			superOpts = fields[sep+3]
+		}
+		switch {
+		case strings.Contains(opts, "prjquota") || strings.Contains(superOpts, "prjquota") ||
+			(fstype == "tmpfs" && strings.Contains(superOpts, "size=")):
+			source = "quota"
+		case fstype == "overlay":
+			source = "overlay"
+		default:
+			source = "filesystem"
+		}
+	}
+	return source
 }
 
 func (s *systemSampler) read(rel string) (string, bool) {
@@ -286,6 +385,23 @@ func (s *systemSampler) sample() map[string]any {
 			"free_bytes":  mem.freeBytes,
 			"percent":     pct,
 			"source":      memSource,
+		}
+	}
+	if s.storagePath != "" && s.statfs != nil {
+		if store, ok := s.statfs(s.storagePath); ok && store.totalBytes > 0 {
+			out["available"] = true
+			pct := float64(store.usedBytes) / float64(store.totalBytes) * 100
+			if pct > 100 {
+				pct = 100
+			}
+			out["storage"] = map[string]any{
+				"total_bytes": store.totalBytes,
+				"used_bytes":  store.usedBytes,
+				"free_bytes":  store.freeBytes,
+				"percent":     pct,
+				"source":      s.storageSource(),
+				"io_limited":  cg.ioLimited,
+			}
 		}
 	}
 	net := map[string]any{}

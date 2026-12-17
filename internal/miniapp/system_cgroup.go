@@ -22,6 +22,50 @@ type cgroupMetrics struct {
 	cpuUsageUsec uint64
 	cpuQuota     float64 // cores
 	cpuOK        bool
+	// ioLimited reports a finite IO rate cap (io.max or blkio
+	// throttle). It throttles speed, never capacity; the storage card
+	// shows it as context beside the statfs numbers.
+	ioLimited bool
+}
+
+// cgroupIOLimitedV2 reports whether any io.max on the path caps a rate.
+func cgroupIOLimitedV2(dirs []string) bool {
+	for _, dir := range dirs {
+		body, err := os.ReadFile(filepath.Join(dir, "io.max"))
+		if err != nil {
+			continue
+		}
+		for _, field := range strings.Fields(string(body)) {
+			_, value, ok := strings.Cut(field, "=")
+			if ok && value != "max" && value != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cgroupIOLimitedV1 is the blkio throttle equivalent: a nonzero rate
+// on any device line.
+func cgroupIOLimitedV1(dirs []string) bool {
+	for _, dir := range dirs {
+		for _, name := range []string{
+			"blkio.throttle.read_bps_device", "blkio.throttle.write_bps_device",
+			"blkio.throttle.read_iops_device", "blkio.throttle.write_iops_device",
+		} {
+			body, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(body), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[1] != "0" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 type cgroupMount struct {
@@ -312,6 +356,16 @@ func (s *systemSampler) readCgroup() cgroupMetrics {
 		dirs := s.cgroupDirs(mount, v2Path)
 		out.memory = cgroupMemoryV2(dirs)
 		out.cpuUsageUsec, out.cpuQuota, out.cpuOK = cgroupCPUV2(dirs)
+		out.ioLimited = cgroupIOLimitedV2(dirs)
+	}
+	if !out.ioLimited {
+		if path, has := v1Paths["blkio"]; has {
+			mount, found := findMount("cgroup", "blkio")
+			if !found {
+				mount = cgroupMount{root: "/", mountpoint: "/sys/fs/cgroup/blkio", fstype: "cgroup"}
+			}
+			out.ioLimited = cgroupIOLimitedV1(s.cgroupDirs(mount, path))
+		}
 	}
 
 	if out.memory == nil {
