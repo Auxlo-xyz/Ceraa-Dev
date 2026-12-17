@@ -2071,21 +2071,32 @@ func cleanToolLabel(name string) string {
 	}
 }
 
+// lowerSummaryFirst lowercases the first letter of a rendered summary,
+// preserving acronyms: WAL and API keep their shape because the second
+// letter is uppercase too.
+func lowerSummaryFirst(text string) string {
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return text
+	}
+	if len(runes) > 1 && runes[1] >= 'A' && runes[1] <= 'Z' {
+		return text
+	}
+	if runes[0] >= 'A' && runes[0] <= 'Z' {
+		runes[0] += 'a' - 'A'
+	}
+	return string(runes)
+}
+
 // formatToolActivityMode renders the trail. Dev Mode: summary headline over
 // the raw line, so a lying summary is visible against the real call. Clean:
-// status mark, summary, counts, elapsed, and nothing raw; a missing summary
-// falls back to a generic action label, never the raw call, never blank.
+// summary, counts, elapsed, and nothing raw, no status marks; a missing
+// summary falls back to a generic action label, never the raw call, never
+// blank. Failed calls carry a plain failed suffix instead of a mark.
 func formatToolActivityMode(tools []toolActivity, dev bool) string {
 	if !dev {
 		lines := make([]string, 0, len(tools))
 		for _, tool := range tools {
-			mark := "…"
-			switch tool.status {
-			case "✓":
-				mark = "✓"
-			case "⚠", "✕":
-				mark = "✕"
-			}
 			text := tool.summary
 			if text == "" {
 				name := tool.name
@@ -2094,7 +2105,10 @@ func formatToolActivityMode(tools []toolActivity, dev bool) string {
 				}
 				text = cleanToolLabel(name)
 			}
-			line := mark + " " + html.EscapeString(text)
+			line := html.EscapeString(lowerSummaryFirst(text))
+			if tool.status == "⚠" || tool.status == "✕" {
+				line += " (failed)"
+			}
 			if tool.counts != "" {
 				line += " " + tool.counts
 			}
@@ -2109,7 +2123,7 @@ func formatToolActivityMode(tools []toolActivity, dev bool) string {
 	lines := strings.Split(raw, "\n\n")
 	for i, tool := range tools {
 		if tool.summary != "" && i < len(lines) {
-			lines[i] = html.EscapeString(tool.summary) + "\n" + lines[i]
+			lines[i] = html.EscapeString(lowerSummaryFirst(tool.summary)) + "\n" + lines[i]
 		}
 	}
 	return strings.Join(lines, "\n\n")
