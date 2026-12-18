@@ -207,7 +207,7 @@ func TestMcpInstallEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry.Args = []string{"-test.run=TestAnomisHelperProcess"}
-	entry.Env = map[string]string{"CERAA_ANOMIS_HELPER": "1"}
+	entry.Env = map[string]string{"ANOMIS_HELPER": "1"}
 	report, err := mcpInstallEntry(entry, note, srv.URL+"/helper")
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestAutoDigestDriftDarkens(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry.Args = []string{"-test.run=TestAnomisHelperProcess"}
-	entry.Env = map[string]string{"CERAA_ANOMIS_HELPER": "1"}
+	entry.Env = map[string]string{"ANOMIS_HELPER": "1"}
 	if _, err := mcpInstallEntry(entry, "note", srv.URL+"/helper"); err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestAutoLaneOff(t *testing.T) {
 	// With a config mcp present the single face stays; install is
 	// refused inside it while the lane is off.
 	exe, _ := os.Executable()
-	raw := "mcps:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
+	raw := "mcps:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      ANOMIS_HELPER: \"1\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -733,5 +733,20 @@ func TestInstallAutoConfiguresSilentChild(t *testing.T) {
 	manifest, err := loadAutoManifest()
 	if err != nil || len(manifest) != 1 || len(manifest[0].Args) != 1 || manifest[0].Args[0] != "stdio" {
 		t.Fatalf("manifest: %+v %v", manifest, err)
+	}
+}
+
+func TestSandboxEnvStripsCeraaStamps(t *testing.T) {
+	env := sandboxEnv("/data/mcps/x", map[string]string{
+		"CERAA_AGENT_CAP":  "token",
+		"CERAA_SESSION_ID": "s1",
+		"CONFIG":           "ok",
+	})
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "CERAA_AGENT_CAP") || strings.Contains(joined, "CERAA_SESSION_ID") {
+		t.Fatalf("ceraa stamps rode into mcp env: %v", env)
+	}
+	if !strings.Contains(joined, "CONFIG=ok") {
+		t.Fatalf("explicit config dropped: %v", env)
 	}
 }

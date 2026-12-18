@@ -22,9 +22,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/agentcap"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
 )
@@ -42,6 +44,7 @@ type sockDocReq struct {
 	Op   string `json:"op"`
 	Name string `json:"name,omitempty"`
 	Path string `json:"path,omitempty"`
+	Cap  string `json:"cap,omitempty"`
 	DLen int    `json:"dlen,omitempty"`
 }
 
@@ -64,7 +67,7 @@ func docViaSocket(op, name, legacyPath string, payload []byte) ([]byte, bool, er
 		return nil, false, err
 	}
 	defer conn.Close()
-	hdr, err := json.Marshal(sockDocReq{Op: op, Name: name, Path: legacyPath, DLen: len(payload)})
+	hdr, err := json.Marshal(sockDocReq{Op: op, Name: name, Path: legacyPath, Cap: os.Getenv(agentcap.EnvName), DLen: len(payload)})
 	if err != nil {
 		return nil, false, err
 	}

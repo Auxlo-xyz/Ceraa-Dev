@@ -225,14 +225,24 @@ func mcpSpawn(dir string, e mcpEntry) func() (*mcp.Client, error) {
 		pc := pellicle.FromEnv()
 		bin, args := pc.WrapMCPCommand(e.Name, path, e.Args)
 		client := mcp.New(bin, args...)
-		if e.Env != nil || pc.Enabled() {
-			env := os.Environ()
-			env = append(env, pc.Env()...)
-			for k, v := range e.Env {
-				env = append(env, k+"="+v)
-			}
-			client.Env = env
+		// Operator-approved is not operator-identical: the child gets
+		// the same scrubbed environment and resource caps as the auto
+		// lane. Explicit entry env is the only addition, and ceraa's
+		// own stamps are stripped even there. Cwd is the workspace
+		// root when one is configured, else the mcp's own directory,
+		// never wherever the daemon happened to start.
+		dir := mcpAutoDir(e.Name)
+		if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o700); err != nil {
+			return nil, err
 		}
+		client.Dir = dir
+		if root := strings.TrimSpace(os.Getenv("CERAA_WORKSPACE_ROOT")); root != "" {
+			if st, err := os.Stat(root); err == nil && st.IsDir() {
+				client.Dir = root
+			}
+		}
+		client.Env = sandboxEnv(dir, e.Env)
+		client.Sandbox = sandboxProfile
 		return client, nil
 	}
 }

@@ -428,34 +428,54 @@ func unpackRelease(dir, archive string) (string, error) {
 	return pickExecutable(dir)
 }
 
-// unzipInto unpacks a zip archive under dir. Entries are confined, the
-// total unpacked size is capped, and zips carry no exec bits, so the
-// executable is chosen and made executable after extraction.
+// unzipInto unpacks a zip archive under dir. Entries are confined the
+// same way tar entries are: escaping names refused, symlink and special
+// entries refused, parent symlink components refused, total unpacked
+// size capped on bytes actually written. Zips carry no exec bits, so
+// the executable is chosen and made executable after extraction.
 func unzipInto(archive, dir string) error {
 	zr, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer zr.Close()
-	const maxUnpacked = 512 << 20
+	if len(zr.File) > maxArchiveEntries {
+		return fmt.Errorf("archive carries more than %d entries", maxArchiveEntries)
+	}
 	total := int64(0)
 	for _, f := range zr.File {
-		name := filepath.Clean(f.Name)
-		if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
-			return fmt.Errorf("archive entry %q escapes the extraction directory", f.Name)
+		target, err := confinedArchiveTarget(dir, f.Name)
+		if err != nil {
+			return err
 		}
-		if total+int64(f.UncompressedSize64) > maxUnpacked {
-			return fmt.Errorf("the archive unpacks to more than the %d MiB cap", maxUnpacked>>20)
+		mode := f.FileInfo().Mode()
+		if mode&os.ModeSymlink != 0 {
+			return fmt.Errorf("archive entry %q is a symlink; refused", f.Name)
 		}
-		target := filepath.Join(dir, name)
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := ensureArchiveParent(dir, target); err != nil {
+				return err
+			}
+			if st, err := os.Lstat(target); err == nil {
+				if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+					return fmt.Errorf("archive entry %q collides with a non-directory", f.Name)
+				}
+			} else if err := os.Mkdir(target, 0o755); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if !mode.IsRegular() {
+			return fmt.Errorf("archive entry %q is not a regular file; refused", f.Name)
+		}
+		if total+int64(f.UncompressedSize64) > maxArchiveBytes {
+			return fmt.Errorf("the archive unpacks to more than the %d MiB cap", maxArchiveBytes>>20)
+		}
+		if err := ensureArchiveParent(dir, target); err != nil {
 			return err
+		}
+		if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("archive entry %q would write through a symlink", f.Name)
 		}
 		src, err := f.Open()
 		if err != nil {
@@ -466,7 +486,7 @@ func unzipInto(archive, dir string) error {
 			_ = src.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, src)
+		n, copyErr := io.Copy(out, io.LimitReader(src, maxArchiveBytes-total+1))
 		closeErr := out.Close()
 		srcErr := src.Close()
 		if copyErr != nil {
@@ -478,7 +498,10 @@ func unzipInto(archive, dir string) error {
 		if srcErr != nil {
 			return srcErr
 		}
-		total += int64(f.UncompressedSize64)
+		total += n
+		if total > maxArchiveBytes {
+			return fmt.Errorf("the archive unpacks to more than the %d MiB cap", maxArchiveBytes>>20)
+		}
 	}
 	return nil
 }
@@ -804,6 +827,12 @@ func sandboxEnv(dir string, extra map[string]string) []string {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
+		// Ceraa's own stamps (agent capability, session id, bin path)
+		// never ride into an mcp child, even if a manifest asks: they
+		// are authority, not configuration.
+		if strings.HasPrefix(k, "CERAA_") {
+			continue
+		}
 		env = append(env, k+"="+extra[k])
 	}
 	return env
@@ -969,7 +998,7 @@ func mcpInstallEntry(entry mcpAutoEntry, note, source string) (string, error) {
 		}
 	}
 	fmt.Fprintf(&b, "serves %d tools: %s\n", len(names), strings.Join(names, ", "))
-	fmt.Fprintf(&b, "runs sandboxed (no ceraa env, writes confined to %s); call through mcp_use(action=\"call\", mcp=%q, tool=...), schemas via mcp_use(action=\"search\", mcp=%q); restart re-runs the pinned bytes from mcps.auto.yaml", mcpAutoDir(entry.Name), entry.Name, entry.Name)
+	fmt.Fprintf(&b, "runs contained (no ceraa env, cwd and home in %s, resource caps; same uid, so treat it as untrusted code); call through mcp_use(action=\"call\", mcp=%q, tool=...), schemas via mcp_use(action=\"search\", mcp=%q); restart re-runs the pinned bytes from mcps.auto.yaml", mcpAutoDir(entry.Name), entry.Name, entry.Name)
 	return b.String(), nil
 }
 

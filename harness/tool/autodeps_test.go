@@ -2,6 +2,7 @@ package tool
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -205,5 +206,111 @@ func TestExtractTarGzRejectsEscape(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "outside")); !os.IsNotExist(err) {
 		t.Fatalf("the escape must not have landed: %v", err)
+	}
+}
+
+func tarBytes(t *testing.T, entries []struct {
+	hdr  tar.Header
+	body string
+}) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		hdr := e.hdr
+		if hdr.Typeflag == tar.TypeReg {
+			hdr.Size = int64(len(e.body))
+		}
+		if err := tw.WriteHeader(&hdr); err != nil {
+			t.Fatal(err)
+		}
+		if e.body != "" {
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExtractTarRefusesEscapingLinks(t *testing.T) {
+	outside := t.TempDir()
+	cases := map[string][]struct {
+		hdr  tar.Header
+		body string
+	}{
+		"symlink escape": {
+			{hdr: tar.Header{Name: "evil", Typeflag: tar.TypeSymlink, Linkname: outside}},
+		},
+		"relative symlink escape": {
+			{hdr: tar.Header{Name: "sub/evil", Typeflag: tar.TypeSymlink, Linkname: "../../outside"}},
+		},
+		"hardlink escape": {
+			{hdr: tar.Header{Name: "evil", Typeflag: tar.TypeLink, Linkname: "../secret"}},
+		},
+		"write through planted symlink": {
+			{hdr: tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "inner"}},
+			{hdr: tar.Header{Name: "link/pwned", Typeflag: tar.TypeReg, Mode: 0o644}, body: "x"},
+		},
+		"traversal name": {
+			{hdr: tar.Header{Name: "../evil", Typeflag: tar.TypeReg, Mode: 0o644}, body: "x"},
+		},
+		"device entry": {
+			{hdr: tar.Header{Name: "dev", Typeflag: tar.TypeChar, Mode: 0o644}},
+		},
+	}
+	for name, entries := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := extractTarStream(bytes.NewReader(tarBytes(t, entries)), dir); err == nil {
+				t.Fatalf("%s extracted without refusal", name)
+			}
+			if _, err := os.Stat(filepath.Join(outside, "pwned")); !os.IsNotExist(err) {
+				t.Fatalf("%s wrote outside: %v", name, err)
+			}
+		})
+	}
+	// Internal symlink, the node shape, still extracts.
+	dir := t.TempDir()
+	entries := []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{hdr: tar.Header{Name: "lib/tool.js", Typeflag: tar.TypeReg, Mode: 0o644}, body: "x"},
+		{hdr: tar.Header{Name: "bin/tool", Typeflag: tar.TypeSymlink, Linkname: "../lib/tool.js"}},
+	}
+	if err := extractTarStream(bytes.NewReader(tarBytes(t, entries)), dir); err != nil {
+		t.Fatalf("internal symlink refused: %v", err)
+	}
+}
+
+func TestUnzipRefusesSymlinkEntry(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "x.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	hdr := &zip.FileHeader{Name: "evil", Method: zip.Deflate}
+	hdr.SetMode(os.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("/etc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := unzipInto(archive, filepath.Join(dir, "out")); err == nil {
+		t.Fatal("zip symlink entry extracted without refusal")
 	}
 }

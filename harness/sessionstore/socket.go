@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"ceraa/internal/agentcap"
@@ -54,6 +55,10 @@ type sockRequest struct {
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
 	Path string `json:"path,omitempty"`
+	// Cap is the agent-shell capability, when the caller carries one.
+	// Descendants of the daemon (mcp children, agent shells) are
+	// authorized by it alone; see authorizeSock.
+	Cap  string `json:"cap,omitempty"`
 	DLen int    `json:"dlen,omitempty"`
 }
 
@@ -112,6 +117,7 @@ func serveOn(ctx context.Context, sock string, st storage) error {
 
 func serveSessionConn(conn net.Conn, st storage) {
 	defer conn.Close()
+	descendant := peerIsDescendant(peerPID(conn))
 	r := bufio.NewReaderSize(conn, 64*1024)
 	w := bufio.NewWriter(conn)
 	for {
@@ -120,7 +126,7 @@ func serveSessionConn(conn net.Conn, st storage) {
 		if err != nil {
 			return
 		}
-		resp, out := answerSock(&req, data, st)
+		resp, out := answerSock(&req, data, st, descendant)
 		if err := writeResponse(w, &resp, out); err != nil {
 			return
 		}
@@ -130,7 +136,55 @@ func serveSessionConn(conn net.Conn, st storage) {
 	}
 }
 
-func answerSock(req *sockRequest, data []byte, st storage) (sockResponse, []byte) {
+// authorizeSock decides what a daemon descendant may ask the socket.
+// The operator's CLI runs outside the daemon's tree and keeps full
+// access. A descendant (auto-installed mcp, agent shell, anything the
+// daemon spawned) gets only what its agent capability grants: export
+// its own session, import dry-run, and for owner scope a real import.
+// Secret ops, session listing and deletion, and mcp trust/config docs
+// are never descendant ops, capability or not, so an mcp cannot approve
+// itself or read the secret store through the socket.
+func authorizeSock(req *sockRequest, descendant bool) bool {
+	if !descendant {
+		return true
+	}
+	switch req.Op {
+	case "ping", "cap-check":
+		return true
+	case "load", "modified":
+		return agentcap.Check(req.Cap, agentcap.OpExportOwn, req.ID)
+	case "exists":
+		return agentcap.Check(req.Cap, agentcap.OpExportOwn, req.ID) ||
+			agentcap.Check(req.Cap, agentcap.OpImportDryRun, "") ||
+			agentcap.Check(req.Cap, agentcap.OpImport, "")
+	case "save":
+		return agentcap.Check(req.Cap, agentcap.OpImport, "")
+	case "doc-get":
+		if strings.HasPrefix(req.Name, "mcps/") {
+			return false
+		}
+		if agentcap.Check(req.Cap, agentcap.OpImport, "") {
+			return true
+		}
+		sess, ok := agentcap.Session(req.Cap)
+		return ok && agentcap.Check(req.Cap, agentcap.OpExportOwn, sess) &&
+			strings.HasSuffix(req.Name, "/"+sess)
+	case "doc-put":
+		if strings.HasPrefix(req.Name, "mcps/") {
+			return false
+		}
+		return agentcap.Check(req.Cap, agentcap.OpImport, "")
+	}
+	return false
+}
+
+func answerSock(req *sockRequest, data []byte, st storage, descendant bool) (sockResponse, []byte) {
+	if !authorizeSock(req, descendant) {
+		return sockResponse{Error: "op " + req.Op + " is not available to a daemon descendant without a scoped capability"}, nil
+	}
+	if req.Op == "ping" {
+		return sockResponse{OK: true}, nil
+	}
 	switch req.Op {
 	case "load":
 		rec, err := st.Load(req.ID)
@@ -330,7 +384,7 @@ func dialSessionSocket(sock string) (socketStorage, bool) {
 		return socketStorage{}, false
 	}
 	w := bufio.NewWriter(conn)
-	hj, err := json.Marshal(sockRequest{Op: "exists", ID: "probe"})
+	hj, err := json.Marshal(sockRequest{Op: "ping"})
 	if err != nil {
 		return socketStorage{}, false
 	}
@@ -358,6 +412,9 @@ func (s socketStorage) call(req *sockRequest, data []byte) (sockResponse, []byte
 		return sockResponse{}, nil, err
 	}
 	req.DLen = len(data)
+	if req.Cap == "" {
+		req.Cap = os.Getenv(agentcap.EnvName)
+	}
 	hj, err := json.Marshal(req)
 	if err != nil {
 		return sockResponse{}, nil, err
