@@ -383,29 +383,22 @@ func TestSetActivePersistsTheSelection(t *testing.T) {
 	}
 }
 
-// A state that never named the allow list gets every registry tool allowed,
-// so a fresh install (and an install from before the list existed) starts
-// with approvals off rather than prompting on every tool.
-func TestMissingAllowListSeedsEveryRegistryTool(t *testing.T) {
+// A state that never named the allow list gets no grants: a fresh install
+// prompts for gated tools by default. The old seed that pre-approved every
+// registry tool was a CODE RED P0 and must not return.
+func TestMissingAllowListSeedsNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bridge-state.json")
 	if err := os.WriteFile(path, []byte(`{"active_sessions":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	state := loadBridgeStateFromFile(path)
-	if len(state.AlwaysAllow) == 0 {
-		t.Fatal("allow list was not seeded on a state that never named it")
+	if len(state.AlwaysAllow) != 0 {
+		t.Fatalf("allow list seeded %d grants on a state that never named it", len(state.AlwaysAllow))
 	}
-	for _, name := range []string{"bash", "read", "write", "subagent", "webfetch"} {
-		if !state.AlwaysAllow[name] {
-			t.Errorf("tool %q not seeded as allowed", name)
-		}
-	}
-	// Persisted as explicit, so the next boot reads it back rather than
-	// reseeding.
 	again := loadBridgeStateFromFile(path)
-	if len(again.AlwaysAllow) != len(state.AlwaysAllow) {
-		t.Errorf("reseed changed the list: %d then %d", len(state.AlwaysAllow), len(again.AlwaysAllow))
+	if len(again.AlwaysAllow) != 0 {
+		t.Errorf("reload seeded %d grants", len(again.AlwaysAllow))
 	}
 }
 
