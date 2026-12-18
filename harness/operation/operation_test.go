@@ -43,7 +43,7 @@ func TestReadOperation(t *testing.T) {
 	mgr := New(nil)
 	mgr.Add(Operation{
 		ID:     "test-read",
-		Spec:   Spec{Type: "read", Args: map[string]any{"path": "../../go.mod"}},
+		Spec:   Spec{Type: "read", Args: map[string]any{"path": "go.mod", "workdir": "../.."}},
 		Status: StatusPending,
 	})
 	select {

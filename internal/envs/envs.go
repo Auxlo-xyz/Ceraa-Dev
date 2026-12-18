@@ -36,8 +36,13 @@ func Set(name, value string) error {
 	return os.Setenv(Prefix+name, value)
 }
 
-// Sanitized returns the process environment with GODEBUG dropped and the go
-// build cache pointed at container-local scratch. The bot itself may run
+// Sanitized returns an allowlisted child environment: PATH, HOME, locale,
+// terminal and toolchain path variables survive; provider keys, bot tokens,
+// bridge credentials and every other secret-shaped variable are dropped, so
+// a shell command cannot read the daemon's credentials out of its own env.
+// Explicit per-command injection (run_command_with_secret) is appended by
+// the caller after this and is unaffected. The go build cache is pointed
+// at container-local scratch. The bot itself may run
 // under GODEBUG=gctrace=1 for memory diagnostics; a child shell that inherits
 // it makes every Go binary it launches print gc traces into tool output,
 // which once buried real payloads under ten truncated 8 kb results in a row.
@@ -49,15 +54,27 @@ func Set(name, value string) error {
 // default put a 175 MB go-build cache on that volume, which filled it to
 // 100% twice in one day (2026-12-04). /tmp dies with the container instead,
 // and an explicit GOCACHE in the environment still wins.
+var childEnvAllow = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
+	"LANG": true, "TERM": true, "TZ": true, "TMPDIR": true, "PWD": true,
+	"HOSTNAME": true, "EDITOR": true, "VISUAL": true, "PAGER": true,
+	"GOPATH": true, "GOROOT": true, "GOCACHE": true, "GOMODCACHE": true,
+	"CARGO_HOME": true, "RUSTUP_HOME": true, "JAVA_HOME": true,
+	"NODE_PATH": true, "VIRTUAL_ENV": true, "CONDA_PREFIX": true,
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
+	"CERAA_WORKSPACE_ROOT": true, "CERAA_FILES_DIR": true,
+	"CERAA_ALLOWED_ROOTS": true,
+}
+
 func Sanitized() []string {
-	env := os.Environ()
-	kept := env[:0]
+	var kept []string
 	hasGoCache := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "GODEBUG=") {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !childEnvAllow[name] && !strings.HasPrefix(name, "LC_") && !strings.HasPrefix(name, "XDG_") {
 			continue
 		}
-		if strings.HasPrefix(kv, "GOCACHE=") {
+		if name == "GOCACHE" {
 			hasGoCache = true
 		}
 		kept = append(kept, kv)
