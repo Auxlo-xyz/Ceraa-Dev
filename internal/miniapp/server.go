@@ -204,18 +204,19 @@ type Config struct {
 	// the same reason as Settings: the stores live with the bot. Each has a
 	// handler in control.go, and a nil function answers 503 so a build
 	// without the wiring reports itself instead of an empty account.
-	Meta              func() map[string]any
-	Providers         func() (string, []ProviderEntry, error)
-	SetActiveProvider func(id string) error
-	SaveProvider      func(id string, profile map[string]any) error
-	DeleteProvider    func(id string) error
-	Subscriptions     func() ([]SubscriptionEntry, error)
-	Catalog           func() (map[string]any, error)
-	RefreshCatalog    func() (map[string]any, error)
-	RunParams         func() map[string]any
-	SetRunParams      func(update map[string]any) error
-	Tools             func() ([]string, []ToolEntry, error)
-	SetToolAllowed    func(name string, allowed bool) error
+	Meta               func() map[string]any
+	Providers          func() (string, []ProviderEntry, error)
+	SetActiveProvider  func(id string) error
+	SaveProvider       func(id string, profile map[string]any) error
+	DeleteProvider     func(id string) error
+	Subscriptions      func() ([]SubscriptionEntry, error)
+	SubscriptionAction func(id, action, value string) (SubscriptionFlow, error)
+	Catalog            func() (map[string]any, error)
+	RefreshCatalog     func() (map[string]any, error)
+	RunParams          func() map[string]any
+	SetRunParams       func(update map[string]any) error
+	Tools              func() ([]string, []ToolEntry, error)
+	SetToolAllowed     func(name string, allowed bool) error
 	// Mcps reports the mcp roster for the Tools board: what is
 	// installed, which lane put it there (config or the model's own
 	// auto-install lane), and what each entry serves. Nil answers 503 like
@@ -429,6 +430,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("DELETE /api/secrets/{name}", s.handleSecretDelete)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
 	mux.HandleFunc("GET /api/subscriptions", s.handleSubscriptions)
+	mux.HandleFunc("POST /api/subscriptions/{id}", s.handleSubscriptionAction)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 	mux.HandleFunc("POST /api/catalog/refresh", s.handleRefreshCatalog)
 	mux.HandleFunc("GET /api/providers", s.handleProviders)

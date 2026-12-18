@@ -576,6 +576,22 @@
       width: 100%; padding: 12px; color: var(--ink-2); cursor: pointer;
       background: none; border: none;
     }
+    .sheet-danger {
+      font-family: var(--sf); font-size: 15px; font-weight: 600;
+      width: 100%; padding: 12px; color: var(--fault); cursor: pointer;
+      background: none; border: none;
+    }
+    .sheet-code {
+      font-family: var(--sf); font-size: 28px; font-weight: 700;
+      letter-spacing: 0.12em; text-align: center; color: var(--ink);
+      padding: 16px; border-radius: 16px; background: var(--well);
+    }
+    .sheet-link {
+      font-family: var(--sf); font-size: 16px; font-weight: 600;
+      display: block; width: 100%; padding: 15px; border-radius: 999px;
+      background: var(--accent); color: #fff; text-align: center;
+      text-decoration: none; cursor: pointer;
+    }
 
     .input-clean:focus {
       border-color: var(--accent);
@@ -3811,8 +3827,16 @@
       // =======================================================================
       const [activeProviderId, setActiveProviderId] = useState("");
       const [providerProfiles, setProviderProfiles] = useState([]);
-      const [confirmDeleteProfileId, setConfirmDeleteProfileId] = useState(null);
-      const [addingProfile, setAddingProfile] = useState(false);
+      const [profileSheet, setProfileSheet] = useState(null);
+      const [profileSheetClosing, setProfileSheetClosing] = useState(false);
+      const [profileError, setProfileError] = useState(null);
+      const [confirmRemoveProfile, setConfirmRemoveProfile] = useState(false);
+      const [subSheet, setSubSheet] = useState(null);
+      const [subSheetClosing, setSubSheetClosing] = useState(false);
+      const [subFlow, setSubFlow] = useState(null);
+      const [subPaste, setSubPaste] = useState("");
+      const [subBusy, setSubBusy] = useState(false);
+      const [subError, setSubError] = useState(null);
       const [profileDraft, setProfileDraft] = useState({
         name: "",
         endpoint: "https://api.openai.com/v1",
@@ -4447,9 +4471,99 @@
       async function refreshSubscriptions() {
         const body = await Api.call("/api/subscriptions");
         setSubscriptions(((body && body.subscriptions) || []).map((x) => ({
-          id: x.id, provider: x.label, signedIn: !!x.signed_in
+          id: x.id, provider: x.label, signedIn: !!x.signed_in, active: !!x.active
         })));
       }
+
+      // Provider and subscription bottom sheets. Same design as the stored
+      // secret sheet, and no autofocus: the keyboard rises only on tap.
+      const closeSheet = (setClosing, clear) => {
+        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) { clear(); return; }
+        setClosing(true);
+        setTimeout(() => { clear(); setClosing(false); }, 240);
+      };
+      const openProfileSheet = (prof) => {
+        setProfileSheetClosing(false);
+        setProfileError(null);
+        setConfirmRemoveProfile(false);
+        if (prof) {
+          setProfileSheet({ mode: "edit", id: prof.id });
+          setProfileDraft({ name: prof.id, endpoint: prof.endpoint || "", model: prof.model || "",
+            apiKey: "", reasoning: prof.reasoning || "", contextLimit: prof.contextLimit || 0,
+            outputCap: prof.outputCap || 0, cacheMode: prof.cacheMode || "" });
+        } else {
+          setProfileSheet({ mode: "add", id: "" });
+          setProfileDraft({ name: "", endpoint: "https://api.openai.com/v1", model: "",
+            apiKey: "", reasoning: "medium", contextLimit: 200000, outputCap: 16384, cacheMode: "auto-prefix" });
+        }
+      };
+      const closeProfileSheet = () => closeSheet(setProfileSheetClosing, () => setProfileSheet(null));
+      const saveProfileSheet = async (e) => {
+        e.preventDefault();
+        const id = profileSheet.mode === "edit" ? profileSheet.id
+          : profileDraft.name.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-");
+        if (!id || !profileDraft.model.trim() || !profileDraft.endpoint.trim()) {
+          setProfileError("Name, model, and endpoint are required.");
+          return;
+        }
+        try {
+          await Api.call("/api/providers/" + encodeURIComponent(id), "POST", {
+            endpoint: profileDraft.endpoint, model: profileDraft.model,
+            api_key: profileDraft.apiKey || "", reasoning: profileDraft.reasoning || "",
+            context_limit: Number(profileDraft.contextLimit) || 0,
+            output_cap: Number(profileDraft.outputCap) || 0,
+            cache_mode: profileDraft.cacheMode || ""
+          });
+        } catch (err) {
+          setProfileError("Save failed: " + (err.message || err));
+          return;
+        }
+        closeProfileSheet();
+        await refreshProviders();
+      };
+      const subAction = async (action, value) => {
+        if (!subSheet || subBusy) return;
+        setSubBusy(true);
+        setSubError(null);
+        try {
+          const body = await Api.call("/api/subscriptions/" + encodeURIComponent(subSheet.id), "POST",
+            { action: action, value: value || "" });
+          if (body && body.flow) setSubFlow(body.flow);
+          if (action === "paste") setSubPaste("");
+          await refreshSubscriptions();
+          await refreshProviders();
+        } catch (err) {
+          setSubError(err.message || String(err));
+        } finally {
+          setSubBusy(false);
+        }
+      };
+      const openSubSheet = async (sub) => {
+        setSubSheetClosing(false);
+        setSubError(null);
+        setSubPaste("");
+        setSubFlow(null);
+        setSubSheet(sub);
+        try {
+          const body = await Api.call("/api/subscriptions/" + encodeURIComponent(sub.id), "POST", { action: "status" });
+          if (body && body.flow) setSubFlow(body.flow);
+        } catch (err) { setSubError(err.message || String(err)); }
+      };
+      const closeSubSheet = () => closeSheet(setSubSheetClosing, () => { setSubSheet(null); setSubFlow(null); });
+      useEffect(() => {
+        if (!subSheet || !subFlow) return;
+        if (subFlow.status !== "waiting" && subFlow.status !== "checking") return;
+        const timer = setInterval(async () => {
+          try {
+            const body = await Api.call("/api/subscriptions/" + encodeURIComponent(subSheet.id), "POST", { action: "status" });
+            if (body && body.flow) {
+              setSubFlow(body.flow);
+              if (body.flow.signed_in) { refreshSubscriptions(); refreshProviders(); }
+            }
+          } catch (err) { /* next poll retries */ }
+        }, 2500);
+        return () => clearInterval(timer);
+      }, [subSheet, subFlow && subFlow.status]);
 
       async function refreshRunParams() {
         const body = await Api.call("/api/runparams");
@@ -6913,73 +7027,13 @@ contextLimit: p.context_limit || 0,
                     </div>
                   </div>
                   <div>
-                    <button className="action-link" onClick={() => setAddingProfile(!addingProfile)}>
-                      {addingProfile ? "Cancel" : "+ Add profile"}
+                    <button className="action-link" onClick={() => openProfileSheet(null)}>
+                      + Add profile
                     </button>
                     <div className="t-body">Active: {activeProfile.name}</div>
                   </div>
                 </div>
                 </div>
-
-                {addingProfile && (
-                  <form
-                    className="drawer-form"
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!profileDraft.name.trim()) return;
-                      const id = profileDraft.name.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-");
-                      try {
-                        await Api.call("/api/providers/" + encodeURIComponent(id), "POST", {
-                          endpoint: profileDraft.endpoint,
-                          model: profileDraft.model,
-                          api_key: profileDraft.apiKey || "",
-                          reasoning: profileDraft.reasoning || "",
-                          context_limit: Number(profileDraft.contextLimit) || 0,
-                          output_cap: Number(profileDraft.outputCap) || 0,
-                          cache_mode: profileDraft.cacheMode || ""
-                        });
-                      } catch (err) {
-                        setApiError("Save profile failed: " + (err.message || err));
-                        return;
-                      }
-                      setAddingProfile(false);
-                      await refreshProviders();
-                    }}
-                  >
-                    <input
-                      className="input-clean"
-                      placeholder="Profile ID (e.g. groq-fast)"
-                      value={profileDraft.name}
-                      onChange={(e) => setProfileDraft({ ...profileDraft, name: e.target.value })}
-                      style={{ flex: "1 1 140px" }}
-                      autoFocus
-                    />
-                    <input
-                      className="input-clean"
-                      placeholder="Model name"
-                      value={profileDraft.model}
-                      onChange={(e) => setProfileDraft({ ...profileDraft, model: e.target.value })}
-                      style={{ flex: "1 1 140px" }}
-                    />
-                    <input
-                      className="input-clean"
-                      placeholder="Endpoint URL"
-                      value={profileDraft.endpoint}
-                      onChange={(e) => setProfileDraft({ ...profileDraft, endpoint: e.target.value })}
-                      style={{ flex: "1 1 100%" }}
-                    />
-                    <input
-                      type="password"
-                      className="input-clean"
-                      placeholder="API key (optional — blank keeps stored key)"
-                      value={profileDraft.apiKey || ""}
-                      onChange={(e) => setProfileDraft({ ...profileDraft, apiKey: e.target.value })}
-                      autoComplete="new-password"
-                      style={{ flex: "1 1 100%" }}
-                    />
-                    <button type="submit" className="btn-solid">Save Profile</button>
-                  </form>
-                )}
 
                 {providerProfiles.length > 0 && (
                 <>
@@ -6991,7 +7045,7 @@ contextLimit: p.context_limit || 0,
                   {profilesPager.items.map((prof) => {
                     const isAct = prof.id === activeProviderId;
                     return (
-                      <div key={prof.id} className="card">
+                      <div key={prof.id} className="card" onClick={() => { if (prof.id !== "default") openProfileSheet(prof); }} role="button" tabIndex={0}>
                         <div className="card-top">
                           <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                             <rect x="2" y="3" width="20" height="7" rx="2" />
@@ -7005,55 +7059,15 @@ contextLimit: p.context_limit || 0,
                         <div className="card-desc">{prof.model} · {prof.endpoint}</div>
                         <div className="card-actions">
                           {!isAct ? (
-                            <button
-                              type="button"
-                              className="card-btn primary"
-                              onClick={async () => {
-                                try {
-                                  await Api.call("/api/providers", "POST", { active: prof.id });
-                                  await refreshProviders();
-                                } catch (err) {
-                                  setApiError("Switch provider failed: " + (err.message || err));
-                                }
-                              }}
-                            >
+                            <button type="button" className="card-btn primary"
+                              onClick={(e) => { e.stopPropagation(); pickProvider(prof.id); }}>
                               Set active
                             </button>
                           ) : null}
-                          {confirmDeleteProfileId === prof.id ? (
-                            <React.Fragment>
-                              <button
-                                type="button"
-                                className="card-btn danger"
-                                onClick={async () => {
-                                  if (providerProfiles.length <= 1) return;
-                                  try {
-                                    await Api.call("/api/providers/" + encodeURIComponent(prof.id), "DELETE");
-                                  } catch (err) {
-                                    setApiError("Remove profile failed: " + (err.message || err));
-                                    return;
-                                  }
-                                  setConfirmDeleteProfileId(null);
-                                  await refreshProviders();
-                                }}
-                              >
-                                Confirm
-                              </button>
-                              <button
-                                type="button"
-                                className="card-btn"
-                                onClick={() => setConfirmDeleteProfileId(null)}
-                              >
-                                Cancel
-                              </button>
-                            </React.Fragment>
-                          ) : prof.id !== "default" ? (
-                            <button
-                              type="button"
-                              className="card-btn danger"
-                              onClick={() => setConfirmDeleteProfileId(prof.id)}
-                            >
-                              Remove
+                          {prof.id !== "default" ? (
+                            <button type="button" className="card-btn"
+                              onClick={(e) => { e.stopPropagation(); openProfileSheet(prof); }}>
+                              Edit
                             </button>
                           ) : null}
                         </div>
@@ -7074,20 +7088,22 @@ contextLimit: p.context_limit || 0,
 
                 <div className="card-list">
                   {subscriptionsPager.items.map((sub) => (
-                    <div key={sub.id} className="card">
+                    <div key={sub.id} className="card" onClick={() => openSubSheet(sub)} role="button" tabIndex={0}>
                       <div className="card-top">
                         <svg className="card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
                         </svg>
                         <span className="card-title">{sub.provider}</span>
-                        {sub.signedIn ? (
+                        {sub.active ? (
+                          <span className="card-pill hot">ACTIVE</span>
+                        ) : sub.signedIn ? (
                           <span className="card-pill hot">SIGNED IN</span>
                         ) : (
                           <span className="card-pill">OFF</span>
                         )}
                       </div>
                       <div className="card-desc">
-                        {sub.signedIn ? "Connected. Manage from Telegram." : "Not signed in. Connect from Telegram."}
+                        {sub.active ? "Active provider. Tap to manage." : sub.signedIn ? "Connected. Tap to manage." : "Not signed in. Tap to connect."}
                       </div>
                     </div>
                   ))}
@@ -7427,6 +7443,169 @@ contextLimit: p.context_limit || 0,
                   </div>
                 </div>
                   </>
+                )}
+
+                {profileSheet && (
+                  <div className={"pick-backdrop secret-sheet-backdrop" + (profileSheetClosing ? " is-closing" : "")} onClick={closeProfileSheet} role="presentation">
+                    <form className={"pick secret-edit" + (profileSheetClosing ? " is-closing" : "")}
+                      role="dialog" aria-modal="true"
+                      aria-label={profileSheet.mode === "edit" ? "Edit provider profile" : "Add provider profile"}
+                      onClick={(e) => e.stopPropagation()} onSubmit={saveProfileSheet} autoComplete="off">
+                      <div className="sheet-handle" />
+                      <div className="sheet-icon">
+                        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="3" width="20" height="7" rx="2" /><rect x="2" y="14" width="20" height="7" rx="2" /><line x1="6" y1="6.5" x2="6.01" y2="6.5" /><line x1="6" y1="17.5" x2="6.01" y2="17.5" /></svg>
+                      </div>
+                      <div className="sheet-title">{profileSheet.mode === "edit" ? "Edit profile" : "Add profile"}</div>
+                      <div className="sheet-subtitle">{profileSheet.mode === "edit" ? profileSheet.id + " · key never shown" : "Endpoint, model, and key"}</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 24 }}>
+                        {profileSheet.mode === "add" && (
+                          <label className="secret-edit-field">
+                            <span className="secret-edit-label">Name</span>
+                            <input type="text" className="input-clean" placeholder="groq-fast"
+                              value={profileDraft.name} autoComplete="off" spellCheck="false"
+                              onChange={(e) => setProfileDraft({ ...profileDraft, name: e.target.value })} />
+                          </label>
+                        )}
+                        <label className="secret-edit-field">
+                          <span className="secret-edit-label">Model</span>
+                          <input type="text" className="input-clean" placeholder="Model name"
+                            value={profileDraft.model} autoComplete="off" spellCheck="false"
+                            onChange={(e) => setProfileDraft({ ...profileDraft, model: e.target.value })} />
+                        </label>
+                        <label className="secret-edit-field">
+                          <span className="secret-edit-label">Endpoint</span>
+                          <input type="url" className="input-clean" placeholder="https://api.openai.com/v1"
+                            value={profileDraft.endpoint} autoComplete="off" spellCheck="false"
+                            onChange={(e) => setProfileDraft({ ...profileDraft, endpoint: e.target.value })} />
+                        </label>
+                        <label className="secret-edit-field">
+                          <span className="secret-edit-label">API key</span>
+                          <input type="password" className="input-clean"
+                            placeholder={profileSheet.mode === "edit" ? "Leave blank to keep current" : "API key"}
+                            value={profileDraft.apiKey || ""} autoComplete="new-password" data-lpignore="true"
+                            onChange={(e) => setProfileDraft({ ...profileDraft, apiKey: e.target.value })} />
+                        </label>
+                        {profileSheet.mode === "edit" && (
+                          <div className="secret-edit-hint">Moving to a new endpoint host requires re-entering the key.</div>
+                        )}
+                        {profileError && (
+                          <div className="secret-edit-hint" style={{ color: "var(--fault)", fontWeight: 600 }}>{profileError}</div>
+                        )}
+                        <div>
+                          <button type="submit" className="sheet-save">Save</button>
+                          {profileSheet.mode === "edit" && profileSheet.id !== activeProviderId && (
+                            <button type="button" className="sheet-cancel"
+                              onClick={async () => { await pickProvider(profileSheet.id); closeProfileSheet(); }}>
+                              Set active
+                            </button>
+                          )}
+                          {profileSheet.mode === "edit" && profileSheet.id !== "default" && (
+                            confirmRemoveProfile ? (
+                              <button type="button" className="sheet-danger"
+                                onClick={async () => {
+                                  try {
+                                    await Api.call("/api/providers/" + encodeURIComponent(profileSheet.id), "DELETE");
+                                  } catch (err) { setProfileError("Remove failed: " + (err.message || err)); return; }
+                                  closeProfileSheet();
+                                  await refreshProviders();
+                                }}>
+                                Confirm remove
+                              </button>
+                            ) : (
+                              <button type="button" className="sheet-danger" onClick={() => setConfirmRemoveProfile(true)}>
+                                Remove profile
+                              </button>
+                            )
+                          )}
+                          <button type="button" className="sheet-cancel" onClick={closeProfileSheet}>Cancel</button>
+                        </div>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {subSheet && (
+                  <div className={"pick-backdrop secret-sheet-backdrop" + (subSheetClosing ? " is-closing" : "")} onClick={closeSubSheet} role="presentation">
+                    <div className={"pick secret-edit" + (subSheetClosing ? " is-closing" : "")}
+                      role="dialog" aria-modal="true" aria-label={subSheet.provider + " subscription"}
+                      onClick={(e) => e.stopPropagation()}>
+                      <div className="sheet-handle" />
+                      <div className="sheet-icon">
+                        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" /></svg>
+                      </div>
+                      <div className="sheet-title">{subSheet.provider}</div>
+                      <div className="sheet-subtitle">
+                        {!subFlow ? "Checking sign-in state"
+                          : subFlow.active ? "Signed in · active provider"
+                          : subFlow.signed_in ? "Signed in"
+                          : subFlow.status === "waiting" || subFlow.status === "checking" ? "Waiting for approval"
+                          : "Not signed in"}
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 24 }}>
+                        {subFlow && subFlow.user_code && (
+                          <div className="sheet-code">{subFlow.user_code}</div>
+                        )}
+                        {subFlow && subFlow.verification_url && (
+                          <a className="sheet-link" href={subFlow.verification_url} target="_blank" rel="noreferrer">
+                            Open sign-in page
+                          </a>
+                        )}
+                        {subFlow && subFlow.message && (
+                          <div className="secret-edit-hint">{subFlow.message}</div>
+                        )}
+                        {subFlow && subFlow.needs_paste && !subFlow.signed_in && (
+                          <label className="secret-edit-field">
+                            <span className="secret-edit-label">{subSheet.id === "opencode" ? "API key" : "Paste code"}</span>
+                            <input type={subSheet.id === "opencode" ? "password" : "text"} className="input-clean"
+                              placeholder={subSheet.id === "opencode" ? "OpenCode Zen API key" : "Code from the browser"}
+                              value={subPaste} autoComplete="off" spellCheck="false"
+                              onChange={(e) => setSubPaste(e.target.value)} />
+                          </label>
+                        )}
+                        {subError && (
+                          <div className="secret-edit-hint" style={{ color: "var(--fault)", fontWeight: 600 }}>{subError}</div>
+                        )}
+                        <div>
+                          {subFlow && subFlow.needs_paste && !subFlow.signed_in && subPaste.trim() ? (
+                            <button type="button" className="sheet-save" disabled={subBusy}
+                              onClick={() => subAction("paste", subPaste.trim())}>
+                              {subBusy ? "Working" : "Connect"}
+                            </button>
+                          ) : subFlow && !subFlow.signed_in && subFlow.status !== "waiting" && subFlow.status !== "checking" && subSheet.id !== "opencode" ? (
+                            <button type="button" className="sheet-save" disabled={subBusy}
+                              onClick={() => subAction("signin")}>
+                              {subBusy ? "Starting" : "Sign in"}
+                            </button>
+                          ) : null}
+                          {subFlow && (subFlow.status === "waiting" || subFlow.status === "checking") && (
+                            <button type="button" className="sheet-cancel" disabled={subBusy}
+                              onClick={() => subAction("cancel")}>
+                              Cancel sign-in
+                            </button>
+                          )}
+                          {subFlow && subFlow.signed_in && !subFlow.active && (
+                            <button type="button" className="sheet-save" disabled={subBusy}
+                              onClick={() => subAction("activate")}>
+                              Set active
+                            </button>
+                          )}
+                          {subSheet.id === "opencode" && subFlow && !subFlow.signed_in && !subFlow.active && (
+                            <button type="button" className="sheet-cancel" disabled={subBusy}
+                              onClick={() => subAction("activate")}>
+                              Use free tier
+                            </button>
+                          )}
+                          {subFlow && subFlow.signed_in && (
+                            <button type="button" className="sheet-danger" disabled={subBusy}
+                              onClick={() => subAction("signout")}>
+                              Sign out
+                            </button>
+                          )}
+                          <button type="button" className="sheet-cancel" onClick={closeSubSheet}>Close</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {editingSecret && (

@@ -1,12 +1,10 @@
 package telegram
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"ceraa/internal/config"
-	"ceraa/internal/telegram/keyboard"
 	"ceraa/internal/telegram/menus"
 )
 
@@ -27,19 +25,6 @@ func TestVariantIsGoneFromTheHub(t *testing.T) {
 	}
 	if hasCallback(callbacks, "💭") {
 		t.Error("a variant shortcut is still in the root menu")
-	}
-}
-
-// The keyboard callback is a separate surface from the menus, so it needs its own
-// assertion.
-func TestVariantIsGoneFromTheReplyKeyboard(t *testing.T) {
-	raw, _ := json.Marshal(keyboard.Main())
-	if strings.Contains(string(raw), "Variant") {
-		t.Errorf("the reply keyboard still mentions the variant: %s", raw)
-	}
-	// Reasoning took the slot, so the keyboard is not left with a hole.
-	if !strings.Contains(string(raw), "Reasoning") {
-		t.Errorf("the reply keyboard lost its other shortcut: %s", raw)
 	}
 }
 

@@ -45,7 +45,7 @@ func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = oldBase }()
 
-	if err := clearChatMenuButton("t", "App (starting)"); err != nil {
+	if err := clearChatMenuButton("t", miniAppMenuButtonStartingText); err != nil {
 		t.Fatalf("clear: %s", err)
 	}
 	if len(bodies) != 2 {
@@ -56,6 +56,11 @@ func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
 	}
 	if !strings.Contains(bodies[1], `"chat_id":4242`) {
 		t.Errorf("owner clear not scoped to owner chat: %s", bodies[1])
+	}
+	for _, body := range bodies {
+		if !strings.Contains(body, "Ceraa") {
+			t.Errorf("menu button body does not carry the Ceraa name: %s", body)
+		}
 	}
 	var sent struct {
 		MenuButton struct {
@@ -83,11 +88,13 @@ func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
 	}
 }
 
-// The published App button label is plain text. A globe beside Telegram's own
-// controls reads as decoration, and every path that moves the button has to say
-// the same thing or it reintroduces it.
-func TestTheAppButtonLabelHasNoEmoji(t *testing.T) {
-	for _, label := range []string{"App", "App (starting)"} {
+// The menu button is named Ceraa in every state, plain text with no emoji.
+func TestTheMenuButtonIsNamedCeraa(t *testing.T) {
+	if miniAppMenuButtonText != "Ceraa" || miniAppMenuButtonStartingText != "Ceraa (starting)" {
+		t.Fatalf("menu button labels = %q / %q, want Ceraa / Ceraa (starting)",
+			miniAppMenuButtonText, miniAppMenuButtonStartingText)
+	}
+	for _, label := range []string{miniAppMenuButtonText, miniAppMenuButtonStartingText} {
 		if strings.ContainsFunc(label, isEmoji) {
 			t.Errorf("button label %q carries an emoji", label)
 		}
@@ -110,7 +117,7 @@ func isEmoji(r rune) bool {
 }
 
 // A failed boot handshake must not be the last word on the button. The boot
-// path clears the button to a provisional "App (starting)" before the tunnel
+// path clears the button to a provisional starting label before the tunnel
 // handshake; when the handshake fails, the button is re-pointed to a plain
 // default-type button rather than left advertising a surface that will never
 // arrive, and it is never pointed at an address nothing is serving yet.
@@ -219,6 +226,9 @@ func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 	}
 	if sent.MenuButton.Type != "web_app" {
 		t.Errorf("menu_button type = %q, want web_app", sent.MenuButton.Type)
+	}
+	if sent.MenuButton.Text != "Ceraa" {
+		t.Errorf("published button text = %q, want Ceraa", sent.MenuButton.Text)
 	}
 	if sent.MenuButton.WebApp.URL != origin {
 		t.Errorf("button url = %q, want the recovered origin %q", sent.MenuButton.WebApp.URL, origin)

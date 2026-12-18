@@ -1113,3 +1113,50 @@ func TestSystemMetricsCards(t *testing.T) {
 		}
 	}
 }
+
+// Provider and subscription configuration lives in bottom sheets with the
+// stored-secret design, and neither sheet autofocuses: the keyboard rises
+// only when the user taps a field.
+func TestProviderAndSubscriptionSheets(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		"openProfileSheet(null)",
+		"openProfileSheet(prof)",
+		"openSubSheet(sub)",
+		`aria-label={profileSheet.mode === "edit" ? "Edit provider profile" : "Add provider profile"}`,
+		"Moving to a new endpoint host requires re-entering the key.",
+		"Confirm remove",
+		"/api/subscriptions/",
+		"Open sign-in page",
+		"sheet-code",
+		"Sign out",
+		"Use free tier",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("config sheets lost %q", want)
+		}
+	}
+	for _, gone := range []string{"addingProfile", "Manage from Telegram", "Connect from Telegram"} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("old provider surface %q is back", gone)
+		}
+	}
+	// No autofocus inside either sheet block.
+	for _, marker := range []string{"{profileSheet && (", "{subSheet && ("} {
+		i := strings.Index(markup, marker)
+		if i < 0 {
+			t.Fatalf("sheet block %q missing", marker)
+		}
+		end := i + 9000
+		if end > len(markup) {
+			end = len(markup)
+		}
+		if strings.Contains(markup[i:end], "autoFocus") {
+			t.Errorf("sheet %q autofocuses and pops the keyboard on open", marker)
+		}
+	}
+}

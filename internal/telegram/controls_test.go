@@ -8,37 +8,15 @@ import (
 	"testing"
 
 	"ceraa/internal/config"
-	"ceraa/internal/telegram/keyboard"
 	"ceraa/internal/telegram/menus"
 )
 
-func TestPersistentKeyboardUsesMenuButton(t *testing.T) {
-	markup := keyboard.Main()
-	keyboardRows, ok := markup["keyboard"].([][]map[string]string)
-	if !ok {
-		t.Fatal("expected reply keyboard")
+func TestNoPersistentReplyKeyboard(t *testing.T) {
+	if mainKeyboardFor(1) != nil {
+		t.Fatal("private chat still carries the retired reply keyboard")
 	}
-	if len(keyboardRows) != 2 || len(keyboardRows[0]) != 2 || len(keyboardRows[1]) != 2 {
-		t.Fatalf("expected 2x2 reply keyboard, got %#v", keyboardRows)
-	}
-	foundHub := false
-	foundMode := false
-	for _, row := range keyboardRows {
-		for _, button := range row {
-			if button["text"] == "Hub" {
-				foundHub = true
-			}
-			if button["text"] == "Mode" {
-				foundMode = true
-			}
-			if button["text"] == "🤖 Agent" || button["text"] == "📋 Menu" ||
-				button["text"] == "📋 Hub" || button["text"] == "🤖 Mode" {
-				t.Fatal("old keyboard labels should be replaced")
-			}
-		}
-	}
-	if !foundHub || !foundMode {
-		t.Fatal("hub and mode buttons not found")
+	if mainKeyboardFor(-100) != nil {
+		t.Fatal("group chat carries a reply keyboard")
 	}
 }
 

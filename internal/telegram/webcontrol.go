@@ -55,13 +55,14 @@ import (
 // webControl assigns the dashboard's backend into the Mini App server config.
 // One line per concern, each naming the function that owns it, so a missing
 // wire is visible here rather than as a 503 discovered from the page.
-func webControl(cfg *miniapp.Config, tunnelAddr func() string) {
+func webControl(cfg *miniapp.Config, token string, tunnelAddr func() string) {
 	cfg.Meta = webMeta
 	cfg.Providers = webProviders
 	cfg.SetActiveProvider = webSetActiveProvider
 	cfg.SaveProvider = webSaveProvider
 	cfg.DeleteProvider = webDeleteProvider
 	cfg.Subscriptions = webSubscriptions
+	cfg.SubscriptionAction = webSubscriptionAction(token)
 	cfg.Catalog = webCatalog
 	cfg.Mcps = webMcps
 	cfg.RefreshCatalog = webRefreshCatalog

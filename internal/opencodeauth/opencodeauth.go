@@ -519,3 +519,7 @@ const PublicAPIKey = "public"
 // first 45s, and OnRetry surfaces each wait so a caller can see it is not a
 // hang.
 const OpenCodeFreeRetries = 6
+
+// SignOut removes the stored OpenCode Zen key. The keyless free tier
+// remains reachable without it.
+func SignOut() error { return secret.Delete(secretName) }

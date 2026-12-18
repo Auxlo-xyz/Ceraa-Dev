@@ -66,6 +66,21 @@ type SubscriptionEntry struct {
 	Active   bool   `json:"active"`
 }
 
+// SubscriptionFlow is one subscription sign-in attempt as the sheet renders
+// it: state, the code and link for device flows, and whether a paste-back
+// value is needed. Credentials never ride along.
+type SubscriptionFlow struct {
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	SignedIn        bool   `json:"signed_in"`
+	Active          bool   `json:"active"`
+	Status          string `json:"status"`
+	UserCode        string `json:"user_code,omitempty"`
+	VerificationURL string `json:"verification_url,omitempty"`
+	NeedsPaste      bool   `json:"needs_paste,omitempty"`
+	Message         string `json:"message,omitempty"`
+}
+
 // SecretEntry names one stored user secret with its length, never its value.
 type SecretEntry struct {
 	Name   string `json:"name"`
@@ -1110,4 +1125,33 @@ func (s *Server) handleSetGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"chat_id": body.ChatID, "updated": true})
+}
+
+// handleSubscriptionAction drives one subscription sign-in from the sheet:
+// signin, status, paste, signout, activate, cancel. The wiring owns the
+// flows; here a nil function answers 503 like the other injected concerns.
+func (s *Server) handleSubscriptionAction(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.SubscriptionAction == nil {
+		http.Error(w, "subscriptions cannot be changed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Action string `json:"action"`
+		Value  string `json:"value"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
+		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		return
+	}
+	if id == "" || strings.TrimSpace(body.Action) == "" {
+		http.Error(w, "a subscription and an action are required", http.StatusBadRequest)
+		return
+	}
+	flow, err := s.cfg.SubscriptionAction(id, strings.TrimSpace(body.Action), body.Value)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"flow": flow})
 }
