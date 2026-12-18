@@ -225,7 +225,10 @@ func TestGroupJoinEnableKickRejoin(t *testing.T) {
 	}
 	sessionID := cfg.Sessions["0"]
 
-	// Kick keeps approval and history; re-add re-enables on the same session.
+	// Kick suspends approval and archives the binding. Membership may
+	// change while the bot is away, so re-add revives neither approval
+	// nor the old session: members get silence until the owner
+	// re-enables, and re-enabling starts a fresh session.
 	kick := decodeUpdate(t, fmt.Sprintf(`{"update_id":2,"my_chat_member":{
 		"chat":{"id":%d,"type":"supergroup","title":"Builders"},
 		"from":{"id":99},
@@ -233,13 +236,67 @@ func TestGroupJoinEnableKickRejoin(t *testing.T) {
 		"new_chat_member":{"status":"kicked","user":{"id":%d,"is_bot":true}}}}`,
 		testGroupID, testBotID, testBotID))
 	handleMyChatMember("tok", testOwnerID, kick)
-	if defaultState.group(testGroupID).enabled() {
-		t.Fatal("kicked group still enabled")
+	cfg = defaultState.group(testGroupID)
+	if cfg.enabled() || cfg.Approved || !cfg.Suspended {
+		t.Fatalf("kick did not suspend approval: %+v", cfg)
+	}
+	if cfg.Sessions["0"] != "" || cfg.ArchivedSessions["0"] != sessionID {
+		t.Fatalf("kick did not archive binding: %+v", cfg)
 	}
 	handleMyChatMember("tok", testOwnerID, join)
 	cfg = defaultState.group(testGroupID)
-	if !cfg.enabled() || cfg.Sessions["0"] != sessionID {
-		t.Fatalf("rejoin lost state: %+v", cfg)
+	if cfg.enabled() || cfg.Approved || !cfg.Suspended || !cfg.Present {
+		t.Fatalf("re-add revived approval: %+v", cfg)
+	}
+	if cfg.Sessions["0"] != "" {
+		t.Fatalf("re-add rebound old session: %+v", cfg)
+	}
+	if !strings.Contains(cap.text(), "Membership may have changed") {
+		t.Fatalf("re-add welcome missing: %q", cap.text())
+	}
+	// A member prompt before re-enable runs nothing and hears nothing.
+	before := cap.text()
+	handleGroupMessage("tok", testOwnerID, update{UpdateID: 3, Message: groupMsg(99, "@CeraaBot hi", mentionEntity(0))})
+	if cap.text() != before {
+		t.Fatalf("member prompt answered before re-enable: %q", cap.text()[len(before):])
+	}
+	// Owner re-enable opens a fresh session; the old one stays archived.
+	q.From.ID = testOwnerID
+	handleGroupCallback("tok", testOwnerID, q)
+	cfg = defaultState.group(testGroupID)
+	if !cfg.enabled() || cfg.Suspended || cfg.Sessions["0"] == "" || cfg.Sessions["0"] == sessionID {
+		t.Fatalf("re-enable did not start fresh: %+v", cfg)
+	}
+	if cfg.ArchivedSessions["0"] != sessionID {
+		t.Fatalf("archived session lost on re-enable: %+v", cfg)
+	}
+}
+
+// A group approved and kicked before suspension existed (approved, not
+// present, old binding intact) is suspended on rejoin, not revived.
+func TestGroupRejoinSuspendsLegacyApproval(t *testing.T) {
+	groupTestState(t)
+	cap := beginCapture(t)
+	_ = defaultState.mutateGroup(testGroupID, "Builders", func(g *groupConfig) {
+		g.Approved, g.Present, g.AnswerAll = true, false, true
+		g.Sessions["0"] = "tg-legacy-session"
+	})
+	join := decodeUpdate(t, fmt.Sprintf(`{"update_id":1,"my_chat_member":{
+		"chat":{"id":%d,"type":"supergroup","title":"Builders"},
+		"from":{"id":99},
+		"old_chat_member":{"status":"left","user":{"id":%d,"is_bot":true}},
+		"new_chat_member":{"status":"member","user":{"id":%d,"is_bot":true}}}}`,
+		testGroupID, testBotID, testBotID))
+	handleMyChatMember("tok", testOwnerID, join)
+	cfg := defaultState.group(testGroupID)
+	if cfg.enabled() || cfg.Approved || !cfg.Suspended || cfg.AnswerAll {
+		t.Fatalf("legacy approval revived: %+v", cfg)
+	}
+	if cfg.Sessions["0"] != "" || cfg.ArchivedSessions["0"] != "tg-legacy-session" {
+		t.Fatalf("legacy binding not archived: %+v", cfg)
+	}
+	if !strings.Contains(cap.text(), "Membership may have changed") {
+		t.Fatalf("re-add welcome missing: %q", cap.text())
 	}
 }
 
