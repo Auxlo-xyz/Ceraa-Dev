@@ -314,6 +314,11 @@ type Server struct {
 	authMu     sync.Mutex
 	authWindow time.Time
 	authCount  int
+	// appAuthWindow/appAuthCount are the tighter refusal budget for the
+	// Android app credential endpoints, where a guess is a pairing-code
+	// attempt rather than a page probe.
+	appAuthWindow time.Time
+	appAuthCount  int
 	// app is the transcript behind the Ceraa Android app surface.
 	app *appTranscript
 	// system samples host CPU, memory, network and battery for the
@@ -641,6 +646,33 @@ func (s *Server) recordFailure() {
 		s.authCount = 0
 	}
 	s.authCount++
+}
+
+const (
+	appAuthFailureLimit  = 10
+	appAuthFailureWindow = time.Minute
+)
+
+// recordAppAuthFailure spends one unit of the app-auth refusal budget.
+func (s *Server) recordAppAuthFailure() {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	now := time.Now()
+	if s.appAuthWindow.IsZero() || now.Sub(s.appAuthWindow) >= appAuthFailureWindow {
+		s.appAuthWindow = now
+		s.appAuthCount = 0
+	}
+	s.appAuthCount++
+}
+
+// tooManyAppAuthFailures reports whether the app-auth budget is spent.
+func (s *Server) tooManyAppAuthFailures() bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.appAuthWindow.IsZero() || time.Since(s.appAuthWindow) >= appAuthFailureWindow {
+		return false
+	}
+	return s.appAuthCount >= appAuthFailureLimit
 }
 
 // tooManyFailures reports whether the budget for this window is spent.

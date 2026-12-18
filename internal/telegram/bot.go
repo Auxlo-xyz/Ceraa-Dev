@@ -438,25 +438,21 @@ var bootTunnelWanted atomic.Bool
 // opening the app and deciding it is broken.
 const miniAppWatchInterval = 2 * time.Minute
 
-// setChatMenuButton points the button beside the input field at url.
-//
-// The origin is stable across restarts, but it is still this process that
-// knows it, and the button is the one surface Telegram lets the bot rewrite.
-// The address goes there and BotFather is never involved, so the button
-// follows the identity even if that identity is ever recreated.
-//
-// Failing is not fatal: the address has already been sent to the chat, and a
-// button that did not move is better than a command that reports no address at
-// all. The reason is logged because a button that silently stopped following is
-// exactly the bug this replaces.
-func setChatMenuButton(token string, text string, url string) error {
-	body, err := json.Marshal(map[string]any{
-		"menu_button": map[string]any{
-			"type":    "web_app",
-			"text":    text,
-			"web_app": map[string]any{"url": url},
-		},
-	})
+// globalMenuButtonCleared records that the bot-wide default menu button has
+// been reset in this process. Older builds published the tunnel URL as the
+// default button for every bot user; clearing it once per process removes
+// that advertisement, and the owner button below is scoped by chat_id.
+var globalMenuButtonCleared atomic.Bool
+
+// postChatMenuButton sends one setChatMenuButton call. A zero chatID omits
+// the field, which Telegram reads as the bot-wide default for every user;
+// that form is only ever used to clear the default, never to publish a URL.
+func postChatMenuButton(token string, chatID int64, button map[string]any) error {
+	payload := map[string]any{"menu_button": button}
+	if chatID != 0 {
+		payload["chat_id"] = chatID
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -481,44 +477,49 @@ func setChatMenuButton(token string, text string, url string) error {
 	return nil
 }
 
-// clearChatMenuButton puts the button back to a plain label with no web app
-// behind it.
-//
-// It exists because the button Telegram is holding outlives the process that
-// set it. The address is stable, but during the startup window nothing is
-// serving it yet, and a tap then fails in a way that reads as Ceraa being
-// down. A label that does nothing is visibly incomplete, which is the honest
-// state. The boot path clears first and sets the address back the moment the
-// tunnel is up, so the button is never wrong for longer than the start.
-func clearChatMenuButton(token string, text string) error {
-	body, err := json.Marshal(map[string]any{
-		"menu_button": map[string]any{
-			"type": "default",
-			"text": text,
-		},
-	})
-	if err != nil {
+func clearGlobalMenuButton(token string) error {
+	if globalMenuButtonCleared.Load() {
+		return nil
+	}
+	if err := postChatMenuButton(token, 0, map[string]any{"type": "default", "text": "App"}); err != nil {
 		return err
 	}
-	resp, err := doTelegramPost(api("setChatMenuButton", token), body)
-	if err != nil {
-		return err
-	}
-	if resp == nil {
-		return fmt.Errorf("setChatMenuButton returned no response")
-	}
-	defer resp.Body.Close()
-	var result struct {
-		Ok          bool   `json:"ok"`
-		Description string `json:"description"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return err
-	}
-	if !result.Ok {
-		return fmt.Errorf("setChatMenuButton: %s", result.Description)
-	}
+	globalMenuButtonCleared.Store(true)
 	return nil
+}
+
+// setChatMenuButton points the owner's button beside the input field at
+// url. The chat_id scope is the security boundary: without it Telegram
+// publishes the tunnel URL to every user who opens the bot.
+func setChatMenuButton(token string, text string, url string) error {
+	owner := ownerID()
+	if owner <= 0 {
+		return fmt.Errorf("setChatMenuButton: owner not resolved, refusing to publish the Mini App URL bot-wide")
+	}
+	if err := clearGlobalMenuButton(token); err != nil {
+		return err
+	}
+	return postChatMenuButton(token, owner, map[string]any{
+		"type":    "web_app",
+		"text":    text,
+		"web_app": map[string]any{"url": url},
+	})
+}
+
+// clearChatMenuButton puts the owner's button back to a plain label with no
+// web app behind it, and clears any bot-wide default an older build left.
+func clearChatMenuButton(token string, text string) error {
+	if err := clearGlobalMenuButton(token); err != nil {
+		return err
+	}
+	owner := ownerID()
+	if owner <= 0 {
+		return nil
+	}
+	return postChatMenuButton(token, owner, map[string]any{
+		"type": "default",
+		"text": text,
+	})
 }
 
 // publishMiniAppAddress tells the chat where the surface is, and moves the menu

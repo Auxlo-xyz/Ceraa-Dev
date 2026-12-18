@@ -183,9 +183,55 @@ func (s *Server) appAuthorized(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.AppToken)) == 1
 }
 
-// handleAppOTPSend accepts any address and sends nothing. The app treats it as
-// "code sent"; the code is never checked, because the token is the credential.
+// appAuthProof reports whether the caller has proved it is the owner: the
+// existing app bearer, a minted Mini App session for the owner, or fresh
+// owner initData. The configured token is only ever handed back to a caller
+// carrying one of those proofs. Knowing the tunnel URL is not proof.
+func (s *Server) appAuthProof(r *http.Request) bool {
+	if s.appAuthorized(r) {
+		return true
+	}
+	parts := strings.SplitN(strings.TrimSpace(r.Header.Get("Authorization")), " ", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	value := strings.TrimSpace(parts[1])
+	switch strings.ToLower(parts[0]) {
+	case "ceraa":
+		user, ok := s.sessionUser(value)
+		return ok && s.cfg.AllowID > 0 && user.ID == s.cfg.AllowID
+	case "tma":
+		user, err := Verify(value, s.cfg.Token, initDataBootstrap, time.Now())
+		return err == nil && s.cfg.AllowID > 0 && user.ID == s.cfg.AllowID
+	}
+	return false
+}
+
+// appAuthGate rate limits credential-guessing against the app auth
+// endpoints. It returns false when the caller should be refused now.
+func (s *Server) appAuthGate(w http.ResponseWriter) bool {
+	if s.tooManyAppAuthFailures() {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return false
+	}
+	return true
+}
+
+func (s *Server) refuseAppAuth(w http.ResponseWriter) {
+	s.recordAppAuthFailure()
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+}
+
+// handleAppOTPSend accepts any address and sends nothing. There is no mail
+// channel behind this surface, so no code is minted here: pairing is the
+// owner entering the configured app token as the code, or presenting owner
+// proof. The generic success keeps the app flow moving without confirming
+// anything about the address.
 func (s *Server) handleAppOTPSend(w http.ResponseWriter, r *http.Request) {
+	if !s.appAuthGate(w) {
+		return
+	}
 	var req struct {
 		Email string `json:"email"`
 		Type  string `json:"type"`
@@ -194,14 +240,30 @@ func (s *Server) handleAppOTPSend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"success": true})
 }
 
-// handleAppOTPVerify exchanges any code for the bearer token. It is the app's
-// login: the token comes from configuration, not from the code.
+// handleAppOTPVerify is the app login. The code must be the configured app
+// token itself, entered by the owner as a pairing code, or the caller must
+// already carry owner proof. Any other code is refused and counted against
+// the rate limit; the token is never handed to an unauthenticated caller.
 func (s *Server) handleAppOTPVerify(w http.ResponseWriter, r *http.Request) {
+	if !s.appAuthGate(w) {
+		return
+	}
 	var req struct {
 		Email string `json:"email"`
 		OTP   string `json:"otp"`
+		Code  string `json:"code"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+	code := strings.TrimSpace(req.OTP)
+	if code == "" {
+		code = strings.TrimSpace(req.Code)
+	}
+	paired := s.cfg.AppToken != "" &&
+		subtle.ConstantTimeCompare([]byte(code), []byte(s.cfg.AppToken)) == 1
+	if !paired && !s.appAuthProof(r) {
+		s.refuseAppAuth(w)
+		return
+	}
 	email := strings.TrimSpace(req.Email)
 	if email == "" {
 		email = "owner@ceraa.local"
@@ -223,9 +285,18 @@ func (s *Server) handleAppUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"id": "ceraa", "email": "owner@ceraa.local", "name": "Ceraa"})
 }
 
-// handleAppToken refreshes the app's credential. There is one token and no
-// rotation, so it answers with the configured one and a long expiry.
+// handleAppToken refreshes the app's credential for a caller that already
+// proved it is the owner. An unauthenticated caller gets a refusal, never
+// the token: this endpoint was the P0-1 leak, handing the configured token
+// to anyone who knew the tunnel URL.
 func (s *Server) handleAppToken(w http.ResponseWriter, r *http.Request) {
+	if !s.appAuthGate(w) {
+		return
+	}
+	if !s.appAuthProof(r) {
+		s.refuseAppAuth(w)
+		return
+	}
 	writeJSON(w, map[string]any{"token": s.cfg.AppToken, "expires_in": 31536000})
 }
 

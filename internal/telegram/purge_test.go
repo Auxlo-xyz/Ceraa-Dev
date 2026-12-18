@@ -75,6 +75,7 @@ func TestAutomaticRepublishSendsNoMessage(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	t.Cleanup(func() { telegramAPIBase = previousBase })
 
+	withMenuOwner(t, 4242, true)
 	republishMiniAppAddress("t", "https://miniapp.testid123.opentunnel.xyz")
 
 	if menuCalls != 1 {
