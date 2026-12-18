@@ -33,6 +33,7 @@ import (
 	"ceraa/internal/auditlog"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
+	"ceraa/internal/namedagents"
 	"ceraa/internal/prompt"
 	"ceraa/internal/providerresolve"
 	"ceraa/internal/secret"
@@ -713,7 +714,23 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		actor = actorForChat(chatID)
 	}
 	compactor.PrivacyScope = telegramPrivacyScope(chatID)
+	// Named agent shape: a run in an agent's dedicated session or its
+	// bound topic carries the role overlay under the core prompt, the
+	// profile's tool allowlist, the daily cap, and any queued
+	// handoffs as a scoped prompt block. Scope is rechecked against
+	// the chat, so a group agent never runs as an owner agent.
+	namedAgent, hasNamedAgent := resolveNamedAgent(sessionID, chatID, actor.threadID)
+	if hasNamedAgent {
+		prepared, err := prepareNamedAgentRun(namedAgent, userText)
+		if err != nil {
+			return err
+		}
+		userText = prepared
+	}
 	registry := telegramRegistryForActor(cfg, user, chatID, actor)
+	if hasNamedAgent {
+		restrictRegistryForAgent(registry, namedAgent)
+	}
 	// Subagents are attached here, where a run knows its provider, its project and
 	// its stores. Without this the task tool is registered and answers every call
 	// with "no factory is attached", which is the same failure the browser tool had:
@@ -735,14 +752,18 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		ProviderCfg:     providerConfig,
 		ResolveModel:    resolveModel,
 		Reasoning:       reasoning,
-		ParentPrompt:    prompt.System,
+		ParentPrompt:    namedAgentPrompt(namedAgent, hasNamedAgent),
 		EvaluationStore: evaluationStore,
 		Store:           store,
 		WallClock:       operation.TaskTimeout,
 		NewRegistry: func(user string) *tool.Registry {
 			// Children inherit the parent's restricted registry too:
 			// delegation must not widen the tool surface.
-			return telegramRegistryForActor(cfg, user, chatID, actor)
+			child := telegramRegistryForActor(cfg, user, chatID, actor)
+			if hasNamedAgent {
+				restrictRegistryForAgent(child, namedAgent)
+			}
+			return child
 		},
 		NeedsAuthorization: needsAuthorizationFor(actor),
 		PrivacyScope:       telegramPrivacyScope(chatID),
@@ -797,6 +818,9 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 			}
 		},
 	})
+	if hasNamedAgent {
+		runConfig.SystemPrompt = namedAgentPrompt(namedAgent, true)
+	}
 	// The warmer is attached here rather than inside agentRunnerConfig: it is
 	// this session's warmer, not a property of the config a test asserts on,
 	// and the recipe recorded below is the thing the keepalive actually replays.
@@ -1175,4 +1199,14 @@ func shortProviderError(err error) string {
 		return "unknown"
 	}
 	return msg
+}
+
+// namedAgentPrompt composes the system prompt for a run: the core
+// prompt alone, or the core with the agent overlay layered under it
+// and the identity guard after it (namedagents.ComposePrompt).
+func namedAgentPrompt(agent namedagents.Agent, hasAgent bool) string {
+	if !hasAgent {
+		return prompt.System
+	}
+	return namedagents.ComposePrompt(prompt.System, agent)
 }

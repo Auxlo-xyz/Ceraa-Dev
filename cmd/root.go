@@ -525,6 +525,7 @@ func registerSubcommands() {
 	attach(auditCmd)
 	attach(approvalsCmd)
 	attach(backupCmd)
+	attach(agentsCmd)
 	attach(undoCmd)
 	attach(quickstartCmd)
 	applySubcommandSuggestions(root)

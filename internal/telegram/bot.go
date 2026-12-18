@@ -2647,6 +2647,11 @@ func handleHarnessCommands(token string, updateID int, chatID int64, txt string)
 		handleSetupCommand(token, chatID, txt)
 		return true
 	}
+	if txt == "/agents" || strings.HasPrefix(txt, "/agents ") {
+		GetDefaultInbox().CheckAndRecord(updateID)
+		handleAgentsCommand(token, chatID, txt)
+		return true
+	}
 	return false
 }
 
@@ -4566,6 +4571,11 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 	if svc, err := onboardingService(); err == nil {
 		svc.OwnerID = cfg.AllowID
 		cfg.Onboarding = svc
+	}
+	seedNamedAgentsIfFresh()
+	if svc, err := namedAgentsService(); err == nil {
+		svc.OwnerID = cfg.AllowID
+		cfg.Agents = svc
 	}
 	srv := miniapp.New(cfg)
 	surface = srv

@@ -9,6 +9,7 @@ func Commands() []CommandSpec {
 	return []CommandSpec{
 		{"start", "Open Ceraa"},
 		{"setup", "Problem-first setup and workflow templates"},
+		{"agents", "Named agents and their handoffs"},
 		{"help", "Show available commands"},
 		{"keyboard", "Force the reply keyboard to reappear"},
 		{"apilog", "Toggle Telegram API call tracing"},
