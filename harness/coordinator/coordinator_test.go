@@ -19,6 +19,7 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
+	"ceraa/internal/sessiontombstone"
 )
 
 // This test used to carry a comment asserting the exact opposite of its body:
@@ -508,10 +509,10 @@ func TestFormatOutputStoresLargeResults(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	output := strings.Repeat("large output\n", 1000)
 	result := runner.formatOutput("run1", "call1", "other", output, true)
-	if !strings.Contains(result, filepath.Join(dir, "run1", "call1.txt")) {
+	if !strings.Contains(result, filepath.Join(dir, sessiontombstone.Key(""), "run1", "call1.txt")) {
 		t.Fatalf("expected saved output path, got %q", result)
 	}
-	stored, err := os.ReadFile(filepath.Join(dir, "run1", "call1.txt"))
+	stored, err := os.ReadFile(filepath.Join(dir, sessiontombstone.Key(""), "run1", "call1.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -800,10 +801,10 @@ func TestARepeatedTrimIsNotResentInFull(t *testing.T) {
 			len(second), len(first))
 	}
 	// The file is still written, so the path it names resolves.
-	if !strings.Contains(second, filepath.Join(dir, "run1", "call2.txt")) {
+	if !strings.Contains(second, filepath.Join(dir, sessiontombstone.Key(""), "run1", "call2.txt")) {
 		t.Errorf("a repeat should still name a readable file, got %q", second)
 	}
-	if _, err := os.ReadFile(filepath.Join(dir, "run1", "call2.txt")); err != nil {
+	if _, err := os.ReadFile(filepath.Join(dir, sessiontombstone.Key(""), "run1", "call2.txt")); err != nil {
 		t.Errorf("the repeat's file was not written: %v", err)
 	}
 }
@@ -1003,10 +1004,10 @@ func TestTheRepeatNoticeStillPointsAtTheFile(t *testing.T) {
 	output := strings.Repeat("body line\n", 3000)
 	runner.formatOutput("run1", "call1", "bash", output, true)
 	repeat := runner.formatOutput("run1", "call2", "bash", output, true)
-	if !strings.Contains(repeat, filepath.Join(dir, "run1", "call2.txt")) {
+	if !strings.Contains(repeat, filepath.Join(dir, sessiontombstone.Key(""), "run1", "call2.txt")) {
 		t.Errorf("the repeat names no file: %q", repeat)
 	}
-	if _, err := os.ReadFile(filepath.Join(dir, "run1", "call2.txt")); err != nil {
+	if _, err := os.ReadFile(filepath.Join(dir, sessiontombstone.Key(""), "run1", "call2.txt")); err != nil {
 		t.Errorf("the repeat's file is missing: %v", err)
 	}
 }
@@ -1222,7 +1223,7 @@ func TestSpoolReadsNeverCollapse(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 4000, ToolOutputDir: dir}}
 	output := strings.Repeat("body\n", 400)
-	spool := filepath.Join(dir, "run1", "call1.txt")
+	spool := filepath.Join(dir, sessiontombstone.Key(""), "run1", "call1.txt")
 	sess := &sessionstore.Session{
 		Operations: []sessionstore.Operation{{ID: "op-read", SpecArgs: map[string]any{"path": spool}}},
 	}

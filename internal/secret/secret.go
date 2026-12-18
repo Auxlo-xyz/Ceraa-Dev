@@ -1,6 +1,20 @@
 // Package secret provides encrypted storage for credentials entered via
 // Telegram, so secrets can be passed to agent child processes without being
 // persisted in plaintext. Uses AES-256-GCM at rest.
+//
+// The key file sits beside the database it protects, inside the same
+// 0700 session root, and there is no rotation. That is a deliberate,
+// documented deferral, not an oversight: the encryption's job today is
+// keeping values out of transcripts, exports, and casual file reads,
+// not surviving a reader who already holds the whole session directory
+// (that reader holds the transcripts too). Moving the key to an OS
+// keyring or a passphrase, and rotating it, are product decisions with
+// a migration story for every existing install; doing either silently
+// here would orphan stores. Names stay plaintext in the database keys
+// for the same compat reason: hashing them breaks lookup, rename, and
+// the socket protocol, and list_secrets already discloses user names
+// to the model by design. What did land: name-bound AAD, purge on
+// delete, and refusal to overwrite a malformed key.
 package secret
 
 import (
@@ -21,6 +35,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/harness/redact"
 	faze "ceraa/internal/fazeffi"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
@@ -36,6 +51,13 @@ type Entry struct {
 	// classifies those by name prefix: the flag settles the new writes, and the
 	// prefixes settle the old ones.
 	Internal bool `json:"internal,omitempty"`
+	// V is the ciphertext format. Absent (0) is the legacy form, sealed
+	// with no additional data; 2 seals the entry name as GCM additional
+	// data, so a ciphertext copied under another name (a swap in the
+	// database, a restored backup row) fails to open instead of silently
+	// becoming that name's value. New writes are always 2; legacy entries
+	// keep opening and upgrade on their next write or rename.
+	V int `json:"v,omitempty"`
 }
 
 // store is the secret store. The entries live in a faze database (durable per
@@ -91,6 +113,7 @@ func Init(keyFile, secretFile string) error {
 			if remote, loaded, rerr := dialRemote(); rerr == nil {
 				mu.Lock()
 				defaultStore = &store{key: key, entries: loaded, remote: remote}
+				armRedactionLocked()
 				mu.Unlock()
 				return nil
 			}
@@ -122,9 +145,41 @@ func Init(keyFile, secretFile string) error {
 		key:     key,
 		entries: loaded,
 	}
+	armRedactionLocked()
 	mu.Unlock()
 
 	return nil
+}
+
+// armRedactionLocked registers every stored value with the scrubber, here
+// in the store itself rather than in each surface: the daemon armed it at
+// startup, but a bare CLI or TUI process opened the same store and never
+// did, so a value it echoed reached logs and transcripts whole. Init is
+// the one door every entrypoint walks through, and set arms each new
+// value as it lands, so the list is never behind the store. User secrets
+// arm through RegisterSecretValue, which also covers short values at
+// word boundaries; internal entries keep the long-only rule, because
+// some of them are metadata (expiry stamps, token types) whose masking
+// would corrupt ordinary text. Environment credentials the process
+// holds outside the store arm here too, for the same reason.
+func armRedactionLocked() {
+	for _, name := range []string{"TELEGRAM_BOT_TOKEN", "EXA_API_KEY", "OPENAI_API_KEY", "GEMINI_CLIENT_SECRET"} {
+		redact.RegisterLiteral(os.Getenv(name))
+	}
+	if defaultStore == nil {
+		return
+	}
+	for name, entry := range defaultStore.entries {
+		value, err := decryptEntry(defaultStore.key, name, entry)
+		if err != nil {
+			continue
+		}
+		if isInternalLocked(name) {
+			redact.RegisterLiteral(value)
+		} else {
+			redact.RegisterSecretValue(value)
+		}
+	}
 }
 
 // initOnce backs Ensure, the lazy path surfaces take when nobody upstream
@@ -207,22 +262,33 @@ func loadOrCreateKey(path string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	// Try loading existing key
-	if data, err := os.ReadFile(path); err == nil {
-		if len(data) >= 32 {
-			// A key that decrypts everything must not be readable by anyone
-			// else. Files written before this check, or copied with a loose
-			// umask, are tightened here instead of staying open forever.
-			if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
-				_ = os.Chmod(path, 0o600)
-			}
-			return data[:32], nil
+	// An existing key file is never overwritten. A truncated or corrupt
+	// key used to fall through to minting a fresh one, which orphaned
+	// every stored secret while looking like a clean start; refuse and
+	// let the operator restore or deliberately remove it instead.
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if len(data) < 32 {
+			return nil, fmt.Errorf("secret store: key file %s is %d bytes, want at least 32; refusing to overwrite it", path, len(data))
 		}
+		// A key that decrypts everything must not be readable by anyone
+		// else. Files written before this check, or copied with a loose
+		// umask, are tightened here instead of staying open forever.
+		if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
+			_ = os.Chmod(path, 0o600)
+		}
+		return data[:32], nil
+	case !os.IsNotExist(err):
+		return nil, fmt.Errorf("secret store: read key file %s: %w", path, err)
 	}
 
 	// Create directory and generate new key
 	if dir := filepath.Dir(path); dir != "" {
-		os.MkdirAll(dir, 0o700)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create key directory: %w", err)
+		}
+		_ = os.Chmod(dir, 0o700)
 	}
 
 	key := make([]byte, 32)
@@ -230,8 +296,21 @@ func loadOrCreateKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("generate key: %w", err)
 	}
 
-	// Store key file with restrictive permissions
-	if err := os.WriteFile(path, key, 0o600); err != nil {
+	// O_EXCL: two processes racing a first boot must not each mint a key
+	// and have the loser overwrite the winner's, orphaning whatever the
+	// winner already sealed. The loser re-reads the winner's key.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return loadOrCreateKey(path)
+		}
+		return nil, fmt.Errorf("write key: %w", err)
+	}
+	if _, err := f.Write(key); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("write key: %w", err)
+	}
+	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("write key: %w", err)
 	}
 
@@ -273,7 +352,15 @@ func set(name, value string, internal bool) error {
 	// slow encrypt does not sit on the lock a reader is waiting for. The store
 	// can only have been closed underneath us in that window, and if it was,
 	// the entry belongs nowhere.
-	encrypted, nonce, err := encrypt(key, value)
+	// Arm before the value can travel anywhere else: a secret created
+	// after startup (Mini App, CLI put, provider onboarding) must be
+	// scrubbed from the next log line on, not from the next restart.
+	if internal {
+		redact.RegisterLiteral(value)
+	} else {
+		redact.RegisterSecretValue(value)
+	}
+	encrypted, nonce, err := encrypt(key, name, value)
 	if err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
@@ -289,6 +376,7 @@ func set(name, value string, internal bool) error {
 		Nonce:     nonce,
 		CreatedAt: time.Now().Unix(),
 		Internal:  internal,
+		V:         2,
 	}
 	defaultStore.entries[name] = entry
 
@@ -311,7 +399,7 @@ func Get(name string) (string, error) {
 		return "", fmt.Errorf("secret %q not found", name)
 	}
 
-	value, err := decrypt(defaultStore.key, entry.Encrypted, entry.Nonce)
+	value, err := decryptEntry(defaultStore.key, name, entry)
 	if err != nil {
 		return "", fmt.Errorf("decrypt: %w", err)
 	}
@@ -384,34 +472,24 @@ func isInternalLocked(name string) bool {
 }
 
 // UserSecret is the metadata a surface may show about a person's secret:
-// its name, when it was added, and how long the value is. The value itself
-// never leaves this package through a listing; the length is computed here,
-// where decrypting is already the store's job, so callers never hold the
-// plaintext just to count it. Length is -1 when the value cannot be read.
+// its name, and nothing else. Length and creation date used to ride along
+// for telling a truncated paste from a whole one, but the listing's main
+// reader is the model, and a value's length plus its age is exactly the
+// fingerprint an attacker wants and the model never needs. The owner
+// surfaces that show a length (the Mini App) compute it server-side from
+// Get, behind owner authentication.
 type UserSecret struct {
-	Name      string
-	CreatedAt int64
-	Length    int
+	Name string
 }
 
-// Describe renders one listing line: name, value length, and the date the
-// secret was added as dd-mm-yy. An entry with no recorded creation time
-// shows no date rather than a fabricated one.
+// Describe renders one listing line: the name alone.
 func (m UserSecret) Describe() string {
-	length := "unknown length"
-	if m.Length >= 0 {
-		length = fmt.Sprintf("%d chars", m.Length)
-	}
-	if m.CreatedAt > 0 {
-		added := time.Unix(m.CreatedAt, 0).Format("02-01-06")
-		return fmt.Sprintf("- %s (%s, added %s)", m.Name, length, added)
-	}
-	return fmt.Sprintf("- %s (%s)", m.Name, length)
+	return "- " + m.Name
 }
 
-// ListUserMeta returns metadata for the secrets a person set, sorted by
-// name. Ceraa's own credentials are excluded rather than shown, since a menu
-// that lists them invites picking one.
+// ListUserMeta returns the secrets a person set, sorted by name. Ceraa's
+// own credentials are excluded rather than shown, since a menu that lists
+// them invites picking one.
 func ListUserMeta() []UserSecret {
 	mu.RLock()
 	defer mu.RUnlock()
@@ -419,15 +497,11 @@ func ListUserMeta() []UserSecret {
 		return nil
 	}
 	out := make([]UserSecret, 0, len(defaultStore.entries))
-	for name, entry := range defaultStore.entries {
+	for name := range defaultStore.entries {
 		if isInternalLocked(name) {
 			continue
 		}
-		meta := UserSecret{Name: name, CreatedAt: entry.CreatedAt, Length: -1}
-		if value, err := decrypt(defaultStore.key, entry.Encrypted, entry.Nonce); err == nil {
-			meta.Length = len([]rune(value))
-		}
-		out = append(out, meta)
+		out = append(out, UserSecret{Name: name})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -769,11 +843,13 @@ func List() []string {
 	return names
 }
 
-// RenameUser moves a user secret to a new name without decrypting it: the
-// encrypted entry is written under the new name first, then the old name is
-// removed, so a failure mid-move leaves the secret reachable under at least
-// one name. Reserved names are refused on both sides, and an existing target
-// is never overwritten.
+// RenameUser moves a user secret to a new name. The value is decrypted
+// and re-sealed under the new name, because the ciphertext binds its
+// name as additional data: moving the bytes as-is would leave an entry
+// that no longer opens. The new name is written first, then the old is
+// purged, so a failure mid-move leaves the secret reachable under at
+// least one name. Reserved names are refused on both sides, and an
+// existing target is never overwritten.
 func RenameUser(oldName, newName string) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -790,26 +866,25 @@ func RenameUser(oldName, newName string) error {
 	if _, exists := defaultStore.entries[newName]; exists {
 		return fmt.Errorf("secret %q already exists", newName)
 	}
-	if err := defaultStore.persist(newName, entry); err != nil {
+	value, err := decryptEntry(defaultStore.key, oldName, entry)
+	if err != nil {
+		return fmt.Errorf("secret store rename: %w", err)
+	}
+	encrypted, nonce, err := encrypt(defaultStore.key, newName, value)
+	if err != nil {
+		return fmt.Errorf("secret store rename: %w", err)
+	}
+	moved := Entry{Encrypted: encrypted, Nonce: nonce, CreatedAt: entry.CreatedAt, Internal: entry.Internal, V: 2}
+	if err := defaultStore.persist(newName, moved); err != nil {
 		return err
 	}
-	var err error
-	if defaultStore.remote != nil {
-		_, err = defaultStore.remote.call("secret-delete", oldName, nil)
-	} else {
-		err = defaultStore.db.Delete(sessiondb.SecKey(oldName))
-	}
-	if err != nil {
+	if err := defaultStore.purgeLocked(oldName); err != nil {
 		// Roll the new name back so the store is not left with two copies.
-		if defaultStore.remote != nil {
-			_, _ = defaultStore.remote.call("secret-delete", newName, nil)
-		} else {
-			_ = defaultStore.db.Delete(sessiondb.SecKey(newName))
-		}
+		_ = defaultStore.purgeLocked(newName)
 		return fmt.Errorf("secret store rename: %w", err)
 	}
 	delete(defaultStore.entries, oldName)
-	defaultStore.entries[newName] = entry
+	defaultStore.entries[newName] = moved
 	return nil
 }
 
@@ -820,18 +895,44 @@ func Delete(name string) error {
 	if defaultStore == nil {
 		return fmt.Errorf("secret store not initialized")
 	}
-	if defaultStore.remote != nil {
-		if _, err := defaultStore.remote.call("secret-delete", name, nil); err != nil {
-			return fmt.Errorf("secret store delete: %w", err)
-		}
-		delete(defaultStore.entries, name)
-		return nil
-	}
-	if err := defaultStore.db.Delete(sessiondb.SecKey(name)); err != nil {
+	if err := defaultStore.purgeLocked(name); err != nil {
 		return fmt.Errorf("secret store delete: %w", err)
 	}
 	delete(defaultStore.entries, name)
 	return nil
+}
+
+// purgeLocked removes one entry and overwrites it first. A bare delete
+// in an LSM store is a tombstone: the ciphertext stays readable in the
+// older tables until compaction happens to reach it, so a deleted
+// secret was deleted in name only. Writing a scrub entry (random bytes
+// that open under no name) before the tombstone means the newest
+// version of the row carries nothing, and any later compaction or
+// snapshot carries the scrub, not the secret. Physical erasure of the
+// pre-scrub tables still waits on engine compaction, which the faze
+// FFI does not expose; that limit is documented rather than papered
+// over. Caller holds mu.
+func (s *store) purgeLocked(name string) error {
+	scrub := Entry{V: 2}
+	scrub.Encrypted = make([]byte, 32)
+	scrub.Nonce = make([]byte, 12)
+	if _, err := io.ReadFull(rand.Reader, scrub.Encrypted); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(rand.Reader, scrub.Nonce); err != nil {
+		return err
+	}
+	if err := s.persist(name, scrub); err != nil {
+		return err
+	}
+	if s.remote != nil {
+		_, err := s.remote.call("secret-delete", name, nil)
+		return err
+	}
+	if s.db == nil {
+		return fmt.Errorf("secret store not initialized")
+	}
+	return s.db.Delete(sessiondb.SecKey(name))
 }
 
 // storeKey returns the encryption key for a caller about to encrypt. It takes
@@ -863,42 +964,55 @@ func (s *store) persist(name string, entry Entry) error {
 	return nil
 }
 
-func encrypt(key []byte, plaintext string) (encrypted, nonce []byte, err error) {
+// entryAAD is the additional data a v2 entry seals: its own name, so
+// the ciphertext only opens under the name it was written for.
+func entryAAD(name string) []byte {
+	return []byte("ceraa-secret-v2\x00" + name)
+}
+
+func encrypt(key []byte, name, plaintext string) (encrypted, nonce []byte, err error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, nil, err
 	}
-
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, nil, err
 	}
-
 	nonce = make([]byte, gcm.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, nil, err
 	}
-
-	encrypted = gcm.Seal(nil, nonce, []byte(plaintext), nil)
+	encrypted = gcm.Seal(nil, nonce, []byte(plaintext), entryAAD(name))
 	return encrypted, nonce, nil
 }
 
-func decrypt(key, encrypted, nonce []byte) (string, error) {
+// decryptEntry opens one entry under its name. A v2 entry only opens
+// with its name as additional data; a legacy entry (no V) opens the old
+// way, so stores written before the binding keep working untouched and
+// upgrade entry by entry on rewrite. An unknown future version refuses
+// rather than guessing.
+func decryptEntry(key []byte, name string, entry Entry) (string, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err
 	}
-
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return "", err
 	}
-
-	plaintext, err := gcm.Open(nil, nonce, encrypted, nil)
+	var aad []byte
+	switch entry.V {
+	case 0:
+	case 2:
+		aad = entryAAD(name)
+	default:
+		return "", fmt.Errorf("secret store: unsupported entry version %d", entry.V)
+	}
+	plaintext, err := gcm.Open(nil, entry.Nonce, entry.Encrypted, aad)
 	if err != nil {
 		return "", err
 	}
-
 	return string(plaintext), nil
 }
 
@@ -928,6 +1042,17 @@ func PutEntry(name string, raw []byte) error {
 		return fmt.Errorf("secret store not initialized")
 	}
 	defaultStore.entries[name] = entry
+	// A value arriving over the socket was created after this process
+	// started; arm it here or the daemon scrubs everything except the
+	// newest secret. A scrub entry from a purge does not decrypt and
+	// arms nothing.
+	if value, err := decryptEntry(defaultStore.key, name, entry); err == nil {
+		if isInternalLocked(name) {
+			redact.RegisterLiteral(value)
+		} else {
+			redact.RegisterSecretValue(value)
+		}
+	}
 	return defaultStore.persist(name, entry)
 }
 
@@ -938,7 +1063,7 @@ func DeleteEntry(name string) error {
 	if defaultStore == nil {
 		return fmt.Errorf("secret store not initialized")
 	}
-	if err := defaultStore.db.Delete(sessiondb.SecKey(name)); err != nil {
+	if err := defaultStore.purgeLocked(name); err != nil {
 		return fmt.Errorf("secret store delete: %w", err)
 	}
 	delete(defaultStore.entries, name)

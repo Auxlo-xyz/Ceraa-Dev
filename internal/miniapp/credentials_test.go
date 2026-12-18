@@ -32,6 +32,9 @@ var publishedVectors = map[string]string{
 	// by the Telegram-Mini-Apps project. Publicly documented, and verified dead
 	// against the live API, so it authenticates nothing.
 	"5768337691:AAH5YkoiEuPk8-FZa32hStHTqXiLPtAEhx8": "Telegram Mini Apps documented initData example vector",
+	// Invented for the logger redaction test, labelled fake in the value
+	// itself; it was never issued and authenticates nothing.
+	"123456789:AAFakeTokenValueForTestOnly1234567": "invented fake token for internal/logger redaction test",
 }
 
 // TestNoUndeclaredCredentialShapesAreCommitted walks the source tree for

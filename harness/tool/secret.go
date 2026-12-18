@@ -109,8 +109,8 @@ type ListSecretsTool struct{}
 
 func (t *ListSecretsTool) Name() string { return "list_secrets" }
 func (t *ListSecretsTool) Description() string {
-	return "List the names of the stored secrets you can pass to run_command_with_secret, with " +
-		"the length of each value and the date it was added. With query, returns " +
+	return "List the names of the stored secrets you can pass to run_command_with_secret. " +
+		"With query, returns " +
 		"the five most similar names instead of the full list. Names reserved " +
 		"for Ceraa's own provider credentials are not listed and cannot be used."
 }
@@ -133,9 +133,8 @@ func (t *ListSecretsTool) TranslateResult(op operation.Operation) string { retur
 // Run reads the store directly instead of going through an operation: listing
 // names mutates nothing, and a read has no reason to occupy the operation queue.
 //
-// A length is enough to tell a truncated paste from a whole one and is
-// useless for reconstructing the value; it arrives inside the metadata, so
-// this layer never holds the plaintext just to count it.
+// Names only: a value's length and age are a fingerprint the model
+// never needs, and the owner surfaces show lengths behind owner auth.
 func (t *ListSecretsTool) Run(spec operation.Spec) (string, error) {
 	query, _ := spec.Args["query"].(string)
 	query = strings.TrimSpace(query)

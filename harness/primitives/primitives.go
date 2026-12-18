@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -124,6 +125,12 @@ func loadShellState(key string) *shellState {
 	if json.Unmarshal(data, &st) != nil {
 		return nil
 	}
+	// State persisted before the scrub existed can carry secret values;
+	// they do not get replayed or re-saved from here.
+	scrubShellState(&st)
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(path, 0o600)
+	}
 	return &st
 }
 
@@ -132,20 +139,54 @@ func saveShellState(key string, st *shellState) {
 	if !ok || st == nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	scrubShellState(st)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
+	_ = os.Chmod(dir, 0o700)
 	data, err := json.Marshal(st)
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".shellstate-*.tmp")
+	if err != nil {
+		return
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		tmpFile.Close()
+		os.Remove(tmp)
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmp)
 		return
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 	}
+}
+
+// scrubShellState drops delta lines that carry a secret value: a
+// secret-shaped name, or any line the redactor would mask (a registered
+// value or a credential shape under an innocent name like FOO). Shell
+// state persists across calls and restarts, so a value captured here is
+// a copy outside the secret store with none of its protections; the
+// variable simply does not carry, and a later command that needs it
+// re-derives it or asks for the secret by name.
+func scrubShellState(st *shellState) {
+	if st == nil {
+		return
+	}
+	kept := st.delta[:0]
+	for _, line := range st.delta {
+		if secretShapedEnv(exportName(line)) || redact.SecretsInText(line) != line {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	st.delta = kept
 }
 
 // ForgetShellState drops one session's shell state, in memory and on
@@ -211,8 +252,21 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	wrapped := command
+	// The script travels on stdin, never in argv: `bash -c <script>`
+	// puts the command and every replayed shell-state value in the
+	// process list, readable by any local user through ps or /proc.
+	// The command group reads /dev/null, the stdin it had under -c, so
+	// it cannot consume the script itself; heredocs inside the command
+	// still parse as part of the script.
+	wrapped := "{\n" + command + "\n} </dev/null\n"
 	var baseFile, snapFile *os.File
+	// Snapshots carry the whole environment and the spool carries the
+	// whole output, so both live in a private 0700 directory, not
+	// loose in the shared temp dir.
+	spoolDir, _ := os.MkdirTemp("", "ceraa-shell-*")
+	if spoolDir != "" {
+		_ = os.Chmod(spoolDir, 0o700)
+	}
 	var state *shellState
 	var cwdReset string
 	if stateKey != "" {
@@ -259,13 +313,28 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 			}
 			cwdReset = "[shell state reset: previous cwd outside allowed roots]"
 		}
-		baseFile, _ = os.CreateTemp("", "ceraa-shell-base-*.snap")
-		snapFile, _ = os.CreateTemp("", "ceraa-shell-snap-*.snap")
+		scrubShellState(state)
+		if spoolDir != "" {
+			baseFile, _ = os.CreateTemp(spoolDir, "base-*.snap")
+			snapFile, _ = os.CreateTemp(spoolDir, "snap-*.snap")
+		}
 		if baseFile != nil && snapFile != nil {
 			wrapped = buildShellWrapper(command, workDir, state, baseFile.Name(), snapFile.Name())
 		}
 	}
-	cmd := exec.CommandContext(ctx, "bash", "-c", wrapped)
+	cmd := exec.CommandContext(ctx, "bash", "-s")
+	cmd.Stdin = strings.NewReader(wrapped)
+	// Kill the whole process group on cancel/timeout: bash alone dying
+	// leaves its children holding the output pipe, and Run waits on
+	// the pipe long after the context fired.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(sanitizedEnv(), extraEnv...)
 	if stateKey != "" {
 		// The shell knows which session it belongs to, so commands that
@@ -291,10 +360,18 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 		cmd.Dir = workDir
 	}
 	output := newBoundedOutput(4096, 4096)
-	file, _ := os.CreateTemp("", "ceraa-shell-*.log")
+	var file *os.File
+	if spoolDir != "" {
+		file, _ = os.CreateTemp(spoolDir, "output-*.log")
+	}
+	var spool *redactingWriter
 	var writer io.Writer = output
 	if file != nil {
-		writer = io.MultiWriter(file, output)
+		// The spool is redacted as it is written, line by line, so an
+		// unredacted copy never sits on disk waiting for a caller to
+		// scrub it after the fact.
+		spool = &redactingWriter{w: file}
+		writer = io.MultiWriter(spool, output)
 	}
 	cmd.Stdout = writer
 	cmd.Stderr = writer
@@ -326,12 +403,19 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	outputPath := ""
 	if file != nil {
 		logPath := file.Name()
+		if spool != nil {
+			spool.Flush()
+		}
+		_ = file.Chmod(0o600)
 		_ = file.Close()
 		if output.Truncated() {
 			outputPath = logPath
 		} else {
 			_ = os.Remove(logPath)
+			_ = os.Remove(spoolDir)
 		}
+	} else if spoolDir != "" {
+		_ = os.Remove(spoolDir)
 	}
 	if cwdReset != "" {
 		if strings.TrimSpace(content) == "" {
@@ -377,7 +461,7 @@ func buildShellWrapper(command, workDir string, state *shellState, basePath, sna
 		}
 	}
 	b.WriteString("export -p > \"$__ceraa_base\" 2>/dev/null\n")
-	b.WriteString("{\n" + command + "\n}\n")
+	b.WriteString("{\n" + command + "\n} </dev/null\n")
 	b.WriteString("__ceraa_rc=$?\n")
 	b.WriteString("export -p > \"$__ceraa_snap\" 2>/dev/null\n")
 	b.WriteString("printf '\n__CERAA_STATE__%s\n' \"$__ceraa_rc\"\n")
@@ -440,7 +524,7 @@ func captureShellState(basePath, snapPath, out string, prev *shellState, exclude
 	if prev != nil {
 		for _, l := range prev.delta {
 			if n := exportName(l); n != "" {
-				if _, there := snapSet[n]; there {
+				if _, there := snapSet[n]; there && !secretShapedEnv(n) && redact.SecretsInText(l) == l {
 					nextDelta[n] = l
 				}
 			}
@@ -448,6 +532,11 @@ func captureShellState(basePath, snapPath, out string, prev *shellState, exclude
 	}
 	for n, l := range snapSet {
 		if baseSet[n] == l || excluded[n] || volatileEnvNames[n] || secretShapedEnv(n) {
+			continue
+		}
+		// The name can be innocent while the value is a stored secret
+		// or a credential shape; either way it does not persist.
+		if redact.SecretsInText(l) != l {
 			continue
 		}
 		nextDelta[n] = l
@@ -553,6 +642,59 @@ func statelessOutput(out string) string {
 		return out
 	}
 	return out[:idx]
+}
+
+// redactingWriter scrubs each line through the redactor before it
+// reaches the spool file. A partial line is held until its newline; a
+// line longer than the holdback flushes all but a tail, so a secret
+// split across writes still lands in one scrubbed piece unless it is
+// longer than the holdback itself.
+type redactingWriter struct {
+	w   io.Writer
+	buf []byte
+}
+
+const spoolHoldback = 8192
+
+func (r *redactingWriter) Write(data []byte) (int, error) {
+	r.buf = append(r.buf, data...)
+	for {
+		i := indexByte(r.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := r.buf[:i+1]
+		if _, err := io.WriteString(r.w, redact.SecretsInText(string(line))); err != nil {
+			return len(data), err
+		}
+		r.buf = append(r.buf[:0], r.buf[i+1:]...)
+	}
+	if len(r.buf) > spoolHoldback*2 {
+		cut := len(r.buf) - spoolHoldback
+		if _, err := io.WriteString(r.w, redact.SecretsInText(string(r.buf[:cut]))); err != nil {
+			return len(data), err
+		}
+		r.buf = append(r.buf[:0], r.buf[cut:]...)
+	}
+	return len(data), nil
+}
+
+// Flush writes the held partial line, scrubbed.
+func (r *redactingWriter) Flush() {
+	if len(r.buf) == 0 {
+		return
+	}
+	_, _ = io.WriteString(r.w, redact.SecretsInText(string(r.buf)))
+	r.buf = nil
+}
+
+func indexByte(b []byte, c byte) int {
+	for i := range b {
+		if b[i] == c {
+			return i
+		}
+	}
+	return -1
 }
 
 type boundedOutput struct {

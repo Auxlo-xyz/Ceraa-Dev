@@ -115,11 +115,11 @@ func (d *stubDaemon) serve(conn net.Conn) {
 func TestRemoteStoreRoundTrip(t *testing.T) {
 	t.Setenv("CERAA_HOME", t.TempDir())
 	key := bytes.Repeat([]byte{7}, 32)
-	enc, nonce, err := encrypt(key, "existing-value")
+	enc, nonce, err := encrypt(key, "existing", "existing-value")
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := startStubDaemon(t, map[string]Entry{"existing": {Encrypted: enc, Nonce: nonce}})
+	d := startStubDaemon(t, map[string]Entry{"existing": {Encrypted: enc, Nonce: nonce, V: 2}})
 
 	remote, loaded, err := dialRemote()
 	if err != nil {
@@ -151,7 +151,7 @@ func TestRemoteStoreRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("Set did not reach the daemon")
 	}
-	if v, err := decrypt(key, stored.Encrypted, stored.Nonce); err != nil || v != "new-value" {
+	if v, err := decryptEntry(key, "new-key", stored); err != nil || v != "new-value" {
 		t.Fatalf("daemon holds %q, %v; want new-value", v, err)
 	}
 
@@ -178,11 +178,11 @@ func TestInitFallsBackToTheDaemonSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enc, nonce, err := encrypt(key, "from-daemon")
+	enc, nonce, err := encrypt(key, "remote-key", "from-daemon")
 	if err != nil {
 		t.Fatal(err)
 	}
-	startStubDaemon(t, map[string]Entry{"remote-key": {Encrypted: enc, Nonce: nonce}})
+	startStubDaemon(t, map[string]Entry{"remote-key": {Encrypted: enc, Nonce: nonce, V: 2}})
 
 	// Make the direct open fail the way the daemon's flock makes it fail:
 	// the database path is not a directory. Init cannot tell the causes

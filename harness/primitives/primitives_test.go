@@ -1,6 +1,7 @@
 package primitives
 
 import (
+	"ceraa/harness/redact"
 	"ceraa/internal/agentcap"
 	"context"
 	"os"
@@ -149,5 +150,77 @@ func TestRunShellStateCarriesScopedCapability(t *testing.T) {
 	}
 	if agentcap.Check(token, agentcap.OpImport, "") {
 		t.Fatal("group capability grants a real import")
+	}
+}
+
+func TestShellStateDoesNotPersistSecretValues(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CERAA_SHELLSTATE_DIR", dir)
+	redact.ResetLiterals()
+	t.Cleanup(redact.ResetLiterals)
+	redact.RegisterLiteral("stored-secret-value-123")
+	ctx := context.Background()
+	key := "sess-secret-scrub"
+	if _, err := RunShellState(ctx, "export FOO=stored-secret-value-123; export PLAIN=hello; export SHAPE=sk-abcdefghijklmnopqrstuvwx", dir, 10*time.Second, nil, key); err != nil {
+		t.Fatal(err)
+	}
+	res, err := RunShellState(ctx, `printf 'foo=[%s] plain=[%s] shape=[%s]' "$FOO" "$PLAIN" "$SHAPE"`, dir, 10*time.Second, nil, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content, "foo=[]") || !strings.Contains(res.Content, "plain=[hello]") || !strings.Contains(res.Content, "shape=[]") {
+		t.Fatalf("secret values carried in shell state: %q", res.Content)
+	}
+	// The persisted copy holds no secret either.
+	path, ok := shellStatePath(key)
+	if !ok {
+		t.Fatal("persistence off")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "stored-secret-value-123") || strings.Contains(string(data), "sk-abcdefghijklmnopqrstuvwx") {
+		t.Fatalf("persisted shell state carries a secret: %s", data)
+	}
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("shellstate dir perm = %v, %v; want 700", info.Mode().Perm(), err)
+	}
+}
+
+func TestShellScriptNotInArgvAndSpoolRedactedPrivate(t *testing.T) {
+	redact.ResetLiterals()
+	t.Cleanup(redact.ResetLiterals)
+	redact.RegisterLiteral("spool-secret-value-456")
+	res, err := RunShellContextWithEnv(context.Background(),
+		`tr '\0' ' ' < /proc/$$/cmdline; echo; i=0; while [ $i -lt 300 ]; do echo "spool-secret-value-456 line-$i-0123456789abcdef"; i=$((i+1)); done`,
+		"", 10*time.Second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Content, "spool-secret-value-456 line") && strings.Contains(res.Content, "cmdline") {
+		t.Fatalf("unexpected content %q", res.Content)
+	}
+	// First line is the shell's own cmdline: script text must not be in it.
+	first := strings.SplitN(res.Content, "\n", 2)[0]
+	if strings.Contains(first, "spool-secret") || strings.Contains(first, "while") {
+		t.Fatalf("script visible in argv: %q", first)
+	}
+	if res.OutputPath == "" {
+		t.Fatal("expected spool path for truncated output")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(res.OutputPath)) })
+	data, err := os.ReadFile(res.OutputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "spool-secret-value-456") {
+		t.Fatal("spool file holds the secret unredacted")
+	}
+	if info, err := os.Stat(res.OutputPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("spool perm = %v, %v; want 600", info.Mode().Perm(), err)
+	}
+	if info, err := os.Stat(filepath.Dir(res.OutputPath)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("spool dir perm = %v, %v; want 700", info.Mode().Perm(), err)
 	}
 }

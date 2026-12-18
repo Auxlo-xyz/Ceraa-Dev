@@ -249,3 +249,19 @@ func TestPlaceholdersAreNotMasked(t *testing.T) {
 		t.Fatalf("a real url password must stay masked: %q", got)
 	}
 }
+
+func TestRegisterSecretValueShortBoundary(t *testing.T) {
+	ResetLiterals()
+	t.Cleanup(ResetLiterals)
+	RegisterSecretValue("7392")
+	if got := SecretsInText("pin=7392 done"); got == "pin=7392 done" {
+		t.Errorf("short secret standing alone not scrubbed: %q", got)
+	}
+	if got := SecretsInText("id 17392 and x7392y"); got != "id 17392 and x7392y" {
+		t.Errorf("short secret embedded in longer token scrubbed: %q", got)
+	}
+	RegisterSecretValue("abc")
+	if got := SecretsInText("abc def"); got != "abc def" {
+		t.Errorf("below-minimum value scrubbed: %q", got)
+	}
+}

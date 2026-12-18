@@ -71,52 +71,40 @@ type Manager interface {
 
 // resolveUsableSecret reads a secret the model is permitted to use.
 //
-// Both refusals are deliberate. A reserved name is Ceraa's own credential — a tool
-// that could read one hands the model the account, and one that could read a bot
-// token would own the host. An unknown name is a typo in a name the model chose,
-// and passing it through as empty would fail later and somewhere else.
+// A reserved name is Ceraa's own credential: a tool that could read one
+// hands the model the account, and one that could read a bot token
+// would own the host. Every refusal reads the same, though: reserved,
+// unknown, unreadable, and empty are one "no usable secret" to the
+// model, because distinguishing them is an existence oracle for names
+// the model cannot list. Suggestions come from the user-secret names
+// list_secrets already shows, so they disclose nothing new.
 func resolveUsableSecret(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", fmt.Errorf("secret name is required")
 	}
-	if secret.IsInternal(name) {
-		return "", fmt.Errorf("secret %q is reserved for Ceraa's own provider credentials and cannot be used by a tool", name)
-	}
-	value, err := secret.Get(name)
-	if err != nil {
-		// An unknown name is usually a misremembered one, so the error
-		// carries the closest stored names and the model corrects itself
-		// in one step instead of listing everything. Suggestions come
-		// from the user-secret metadata only, so a reserved name can
-		// never appear among them.
-		for _, stored := range secret.ListUser() {
-			if stored == name {
-				return "", fmt.Errorf("secret %q is stored but could not be read", name)
-			}
-		}
-		if len(secret.ListUser()) == 0 {
-			return "", fmt.Errorf("no secret named %q: no user secrets are stored; "+
-				"the person can add one with /setsecret, or from the Hub's Secrets menu", name)
-		}
+	unusable := func() (string, error) {
 		similar := secret.SimilarUser(name, 5)
 		if len(similar) == 0 {
-			return "", fmt.Errorf("no secret named %q, and no stored names are similar; "+
-				"call list_secrets for the stored names", name)
+			return "", fmt.Errorf("no usable secret named %q; call list_secrets for the stored names, or the person can add one with /setsecret", name)
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "no secret named %q; closest stored names:", name)
+		fmt.Fprintf(&b, "no usable secret named %q; closest stored names:", name)
 		for _, meta := range similar {
 			b.WriteString("\n" + meta.Describe())
 		}
 		return "", fmt.Errorf("%s", b.String())
 	}
-	if strings.TrimSpace(value) == "" {
-		return "", fmt.Errorf("secret %q is stored but empty", name)
+	if secret.IsInternal(name) {
+		return unusable()
 	}
-	// Armed here as well as at startup, so a secret set since then is scrubbed
-	// before it can be printed.
-	redact.RegisterLiteral(value)
+	value, err := secret.Get(name)
+	if err != nil || strings.TrimSpace(value) == "" {
+		return unusable()
+	}
+	// Armed here as well as at store open and on create, so a short
+	// user secret is scrubbed at word boundaries before it can print.
+	redact.RegisterSecretValue(value)
 	return value, nil
 }
 

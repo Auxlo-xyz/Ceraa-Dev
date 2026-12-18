@@ -4266,8 +4266,10 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string, colla
 	// session's spooled output without touching another's. Legacy
 	// run-keyed spools cannot be attributed and stay.
 	path := filepath.Join(dir, sessiontombstone.Key(r.cfg.SessionID), runID, r.safeResultName(operationID)+".txt")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-		if err := os.WriteFile(path, []byte(output), 0o600); err == nil {
+	if err := mkdirPrivate(filepath.Dir(path)); err == nil {
+		// Redacted at the spool, not trusted to every caller: this file
+		// outlives the run and is pointed at from the transcript.
+		if err := writePrivate(path, redact.SecretsInText(output)); err == nil {
 			trimmed := r.boundedView(output, limit, r.offloadNoticeWithPaging(path, output, limit))
 			recordToolOutput(len(output), len(trimmed))
 			return trimmed
@@ -4551,10 +4553,10 @@ func (r *Runner) repeatNotice(runID, operationID, output string) string {
 	// session's spooled output without touching another's. Legacy
 	// run-keyed spools cannot be attributed and stay.
 	path := filepath.Join(dir, sessiontombstone.Key(r.cfg.SessionID), runID, r.safeResultName(operationID)+".txt")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := mkdirPrivate(filepath.Dir(path)); err != nil {
 		return fmt.Sprintf("Identical to a tool result earlier in this run (%d bytes); not repeated.", len(output))
 	}
-	if err := os.WriteFile(path, []byte(output), 0o600); err != nil {
+	if err := writePrivate(path, redact.SecretsInText(output)); err != nil {
 		return fmt.Sprintf("Identical to a tool result earlier in this run (%d bytes); not repeated.", len(output))
 	}
 	return fmt.Sprintf(
@@ -4802,6 +4804,29 @@ func (r *Runner) readsSpool(sess *sessionstore.Session, opID string) bool {
 		return r.isSpoolPath(strings.TrimSpace(path))
 	}
 	return false
+}
+
+// mkdirPrivate creates dir 0700 and tightens it if it already exists
+// looser: MkdirAll alone leaves a pre-existing 0755 spool directory
+// world-traversable forever.
+func mkdirPrivate(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	if parent := filepath.Dir(dir); parent != dir {
+		_ = os.Chmod(parent, 0o700)
+	}
+	return nil
+}
+
+// writePrivate writes 0600 and tightens a pre-existing looser file,
+// which WriteFile alone would leave at its old mode.
+func writePrivate(path, content string) error {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 // spoolDir is the directory repeat notices write their full-content files to.

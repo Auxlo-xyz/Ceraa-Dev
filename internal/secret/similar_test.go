@@ -2,9 +2,7 @@ package secret
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 )
 
 func initSimilarTestStore(t *testing.T) {
@@ -81,7 +79,7 @@ func TestSimilarUserTopFiveCapAndNoMatches(t *testing.T) {
 	}
 }
 
-func TestListUserMetaDateTagAndLength(t *testing.T) {
+func TestListUserMetaNamesOnly(t *testing.T) {
 	initSimilarTestStore(t)
 	if err := SetUser("github_token", "forty-chars-of-token-value-here-123456"); err != nil {
 		t.Fatal(err)
@@ -89,32 +87,14 @@ func TestListUserMetaDateTagAndLength(t *testing.T) {
 	if err := Set("ceraa_provider_key", "internal-value"); err != nil {
 		t.Fatal(err)
 	}
-	// Pin the creation time so the date tag is deterministic.
-	added := time.Date(2026, 12, 15, 10, 30, 0, 0, time.Local)
-	mu.Lock()
-	entry := defaultStore.entries["github_token"]
-	entry.CreatedAt = added.Unix()
-	defaultStore.entries["github_token"] = entry
-	mu.Unlock()
-
 	metas := ListUserMeta()
 	if len(metas) != 1 || metas[0].Name != "github_token" {
 		t.Fatalf("ListUserMeta = %+v, want only the user secret", metas)
 	}
-	if metas[0].CreatedAt != added.Unix() {
-		t.Errorf("CreatedAt = %d, want %d", metas[0].CreatedAt, added.Unix())
-	}
-	if want := len([]rune("forty-chars-of-token-value-here-123456")); metas[0].Length != want {
-		t.Errorf("Length = %d, want %d", metas[0].Length, want)
-	}
-	if got, want := metas[0].Describe(), "- github_token (38 chars, added 15-12-26)"; got != want {
-		t.Errorf("Describe() = %q, want %q", got, want)
-	}
-
-	// No recorded creation time, no date tag: never a fabricated date.
-	undated := UserSecret{Name: "old_secret", Length: 3}.Describe()
-	if undated != "- old_secret (3 chars)" || strings.Contains(undated, "added") {
-		t.Errorf("undated Describe() = %q, want no date tag", undated)
+	// Name alone: length and date are a fingerprint the model-facing
+	// listing must not carry.
+	if got := metas[0].Describe(); got != "- github_token" {
+		t.Errorf("Describe() = %q, want name only", got)
 	}
 }
 
