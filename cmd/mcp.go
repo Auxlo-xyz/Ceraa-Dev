@@ -5,7 +5,7 @@ package cmd
 // An mcp is code on this box running with ceraa's privileges, and nothing
 // in mcps.yaml says the operator has read it. So the first spawn of an
 // mcp waits for an explicit yes, and this process is where the yes is
-// given: approve resolves the entry, hashes the binary, and records it in the mcp trust document in the session
+// given: approve digests the entry's full effective configuration (binary, args, env, endpoint, credential binding) and records it in the mcp trust document in the session
 // database, the same write-then-contract shape the recon record uses. The running ceraa reads the file on its next registry build, so an
 // approval is a restart away, never a poke at a live process.
 
@@ -23,8 +23,10 @@ var mcpCmd = &cobra.Command{
 	Long: `Third-party mcps are declared in mcps.yaml in ceraa's data dir
 (name, command, args, optional sha256 pin and env). An mcp is code on this
 box, so its first spawn waits for an explicit approval: read what you are
-pointing ceraa at, then approve it here. An approval is tied to the binary's
-sha256; a changed binary goes back to pending.
+pointing ceraa at, then approve it here. An approval is tied to a digest of
+the whole configuration: binary, args, env, endpoint and credential binding.
+Any change goes back to pending. Remote https endpoints are approved the
+same way, over their URL and the secret that will be sent there.
 
   ceraa mcp list
   ceraa mcp approve <name>
@@ -43,14 +45,18 @@ var mcpApproveOutput outputFlags
 
 var mcpApproveCmd = &cobra.Command{
 	Use:   "approve <name>",
-	Short: "approve an mcp, recording its binary's sha256",
+	Short: "approve an mcp, recording its full-configuration digest",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		summary, err := tool.McpApprovalSummary(args[0])
+		if err != nil {
+			return err
+		}
 		digest, err := tool.McpApprove(args[0])
 		if err != nil {
 			return err
 		}
-		return emitResult(cmd, &mcpApproveOutput, fmt.Sprintf("approved %s (sha256 %s...)\nthe running ceraa picks this up on its next registry build; restart it if it is idle", args[0], digest[:12]), struct {
+		return emitResult(cmd, &mcpApproveOutput, fmt.Sprintf("approved %s (config digest %s...)\n%s\nthe running ceraa picks this up on its next registry build; restart it if it is idle", args[0], digest[:12], summary), struct {
 			Name   string `json:"name"`
 			SHA256 string `json:"sha256"`
 		}{args[0], digest})

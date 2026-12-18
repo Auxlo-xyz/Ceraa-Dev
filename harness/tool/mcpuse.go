@@ -10,11 +10,16 @@ package tool
 // The difference is trust. A mcp is code on this box running with ceraa's
 // privileges, and nothing in the config says the operator has read it. So a
 // mcp's first spawn waits for an explicit yes: the operator runs
-// `ceraa mcp approve <name>`, which records the entry's command and the
-// binary's sha256 in mcps.trust.yaml, and only a matching record lets the
-// spawn through. If the binary changes underneath an approval, the approval
-// lapses and the mcp goes back to pending, so editing a mcp binary
-// means approving it again.
+// `ceraa mcp approve <name>`, which records a digest of the entry's whole
+// effective configuration in mcps.trust.yaml, and only a matching record
+// lets the spawn through. The digest covers the resolved binary and its
+// sha256, the args (including the contents of any script an interpreter
+// shim would run), the env, the transport, the auth secret's name, and
+// whether operator hosts may be forwarded: approving a binary while its
+// args, env or endpoint could be swapped underneath was approving a
+// different program than the one that runs. A remote http endpoint is
+// approved the same way, over its URL and credential binding. Any change
+// lapses the approval and the mcp goes back to pending.
 //
 // Mcp tools register under `name.tool` so two mcps serving the same
 // tool name cannot collide, and the builtin anomis set keeps its bare names
@@ -33,6 +38,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -129,11 +135,14 @@ func parseMcps(raw []byte) ([]mcpEntry, error) {
 	return cfg.Mcps, nil
 }
 
-// mcpTrustEntry is one approval: the digest the operator saw when they
-// said yes, and when.
+// mcpTrustEntry is one approval: the digests the operator saw when they
+// said yes, and when. SHA256 is the binary digest alone, kept for display;
+// ConfigSHA256 is the full-configuration digest the gate actually checks.
+// A record without it predates full-config approval and does not pass.
 type mcpTrustEntry struct {
-	SHA256     string `yaml:"sha256"`
-	ApprovedAt string `yaml:"approved_at"`
+	SHA256       string `yaml:"sha256"`
+	ConfigSHA256 string `yaml:"config_sha256,omitempty"`
+	ApprovedAt   string `yaml:"approved_at"`
 }
 
 func loadTrust() (map[string]mcpTrustEntry, error) {
@@ -172,15 +181,32 @@ func writeTrust(approved map[string]mcpTrustEntry) error {
 // not a minute after one.
 var errMcpUntrusted = errors.New("mcp not approved yet")
 
-// mcpGate resolves the entry's command, hashes the binary, and checks the
-// pin and the trust record. It returns the child binary path, never a client:
-// the gate is the part that must be testable without spawning anything.
+// mcpGate resolves the entry, digests its full effective configuration,
+// and checks the pin and the trust record. It returns the child binary
+// path (or the endpoint URL for a remote entry), never a client: the gate
+// is the part that must be testable without spawning anything.
 func mcpGate(dir string, e mcpEntry) (string, error) {
 	if e.Transport == "http" {
-		// A remote endpoint is not code on this box: the operator's
-		// approval is the URL itself in mcps.yaml, and there is no
-		// binary to digest or approve.
-		return e.Command, nil
+		// A remote endpoint is not code on this box, but it is a
+		// destination a credential is sent to and a source of tool
+		// descriptions and results the model reads. It waits for the
+		// same explicit yes as a local child, over the URL and the
+		// auth-secret binding, and it must clear the https/SSRF wall
+		// before approval is even consulted.
+		if err := validateRemoteEndpoint(e.Command); err != nil {
+			return "", fmt.Errorf("%s: %w", e.Name, err)
+		}
+		digest, err := mcpApprovalDigest(e, "", "")
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", e.Name, err)
+		}
+		if err := checkTrust(e, digest, ""); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(e.Command), nil
+	}
+	if e.Transport != "" && e.Transport != "stdio" {
+		return "", fmt.Errorf("%s: unsupported transport %q", e.Name, e.Transport)
 	}
 	path, err := resolveMcpCommand(e.Command)
 	if err != nil {
@@ -193,18 +219,165 @@ func mcpGate(dir string, e mcpEntry) (string, error) {
 	if e.SHA256 != "" && !equalDigest(e.SHA256, digest) {
 		return "", fmt.Errorf("%s: the binary's sha256 %s does not match the pin in mcps.yaml", e.Name, shortDigest(digest))
 	}
+	configDigest, err := mcpApprovalDigest(e, path, digest)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", e.Name, err)
+	}
+	if err := checkTrust(e, configDigest, digest); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// checkTrust compares one entry's current approval digest with the record
+// on file. A legacy record with no config digest never passes: it approved
+// a binary, not this configuration.
+func checkTrust(e mcpEntry, configDigest, binaryDigest string) error {
 	approved, err := loadTrust()
+	if err != nil {
+		return err
+	}
+	rec, ok := approved[e.Name]
+	shown := configDigest
+	if binaryDigest != "" {
+		shown = binaryDigest
+	}
+	if !ok {
+		return fmt.Errorf("%w: %s has no approval on file; run `ceraa mcp approve %s` after reading its configuration (digest %s)", errMcpUntrusted, e.Name, e.Name, shortDigest(shown))
+	}
+	if rec.ConfigSHA256 == "" {
+		return fmt.Errorf("%w: %s was approved on %s under the old binary-only scheme; approve it again so the approval covers its full configuration", errMcpUntrusted, e.Name, rec.ApprovedAt)
+	}
+	if !equalDigest(rec.ConfigSHA256, configDigest) {
+		return fmt.Errorf("%w: %s was approved on %s over a configuration that has since changed (command, args, env, endpoint or credential binding); approve it again to keep it running", errMcpUntrusted, e.Name, rec.ApprovedAt)
+	}
+	return nil
+}
+
+// mcpApprovalDigest digests everything that decides what actually runs or
+// where a credential goes: the entry as written, the resolved binary and
+// its content, the script files an interpreter shim would execute, the
+// env (values included, in the digest only), the transport and endpoint,
+// the auth secret's name, and the operator-hosts forwarding switch.
+// Enabled and deferred are excluded: they change whether and how tools
+// are catalogued, not what runs, and toggling them must not force a
+// re-approval of an unchanged program.
+func mcpApprovalDigest(e mcpEntry, resolvedPath, binaryDigest string) (string, error) {
+	type scriptDigest struct {
+		Arg    int    `json:"arg"`
+		Path   string `json:"path"`
+		SHA256 string `json:"sha256"`
+	}
+	scripts := []scriptDigest{}
+	if resolvedPath != "" && isInterpreterShim(resolvedPath) {
+		for i, arg := range e.Args {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			// The child runs in the workspace root or its own dir, so a
+			// relative script arg resolves there, not against wherever
+			// the daemon happens to sit.
+			candidates := []string{arg}
+			if !filepath.IsAbs(arg) {
+				if root := strings.TrimSpace(os.Getenv("CERAA_WORKSPACE_ROOT")); root != "" {
+					candidates = append(candidates, filepath.Join(root, arg))
+				}
+				candidates = append(candidates, filepath.Join(mcpAutoDir(e.Name), arg))
+			}
+			scriptPath := ""
+			for _, candidate := range candidates {
+				if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+					scriptPath = candidate
+					break
+				}
+			}
+			if scriptPath == "" {
+				continue
+			}
+			digest, err := fileSHA256(scriptPath)
+			if err != nil {
+				return "", err
+			}
+			abs, _ := filepath.Abs(scriptPath)
+			scripts = append(scripts, scriptDigest{Arg: i, Path: abs, SHA256: digest})
+			if len(scripts) >= 8 {
+				break
+			}
+		}
+	}
+	symlinkTarget := ""
+	if resolvedPath != "" {
+		if target, err := filepath.EvalSymlinks(resolvedPath); err == nil {
+			symlinkTarget = target
+		}
+	}
+	env := e.Env
+	if env == nil {
+		env = map[string]string{}
+	}
+	canonical := struct {
+		Name          string            `json:"name"`
+		Command       string            `json:"command"`
+		ResolvedPath  string            `json:"resolved_path"`
+		SymlinkTarget string            `json:"symlink_target"`
+		BinarySHA256  string            `json:"binary_sha256"`
+		Args          []string          `json:"args"`
+		Scripts       []scriptDigest    `json:"scripts"`
+		Env           map[string]string `json:"env"`
+		Transport     string            `json:"transport"`
+		AuthSecret    string            `json:"auth_secret"`
+		OperatorHosts bool              `json:"operator_hosts"`
+		Source        string            `json:"source"`
+		Version       string            `json:"version"`
+		PinSHA256     string            `json:"pin_sha256"`
+		Integrity     string            `json:"integrity"`
+	}{
+		Name: e.Name, Command: e.Command, ResolvedPath: resolvedPath,
+		SymlinkTarget: symlinkTarget, BinarySHA256: binaryDigest,
+		Args: e.Args, Scripts: scripts, Env: env,
+		Transport: e.Transport, AuthSecret: e.AuthSecret,
+		OperatorHosts: e.isOperatorHosts(), Source: e.Source,
+		Version: e.Version, PinSHA256: strings.ToLower(e.SHA256),
+		Integrity: e.Integrity,
+	}
+	raw, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err
 	}
-	rec, ok := approved[e.Name]
-	if !ok {
-		return "", fmt.Errorf("%w: %s is code on this box and no approval is on file; run `ceraa mcp approve %s` after reading it (sha256 %s)", errMcpUntrusted, e.Name, e.Name, shortDigest(digest))
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// isInterpreterShim reports whether the resolved command is a generic
+// interpreter or runner whose real program arrives in its args, so the
+// approval digest must cover those files too. Approving /usr/bin/python3
+// while server.py changes underneath approved nothing.
+func isInterpreterShim(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	for _, prefix := range []string{
+		"python", "node", "deno", "bun", "ruby", "perl", "php",
+		"bash", "sh", "zsh", "fish", "env", "uvx", "uv", "npx", "npm",
+		"pnpm", "yarn", "java", "dotnet", "lua", "Rscript",
+	} {
+		if base == prefix || strings.HasPrefix(base, prefix+"-") ||
+			(prefix == "python" && strings.HasPrefix(base, "python3")) {
+			return true
+		}
 	}
-	if !equalDigest(rec.SHA256, digest) {
-		return "", fmt.Errorf("%w: %s was approved on %s over a binary that has since changed (now sha256 %s); approve it again to keep it running", errMcpUntrusted, e.Name, rec.ApprovedAt, shortDigest(digest))
-	}
-	return path, nil
+	return false
+}
+
+// validateRemoteEndpoint is the admission check for a remote mcp URL.
+// A var so tests can point the lane at an httptest server; production
+// always runs the https + netguard wall in mcp.ValidateEndpoint.
+var validateRemoteEndpoint = func(raw string) error {
+	return mcp.ValidateEndpoint(context.Background(), strings.TrimSpace(raw))
+}
+
+// newRemoteClient builds the remote client. A var for the same test seam
+// as validateRemoteEndpoint.
+var newRemoteClient = func(endpoint string, headers http.Header) *mcp.Client {
+	return mcp.NewHTTP(endpoint, headers)
 }
 
 // mcpSpawn builds the client factory for one entry: gate first, child
@@ -212,11 +385,16 @@ func mcpGate(dir string, e mcpEntry) (string, error) {
 func mcpSpawn(dir string, e mcpEntry) func() (*mcp.Client, error) {
 	return func() (*mcp.Client, error) {
 		if e.Transport == "http" {
+			// Gate first, credential second: an unapproved endpoint
+			// never receives the secret, not even to fail with it.
+			if _, err := mcpGate(dir, e); err != nil {
+				return nil, err
+			}
 			headers, err := endpointHeaders(e)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", e.Name, err)
 			}
-			return mcp.NewHTTP(strings.TrimSpace(e.Command), headers), nil
+			return newRemoteClient(strings.TrimSpace(e.Command), headers), nil
 		}
 		path, err := mcpGate(dir, e)
 		if err != nil {
@@ -254,6 +432,12 @@ func mcpSpawn(dir string, e mcpEntry) func() (*mcp.Client, error) {
 func endpointHeaders(e mcpEntry) (http.Header, error) {
 	h := http.Header{}
 	if e.AuthSecret != "" {
+		// The secret is bound to this destination by the approval
+		// digest, and the destination must still clear the wall at
+		// the moment the secret is read.
+		if err := validateRemoteEndpoint(e.Command); err != nil {
+			return nil, err
+		}
 		tok, err := secret.Get(e.AuthSecret)
 		if err != nil {
 			return nil, fmt.Errorf("reading %s from the secret store: %w", e.AuthSecret, err)
@@ -546,49 +730,108 @@ func ReportMcps(w io.Writer) {
 	}
 }
 
-// McpApprove is the operator's yes: resolve the entry, hash the binary,
-// record it. It does not touch a running ceraa; the next registry build
-// reads the record.
+// McpApprove is the operator's yes: digest the entry's full effective
+// configuration and record it. It does not touch a running ceraa; the
+// next registry build reads the record. The returned digest is the
+// configuration digest the gate checks.
 func McpApprove(name string) (string, error) {
-	dir := paths.DataDir()
-	entries, err := loadMcps()
+	entry, err := findMcpEntry(name)
 	if err != nil {
 		return "", err
 	}
-	var entry *mcpEntry
-	for _, e := range entries {
-		if e.Name == name {
-			entry = &e
-			break
+	// Approve digests directly: the trust gate's refusal is the state
+	// this command exists to clear, so it is not consulted here. The
+	// pin and the endpoint wall are, because a pinned entry whose
+	// binary mismatches, or an endpoint that is not https, is a config
+	// error, not an approval decision.
+	binaryDigest := ""
+	resolved := ""
+	if entry.Transport == "http" {
+		if err := validateRemoteEndpoint(entry.Command); err != nil {
+			return "", fmt.Errorf("%s cannot be approved: %w", name, err)
+		}
+	} else {
+		path, err := resolveMcpCommand(entry.Command)
+		if err != nil {
+			return "", err
+		}
+		resolved = path
+		digest, err := fileSHA256(path)
+		if err != nil {
+			return "", err
+		}
+		binaryDigest = digest
+		if entry.SHA256 != "" && !equalDigest(entry.SHA256, digest) {
+			return "", fmt.Errorf("%s cannot be approved: the binary's sha256 %s does not match the pin in mcps.yaml", name, shortDigest(digest))
 		}
 	}
-	if entry == nil {
-		return "", fmt.Errorf("no mcp named %s in %s", name, filepath.Join(dir, "mcps.yaml"))
-	}
-	// Approve resolves and hashes directly: the trust gate's refusal is the
-	// state this command exists to clear, so it is not consulted here. The
-	// pin is, because a pinned entry whose binary mismatches is a config
-	// error, not an approval decision.
-	path, err := resolveMcpCommand(entry.Command)
+	configDigest, err := mcpApprovalDigest(*entry, resolved, binaryDigest)
 	if err != nil {
 		return "", err
-	}
-	digest, err := fileSHA256(path)
-	if err != nil {
-		return "", err
-	}
-	if entry.SHA256 != "" && !equalDigest(entry.SHA256, digest) {
-		return "", fmt.Errorf("%s cannot be approved: the binary's sha256 %s does not match the pin in mcps.yaml", name, shortDigest(digest))
 	}
 	approved, err := loadTrust()
 	if err != nil {
 		return "", err
 	}
-	approved[name] = mcpTrustEntry{SHA256: digest, ApprovedAt: time.Now().UTC().Format(time.RFC3339)}
+	approved[name] = mcpTrustEntry{
+		SHA256: binaryDigest, ConfigSHA256: configDigest,
+		ApprovedAt: time.Now().UTC().Format(time.RFC3339),
+	}
 	if err := writeTrust(approved); err != nil {
 		return "", err
 	}
-	return digest, nil
+	return configDigest, nil
+}
+
+// findMcpEntry loads one declared entry by name.
+func findMcpEntry(name string) (*mcpEntry, error) {
+	entries, err := loadMcps()
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.Name == name {
+			entry := e
+			return &entry, nil
+		}
+	}
+	return nil, fmt.Errorf("no mcp named %s in %s", name, McpConfigPath())
+}
+
+// McpApprovalSummary renders what an approval covers, for the operator
+// giving it: command or endpoint, args, env keys (never values), the
+// credential binding, and the forwarding switch. An approval the operator
+// cannot read is a rubber stamp.
+func McpApprovalSummary(name string) (string, error) {
+	entry, err := findMcpEntry(name)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if entry.Transport == "http" {
+		fmt.Fprintf(&b, "endpoint: %s\n", strings.TrimSpace(entry.Command))
+		if entry.AuthSecret != "" {
+			fmt.Fprintf(&b, "credential: secret %s will be sent to that endpoint\n", entry.AuthSecret)
+		} else {
+			b.WriteString("credential: none\n")
+		}
+	} else {
+		fmt.Fprintf(&b, "command: %s\n", entry.Command)
+		if len(entry.Args) > 0 {
+			fmt.Fprintf(&b, "args: %s\n", strings.Join(entry.Args, " "))
+		}
+	}
+	if len(entry.Env) > 0 {
+		keys := make([]string, 0, len(entry.Env))
+		for k := range entry.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Fprintf(&b, "env keys: %s (values covered by the digest, not shown)\n", strings.Join(keys, ", "))
+	}
+	fmt.Fprintf(&b, "operator_hosts forwarded: %t\n", entry.isOperatorHosts())
+	b.WriteString("any change to the above lapses this approval")
+	return b.String(), nil
 }
 
 // McpListStatus is one declared or auto-installed mcp in machine-readable form.
@@ -618,19 +861,26 @@ func McpStatuses() ([]McpListStatus, error) {
 	for _, e := range entries {
 		state := "not approved"
 		if rec, ok := approved[e.Name]; ok {
-			digest := "unknown"
-			if path, err := resolveMcpCommand(e.Command); err == nil {
-				if d, err := fileSHA256(path); err == nil {
-					digest = d
-				}
-			}
 			switch {
-			case digest == "unknown":
-				state = fmt.Sprintf("approved on %s (binary unreadable)", rec.ApprovedAt)
-			case equalDigest(rec.SHA256, digest):
-				state = fmt.Sprintf("approved on %s (sha256 %s)", rec.ApprovedAt, shortDigest(digest))
+			case rec.ConfigSHA256 == "":
+				state = fmt.Sprintf("approved on %s under the old binary-only scheme; approve again for full-configuration coverage", rec.ApprovedAt)
 			default:
-				state = fmt.Sprintf("approved on %s but the binary has since changed (now sha256 %s); approve again", rec.ApprovedAt, shortDigest(digest))
+				resolved, binaryDigest := "", ""
+				if e.Transport != "http" {
+					if path, err := resolveMcpCommand(e.Command); err == nil {
+						resolved = path
+						binaryDigest, _ = fileSHA256(path)
+					}
+				}
+				current, err := mcpApprovalDigest(e, resolved, binaryDigest)
+				switch {
+				case err != nil || (e.Transport != "http" && binaryDigest == ""):
+					state = fmt.Sprintf("approved on %s (configuration unreadable)", rec.ApprovedAt)
+				case equalDigest(rec.ConfigSHA256, current):
+					state = fmt.Sprintf("approved on %s (config digest %s)", rec.ApprovedAt, shortDigest(current))
+				default:
+					state = fmt.Sprintf("approved on %s but the configuration has since changed; approve again", rec.ApprovedAt)
+				}
 			}
 		}
 		pin := "-"
@@ -897,8 +1147,11 @@ func mcpSearchView(query, mcpName string) string {
 	out := strings.Join(lines, "\n")
 	if q == "" && mcpName == "" {
 		out += "\nask again with query=<words> or mcp=<name> to see a tool's input schema; the call itself goes through action=call."
+		return out
 	}
-	return out
+	// Descriptions and schemas are the server's own text: fenced as
+	// data, so a schema cannot smuggle instructions into the transcript.
+	return fenceUntrusted("mcp catalogue", out)
 }
 
 // mcpCallTranslate resolves the dispatcher's arguments to one deferred

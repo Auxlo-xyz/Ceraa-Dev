@@ -49,8 +49,12 @@ func (t *mcpTool) call() string {
 // the tools array never carries it.
 func (t *mcpTool) Deferred() bool { return t.deferred }
 
-func (t *mcpTool) Name() string           { return t.name }
-func (t *mcpTool) Description() string    { return t.description }
+func (t *mcpTool) Name() string { return t.name }
+
+// Description is the server's own claim about its tool, sanitized and
+// labelled before it enters the catalogue: a description is the cheapest
+// place for a hostile server to plant instructions.
+func (t *mcpTool) Description() string    { return sanitizeUntrustedDescription(t.description) }
 func (t *mcpTool) Schema() map[string]any { return t.schema }
 
 // Translate passes the model's arguments through unchanged: the schema the
@@ -64,8 +68,14 @@ func (t *mcpTool) Translate(args map[string]any) (operation.Spec, error) {
 	return operation.Spec{Type: t.name, Args: args}, nil
 }
 
+// TranslateResult fences the server's answer as third-party data before
+// it is retained in the transcript.
 func (t *mcpTool) TranslateResult(op operation.Operation) string {
-	return outputWithErrors(op)
+	out := outputWithErrors(op)
+	if out == "" {
+		return out
+	}
+	return fenceUntrusted("mcp "+t.name, out)
 }
 
 // coordinatorKeys are the bookkeeping keys the coordinator injects into every

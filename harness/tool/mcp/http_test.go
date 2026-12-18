@@ -95,7 +95,7 @@ func endpointServer(t *testing.T, wantAuth string) (*httptest.Server, func() (st
 func TestHTTPEndpointHandshakeAndCall(t *testing.T) {
 	srv, read := endpointServer(t, "tok-9")
 	hdr := map[string][]string{"Authorization": {"Bearer tok-9"}}
-	c := NewHTTP(srv.URL, hdr)
+	c := NewHTTPForTest(srv.URL, hdr)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := c.Start(ctx); err != nil {
@@ -119,7 +119,7 @@ func TestHTTPEndpointHandshakeAndCall(t *testing.T) {
 // it means, instead of surfacing as a bare handshake failure.
 func TestHTTPEndpointWantsAuth(t *testing.T) {
 	srv, _ := endpointServer(t, "tok-9")
-	c := NewHTTP(srv.URL, nil)
+	c := NewHTTPForTest(srv.URL, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	err := c.Start(ctx)
@@ -162,7 +162,7 @@ func TestHTTPNilParamsOmitted(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c := NewHTTP(srv.URL, nil)
+	c := NewHTTPForTest(srv.URL, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := c.Start(ctx); err != nil {

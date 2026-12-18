@@ -1545,7 +1545,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 
 		assistant := sessionstore.Message{Role: llm.RoleAssistant, Content: content.String(), Reasoning: reasoning.String(), ReasoningDetails: llm.MergeReasoningDetails(reasoningDetails), Usage: usage, ToolCalls: make([]sessionstore.ToolCallRef, 0, len(calls))}
 		for _, call := range calls {
-			assistant.ToolCalls = append(assistant.ToolCalls, sessionstore.ToolCallRef{ID: call.ID, Name: call.Name, Args: call.Arguments, ThoughtSignature: call.ThoughtSignature})
+			// Retained tool-call arguments pass the redaction table: a One
+			// run's body is sent once and never stored (tool.RedactPersistedArgs).
+			assistant.ToolCalls = append(assistant.ToolCalls, sessionstore.ToolCallRef{ID: call.ID, Name: call.Name, Args: tool.RedactToolCallArgsJSON(call.Name, call.Arguments), ThoughtSignature: call.ThoughtSignature})
 		}
 		sess.Messages = append(sess.Messages, assistant)
 		// From here the assistant has declared its tool calls, so every exit has to
@@ -3346,7 +3348,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		for i := range sess.Operations {
 			if sess.Operations[i].ID == call.ID {
 				sess.Operations[i].Tool = toolName
-				sess.Operations[i].Args = args
+				sess.Operations[i].Args = tool.RedactPersistedArgs(toolName, args)
 				sess.Operations[i].SpecType = spec.Type
 				sess.Operations[i].SpecArgs = spec.Args
 				break

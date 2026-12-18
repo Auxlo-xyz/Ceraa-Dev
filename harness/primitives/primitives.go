@@ -5,7 +5,10 @@ import (
 	"ceraa/internal/agentcap"
 	"ceraa/internal/envs"
 	"ceraa/internal/pathguard"
+	"ceraa/internal/paths"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -181,7 +184,11 @@ func scrubShellState(st *shellState) {
 	}
 	kept := st.delta[:0]
 	for _, line := range st.delta {
-		if secretShapedEnv(exportName(line)) || redact.SecretsInText(line) != line {
+		// Ocellus profile overrides never persist either: a group
+		// session exporting OCELLUS_HOME at the owner's profile must
+		// not have that replayed into its next shell (see
+		// ocellusScopeEnv, which stamps the isolated profile afresh).
+		if secretShapedEnv(exportName(line)) || ocellusOverrideEnv(exportName(line)) || redact.SecretsInText(line) != line {
 			continue
 		}
 		kept = append(kept, line)
@@ -356,6 +363,12 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 			cmd.Env = append(cmd.Env, agentcap.EnvName+"="+token)
 		}
 	}
+	// A non-owner scope gets its own ocellus profile, stamped last so
+	// neither the inherited environment nor a per-command injection can
+	// point the browser back at the owner's authenticated profile.
+	if ocellusEnv := ocellusScopeEnv(scope); len(ocellusEnv) > 0 {
+		cmd.Env = append(cmd.Env, ocellusEnv...)
+	}
 	if workDir != "" && stateKey == "" {
 		cmd.Dir = workDir
 	}
@@ -378,7 +391,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	err := cmd.Run()
 	content := output.String()
 	if stateKey != "" && baseFile != nil && snapFile != nil {
-		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID=", "CERAA_BIN=", agentcap.EnvName+"="))); ok {
+		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID=", "CERAA_BIN=", agentcap.EnvName+"=", "OCELLUS_HOME=", "OCELLUS_PROFILE_DIR=", "OCELLUS_CREDENTIALS="))); ok {
 			shellStateStore.Lock()
 			shellStateStore.m[stateKey] = next
 			shellStateStore.Unlock()
@@ -946,4 +959,46 @@ func secretShapedEnv(name string) bool {
 		}
 	}
 	return strings.HasPrefix(upper, "CERAA_") && upper != "CERAA_WORKSPACE_ROOT" && upper != "CERAA_FILES_DIR" && upper != "CERAA_ALLOWED_ROOTS"
+}
+
+// ocellusOverrideEnv names the variables that relocate the ocellus
+// browser profile and credential store.
+func ocellusOverrideEnv(name string) bool {
+	switch name {
+	case "OCELLUS_HOME", "OCELLUS_PROFILE_DIR", "OCELLUS_CREDENTIALS":
+		return true
+	}
+	return false
+}
+
+// ocellusScopeEnv isolates the ocellus browser profile by privacy scope.
+// The profile is authenticated state: cookies, stored credentials, a
+// warm daemon. Before this every scope shared the owner's profile, so a
+// group run could browse as the owner and read back what the profile
+// held. The owner scope (and the empty legacy scope of local surfaces)
+// keeps the default profile the operator logged into; every other scope
+// gets a private home under the data dir, named by a hash of the scope
+// so a group id never becomes a path. Inline overrides in a command are
+// gated by the permission table (companionShellRisky); this stamp is
+// what makes the default safe.
+func ocellusScopeEnv(scope string) []string {
+	scope = strings.TrimSpace(scope)
+	if scope == "" || scope == "owner" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(scope))
+	home := filepath.Join(paths.DataDir(), "ocellus", hex.EncodeToString(sum[:8]))
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		// No isolated home, no browser profile at all: point at a
+		// path that cannot be the owner's rather than falling back
+		// to the shared default.
+		home = filepath.Join(os.TempDir(), "ceraa-ocellus-"+hex.EncodeToString(sum[:8]))
+		_ = os.MkdirAll(home, 0o700)
+	}
+	_ = os.Chmod(home, 0o700)
+	return []string{
+		"OCELLUS_HOME=" + home,
+		"OCELLUS_PROFILE_DIR=" + filepath.Join(home, "browser", "profile"),
+		"OCELLUS_CREDENTIALS=" + filepath.Join(home, "credentials.json"),
+	}
 }

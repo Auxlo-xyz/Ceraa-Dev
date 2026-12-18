@@ -36,6 +36,48 @@ func writeMcpFile(t *testing.T, dir, name, content string) string {
 	return path
 }
 
+// writeTrustFor records a full-configuration approval for entry, the way
+// McpApprove would, so gate tests start from an approved state.
+func writeTrustFor(t *testing.T, entry mcpEntry) {
+	t.Helper()
+	resolved, binaryDigest := "", ""
+	if entry.Transport != "http" {
+		path, err := resolveMcpCommand(entry.Command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved = path
+		binaryDigest, err = fileSHA256(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	configDigest, err := mcpApprovalDigest(entry, resolved, binaryDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, _ := loadTrust()
+	if approved == nil {
+		approved = map[string]mcpTrustEntry{}
+	}
+	approved[entry.Name] = mcpTrustEntry{
+		SHA256: binaryDigest, ConfigSHA256: configDigest,
+		ApprovedAt: "2026-11-27T00:00:00Z",
+	}
+	if err := writeTrust(approved); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// plugEntry is the helper-child config entry several tests declare.
+func plugEntry(exe string) mcpEntry {
+	return mcpEntry{
+		Name: "plug", Command: exe,
+		Args: []string{"-test.run=TestAnomisHelperProcess"},
+		Env:  map[string]string{"ANOMIS_HELPER": "1"},
+	}
+}
+
 func TestMcpConfigParses(t *testing.T) {
 	raw := `
 mcps:
@@ -124,15 +166,7 @@ func TestMcpGateTrust(t *testing.T) {
 	}
 
 	// Approve over the current binary: the gate passes and names the child.
-	digest, err := fileSHA256(bin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeTrust(map[string]mcpTrustEntry{
-		"echoer": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeTrustFor(t, entry)
 	path, err := mcpGate(dir, entry)
 	if err != nil || path != bin {
 		t.Fatalf("approved gate: %q, %v", path, err)
@@ -167,14 +201,14 @@ func TestMcpApproveRecords(t *testing.T) {
 		t.Fatalf("approve: %v", err)
 	}
 	want, _ := fileSHA256(bin)
-	if digest != want {
-		t.Fatalf("digest: %s, want %s", digest, want)
+	if digest == want {
+		t.Fatalf("digest is the binary digest alone; approval must cover the full configuration")
 	}
 	approved, err := loadTrust()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec, ok := approved["echoer"]; !ok || rec.SHA256 != want || rec.ApprovedAt == "" {
+	if rec, ok := approved["echoer"]; !ok || rec.SHA256 != want || rec.ConfigSHA256 != digest || rec.ApprovedAt == "" {
 		t.Fatalf("record: %+v", rec)
 	}
 	// An unknown name refuses without writing anything.
@@ -238,12 +272,7 @@ mcps:
 	}
 
 	// First build: only the approved mcp loads; the gate holds the other.
-	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]mcpTrustEntry{
-		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeTrustFor(t, plugEntry(exe))
 	tools := McpTools()
 	if len(tools) != 3 {
 		t.Fatalf("approved mcp tools: %d", len(tools))
@@ -319,12 +348,7 @@ mcps:
 	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]mcpTrustEntry{
-		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeTrustFor(t, plugEntry(exe))
 	var b strings.Builder
 	ReportMcps(&b)
 	text := b.String()
@@ -362,8 +386,8 @@ func TestNamespacedMCPToolUsesChildName(t *testing.T) {
 		t.Fatalf("run through the child name: %q, %v", got, err)
 	}
 	// The runner resolves the operation back to this adapter by registry name.
-	if got := tool.TranslateResult(operation.Operation{Output: "ok"}); got != "ok" {
-		t.Fatalf("translate result: %q", got)
+	if got := tool.TranslateResult(operation.Operation{Output: "ok"}); !strings.Contains(got, "ceraa-untrusted") || !strings.Contains(got, "\nok\n") {
+		t.Fatalf("translate result not fenced: %q", got)
 	}
 }
 
@@ -502,12 +526,7 @@ func TestMcpFaceEndToEnd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]mcpTrustEntry{
-		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeTrustFor(t, plugEntry(exe))
 	reg := NewRegistry()
 	registerMcpTools(reg, McpTools())
 	faces := McpFaceTools()

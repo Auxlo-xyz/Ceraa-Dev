@@ -380,8 +380,9 @@ func (s *Session) needsAuthorization(name string, args map[string]any) bool {
 // answered.
 func (s *Session) authorizeTool(ctx context.Context, callID, name string, args map[string]any) (bool, error) {
 	summary := ToolArgsSummary(name, args)
-	decision, err := s.perms.Create(ctx, s.session, callID, name, 5*time.Minute, func() {
-		s.askPermission(callID, name, summary)
+	permKey := tool.PermissionKey(name, args)
+	decision, err := s.perms.Create(ctx, s.session, callID, permKey, 5*time.Minute, func() {
+		s.askPermission(callID, name, permKey, summary)
 	})
 	if err != nil {
 		return false, err
@@ -394,7 +395,7 @@ func (s *Session) authorizeTool(ctx context.Context, callID, name string, args m
 // The call id arrives as a parameter rather than through a package variable,
 // because two tools can ask at once and a shared variable would answer the wrong
 // prompt.
-func (s *Session) askPermission(callID, name, summary string) {
+func (s *Session) askPermission(callID, name, permKey, summary string) {
 	r := s.render
 	r.write("\n")
 	r.line(r.pal.Reverse(" permission ") + " " + r.pal.Bold(ToolLabel(name)) + " " + r.pal.Dim(summary))
@@ -404,7 +405,7 @@ func (s *Session) askPermission(callID, name, summary string) {
 	if err == nil {
 		switch a := strings.ToLower(strings.TrimSpace(answer)); {
 		case strings.HasPrefix(a, "a"):
-			s.perms.AllowAlways(name)
+			s.perms.AllowAlways(permKey)
 			decision = "allowAlways"
 		case strings.HasPrefix(a, "y"):
 			decision = "allowOnce"

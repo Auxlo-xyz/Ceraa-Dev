@@ -144,7 +144,7 @@ func TestMCPToolAdapterPassesArgumentsThrough(t *testing.T) {
 	if _, ok := got2["goal_dir"]; ok {
 		t.Fatalf("goal_dir reached the opted-in child")
 	}
-	if res := tool.TranslateResult(operation.Operation{Output: "body", Error: "nope"}); res != "body\nError: nope" {
+	if res := tool.TranslateResult(operation.Operation{Output: "body", Error: "nope"}); !strings.Contains(res, "body\nError: nope") || !strings.Contains(res, "ceraa-untrusted") {
 		t.Fatalf("translate result: %q", res)
 	}
 }

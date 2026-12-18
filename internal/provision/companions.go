@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -142,6 +143,10 @@ type companionState struct {
 	once sync.Once
 	ok   bool
 	note string
+	// path is the resolved binary the winner came from, so callers
+	// spawn that exact file instead of re-resolving the bare name
+	// against PATH a second time.
+	path string
 }
 
 var companionStates = map[string]*companionState{
@@ -208,7 +213,12 @@ func ServeReady() (bool, int, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "anomis", "serve")
+	path := companionStates["anomis"].path
+	if path == "" {
+		return false, 0, "anomis resolved without a path"
+	}
+	cmd := exec.CommandContext(ctx, path, "serve")
+	cmd.Env = companionProbeEnv()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return false, 0, err.Error()
@@ -278,21 +288,37 @@ func EnsureFazeLibrary() bool {
 
 // ensureCompanion resolves one companion, in the order that is the design:
 //
-//  1. Whatever is already on PATH wins. Nothing here overrides a working tool.
-//  2. The copy install.sh left next to ceraa itself, checked explicitly
-//     because that directory is often not on the daemon's PATH either, and
-//     this is the one location the running binary can always name.
+//  1. The copy install.sh left next to ceraa itself: the location this
+//     binary can always name, checked explicitly because that directory
+//     is often not on the daemon's PATH.
+//  2. A copy this process provisioned earlier into Ceraa's data
+//     directory, verified against the digest recorded when it was
+//     installed. A copy whose bytes no longer match is never executed,
+//     not even to probe its version; it is replaced or reported.
 //  3. The copy the standalone repo installers leave in ~/.local/bin.
-//  4. A copy this process provisioned earlier into Ceraa's data directory,
-//     which survives a restart without a second download.
-//  5. Resolve the latest GitHub release, verify its digest, and install it
-//     into Ceraa's data directory. A working provisioned copy is only
-//     replaced by a newer release, and only once the cached check is stale.
+//  4. Whatever is on PATH, last. PATH used to win, which made any
+//     writable directory early in it a companion shim: a planted
+//     ocellus or anomis there was probed, trusted, and spawned by the
+//     daemon. Candidates from every location must also pass
+//     trustedCompanionFile (regular file, not world writable,
+//     owned by this user or root, in a directory with the same
+//     property, never under the temp dir).
+//  5. Resolve the latest GitHub release, verify its digest against the
+//     release SHA256SUMS, record that digest, and install it into
+//     Ceraa's data directory. A working provisioned copy is only
+//     replaced by a newer release, and only once the cached check is
+//     stale.
 //
-// Wherever the winner lives, its directory is put ahead of PATH in the process
-// environment, so the shell tool's `bash -c` resolves the bare name the same
-// way this code just did. One resolution, everywhere; there is no second path
-// table to drift out of sync.
+// The digest in step 5 is self-referential by design: it proves the
+// download matches the release, not that the release is genuine. Latest
+// auto-resolution was the operator's explicit direction; signing or
+// pinning companion releases would contradict it and is a product
+// decision left open, named here rather than hidden.
+//
+// Wherever the winner lives, its directory is put ahead of PATH in the
+// process environment, so the shell tool resolves the bare name the same
+// way this code just did. One resolution, everywhere; there is no second
+// path table to drift out of sync.
 func ensureCompanion(c companion) (bool, string) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return false, fmt.Sprintf("no published %s build for %s/%s", c.name, runtime.GOOS, runtime.GOARCH)
@@ -300,25 +326,30 @@ func ensureCompanion(c companion) (bool, string) {
 	if c.library {
 		return ensureLibrary(c)
 	}
-	if path, err := exec.LookPath(c.name); err == nil && works(path, c) {
-		return true, "found on PATH at " + path
-	}
-	if path, err := nextToSelf(c.name); err == nil && works(path, c) {
+	st := companionStates[c.name]
+	if path, err := nextToSelf(c.name); err == nil && trustedCompanionFile(path, true) && works(path, c) {
 		addToPath(filepath.Dir(path))
-		return true, "found at " + path
-	}
-	if path, err := userBin(c.name); err == nil && works(path, c) {
-		addToPath(filepath.Dir(path))
+		st.path = path
 		return true, "found at " + path
 	}
 	dir := binDir()
 	local := filepath.Join(dir, c.name)
-	haveLocal := works(local, c)
+	localDigestOK := recordedDigestMatches(c.name, local)
+	haveLocal := localDigestOK && trustedCompanionFile(local, true) && works(local, c)
 	if haveLocal && cacheFresh(c.name) {
 		addToPath(dir)
+		st.path = local
 		return true, "using the copy in " + dir
 	}
-	st := companionStates[c.name]
+	if path, err := userBin(c.name); err == nil && trustedCompanionFile(path, true) && works(path, c) {
+		addToPath(filepath.Dir(path))
+		st.path = path
+		return true, "found at " + path
+	}
+	if path, err := exec.LookPath(c.name); err == nil && trustedCompanionFile(path, false) && works(path, c) {
+		st.path = path
+		return true, "found on PATH at " + path
+	}
 	st.once.Do(func() {
 		version, err := resolveLatestVersion(c.repo)
 		if err != nil {
@@ -343,8 +374,6 @@ func ensureCompanion(c companion) (bool, string) {
 			return
 		}
 		if err := downloadCompanion(base+"/"+asset, local, digest, 0, 0o755); err != nil {
-			// Not fatal and not noisy: the model sees "command not found"
-			// and the startup log carries the reason. Ceraa itself starts.
 			st.note = keepOrNote(c, haveLocal, fmt.Sprintf("could not provision %s %s (%v)", c.name, version, err))
 			st.ok = haveLocal
 			return
@@ -356,14 +385,91 @@ func ensureCompanion(c companion) (bool, string) {
 			return
 		}
 		recordInstalled(c.name, version)
+		recordInstalledDigest(c.name, digest)
 		addToPath(dir)
 		st.note = "provisioned " + c.name + " " + version + " into " + dir
 		st.ok = true
 	})
 	if st.ok {
 		addToPath(dir)
+		st.path = local
 	}
 	return st.ok, st.note
+}
+
+// trustedCompanionFile reports whether a candidate binary may be probed
+// and spawned: a regular executable file, owned by this user or root,
+// not writable by others (group writability is a user-private-group default on many systems and is not treated as shared), in a directory with the same
+// ownership and writability, and not under the temp directory. A
+// symlink is judged by its target. This does not stop a same-user
+// planted binary in a trusted location (that user already has code
+// execution through bash); it stops the PATH-shim and shared-directory
+// routes, which need no such access.
+func trustedCompanionFile(path string, explicitLocation bool) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	// A PATH candidate under the temp dir is a shim shape; an explicit
+	// location (next to ceraa, the data dir, ~/.local/bin) may
+	// legitimately live there on a sandbox box.
+	if !explicitLocation && strings.HasPrefix(resolved, filepath.Clean(os.TempDir())+string(os.PathSeparator)) {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return false
+	}
+	if info.Mode().Perm()&0o002 != 0 || !ownedBySelfOrRoot(info) {
+		return false
+	}
+	dirInfo, err := os.Stat(filepath.Dir(resolved))
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode().Perm()&0o002 != 0 || !ownedBySelfOrRoot(dirInfo) {
+		return false
+	}
+	return true
+}
+
+func ownedBySelfOrRoot(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	return stat.Uid == 0 || int(stat.Uid) == os.Geteuid()
+}
+
+// companionProbeEnv is the scrubbed environment a companion probe or
+// serve spawn runs with: a candidate binary must never inherit the
+// daemon's credentials just to answer `version`.
+func companionProbeEnv() []string {
+	env := []string{}
+	for _, key := range []string{"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ"} {
+		if v, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+v)
+		}
+	}
+	return env
+}
+
+// recordedDigestMatches verifies a provisioned copy against the digest
+// recorded at install time. No recorded digest (a copy from before
+// recording existed) passes on the functional probe alone; a recorded
+// digest that no longer matches never passes.
+func recordedDigestMatches(name, path string) bool {
+	recorded := loadCompanionCache()[name].SHA256
+	if recorded == "" {
+		return true
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return false
+	}
+	return hex.EncodeToString(hash.Sum(nil)) == recorded
 }
 
 // keepOrNote phrases a provisioning failure around what is already on
@@ -382,7 +488,9 @@ func keepOrNote(c companion, haveLocal bool, failure string) string {
 func works(path string, c companion) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, path, "version")
+	cmd.Env = companionProbeEnv()
+	out, err := cmd.CombinedOutput()
 	return err == nil && strings.Contains(string(out), c.versionNeed)
 }
 
@@ -403,7 +511,10 @@ func ensureLibrary(c companion) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	have := isELFFile(path)
+	// A recorded digest that no longer matches means the library on
+	// disk is not the one this resolver installed: it is replaced,
+	// never dlopened on trust.
+	have := isELFFile(path) && recordedDigestMatches(c.name, path)
 	if have && cacheFresh(c.name) {
 		return true, ""
 	}
@@ -442,6 +553,9 @@ func ensureLibrary(c companion) (bool, string) {
 			return
 		}
 		recordInstalled(c.name, version)
+		if digest, err := fileDigestHex(path); err == nil {
+			recordInstalledDigest(c.name, digest)
+		}
 		st.ok = true
 		st.note = "provisioned " + c.onDiskName() + " " + version + " next to the binary"
 	})
@@ -714,6 +828,7 @@ type companionCacheEntry struct {
 	Version   string    `json:"version,omitempty"` // last version this resolver installed
 	CheckedAt time.Time `json:"checked_at"`        // last latest-resolution attempt
 	Latest    string    `json:"latest,omitempty"`  // last version resolution named
+	SHA256    string    `json:"sha256,omitempty"`  // digest of the installed bytes, re-verified before use
 }
 
 func companionCachePath() string {
@@ -789,6 +904,29 @@ func recordInstalled(name, version string) {
 	entry.Latest = version
 	cache[name] = entry
 	saveCompanionCache(cache)
+}
+
+// recordInstalledDigest remembers the digest of the bytes this resolver
+// installed, so a later start can tell its own copy from a swapped one.
+func recordInstalledDigest(name, digest string) {
+	cache := loadCompanionCache()
+	entry := cache[name]
+	entry.SHA256 = digest
+	cache[name] = entry
+	saveCompanionCache(cache)
+}
+
+func fileDigestHex(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // remoteDigest reads a release's SHA256SUMS and returns the digest listed
