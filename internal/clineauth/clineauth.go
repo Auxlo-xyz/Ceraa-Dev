@@ -640,3 +640,6 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
+
+// SignOut removes the stored Cline credential.
+func SignOut() error { return secret.Delete(secretName) }

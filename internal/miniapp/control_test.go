@@ -29,6 +29,9 @@ func controlFixture(t *testing.T) *Server {
 	cfg.Subscriptions = func() ([]SubscriptionEntry, error) {
 		return []SubscriptionEntry{{ID: "codex", Label: "Codex", SignedIn: true}}, nil
 	}
+	cfg.SubscriptionAction = func(id, action, value string) (SubscriptionFlow, error) {
+		return SubscriptionFlow{ID: id, Label: "Codex", SignedIn: true, Status: "signed_in"}, nil
+	}
 	cfg.Catalog = func() (map[string]any, error) {
 		return map[string]any{"models": 412}, nil
 	}
@@ -168,6 +171,7 @@ func TestControlWritesRoundTrip(t *testing.T) {
 		{http.MethodPost, "/api/projects", `{"root":"/w/a"}`},
 		{http.MethodPost, "/api/stop", `{"chat":42}`},
 		{http.MethodPost, "/api/groups", `{"chat_id":"-1001234567890","enabled":true,"answer_all":false,"daily_cap":25}`},
+		{http.MethodPost, "/api/subscriptions/codex", `{"action":"status"}`},
 	}
 	for _, c := range cases {
 		rec := sendJSON(t, server.Handler(), c.method, c.target, initData, c.payload)
@@ -276,5 +280,25 @@ func TestGroupWriteRejectsUnknownGroup(t *testing.T) {
 	rec = sendJSON(t, server.Handler(), http.MethodPost, "/api/groups", initData, `{"enabled":true}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("group write without id = %d, want 400", rec.Code)
+	}
+}
+
+// The subscription action route starts sign-ins and signs out, so it sits
+// behind the same owner gate as every data route: a stranger's initData is
+// refused before the wiring ever runs.
+func TestSubscriptionActionIsOwnerOnly(t *testing.T) {
+	server := controlFixture(t)
+	stranger := initDataFor(t, testToken, testUser+1, 0)
+	rec := sendJSON(t, server.Handler(), http.MethodPost, "/api/subscriptions/codex", stranger, `{"action":"signout"}`)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("stranger subscription action = 200: %s", rec.Body.String())
+	}
+	owner := initDataFor(t, testToken, testUser, 0)
+	rec = sendJSON(t, server.Handler(), http.MethodPost, "/api/subscriptions/codex", owner, `{"action":"status"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner subscription action = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "token") {
+		t.Fatalf("flow response carries credential material: %s", rec.Body.String())
 	}
 }

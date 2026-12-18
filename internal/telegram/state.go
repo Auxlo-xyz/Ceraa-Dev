@@ -73,6 +73,10 @@ type bridgeState struct {
 	// file from before group support simply has no key, and private chat
 	// state is untouched by its presence.
 	Groups map[string]*groupConfig `json:"groups,omitempty"`
+	// KeyboardRemoved marks the one-time ReplyKeyboardRemove migration:
+	// older builds attached a persistent reply keyboard, and Telegram
+	// keeps showing it until a message explicitly removes it.
+	KeyboardRemoved bool `json:"keyboard_removed,omitempty"`
 }
 
 var defaultState = loadBridgeState()
@@ -861,4 +865,19 @@ func (s *bridgeState) takeUploads(key uploadKey) []uploadNote {
 	notes := s.pendingUploads[key]
 	delete(s.pendingUploads, key)
 	return notes
+}
+
+// claimKeyboardRemoval reports true exactly once per install: the first
+// authorised private message after the keyboard was retired sends the
+// removal, and the persisted marker keeps it from repeating.
+func (s *bridgeState) claimKeyboardRemoval() bool {
+	s.mu.Lock()
+	if s.KeyboardRemoved {
+		s.mu.Unlock()
+		return false
+	}
+	s.KeyboardRemoved = true
+	s.mu.Unlock()
+	_ = s.save()
+	return true
 }

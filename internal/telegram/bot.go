@@ -38,7 +38,6 @@ import (
 	"ceraa/internal/provision"
 	"ceraa/internal/secret"
 	"ceraa/internal/sessiondb"
-	"ceraa/internal/telegram/keyboard"
 	"ceraa/internal/telegram/menus"
 	"ceraa/internal/xaiauth"
 	"context"
@@ -431,7 +430,7 @@ func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
 		// Sleeping on purpose. The menu button must not keep advertising
 		// a dead origin, so it goes back to a plain label until wake.
 		if miniAppPublishedOrigin() != "" {
-			if err := clearChatMenuButton(token, "App"); err != nil {
+			if err := clearChatMenuButton(token, miniAppMenuButtonText); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 				return
 			}
@@ -509,6 +508,12 @@ var bootTunnelWanted atomic.Bool
 // opening the app and deciding it is broken.
 const miniAppWatchInterval = 2 * time.Minute
 
+// The menu button carries the product name in every state: published,
+// cleared, asleep, and starting. One constant so no path can drift back
+// to a generic label.
+const miniAppMenuButtonText = "Ceraa"
+const miniAppMenuButtonStartingText = "Ceraa (starting)"
+
 // globalMenuButtonCleared records that the bot-wide default menu button has
 // been reset in this process. Older builds published the tunnel URL as the
 // default button for every bot user; clearing it once per process removes
@@ -552,7 +557,7 @@ func clearGlobalMenuButton(token string) error {
 	if globalMenuButtonCleared.Load() {
 		return nil
 	}
-	if err := postChatMenuButton(token, 0, map[string]any{"type": "default", "text": "App"}); err != nil {
+	if err := postChatMenuButton(token, 0, map[string]any{"type": "default", "text": miniAppMenuButtonText}); err != nil {
 		return err
 	}
 	globalMenuButtonCleared.Store(true)
@@ -602,7 +607,7 @@ func clearChatMenuButton(token string, text string) error {
 // function is what keeps them from disagreeing.
 func publishMiniAppAddress(token string, chatID int64, address string) {
 	send(token, chatID, "Mini App:\n"+address)
-	if err := setChatMenuButton(token, "App", address); err != nil {
+	if err := setChatMenuButton(token, miniAppMenuButtonText, address); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
@@ -617,7 +622,7 @@ type bootTunnel interface {
 }
 
 // settleBootMiniAppButton is the boot handshake's follow-through. The boot
-// path clears the button to a provisional "App (starting)" before the
+// path clears the button to a provisional starting label before the
 // handshake; whichever way the handshake ends, that label must not be the
 // last word. A success points the button at the stable address. A failure
 // takes it back to a plain default-type button rather than advertising an
@@ -628,7 +633,7 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 	address, err := srv.StartTunnel()
 	if err != nil {
 		logger.Warn("Mini App tunnel unavailable: " + err.Error())
-		if cerr := clearChatMenuButton(token, "App"); cerr != nil {
+		if cerr := clearChatMenuButton(token, miniAppMenuButtonText); cerr != nil {
 			logger.Warn("Mini App menu button not cleared: " + cerr.Error())
 		}
 		// The boot path asked for a public surface, so the failed handshake
@@ -638,7 +643,7 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 		return
 	}
 	logger.Info("Mini App shared at " + address)
-	if err := setChatMenuButton(token, "App", address); err != nil {
+	if err := setChatMenuButton(token, miniAppMenuButtonText, address); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
@@ -808,14 +813,12 @@ func discardTelegramResponse(resp *http.Response) {
 	_ = resp.Body.Close()
 }
 
-// mainKeyboardFor is the reply keyboard a chat may carry. It is private
-// furniture: in a group it would offer every member buttons that only the
-// owner may use, so group chats (negative ids) get none.
+// mainKeyboardFor returns no reply keyboard. The persistent Mode/Status/
+// Hub/Reasoning keyboard is retired: configuration lives in the Mini App
+// sheets, and /hub remains as the chat fallback. Existing chats get one
+// ReplyKeyboardRemove migration message; see claimKeyboardRemoval.
 func mainKeyboardFor(chatID int64) map[string]any {
-	if chatID < 0 {
-		return nil
-	}
-	return keyboard.Main()
+	return nil
 }
 
 func send(token string, chatID int64, text string) int {
@@ -962,7 +965,7 @@ func sendHTML(token string, chatID int64, text string, kb map[string]any) int {
 	return 0
 }
 
-// sendPlainMessage carries the reply keyboard.
+// sendPlainMessage sends without inline markup.
 //
 // send() was the only sender that attached it, so the answer to an actual prompt
 // went out with no keyboard at all, while /help and other command replies looked
@@ -1491,7 +1494,7 @@ func Run() error {
 			// that creates the identity. The button is taken back to a plain
 			// label first, so it is never wrong, only briefly incomplete, and
 			// the same address is set back when the tunnel is up.
-			if err := clearChatMenuButton(token, "App (starting)"); err != nil {
+			if err := clearChatMenuButton(token, miniAppMenuButtonStartingText); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}
 			go settleBootMiniAppButton(token, srv)
@@ -1501,7 +1504,7 @@ func Run() error {
 			// it sleeps again after the keep-warm window. The menu button
 			// is a plain label while asleep, never a dead origin.
 			miniapp.SleepTunnelAtBoot()
-			if err := clearChatMenuButton(token, "App"); err != nil {
+			if err := clearChatMenuButton(token, miniAppMenuButtonText); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}
 			logger.Info("Mini App tunnel on demand: prewarm on interaction, sleep after " + miniapp.TunnelIdleTimeout().String() + " idle")
@@ -1713,6 +1716,12 @@ func Run() error {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				send(token, u.Message.Chat.ID, "Unauthorized.")
 				continue
+			}
+			// One-time migration: take the retired reply keyboard down in
+			// the owner's private chat. Telegram keeps showing the last
+			// keyboard until a message removes it explicitly.
+			if u.Message.Chat.ID > 0 && u.Message.Chat.ID == allowID && defaultState.claimKeyboardRemoval() {
+				sendKeyboardRemoval(token, u.Message.Chat.ID)
 			}
 			// The newest authorised user message is what tg_react's reply
 			// target resolves to.
@@ -4574,7 +4583,7 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 	// webControl, so a missing wire is visible there rather than as a 503
 	// discovered from the page.
 	var surface *miniapp.Server
-	webControl(&cfg, func() string {
+	webControl(&cfg, token, func() string {
 		if surface == nil {
 			return ""
 		}

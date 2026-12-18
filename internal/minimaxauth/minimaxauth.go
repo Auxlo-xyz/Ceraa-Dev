@@ -588,3 +588,6 @@ func (t *TokenSource) RefreshToken(ctx context.Context) (string, error) {
 	}
 	return refreshed.AccessToken, nil
 }
+
+// SignOut removes the stored MiniMax credential for the region.
+func SignOut(region Region) error { return secret.Delete(secretName(region)) }

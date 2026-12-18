@@ -101,3 +101,6 @@ func SignedIn() bool {
 	}
 	return false
 }
+
+// SignOut removes the stored native Hermes credential.
+func SignOut() error { return secret.Delete(nativeSecretName("nous")) }

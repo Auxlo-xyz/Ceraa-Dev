@@ -750,3 +750,14 @@ func pollInterval(raw any) time.Duration {
 	}
 	return time.Duration(seconds * float64(time.Second))
 }
+
+// SignOut removes the stored Codex grant. No provider revoke endpoint is
+// called; the local credential is what Ceraa can actually withdraw.
+func SignOut() error {
+	for _, key := range []string{keyAccessToken, keyRefreshToken, keyExpiresAt} {
+		if err := secret.Delete(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}

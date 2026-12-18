@@ -418,3 +418,6 @@ func (t *TokenSource) RefreshToken(ctx context.Context) (string, error) {
 	}
 	return refreshed.AccessToken, nil
 }
+
+// SignOut removes the stored xAI credential.
+func SignOut() error { return secret.Delete(secretName()) }

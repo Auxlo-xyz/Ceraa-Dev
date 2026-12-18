@@ -68,16 +68,10 @@ func sendKeyboardRemoval(token string, chatID int64) int {
 // that satisfies it.
 const keyboardRestorePlaceholder = "\u200b"
 
-// handleKeyboard forces the client to rebuild the reply keyboard, for when it is
-// visibly absent even though the API has been sending it.
-//
-// The order matters and is the whole trick: remove first, then set. Setting the
-// keyboard again while it is already up can be treated as a no-op by a client that
-// believes it already has it, which is exactly the stuck state this is meant to
-// clear.
+// handleKeyboard takes the retired reply keyboard down on demand. The
+// persistent keyboard is gone; /keyboard remains for a chat where an old
+// client still shows it after the one-time migration.
 func handleKeyboard(token string, chatID int64) {
 	sendKeyboardRemoval(token, chatID)
-	if id := sendPlainMessage(token, chatID, "⌨️ Keyboard reset. If it is still missing, reopen the chat."); id == 0 {
-		send(token, chatID, "⌨️ Keyboard reset. If it is still missing, reopen the chat.")
-	}
+	send(token, chatID, "Keyboard removed. Configuration lives in the Mini App; /hub still works here.")
 }

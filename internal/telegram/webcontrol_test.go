@@ -169,9 +169,12 @@ func TestSavingAProfileStillAppliesEveryFieldTheFormSends(t *testing.T) {
 // worthless if the function behind it is absent.
 func TestTheStopControlIsWiredToTheRunningBot(t *testing.T) {
 	var cfg miniapp.Config
-	webControl(&cfg, func() string { return "" })
+	webControl(&cfg, "test-token", func() string { return "" })
 	if cfg.StopActiveRun == nil {
 		t.Fatal("the surface exposes a Stop button with nothing behind it")
+	}
+	if cfg.SubscriptionAction == nil {
+		t.Fatal("the subscription sheet has no backend wired")
 	}
 	var cancelled bool
 	activeRuns.Store(int64(777), &activeRun{

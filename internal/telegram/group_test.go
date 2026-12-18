@@ -614,8 +614,8 @@ func TestGroupPromptDestinationAndKeyboard(t *testing.T) {
 	if mainKeyboardFor(testGroupID) != nil {
 		t.Fatal("group chat carries the reply keyboard")
 	}
-	if mainKeyboardFor(testOwnerID) == nil {
-		t.Fatal("private chat lost the reply keyboard")
+	if mainKeyboardFor(testOwnerID) != nil {
+		t.Fatal("private chat still carries the retired reply keyboard")
 	}
 }
 

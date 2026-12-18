@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"ceraa/internal/telegram/keyboard"
 	"ceraa/internal/telegram/menus"
 )
 
@@ -74,7 +73,7 @@ func carriesReplyKeyboard(body map[string]any) bool {
 // A plain reply is what re-asserts the keyboard, so it must always carry it. If
 // this regresses the keyboard silently stops coming back after a deletion, with no
 // error anywhere to notice.
-func TestPlainRepliesCarryTheReplyKeyboard(t *testing.T) {
+func TestPlainRepliesCarryNoReplyKeyboard(t *testing.T) {
 	cap := beginCapture(t)
 	send("test-token", 1, "here is your answer")
 
@@ -82,8 +81,8 @@ func TestPlainRepliesCarryTheReplyKeyboard(t *testing.T) {
 	if len(sends) != 1 {
 		t.Fatalf("expected one message, got %d: %v", len(sends), cap.methods())
 	}
-	if !carriesReplyKeyboard(sends[0].Body) {
-		t.Error("a plain reply did not carry the reply keyboard")
+	if carriesReplyKeyboard(sends[0].Body) {
+		t.Error("a plain reply still carries the retired reply keyboard")
 	}
 }
 
@@ -131,32 +130,19 @@ func TestAMenuDoesNotSendAThrowawayKeyboardCarrier(t *testing.T) {
 	}
 }
 
-// The client-side guarantee we do rely on, pinned by a test so it cannot be
-// dropped from the markup by accident. Note what it does and does not buy:
-// is_persistent asks the client to keep showing the keyboard when the regular
-// on-screen keyboard is hidden. It does not survive deletion of the message that
-// carried it, which is the whole reason for the policy above.
-func TestTheReplyKeyboardIsPersistent(t *testing.T) {
-	markup := keyboard.Main()
-	if markup["is_persistent"] != true {
-		t.Errorf("is_persistent = %#v, want true", markup["is_persistent"])
+// The reply keyboard is retired: no chat gets one, and the one-time
+// migration marker claims exactly once.
+func TestKeyboardRemovalMigrationClaimsOnce(t *testing.T) {
+	state := &bridgeState{path: t.TempDir() + "/bridge-state.json"}
+	if !state.claimKeyboardRemoval() {
+		t.Fatal("first claim should send the removal")
 	}
-	rows, ok := markup["keyboard"].([][]map[string]string)
-	if !ok {
-		t.Fatalf("keyboard.Main() has unexpected keyboard rows: %#v", markup["keyboard"])
+	if state.claimKeyboardRemoval() {
+		t.Fatal("second claim must not repeat the removal")
 	}
-	if len(rows) == 0 {
-		t.Fatal("the reply keyboard has no rows")
-	}
-	for i, row := range rows {
-		if len(row) == 0 {
-			t.Errorf("row %d is empty", i)
-		}
-		for j, key := range row {
-			if strings.TrimSpace(key["text"]) == "" {
-				t.Errorf("row %d key %d has no label", i, j)
-			}
-		}
+	reloaded := loadBridgeStateFromFile(state.path)
+	if reloaded.claimKeyboardRemoval() {
+		t.Fatal("marker did not persist across reload")
 	}
 }
 
@@ -166,7 +152,7 @@ func TestTheReplyKeyboardIsPersistent(t *testing.T) {
 // which both passed nil markup. So /help looked correct while the real answer had
 // no keyboard. This is the regression that produced a screenshot of a perfectly
 // good reply sitting on top of a missing keyboard.
-func TestTheAgentAnswerCarriesTheReplyKeyboard(t *testing.T) {
+func TestTheAgentAnswerCarriesNoReplyKeyboard(t *testing.T) {
 	cap := beginCapture(t)
 	sendPlainMessage("test-token", 1, "here is the answer to your prompt")
 
@@ -174,8 +160,8 @@ func TestTheAgentAnswerCarriesTheReplyKeyboard(t *testing.T) {
 	if len(sends) != 1 {
 		t.Fatalf("expected one message, got %d: %v", len(sends), cap.methods())
 	}
-	if !carriesReplyKeyboard(sends[0].Body) {
-		t.Error("the agent's answer did not carry the reply keyboard")
+	if carriesReplyKeyboard(sends[0].Body) {
+		t.Error("the agent's answer still carries the retired reply keyboard")
 	}
 }
 
@@ -213,12 +199,9 @@ func TestARunMakesNoDoomedKeyboardEdit(t *testing.T) {
 	}
 }
 
-// Every carrier is a reason the keyboard survives. The keyboard is only lost when
-// all messages carrying it are deleted, so spreading it across the command reply,
-// the answer, and the assistant message means deleting any one message cannot take
-// it away. This is what makes the keyboard effectively deletion-proof without
-// needing a deletion event, which Telegram does not send to bots.
-func TestEveryUserFacingReplyIsACarrier(t *testing.T) {
+// No user-facing reply may carry the retired keyboard, whichever sender
+// produced it: command reply, plain answer, or streamed run.
+func TestNoUserFacingReplyCarriesTheKeyboard(t *testing.T) {
 	cap := beginCapture(t)
 	send("test-token", 1, "command reply")
 	sendPlainMessage("test-token", 1, "answer to the prompt")
@@ -227,90 +210,33 @@ func TestEveryUserFacingReplyIsACarrier(t *testing.T) {
 	renderer.content("the streamed answer")
 	renderer.finish("the streamed answer")
 	renderer.close()
-
-	carriers := 0
 	for _, call := range cap.calls {
 		if carriesReplyKeyboard(call.Body) {
-			carriers++
+			t.Errorf("a reply keyboard rode %s", call.Method)
 		}
-		if strings.HasSuffix(call.Method, "editMessageReplyMarkup") {
-			if markup, _ := call.Body["reply_markup"].(map[string]any); markup != nil {
-				if _, isReply := markup["keyboard"]; isReply {
-					t.Error("a reply keyboard went out on an edit, which the Bot API always rejects; keyboards travel on sends only")
-				}
-			}
-		}
-	}
-	if carriers < 2 {
-		t.Errorf("only %d of 2 sends carry the keyboard, so deleting the rest would still take it away: %v",
-			carriers, cap.methods())
 	}
 }
 
-// /keyboard exists because the Bot API has no way to flush what a client has
-// cached about a chat UI. Removal followed by a fresh keyboard is the documented
-// way to make a client rebuild one, and it is the only lever available.
-//
-// The order is the entire mechanism: setting the keyboard again while the client
-// believes it already has one can be a no-op, which is exactly the stuck state
-// this clears. Asserted as a sequence so swapping the two fails.
-func TestKeyboardResetRemovesBeforeReinstating(t *testing.T) {
+// /keyboard now only removes: a ReplyKeyboardRemove, its cleanup delete,
+// and a visible note. Nothing reinstates the keyboard.
+func TestKeyboardCommandOnlyRemoves(t *testing.T) {
 	cap := beginCapture(t)
 	handleKeyboard("test-token", 1)
-
-	var sawRemoval, sawKeyboard bool
-	order := 0
+	sawRemoval := false
 	for _, call := range cap.sends() {
 		markup, _ := call.Body["reply_markup"].(map[string]any)
 		if _, removing := markup["remove_keyboard"]; removing {
 			sawRemoval = true
-			if order > 0 {
-				t.Fatal("the removal was sent after the keyboard was set, so the client would treat the reset as a no-op")
-			}
-			order++
-			continue
 		}
-		if _, isReply := markup["keyboard"]; isReply {
-			sawKeyboard = true
-			order++
+		if carriesReplyKeyboard(call.Body) {
+			t.Error("/keyboard reinstated the retired keyboard")
 		}
 	}
 	if !sawRemoval {
 		t.Errorf("no ReplyKeyboardRemove was sent: %v", cap.methods())
 	}
-	if !sawKeyboard {
-		t.Errorf("the keyboard was not reinstated: %v", cap.methods())
-	}
-}
-
-// The removal message is bookkeeping and must not be left in the transcript. It
-// carries no keyboard, so deleting it cannot take the keyboard down with it.
-func TestKeyboardResetCleansUpTheRemovalMessage(t *testing.T) {
-	cap := beginCapture(t)
-	handleKeyboard("test-token", 1)
-
 	if !calledMethod(cap.methods(), "deleteMessage") {
-		t.Errorf("the reset left its removal message in the transcript: %v", cap.methods())
-	}
-}
-
-// The reinstatement is a real user-facing reply, so it must carry the keyboard
-// and must not be one of the invisible placeholder messages.
-func TestKeyboardResetEndsWithAVisibleCarryingMessage(t *testing.T) {
-	cap := beginCapture(t)
-	handleKeyboard("test-token", 1)
-
-	sends := cap.sends()
-	if len(sends) == 0 {
-		t.Fatal("the reset sent nothing")
-	}
-	last := sends[len(sends)-1]
-	if !carriesReplyKeyboard(last.Body) {
-		t.Error("the final message of the reset did not carry the keyboard")
-	}
-	text, _ := last.Body["text"].(string)
-	if strings.TrimSpace(strings.Trim(text, "\u200b")) == "" {
-		t.Errorf("the reset told the user nothing: %q", text)
+		t.Errorf("the removal message was left in the transcript: %v", cap.methods())
 	}
 }
 
@@ -438,9 +364,8 @@ func TestTheFinalAnswerEndsWithTheKeyboardAttached(t *testing.T) {
 	}
 }
 
-// When there is no existing message, the answer is a fresh send, which carries
-// the keyboard on its own. Asserted so a future refactor cannot route this case
-// through an edit that strips it.
+// When there is no existing message, the answer is a fresh send with no
+// reply keyboard, like every other user-facing reply now.
 func TestTheFinalAnswerWithoutAMessageIsAFreshSend(t *testing.T) {
 	cap := beginCapture(t)
 	r := &runRenderer{token: "rich-fail-test-token", chatID: 1}
@@ -450,7 +375,7 @@ func TestTheFinalAnswerWithoutAMessageIsAFreshSend(t *testing.T) {
 	if len(sends) == 0 {
 		t.Fatalf("the answer was never sent: %v", cap.methods())
 	}
-	if !carriesReplyKeyboard(sends[len(sends)-1].Body) {
-		t.Error("the fresh-send fallback did not carry the keyboard")
+	if carriesReplyKeyboard(sends[len(sends)-1].Body) {
+		t.Error("the fresh-send fallback carried a reply keyboard")
 	}
 }
