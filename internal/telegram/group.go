@@ -15,6 +15,7 @@ import (
 
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/todo"
+	"ceraa/internal/auditlog"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
 	"ceraa/internal/telegram/menus"
@@ -1708,6 +1709,24 @@ func applyGroupUpdate(update GroupUpdate) error {
 	if err != nil {
 		return err
 	}
+	detail := map[string]string{}
+	if update.Enabled != nil {
+		detail["enabled"] = fmt.Sprint(*update.Enabled)
+	}
+	if update.AnswerAll != nil {
+		detail["answer_all"] = fmt.Sprint(*update.AnswerAll)
+	}
+	if update.DailyCap != nil {
+		detail["daily_cap"] = fmt.Sprint(*update.DailyCap)
+	}
+	auditlog.RecordBestEffort(auditlog.Event{
+		Type:    "group.changed",
+		Actor:   auditlog.Actor{ID: actorIDString(runActor{userID: ownerID()}), Role: "owner", Source: "miniapp"},
+		Scope:   config.PrivacyScopeForChatID(chatID),
+		ChatID:  strconv.FormatInt(chatID, 10),
+		Outcome: "saved",
+		Detail:  detail,
+	})
 	if update.Enabled != nil && !*update.Enabled {
 		stopMemberGroupJobs(chatID)
 	}

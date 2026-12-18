@@ -36,6 +36,7 @@ import (
 
 	"ceraa/harness/tool"
 	"ceraa/internal/agentnote"
+	"ceraa/internal/auditlog"
 	"ceraa/internal/envs"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
@@ -55,7 +56,14 @@ type RunnerConfig struct {
 	// over Scope, so a group run can never inherit an owner default.
 	// Empty leaves resolution to the session stamp and id shape; an
 	// unresolvable scope gets no block and is never excerpted.
-	Scope        string
+	Scope string
+	// ActorID, ActorRole and ActorSource name who asked for the run, for
+	// the audit log: a Telegram user id with role owner or member, or
+	// "local"/owner for the operator's own terminal. Empty reads as an
+	// unattributed local run rather than guessing an identity.
+	ActorID      string
+	ActorRole    string
+	ActorSource  string
 	SystemPrompt string
 	// UserTimezone is the IANA zone of the person in the chat, when the front
 	// end knows it. Telegram updates carry none; the Mini App reports it. It
@@ -553,6 +561,31 @@ func (r *Runner) Operations() *operation.LocalManager {
 	return r.opMgr
 }
 
+// auditBase is the attribution every audit event from this run carries:
+// who asked, in which chat and scope, in which session. Callers add the
+// event type, outcome and summary.
+func (r *Runner) auditBase(sess *sessionstore.Session, runID string) auditlog.Event {
+	actorID := strings.TrimSpace(r.cfg.ActorID)
+	role := strings.TrimSpace(r.cfg.ActorRole)
+	source := strings.TrimSpace(r.cfg.ActorSource)
+	if actorID == "" {
+		actorID = "local"
+	}
+	if role == "" {
+		role = "owner"
+	}
+	if source == "" {
+		source = "local"
+	}
+	return auditlog.Event{
+		Actor:     auditlog.Actor{ID: actorID, Role: role, Source: source},
+		Scope:     r.resolveScope(sess),
+		ChatID:    r.cfg.ChatID,
+		SessionID: r.cfg.SessionID,
+		RunID:     runID,
+	}
+}
+
 type toolRunner struct {
 	reg *tool.Registry
 }
@@ -800,6 +833,19 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	if err := r.store.Save(sess); err != nil {
 		return Result{}, fmt.Errorf("save run: %w", err)
 	}
+	// The audit record of who asked: a redacted preview and a hash of the
+	// ask, never the prompt itself.
+	if strings.TrimSpace(user) != "" {
+		ev := r.auditBase(sess, runID)
+		ev.Type = "run.started"
+		ev.Summary = auditlog.Preview(user, 200)
+		ev.Detail = map[string]string{
+			"prompt_hash":  auditlog.HashText(user),
+			"prompt_chars": strconv.Itoa(len(user)),
+			"model":        r.cfg.Model.Model,
+		}
+		auditlog.RecordBestEffort(ev)
+	}
 	if r.cb.OnRunStarted != nil {
 		r.cb.OnRunStarted(runID)
 	}
@@ -866,6 +912,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// closes over them and stamps them into the run and the evaluation store.
 	step := 0
 	thrash := newThrashTracker()
+	auditFinished := false
 	finish := func(status sessionstore.RunStatus, runErr error) error {
 		for i := range sess.Runs {
 			if sess.Runs[i].ID == runID {
@@ -994,6 +1041,22 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		}
 		if runErr != nil && r.cb.OnError != nil {
 			r.cb.OnError(runErr)
+		}
+		if !auditFinished {
+			auditFinished = true
+			ev := r.auditBase(sess, runID)
+			ev.Type = "run.finished"
+			ev.Outcome = string(status)
+			ev.DurationMS = time.Since(now).Milliseconds()
+			ev.Detail = map[string]string{
+				"steps":        strconv.Itoa(step),
+				"total_tokens": strconv.Itoa(runUsage.TotalTokens),
+				"model":        r.cfg.Model.Model,
+			}
+			if runErr != nil {
+				ev.Summary = auditlog.Preview(runErr.Error(), 200)
+			}
+			auditlog.RecordBestEffort(ev)
 		}
 		if r.cb.OnRunFinished != nil {
 			r.cb.OnRunFinished(runID, status)
@@ -3398,6 +3461,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 	}
 	type authDecision struct {
 		allow bool
+		gated bool
 		err   error
 	}
 	decisions := make(map[string]authDecision, len(prepared))
@@ -3425,11 +3489,29 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 	}
 	for i := 0; i < authCount; i++ {
 		decision := <-allowed
-		decisions[decision.id] = authDecision{allow: decision.allow, err: decision.err}
+		decisions[decision.id] = authDecision{allow: decision.allow, gated: true, err: decision.err}
 	}
 	authorized := make([]preparedTool, 0, len(prepared))
 	for _, item := range prepared {
 		decision := decisions[item.call.ID]
+		if decision.gated {
+			ev := r.auditBase(sess, runID)
+			ev.Type = "permission.decision"
+			ev.Tool = item.tool.Name()
+			preview, argsHash := auditlog.SummarizeArgs(item.args)
+			ev.Summary = preview
+			ev.Detail = map[string]string{"call_id": item.call.ID, "args_hash": argsHash}
+			switch {
+			case decision.err != nil:
+				ev.Outcome = "error"
+				ev.Detail["error"] = auditlog.Preview(decision.err.Error(), 200)
+			case decision.allow:
+				ev.Outcome = "allowed"
+			default:
+				ev.Outcome = "denied"
+			}
+			auditlog.RecordBestEffort(ev)
+		}
 		if decision.err != nil || !decision.allow {
 			message := "Error: permission denied by user"
 			if decision.err != nil {
@@ -3581,6 +3663,32 @@ func (r *Runner) notifyToolDone(sess *sessionstore.Session, result operation.Res
 	r.cb.OnToolDone(result.OpID, name, result)
 }
 
+// auditTool records one tool call's outcome. The arguments ride as the
+// redacted preview and hash SummarizeArgs builds; the output never does,
+// only its size, because a tool result is exactly where file contents and
+// command output would otherwise accumulate in a second permanent store.
+func (r *Runner) auditTool(sess *sessionstore.Session, runID string, op sessionstore.Operation, outcome string, duration time.Duration, output, errorText string) {
+	ev := r.auditBase(sess, runID)
+	ev.Type = "tool." + outcome
+	ev.Tool = op.Tool
+	ev.Outcome = outcome
+	ev.DurationMS = duration.Milliseconds()
+	preview, argsHash := auditlog.SummarizeArgs(op.Args)
+	ev.Summary = preview
+	ev.Detail = map[string]string{
+		"call_id":      op.ID,
+		"args_hash":    argsHash,
+		"output_chars": strconv.Itoa(len(output)),
+	}
+	if op.SpecType != "" && op.SpecType != op.Tool {
+		ev.Detail["spec_type"] = op.SpecType
+	}
+	if strings.TrimSpace(errorText) != "" {
+		ev.Detail["error"] = auditlog.Preview(errorText, 200)
+	}
+	auditlog.RecordBestEffort(ev)
+}
+
 func (r *Runner) persistPreparedFailure(sess *sessionstore.Session, runID, id, output, errorText string) error {
 	for i := range sess.Operations {
 		if sess.Operations[i].ID == id {
@@ -3593,6 +3701,7 @@ func (r *Runner) persistPreparedFailure(sess *sessionstore.Session, runID, id, o
 			if err := r.store.Save(sess); err != nil {
 				return err
 			}
+			r.auditTool(sess, runID, sess.Operations[i], "failed", 0, output, errorText)
 			r.notifyToolDone(sess, operation.ResultEvent{OpID: id, Status: operation.StatusFailed, Output: output, Error: errorText})
 			return nil
 		}
@@ -3611,15 +3720,22 @@ func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result 
 		if len(result.Images) > 0 && r.store != nil {
 			sess.Operations[i].Images = freezeImages(result.Images, r.mediaDir())
 		}
+		outcome := "failed"
 		switch result.Status {
 		case operation.StatusCompleted:
 			sess.Operations[i].Status = sessionstore.StatusCompleted
+			outcome = "completed"
 		case operation.StatusCanceled:
 			sess.Operations[i].Status = sessionstore.StatusCanceled
+			outcome = "canceled"
 		default:
 			sess.Operations[i].Status = sessionstore.StatusFailed
 		}
-		return r.store.Save(sess)
+		if err := r.store.Save(sess); err != nil {
+			return err
+		}
+		r.auditTool(sess, runID, sess.Operations[i], outcome, result.WallTime, output, result.Error)
+		return nil
 	}
 	return fmt.Errorf("operation %s not found", result.OpID)
 }
@@ -3636,6 +3752,7 @@ func (r *Runner) persistUnknown(sess *sessionstore.Session, runID, id string, ca
 		if err := r.store.Save(sess); err != nil {
 			return err
 		}
+		r.auditTool(sess, runID, sess.Operations[i], "unknown", 0, sess.Operations[i].Output, cause.Error())
 		status := operation.StatusFailed
 		if errors.Is(cause, context.Canceled) {
 			status = operation.StatusCanceled

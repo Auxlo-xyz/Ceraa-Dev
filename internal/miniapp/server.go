@@ -458,6 +458,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/projects", s.handleSetProject)
 	mux.HandleFunc("POST /api/stop", s.handleStop)
 	mux.HandleFunc("GET /api/groups", s.handleGroups)
+	mux.HandleFunc("GET /api/audit", s.handleAudit)
+	mux.HandleFunc("GET /api/audit/export", s.handleAuditExport)
 	mux.HandleFunc("POST /api/groups", s.handleSetGroup)
 	mux.HandleFunc("POST /api/sessions/{id}", s.handleRenameSession)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)

@@ -174,6 +174,10 @@ var commandExamples = map[string]string{
 	"ceraa mcp install":     "ceraa mcp install pypi:some-mcp --name mine",
 	"ceraa mcp remove":      "ceraa mcp remove mine",
 	"ceraa undo":            "ceraa undo\nceraa undo --list",
+	"ceraa audit":           "ceraa audit\nceraa audit export --format csv --out audit.csv\nceraa audit verify",
+	"ceraa audit list":      "ceraa audit list --limit 20\nceraa audit list --type tool.completed --json",
+	"ceraa audit export":    "ceraa audit export --out audit.jsonl\nceraa audit export --format csv --scope owner",
+	"ceraa audit verify":    "ceraa audit verify",
 	"ceraa quickstart":      "ceraa quickstart",
 	"ceraa completion":      "ceraa completion bash > ~/.bash_completion.d/ceraa\nceraa completion zsh > \"${fpath[1]}/_ceraa\"",
 }

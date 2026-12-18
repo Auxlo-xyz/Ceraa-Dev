@@ -693,7 +693,7 @@ func applyStateOverrides() {
 			// only, never global.
 			scope = defaultState.ownerPrivateScope()
 		}
-		permission.Default.AllowAlwaysScoped(scope, toolName)
+		permission.Default.SeedAlwaysScoped(scope, toolName)
 	}
 }
 
@@ -1009,6 +1009,13 @@ type runActor struct {
 	// scheduled job), whose topic resolves from its session binding.
 	threadID  int
 	threadSet bool
+}
+
+func actorIDString(actor runActor) string {
+	if actor.userID == 0 {
+		return "unknown"
+	}
+	return strconv.FormatInt(actor.userID, 10)
 }
 
 func actorRoleName(actor runActor) string {

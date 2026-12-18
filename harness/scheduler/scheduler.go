@@ -16,6 +16,7 @@ import (
 
 	"ceraa/harness/flock"
 	"ceraa/internal/atomicfile"
+	"ceraa/internal/auditlog"
 	"ceraa/internal/logger"
 	"ceraa/internal/sessiontombstone"
 )
@@ -145,8 +146,7 @@ func (s *Store) Add(job Job) error {
 	job.UpdatedAt = now
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withLock(func() error {
+	err := s.withLock(func() error {
 		doc, err := s.loadUnlocked()
 		if err != nil {
 			return err
@@ -158,6 +158,54 @@ func (s *Store) Add(job Job) error {
 		}
 		doc.Jobs = append(doc.Jobs, cloneJob(job))
 		return s.saveUnlocked(doc)
+	})
+	s.mu.Unlock()
+	if err == nil {
+		auditSchedule("schedule.created", job)
+	}
+	return err
+}
+
+// auditSchedule records a schedule change with its creator attribution.
+// The prompt rides as a redacted preview and hash, like a run's ask.
+func auditSchedule(eventType string, job Job) {
+	actorID := "local"
+	if job.CreatorID != 0 {
+		actorID = strconv.FormatInt(job.CreatorID, 10)
+	}
+	detail := map[string]string{"job_id": job.ID}
+	if job.Cron != "" {
+		detail["cron"] = job.Cron
+	}
+	if job.Interval > 0 {
+		detail["interval"] = job.Interval.String()
+	}
+	if !job.RunAt.IsZero() {
+		detail["run_at"] = job.RunAt.UTC().Format(time.RFC3339)
+	}
+	if !job.NextRunAt.IsZero() {
+		detail["next_run_at"] = job.NextRunAt.UTC().Format(time.RFC3339)
+	}
+	prompt := job.Prompt
+	if prompt == "" {
+		prompt = job.Command
+	}
+	if prompt != "" {
+		detail["prompt_hash"] = auditlog.HashText(prompt)
+	}
+	chatID := ""
+	if job.ChatID != 0 {
+		chatID = strconv.FormatInt(job.ChatID, 10)
+	}
+	auditlog.RecordBestEffort(auditlog.Event{
+		Type:      eventType,
+		Actor:     auditlog.Actor{ID: actorID, Role: job.EffectiveCreatorRole(), Source: "scheduler"},
+		Scope:     job.Scope,
+		ChatID:    chatID,
+		SessionID: job.SessionID,
+		Outcome:   "saved",
+		Summary:   auditlog.Preview(prompt, 200),
+		Detail:    detail,
 	})
 }
 
@@ -198,8 +246,8 @@ func (s *Store) Get(id string) (Job, error) {
 
 func (s *Store) Remove(id string) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	removed := false
+	var removedJob Job
 	err := s.withLock(func() error {
 		doc, err := s.loadUnlocked()
 		if err != nil {
@@ -209,6 +257,7 @@ func (s *Store) Remove(id string) (bool, error) {
 		for _, job := range doc.Jobs {
 			if job.ID == id {
 				removed = true
+				removedJob = cloneJob(job)
 				continue
 			}
 			jobs = append(jobs, job)
@@ -219,6 +268,10 @@ func (s *Store) Remove(id string) (bool, error) {
 		doc.Jobs = jobs
 		return s.saveUnlocked(doc)
 	})
+	s.mu.Unlock()
+	if err == nil && removed {
+		auditSchedule("schedule.deleted", removedJob)
+	}
 	return removed, err
 }
 
@@ -243,8 +296,9 @@ func (s *Store) Update(id string, update func(*Job) error) error {
 		return errors.New("job update is nil")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withLock(func() error {
+	var updatedJob Job
+	found := false
+	err := s.withLock(func() error {
 		doc, err := s.loadUnlocked()
 		if err != nil {
 			return err
@@ -262,10 +316,17 @@ func (s *Store) Update(id string, update func(*Job) error) error {
 			}
 			copyJob.UpdatedAt = s.currentTime()
 			doc.Jobs[i] = cloneJob(copyJob)
+			updatedJob = cloneJob(copyJob)
+			found = true
 			return s.saveUnlocked(doc)
 		}
 		return fmt.Errorf("%w: %s", ErrJobNotFound, id)
 	})
+	s.mu.Unlock()
+	if err == nil && found {
+		auditSchedule("schedule.updated", updatedJob)
+	}
+	return err
 }
 
 func (s *Store) ClaimDue(now time.Time) ([]Job, error) {
