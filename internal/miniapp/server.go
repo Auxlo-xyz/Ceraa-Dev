@@ -30,6 +30,7 @@ import (
 	"ceraa/internal/health"
 	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
+	"ceraa/internal/metrics"
 	"ceraa/internal/namedagents"
 	"ceraa/internal/onboarding"
 	"ceraa/internal/paths"
@@ -296,6 +297,9 @@ type Config struct {
 	// ContextPacks is the business context pack service. Nil answers
 	// 503 like the other injected concerns; routes are owner-only.
 	ContextPacks *contextpack.Service
+	// Metrics is the sourced-metrics and rhythm service. Nil answers
+	// 503 like the other injected concerns; routes are owner-only.
+	Metrics *metrics.Service
 }
 
 // Server is the loopbound HTTP surface. One per process, started once and shut
@@ -484,6 +488,12 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/agents/handoffs", s.handleAgentHandoff)
 	mux.HandleFunc("POST /api/agents/handoffs/{id}/approve", s.handleAgentHandoffApprove)
 	mux.HandleFunc("POST /api/agents/{id}/morning-review", s.handleAgentMorningReview)
+	mux.HandleFunc("GET /api/metrics", s.handleMetrics)
+	mux.HandleFunc("POST /api/metrics", s.handleMetricCreate)
+	mux.HandleFunc("DELETE /api/metrics/{id}", s.handleMetricDelete)
+	mux.HandleFunc("POST /api/rhythm/preview", s.handleRhythmPreview)
+	mux.HandleFunc("POST /api/rhythm/apply", s.handleRhythmApply)
+	mux.HandleFunc("POST /api/rhythm/draft", s.handleRhythmDraft)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("POST /api/snapshots/revert", s.handleRevertSnapshot)

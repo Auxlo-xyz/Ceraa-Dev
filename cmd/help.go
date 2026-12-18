@@ -187,6 +187,8 @@ var commandExamples = map[string]string{
 	"ceraa agents create":   "ceraa agents create ops --name \"Ops Lead\" --role \"Watches operations\" --profile draft",
 	"ceraa agents handoff":  "ceraa agents handoff ops sales \"Two leads need drafts\"",
 	"ceraa agents relay":    "ceraa agents relay\nceraa agents relay --json",
+	"ceraa metrics":         "ceraa metrics list\nceraa metrics add --name Revenue --value 1250 --unit USD --period 2026-W51 --source-kind file --source-ref books/dec.csv --computed-by spreadsheet\nceraa metrics report --expect Revenue,Churn",
+	"ceraa rhythm":          "ceraa rhythm\nceraa rhythm preview --enable morning,evening --timezone Africa/Lagos\nceraa rhythm apply --enable morning,evening --timezone Africa/Lagos --confirm\nceraa rhythm draft morning",
 	"ceraa quickstart":      "ceraa quickstart",
 	"ceraa completion":      "ceraa completion bash > ~/.bash_completion.d/ceraa\nceraa completion zsh > \"${fpath[1]}/_ceraa\"",
 }
