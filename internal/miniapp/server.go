@@ -29,6 +29,7 @@ import (
 	"ceraa/internal/health"
 	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
+	"ceraa/internal/namedagents"
 	"ceraa/internal/onboarding"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
@@ -288,6 +289,9 @@ type Config struct {
 	// Onboarding is the problem-first setup service. Nil answers 503
 	// like the other injected concerns.
 	Onboarding *onboarding.Service
+	// Agents is the named-agents registry. Nil answers 503 like the
+	// other injected concerns; routes are owner-only either way.
+	Agents *namedagents.Service
 }
 
 // Server is the loopbound HTTP surface. One per process, started once and shut
@@ -463,6 +467,13 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/onboarding/preview", s.handleOnboardingPreview)
 	mux.HandleFunc("POST /api/onboarding/apply", s.handleOnboardingApply)
 	mux.HandleFunc("POST /api/onboarding/skip", s.handleOnboardingSkip)
+	mux.HandleFunc("GET /api/agents", s.handleAgents)
+	mux.HandleFunc("POST /api/agents", s.handleAgentCreate)
+	mux.HandleFunc("PUT /api/agents/{id}", s.handleAgentUpdate)
+	mux.HandleFunc("DELETE /api/agents/{id}", s.handleAgentDelete)
+	mux.HandleFunc("POST /api/agents/handoffs", s.handleAgentHandoff)
+	mux.HandleFunc("POST /api/agents/handoffs/{id}/approve", s.handleAgentHandoffApprove)
+	mux.HandleFunc("POST /api/agents/{id}/morning-review", s.handleAgentMorningReview)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("POST /api/snapshots/revert", s.handleRevertSnapshot)

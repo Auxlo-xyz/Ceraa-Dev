@@ -183,6 +183,10 @@ var commandExamples = map[string]string{
 	"ceraa backup":          "ceraa backup create\nceraa backup list\nceraa backup verify <file>\nceraa backup restore <file> --dry-run",
 	"ceraa backup create":   "ceraa backup create\nceraa backup create ~/ceraa-backup.ceraabak",
 	"ceraa backup restore":  "ceraa backup restore <file> --dry-run\nceraa backup restore <file>",
+	"ceraa agents":          "ceraa agents list\nceraa agents create ops --name \"Ops Lead\" --role \"Watches operations\"\nceraa agents handoffs",
+	"ceraa agents create":   "ceraa agents create ops --name \"Ops Lead\" --role \"Watches operations\" --profile draft",
+	"ceraa agents handoff":  "ceraa agents handoff ops sales \"Two leads need drafts\"",
+	"ceraa agents relay":    "ceraa agents relay\nceraa agents relay --json",
 	"ceraa quickstart":      "ceraa quickstart",
 	"ceraa completion":      "ceraa completion bash > ~/.bash_completion.d/ceraa\nceraa completion zsh > \"${fpath[1]}/_ceraa\"",
 }
