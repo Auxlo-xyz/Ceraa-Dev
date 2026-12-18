@@ -43,6 +43,12 @@ type bridgeState struct {
 	Projects        map[string]string `json:"projects,omitempty"`
 	SessionProjects map[string]string `json:"session_projects,omitempty"`
 	AlwaysAllow     map[string]bool   `json:"always_allow,omitempty"`
+	// AlwaysAllowSeedReset marks that the one-time reset of the old
+	// fresh-install always-allow seed has run. Older builds seeded every
+	// registry tool allowed, indistinguishable from a user granting all
+	// tools explicitly, so a seed-identical full set is reset once and
+	// this marker keeps later explicit grants from being reset again.
+	AlwaysAllowSeedReset bool `json:"always_allow_seed_reset,omitempty"`
 	// Timezones is what the Mini App reported per chat. Telegram carries no
 	// timezone, so this is the only place it exists until a message stamps
 	// it on a session.
@@ -75,18 +81,6 @@ func loadBridgeState() *bridgeState {
 func loadBridgeStateFromFile(path string) *bridgeState {
 	state := &bridgeState{path: path, ActiveSessions: make(map[string]string), Projects: make(map[string]string), SessionProjects: make(map[string]string), AlwaysAllow: make(map[string]bool), Timezones: make(map[string]string), Groups: make(map[string]*groupConfig)}
 	data, err := os.ReadFile(path)
-	// Whether the file names the allow list at all. The in-memory map starts
-	// non-nil, so its nilness after load says nothing: only the raw bytes
-	// tell a fresh state (or a pre-list one) apart from an explicit empty one.
-	allowKeyPresent := false
-	if err == nil {
-		var probe struct {
-			AlwaysAllow map[string]bool `json:"always_allow"`
-		}
-		if json.Unmarshal(data, &probe) == nil && probe.AlwaysAllow != nil {
-			allowKeyPresent = true
-		}
-	}
 	if err == nil {
 		if unmarshalErr := json.Unmarshal(data, state); unmarshalErr != nil {
 			state.loadErr = fmt.Errorf("parse bridge state: %w", unmarshalErr)
@@ -118,36 +112,17 @@ func loadBridgeStateFromFile(path string) *bridgeState {
 	if state.SessionProjects == nil {
 		state.SessionProjects = make(map[string]string)
 	}
-	if !allowKeyPresent {
-		// Never configured: a fresh state, or one written before the list
-		// existed. Default every registry tool to allowed and persist, so
-		// the choice reads as explicit from here on. A user who turns tools
-		// off later keeps an explicit (possibly empty) map, which is never
-		// reseeded: presence of the key, not its size, is what counts.
-		// A state that failed to load is left alone rather than seeded and
-		// saved, so a corrupt file is never paved over by defaults.
-		if state.loadErr == nil {
-			if state.AlwaysAllow == nil {
-				state.AlwaysAllow = make(map[string]bool)
-			}
-			for _, t := range tool.DefaultRegistry().All() {
-				// Seeded grants are owner-private scope only: a fresh
-				// install's convenience must never pre-approve a group
-				// member's run. Plain keys only when no owner is known
-				// yet; they migrate to owner-private on claim/load.
-				state.AlwaysAllow[alwaysAllowKey(state.ownerPrivateScope(), t.Name())] = true
-			}
-			state.path = path
-			if err := state.save(); err != nil {
-				logger.Warn("allow-list seed not persisted: " + err.Error())
-			}
-		} else if state.AlwaysAllow == nil {
-			state.AlwaysAllow = make(map[string]bool)
-		}
-	} else if state.AlwaysAllow == nil {
+	if state.AlwaysAllow == nil {
 		state.AlwaysAllow = make(map[string]bool)
 	}
+	// No seeding: a fresh install starts with no always-allow grants, so
+	// gated tools prompt by default. Read tools stay ungated by the
+	// permission policy itself, not by a seeded grant.
 	state.migrateAlwaysAllow()
+	if state.loadErr == nil {
+		state.path = path
+		state.resetSeededAlwaysAllow()
+	}
 	state.path = path
 	return state
 }
@@ -200,6 +175,40 @@ func (s *bridgeState) migrateAlwaysAllow() {
 			s.AlwaysAllow[alwaysAllowKey(scope, toolName)] = true
 			delete(s.AlwaysAllow, key)
 		}
+	}
+}
+
+// resetSeededAlwaysAllow removes the old fresh-install seed once. Older
+// builds granted every registry tool in owner-private scope (plain keys
+// before an owner was known), which silently disabled permission prompts
+// and is indistinguishable from a user explicitly granting every tool.
+// A seed-identical full set is therefore reset with a log notice; the
+// user can re-grant explicitly and the marker keeps that choice. A
+// partial set is left alone: the user has interacted with the list, and
+// revoking possibly explicit grants would be worse than the remainder.
+// Grants in other scopes are never touched.
+func (s *bridgeState) resetSeededAlwaysAllow() {
+	if s.AlwaysAllowSeedReset {
+		return
+	}
+	s.AlwaysAllowSeedReset = true
+	scope := s.ownerPrivateScope()
+	tools := tool.DefaultRegistry().All()
+	seeded := len(tools) > 0
+	for _, t := range tools {
+		if !s.AlwaysAllow[alwaysAllowKey(scope, t.Name())] {
+			seeded = false
+			break
+		}
+	}
+	if seeded {
+		for _, t := range tools {
+			delete(s.AlwaysAllow, alwaysAllowKey(scope, t.Name()))
+		}
+		logger.Warn("always-allow grants reset: this install carried the old fresh-install seed that pre-approved every tool; gated tools will prompt until re-granted explicitly")
+	}
+	if err := s.save(); err != nil {
+		logger.Warn("always-allow seed reset not persisted: " + err.Error())
 	}
 }
 
@@ -595,6 +604,7 @@ func (s *bridgeState) claimAllowedUserID(id int64) (bool, error) {
 	s.AllowedUserID = id
 	s.migrateAlwaysAllow()
 	s.mu.Unlock()
+	s.resetSeededAlwaysAllow()
 	if err := s.save(); err != nil {
 		return false, err
 	}
