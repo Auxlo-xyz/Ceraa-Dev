@@ -18,6 +18,7 @@ import (
 	"ceraa/internal/clineauth"
 	"ceraa/internal/codexauth"
 	"ceraa/internal/config"
+	"ceraa/internal/contextpack"
 	"ceraa/internal/deepseekauth"
 	"ceraa/internal/envs"
 	"ceraa/internal/geminiauth"
@@ -4572,6 +4573,7 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 		svc.OwnerID = cfg.AllowID
 		cfg.Onboarding = svc
 	}
+	cfg.ContextPacks = &contextpack.Service{Dir: contextpack.DefaultDir(), OwnerID: cfg.AllowID}
 	seedNamedAgentsIfFresh()
 	if svc, err := namedAgentsService(); err == nil {
 		svc.OwnerID = cfg.AllowID

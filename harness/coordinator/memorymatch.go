@@ -13,6 +13,7 @@ import (
 
 	"ceraa/harness/compaction"
 	"ceraa/internal/config"
+	"ceraa/internal/contextpack"
 )
 
 // The related-memory block. Every incoming user message is scored against
@@ -50,6 +51,10 @@ type memoryMatcher struct {
 	noteMatchFn  func(dir string, q config.MemoryQuery) []config.NoteMatch
 	claimMatchFn func(path string, q config.MemoryQuery) []config.ClaimMatch
 	claimsFile   string
+	// packsDir is the context-pack directory matched beside memory.
+	// Empty disables pack loading (tests, minimal surfaces).
+	packsDir    string
+	packMatchFn func(query, runScope string, capChars int) contextpack.MatchResult
 	// suppressSessions names sessions the <recent-sessions> block is
 	// excerpting on this turn. Their memories stay out of the
 	// related-memory block for that one turn: the model already has
@@ -123,7 +128,7 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 
 	keptClaims := make([]config.ClaimMatch, 0, len(claimMatches))
 	for _, match := range claimMatches {
-		if _, ok := m.seen[config.ClaimUsageKey(match.Claim)]; ok {
+		if _, ok := m.seen[claimSeenKey(match)]; ok {
 			continue
 		}
 		keptClaims = append(keptClaims, match)
@@ -166,7 +171,7 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		m.dirty = true
 	}
 	for _, match := range keptClaims {
-		m.seen[config.ClaimUsageKey(match.Claim)] = m.turn
+		m.seen[claimSeenKey(match)] = m.turn
 		m.dirty = true
 	}
 	// Only what the block shows goes on cooldown, plus repeats of a shown
@@ -218,6 +223,13 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	lines := make([]string, 0, len(keptNotes)+len(keptMemories)+len(keptClaims))
 	for _, match := range keptClaims {
 		line := "- claim " + match.Claim.ID + " (" + string(match.Claim.Type) + "): " + match.Claim.Text
+		if match.Undetermined {
+			// Certain-answer discipline at the surface: conflicting
+			// equal-trust versions are named as undetermined with
+			// every version shown, never as one settled fact.
+			line = "- claim " + match.Claim.ID + " (" + string(match.Claim.Type) + ") UNDETERMINED, conflicting versions, do not treat as settled: " +
+				match.Claim.Text + " | also: " + strings.Join(match.Claim.Conflicts, " | ")
+		}
 		if len(match.Terms) > 0 {
 			line += " · matched: " + strings.Join(match.Terms, ", ")
 		}
@@ -296,6 +308,55 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		lines = lines[:len(lines)-1]
 	}
 	return "<related-memory>\n" + header + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
+}
+
+// claimSeenKey keys cooldown on the claim plus its conflict set, so a
+// claim shown settled re-shows once when it becomes undetermined.
+func claimSeenKey(match config.ClaimMatch) string {
+	key := config.ClaimUsageKey(match.Claim)
+	if match.Undetermined {
+		key += ":undetermined:" + strings.Join(match.Claim.Conflicts, ",")
+	}
+	return key
+}
+
+// contextPackBudgetChars caps matched business context per turn,
+// beside the related-memory budget. Sections load only on match;
+// nothing here is standing context.
+const contextPackBudgetChars = contextpack.DefaultMatchCap
+
+// packBlockFor returns the matched context-pack block for this turn,
+// or "". Dedup shares the related-memory epoch set: a section shown
+// this epoch stays out until compaction folds it away.
+func (m *memoryMatcher) packBlockFor(q config.MemoryQuery) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	matchFn := m.packMatchFn
+	if matchFn == nil {
+		if m.packsDir == "" {
+			return ""
+		}
+		svc := &contextpack.Service{Dir: m.packsDir}
+		matchFn = svc.Match
+	}
+	result := matchFn(q.Primary+" "+q.Secondary, q.PrivacyScope, contextPackBudgetChars)
+	if result.Block == "" || len(result.Sections) == 0 {
+		return ""
+	}
+	fresh := false
+	for _, sec := range result.Sections {
+		key := "pack:" + sec.PackID + "/" + sec.Kind + "/" + sec.Title
+		if _, ok := m.seen[key]; !ok {
+			fresh = true
+		}
+		m.seen[key] = m.turn
+		m.dirty = true
+	}
+	m.persistSeen()
+	if !fresh {
+		return ""
+	}
+	return result.Block
 }
 
 // dedupMemoryMatches drops repeat (session, topic) lines, keeping the first

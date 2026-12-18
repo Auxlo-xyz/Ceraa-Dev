@@ -12,7 +12,7 @@ import (
 const memoryExtractPrompt = `You extract durable facts about the person and settled decisions from a condensed conversation delta.
 One fact per claim, one sentence, only what the delta supports. Type is one of profile, preference, constraint, goal, decision, person. Confidence is high when the user stated it plainly, medium when strongly implied, low when guessing. Never invent a claim the delta does not support. Ignore transient task status.
 Reply ONLY with one JSON object:
-{"claims":[{"type":"preference","text":"one durable fact","confidence":"high","triggers":["word"]}]}
+{"claims":[{"type":"preference","text":"one durable fact","confidence":"high","triggers":["word"],"key":"stable.fact_key","entities":["Exact Name"]}]}
 If nothing durable was stated, return {"claims":[]}.`
 
 // MemoryExtractor returns the idle and backfill claim extractor, riding
@@ -55,6 +55,8 @@ func MemoryExtractor(main llm.ProviderConfig) (compaction.ClaimExtractor, bool) 
 				Confidence: pc.Confidence,
 				Scope:      pc.Scope,
 				Triggers:   pc.Triggers,
+				Key:        pc.Key,
+				Entities:   pc.Entities,
 			})
 		}
 		return claims, 0, nil

@@ -26,7 +26,7 @@ Given the existing note (if any), the compaction summary, and condensed excerpts
 Ignore transient task status, one-off file lists, "next steps", or anything already present in the existing note.
 Also extract durable facts about the person, stated by the user in the excerpt: preferences, constraints, profile facts, and settled personal decisions. One fact per claim, one sentence. Type is one of profile, preference, constraint, goal, decision, person. Confidence is high when the user stated it plainly, medium when strongly implied, low when guessing. Never invent a claim the excerpt does not support.
 Reply ONLY with one JSON object:
-{"about":"short one-line summary if existing note has none","tags":["tag"],"decisions":["decision or invariant"],"facts":["operational fact or fix"],"claims":[{"type":"preference","text":"one durable fact","confidence":"high","triggers":["word"]}]}
+{"about":"short one-line summary if existing note has none","tags":["tag"],"decisions":["decision or invariant"],"facts":["operational fact or fix"],"claims":[{"type":"preference","text":"one durable fact","confidence":"high","triggers":["word"],"key":"stable.fact_key","entities":["Exact Name"]}]}
 If nothing durable and new was learned, return {"decisions":[],"facts":[],"claims":[]}.`
 
 // NoteLearnConfig configures compaction-triggered operational note extraction.
@@ -54,6 +54,8 @@ type parsedClaim struct {
 	Confidence string   `json:"confidence"`
 	Scope      string   `json:"scope"`
 	Triggers   []string `json:"triggers"`
+	Key        string   `json:"key"`
+	Entities   []string `json:"entities"`
 }
 
 // NoteLearner returns a Compactor.Learn hook that records durable knowledge

@@ -298,6 +298,9 @@ func formatClaim(c config.Claim) string {
 	if c.Supersedes != "" {
 		fmt.Fprintf(&b, "supersedes: %s\n", c.Supersedes)
 	}
+	if c.Undetermined {
+		fmt.Fprintf(&b, "UNDETERMINED: equal-trust conflicting versions exist, do not treat as settled: %s\n", strings.Join(c.Conflicts, " | "))
+	}
 	return strings.TrimSpace(b.String())
 }
 
@@ -315,6 +318,10 @@ func searchClaimsSuffix(spec operation.Spec, query string) string {
 	var b strings.Builder
 	b.WriteString("\nclaims:\n")
 	for _, c := range hits {
+		if c.Undetermined {
+			fmt.Fprintf(&b, "- %s (%s) UNDETERMINED, conflicting versions, do not treat as settled: %s | also: %s\n", c.ID, c.Type, c.Text, strings.Join(c.Conflicts, " | "))
+			continue
+		}
 		fmt.Fprintf(&b, "- %s (%s): %s\n", c.ID, c.Type, c.Text)
 	}
 	return b.String()

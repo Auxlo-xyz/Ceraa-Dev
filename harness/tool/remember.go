@@ -32,6 +32,8 @@ func (t *RememberTool) Schema() map[string]any {
 			"scope":      map[string]any{"type": "string", "description": "global (default), project:<slug>, or person:<name>."},
 			"triggers":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Future matching words."},
 			"supersedes": map[string]any{"type": "string", "description": "Id this correction replaces."},
+			"key":        map[string]any{"type": "string", "description": "Stable fact key, e.g. company.legal_name. Same-key corrections supersede; equal-trust conflicts surface undetermined."},
+			"entities":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Exact names this fact is about (client, product, person)."},
 			"privacy":    map[string]any{"type": "string", "enum": []string{"shared"}, "description": "Owner private only: share with every scope. Default stays in this conversation's scope."},
 		},
 	}
@@ -56,20 +58,22 @@ func (t *RememberTool) Translate(args map[string]any) (operation.Spec, error) {
 		}
 		spec["type"] = strings.ToLower(strings.TrimSpace(typ))
 		spec["text"] = text
-		for _, k := range []string{"scope", "supersedes", "privacy"} {
+		for _, k := range []string{"scope", "supersedes", "privacy", "key"} {
 			if v, _ := args[k].(string); strings.TrimSpace(v) != "" {
 				spec[k] = strings.TrimSpace(v)
 			}
 		}
-		if raw, ok := args["triggers"].([]any); ok {
-			var triggers []string
-			for _, r := range raw {
-				if s, ok := r.(string); ok && strings.TrimSpace(s) != "" {
-					triggers = append(triggers, strings.TrimSpace(s))
+		for _, field := range []string{"triggers", "entities"} {
+			if raw, ok := args[field].([]any); ok {
+				var values []string
+				for _, r := range raw {
+					if v, ok := r.(string); ok && strings.TrimSpace(v) != "" {
+						values = append(values, strings.TrimSpace(v))
+					}
 				}
-			}
-			if len(triggers) > 0 {
-				spec["triggers"] = triggers
+				if len(values) > 0 {
+					spec[field] = values
+				}
 			}
 		}
 	case "forget":
@@ -122,6 +126,11 @@ func (t *RememberTool) Run(spec operation.Spec) (string, error) {
 		if raw, ok := spec.Args["triggers"].([]string); ok {
 			triggers = raw
 		}
+		var entities []string
+		if raw, ok := spec.Args["entities"].([]string); ok {
+			entities = raw
+		}
+		key, _ := spec.Args["key"].(string)
 		c, isNew, err := config.AddClaim(path, config.Claim{
 			Type:  config.ClaimType(typ),
 			Text:  text,
@@ -133,6 +142,8 @@ func (t *RememberTool) Run(spec operation.Spec) (string, error) {
 			Source:     "remember",
 			Confidence: "high",
 			Triggers:   triggers,
+			Entities:   entities,
+			Key:        key,
 			Supersedes: supersedes,
 		})
 		if err != nil {
