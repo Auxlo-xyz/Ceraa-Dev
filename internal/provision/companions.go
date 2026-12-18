@@ -188,6 +188,87 @@ func ReportCompanions(w io.Writer) {
 	}
 }
 
+// CompanionStatus is one companion as found on disk, for the health
+// surface. Library marks the faze cdylib, whose absence is a storage
+// fault rather than a missing tool.
+type CompanionStatus struct {
+	Name    string
+	OK      bool
+	Library bool
+	Detail  string
+}
+
+// CompanionStatuses reports each companion without provisioning anything:
+// no downloads, no PATH edits, no directory creation. Health observes;
+// ensureCompanion heals, and conflating the two would make a status poll
+// spend network and mutate the install it was asked to describe. The
+// resolution order mirrors ensureCompanion's, and a CLI still has to pass
+// its version probe, because a truncated file is not a working tool.
+func CompanionStatuses() []CompanionStatus {
+	out := make([]CompanionStatus, 0, len(companions))
+	for _, c := range companions {
+		status := CompanionStatus{Name: c.name, Library: c.library}
+		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+			status.Detail = fmt.Sprintf("no published %s build for %s/%s", c.name, runtime.GOOS, runtime.GOARCH)
+			out = append(out, status)
+			continue
+		}
+		if c.library {
+			path, err := nextToSelf(c.onDiskName())
+			switch {
+			case err != nil:
+				status.Detail = err.Error()
+			case isELFFile(path) && recordedDigestMatches(c.name, path):
+				status.OK = true
+				status.Detail = "found at " + path
+			default:
+				status.Detail = c.onDiskName() + " is missing or does not match its recorded digest"
+			}
+			out = append(out, status)
+			continue
+		}
+		candidates := []struct {
+			path     string
+			explicit bool
+		}{}
+		if path, err := nextToSelf(c.name); err == nil {
+			candidates = append(candidates, struct {
+				path     string
+				explicit bool
+			}{path, true})
+		}
+		local := filepath.Join(dataDir(), "bin", c.name)
+		if recordedDigestMatches(c.name, local) {
+			candidates = append(candidates, struct {
+				path     string
+				explicit bool
+			}{local, true})
+		}
+		if path, err := userBin(c.name); err == nil {
+			candidates = append(candidates, struct {
+				path     string
+				explicit bool
+			}{path, true})
+		}
+		if path, err := exec.LookPath(c.name); err == nil {
+			candidates = append(candidates, struct {
+				path     string
+				explicit bool
+			}{path, false})
+		}
+		status.Detail = c.name + " is not installed"
+		for _, candidate := range candidates {
+			if trustedCompanionFile(candidate.path, candidate.explicit) && works(candidate.path, c) {
+				status.OK = true
+				status.Detail = "found at " + candidate.path
+				break
+			}
+		}
+		out = append(out, status)
+	}
+	return out
+}
+
 // EnsureOcellus reports whether the ocellus CLI is reachable, provisioning it
 // if needed. Concurrent callers block on the first download rather than racing
 // two of them into the same path.

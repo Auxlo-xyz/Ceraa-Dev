@@ -624,6 +624,54 @@ func Verify() (count int, head string, err error) {
 	return count, head, err
 }
 
+// Snapshot is the health monitor's one-pass view of the trail: the chain
+// verdict plus recent run outcomes, gathered in the same scan Verify
+// already pays for instead of a second read of every segment.
+type Snapshot struct {
+	Count             int
+	Head              string
+	Disabled          bool
+	RecentRuns        int
+	RecentRunFailures int
+	LastRunFailureAt  time.Time
+}
+
+// HealthSnapshot verifies the chain and counts run.finished outcomes at
+// or after since (failed and interrupted count as failures; a cancelled
+// run was the owner's decision, not a fault). A broken chain returns the
+// partial snapshot with the error, so the caller can report both.
+func HealthSnapshot(since time.Time) (Snapshot, error) {
+	snap := Snapshot{Disabled: Disabled()}
+	var prev Event
+	err := scan(func(e Event) error {
+		if snap.Count > 0 {
+			if e.Seq != prev.Seq+1 {
+				return fmt.Errorf("audit chain broken at seq %d: previous seq is %d", e.Seq, prev.Seq)
+			}
+			if e.PrevHash != prev.Hash {
+				return fmt.Errorf("audit chain broken at seq %d: prev_hash does not match seq %d", e.Seq, prev.Seq)
+			}
+		}
+		if hashEvent(e) != e.Hash {
+			return fmt.Errorf("audit record seq %d does not recompute its hash; it was edited after the fact", e.Seq)
+		}
+		prev = e
+		snap.Head = e.Hash
+		snap.Count++
+		if e.Type == "run.finished" && !e.Time.Before(since) {
+			snap.RecentRuns++
+			if e.Outcome == "failed" || e.Outcome == "interrupted" {
+				snap.RecentRunFailures++
+				if e.Time.After(snap.LastRunFailureAt) {
+					snap.LastRunFailureAt = e.Time
+				}
+			}
+		}
+		return nil
+	})
+	return snap, err
+}
+
 // Export writes matching events as JSON lines or CSV.
 func Export(w io.Writer, filter Filter, format string) (int, error) {
 	events, err := Read(filter)

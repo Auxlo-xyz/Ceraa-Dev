@@ -154,6 +154,7 @@ var commandExamples = map[string]string{
 	"ceraa restart":         "ceraa restart",
 	"ceraa setup":           "ceraa setup",
 	"ceraa doctor":          "ceraa doctor",
+	"ceraa health":          "ceraa health\nceraa health --json\nceraa status --probe-provider",
 	"ceraa docs":            "ceraa docs",
 	"ceraa config":          "ceraa config\nceraa config --json\nceraa config --quiet",
 	"ceraa config-init":     "ceraa config-init",

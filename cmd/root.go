@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -506,6 +507,9 @@ func registerSubcommands() {
 	attach(restartCmd)
 	attach(setupCmd)
 	attach(doctorCmd)
+	attach(healthCmd)
+	addOutputFlags(healthCmd, &healthOutput)
+	recordSubcommandName("status")
 	attach(docsCmd)
 	docsMutation.addDryRun(docsCmd)
 	addOutputFlags(docsCmd, &docsOutput)
@@ -538,7 +542,10 @@ func registerSubcommands() {
 func Execute() {
 	registerSubcommands()
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, colorizeError(os.Stderr, formatError(err)))
+		var coded *exitError
+		if !(errors.As(err, &coded) && coded.silent) {
+			fmt.Fprintln(os.Stderr, colorizeError(os.Stderr, formatError(err)))
+		}
 		os.Exit(exitCodeFor(err))
 	}
 }
@@ -553,9 +560,14 @@ func formatError(err error) string {
 	return line
 }
 
-// exitCodeFor keeps the two failure kinds apart: 2 for a command that was
-// typed wrong, 1 for one that ran and failed.
+// exitCodeFor keeps the failure kinds apart: a command that carries its
+// own code (health's 0/1/2/3) wins, then 2 for a command that was typed
+// wrong, 1 for one that ran and failed.
 func exitCodeFor(err error) int {
+	var coded *exitError
+	if errors.As(err, &coded) {
+		return coded.code
+	}
 	if isUsageError(err) {
 		return 2
 	}

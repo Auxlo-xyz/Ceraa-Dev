@@ -59,6 +59,32 @@ type Config struct {
 	AppToken string `json:"app_token,omitempty"`
 	// AppFilesDir holds app uploads and the app transcript.
 	AppFilesDir string `json:"app_files_dir,omitempty"`
+	// Health holds the local health monitor's toggles and thresholds.
+	// Pointer toggles distinguish "not set" (compiled default) from an
+	// explicit false in config.json.
+	Health HealthConfig `json:"health,omitempty"`
+}
+
+// HealthConfig is the operator's health monitoring policy. Zero numeric
+// fields keep the compiled defaults in internal/health; the CERAA_HEALTH_*
+// environment variables override the file, like every other setting here.
+type HealthConfig struct {
+	Enabled                 *bool   `json:"enabled,omitempty"`
+	AlertsEnabled           *bool   `json:"alerts_enabled,omitempty"`
+	ProviderProbe           *bool   `json:"provider_probe,omitempty"`
+	IntervalSeconds         int     `json:"interval_seconds,omitempty"`
+	CooldownSeconds         int     `json:"cooldown_seconds,omitempty"`
+	DiskWarnPercent         float64 `json:"disk_warn_percent,omitempty"`
+	DiskCriticalPercent     float64 `json:"disk_critical_percent,omitempty"`
+	MemoryWarnPercent       float64 `json:"memory_warn_percent,omitempty"`
+	MemoryCriticalPercent   float64 `json:"memory_critical_percent,omitempty"`
+	BackupWarnAgeHours      int     `json:"backup_warn_age_hours,omitempty"`
+	BackupCriticalAgeHours  int     `json:"backup_critical_age_hours,omitempty"`
+	RunFailureWindowHours   int     `json:"run_failure_window_hours,omitempty"`
+	RunFailureWarnCount     int     `json:"run_failure_warn_count,omitempty"`
+	RunFailureCriticalCount int     `json:"run_failure_critical_count,omitempty"`
+	PollStaleSeconds        int     `json:"poll_stale_seconds,omitempty"`
+	SchedulerOverdueSeconds int     `json:"scheduler_overdue_seconds,omitempty"`
 }
 
 // LLMProvider holds LLM API settings.
@@ -637,6 +663,54 @@ func applyEnv(cfg *Config) {
 	if v := env("APP_FILES_DIR"); v != "" {
 		cfg.AppFilesDir = v
 	}
+	applyHealthEnv(&cfg.Health)
+}
+
+// applyHealthEnv overlays CERAA_HEALTH_* onto the health policy. An
+// unparseable value is ignored rather than failing config load: a typo in
+// a threshold must not stop the daemon booting, and the compiled default
+// it falls back to is the safe one.
+func applyHealthEnv(h *HealthConfig) {
+	boolEnv := func(name string, dst **bool) {
+		switch strings.ToLower(strings.TrimSpace(env(name))) {
+		case "1", "true", "yes", "on":
+			v := true
+			*dst = &v
+		case "0", "false", "no", "off":
+			v := false
+			*dst = &v
+		}
+	}
+	intEnv := func(name string, dst *int) {
+		if v := env(name); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				*dst = n
+			}
+		}
+	}
+	floatEnv := func(name string, dst *float64) {
+		if v := env(name); v != "" {
+			if n, err := strconv.ParseFloat(v, 64); err == nil {
+				*dst = n
+			}
+		}
+	}
+	boolEnv("HEALTH_ENABLED", &h.Enabled)
+	boolEnv("HEALTH_ALERTS", &h.AlertsEnabled)
+	boolEnv("HEALTH_PROVIDER_PROBE", &h.ProviderProbe)
+	intEnv("HEALTH_INTERVAL_SECONDS", &h.IntervalSeconds)
+	intEnv("HEALTH_COOLDOWN_SECONDS", &h.CooldownSeconds)
+	floatEnv("HEALTH_DISK_WARN_PERCENT", &h.DiskWarnPercent)
+	floatEnv("HEALTH_DISK_CRITICAL_PERCENT", &h.DiskCriticalPercent)
+	floatEnv("HEALTH_MEMORY_WARN_PERCENT", &h.MemoryWarnPercent)
+	floatEnv("HEALTH_MEMORY_CRITICAL_PERCENT", &h.MemoryCriticalPercent)
+	intEnv("HEALTH_BACKUP_WARN_AGE_HOURS", &h.BackupWarnAgeHours)
+	intEnv("HEALTH_BACKUP_CRITICAL_AGE_HOURS", &h.BackupCriticalAgeHours)
+	intEnv("HEALTH_RUN_FAILURE_WINDOW_HOURS", &h.RunFailureWindowHours)
+	intEnv("HEALTH_RUN_FAILURE_WARN_COUNT", &h.RunFailureWarnCount)
+	intEnv("HEALTH_RUN_FAILURE_CRITICAL_COUNT", &h.RunFailureCriticalCount)
+	intEnv("HEALTH_POLL_STALE_SECONDS", &h.PollStaleSeconds)
+	intEnv("HEALTH_SCHEDULER_OVERDUE_SECONDS", &h.SchedulerOverdueSeconds)
 }
 
 // loadedFrom records which file the last loadFile actually read, or empty when it

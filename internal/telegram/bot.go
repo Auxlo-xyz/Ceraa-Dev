@@ -21,6 +21,7 @@ import (
 	"ceraa/internal/deepseekauth"
 	"ceraa/internal/envs"
 	"ceraa/internal/geminiauth"
+	"ceraa/internal/health"
 	"ceraa/internal/hermesauth"
 	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
@@ -1314,8 +1315,10 @@ func Run() error {
 	}()
 	schedulerStore, schedulerErr := scheduler.New(cfg.SchedulerFile)
 	if schedulerErr != nil {
+		noteSchedulerStopped(schedulerErr)
 		logger.Warn("Scheduler disabled: " + schedulerErr.Error())
 	} else {
+		noteSchedulerRunning()
 		if rerr := schedulerStore.Recover(time.Now()); rerr != nil {
 			logger.Warn("scheduler recover failed: " + rerr.Error())
 		}
@@ -1361,6 +1364,7 @@ func Run() error {
 				}
 			})
 			if err != nil && schedulerCtx.Err() == nil {
+				noteSchedulerStopped(err)
 				logger.Warn("Scheduler stopped: " + err.Error())
 			}
 		}()
@@ -1496,6 +1500,12 @@ func Run() error {
 		}
 	}
 
+	// The health monitor rides the daemon's lifetime: it collects the
+	// same report `ceraa health` prints and DMs the owner on state
+	// transitions only. Started here, after the scheduler and Mini App
+	// exist, so its first collection sees the whole install.
+	startHealthMonitor(shutdown, token, allowID)
+	notePollStarted()
 	fmt.Printf("telegram polling start offset=%d\n", offset)
 	// The boot wave of native allocations (faze engine, migration decode
 	// buffers) rides glibc malloc, which never returns freed pages on its
@@ -1563,6 +1573,7 @@ func Run() error {
 				logger.Info("Shutdown interrupted long poll; stopping Telegram polling")
 				return nil
 			}
+			notePollError(err)
 			logger.Warn("Telegram getUpdates request failed: " + err.Error())
 			if !sleepCtx(shutdown, 2*time.Second) {
 				logger.Info("Shutdown during backoff; stopping Telegram polling")
@@ -1573,6 +1584,7 @@ func Run() error {
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 		resp.Body.Close()
 		if readErr != nil {
+			notePollError(readErr)
 			logger.Warn("Telegram getUpdates response read failed: " + readErr.Error())
 			if !sleepCtx(shutdown, 2*time.Second) {
 				return nil
@@ -1586,6 +1598,7 @@ func Run() error {
 			Description string   `json:"description"`
 		}
 		if unmarshalErr := json.Unmarshal(raw, &out); unmarshalErr != nil {
+			notePollError(unmarshalErr)
 			logger.Warn("Telegram getUpdates response decode failed: " + unmarshalErr.Error())
 			if !sleepCtx(shutdown, 2*time.Second) {
 				return nil
@@ -1593,6 +1606,7 @@ func Run() error {
 			continue
 		}
 		if !out.Ok && out.ErrorCode == 0 {
+			notePollError(fmt.Errorf("getUpdates returned an unsuccessful response"))
 			logger.Warn("Telegram getUpdates returned an unsuccessful response")
 			if !sleepCtx(shutdown, 2*time.Second) {
 				return nil
@@ -1600,6 +1614,7 @@ func Run() error {
 			continue
 		}
 		if out.ErrorCode == 409 {
+			notePollError(fmt.Errorf("getUpdates conflict 409: %s", out.Description))
 			fmt.Printf("conflict 409 - backing off 5s: %s\n", out.Description)
 			if !sleepCtx(shutdown, 5*time.Second) {
 				return nil
@@ -1607,12 +1622,14 @@ func Run() error {
 			continue
 		}
 		if !out.Ok && out.ErrorCode != 0 {
+			notePollError(fmt.Errorf("getUpdates error %d: %s", out.ErrorCode, out.Description))
 			fmt.Printf("poll error %d: %s\n", out.ErrorCode, out.Description)
 			if !sleepCtx(shutdown, 2*time.Second) {
 				return nil
 			}
 			continue
 		}
+		notePollSuccess()
 		for _, u := range out.Result {
 			offset = u.UpdateID + 1
 			fmt.Printf("update=%d has_callback=%t has_message=%t\n", u.UpdateID, u.CallbackQuery != nil, u.Message != nil)
@@ -4528,6 +4545,12 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 		}
 		return surface.TunnelAddress()
 	})
+	// Health collects through the daemon, with the surface resolving
+	// late through the same holder: tunnel desire lives on the server
+	// that does not exist until New returns.
+	cfg.Health = func(ctx context.Context) (health.Report, error) {
+		return collectDaemonHealth(ctx, surface)
+	}
 	srv := miniapp.New(cfg)
 	surface = srv
 	if err := srv.Start(); err != nil {
