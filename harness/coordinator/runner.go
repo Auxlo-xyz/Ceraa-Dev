@@ -3353,7 +3353,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if err := r.store.Save(sess); err != nil {
 			return err
 		}
-		op := operation.Operation{ID: item.call.ID, Spec: item.spec, Status: operation.StatusRunning, StateKey: sess.ID}
+		op := operation.Operation{ID: item.call.ID, Spec: item.spec, Status: operation.StatusRunning, StateKey: sess.ID, Scope: r.resolveScope(sess)}
 		if sequential, ok := item.tool.(tool.SequentialTool); ok && sequential.Sequential() {
 			r.opMgr.AddSequential(op, sequentialQueueFor(item.tool))
 		} else {

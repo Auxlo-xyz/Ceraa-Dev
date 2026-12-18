@@ -100,6 +100,12 @@ var riskyCommands = []string{
 	"socat ", "/dev/tcp/", "base64", "printenv", "env |", "/proc/",
 	".ssh/", ".aws/", ".gnupg/", ".config/ceraa", "id_rsa", "id_ed25519",
 	".env", "secret.key", "secrets.json", "ceraa_home", "telegram_bot_token",
+	// Admin CLI shapes: stripping the capability variables and naming the
+	// binary directly must still ask. Export --current and import
+	// dry-run stay ungated, they are the capability's own ops.
+	"secret put", "secret delete", "secret list", "secret migrate",
+	"mcp install", "mcp remove", "mcp approve", "ceraa undo",
+	"ceraa_agent_cap", "ceraa_session_id",
 	"api_key", "apikey",
 }
 

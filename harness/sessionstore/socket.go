@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"ceraa/internal/agentcap"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
@@ -164,6 +165,11 @@ func answerSock(req *sockRequest, data []byte, st storage) (sockResponse, []byte
 			return sockResponse{Error: err.Error()}, nil
 		}
 		return sockResponse{OK: true, IDs: ids}, nil
+	case "cap-check":
+		// The CLI asks whether an agent-shell capability grants an op.
+		// Minting is deliberately not a socket op: only the daemon
+		// process creates capabilities, a shell can only spend one.
+		return sockResponse{OK: true, Found: agentcap.Check(req.Name, req.Path, req.ID)}, nil
 	case "secret-snapshot":
 		// Encrypted entries only: the caller holds the same key file and
 		// decrypts locally, so the daemon never hands out plaintext.

@@ -45,7 +45,10 @@ var root = &cobra.Command{
 	// full usage block on every failure is how a one-line mistake became
 	// twenty lines of help.
 	SilenceErrors: true,
-	SilenceUsage:  true,
+	// Agent shells carry a scoped capability, not operator authority:
+	// the guard refuses admin commands from them before any RunE.
+	PersistentPreRunE: guardAgentCLI,
+	SilenceUsage:      true,
 	// Without this, cobra's default for a command that has subcommands rejects
 	// any first argument that is not a subcommand name, so the documented
 	// `ceraa "do something"` failed with `unknown command "do something"`. A known
