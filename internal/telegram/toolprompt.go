@@ -1,7 +1,8 @@
 package telegram
 
 import (
-	"ceraa/internal/textutil"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -26,25 +27,42 @@ func describeToolRequest(tool string, args any) string {
 		return "no arguments"
 	}
 
-	// A few tools have one field that fully identifies the call, and showing
-	// anything else is noise.
+	// A few tools have one field that fully identifies the call. The
+	// other fields are still listed below it: showing only the primary
+	// hid the rest of the call (a bash cwd, a write's other args) from
+	// the person approving it.
+	var head string
 	if primary, ok := primaryToolArg(tool); ok {
 		if value := strings.TrimSpace(fields[primary]); value != "" {
 			if size, isSize := payloadSizeField(tool); isSize {
-				return fmt.Sprintf("%s\n%s (%s)", primary, truncateRunes(value, 400), sizeLabel(fields[size]))
+				head = fmt.Sprintf("%s\n%s (%s, sha256 %s)", primary, truncateRunes(value, 400), sizeLabel(fields[size]), shortHash(fields[size]))
+			} else {
+				head = primary + ": " + truncateRunes(value, 400)
 			}
-			return primary + ": " + truncateRunes(value, 400)
+			delete(fields, primary)
+			if size, isSize := payloadSizeField(tool); isSize {
+				delete(fields, size)
+			}
 		}
 	}
 
 	keys := make([]string, 0, len(fields))
 	for key := range fields {
+		if key == "summary" {
+			continue // model-written gloss, not part of the call
+		}
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	lines := make([]string, 0, len(keys))
+	lines := make([]string, 0, len(keys)+1)
+	if head != "" {
+		lines = append(lines, head)
+	}
 	for _, key := range keys {
 		lines = append(lines, fmt.Sprintf("%s: %s", key, truncateRunes(fields[key], 200)))
+	}
+	if len(lines) == 0 {
+		return "no arguments"
 	}
 	return strings.Join(lines, "\n")
 }
@@ -146,10 +164,25 @@ func scalarText(value any) string {
 	return fmt.Sprintf("%v", value)
 }
 
-// truncateRunes bounds a rendered value on a rune boundary so multi-byte text is
-// never cut mid-character.
+// truncateRunes bounds a rendered value for an approval prompt. A
+// head-only cut hid the tail of a long command, which is where an
+// exfiltration or destructive suffix rides: the approver saw a benign
+// prefix and approved the whole. A truncated value shows its head, its
+// tail, its full length and a hash, so what is approved is what runs.
 func truncateRunes(value string, limit int) string {
-	return textutil.TrimTruncateRunes(value, limit, "…")
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	head := limit / 2
+	tail := limit - head
+	return fmt.Sprintf("%s …[%d chars total, sha256 %s]… %s",
+		string(runes[:head]), len(runes), shortHash(value), string(runes[len(runes)-tail:]))
+}
+
+func shortHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:6])
 }
 
 // summariseToolRequest wraps the rendered arguments for a Markdown message,

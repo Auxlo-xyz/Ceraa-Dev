@@ -145,7 +145,7 @@ func saveExtractWatermark(dir, sessionID string, wm extractWatermark) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(usageStateDir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(usageStateDir(dir), 0o700); err != nil {
 		return err
 	}
 	tmp := extractWatermarkPath(dir, sessionID) + ".tmp"
@@ -324,7 +324,7 @@ func saveExtractBudget(dir string, b extractBudget) {
 	if err != nil {
 		return
 	}
-	if os.MkdirAll(usageStateDir(dir), 0o755) != nil {
+	if os.MkdirAll(usageStateDir(dir), 0o700) != nil {
 		return
 	}
 	tmp := extractBudgetPath(dir) + ".tmp"

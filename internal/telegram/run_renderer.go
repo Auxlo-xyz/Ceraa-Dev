@@ -1110,8 +1110,9 @@ func (r *runRenderer) logAnswerPreview(text string) {
 	if r.devMode {
 		mode = "dev"
 	}
-	logger.Info(fmt.Sprintf("Telegram answer preview published session=%s chat=%s mode=%s chars=%d text=%q",
-		session, chat, mode, len([]rune(text)), redact.SecretsInText(text)))
+	// Length and hash only: the log must not become a second transcript.
+	logger.Info(fmt.Sprintf("Telegram answer preview published session=%s chat=%s mode=%s chars=%d texthash=%s",
+		session, chat, mode, len([]rune(text)), redact.Tag(text)))
 }
 
 // publishPreviewBlock posts interim prose whose preview bubble never opened,

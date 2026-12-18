@@ -114,7 +114,7 @@ type Store struct {
 }
 
 func New(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create evaluation directory: %w", err)
 	}
 	return &Store{path: path, lockPath: path + ".lock"}, nil
@@ -423,5 +423,5 @@ func (s *Store) withLock(fn func() error) error {
 }
 
 func atomicWrite(path string, data []byte) error {
-	return atomicfile.Write(path, data, 0o644)
+	return atomicfile.Write(path, data, 0o600)
 }

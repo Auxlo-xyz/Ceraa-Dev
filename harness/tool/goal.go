@@ -322,7 +322,7 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		markGoalBoundary()
+		markGoalBoundary(spec)
 		if changed && wasActive && !resetPlan && !carriedPlan {
 			return encodeGoalWithNote(saved, fmt.Sprintf(
 				"objective changed; the previous objective's plan (%d items), invariants and decisions were kept. Pass reset:true on create_goal to start clean.",
@@ -420,7 +420,7 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		markGoalBoundary()
+		markGoalBoundary(spec)
 		if foldNote != "" {
 			return encodeGoalWithNote(saved, foldNote), nil
 		}
@@ -504,8 +504,9 @@ func runVerification(cmd string) error {
 // the workspace state a goal just blessed is what a later thrash rollback
 // restores to. A failed boundary draw costs nothing here - the next run
 // start draws one anyway - so the error is deliberately dropped.
-func markGoalBoundary() {
-	_ = operation.MarkRollbackBoundary()
+func markGoalBoundary(spec operation.Spec) {
+	sessionID, _ := spec.Args["session_id"].(string)
+	_ = operation.MarkRollbackBoundaryForSession(sessionID)
 }
 
 // parseGoalTime reads one of the goal's optional date-time fields. An empty

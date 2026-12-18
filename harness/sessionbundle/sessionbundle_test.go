@@ -250,16 +250,17 @@ func TestImportRejectsUnknownEntryName(t *testing.T) {
 }
 
 func TestImportSkipsFilesForUnknownRoot(t *testing.T) {
+	const xHash = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
 	bundle := craftBundle(t, Manifest{
 		Format:   Format,
 		Version:  Version,
 		Sessions: []SessionEntry{{ID: "s"}},
 		Files: []FileEntry{{
-			Root: "elsewhere", Rel: "a.txt", Size: 1, SHA256: zeroHash, Included: true,
+			Root: "elsewhere", Rel: "a.txt", Size: 1, SHA256: xHash, Included: true,
 		}},
 	}, map[string][]byte{
-		"sessions/s.json":   []byte(`{"id":"s"}`),
-		"files/" + zeroHash: []byte("x"),
+		"sessions/s.json": []byte(`{"id":"s"}`),
+		"files/" + xHash:  []byte("x"),
 	})
 	result, err := Import(newFakeStore(t), bytes.NewReader(bundle), ImportOptions{})
 	if err != nil {

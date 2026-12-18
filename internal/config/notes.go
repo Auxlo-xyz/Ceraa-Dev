@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/harness/redact"
 	"ceraa/internal/atomicfile"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiontombstone"
@@ -242,10 +243,10 @@ func UpsertNote(dir, slug string, update NoteUpdate) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := atomicfile.Write(path, rendered, 0o644); err != nil {
+	if err := atomicfile.Write(path, rendered, 0o600); err != nil {
 		return err
 	}
 	return recordNoteProvenance(dir, filepath.Base(path), update.SessionID, decisions, facts)
@@ -287,7 +288,7 @@ func renderNoteFile(fm noteFrontmatter, body string) ([]byte, error) {
 func cleanNoteItems(items []string) []string {
 	var out []string
 	for _, raw := range items {
-		line := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+		line := redact.SecretsInText(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
 		line = strings.TrimSpace(strings.TrimLeft(line, "-*•"))
 		if line == "" || isTrivialNoteLine(line) {
 			continue
@@ -609,7 +610,7 @@ func DeleteNotesForSessions(dir string, sessionIDs []string) (int, error) {
 		if err != nil {
 			return removed, err
 		}
-		if err := atomicfile.Write(path, rendered, 0o644); err != nil {
+		if err := atomicfile.Write(path, rendered, 0o600); err != nil {
 			return removed, err
 		}
 	}

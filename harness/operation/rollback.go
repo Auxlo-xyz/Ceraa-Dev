@@ -47,6 +47,9 @@ func snapshotDir() (string, error) {
 // a missed snapshot only narrows what a later rollback can restore, it never
 // blocks the write the caller asked for.
 func captureForRollback(path string, sessionIDs ...string) {
+	if strings.ContainsAny(path, "\t\n\r") {
+		return // a tab or newline would forge journal fields
+	}
 	dir, err := snapshotDir()
 	if err != nil {
 		return
@@ -72,14 +75,23 @@ func captureForRollback(path string, sessionIDs ...string) {
 // thrash trip rolls a run back to the goal boundary or run start it grew out
 // of.
 func MarkRollbackBoundary() error {
+	return MarkRollbackBoundaryForSession("")
+}
+
+// MarkRollbackBoundaryForSession draws the boundary for one session only.
+// The journal is shared by every session on the install, so an unscoped
+// boundary let one session's run start (or thrash rollback) reach into
+// another session's captures and restore its files.
+func MarkRollbackBoundaryForSession(sessionID string) error {
 	dir, err := snapshotDir()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return appendJournal(dir, journalLine{At: time.Now().UnixNano(), Kind: journalBoundary})
+	_ = os.Chmod(dir, 0o700)
+	return appendJournal(dir, journalLine{At: time.Now().UnixNano(), SessionID: sessionID, Kind: journalBoundary})
 }
 
 // RollbackRecent restores every file mutated after the newest boundary to the
@@ -88,6 +100,15 @@ func MarkRollbackBoundary() error {
 // It reports the paths it actually restored; a path whose capture is gone or
 // unreadable is skipped and left out of the report.
 func RollbackRecent() ([]string, error) {
+	return RollbackRecentForSession("")
+}
+
+// RollbackRecentForSession is RollbackRecent bounded to one session's
+// captures after that session's newest boundary. A named session with
+// no boundary rolls back nothing rather than reaching across the whole
+// journal; the empty session keeps the legacy unscoped behaviour for
+// captures taken before session stamps existed.
+func RollbackRecentForSession(sessionID string) ([]string, error) {
 	dir, err := snapshotDir()
 	if err != nil {
 		return nil, err
@@ -97,11 +118,17 @@ func RollbackRecent() ([]string, error) {
 		return nil, err
 	}
 	start := 0
+	if sessionID != "" {
+		start = -1
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
-		if lines[i].Kind == journalBoundary {
+		if lines[i].Kind == journalBoundary && lines[i].SessionID == sessionID {
 			start = i + 1
 			break
 		}
+	}
+	if start < 0 {
+		return nil, nil
 	}
 	// The first capture after the boundary is the pre-mutation content, so
 	// it is the one that restores the file. Later captures for the same path
@@ -109,7 +136,7 @@ func RollbackRecent() ([]string, error) {
 	first := map[string]journalLine{}
 	var order []string
 	for _, line := range lines[start:] {
-		if line.Kind != journalCapture {
+		if line.Kind != journalCapture || line.SessionID != sessionID {
 			continue
 		}
 		if _, seen := first[line.Path]; !seen {
@@ -127,8 +154,18 @@ func RollbackRecent() ([]string, error) {
 	var restored []string
 	for i := len(order) - 1; i >= 0; i-- {
 		line := first[order[i]]
+		// The journal is untrusted input on read-back: the capture file
+		// must be a plain .snap name inside the snapshot dir, and the
+		// entry inside it must name the same path and session the
+		// journal line does. Anything else is a planted restore.
+		if filepath.Base(line.File) != line.File || !strings.HasSuffix(line.File, ".snap") {
+			continue
+		}
 		entry, err := readSnapshotEntry(filepath.Join(dir, line.File))
 		if err != nil {
+			continue
+		}
+		if entry.Path != line.Path || entry.SessionID != line.SessionID {
 			continue
 		}
 		if err := store.Revert(entry); err != nil {
@@ -136,7 +173,7 @@ func RollbackRecent() ([]string, error) {
 		}
 		restored = append(restored, entry.Path)
 	}
-	_ = appendJournal(dir, journalLine{At: time.Now().UnixNano(), Kind: journalBoundary})
+	_ = appendJournal(dir, journalLine{At: time.Now().UnixNano(), SessionID: sessionID, Kind: journalBoundary})
 	return restored, nil
 }
 
@@ -156,7 +193,7 @@ func MarkWorkspaceVerified() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, verifyStampName), []byte(strconv.FormatInt(time.Now().UnixNano(), 10)), 0o600)
@@ -253,6 +290,7 @@ func appendJournal(dir string, line journalLine) error {
 	if err != nil {
 		return err
 	}
+	_ = f.Chmod(0o600)
 	fmt.Fprintf(f, "%d\t%s\t%s\t%s\t%s\n", line.At, line.File, line.Path, line.SessionID, line.Kind)
 	return f.Close()
 }
@@ -303,7 +341,9 @@ func pruneJournal(dir string) {
 		if err != nil || info.ModTime().After(cutoff) {
 			continue
 		}
-		_ = os.Remove(match)
+		if filepath.Base(match) == name {
+			_ = os.Remove(match)
+		}
 	}
 	var b strings.Builder
 	for _, line := range kept {

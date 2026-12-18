@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"ceraa/harness/operation"
+	"ceraa/internal/pathguard"
 )
 
 // MediaKind selects which Telegram endpoint a file is sent through, so a video
@@ -140,7 +141,11 @@ func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (st
 	}
 	base, _ := spec.Args["workdir"].(string)
 	raw, _ := spec.Args["path"].(string)
-	path, err := ResolvePathFrom(base, raw)
+	// The file must live inside the allowed roots and must not be
+	// credential material: send_media is an exfiltration channel with
+	// a fixed destination, so any path on the box was one prompt
+	// injection away from the chat. Symlinks resolve before the check.
+	path, err := pathguard.Resolve(raw, base)
 	if err != nil {
 		return "", fmt.Errorf("send_media: %w", err)
 	}
@@ -157,8 +162,14 @@ func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (st
 	if info.IsDir() {
 		return "", fmt.Errorf("send_media: %s is a directory; name a file", path)
 	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("send_media: %s is not a regular file", path)
+	}
 	if info.Size() == 0 {
 		return "", fmt.Errorf("send_media: %s is empty", path)
+	}
+	if info.Size() > maxMediaBytes {
+		return "", fmt.Errorf("send_media: %s is %d bytes, over the %d byte upload cap", path, info.Size(), maxMediaBytes)
 	}
 	caption, _ := spec.Args["caption"].(string)
 	kind := MediaKind(stringArg(spec.Args, "kind"))

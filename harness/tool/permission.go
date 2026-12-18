@@ -101,6 +101,29 @@ func NeedsPermission(name string, args map[string]any) bool {
 	return false
 }
 
+// PlanModeAllowed reports whether a tool call may run in plan mode.
+// Plan mode was a prompt instruction only: the model was told not to
+// modify files or execute commands, and nothing stopped it. This is
+// the enforcement: read-shaped calls only, everything else refused
+// before Translate, including bash (a "read-only" command is still
+// execution), delegation (a child does not inherit the gate), memory
+// and goal mutation, scheduling, media and reactions. An unrecognised
+// tool or action is refused, never waved through.
+func PlanModeAllowed(name string, args map[string]any) bool {
+	switch name {
+	case "read", "inspect", "webfetch", "websearch", "recall", "get_goal", "question":
+		return true
+	case "schedule":
+		return argString(args, "action") == "list"
+	case "one":
+		op := argString(args, "op")
+		return op == "accounts" || op == "search"
+	case "mcp_use":
+		return argString(args, "action") == "search"
+	}
+	return false
+}
+
 // PermissionKey is the identity a remembered allow-always decision binds
 // to. It is finer than the tool name wherever one name fronts many
 // different authorities: mcp_use install, remove and each called tool are

@@ -114,7 +114,7 @@ func Serve(ctx context.Context) error {
 }
 
 func serveOn(ctx context.Context, sock string, st storage) error {
-	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		return err
 	}
 	// A socket file left behind by a crash would block the bind.

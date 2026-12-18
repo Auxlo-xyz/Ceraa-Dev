@@ -66,7 +66,7 @@ func SaveUsage(dir string, usage map[string]memeval.Usage) {
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(usageStateDir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(usageStateDir(dir), 0o700); err != nil {
 		return
 	}
 	tmp := usagePath(dir) + ".tmp"
@@ -153,7 +153,7 @@ func RecordMemoryEpoch(dir, sessionID string, seq int) {
 	if dir == "" || sessionID == "" || seq <= 0 {
 		return
 	}
-	if err := os.MkdirAll(usageStateDir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(usageStateDir(dir), 0o700); err != nil {
 		return
 	}
 	tmp := epochPath(dir, sessionID) + ".tmp"

@@ -1007,7 +1007,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	soft, yieldAt, hardAt := r.budgetPoints()
 	// This run starts a rollback window: everything it mutates through the
 	// write and edit tools is restorable until the next goal boundary or run.
-	_ = operation.MarkRollbackBoundary()
+	_ = operation.MarkRollbackBoundaryForSession(r.cfg.SessionID)
 	// The skill recommender's slot for this run. A create_goal arms it; the
 	// next tool result carries whatever it matched. Nil until then, so the
 	// common path with no goal costs nothing.
@@ -1580,7 +1580,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			if msg := results[call.ID]; msg != "" {
 				if note, tripped := thrash.observe(canonicalToolName(r.reg, call.Name), msg, nil, expensiveTurn(sess)); note != "" {
 					if tripped {
-						note = appendThrashRollback(note)
+						note = appendThrashRollback(r.cfg.SessionID, note)
 					}
 					results[call.ID] = msg + "\n" + note
 				}
@@ -1666,7 +1666,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 				observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPaths(sess, result.OpID, result.Status), expensiveTurn(sess))
 				if tripped {
-					observeNote = appendThrashRollback(observeNote)
+					observeNote = appendThrashRollback(r.cfg.SessionID, observeNote)
 				}
 				baseResult := r.resultText(sess, runID, result)
 				results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalCloseNote(sess, result, step) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
@@ -3278,6 +3278,15 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			}
 			continue
 		}
+		if r.cfg.PlanMode && !tool.PlanModeAllowed(toolName, args) {
+			corrective = true
+			message := "Error: plan mode: " + toolName + " is not a read-only tool and cannot run while planning; produce the plan and ask before any state-changing action"
+			results[call.ID] = message
+			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "plan mode refusal"); err != nil {
+				return nil, nil, false, err
+			}
+			continue
+		}
 		summary := extractToolSummary(toolName, t.Schema(), args)
 		if cleaned, err := json.Marshal(args); err == nil {
 			rawArgs = cleaned
@@ -3495,8 +3504,8 @@ func (r *Runner) noteFileMutation(sess *sessionstore.Session, result operation.R
 // tools since the last boundary are restored, and the model reads exactly
 // what was undone. Bash-side mutations are outside the journal, so the note
 // names the restored files rather than claiming the tree is pristine.
-func appendThrashRollback(note string) string {
-	restored, err := operation.RollbackRecent()
+func appendThrashRollback(sessionID, note string) string {
+	restored, err := operation.RollbackRecentForSession(sessionID)
 	if err != nil {
 		if note == "" {
 			note = "<rollback_failed> " + err.Error()
