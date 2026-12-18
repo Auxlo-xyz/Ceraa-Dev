@@ -696,6 +696,27 @@ func handleCompaction(token string, chatID int64, text string) {
 }
 
 func handlePendingInput(token string, chatID, messageID int64, text string) bool {
+	if chatID < 0 {
+		// Pending flows are private-chat state: provider setup, paste-back
+		// sign-in codes, API keys, renames, model search. A flow armed
+		// against a group chat (an older build, a stale keyboard) is
+		// cancelled, never completed, and the owner is redirected to the
+		// private chat. Completing it here would render sign-in material
+		// in front of members and let a member race a device login.
+		armed := false
+		for _, pending := range []*sync.Map{
+			&pendingTitleSetting, &pendingSessionAction,
+			&pendingModelSearch, &pendingModelQuery, &pendingProvider,
+		} {
+			if _, ok := pending.LoadAndDelete(chatID); ok {
+				armed = true
+			}
+		}
+		if armed {
+			redirectPrivateFlow(token, ownerID())
+		}
+		return armed
+	}
 	if value, ok := pendingTitleSetting.LoadAndDelete(chatID); ok {
 		if value.(string) == "model" {
 			if err := saveTitleModel(text); err != nil {
