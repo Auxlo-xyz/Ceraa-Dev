@@ -162,6 +162,7 @@ func loadSessionMemoryDocs(dir, id string, stamp time.Time) []config.MemoryDoc {
 				HasEntry:   true,
 				At:         entry.At,
 				WorkDir:    entry.WorkDir,
+				Privacy:    entryPrivacy(dir, id, entry.Privacy),
 				Memory:     memory,
 				Discarded:  entry.Discarded,
 			})
@@ -186,6 +187,7 @@ func loadSessionMemoryDocs(dir, id string, stamp time.Time) []config.MemoryDoc {
 			HasEntry:   true,
 			At:         entry.At,
 			WorkDir:    entry.WorkDir,
+			Privacy:    entryPrivacy(dir, id, entry.Privacy),
 			Memory:     memory,
 			Discarded:  discardedExtract(entry.Discarded),
 		})

@@ -19,7 +19,10 @@ type NoteDoc struct {
 	WorkDir   string
 	Tags      []string
 	UpdatedAt time.Time
-	Body      string
+	// Privacy is the note's privacy scope from frontmatter. Empty is
+	// legacy and reads as owner-private.
+	Privacy string
+	Body    string
 }
 
 // NoteMatch is one scored note candidate returned by MatchNotes or ScoreNotes.
@@ -257,6 +260,7 @@ func newNoteDoc(dir, rel string, raw []byte, modTime time.Time) NoteDoc {
 		WorkDir:   strings.TrimSpace(fm.WorkDir),
 		Tags:      append([]string(nil), fm.Tags...),
 		UpdatedAt: updatedAt,
+		Privacy:   strings.TrimSpace(fm.Privacy),
 		Body:      trimmedBody,
 	}
 }
@@ -439,6 +443,9 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		}
 		docIdx := int(c.doc)
 		doc := ix.docs[docIdx]
+		if !PrivacyVisible(q.PrivacyScope, doc.Privacy) {
+			continue
+		}
 		metaText := doc.Slug + " " + doc.WorkDir + " " + doc.About
 		score := rawScore + textTrigramWeight*trigramOverlapPrepared(primaryGrams, metaText, doc.Body)
 		if score < textMinMatchScore {

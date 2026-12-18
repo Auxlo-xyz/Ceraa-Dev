@@ -101,6 +101,7 @@ func uncompactedDoc(sess *sessionstore.Session, at time.Time) (config.MemoryDoc,
 		memory = memory[:discardedExtractMax]
 	}
 	return config.MemoryDoc{
+		Privacy:     sess.Scope,
 		SessionID:   sess.ID,
 		At:          at,
 		Memory:      memory,
@@ -137,6 +138,9 @@ func SearchUncompacted(dir, sessionID, pattern string, opts RecallOptions) (stri
 	if err != nil {
 		return "", false, err
 	}
+	if !config.PrivacyVisible(opts.PrivacyScope, sess.Scope) {
+		return "", false, nil
+	}
 	var b strings.Builder
 	hits, skipped := 0, 0
 	for _, m := range sess.Messages {
@@ -165,6 +169,12 @@ func SearchUncompacted(dir, sessionID, pattern string, opts RecallOptions) (stri
 // OpenUncompacted renders one live transcript whole, capped like an
 // opened archive entry.
 func OpenUncompacted(dir, sessionID string) (string, bool, error) {
+	return OpenUncompactedScoped(dir, sessionID, config.PrivacyOwner)
+}
+
+// OpenUncompactedScoped is OpenUncompacted bounded to sessions visible
+// from runScope.
+func OpenUncompactedScoped(dir, sessionID, runScope string) (string, bool, error) {
 	store := storeForDir(dir)
 	if store == nil || !store.Exists(sessionID) {
 		return "", false, nil
@@ -172,6 +182,9 @@ func OpenUncompacted(dir, sessionID string) (string, bool, error) {
 	sess, err := store.Load(sessionID)
 	if err != nil {
 		return "", false, err
+	}
+	if !config.PrivacyVisible(runScope, sess.Scope) {
+		return "", false, nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "session %s (uncompacted, %d messages):\n", sessionID, len(sess.Messages))

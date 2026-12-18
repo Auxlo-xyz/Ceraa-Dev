@@ -34,6 +34,10 @@ type NoteLearnConfig struct {
 	Main     llm.ProviderConfig
 	NotesDir string
 	WorkDir  string
+	// SessionDir locates the session store so learning can resolve the
+	// folded session's privacy scope. Empty learns as owner, the
+	// operator-surface default.
+	SessionDir string
 }
 
 type parsedLearnedNotes struct {
@@ -70,10 +74,22 @@ func NoteLearner(cfg NoteLearnConfig) func(context.Context, string, []sessionsto
 		if strings.TrimSpace(memory) == "" || notesDir == "" {
 			return
 		}
+		// Everything learned from this fold inherits the folded
+		// session's privacy scope: group facts stay in the group,
+		// owner facts stay owner-private. The model never chooses.
+		privacy := config.PrivacyOwner
+		if cfg.SessionDir != "" {
+			if store, err := sessionstore.New(cfg.SessionDir); err == nil && store.Exists(sessionID) {
+				if sess, err := store.Load(sessionID); err == nil && sess.Scope != "" {
+					privacy = sess.Scope
+				}
+			}
+		}
 		slug := config.NoteSlug(cfg.WorkDir, sessionID)
 		workDir := config.NoteWorkDir(cfg.WorkDir)
 		if !useLLM {
 			update := extractDeterministicMemoryNotes(memory, workDir)
+			update.Privacy = privacy
 			if err := config.UpsertNote(notesDir, slug, update); err != nil {
 				logger.Warn(fmt.Sprintf("compaction note upsert failed (%s): %v", slug, err))
 			}
@@ -86,14 +102,15 @@ func NoteLearner(cfg NoteLearnConfig) func(context.Context, string, []sessionsto
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			update, claims, ok := distillNotesWithLLM(ctx, learnCfg, notesDir, slug, workDir, memory, excerpt)
+			update, claims, ok := distillNotesWithLLM(ctx, learnCfg, notesDir, slug, workDir, memory, excerpt, privacy)
 			if !ok {
 				// Deterministic fallback learns operational notes only.
 				// It must not fabricate personal claims from summary prose.
 				update = extractDeterministicMemoryNotes(memory, workDir)
 				claims = nil
 			}
-			writeLearnedClaims(sessionID, claims)
+			update.Privacy = privacy
+			writeLearnedClaims(sessionID, claims, privacy)
 			if err := config.UpsertNote(notesDir, slug, update); err != nil {
 				logger.Warn(fmt.Sprintf("async compaction note upsert failed (%s): %v", slug, err))
 			}
@@ -139,9 +156,12 @@ func noteLearnConfigFromENV(main llm.ProviderConfig) (llm.ProviderConfig, bool) 
 	return cfg, true
 }
 
-func distillNotesWithLLM(ctx context.Context, cfg llm.ProviderConfig, notesDir, slug, workDir, memory, excerpt string) (config.NoteUpdate, []parsedClaim, bool) {
+func distillNotesWithLLM(ctx context.Context, cfg llm.ProviderConfig, notesDir, slug, workDir, memory, excerpt, privacy string) (config.NoteUpdate, []parsedClaim, bool) {
 	existing := ""
-	if raw, err := os.ReadFile(filepath.Join(notesDir, slug+".md")); err == nil {
+	// The existing note joins the prompt only when it belongs to this
+	// fold's privacy scope: an owner note must not ride into a group
+	// fold's model call.
+	if raw, err := os.ReadFile(filepath.Join(notesDir, slug+".md")); err == nil && config.NotePrivacy(filepath.Join(notesDir, slug+".md")) == privacy {
 		existing = string(raw)
 		if len(existing) > 4096 {
 			existing = existing[:4096]
@@ -193,7 +213,7 @@ func distillNotesWithLLM(ctx context.Context, cfg llm.ProviderConfig, notesDir, 
 // confidence gates: invented types and low confidence are discarded, and
 // one compaction writes at most four claims so a noisy fold cannot flood
 // the store. Dedup lives in AddClaim.
-func writeLearnedClaims(sessionID string, claims []parsedClaim) {
+func writeLearnedClaims(sessionID string, claims []parsedClaim, privacy string) {
 	written := 0
 	for _, pc := range claims {
 		if written >= 4 {
@@ -211,6 +231,7 @@ func writeLearnedClaims(sessionID string, claims []parsedClaim) {
 			Type:       typ,
 			Text:       pc.Text,
 			Scope:      pc.Scope,
+			Privacy:    privacy,
 			SessionID:  sessionID,
 			Source:     "compaction",
 			Confidence: conf,

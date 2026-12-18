@@ -32,6 +32,7 @@ func (t *RememberTool) Schema() map[string]any {
 			"scope":      map[string]any{"type": "string", "description": "global (default), project:<slug>, or person:<name>."},
 			"triggers":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Future matching words."},
 			"supersedes": map[string]any{"type": "string", "description": "Id this correction replaces."},
+			"privacy":    map[string]any{"type": "string", "enum": []string{"shared"}, "description": "Owner private only: share with every scope. Default stays in this conversation's scope."},
 		},
 	}
 }
@@ -55,7 +56,7 @@ func (t *RememberTool) Translate(args map[string]any) (operation.Spec, error) {
 		}
 		spec["type"] = strings.ToLower(strings.TrimSpace(typ))
 		spec["text"] = text
-		for _, k := range []string{"scope", "supersedes"} {
+		for _, k := range []string{"scope", "supersedes", "privacy"} {
 			if v, _ := args[k].(string); strings.TrimSpace(v) != "" {
 				spec[k] = strings.TrimSpace(v)
 			}
@@ -93,6 +94,10 @@ func (t *RememberTool) Run(spec operation.Spec) (string, error) {
 		path = config.ClaimsFile()
 	}
 	action, _ := spec.Args["action"].(string)
+	runScope := memoryScope(spec)
+	if runScope == config.PrivacyNone {
+		return "", fmt.Errorf("memory is not writable from this surface")
+	}
 	switch action {
 	case "forget":
 		id, _ := spec.Args["id"].(string)
@@ -101,7 +106,7 @@ func (t *RememberTool) Run(spec operation.Spec) (string, error) {
 		if target == "" {
 			target = text
 		}
-		c, err := config.ForgetClaim(path, target)
+		c, err := config.ForgetClaimScoped(path, target, runScope)
 		if err != nil {
 			return "", err
 		}
@@ -110,6 +115,7 @@ func (t *RememberTool) Run(spec operation.Spec) (string, error) {
 		typ, _ := spec.Args["type"].(string)
 		text, _ := spec.Args["text"].(string)
 		scope, _ := spec.Args["scope"].(string)
+		privacy, _ := spec.Args["privacy"].(string)
 		supersedes, _ := spec.Args["supersedes"].(string)
 		session, _ := spec.Args["session_id"].(string)
 		var triggers []string
@@ -117,9 +123,12 @@ func (t *RememberTool) Run(spec operation.Spec) (string, error) {
 			triggers = raw
 		}
 		c, isNew, err := config.AddClaim(path, config.Claim{
-			Type:       config.ClaimType(typ),
-			Text:       text,
-			Scope:      scope,
+			Type:  config.ClaimType(typ),
+			Text:  text,
+			Scope: scope,
+			// The harness stamps privacy from the run scope; the
+			// model may only ask an owner-private run to share.
+			Privacy:    config.WritePrivacy(runScope, privacy),
 			SessionID:  session,
 			Source:     "remember",
 			Confidence: "high",

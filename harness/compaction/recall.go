@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/config"
 )
 
 // recallHits caps one search: a pattern that matches the whole log is a denial
@@ -58,14 +59,57 @@ func ReadMemory(dir, sessionID string) (MemoryFile, bool, error) {
 // "nothing stored" unless it is told the memories exist elsewhere and how
 // to reach them, which is the difference between one failed call and a
 // corrected retry.
+// entryPrivacy resolves a stored entry's effective privacy: its own
+// stamp, else the session's stamp for legacy entries, else owner. A
+// legacy group fold stays group-private through its session stamp
+// instead of defaulting into the owner's memory.
+func entryPrivacy(dir, sessionID, stamped string) string {
+	if stamped != "" {
+		return stamped
+	}
+	if store := storeForDir(dir); store != nil && store.Exists(sessionID) {
+		if sess, err := store.Load(sessionID); err == nil && sess.Scope != "" {
+			return sess.Scope
+		}
+	}
+	return config.PrivacyOwner
+}
+
+// sessionVisible reports whether any entry of a session is visible from
+// runScope, for list and guide surfaces that name sessions.
+func sessionVisible(dir, sessionID, runScope string) bool {
+	if idx, ok := readMemoryIndex(dir, sessionID); ok && len(idx.Entries) > 0 {
+		for _, e := range idx.Entries {
+			if config.PrivacyVisible(runScope, entryPrivacy(dir, sessionID, e.Privacy)) {
+				return true
+			}
+		}
+		return false
+	}
+	if memory, exists, err := ReadMemory(dir, sessionID); err == nil && exists {
+		for _, e := range memory.Entries {
+			if config.PrivacyVisible(runScope, entryPrivacy(dir, sessionID, e.Privacy)) {
+				return true
+			}
+		}
+		return false
+	}
+	// No stored memory: the live session's stamp decides.
+	return config.PrivacyVisible(runScope, entryPrivacy(dir, sessionID, ""))
+}
+
 func memoryGuide(dir, sessionID string) string {
+	return memoryGuideScoped(dir, sessionID, config.PrivacyOwner)
+}
+
+func memoryGuideScoped(dir, sessionID, runScope string) string {
 	ids, err := memoryDocIDs(dir)
 	if err != nil {
 		return ""
 	}
 	var others []string
 	for _, id := range ids {
-		if id != sessionID {
+		if id != sessionID && sessionVisible(dir, id, runScope) {
 			others = append(others, id)
 		}
 	}
@@ -98,6 +142,10 @@ type RecallOptions struct {
 	// Skip drops the first Skip hits before counting the recallHits shown,
 	// which is pagination: skip:20 after a full page reads the next one.
 	Skip int
+	// PrivacyScope is the asking run's privacy scope. Entries outside
+	// it are invisible. Empty reads as owner; unresolved surfaces pass
+	// config.PrivacyNone.
+	PrivacyScope string
 }
 
 func (o RecallOptions) roleMatches(line string) bool {
@@ -129,7 +177,7 @@ func SearchMemory(dir, sessionID, pattern string, opts RecallOptions) (string, e
 		if out, found, err := SearchUncompacted(dir, sessionID, pattern, opts); err != nil || found {
 			return out, err
 		}
-		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
+		return "No compactions stored for this session." + memoryGuideScoped(dir, sessionID, opts.PrivacyScope), nil
 	}
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
 	if err != nil {
@@ -141,6 +189,9 @@ func SearchMemory(dir, sessionID, pattern string, opts RecallOptions) (string, e
 	full := false
 	for e := len(memory.Entries) - 1; e >= 0 && !full; e-- {
 		entry := memory.Entries[e]
+		if !config.PrivacyVisible(opts.PrivacyScope, entryPrivacy(dir, sessionID, entry.Privacy)) {
+			continue
+		}
 		if opts.AfterSeq > 0 && entry.Seq <= opts.AfterSeq {
 			continue
 		}
@@ -207,20 +258,29 @@ func SearchMemory(dir, sessionID, pattern string, opts RecallOptions) (string, e
 // whose head was dropped for size says so instead of showing a partial head
 // that looks whole.
 func OpenMemory(dir, sessionID string, entry int) (string, error) {
+	return OpenMemoryScoped(dir, sessionID, entry, config.PrivacyOwner)
+}
+
+// OpenMemoryScoped is OpenMemory bounded to entries visible from
+// runScope. An entry outside the scope reads as absent.
+func OpenMemoryScoped(dir, sessionID string, entry int, runScope string) (string, error) {
 	memory, exists, err := ReadMemory(dir, sessionID)
 	if err != nil {
 		return "", err
 	}
 	if !exists || len(memory.Entries) == 0 {
-		if out, found, err := OpenUncompacted(dir, sessionID); err != nil || found {
+		if out, found, err := OpenUncompactedScoped(dir, sessionID, runScope); err != nil || found {
 			return out, err
 		}
-		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
+		return "No compactions stored for this session." + memoryGuideScoped(dir, sessionID, runScope), nil
 	}
 	if entry < 0 || entry >= len(memory.Entries) {
 		return "", fmt.Errorf("no entry %d: the memory holds %d", entry, len(memory.Entries))
 	}
 	e := memory.Entries[entry]
+	if !config.PrivacyVisible(runScope, entryPrivacy(dir, sessionID, e.Privacy)) {
+		return "", fmt.Errorf("no entry %d: the memory holds %d", entry, len(memory.Entries))
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "entry %d (seq %d, %s):\n%s\n", entry, e.Seq, e.At.Format(time.DateOnly), e.Memory)
 	if e.Truncated {
@@ -368,21 +428,33 @@ func memorySessionIDs(dir string) []string {
 
 type memoryMetaOnly struct {
 	Entries []struct {
-		At time.Time `json:"at"`
+		At      time.Time `json:"at"`
+		Privacy string    `json:"privacy,omitempty"`
 	} `json:"entries"`
 }
 
 func loadMemorySummary(dir, id string) (memorySummary, bool) {
+	return loadMemorySummaryScoped(dir, id, config.PrivacyOwner)
+}
+
+func loadMemorySummaryScoped(dir, id, runScope string) (memorySummary, bool) {
 	if idx, ok := readMemoryIndex(dir, id); ok {
-		if len(idx.Entries) == 0 {
+		var firstAt, lastAt time.Time
+		count := 0
+		for _, e := range idx.Entries {
+			if !config.PrivacyVisible(runScope, entryPrivacy(dir, id, e.Privacy)) {
+				continue
+			}
+			if count == 0 {
+				firstAt = e.At
+			}
+			lastAt = e.At
+			count++
+		}
+		if count == 0 {
 			return memorySummary{}, false
 		}
-		return memorySummary{
-			id:      id,
-			count:   len(idx.Entries),
-			firstAt: idx.Entries[0].At,
-			lastAt:  idx.Entries[len(idx.Entries)-1].At,
-		}, true
+		return memorySummary{id: id, count: count, firstAt: firstAt, lastAt: lastAt}, true
 	}
 	raw, loaded, err := loadMemoryDoc(dir, id)
 	if err != nil || !loaded {
@@ -392,19 +464,33 @@ func loadMemorySummary(dir, id string) (memorySummary, bool) {
 	if err := json.Unmarshal(raw, &meta); err != nil || len(meta.Entries) == 0 {
 		return memorySummary{}, false
 	}
-	return memorySummary{
-		id:      id,
-		count:   len(meta.Entries),
-		firstAt: meta.Entries[0].At,
-		lastAt:  meta.Entries[len(meta.Entries)-1].At,
-	}, true
+	var firstAt, lastAt time.Time
+	count := 0
+	for _, e := range meta.Entries {
+		if !config.PrivacyVisible(runScope, entryPrivacy(dir, id, e.Privacy)) {
+			continue
+		}
+		if count == 0 {
+			firstAt = e.At
+		}
+		lastAt = e.At
+		count++
+	}
+	if count == 0 {
+		return memorySummary{}, false
+	}
+	return memorySummary{id: id, count: count, firstAt: firstAt, lastAt: lastAt}, true
 }
 
 func memorySummariesNewestFirst(dir string) []memorySummary {
+	return memorySummariesNewestFirstScoped(dir, config.PrivacyOwner)
+}
+
+func memorySummariesNewestFirstScoped(dir, runScope string) []memorySummary {
 	ids := memorySessionIDs(dir)
 	found := make([]memorySummary, 0, len(ids))
 	for _, id := range ids {
-		if s, ok := loadMemorySummary(dir, id); ok {
+		if s, ok := loadMemorySummaryScoped(dir, id, runScope); ok {
 			found = append(found, s)
 		}
 	}
@@ -421,8 +507,14 @@ func memorySummariesNewestFirst(dir string) []memorySummary {
 // activity first. Session ids are otherwise invisible to the agent, so this
 // is the way it finds which memories recall can open.
 func ListMemories(dir string) (string, error) {
+	return ListMemoriesScoped(dir, config.PrivacyOwner)
+}
+
+// ListMemoriesScoped is ListMemories bounded to sessions with entries
+// visible from runScope.
+func ListMemoriesScoped(dir, runScope string) (string, error) {
 	var b strings.Builder
-	for _, s := range memorySummariesNewestFirst(dir) {
+	for _, s := range memorySummariesNewestFirstScoped(dir, runScope) {
 		fmt.Fprintf(&b, "%s: %d entries, %s to %s\n",
 			s.id, s.count, memoryDay(s.firstAt), memoryDay(s.lastAt))
 	}
@@ -436,6 +528,12 @@ func ListMemories(dir string) (string, error) {
 // decoding one memory at a time and stopping immediately once recallHits
 // matches are collected so untouched sessions stay off the heap.
 func SearchAllMemories(dir, pattern string) (string, error) {
+	return SearchAllMemoriesScoped(dir, pattern, config.PrivacyOwner)
+}
+
+// SearchAllMemoriesScoped is SearchAllMemories bounded to entries
+// visible from runScope.
+func SearchAllMemoriesScoped(dir, pattern, runScope string) (string, error) {
 	expr, err := regexp.Compile("(?i:" + pattern + ")")
 	if err != nil {
 		return "", fmt.Errorf("bad pattern %q: %v", pattern, err)
@@ -443,7 +541,7 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 	var b strings.Builder
 	hits := 0
 	full := false
-	for _, s := range memorySummariesNewestFirst(dir) {
+	for _, s := range memorySummariesNewestFirstScoped(dir, runScope) {
 		if full {
 			break
 		}
@@ -453,6 +551,9 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 		}
 		for e := len(memory.Entries) - 1; e >= 0 && !full; e-- {
 			entry := memory.Entries[e]
+			if !config.PrivacyVisible(runScope, entryPrivacy(dir, s.id, entry.Privacy)) {
+				continue
+			}
 			day := memoryDay(entry.At)
 			scanTextLines(entry.Memory, func(line string) bool {
 				if !expr.MatchString(line) {
@@ -487,7 +588,7 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 	}
 	if hits < recallHits {
 		seen := map[string]bool{}
-		for _, s := range memorySummariesNewestFirst(dir) {
+		for _, s := range memorySummariesNewestFirstScoped(dir, runScope) {
 			seen[s.id] = true
 		}
 		for id := range uncompactedStamps(dir) {
@@ -497,7 +598,7 @@ func SearchAllMemories(dir, pattern string) (string, error) {
 			if seen[id] {
 				continue
 			}
-			out, found, err := SearchUncompacted(dir, id, pattern, RecallOptions{})
+			out, found, err := SearchUncompacted(dir, id, pattern, RecallOptions{PrivacyScope: runScope})
 			if err != nil || !found || strings.HasPrefix(out, "No match") {
 				continue
 			}
@@ -585,22 +686,34 @@ func ClearRecallSuggestion(ownerSessionID string) {
 // named without a pattern and without an entry lands here, so the model gets
 // the session's shape in one call instead of a blind entry poke.
 func ListSessionMemories(dir, sessionID string) (string, error) {
+	return ListSessionMemoriesScoped(dir, sessionID, config.PrivacyOwner)
+}
+
+// ListSessionMemoriesScoped is ListSessionMemories bounded to entries
+// visible from runScope.
+func ListSessionMemoriesScoped(dir, sessionID, runScope string) (string, error) {
 	memory, exists, err := ReadMemory(dir, sessionID)
 	if err != nil {
 		return "", err
 	}
 	if !exists || len(memory.Entries) == 0 {
 		if store := storeForDir(dir); store != nil && store.Exists(sessionID) {
-			if sess, err := store.Load(sessionID); err == nil && len(sess.Messages) > 0 {
+			if sess, err := store.Load(sessionID); err == nil && len(sess.Messages) > 0 && config.PrivacyVisible(runScope, entryPrivacy(dir, sessionID, "")) {
 				return fmt.Sprintf("%s: uncompacted session, %d messages. Search it with regex or open entry 0.", sessionID, len(sess.Messages)), nil
 			}
 		}
-		return "No compactions stored for this session." + memoryGuide(dir, sessionID), nil
+		return "No compactions stored for this session." + memoryGuideScoped(dir, sessionID, runScope), nil
 	}
 	var b strings.Builder
 	for i := len(memory.Entries) - 1; i >= 0; i-- {
 		e := memory.Entries[i]
+		if !config.PrivacyVisible(runScope, entryPrivacy(dir, sessionID, e.Privacy)) {
+			continue
+		}
 		fmt.Fprintf(&b, "entry %d (seq %d, %s): %s\n", i, e.Seq, e.At.Format(time.DateOnly), memoryHeadline(e.Memory))
+	}
+	if b.Len() == 0 {
+		return "No compactions stored for this session." + memoryGuideScoped(dir, sessionID, runScope), nil
 	}
 	return strings.TrimSpace(b.String()), nil
 }

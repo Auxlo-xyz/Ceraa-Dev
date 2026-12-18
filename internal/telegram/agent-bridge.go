@@ -284,6 +284,15 @@ func authorizeToolFor(sessionID string, chatID int64, actor runActor, token stri
 //
 // Extracted whole from the run path so the memory wiring can be asserted on the
 // config a run actually receives rather than on a copy assembled in a test.
+// telegramPrivacyScope names a run's memory privacy scope from its
+// chat. No chat known fails closed to shared-only, never owner.
+func telegramPrivacyScope(chatID int64) string {
+	if chatID == 0 {
+		return config.PrivacyNone
+	}
+	return config.PrivacyScopeForChatID(chatID)
+}
+
 func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 	rc := agent.BuildSessionRunner(agent.SessionRunnerDeps{
 		SessionID:           d.sessionID,
@@ -652,9 +661,10 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	resolveModel := providerModelResolver(providerConfig, sessionID)
 	compactor.ResolveModel = resolveModel
 	compactor.Learn = compaction.ChainLearn(compactor.Learn, internal.NoteLearner(internal.NoteLearnConfig{
-		Main:     modelConfig,
-		NotesDir: config.NotesDir(),
-		WorkDir:  projectRoot,
+		Main:       modelConfig,
+		NotesDir:   config.NotesDir(),
+		WorkDir:    projectRoot,
+		SessionDir: cfg.SessionFile,
 	}))
 
 	reasoning := llm.ReasonLevel(effectiveReasoning(providerConfig, defaultState))
@@ -671,6 +681,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	if !hasActor {
 		actor = actorForChat(chatID)
 	}
+	compactor.PrivacyScope = telegramPrivacyScope(chatID)
 	registry := telegramRegistryForActor(cfg, user, actor)
 	// Subagents are attached here, where a run knows its provider, its project and
 	// its stores. Without this the task tool is registered and answers every call
@@ -703,6 +714,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 			return telegramRegistryForActor(cfg, user, actor)
 		},
 		NeedsAuthorization: needsAuthorizationFor(actor),
+		PrivacyScope:       telegramPrivacyScope(chatID),
 		AuthorizeTool:      authorizeToolFor(sessionID, chatID, actor, resolveMediaToken(cfg)),
 		// Children inherit the project's rules, resolved from the same root
 		// the parent's instruction store reads.

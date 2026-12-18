@@ -177,7 +177,21 @@ func intArg(args map[string]any, name string) (int, bool, error) {
 	return n, true, nil
 }
 func (t *RecallMemoryTool) TranslateResult(op operation.Operation) string { return op.Output }
+
+// memoryScope reads the runner-stamped privacy scope. Empty is the
+// direct-caller shape and reads as owner; the runner stamps
+// config.PrivacyNone when a surface could not resolve its scope, so an
+// unresolved run sees shared memory only.
+func memoryScope(spec operation.Spec) string {
+	scope, _ := spec.Args["memory_scope"].(string)
+	if strings.TrimSpace(scope) == "" {
+		return config.PrivacyOwner
+	}
+	return scope
+}
+
 func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
+	runScope := memoryScope(spec)
 	if claimID, _ := spec.Args["claim"].(string); strings.TrimSpace(claimID) != "" {
 		path, _ := spec.Args["claims_file"].(string)
 		if strings.TrimSpace(path) == "" {
@@ -187,7 +201,7 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !ok {
+		if !ok || !config.PrivacyVisible(runScope, c.Privacy) {
 			return "", fmt.Errorf("no claim %s", claimID)
 		}
 		return formatClaim(c), nil
@@ -223,7 +237,7 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	if session == "all" {
 		regex, _ := spec.Args["regex"].(string)
 		if strings.TrimSpace(regex) != "" {
-			out, err := compaction.SearchAllMemories(dir, regex)
+			out, err := compaction.SearchAllMemoriesScoped(dir, regex, runScope)
 			if err != nil {
 				return out, err
 			}
@@ -232,13 +246,13 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 		if raw, ok := spec.Args["entry"]; ok && raw != nil {
 			return "", fmt.Errorf("entry needs one session: pass a session id to open an entry, or search all memories with regex")
 		}
-		return compaction.ListMemories(dir)
+		return compaction.ListMemoriesScoped(dir, runScope)
 	}
 	if _, ok := spec.Args["tail"]; ok {
 		return recallTail(spec, session)
 	}
 	if _, ok := spec.Args["list"]; ok {
-		return compaction.ListSessionMemories(dir, session)
+		return compaction.ListSessionMemoriesScoped(dir, session, runScope)
 	}
 	if raw, ok := spec.Args["entry"]; ok && raw != nil {
 		var entry int
@@ -252,7 +266,7 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 		default:
 			return "", fmt.Errorf("entry must be a number")
 		}
-		out, err := compaction.OpenMemory(dir, session, entry)
+		out, err := compaction.OpenMemoryScoped(dir, session, entry, runScope)
 		if err == nil {
 			// An open is the only feedback the ranking gets: it credits the
 			// entry however many times the block showed it before.
@@ -269,6 +283,7 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	opts.BeforeSeq, _ = spec.Args["before_seq"].(int)
 	opts.AfterSeq, _ = spec.Args["after_seq"].(int)
 	opts.Role, _ = spec.Args["role"].(string)
+	opts.PrivacyScope = runScope
 	return compaction.SearchMemory(dir, session, regex, opts)
 }
 
@@ -293,7 +308,7 @@ func searchClaimsSuffix(spec operation.Spec, query string) string {
 	if strings.TrimSpace(path) == "" {
 		path = config.ClaimsFile()
 	}
-	hits, err := config.SearchClaims(path, query)
+	hits, err := config.SearchClaimsScoped(path, query, memoryScope(spec))
 	if err != nil || len(hits) == 0 {
 		return ""
 	}

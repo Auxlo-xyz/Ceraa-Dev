@@ -183,9 +183,10 @@ func (s *Session) build() error {
 	}
 	compactor.ResolveModel = resolveModel
 	compactor.Learn = compaction.ChainLearn(compactor.Learn, internal.NoteLearner(internal.NoteLearnConfig{
-		Main:     modelConfig,
-		NotesDir: config.NotesDir(),
-		WorkDir:  s.workDir,
+		Main:       modelConfig,
+		NotesDir:   config.NotesDir(),
+		WorkDir:    s.workDir,
+		SessionDir: s.cfg.SessionFile,
 	}))
 	s.resolver = func() (llm.ProviderConfig, config.LLMProvider, error) {
 		return modelConfig, provider, nil
