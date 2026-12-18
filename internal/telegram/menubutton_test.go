@@ -15,10 +15,27 @@ import (
 // so the button Telegram is holding has to be taken back to a plain label
 // before the handshake, or a tap in that window fails and reads as Ceraa
 // being down.
+// withMenuOwner pins the resolved owner and the global-clear latch for a
+// menu button test, restoring both after.
+func withMenuOwner(t *testing.T, id int64, globalCleared bool) {
+	t.Helper()
+	previousOwner := resolvedOwnerID.Load()
+	previousCleared := globalMenuButtonCleared.Load()
+	setResolvedOwnerID(id)
+	globalMenuButtonCleared.Store(globalCleared)
+	t.Cleanup(func() {
+		resolvedOwnerID.Store(previousOwner)
+		globalMenuButtonCleared.Store(previousCleared)
+	})
+}
+
 func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
+	withMenuOwner(t, 4242, false)
+	var bodies []string
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
 		body = string(raw)
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"ok":true,"result":true}`)
@@ -30,6 +47,15 @@ func TestClearChatMenuButtonDropsTheWebApp(t *testing.T) {
 
 	if err := clearChatMenuButton("t", "App (starting)"); err != nil {
 		t.Fatalf("clear: %s", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("clear made %d calls, want global clear plus owner clear: %v", len(bodies), bodies)
+	}
+	if strings.Contains(bodies[0], "chat_id") || strings.Contains(bodies[0], "web_app") {
+		t.Errorf("global clear must carry no chat_id and no web_app: %s", bodies[0])
+	}
+	if !strings.Contains(bodies[1], `"chat_id":4242`) {
+		t.Errorf("owner clear not scoped to owner chat: %s", bodies[1])
 	}
 	var sent struct {
 		MenuButton struct {
@@ -89,6 +115,7 @@ func isEmoji(r rune) bool {
 // default-type button rather than left advertising a surface that will never
 // arrive, and it is never pointed at an address nothing is serving yet.
 func TestBootTunnelFailureRepointsTheButton(t *testing.T) {
+	withMenuOwner(t, 4242, true)
 	var mu sync.Mutex
 	var bodies []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +169,7 @@ func (failingBootTunnel) StartTunnel() (string, error) {
 // public, so the watchdog's sweep opens the tunnel itself and moves the
 // button to whatever announces, with no /web share needed.
 func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
+	withMenuOwner(t, 4242, false)
 	bootTunnelWanted.Store(false)
 	defer bootTunnelWanted.Store(false)
 	noteMiniAppPublished("")
@@ -168,8 +196,14 @@ func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(bodies) != 1 {
-		t.Fatalf("setChatMenuButton calls = %d, want exactly one re-point (%v)", len(bodies), bodies)
+	if len(bodies) != 2 {
+		t.Fatalf("setChatMenuButton calls = %d, want global clear plus owner re-point (%v)", len(bodies), bodies)
+	}
+	if strings.Contains(bodies[0], "web_app") || strings.Contains(bodies[0], origin) {
+		t.Errorf("global default still advertises the tunnel URL: %s", bodies[0])
+	}
+	if !strings.Contains(bodies[1], `"chat_id":4242`) {
+		t.Errorf("web_app button not scoped to owner chat: %s", bodies[1])
 	}
 	var sent struct {
 		MenuButton struct {
@@ -180,7 +214,7 @@ func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 			} `json:"web_app"`
 		} `json:"menu_button"`
 	}
-	if err := json.Unmarshal([]byte(bodies[0]), &sent); err != nil {
+	if err := json.Unmarshal([]byte(bodies[1]), &sent); err != nil {
 		t.Fatalf("body %s: %s", bodies[0], err)
 	}
 	if sent.MenuButton.Type != "web_app" {

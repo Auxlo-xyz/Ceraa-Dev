@@ -153,22 +153,94 @@ func TestAppBatchFetchAnswersNamedMessages(t *testing.T) {
 	}
 }
 
-// Any code is accepted and the configured token comes back: the token is the
-// credential, not the code.
-func TestAppOTPVerifyHandsOutTheConfiguredToken(t *testing.T) {
-	ts := appTestServer(t, Config{AppToken: "tok"})
-	res := appDo(t, http.MethodPost, ts.URL+"/v1/account/otp/verify", "", `{"email":"a@b.c","otp":"000000"}`)
-	defer res.Body.Close()
+// P0-1 regression: knowing the tunnel URL must not hand out the token.
+// Unauthenticated OTP verify and token refresh are refused and leak nothing.
+func TestAppAuthEndpointsRefuseUnauthenticatedCallers(t *testing.T) {
+	ts := appTestServer(t, Config{AppToken: "tok-secret"})
+	for _, tc := range []struct{ path, body string }{
+		{"/v1/account/otp/verify", `{"email":"a@b.c","otp":"000000"}`},
+		{"/api/auth/sign-in/email-otp", `{"email":"a@b.c","otp":"000000"}`},
+		{"/api/auth/token", `{}`},
+	} {
+		res := appDo(t, http.MethodPost, ts.URL+tc.path, "", tc.body)
+		raw := make([]byte, 4096)
+		n, _ := res.Body.Read(raw)
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s status = %d, want 401", tc.path, res.StatusCode)
+		}
+		if strings.Contains(string(raw[:n]), "tok-secret") {
+			t.Fatalf("%s leaked the configured token: %s", tc.path, raw[:n])
+		}
+	}
+}
+
+// The owner pairs by entering the configured token as the code, or by
+// presenting the existing bearer or owner initData on refresh.
+func TestAppAuthAcceptsOwnerProof(t *testing.T) {
+	ts := appTestServer(t, Config{AppToken: "tok-secret", Token: "bot-token", AllowID: 42})
+
+	res := appDo(t, http.MethodPost, ts.URL+"/v1/account/otp/verify", "", `{"email":"a@b.c","otp":"tok-secret"}`)
 	var body struct {
 		Token string `json:"token"`
-		User  struct {
-			Email string `json:"email"`
-		} `json:"user"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Token != "tok" || body.User.Email != "a@b.c" {
-		t.Fatalf("verify response = %+v", body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || body.Token != "tok-secret" {
+		t.Fatalf("pairing verify status = %d token = %q", res.StatusCode, body.Token)
+	}
+
+	res = appDo(t, http.MethodPost, ts.URL+"/api/auth/token", "tok-secret", `{}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("bearer refresh status = %d, want 200", res.StatusCode)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/token", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "tma "+initDataFor(t, "bot-token", 42, 0))
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("owner initData refresh status = %d, want 200", res.StatusCode)
+	}
+
+	// A non-owner initData is not proof.
+	req, err = http.NewRequest(http.MethodPost, ts.URL+"/api/auth/token", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "tma "+initDataFor(t, "bot-token", 99, 0))
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("non-owner initData status = %d, want 401", res.StatusCode)
+	}
+}
+
+// Pairing-code guessing is rate limited.
+func TestAppAuthRateLimitsGuessing(t *testing.T) {
+	ts := appTestServer(t, Config{AppToken: "tok-secret"})
+	for i := 0; i < appAuthFailureLimit; i++ {
+		res := appDo(t, http.MethodPost, ts.URL+"/v1/account/otp/verify", "", `{"otp":"guess"}`)
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("guess %d status = %d, want 401", i, res.StatusCode)
+		}
+	}
+	res := appDo(t, http.MethodPost, ts.URL+"/v1/account/otp/verify", "", `{"otp":"tok-secret"}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("after limit status = %d, want 429", res.StatusCode)
 	}
 }

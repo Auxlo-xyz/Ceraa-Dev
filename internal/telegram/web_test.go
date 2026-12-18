@@ -35,6 +35,7 @@ func TestPublishingTheAddressMovesTheMenuButton(t *testing.T) {
 	defer func() { telegramAPIBase = previous }()
 
 	const address = "https://miniapp.testid123.opentunnel.xyz"
+	withMenuOwner(t, 1, true)
 	publishMiniAppAddress("test-token", 1, address)
 
 	mu.Lock()
@@ -78,6 +79,7 @@ func TestTheAddressIsSentEvenWhenTheButtonCannotBeMoved(t *testing.T) {
 	defer func() { telegramAPIBase = previous }()
 
 	const address = "https://miniapp.testid123.opentunnel.xyz"
+	withMenuOwner(t, 1, true)
 	publishMiniAppAddress("test-token", 1, address)
 
 	mu.Lock()
@@ -129,6 +131,7 @@ func TestPublishingRecordsTheAddressTheWatchdogComparesAgainst(t *testing.T) {
 	defer func() { telegramAPIBase = previous }()
 
 	const address = "https://miniapp.recorded123.opentunnel.xyz"
+	withMenuOwner(t, 1, true)
 	publishMiniAppAddress("test-token", 1, address)
 
 	mu.Lock()
