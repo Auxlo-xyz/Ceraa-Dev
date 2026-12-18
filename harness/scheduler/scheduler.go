@@ -224,6 +224,20 @@ func (s *Store) List() ([]Job, error) {
 	return jobs, err
 }
 
+// ListFile reads the jobs at path without creating directories, taking
+// the lock, or otherwise touching the store: the health monitor observes
+// the scheduler, it does not join it. Writes land by atomic rename, so a
+// lock-free read sees the old document or the new one, never a torn mix.
+// A missing file is an empty schedule, matching loadUnlocked.
+func ListFile(path string) ([]Job, error) {
+	s := &Store{path: path}
+	doc, err := s.loadUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	return sortedJobs(doc.Jobs), nil
+}
+
 func (s *Store) Get(id string) (Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -1822,6 +1822,17 @@
     html.dark .sys-rate.down { color: #4ADE80; }
     html.dark .sys-rate.up { color: #38BDF8; }
     .sys-uptime { font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+    /* Health: one wide card under System. The verdict and the problems
+       only; a healthy install is one line, never twelve rows. */
+    .health-line { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: var(--ink); min-width: 0; }
+    .health-line .health-ver { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
+    .health-rows { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .health-row { display: flex; gap: 9px; align-items: flex-start; min-width: 0; }
+    .health-row .dot { margin-top: 5px; }
+    .health-row-main { min-width: 0; }
+    .health-row-name { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+    .health-row-sum { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+    .health-row-detail { font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; margin-top: 2px; }
   /* ---- native dark (stops android force-dark from inverting) ---- */
     @media (prefers-color-scheme: dark) {
       :root {
@@ -2669,6 +2680,54 @@
       );
     }
 
+
+    // Health section for the Activity board: the same report
+    // `ceraa health` prints, from /api/health. Decluttered on purpose:
+    // the verdict, then only the checks that are not healthy. No data,
+    // no section.
+    function HealthSection({ health }) {
+      if (!health || !Array.isArray(health.checks) || health.checks.length === 0) return null;
+      const problems = health.checks.filter((c) => c.status !== "healthy");
+      const status = health.status || "unknown";
+      const dotClass = status === "unhealthy" ? "dot fault" : status === "healthy" ? "dot" : "dot idle";
+      return (
+        <section className="sys-board">
+          <div className="sec-head">
+            <h2 className="t-sec">Health</h2>
+            <span className={"card-pill" + (status === "unhealthy" ? " bad" : "")}>{status}</span>
+          </div>
+          <div className="sys-card wide">
+            {problems.length === 0 ? (
+              <div className="health-line">
+                <span className="dot" />
+                <span>All {health.checks.length} checks healthy</span>
+                {health.version && <span className="health-ver tnum">ceraa {health.version}</span>}
+              </div>
+            ) : (
+              <React.Fragment>
+                <div className="health-line">
+                  <span className={dotClass} />
+                  <span>{problems.length} {problems.length === 1 ? "check needs" : "checks need"} attention</span>
+                  {health.version && <span className="health-ver tnum">ceraa {health.version}</span>}
+                </div>
+                <div className="health-rows">
+                  {problems.map((c) => (
+                    <div className="health-row" key={c.id}>
+                      <span className={c.status === "unhealthy" ? "dot fault" : "dot idle"} />
+                      <div className="health-row-main">
+                        <div className="health-row-name">{c.name} <span className="health-row-sum">{c.summary}</span></div>
+                        {c.detail && <div className="health-row-detail">{c.detail}</div>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </React.Fragment>
+            )}
+          </div>
+        </section>
+      );
+    }
+
     // =========================================================================
     // GROUNDED CERAA CONSTANTS & CLOSED SETS
     // =========================================================================
@@ -3014,6 +3073,7 @@
       const [activity, setActivity] = useState(null);
       const [activityLoaded, setActivityLoaded] = useState(false);
       const [systemMetrics, setSystemMetrics] = useState(null);
+      const [healthReport, setHealthReport] = useState(null);
       const [cpuHistory, setCpuHistory] = useState([]);
       const [activityDay, setActivityDay] = useState(null);
       const [inspect, setInspect] = useState({});
@@ -3883,6 +3943,23 @@ contextLimit: p.context_limit || 0,
         }
         pollSystem();
         const timer = setInterval(pollSystem, 2500);
+        return () => { alive = false; clearInterval(timer); };
+      }, [activeTab]);
+
+
+      // Health polls slowly while the Activity board is open: collection
+      // verifies the audit chain, so it is not a 2.5s metric.
+      useEffect(() => {
+        if (activeTab !== "Activity") return undefined;
+        let alive = true;
+        async function pollHealth() {
+          try {
+            const body = await Api.call("/api/health");
+            if (alive) setHealthReport((body && body.health) || null);
+          } catch (err) { /* section simply stays hidden */ }
+        }
+        pollHealth();
+        const timer = setInterval(pollHealth, 30000);
         return () => { alive = false; clearInterval(timer); };
       }, [activeTab]);
 
@@ -6786,6 +6863,9 @@ contextLimit: p.context_limit || 0,
 
               {/* SYSTEM: host CPU, memory, battery, network, below Usage */}
               <SystemCards system={systemMetrics} cpuHistory={cpuHistory} />
+
+              {/* HEALTH: verdict and problem checks only, below System */}
+              <HealthSection health={healthReport} />
 
               {/* COLUMN 1: DAILY ACTIVITY — the mounted project's own git history */}
               <section className="col col-left">

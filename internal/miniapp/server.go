@@ -26,6 +26,7 @@ import (
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/envs"
+	"ceraa/internal/health"
 	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
@@ -279,6 +280,10 @@ type Config struct {
 	// rest: group state lives with the bridge. Nil answers 503.
 	Groups   func() ([]GroupEntry, error)
 	SetGroup func(update GroupUpdate) error
+	// Health collects the install health report inside the daemon, so
+	// poll freshness and tunnel desire are the live values. Nil answers
+	// 503 like the other injected concerns.
+	Health func(ctx context.Context) (health.Report, error)
 }
 
 // Server is the loopbound HTTP surface. One per process, started once and shut
@@ -448,6 +453,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/files/diff", s.handleFileDiff)
 	mux.HandleFunc("POST /api/files/suggest", s.handleFileSuggest)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("POST /api/snapshots/revert", s.handleRevertSnapshot)
