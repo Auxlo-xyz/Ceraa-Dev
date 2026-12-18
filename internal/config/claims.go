@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/harness/redact"
 	"ceraa/internal/atomicfile"
 	"ceraa/internal/sessiontombstone"
 )
@@ -195,7 +196,7 @@ func loadClaimsLocked(path string) ([]Claim, error) {
 }
 
 func appendClaimsLocked(path string, claims []Claim) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -219,7 +220,12 @@ func appendClaimsLocked(path string, claims []Claim) error {
 // append. Low confidence is refused: a weak guess written to a durable
 // store becomes a permanent false fact.
 func AddClaim(path string, c Claim) (Claim, bool, error) {
-	c.Text = strings.Join(strings.Fields(strings.TrimSpace(c.Text)), " ")
+	// A learned claim is durable plaintext matched into future turns:
+	// a credential copied into one must not be stored or resurfaced.
+	c.Text = redact.SecretsInText(strings.Join(strings.Fields(strings.TrimSpace(c.Text)), " "))
+	for i := range c.Triggers {
+		c.Triggers[i] = redact.SecretsInText(c.Triggers[i])
+	}
 	if c.Text == "" {
 		return Claim{}, false, fmt.Errorf("claim text is empty")
 	}

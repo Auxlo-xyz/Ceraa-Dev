@@ -243,9 +243,10 @@ func TestGroupCleanModeShowsInterimProsePreview(t *testing.T) {
 	}
 }
 
-// A published preview leaves exactly one line in ceraa.log, redacted and
-// single-line, so the agent can find its own narration when debugging
-// rendering. Streaming edits and repeat finalisation add nothing.
+// A published preview leaves exactly one line in ceraa.log, carrying
+// length and hash but never the preview text: the log must not become
+// a second transcript. Streaming edits and repeat finalisation add
+// nothing.
 func TestAnswerPreviewLoggedOnceRedacted(t *testing.T) {
 	captureRendererMessages(t)
 	readLog := func() string {
@@ -273,16 +274,19 @@ func TestAnswerPreviewLoggedOnceRedacted(t *testing.T) {
 	clean.content("PreviewLogCleanMarker checking the store.\nSecond line with ghp_1234567890abcdefghij1234567890abcd inside.")
 	clean.markReasoningOnly()
 	clean.markReasoningOnly()
-	if got := count("PreviewLogCleanMarker"); got != 1 {
+	if got := count("session=sess-preview-log"); got != 1 {
 		t.Fatalf("clean preview logged %d times, want 1", got)
 	}
 	logged := readLog()
 	if strings.Contains(logged, "ghp_1234567890abcdefghij1234567890abcd") {
 		t.Fatal("preview log leaked a secret-shaped value")
 	}
+	if strings.Contains(logged, "PreviewLogCleanMarker") {
+		t.Fatal("preview log carries transcript text")
+	}
 	for _, want := range []string{
 		"Telegram answer preview published session=sess-preview-log chat=private mode=clean chars=",
-		`PreviewLogCleanMarker checking the store.\nSecond line`,
+		"texthash=",
 	} {
 		if !strings.Contains(logged, want) {
 			t.Fatalf("preview log missing %q", want)
@@ -292,7 +296,7 @@ func TestAnswerPreviewLoggedOnceRedacted(t *testing.T) {
 	dev := &runRenderer{token: "token", chatID: -100123, devMode: true, sessionID: "sess-preview-dev"}
 	dev.content("PreviewLogDevMarker folded into the thought.")
 	dev.markReasoningOnly()
-	if got := count("PreviewLogDevMarker"); got != 1 {
+	if got := count("session=sess-preview-dev"); got != 1 {
 		t.Fatalf("dev folded preview logged %d times, want 1", got)
 	}
 	if !strings.Contains(readLog(), "session=sess-preview-dev chat=group mode=dev") {
@@ -303,7 +307,7 @@ func TestAnswerPreviewLoggedOnceRedacted(t *testing.T) {
 	kept.content("PreviewLogKeptMarker already on screen.")
 	kept.markReasoningOnly()
 	kept.endAnswerBlock()
-	if got := count("PreviewLogKeptMarker"); got != 1 {
+	if got := count("session=sess-preview-kept"); got != 1 {
 		t.Fatalf("kept preview logged %d times, want 1", got)
 	}
 }

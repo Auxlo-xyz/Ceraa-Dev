@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ceraa/internal/pathguard"
 )
 
 // Snapshot maps to soraacode agent/core/src/session/snapshot.ts + revert.ts
@@ -21,8 +23,12 @@ type Entry struct {
 	// SessionID is the session whose mutation captured this file, so
 	// cascade delete can remove its captures. Empty is a legacy capture
 	// that cannot be attributed and is retained.
-	SessionID string    `json:"session_id,omitempty"`
-	Hash      string    `json:"hash"`
+	SessionID string `json:"session_id,omitempty"`
+	Hash      string `json:"hash"`
+	// Mode is the captured file's permission bits. Revert restores at
+	// most owner read/write plus the owner execute bit: a capture must
+	// never resurrect a file wider than that, whatever it recorded.
+	Mode      uint32    `json:"mode,omitempty"`
 	Content   []byte    `json:"content,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
 	Exists    bool      `json:"exists"`
@@ -66,9 +72,16 @@ var (
 )
 
 func New(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// Captures hold whole file contents. The directory is private and
+	// a pre-existing wider one is tightened, and a symlinked store dir
+	// is refused: captures must not land wherever a link points.
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("snapshot dir %s is a symlink", dir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(dir, 0o700)
 	s := &Store{dir: dir}
 	s.pruneIfDue(MaxAgeFromEnv())
 	return s, nil
@@ -137,17 +150,34 @@ func (s *Store) CaptureNamedForSession(path, sessionID string) (*Entry, string, 
 	if err != nil {
 		return nil, "", err
 	}
+	abs = filepath.Clean(abs)
+	// Credential material is never captured: a snapshot is a second
+	// plaintext copy with its own retention, and rollback of a secret
+	// file resurrects a rotated credential. The mutation itself is
+	// already refused by the operation layer; this keeps the journal
+	// from becoming the copy that outlives it.
+	if pathguard.Sensitive(abs) {
+		return nil, "", fmt.Errorf("refusing to snapshot credential material at %s", abs)
+	}
+	if info, lerr := os.Lstat(abs); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, "", fmt.Errorf("refusing to snapshot symlink %s", abs)
+	}
 	data, err := os.ReadFile(abs)
 	exists := err == nil
 	var hash string
+	var mode uint32
 	if exists {
 		h := sha256.Sum256(data)
 		hash = hex.EncodeToString(h[:])
+		if info, serr := os.Stat(abs); serr == nil {
+			mode = uint32(info.Mode().Perm())
+		}
 	}
 	entry := &Entry{
 		Path:      abs,
 		SessionID: sessionID,
 		Hash:      hash,
+		Mode:      mode,
 		Content:   data,
 		Timestamp: time.Now(),
 		Exists:    exists,
@@ -163,20 +193,63 @@ func (s *Store) CaptureNamedForSession(path, sessionID string) (*Entry, string, 
 	return entry, name, nil
 }
 
-// Revert restores file to entry state
+// Revert restores file to entry state. The entry is untrusted input: it
+// is read back from a JSON file a tampered journal can name, so the path
+// must be absolute, non-sensitive and unexpired, the content must match
+// the recorded hash, and the write lands by rename at 0600 (plus owner
+// execute when the capture had it), never following a symlink planted at
+// the target and never resurrecting a world-readable copy.
 func (s *Store) Revert(entry *Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if entry == nil || !filepath.IsAbs(entry.Path) || filepath.Clean(entry.Path) != entry.Path {
+		return fmt.Errorf("snapshot entry has no usable absolute path")
+	}
+	if pathguard.Sensitive(entry.Path) {
+		return fmt.Errorf("refusing to restore credential material at %s", entry.Path)
+	}
+	if maxAge := MaxAgeFromEnv(); maxAge > 0 && !entry.Timestamp.IsZero() && time.Since(entry.Timestamp) > maxAge {
+		return fmt.Errorf("snapshot for %s is older than the %s retention window", entry.Path, maxAge)
+	}
 	if !entry.Exists {
+		if info, err := os.Lstat(entry.Path); err == nil && info.IsDir() {
+			return fmt.Errorf("refusing to remove directory %s", entry.Path)
+		}
 		if err := os.Remove(entry.Path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	if dir := filepath.Dir(entry.Path); dir != "" {
-		_ = os.MkdirAll(dir, 0o755)
+	h := sha256.Sum256(entry.Content)
+	if entry.Hash == "" || hex.EncodeToString(h[:]) != entry.Hash {
+		return fmt.Errorf("snapshot content for %s does not match its recorded hash", entry.Path)
 	}
-	return os.WriteFile(entry.Path, entry.Content, 0o644)
+	dir := filepath.Dir(entry.Path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".ceraa-revert-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	perm := os.FileMode(0o600)
+	if entry.Mode&0o100 != 0 {
+		perm |= 0o100
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(entry.Content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, entry.Path)
 }
 
 func (s *Store) Latest(path string) (*Entry, error) {
@@ -215,7 +288,13 @@ func (s *Store) Latest(path string) (*Entry, error) {
 			continue
 		}
 		entryAbs, err := filepath.Abs(entry.Path)
-		if err == nil && entryAbs == abs {
+		if err == nil && entryAbs == abs && !pathguard.Sensitive(abs) {
+			if entry.Exists {
+				h := sha256.Sum256(entry.Content)
+				if entry.Hash == "" || hex.EncodeToString(h[:]) != entry.Hash {
+					continue
+				}
+			}
 			return &entry, nil
 		}
 	}

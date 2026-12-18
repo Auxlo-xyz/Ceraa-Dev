@@ -303,6 +303,13 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 		return
 	}
 	entry = stripInjectedRecall(entry)
+	// The retained summary is a plaintext copy of the fold's account:
+	// scrub it and any absorbed memories here as well as at write time,
+	// so an entry built by any other path is stored redacted too.
+	entry.Memory = redact.SecretsInText(entry.Memory)
+	for i := range entry.Absorbed {
+		entry.Absorbed[i] = redact.SecretsInText(entry.Absorbed[i])
+	}
 	if len(entry.Discarded) == 0 && len(entry.Absorbed) == 0 && entry.Memory == "" {
 		return
 	}

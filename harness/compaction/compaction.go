@@ -634,6 +634,24 @@ func validateMemory(text string, locked string) error {
 		}
 		position = index + 1
 	}
+	// A reply that copies the template's own instruction lines or
+	// placeholder bodies back has the right headings and no memory in
+	// them. That passed the heading check and replaced the discarded
+	// head with the form it was supposed to fill in.
+	for _, marker := range []string{
+		"Every heading below is required",
+		"Rules: keep every heading above verbatim",
+		"Record the main goal and current task.",
+		"What has been completed so far (terse bullets).",
+		"Standing instructions the user has given, with where each came from.",
+		"List files touched and their purpose.",
+		"Key technical decisions made.",
+		"Patterns to preserve.",
+	} {
+		if strings.Contains(trimmed, marker) {
+			return fmt.Errorf("the memory copies the template instead of recording the work")
+		}
+	}
 	// The lock is the one part of the memory that may not be paraphrased:
 	// every line of the pin block must survive word for word, or the fold
 	// quietly rewrote settled state and validation waved it through.
@@ -1552,7 +1570,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// written below, once the new transcript exists, so the entry can say what
 	// the fold turned the session into as well as what it removed.
 	if c.Learn != nil {
-		c.Learn(ctx, sess.ID, foldMessages, text)
+		c.Learn(ctx, sess.ID, redactMemoryMessages(foldMessages), text)
 	}
 	// The schedule snapshot rides the checkpoint this fold writes, on the
 	// normal path and not only on a chain merge: a fold that dropped the
@@ -1805,7 +1823,11 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 			lastErr = err
 			continue
 		}
-		return text, nil
+		// The memory replaces the discarded head everywhere: checkpoint,
+		// retained archive, index and the Learn hook. A credential the
+		// writer copied out of the transcript must not survive in any
+		// of them, so it is scrubbed here, once, before any copy.
+		return redact.SecretsInText(text), nil
 	}
 	return "", lastErr
 }

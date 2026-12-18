@@ -58,7 +58,7 @@ func migrateLegacyDir() error {
 	if entries, err := os.ReadDir(now); err == nil && len(entries) > 0 {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(now), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(now), 0o700); err != nil {
 		return err
 	}
 	if err := os.Rename(legacy, now); err != nil {
@@ -77,9 +77,18 @@ var (
 // durable by default (fdatasync per commit), matching the bbolt store this
 // replaces. When CERAA_FAZE_KEY is set, every file the engine writes is
 // sealed at rest under that key material; unset keeps the database
-// plaintext, the same posture the bbolt file had. A failed open is not
-// cached: the next call retries, so a transient lock conflict (another
-// process holding the directory) can clear.
+// plaintext, the same posture the bbolt file had. That plaintext default
+// is a documented deferral, not an oversight: turning encryption on for
+// an existing plaintext database is a migration (the engine cannot open
+// a plaintext store with a key, or a sealed store without one), so the
+// switch stays an explicit operator decision made on a fresh directory
+// or through a future export/import migration, never a silent flip that
+// orphans a live install. Until then the directory is the protection:
+// it is created and tightened to 0700 before the engine opens it, so
+// the engine never creates it at a wider mode and no other local account
+// can read the files inside, whatever mode the engine gives them.
+// A failed open is not cached: the next call retries, so a transient
+// lock conflict (another process holding the directory) can clear.
 func DB() (*faze.DB, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -91,7 +100,13 @@ func DB() (*faze.DB, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := prepareDir(Dir()); err != nil {
+			return nil, err
+		}
 		db, dbErr = faze.Open(faze.Options{Dir: Dir(), Encryption: enc})
+		if dbErr == nil {
+			tightenTree(Dir())
+		}
 	}
 	if dbErr != nil {
 		return nil, dbErr
@@ -110,6 +125,39 @@ func Close() error {
 	err := db.Close()
 	db, dbErr = nil, nil
 	return err
+}
+
+// prepareDir creates the database directory private before the engine
+// sees it. Creating it here, at 0700, closes the race where the engine created it at the process umask
+// and another local account read plaintext records in the window before
+// anything chmodded it. A symlinked database dir is refused for the
+// same reason the snapshot store refuses one.
+func prepareDir(dir string) error {
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("sessiondb: database dir is a symlink")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	return nil
+}
+
+// tightenTree chmods existing database files to 0600 and directories to
+// 0700. Best effort: the 0700 directory already bounds who can reach
+// them, and a file the engine holds open must not fail the open.
+func tightenTree(dir string) {
+	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if info.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		} else if info.Mode().IsRegular() {
+			_ = os.Chmod(path, 0o600)
+		}
+		return nil
+	})
 }
 
 func encryptionConfig() (*faze.EncryptionConfig, error) {

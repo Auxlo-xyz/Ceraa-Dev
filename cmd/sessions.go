@@ -223,6 +223,7 @@ var sessionsExportCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out, _ := cmd.Flags().GetString("out")
 		noFiles, _ := cmd.Flags().GetBool("no-files")
+		includeSensitive, _ := cmd.Flags().GetBool("include-sensitive")
 		current, _ := cmd.Flags().GetBool("current")
 		id := ""
 		if len(args) == 1 {
@@ -243,7 +244,7 @@ var sessionsExportCmd = &cobra.Command{
 		if id == "" {
 			return fmt.Errorf("name a session id or pass --current")
 		}
-		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), id, out, !noFiles, sessionsExportOutput)
+		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), id, out, !noFiles, includeSensitive, sessionsExportOutput)
 	},
 }
 
@@ -333,6 +334,7 @@ func init() {
 	sessionsCmd.AddCommand(sessionsExportCmd, sessionsImportCmd, sessionsDeleteCmd)
 	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <session-id>.session.tar.gz, - for stdout)")
 	sessionsExportCmd.Flags().Bool("no-files", false, "leave the associated file contents out of the bundle")
+	sessionsExportCmd.Flags().Bool("include-sensitive", false, "include credential files such as .env among the touched files (excluded by default)")
 	sessionsExportCmd.Flags().Bool("current", false, "export the session named by CERAA_SESSION_ID")
 	sessionsImportCmd.Flags().Bool("force", false, "overwrite sessions, sidecars and files that already exist")
 	sessionsImportMutation.add(sessionsImportCmd)
@@ -363,7 +365,7 @@ func sessionBundleRoots(cfg *config.Config) []sessionbundle.Root {
 	}
 }
 
-func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bool, o outputFlags) error {
+func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles, includeSensitive bool, o outputFlags) error {
 	if filepath.Base(id) != id || id == "." || id == ".." {
 		return fmt.Errorf("invalid session id %q", id)
 	}
@@ -377,7 +379,7 @@ func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bo
 	if outPath == "" {
 		outPath = id + ".session.tar.gz"
 	}
-	opts := sessionbundle.Options{WithFiles: withFiles, Roots: sessionBundleRoots(cfg)}
+	opts := sessionbundle.Options{WithFiles: withFiles, Roots: sessionBundleRoots(cfg), IncludeSensitive: includeSensitive}
 	if outPath == "-" {
 		if o.json {
 			return fmt.Errorf("cannot print JSON while the bundle goes to stdout; use --out a file")
@@ -391,10 +393,14 @@ func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles bo
 		}
 		return nil
 	}
-	file, err := os.Create(outPath)
+	// The bundle is unencrypted and carries the whole transcript: it
+	// lands at 0600, and an existing wider file is tightened rather
+	// than keeping its mode through a truncate.
+	file, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
+	_ = file.Chmod(0o600)
 	manifest, exportErr := sessionbundle.Export(store, id, file, opts)
 	closeErr := file.Close()
 	if exportErr != nil {

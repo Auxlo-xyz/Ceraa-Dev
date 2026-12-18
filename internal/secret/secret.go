@@ -228,8 +228,23 @@ func migrateLegacyKey(dest string) error {
 	if legacy == dest {
 		return nil
 	}
-	if _, err := os.Stat(dest); err == nil {
-		return nil
+	if existing, err := os.ReadFile(dest); err == nil {
+		// The copy already landed on an earlier boot. A legacy file
+		// still beside it is a second plaintext copy of the key with
+		// no job left: scrub it when it is the same key, and refuse
+		// when it is a different one, because deleting a key that
+		// seals something else would orphan that store silently.
+		legacyData, lerr := os.ReadFile(legacy)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				return nil
+			}
+			return lerr
+		}
+		if !bytes.Equal(existing, legacyData) {
+			return fmt.Errorf("secret store: legacy key %s differs from %s; refusing to delete either", legacy, dest)
+		}
+		return os.Remove(legacy)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -246,7 +261,16 @@ func migrateLegacyKey(dest string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(dest, data, 0o600); err != nil {
+	_ = os.Chmod(filepath.Dir(dest), 0o700)
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	back, err := os.ReadFile(dest)

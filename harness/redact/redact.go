@@ -361,12 +361,47 @@ func SecretsInText(text string) string {
 	// Literals first: they are exact, so they beat a pattern that would only
 	// partially match, and a masked value must not be re-matched by a later pass.
 	out := scrubLiterals(text)
-
+	if !mightContainCredential(out) {
+		return out
+	}
 	for _, pattern := range defaultPatterns {
 		out = maskPattern(pattern, out, true)
 	}
 
 	return out
+}
+
+// mightContainCredential is a conservative prefilter for the pattern
+// table: every shape needs one of these markers, so text with none of
+// them cannot match and skips the regex pass. Persistence redaction runs
+// over whole transcripts on every save, and the regex table over
+// megabytes of clean prose was the cost that kept it off that path.
+func mightContainCredential(text string) bool {
+	lower := strings.ToLower(text)
+	for _, marker := range []string{
+		"sk-", "xai-", "gsk_", "hf_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+		"github_pat_", "xox", "akia", "aiza", "npm_", "eyj", "bearer",
+		"token", "secret", "password", "passwd", "apikey", "api_key", "api-key",
+		"authorization", "access_key", "access-key", "private_key", "private-key",
+		"auth_token", "_key", "-key", "--", "://",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	// Telegram bot token: five or more digits, a colon, then the secret.
+	digits := 0
+	for i := 0; i < len(text); i++ {
+		if text[i] >= '0' && text[i] <= '9' {
+			digits++
+			continue
+		}
+		if text[i] == ':' && digits >= 5 {
+			return true
+		}
+		digits = 0
+	}
+	return false
 }
 
 // Secrets scrubs credential values from structured data (JSON-like).

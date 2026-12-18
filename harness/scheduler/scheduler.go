@@ -103,9 +103,11 @@ type Store struct {
 }
 
 func New(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create scheduler directory: %w", err)
 	}
+	_ = os.Chmod(filepath.Dir(path), 0o700)
+	_ = os.Chmod(path, 0o600)
 	return &Store{path: path, lockPath: path + ".lock", Now: time.Now, running: make(map[string]struct{})}, nil
 }
 
@@ -810,7 +812,7 @@ func cronMatches(fields cronFields, candidate time.Time) bool {
 }
 
 func atomicWrite(path string, data []byte) error {
-	return atomicfile.Write(path, data, 0o644)
+	return atomicfile.Write(path, data, 0o600)
 }
 
 // RemoveBySessionIDs removes every job bound to one of the sessions,

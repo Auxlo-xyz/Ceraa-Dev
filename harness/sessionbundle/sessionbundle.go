@@ -27,7 +27,9 @@ import (
 	"time"
 
 	"ceraa/harness/goal"
+	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/pathguard"
 )
 
 // Format identifies a Ceraa session bundle, and Version is the schema this
@@ -36,6 +38,17 @@ import (
 const (
 	Format  = "ceraa-session-bundle"
 	Version = 1
+)
+
+// Import and export caps. A bundle is a session and the files it
+// touched, not a disk image: entries, per-file size and total unpacked
+// size are all bounded so a crafted archive cannot fill the disk or
+// exhaust memory on the way in.
+const (
+	defaultMaxImportBytes = 512 << 20
+	maxBundleEntries      = 10000
+	maxBundleFileBytes    = 256 << 20
+	maxExportFileBytes    = 256 << 20
 )
 
 // sidecarSuffixes are the documents kept beside a session record. They are
@@ -71,6 +84,11 @@ type Options struct {
 	WithFiles bool
 	// Roots are the only trees a file may be read from, in priority order.
 	Roots []Root
+	// IncludeSensitive includes credential material (.env, key files,
+	// the data and session trees) among the touched files. Off by
+	// default: a session that merely read .env must not export it
+	// because file inclusion was left on.
+	IncludeSensitive bool
 }
 
 // FileEntry is one file a session touched. Root and Rel are the portable
@@ -113,7 +131,9 @@ type ImportOptions struct {
 	// TempDir is where the bundle is unpacked before any of it is committed.
 	// Empty uses the system temporary directory.
 	TempDir string
-	// MaxBytes bounds the unpacked bundle. Zero means no bound.
+	// MaxBytes bounds the unpacked bundle. Zero means the default cap;
+	// there is no unbounded import, because the archive is untrusted
+	// input and a gzip bomb is a disk-filling request.
 	MaxBytes int64
 }
 
@@ -212,8 +232,14 @@ func Export(store Store, id string, w io.Writer, opts Options) (*Manifest, error
 			continue
 		}
 		seen[abs] = true
+		if !opts.IncludeSensitive && pathguard.Sensitive(abs) {
+			continue
+		}
 		info, statErr := os.Stat(abs)
 		if statErr != nil {
+			continue
+		}
+		if info.Size() > maxExportFileBytes {
 			continue
 		}
 		entry := FileEntry{Root: root, Rel: rel, Path: abs, Size: info.Size()}
@@ -242,6 +268,14 @@ func Export(store Store, id string, w io.Writer, opts Options) (*Manifest, error
 	sessionJSON, err := json.Marshal(sess)
 	if err != nil {
 		return nil, fmt.Errorf("encode session %s: %w", id, err)
+	}
+	// The bundle is unencrypted, so the record and sidecars are scrubbed
+	// on the way out: a legacy record written before save-time redaction
+	// must not carry a credential into an export. Included file contents
+	// are the user's files verbatim, minus sensitive ones above.
+	sessionJSON = []byte(redact.SecretsInText(string(sessionJSON)))
+	for name, raw := range sidecars {
+		sidecars[name] = []byte(redact.SecretsInText(string(raw)))
 	}
 
 	gz := gzip.NewWriter(w)
@@ -329,13 +363,65 @@ func unpackBundle(r io.Reader, opts ImportOptions) (tmp string, manifest *Manife
 		}
 		sessions = append(sessions, &sess)
 	}
+	seenSidecars := map[string]bool{}
 	for _, name := range manifest.Sidecars {
-		if !validSidecar(name, ids) {
+		if !validSidecar(name, ids) || seenSidecars[name] {
 			return fail(fmt.Errorf("invalid sidecar name %q", name))
 		}
+		seenSidecars[name] = true
 		if _, statErr := os.Stat(filepath.Join(tmp, "sidecars", name)); statErr != nil {
 			return fail(fmt.Errorf("bundle is missing sidecar %s: %w", name, statErr))
 		}
+	}
+	if len(manifest.Files) > maxBundleEntries {
+		return fail(fmt.Errorf("bundle lists %d files, over the %d cap", len(manifest.Files), maxBundleEntries))
+	}
+	seenFiles := map[string]bool{}
+	for _, entry := range manifest.Files {
+		key := entry.Root + "\x00" + entry.Rel
+		if entry.Root == "" || seenFiles[key] {
+			return fail(fmt.Errorf("bundle file entry %q/%q is invalid or duplicated", entry.Root, entry.Rel))
+		}
+		seenFiles[key] = true
+		if !safeRel(filepath.Clean(entry.Rel)) {
+			return fail(fmt.Errorf("bundle file %q escapes its root", entry.Rel))
+		}
+		if entry.Size < 0 || entry.Size > maxBundleFileBytes {
+			return fail(fmt.Errorf("bundle file %q size %d is out of bounds", entry.Rel, entry.Size))
+		}
+		if !entry.Included {
+			continue
+		}
+		// The hash names the content file, so it must be a plain hash:
+		// a manifest naming ../../etc/passwd as a hash otherwise reads
+		// arbitrary files into the restore. Content must also hash to
+		// the name and match the recorded size before anything writes.
+		if !validSHA256(entry.SHA256) {
+			return fail(fmt.Errorf("bundle file %q has an invalid content hash", entry.Rel))
+		}
+		contentPath := filepath.Join(tmp, "files", entry.SHA256)
+		info, statErr := os.Stat(contentPath)
+		if statErr != nil {
+			return fail(fmt.Errorf("bundle is missing content for %q: %w", entry.Rel, statErr))
+		}
+		if info.Size() != entry.Size {
+			return fail(fmt.Errorf("bundle file %q size does not match its content", entry.Rel))
+		}
+		sum, hashErr := hashFile(contentPath)
+		if hashErr != nil || sum != entry.SHA256 {
+			return fail(fmt.Errorf("bundle file %q content does not match its hash", entry.Rel))
+		}
+	}
+	// Scope is rederived, never trusted from the bundle: an imported
+	// record claiming owner scope would surface in owner recall, and a
+	// group record must not import as anything. Unstamped sessions are
+	// neither excerpted nor shown excerpts until a local run stamps
+	// them. The message-log markers describe the exporting store's
+	// layout, not this one, so they clear too.
+	for _, sess := range sessions {
+		sess.Scope = ""
+		sess.MsgLog = false
+		sess.MsgSeq = 0
 	}
 	return tmp, manifest, sessions, ids, nil
 }
@@ -374,13 +460,9 @@ func Inspect(store Store, r io.Reader, opts ImportOptions) (*Inspection, error) 
 		if !safeRel(rel) {
 			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
 		}
-		rootReal, resolveErr := filepath.EvalSymlinks(rootPath)
-		if resolveErr != nil {
-			rootReal = rootPath
-		}
-		target := filepath.Join(rootReal, rel)
-		if !within(rootReal, target) {
-			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
+		target, targetErr := restoreTarget(rootPath, rel)
+		if targetErr != nil {
+			return nil, targetErr
 		}
 		if _, statErr := os.Stat(target); statErr == nil && !opts.Force {
 			out.FilesSkip = append(out.FilesSkip, entry.Path)
@@ -430,13 +512,9 @@ func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error)
 		if !safeRel(rel) {
 			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
 		}
-		rootReal, resolveErr := filepath.EvalSymlinks(rootPath)
-		if resolveErr != nil {
-			rootReal = rootPath
-		}
-		target := filepath.Join(rootReal, rel)
-		if !within(rootReal, target) {
-			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
+		target, targetErr := restoreTarget(rootPath, rel)
+		if targetErr != nil {
+			return nil, targetErr
 		}
 		if _, statErr := os.Stat(target); statErr == nil && !opts.Force {
 			result.FilesSkipped = append(result.FilesSkipped, entry.Path)
@@ -477,7 +555,7 @@ func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error)
 					continue
 				}
 			}
-			if putErr := goalStore.PutRaw(goal.SessionKey(sessionID), raw); putErr != nil {
+			if putErr := goalStore.PutRaw(goal.SessionKey(sessionID), stripPrivacyKeys(raw)); putErr != nil {
 				return nil, fmt.Errorf("restore goal for session %s: %w", sessionID, putErr)
 			}
 			continue
@@ -486,9 +564,10 @@ func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error)
 		if _, statErr := os.Stat(target); statErr == nil && !opts.Force {
 			continue
 		}
-		if writeErr := os.WriteFile(target, raw, 0o644); writeErr != nil {
+		if writeErr := os.WriteFile(target, stripPrivacyKeys(raw), 0o600); writeErr != nil {
 			return nil, fmt.Errorf("restore sidecar %s: %w", name, writeErr)
 		}
+		_ = os.Chmod(target, 0o600)
 	}
 
 	// Sessions go last: a record that appeared before its files and sidecars
@@ -669,10 +748,12 @@ func hashFile(name string) (string, error) {
 // format defines. Anything else, including links and absolute or parent
 // paths, is refused before it can be written.
 func extract(r io.Reader, dir string, maxBytes int64) error {
-	var reader io.Reader = r
-	if maxBytes > 0 {
-		reader = io.LimitReader(r, maxBytes)
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxImportBytes
 	}
+	// The cap is on unpacked bytes, counted below as entries land. A
+	// limit on the compressed stream alone does not bound a gzip bomb.
+	reader := r
 	gz, err := gzip.NewReader(reader)
 	if err != nil {
 		return fmt.Errorf("bundle is not gzip: %w", err)
@@ -683,6 +764,9 @@ func extract(r io.Reader, dir string, maxBytes int64) error {
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dirReal = real
 	}
+	var total int64
+	entries := 0
+	seen := map[string]bool{}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -691,12 +775,20 @@ func extract(r io.Reader, dir string, maxBytes int64) error {
 		if err != nil {
 			return fmt.Errorf("read bundle: %w", err)
 		}
-		name := path.Clean(filepath.ToSlash(hdr.Name))
-		if !validEntryName(name) {
-			return fmt.Errorf("unexpected bundle entry %q", hdr.Name)
+		entries++
+		if entries > maxBundleEntries {
+			return fmt.Errorf("bundle has over %d entries", maxBundleEntries)
 		}
+		name := path.Clean(filepath.ToSlash(hdr.Name))
+		if !validEntryName(name) || seen[name] {
+			return fmt.Errorf("unexpected or duplicate bundle entry %q", hdr.Name)
+		}
+		seen[name] = true
 		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("bundle entry %q is not a regular file", hdr.Name)
+		}
+		if hdr.Size < 0 || hdr.Size > maxBundleFileBytes || total+hdr.Size > maxBytes {
+			return fmt.Errorf("bundle entry %q exceeds the import size cap", hdr.Name)
 		}
 		target := filepath.Join(dirReal, filepath.FromSlash(name))
 		if !within(dirReal, target) {
@@ -709,8 +801,12 @@ func extract(r io.Reader, dir string, maxBytes int64) error {
 		if err != nil {
 			return err
 		}
-		_, copyErr := io.Copy(out, tr)
+		written, copyErr := io.Copy(out, io.LimitReader(tr, hdr.Size+1))
+		total += written
 		closeErr := out.Close()
+		if copyErr == nil && written != hdr.Size {
+			copyErr = fmt.Errorf("bundle entry %q size mismatch", hdr.Name)
+		}
 		if copyErr != nil {
 			return copyErr
 		}
@@ -746,7 +842,7 @@ func validEntryName(name string) bool {
 }
 
 func writeBytes(tw *tar.Writer, name string, data []byte) error {
-	hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), ModTime: time.Now()}
+	hdr := &tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), ModTime: time.Now()}
 	if err := tw.WriteHeader(hdr); err != nil {
 		return err
 	}
@@ -764,7 +860,7 @@ func writeFile(tw *tar.Writer, name, source string) error {
 	if err != nil {
 		return err
 	}
-	hdr := &tar.Header{Name: name, Mode: 0o644, Size: info.Size(), ModTime: info.ModTime()}
+	hdr := &tar.Header{Name: name, Mode: 0o600, Size: info.Size(), ModTime: info.ModTime()}
 	if err := tw.WriteHeader(hdr); err != nil {
 		return err
 	}
@@ -772,17 +868,103 @@ func writeFile(tw *tar.Writer, name, source string) error {
 	return err
 }
 
+// restoreTarget resolves a manifest file against its root with every
+// existing parent component's symlinks evaluated, so a symlinked
+// directory inside the root cannot carry the restore outside it. The
+// lexical check alone judged the path by its spelling.
+func restoreTarget(rootPath, rel string) (string, error) {
+	rootReal, err := filepath.EvalSymlinks(rootPath)
+	if err != nil {
+		rootReal = rootPath
+	}
+	target := filepath.Join(rootReal, rel)
+	parent := filepath.Dir(target)
+	rest := ""
+	cur := parent
+	for {
+		if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
+			parent = filepath.Join(resolved, rest)
+			break
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = next
+	}
+	target = filepath.Join(parent, filepath.Base(target))
+	if !within(rootReal, target) {
+		return "", fmt.Errorf("bundle file %q escapes its root", rel)
+	}
+	return target, nil
+}
+
+func validSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// stripPrivacyKeys removes privacy scope stamps from an imported
+// sidecar. Scope is rederived locally; a bundle must not plant
+// owner-scoped memory entries.
+func stripPrivacyKeys(raw []byte) []byte {
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return raw
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch typed := v.(type) {
+		case map[string]any:
+			delete(typed, "privacy")
+			for _, child := range typed {
+				walk(child)
+			}
+		case []any:
+			for _, child := range typed {
+				walk(child)
+			}
+		}
+	}
+	walk(doc)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// copyFile restores one file by rename at 0600, never following a
+// symlink planted at the target.
 func copyFile(source, target string) error {
 	in, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	if info, err := in.Stat(); err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("bundle content %s is not a regular file", source)
+	}
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.CreateTemp(dir, ".ceraa-import-*")
 	if err != nil {
+		return err
+	}
+	tmpPath := out.Name()
+	defer os.Remove(tmpPath)
+	if err := out.Chmod(0o600); err != nil {
+		out.Close()
 		return err
 	}
 	_, copyErr := io.Copy(out, in)
@@ -790,5 +972,8 @@ func copyFile(source, target string) error {
 	if copyErr != nil {
 		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmpPath, target)
 }

@@ -574,14 +574,14 @@ func migrateSnapshots(dir string) error {
 	if fi, err := os.Stat(legacy); err != nil || !fi.IsDir() {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(now), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(now), 0o700); err != nil {
 		return err
 	}
 	return os.Rename(legacy, now)
 }
 
 func New(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	if err := migrateSnapshots(dir); err != nil {
@@ -673,7 +673,7 @@ func (s *Store) TryAcquireRun(id string) (func(), error) {
 func (s *Store) runLockPath(id string) (string, error) {
 	hash := sha256.Sum256([]byte(id))
 	stateDir := filepath.Join(s.dir, ".state")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return "", err
 	}
 	return filepath.Join(stateDir, ".run-"+hex.EncodeToString(hash[:])+".lock"), nil
@@ -798,6 +798,7 @@ func (s *Store) saveUnlocked(sess *Session) error {
 	if sess.Version == 0 {
 		sess.Version = schemaVersion
 	}
+	redactForPersistence(sess)
 	// Reasoning is stored one block per turn, not one per streamed chunk. A turn
 	// that streamed a thousand chunks used to persist a thousand entries, each
 	// repeating type/format/index, and the trim that measures stored bytes cut a
@@ -844,6 +845,102 @@ func (s *Store) saveUnlocked(sess *Session) error {
 	return s.st.Save(sess.ID, b)
 }
 
+// redactForPersistence scrubs credential-shaped and registered secret
+// values out of everything the record retains: message text, tool-call
+// arguments, operation args and spec args (the translated command, file
+// content and request body ride there), tool summaries inside those
+// args, outputs, errors, compaction memories, attempt summaries and
+// external-action results. Execution already ran on the raw values;
+// the stored copy is history, and history must not become the place a
+// credential outlives its store. Structured args are copied, never
+// mutated in place, because the live spec shares the map. The secret
+// and env_var reference keys keep their values: they name a stored
+// secret, they are not one.
+func redactForPersistence(sess *Session) {
+	if sess == nil {
+		return
+	}
+	sess.Title = redact.SecretsInText(sess.Title)
+	for i := range sess.Messages {
+		m := &sess.Messages[i]
+		m.Content = redact.SecretsInText(m.Content)
+		m.ToolResult = redact.SecretsInText(m.ToolResult)
+		m.Reasoning = redact.SecretsInText(m.Reasoning)
+		if m.ToolCall != nil {
+			m.ToolCall.Args = redactArgsJSON(m.ToolCall.Args)
+		}
+		for j := range m.ToolCalls {
+			m.ToolCalls[j].Args = redactArgsJSON(m.ToolCalls[j].Args)
+		}
+		if m.Compaction != nil {
+			m.Compaction.Memory = redact.SecretsInText(m.Compaction.Memory)
+			m.Compaction.Recent = redact.SecretsInText(m.Compaction.Recent)
+		}
+	}
+	for i := range sess.Operations {
+		op := &sess.Operations[i]
+		op.Args = redactArgsMap(op.Args)
+		op.SpecArgs = redactArgsMap(op.SpecArgs)
+		op.Output = redact.SecretsInText(op.Output)
+		op.Error = redact.SecretsInText(op.Error)
+	}
+	for i := range sess.Runs {
+		sess.Runs[i].User = redact.SecretsInText(sess.Runs[i].User)
+		sess.Runs[i].Error = redact.SecretsInText(sess.Runs[i].Error)
+	}
+	for i := range sess.RunEvents {
+		sess.RunEvents[i].Error = redact.SecretsInText(sess.RunEvents[i].Error)
+	}
+	for i := range sess.Attempts {
+		sess.Attempts[i].Summary = redact.SecretsInText(sess.Attempts[i].Summary)
+		for j := range sess.Attempts[i].Evidence {
+			sess.Attempts[i].Evidence[j].URI = redact.SecretsInText(sess.Attempts[i].Evidence[j].URI)
+		}
+	}
+	for i := range sess.ExternalActions {
+		sess.ExternalActions[i].Result = redactArgsMap(sess.ExternalActions[i].Result)
+		sess.ExternalActions[i].Error = redact.SecretsInText(sess.ExternalActions[i].Error)
+	}
+}
+
+func redactArgsMap(args map[string]any) map[string]any {
+	if args == nil {
+		return nil
+	}
+	refs := map[string]any{}
+	scrubbed := make(map[string]any, len(args))
+	for k, v := range args {
+		if k == "secret" || k == "env_var" {
+			refs[k] = v
+			continue
+		}
+		scrubbed[k] = v
+	}
+	out, _ := redact.Secrets(scrubbed).(map[string]any)
+	if out == nil {
+		out = scrubbed
+	}
+	for k, v := range refs {
+		out[k] = v
+	}
+	return out
+}
+
+func redactArgsJSON(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return raw
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		return redact.SecretsInText(raw)
+	}
+	encoded, err := json.Marshal(redactArgsMap(args))
+	if err != nil {
+		return redact.SecretsInText(raw)
+	}
+	return string(encoded)
+}
+
 // Memories reads the memory index: every session's id, write time, and the
 // memory recorded at its last save. A record that predates the index carries
 // no memory. A backend without an index returns an error, and the caller
@@ -876,7 +973,7 @@ func (s *Store) Memories() ([]SessionMetaRecord, error) {
 
 func (s *Store) lock() error {
 	stateDir := filepath.Join(s.dir, ".state")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("lock session store: %w", err)
 	}
 	lockPath := filepath.Join(stateDir, ".lock")

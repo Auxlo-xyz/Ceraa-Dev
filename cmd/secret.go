@@ -146,7 +146,7 @@ var secretMigrateMutation mutationFlags
 var secretMigrateCmd = &cobra.Command{
 	Use:   "migrate",
 	Short: "Move plaintext secrets from config.json into the encrypted store",
-	Long:  "Read config.json, store every plaintext secret in the faze database under a\nstable name, replace the field with its $faze reference and save. The old\nfile is kept beside the new one as config.json.pre-secrets. Idempotent: a\nfield already in reference form is skipped. Restart the service afterwards,\nbecause a running daemon holds the plaintext it loaded at boot.",
+	Long:  "Read config.json, store every plaintext secret in the faze database under a\nstable name, replace the field with its $faze reference and save. The\nplaintext copies taken along the way (the undo snapshot and any\nconfig.json.pre-secrets left by an older build) are scrubbed once the\nmove verifies. Idempotent: a field already in reference form is\nskipped. Restart the service afterwards, because a running daemon\nholds the plaintext it loaded at boot.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := secret.Ensure(); err != nil {
 			return fmt.Errorf("open secret store: %w", err)
@@ -184,6 +184,9 @@ var secretMigrateCmd = &cobra.Command{
 		add("telegram.bot_token", cfg.Telegram.BotToken, func(ref string) { cfg.Telegram.BotToken = ref })
 
 		if len(moved) == 0 {
+			// A pre-secrets backup from an older build is stale
+			// plaintext beside a config that no longer needs it.
+			_ = os.Remove(filepath.Join(paths.DataDir(), "config.json.pre-secrets"))
 			fmt.Fprintln(cmd.OutOrStdout(), "nothing to migrate: config.json holds no plaintext secrets")
 			return nil
 		}
@@ -199,24 +202,20 @@ var secretMigrateCmd = &cobra.Command{
 		}
 
 		configPath := filepath.Join(paths.DataDir(), "config.json")
-		if _, err := undo.Take(paths.DataDir(), "secret migrate", configPath, filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
+		undoID, err := undo.Take(paths.DataDir(), "secret migrate", configPath, filepath.Join(paths.DataDir(), "secrets.json"))
+		if err != nil {
 			return err
 		}
 		for _, item := range moved {
 			if err := secret.Set(item.name, item.value); err != nil {
 				return fmt.Errorf("store %s: %w", item.name, err)
 			}
-		}
-
-		// Back up the old file before the fields are rewritten, so the
-		// plaintext survives the migration on disk exactly once more.
-		raw, err := os.ReadFile(configPath)
-		if err != nil {
-			return fmt.Errorf("read %s for backup: %w", configPath, err)
-		}
-		backupPath := configPath + ".pre-secrets"
-		if err := os.WriteFile(backupPath, raw, 0o600); err != nil {
-			return fmt.Errorf("write backup %s: %w", backupPath, err)
+			// Verify the stored value reads back before the plaintext
+			// field is replaced: a reference that resolves to nothing
+			// is worse than the plaintext it replaced.
+			if got, gerr := secret.Get(item.name); gerr != nil || got != item.value {
+				return fmt.Errorf("verify stored %s: %v", item.name, gerr)
+			}
 		}
 
 		// The stored secrets are durable first; only then do the file's fields
@@ -229,10 +228,15 @@ var secretMigrateCmd = &cobra.Command{
 		if err := config.Save(cfg); err != nil {
 			return fmt.Errorf("save config: %w", err)
 		}
+		// Scrub the plaintext copies: the undo snapshot holds the old
+		// config whole, and older builds left config.json.pre-secrets
+		// beside it indefinitely. Both defeat the migration if kept.
+		_ = undo.Delete(paths.DataDir(), undoID)
+		_ = os.Remove(configPath + ".pre-secrets")
 		for _, item := range moved {
 			fmt.Fprintf(cmd.OutOrStdout(), "moved %s -> %s\n", item.name, config.SecretRef(item.name))
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "config.json rewritten with references; the old file is %s\n", backupPath)
+		fmt.Fprintln(cmd.OutOrStdout(), "config.json rewritten with references; plaintext copies scrubbed")
 		fmt.Fprintln(cmd.OutOrStdout(), "restart the service so the daemon loads the reference form")
 		return nil
 	},

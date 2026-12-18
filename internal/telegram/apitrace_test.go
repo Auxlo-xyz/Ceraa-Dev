@@ -69,8 +69,7 @@ func TestMethodFromURLNeverIncludesTheToken(t *testing.T) {
 // why the earlier failures were invisible, so the verdict has to be logged.
 func TestAcceptedCallsAreDistinguishableFromRejectedOnes(t *testing.T) {
 	cap := captureTrace(t)
-	// Restore whatever the boot default was, rather than forcing it off: the
-	// default is on, and pinning it here would leak state into the next test.
+	// Restore whatever the boot default was rather than pinning it here.
 	was := TelegramTraceEnabled()
 	SetTelegramTrace(true)
 	t.Cleanup(func() { SetTelegramTrace(was) })
@@ -89,10 +88,11 @@ func TestAcceptedCallsAreDistinguishableFromRejectedOnes(t *testing.T) {
 	}
 }
 
-// Tracing is on at boot, so a misbehaving chat leaves evidence even if nobody
-// thinks to turn it on first. /apilog off turns it down.
-func TestTracingIsOnAtBoot(t *testing.T) {
-	if !TelegramTraceEnabled() {
-		t.Error("API tracing is off at boot, so a silent failure would leave no evidence")
+// Tracing is off at boot: always-on tracing put a preview of every
+// message into the log, a transcript copy nobody asked for. The owner
+// turns it on with /apilog on for a debugging session.
+func TestTracingIsOffAtBoot(t *testing.T) {
+	if TelegramTraceEnabled() {
+		t.Error("API tracing is on at boot, so message previews reach the log by default")
 	}
 }

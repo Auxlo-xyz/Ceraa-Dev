@@ -69,7 +69,7 @@ func GetDefaultInbox() *Inbox {
 		// Session state lives outside the source tree, pinned by
 		// CERAA_SESSION_FILE in production. The fallback is for shell use.
 		dir := inboxDir()
-		_ = os.MkdirAll(dir, 0755)
+		_ = os.MkdirAll(dir, 0o700)
 		defaultInbox = NewInbox(filepath.Join(dir, "inbox.json"), 5000)
 	})
 	return defaultInbox
@@ -154,7 +154,7 @@ func (ib *Inbox) saveLocked() {
 
 	dir := filepath.Dir(ib.filePath)
 	if dir != "" && dir != "." {
-		_ = os.MkdirAll(dir, 0755)
+		_ = os.MkdirAll(dir, 0o700)
 	}
 
 	records := make([]inboxRecord, 0, len(ib.order))
@@ -172,7 +172,7 @@ func (ib *Inbox) saveLocked() {
 	if perr := sessiondb.DocPut(sessiondb.DocName("telegram/inbox", ib.filePath), payload); perr == nil {
 		return
 	}
-	_ = os.WriteFile(ib.filePath, payload, 0644)
+	_ = os.WriteFile(ib.filePath, payload, 0o600)
 }
 
 // Count returns the number of tracked updates in the cache.

@@ -8,7 +8,6 @@ import (
 
 	"ceraa/harness/redact"
 	"ceraa/internal/logger"
-	"ceraa/internal/textutil"
 )
 
 // Telegram gives no way to ask a client what it is displaying, and no way to read
@@ -22,13 +21,13 @@ import (
 
 // telegramTrace records every API call to the log.
 //
-// On by default for now. The reply keyboard failures being chased leave no trace
-// at all when a call succeeds and a client ignores it, so a chat that misbehaves
-// silently produced an empty log and the only evidence was a screenshot. It logs
-// one line per call, so /apilog off turns it down once the cause is found.
+// Off by default. It once ran always-on while reply keyboard failures
+// were being chased, which put a preview of every message the bot sent
+// into the log permanently: a transcript copy nobody asked for. The
+// owner turns it on with /apilog on for a debugging session, and even
+// then the line carries lengths and a hash, never message text or the
+// raw API response.
 var telegramTrace atomic.Bool
-
-func init() { telegramTrace.Store(true) }
 
 // traceObserver is a test hook for reading trace lines. Declared here and set only
 // by tests, so production pays one nil check and the log stays the only sink.
@@ -106,28 +105,13 @@ func traceAPICall(method string, body []byte, status int, response string, apiOK
 	case status < 200 || status >= 300:
 		verdict = fmt.Sprintf("HTTP %d", status)
 	}
-	line := fmt.Sprintf("tgapi %s markup=%s textlen=%d mdlen=%d preview=%q verdict=%s raw=%s",
-		method, kind, textLen, markdownLen, previewForTrace(body_), verdict, truncate(response, 200))
+	_ = response
+	line := fmt.Sprintf("tgapi %s markup=%s textlen=%d mdlen=%d texthash=%s verdict=%s",
+		method, kind, textLen, markdownLen, redact.Tag(body_), verdict)
 	if hook := traceObserver.Load(); hook != nil {
 		(*hook)(line)
 	}
 	logger.Warn(line)
-}
-
-// previewForTrace is one line of the body a call carries, so a trace can be read
-// without reconstructing it. Newlines are folded rather than dropped: the content
-// of a message is largely where its line breaks are.
-func previewForTrace(value string) string {
-	value = strings.ReplaceAll(redact.SecretsInText(strings.TrimSpace(value)), "\n", "\\n")
-	runes := []rune(value)
-	if len(runes) > 110 {
-		return string(runes[:110]) + "..."
-	}
-	return value
-}
-
-func truncate(s string, max int) string {
-	return textutil.TrimTruncateBytes(s, max, "...")
 }
 
 // handleAPILog toggles API tracing and reports the new state.
@@ -147,5 +131,5 @@ func handleAPILog(token string, chatID int64, arg string) {
 	if TelegramTraceEnabled() {
 		state = "on"
 	}
-	send(token, chatID, "🔎 Telegram API tracing is "+state+". Every call now logs its method, reply_markup kind, and whether the API accepted it. Use /apilog off to stop.")
+	send(token, chatID, "🔎 Telegram API tracing is "+state+". When on, every call logs its method, reply_markup kind, text length and hash, and whether the API accepted it. Use /apilog off to stop.")
 }

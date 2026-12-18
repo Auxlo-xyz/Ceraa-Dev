@@ -395,7 +395,7 @@ func (m *memoryMatcher) saveSeen() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(m.statePath), 0o755)
+	_ = os.MkdirAll(filepath.Dir(m.statePath), 0o700)
 	if os.WriteFile(m.statePath, data, 0o600) == nil {
 		m.dirty = false
 	}

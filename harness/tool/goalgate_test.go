@@ -98,8 +98,12 @@ func TestCompletionGateFoldsOpenTodos(t *testing.T) {
 // next completion with no edits since skips the rerun.
 func TestCompletionGateRunsVerificationWhenDirty(t *testing.T) {
 	dir, update := gateTestGoal(t)
+	// The journal lives in the session dir and the edited file in the
+	// workspace: captures of credential/session material are refused,
+	// so one directory cannot play both roles.
+	sessionDir := t.TempDir()
 	t.Setenv("CERAA_VERIFY_COMMAND", "sh -c 'echo build broken >&2; exit 3'")
-	t.Setenv("CERAA_SESSION_FILE", dir)
+	t.Setenv("CERAA_SESSION_FILE", sessionDir)
 	t.Setenv("CERAA_WORKSPACE_ROOT", dir)
 	if err := operation.MarkWorkspaceVerified(); err != nil {
 		t.Fatal(err)
