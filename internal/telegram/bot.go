@@ -12,6 +12,7 @@ import (
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/tool"
+	"ceraa/internal/auditlog"
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/claudeauth"
 	"ceraa/internal/clineauth"
@@ -2116,6 +2117,8 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 							permKey = tool
 						}
 						reqID, _ := e.Data["request_id"].(string)
+						receiptID, _ := e.Data["receipt_id"].(string)
+						requester, _ := e.Data["requester"].(string)
 						// One token, three buttons. The request id, the tool name and
 						// the decision words all used to be inlined here, which put
 						// callback_data at 71 to 78 bytes against a 64 byte limit, and
@@ -2123,8 +2126,8 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 						// The prompt therefore never appeared, and the tool sat on its
 						// five minute timeout with nothing on screen to answer.
 						sendWithKeyboard(token, promptChatID,
-							promptPrefix+"🔒 Permission required for `"+tool+"`\n"+summariseToolRequest(tool, e.Data["args"]),
-							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scopeOfEvent(e.Data)}))
+							permissionPromptText(promptPrefix, tool, e.Data["args"], receiptID, requester),
+							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scopeOfEvent(e.Data), ReceiptID: receiptID}))
 					case event.TypeQuestion:
 						ques, _ := e.Data["question"].(string)
 						if ques == "" {
@@ -4487,7 +4490,9 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 			return runAgentContext(ctx, miniapp.WebSessionID, text, nil, nil, nil, nil, nil, nil)
 		},
 		AnswerPermission: func(requestID, decision string) bool {
-			return permission.Default.Answer(miniapp.WebSessionID, requestID, decision)
+			return permission.Default.AnswerBy(miniapp.WebSessionID, requestID, decision, auditlog.Actor{
+				ID: strconv.FormatInt(allowID, 10), Role: "owner", Source: "miniapp",
+			})
 		},
 		AnswerQuestion: func(requestID, answer string) bool {
 			return question.Default.Answer(miniapp.WebSessionID, requestID, answer)

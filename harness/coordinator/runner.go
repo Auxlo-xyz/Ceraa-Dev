@@ -28,6 +28,7 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/operation"
 	"ceraa/harness/operator"
+	"ceraa/harness/permission"
 	"ceraa/harness/question"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
@@ -3501,6 +3502,11 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			preview, argsHash := auditlog.SummarizeArgs(item.args)
 			ev.Summary = preview
 			ev.Detail = map[string]string{"call_id": item.call.ID, "args_hash": argsHash}
+			if receiptID := permission.ReceiptFor(r.cfg.SessionID, item.call.ID); receiptID != "" {
+				// Link the run-scoped decision to the approval receipt
+				// the prompt minted, so the receipt gains its run id.
+				ev.Detail["receipt_id"] = receiptID
+			}
 			switch {
 			case decision.err != nil:
 				ev.Outcome = "error"
@@ -3679,6 +3685,11 @@ func (r *Runner) auditTool(sess *sessionstore.Session, runID string, op sessions
 		"call_id":      op.ID,
 		"args_hash":    argsHash,
 		"output_chars": strconv.Itoa(len(output)),
+	}
+	if receiptID := permission.ReceiptFor(r.cfg.SessionID, op.ID); receiptID != "" {
+		// The outcome half of the approval receipt: what the approved
+		// (or blocked) call actually did.
+		ev.Detail["receipt_id"] = receiptID
 	}
 	if op.SpecType != "" && op.SpecType != op.Tool {
 		ev.Detail["spec_type"] = op.SpecType

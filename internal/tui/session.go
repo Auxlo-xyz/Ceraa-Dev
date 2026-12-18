@@ -24,6 +24,7 @@ import (
 	"ceraa/harness/tool"
 	"ceraa/internal"
 	"ceraa/internal/agent"
+	"ceraa/internal/auditlog"
 	"ceraa/internal/config"
 	"ceraa/internal/paths"
 	"ceraa/internal/prompt"
@@ -381,8 +382,13 @@ func (s *Session) needsAuthorization(name string, args map[string]any) bool {
 func (s *Session) authorizeTool(ctx context.Context, callID, name string, args map[string]any) (bool, error) {
 	summary := ToolArgsSummary(name, args)
 	permKey := tool.PermissionKey(name, args)
-	decision, err := s.perms.Create(ctx, s.session, callID, permKey, 5*time.Minute, func() {
-		s.askPermission(callID, name, permKey, summary)
+	decision, _, err := s.perms.CreateReceipt(ctx, permission.Request{
+		SessionID: s.session, RequestID: callID, Tool: name, PermKey: permKey,
+		AuditScope: "owner",
+		Requester:  auditlog.Actor{ID: "local", Role: "owner", Source: "tui"},
+		Args:       args, Timeout: 5 * time.Minute,
+	}, func(receiptID string) {
+		s.askPermission(callID, name, permKey, summary, receiptID)
 	})
 	if err != nil {
 		return false, err
@@ -395,10 +401,10 @@ func (s *Session) authorizeTool(ctx context.Context, callID, name string, args m
 // The call id arrives as a parameter rather than through a package variable,
 // because two tools can ask at once and a shared variable would answer the wrong
 // prompt.
-func (s *Session) askPermission(callID, name, permKey, summary string) {
+func (s *Session) askPermission(callID, name, permKey, summary, receiptID string) {
 	r := s.render
 	r.write("\n")
-	r.line(r.pal.Reverse(" permission ") + " " + r.pal.Bold(ToolLabel(name)) + " " + r.pal.Dim(summary))
+	r.line(r.pal.Reverse(" permission ") + " " + r.pal.Bold(ToolLabel(name)) + " " + r.pal.Dim(summary) + " " + r.pal.Dim("receipt "+auditlog.ShortCodeFor(receiptID)))
 	r.write(r.pal.Dim("  allow once [y]  always [a]  deny [n] "))
 	answer, err := s.readLineFn()("")
 	decision := "deny"
@@ -411,7 +417,7 @@ func (s *Session) askPermission(callID, name, permKey, summary string) {
 			decision = "allowOnce"
 		}
 	}
-	s.perms.Answer(s.session, callID, decision)
+	s.perms.AnswerBy(s.session, callID, decision, auditlog.Actor{ID: "local", Role: "owner", Source: "tui"})
 }
 
 // Run executes one turn.

@@ -45,6 +45,9 @@ type pendingCallback struct {
 	Tool   string
 	// Scope is the actor+chat allow-always scope this request belongs to.
 	Scope string
+	// ReceiptID is the approval receipt this prompt settles, named in
+	// the decision message so the chat carries the reference.
+	ReceiptID string
 	// Answer is the text a question button submits. Empty for a permission, which
 	// carries its decision in the callback data instead.
 	Answer string

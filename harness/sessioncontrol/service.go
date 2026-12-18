@@ -16,6 +16,7 @@ import (
 	"ceraa/harness/permission"
 	"ceraa/harness/question"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/auditlog"
 )
 
 type SessionID string
@@ -351,8 +352,13 @@ func (s *service) AnswerPermission(_ context.Context, req AnswerPermissionReques
 	if !s.authorized(req.SessionID, req.Context) {
 		return AnswerResult{}, fmt.Errorf("%w: actor is not authorized for session", ErrInvalidRequest)
 	}
+	decider := auditlog.Actor{
+		ID:     strings.TrimPrefix(req.Context.Actor.ID, req.Context.Actor.Source+":"),
+		Role:   "owner",
+		Source: req.Context.Actor.Source,
+	}
 	return s.answer(req.SessionID, req.RunID, req.RequestID, req.Decision, "permission", func() bool {
-		return s.deps.Permission.Answer(string(req.SessionID), req.RequestID, req.Decision)
+		return s.deps.Permission.AnswerBy(string(req.SessionID), req.RequestID, req.Decision, decider)
 	})
 }
 

@@ -48,14 +48,22 @@ func telegramActor(chatID int64) sessioncontrol.ControlContext {
 	}}
 }
 
-func answerTelegramPermission(store *sessionstore.Store, sessionID, requestID, decision string, chatID int64) bool {
+// answerTelegramPermission relays one tap. The decider is the tapping
+// user (the owner, for a member prompt routed to the owner's DM), so
+// the approval receipt names who actually decided, not just the chat
+// the prompt sat in.
+func answerTelegramPermission(store *sessionstore.Store, sessionID, requestID, decision string, chatID, deciderID int64) bool {
 	control, err := telegramControl(store)
 	if err != nil {
 		return false
 	}
+	actor := telegramActor(chatID)
+	if deciderID != 0 {
+		actor.Actor.ID = fmt.Sprintf("telegram:%d", deciderID)
+	}
 	_, err = control.AnswerPermission(context.Background(), sessioncontrol.AnswerPermissionRequest{
 		SessionID: sessioncontrol.SessionID(sessionID), RequestID: requestID, Decision: decision,
-		Context: telegramActor(chatID),
+		Context: actor,
 	})
 	return err == nil
 }
