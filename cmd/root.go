@@ -520,6 +520,7 @@ func registerSubcommands() {
 	attach(secretCmd)
 	attach(auditCmd)
 	attach(approvalsCmd)
+	attach(backupCmd)
 	attach(undoCmd)
 	attach(quickstartCmd)
 	applySubcommandSuggestions(root)

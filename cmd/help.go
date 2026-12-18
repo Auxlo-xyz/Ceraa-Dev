@@ -179,6 +179,9 @@ var commandExamples = map[string]string{
 	"ceraa audit export":    "ceraa audit export --out audit.jsonl\nceraa audit export --format csv --scope owner",
 	"ceraa audit verify":    "ceraa audit verify",
 	"ceraa approvals":       "ceraa approvals\nceraa approvals show apr_0123abcd\nceraa approvals export --format csv",
+	"ceraa backup":          "ceraa backup create\nceraa backup list\nceraa backup verify <file>\nceraa backup restore <file> --dry-run",
+	"ceraa backup create":   "ceraa backup create\nceraa backup create ~/ceraa-backup.ceraabak",
+	"ceraa backup restore":  "ceraa backup restore <file> --dry-run\nceraa backup restore <file>",
 	"ceraa quickstart":      "ceraa quickstart",
 	"ceraa completion":      "ceraa completion bash > ~/.bash_completion.d/ceraa\nceraa completion zsh > \"${fpath[1]}/_ceraa\"",
 }
