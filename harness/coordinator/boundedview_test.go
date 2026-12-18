@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ceraa/internal/sessiontombstone"
 )
 
 func trimmedResult(t *testing.T, cap int, body string) (string, string) {
@@ -14,7 +16,7 @@ func trimmedResult(t *testing.T, cap int, body string) (string, string) {
 	dir := t.TempDir()
 	r := &Runner{cfg: RunnerConfig{MaxToolResultChars: cap, ToolOutputDir: dir}}
 	got := r.formatOutput("run1", "call1", "other", body, true)
-	return got, filepath.Join(dir, "run1", "call1.txt")
+	return got, filepath.Join(dir, sessiontombstone.Key(""), "run1", "call1.txt")
 }
 
 func jsonArray(n int) string {
@@ -218,7 +220,7 @@ func TestBashResultsInlineWholeWithoutASpool(t *testing.T) {
 	if got != body {
 		t.Errorf("an 8.2 KB bash result did not land inline whole (%d bytes back of %d)", len(got), len(body))
 	}
-	if _, err := os.Stat(filepath.Join(dir, "run1", "call1.txt")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, sessiontombstone.Key(""), "run1", "call1.txt")); !os.IsNotExist(err) {
 		t.Errorf("bash spooled a second copy of its own bounded blob")
 	}
 }

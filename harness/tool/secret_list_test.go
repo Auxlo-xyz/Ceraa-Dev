@@ -1,7 +1,6 @@
 package tool
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,8 +52,10 @@ func TestListSecretsShowsNamesButNeverValues(t *testing.T) {
 	if !strings.Contains(out, "GitHub_token") {
 		t.Errorf("the user secret name is missing from the listing:\n%s", out)
 	}
-	if want := fmt.Sprintf("%d chars", len([]rune(value))); !strings.Contains(out, want) {
-		t.Errorf("the listing is missing %q:\n%s", want, out)
+	// Length and date are a fingerprint; the model-facing listing
+	// carries names only.
+	if strings.Contains(out, "chars") || strings.Contains(out, "added ") {
+		t.Errorf("the listing carries length or date:\n%s", out)
 	}
 
 	// The name is discoverable; the value is not, in any form.
@@ -123,14 +124,14 @@ func TestListSecretsQueryReturnsTopFiveSimilar(t *testing.T) {
 	if strings.Count(out, "\n- ") != 5 {
 		t.Errorf("query listing should show exactly five lines:\n%s", out)
 	}
-	if !strings.Contains(out, "- github_token (") {
+	if !strings.Contains(out, "- github_token\n") {
 		t.Errorf("the closest name should be listed:\n%s", out)
 	}
 	if strings.Contains(out, "ceraa_github_token") || strings.Contains(out, "unrelated_thing") {
 		t.Errorf("reserved or unrelated names leaked into the similar list:\n%s", out)
 	}
-	if !strings.Contains(out, "added ") {
-		t.Errorf("listed secrets should carry an added date tag:\n%s", out)
+	if strings.Contains(out, "added ") || strings.Contains(out, "chars") {
+		t.Errorf("listed secrets carry length or date:\n%s", out)
 	}
 
 	// A query nothing resembles says so instead of dumping the store.

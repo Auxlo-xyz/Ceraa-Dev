@@ -703,7 +703,9 @@ func RunBash(command, workDir string, timeoutSec int) (string, error) {
 	if timeoutSec <= 0 {
 		timeoutSec = 60
 	}
-	cmd := exec.Command("bash", "-c", command)
+	// Script on stdin, not argv: the process list is world-readable.
+	cmd := exec.Command("bash", "-s")
+	cmd.Stdin = strings.NewReader("{\n" + command + "\n} </dev/null\n")
 	cmd.Env = sanitizedEnv()
 	if workDir != "" {
 		cmd.Dir = workDir

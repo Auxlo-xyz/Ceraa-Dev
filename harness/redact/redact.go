@@ -27,8 +27,9 @@ import (
 // a tool that injects a value into an environment is one `env` away from putting
 // it in the model's context.
 var (
-	literalsMu sync.RWMutex
-	literals   = map[string]struct{}{}
+	literalsMu    sync.RWMutex
+	literals      = map[string]struct{}{}
+	shortLiterals = map[string]struct{}{}
 )
 
 // MinLiteralLength is the shortest value worth matching literally.
@@ -51,12 +52,38 @@ func RegisterLiteral(value string) {
 	literals[value] = struct{}{}
 }
 
+// MinShortLiteralLength is the shortest user secret matched at all. Below
+// four characters a value is indistinguishable from ordinary text even at
+// word boundaries, so it stays unprotectable by matching.
+const MinShortLiteralLength = 4
+
+// RegisterSecretValue arms scrubbing for a value a person stored as a
+// secret. Long values match as substrings like RegisterLiteral; a short
+// one (4 to 7 chars, a PIN or passphrase fragment) matches only where it
+// stands alone, flanked by non-word characters or the ends of the text,
+// so `pin=7392` is scrubbed while an unrelated `17392` or `x7392y` is
+// left whole. Internal metadata (expiry stamps, token types) must keep
+// using RegisterLiteral, or ordinary words would be masked everywhere.
+func RegisterSecretValue(value string) {
+	if len(value) >= MinLiteralLength {
+		RegisterLiteral(value)
+		return
+	}
+	if len(value) < MinShortLiteralLength {
+		return
+	}
+	literalsMu.Lock()
+	defer literalsMu.Unlock()
+	shortLiterals[value] = struct{}{}
+}
+
 // ResetLiterals clears the registered values. For tests, and for a store that
 // has been reloaded.
 func ResetLiterals() {
 	literalsMu.Lock()
 	defer literalsMu.Unlock()
 	literals = map[string]struct{}{}
+	shortLiterals = map[string]struct{}{}
 }
 
 // RegisteredLiterals reports how many exact values are registered, so a caller can
@@ -64,7 +91,7 @@ func ResetLiterals() {
 func RegisteredLiterals() int {
 	literalsMu.RLock()
 	defer literalsMu.RUnlock()
-	return len(literals)
+	return len(literals) + len(shortLiterals)
 }
 
 // scrubLiterals replaces every registered value, longest first.
@@ -79,14 +106,49 @@ func scrubLiterals(text string) string {
 		values = append(values, value)
 	}
 	literalsMu.RUnlock()
-	if len(values) == 0 {
-		return text
-	}
 	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
 	for _, value := range values {
 		text = strings.ReplaceAll(text, value, Mask(value))
 	}
+	literalsMu.RLock()
+	shorts := make([]string, 0, len(shortLiterals))
+	for value := range shortLiterals {
+		shorts = append(shorts, value)
+	}
+	literalsMu.RUnlock()
+	sort.Slice(shorts, func(i, j int) bool { return len(shorts[i]) > len(shorts[j]) })
+	for _, value := range shorts {
+		text = scrubShortLiteral(text, value)
+	}
 	return text
+}
+
+// scrubShortLiteral masks value only where it stands alone: the bytes
+// around a match must not be word characters, so a short secret embedded
+// in a longer identifier or number is not a disclosure of it.
+func scrubShortLiteral(text, value string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(text, value)
+		if i < 0 {
+			b.WriteString(text)
+			return b.String()
+		}
+		end := i + len(value)
+		beforeOK := i == 0 || !isWordByte(text[i-1])
+		afterOK := end == len(text) || !isWordByte(text[end])
+		if beforeOK && afterOK {
+			b.WriteString(text[:i])
+			b.WriteString(Mask(value))
+		} else {
+			b.WriteString(text[:end])
+		}
+		text = text[end:]
+	}
+}
+
+func isWordByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
 }
 
 const redactionMarker = "«redacted"
@@ -281,7 +343,7 @@ func maskPattern(pattern Pattern, text string, exemptRefs bool) string {
 // userinfo delimiters. A value that is a shell variable reference is left
 // whole: it names a secret, it is not one.
 func SecretsInText(text string) string {
-	if len(text) < 8 {
+	if len(text) < MinShortLiteralLength {
 		return text
 	}
 	// Literals first: they are exact, so they beat a pattern that would only

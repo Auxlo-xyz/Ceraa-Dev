@@ -586,8 +586,10 @@ func TestReservedSecretsAreRefusedByName(t *testing.T) {
 		_, err := resolveUsableSecret(name)
 		if err == nil {
 			t.Errorf("%s was readable by a model-facing tool", name)
-		} else if !strings.Contains(err.Error(), "reserved") {
-			t.Errorf("%s: error = %q, want it to say reserved", name, err)
+		} else if strings.Contains(err.Error(), "reserved") {
+			// The refusal must not confirm the name exists or is
+			// reserved; that distinction is an existence oracle.
+			t.Errorf("%s: error = %q, want the generic refusal", name, err)
 		}
 	}
 	if _, err := resolveUsableSecret("no_such_secret"); err == nil {
@@ -656,7 +658,7 @@ func TestTheValueIsNotInTheCommandLine(t *testing.T) {
 }
 
 // An unknown name is usually a misremembered one: the error carries the
-// closest stored names, with date tags, and never a reserved name.
+// closest stored names, names only, and never a reserved name.
 func TestUnknownSecretErrorSuggestsSimilarNames(t *testing.T) {
 	openTestSecretStore(t)
 	if err := secret.SetUser("github_token", "user-token-value"); err != nil {
@@ -673,7 +675,7 @@ func TestUnknownSecretErrorSuggestsSimilarNames(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unknown name was accepted")
 	}
-	for _, want := range []string{"closest stored names:", "- github_token (", "added "} {
+	for _, want := range []string{"closest stored names:", "- github_token\n"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("unknown-name error missing %q:\n%s", want, err)
 		}
@@ -685,13 +687,14 @@ func TestUnknownSecretErrorSuggestsSimilarNames(t *testing.T) {
 		t.Errorf("a secret value reached the error:\n%s", err)
 	}
 
-	// A reserved name is refused outright, with no suggestions attached.
-	_, err = resolveUsableSecret("ceraa_github_token")
-	if err == nil || !strings.Contains(err.Error(), "reserved") {
-		t.Fatalf("reserved name error = %v, want a reserved refusal", err)
+	if strings.Contains(err.Error(), "added ") || strings.Contains(err.Error(), "chars") {
+		t.Errorf("suggestions carry length or date:\n%s", err)
 	}
-	if strings.Contains(err.Error(), "closest stored names") {
-		t.Errorf("reserved refusal carried suggestions:\n%s", err)
+	// A reserved name gets the same generic refusal as an unknown one:
+	// no confirmation it exists, no reserved label.
+	_, err = resolveUsableSecret("ceraa_github_token")
+	if err == nil || !strings.Contains(err.Error(), "no usable secret") || strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("reserved name error = %v, want the generic refusal", err)
 	}
 }
 

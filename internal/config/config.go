@@ -511,6 +511,7 @@ func LoadPersisted() (*Config, error) {
 	if err := loadFile(cfg); err != nil {
 		return nil, fmt.Errorf("config file: %w", err)
 	}
+	armCredentialRedaction(cfg)
 	return cfg, nil
 }
 
@@ -521,7 +522,18 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config file: %w", err)
 	}
 	applyEnv(cfg)
+	armCredentialRedaction(cfg)
 	return cfg, nil
+}
+
+// armCredentialRedaction registers the credentials a loaded config holds
+// with the scrubber. Save already did this for new values, but a process
+// that only loads (CLI, TUI) never armed the ones it read, so its first
+// provider error could quote a key into a log whole.
+func armCredentialRedaction(cfg *Config) {
+	for _, value := range cfg.CredentialValues() {
+		redact.RegisterLiteral(value)
+	}
 }
 
 // applyEnv overlays CERAA_* onto a loaded config.

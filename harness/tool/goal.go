@@ -479,7 +479,9 @@ const (
 func runVerification(cmd string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), verifyTimeout)
 	defer cancel()
-	c := exec.CommandContext(ctx, "sh", "-c", cmd)
+	// Script on stdin, not argv: the process list is world-readable.
+	c := exec.CommandContext(ctx, "sh", "-s")
+	c.Stdin = strings.NewReader("{\n" + cmd + "\n} </dev/null\n")
 	if root := envs.Get("WORKSPACE_ROOT"); root != "" {
 		c.Dir = root
 	}
