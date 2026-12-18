@@ -2,6 +2,7 @@ package primitives
 
 import (
 	"ceraa/internal/envs"
+	"ceraa/internal/pathguard"
 	"context"
 	"encoding/json"
 	"io"
@@ -222,6 +223,17 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 				cwdReset = "[shell state reset: previous cwd missing]"
 			}
 		}
+		if state != nil && state.cwd != "" && !pathguard.WithinRoots(state.cwd, workDir) {
+			// A persisted cwd outside the allowed roots (cd /etc in an
+			// earlier life, or state planted before confinement) resets
+			// to the session workdir instead of silently resuming there.
+			if workDir != "" {
+				state.cwd = workDir
+			} else {
+				state.cwd = ""
+			}
+			cwdReset = "[shell state reset: previous cwd outside allowed roots]"
+		}
 		baseFile, _ = os.CreateTemp("", "ceraa-shell-base-*.snap")
 		snapFile, _ = os.CreateTemp("", "ceraa-shell-snap-*.snap")
 		if baseFile != nil && snapFile != nil {
@@ -402,7 +414,7 @@ func captureShellState(basePath, snapPath, out string, prev *shellState, exclude
 		}
 	}
 	for n, l := range snapSet {
-		if baseSet[n] == l || excluded[n] || volatileEnvNames[n] {
+		if baseSet[n] == l || excluded[n] || volatileEnvNames[n] || secretShapedEnv(n) {
 			continue
 		}
 		nextDelta[n] = l
@@ -746,4 +758,17 @@ func isEnvAssignment(word string) bool {
 		return false
 	}
 	return true
+}
+
+// secretShapedEnv names variables whose values must not persist in shell
+// state across calls: an exported key in one command is not consent for
+// every later command, or a restart, to carry it.
+func secretShapedEnv(name string) bool {
+	upper := strings.ToUpper(name)
+	for _, marker := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH"} {
+		if strings.Contains(upper, marker) {
+			return true
+		}
+	}
+	return strings.HasPrefix(upper, "CERAA_") && upper != "CERAA_WORKSPACE_ROOT" && upper != "CERAA_FILES_DIR" && upper != "CERAA_ALLOWED_ROOTS"
 }

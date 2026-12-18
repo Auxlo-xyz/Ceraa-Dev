@@ -1,6 +1,9 @@
 package envs
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestGetReadsCeraaPrefix pins the single supported prefix.
 func TestGetReadsCeraaPrefix(t *testing.T) {
@@ -40,5 +43,21 @@ func TestGetWithPrefersOrder(t *testing.T) {
 	t.Setenv("CERAA_TITLE_API_KEY", "ceraa")
 	if got := GetWith("CERAA_TITLE_API_KEY", "GEMINI_API_KEY"); got != "ceraa" {
 		t.Fatalf("GetWith = %q, want the Ceraa value to win", got)
+	}
+}
+
+func TestSanitizedDropsSecretsKeepsShell(t *testing.T) {
+	t.Setenv("CERAA_API_KEY", "x")
+	t.Setenv("TELEGRAM_BOT_TOKEN", "x")
+	t.Setenv("OPENAI_API_KEY", "x")
+	t.Setenv("PATH", "/usr/bin")
+	joined := strings.Join(Sanitized(), "\n")
+	for _, bad := range []string{"CERAA_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY"} {
+		if strings.Contains(joined, bad+"=") {
+			t.Fatalf("secret %s leaked into child env", bad)
+		}
+	}
+	if !strings.Contains(joined, "PATH=/usr/bin") {
+		t.Fatal("PATH dropped")
 	}
 }

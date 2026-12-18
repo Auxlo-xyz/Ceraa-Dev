@@ -1,6 +1,10 @@
 package tool
 
-import "strings"
+import (
+	"strings"
+
+	"ceraa/internal/pathguard"
+)
 
 // NeedsPermission is the single permission gate every surface shares: it
 // decides which tool calls must be approved by the user before they run.
@@ -44,6 +48,10 @@ func NeedsPermission(name string, args map[string]any) bool {
 	switch name {
 	case "write", "edit_line", "batch_edit_file", "delete_file", "send_media":
 		return true
+	case "read", "inspect":
+		// Reads are ungated inside the roots; credential material always
+		// asks, and the operation layer refuses it outright regardless.
+		return pathguard.Sensitive(argString(args, "path"))
 	case "bash", "run_command_with_secret":
 		lower := strings.ToLower(commandArg(args))
 		for _, risky := range riskyCommands {
@@ -85,6 +93,14 @@ var riskyCommands = []string{
 	"mkfs", "dd if=", "chmod ", "chown ", "kill ", "pkill ", "shutdown",
 	"reboot", "systemctl ", "docker ", "kubectl ", "sudo ", "curl ", "wget ",
 	"git push", " -delete", ":(){:|:&};:",
+	// Network and exfil shapes the substring scan used to miss, plus
+	// credential-store access. Interpreter one-liners are how a model
+	// reaches the network without curl ever appearing.
+	"python3 -c", "python -c", "perl -e", "ruby -e", "node -e", "nc ", "ncat ",
+	"socat ", "/dev/tcp/", "base64", "printenv", "env |", "/proc/",
+	".ssh/", ".aws/", ".gnupg/", ".config/ceraa", "id_rsa", "id_ed25519",
+	".env", "secret.key", "secrets.json", "ceraa_home", "telegram_bot_token",
+	"api_key", "apikey",
 }
 
 // commandArg returns the command a shell tool was asked to run. When the

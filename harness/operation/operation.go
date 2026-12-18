@@ -23,6 +23,7 @@ import (
 	"ceraa/harness/question"
 	"ceraa/harness/redact"
 	"ceraa/harness/todo"
+	"ceraa/internal/pathguard"
 	"ceraa/internal/secret"
 )
 
@@ -498,7 +499,13 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 		case "read":
 			p, _ := op.Spec.Args["path"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			p = operationPath(p, workDir)
+			var guardErr error
+			p, guardErr = guardedPath(p, workDir)
+			if guardErr != nil {
+				result.Error = guardErr.Error()
+				result.Status = StatusFailed
+				break
+			}
 			info, statErr := os.Stat(p)
 			if statErr == nil && info.IsDir() {
 				out, listErr := listDirectory(p)
@@ -695,7 +702,13 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				}
 				break
 			}
-			p = operationPath(p, workDir)
+			var guardErr error
+			p, guardErr = guardedPath(p, workDir)
+			if guardErr != nil {
+				result.Error = guardErr.Error()
+				result.Status = StatusFailed
+				break
+			}
 			edits := specEdits(op.Spec.Args["edits"])
 			if len(edits) == 0 {
 				result.Error = "no edits to apply"
@@ -756,7 +769,13 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 		case "write":
 			p, _ := op.Spec.Args["path"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			p = operationPath(p, workDir)
+			var guardErr error
+			p, guardErr = guardedPath(p, workDir)
+			if guardErr != nil {
+				result.Error = guardErr.Error()
+				result.Status = StatusFailed
+				break
+			}
 			c, _ := op.Spec.Args["content"].(string)
 			mode, _ := op.Spec.Args["mode"].(string)
 			// The previous content is read inside the lock, not before it, so the
@@ -808,7 +827,13 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 		case "delete_file":
 			p, _ := op.Spec.Args["path"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			p = operationPath(p, workDir)
+			var guardErr error
+			p, guardErr = guardedPath(p, workDir)
+			if guardErr != nil {
+				result.Error = guardErr.Error()
+				result.Status = StatusFailed
+				break
+			}
 			err := withMutationLock(p, func() error {
 				if err := checkFileStamp(p); err != nil {
 					return err
@@ -829,7 +854,13 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			// renamed; both dispatch to the same work.
 			p, _ := op.Spec.Args["path"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			p = operationPath(p, workDir)
+			var guardErr error
+			p, guardErr = guardedPath(p, workDir)
+			if guardErr != nil {
+				result.Error = guardErr.Error()
+				result.Status = StatusFailed
+				break
+			}
 			oldText, _ := op.Spec.Args["old_text"].(string)
 			newText, _ := op.Spec.Args["new_text"].(string)
 			replaceAll, _ := op.Spec.Args["replace_all"].(bool)
@@ -1043,6 +1074,13 @@ func operationPath(path, workDir string) string {
 		return path
 	}
 	return filepath.Join(workDir, path)
+}
+
+// guardedPath confines a file-tool path to the allowed roots with symlink
+// resolution and credential-store denial. Bash remains the owner-approved
+// route outside the roots; file tools never are.
+func guardedPath(path, workDir string) (string, error) {
+	return pathguard.Resolve(path, workDir)
 }
 
 // applyRequested reports whether a batch should write. The default is yes; only

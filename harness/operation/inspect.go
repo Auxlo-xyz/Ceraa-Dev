@@ -152,7 +152,11 @@ func runInspectSearch(b *strings.Builder, s inspectSearch, workDir string) {
 		fmt.Fprintf(b, "SEARCH pattern=%q: cannot compile even as literal text: %v\n", s.Pattern, err)
 		return
 	}
-	root := operationPath(s.Path, workDir)
+	root, guardErr := guardedPath(s.Path, workDir)
+	if guardErr != nil {
+		fmt.Fprintf(b, "SEARCH pattern=%q: %v\n", s.Pattern, guardErr)
+		return
+	}
 	if _, err := os.Stat(root); err != nil {
 		fmt.Fprintf(b, "SEARCH pattern=%q: %s: %v\n", s.Pattern, root, err)
 		return
@@ -292,7 +296,11 @@ func runInspectReads(b *strings.Builder, raw []any, workDir string) {
 			fmt.Fprintf(b, "READ %d: no path\n", i+1)
 			continue
 		}
-		path := operationPath(p, workDir)
+		path, guardErr := guardedPath(p, workDir)
+		if guardErr != nil {
+			fmt.Fprintf(b, "READ %s: %v\n", p, guardErr)
+			continue
+		}
 		info, err := os.Stat(path)
 		if err != nil {
 			fmt.Fprintf(b, "READ %s: %v\n", path, err)

@@ -440,7 +440,7 @@ func TestRunnerPersistsOperationLedger(t *testing.T) {
 						"tool_calls": []any{map[string]any{
 							"index":    0,
 							"id":       "call1",
-							"function": map[string]any{"name": "run", "arguments": `{"tool":"read","arguments":{"path":"../../go.mod"}}`},
+							"function": map[string]any{"name": "run", "arguments": `{"tool":"read","arguments":{"path":"go.mod"}}`},
 						}},
 					},
 				}},
@@ -469,7 +469,7 @@ func TestRunnerPersistsOperationLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ib.Stop()
-	err = RunAsync(context.Background(), Config{SessionID: "ledger", SystemPrompt: "test", ModelCatalogURL: "http://127.0.0.1:1"}, store, tool.DefaultRegistry(), operation.New(nil), ib, Callbacks{})
+	err = RunAsync(context.Background(), Config{SessionID: "ledger", SystemPrompt: "test", ModelCatalogURL: "http://127.0.0.1:1", WorkDir: "../.."}, store, tool.DefaultRegistry(), operation.New(nil), ib, Callbacks{})
 	if err != nil {
 		t.Fatal(err)
 	}
