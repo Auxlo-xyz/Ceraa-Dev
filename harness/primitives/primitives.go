@@ -1,6 +1,8 @@
 package primitives
 
 import (
+	"ceraa/harness/redact"
+	"ceraa/internal/agentcap"
 	"ceraa/internal/envs"
 	"ceraa/internal/pathguard"
 	"context"
@@ -153,7 +155,7 @@ func saveShellState(key string, st *shellState) {
 const maxDeltaLines = 128
 
 func RunShellContext(parent context.Context, command string, workDir string, timeout time.Duration) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, nil, "")
+	return runShell(parent, command, workDir, timeout, nil, "", "")
 }
 
 // RunShellState runs a command on a shell whose working directory and exported
@@ -170,7 +172,14 @@ func RunShellContext(parent context.Context, command string, workDir string, tim
 // captured state: a secret handed to one command must not silently become part
 // of every later command's environment.
 func RunShellState(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey string) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, extraEnv, stateKey)
+	return runShell(parent, command, workDir, timeout, extraEnv, stateKey, "")
+}
+
+// RunShellStateScoped is RunShellState with the run's privacy scope, which
+// decides what the shell's CLI capability may do. Empty scope earns the
+// restricted op set, never the owner's.
+func RunShellStateScoped(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey, scope string) (PrimitiveResult, error) {
+	return runShell(parent, command, workDir, timeout, extraEnv, stateKey, scope)
 }
 
 // RunShellContextWithEnv runs a command with extra environment entries.
@@ -179,10 +188,10 @@ func RunShellState(parent context.Context, command string, workDir string, timeo
 // appears in the command line — which means it cannot be read out of `ps` — and
 // never enters this process's own environment.
 func RunShellContextWithEnv(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, extraEnv, "")
+	return runShell(parent, command, workDir, timeout, extraEnv, "", "")
 }
 
-func runShell(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey string) (PrimitiveResult, error) {
+func runShell(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey, scope string) (PrimitiveResult, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
@@ -253,6 +262,14 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 		if self, err := os.Executable(); err == nil {
 			cmd.Env = append(cmd.Env, "CERAA_BIN="+self)
 		}
+		// CERAA_BIN alone was an unauthenticated admin CLI: any shell
+		// could export any session or delete secrets. The capability
+		// beside it is what the CLI checks with the daemon, scoped to
+		// this session and the run's op set, minted fresh per call.
+		if token := agentcap.Mint(stateKey, scope); token != "" {
+			redact.RegisterLiteral(token)
+			cmd.Env = append(cmd.Env, agentcap.EnvName+"="+token)
+		}
 	}
 	if workDir != "" && stateKey == "" {
 		cmd.Dir = workDir
@@ -268,7 +285,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	err := cmd.Run()
 	content := output.String()
 	if stateKey != "" && baseFile != nil && snapFile != nil {
-		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID=", "CERAA_BIN="))); ok {
+		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID=", "CERAA_BIN=", agentcap.EnvName+"="))); ok {
 			shellStateStore.Lock()
 			shellStateStore.m[stateKey] = next
 			shellStateStore.Unlock()

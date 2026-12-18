@@ -1,6 +1,7 @@
 package primitives
 
 import (
+	"ceraa/internal/agentcap"
 	"context"
 	"os"
 	"path/filepath"
@@ -125,5 +126,28 @@ func TestShellTagsTheCwdWhenItLeavesTheWorkDir(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, "[cwd: /tmp]") {
 		t.Errorf("a moved shell with no declared workDir carries no tag:\n%s", r.Content)
+	}
+}
+
+func TestRunShellStateCarriesScopedCapability(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "cap")
+	res, err := RunShellStateScoped(context.Background(), `printf %s "$CERAA_AGENT_CAP" > `+tokenFile, dir, 5*time.Second, nil, "group-sess", "telegram-group:123")
+	if err != nil {
+		t.Fatalf("unexpected error: %v (%s)", err, res.Content)
+	}
+	raw, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := string(raw)
+	if !agentcap.Check(token, agentcap.OpExportOwn, "group-sess") {
+		t.Fatal("capability does not grant export of its own session")
+	}
+	if agentcap.Check(token, agentcap.OpExportOwn, "owner-sess") {
+		t.Fatal("capability grants export of another session")
+	}
+	if agentcap.Check(token, agentcap.OpImport, "") {
+		t.Fatal("group capability grants a real import")
 	}
 }

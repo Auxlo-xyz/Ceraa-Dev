@@ -39,6 +39,9 @@ func TestNeedsPermissionGatesMutationsAndLeavesReadsAlone(t *testing.T) {
 		{"bash sudo asks", "bash", map[string]any{"command": "sudo ls"}, true},
 		{"bash curl asks", "bash", map[string]any{"command": "curl https://example.com"}, true},
 		{"bash git push asks", "bash", map[string]any{"command": "git push origin main"}, true},
+		{"bash admin cli asks", "bash", map[string]any{"command": `env -u CERAA_AGENT_CAP "$CERAA_BIN" secret list`}, true},
+		{"bash mcp cli asks", "bash", map[string]any{"command": `"$CERAA_BIN" mcp install pypi:plug`}, true},
+		{"bash export own does not ask", "bash", map[string]any{"command": `"$CERAA_BIN" sessions export --current --out /tmp/x.tar.gz`}, false},
 		{"bash missing command scans other args", "bash", map[string]any{"script": "rm -rf /tmp/x"}, true},
 
 		{"secret command read does not ask", "run_command_with_secret", map[string]any{"command": "gh api user", "secret": "GH", "env_var": "GH_TOKEN"}, false},

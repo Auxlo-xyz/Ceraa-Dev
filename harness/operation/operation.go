@@ -56,6 +56,10 @@ type Operation struct {
 	// under the same key starts from. Empty keeps the fresh shell every call
 	// has always had.
 	StateKey string `json:"state_key,omitempty"`
+	// Scope is the run's privacy scope, carried so the shell capability
+	// minted for it matches who the run acts for. Stamped by the runner
+	// after Translate; a model argument can never set it.
+	Scope string `json:"scope,omitempty"`
 }
 
 // Manager runs operations. Results stream back on Results().
@@ -459,8 +463,8 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				break
 			}
 			workDir = operationPath(workDir, workDir)
-			r, err := primitives.RunShellState(ctx, cmd, workDir, SpecTimeout(op.Spec),
-				[]string{envVar + "=" + value}, op.StateKey)
+			r, err := primitives.RunShellStateScoped(ctx, cmd, workDir, SpecTimeout(op.Spec),
+				[]string{envVar + "=" + value}, op.StateKey, op.Scope)
 			// Overwrite the local so it is not left in a long-lived slice while the
 			// rest of the operation finishes.
 			value = ""
@@ -481,7 +485,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 		case "shell":
 			cmd, _ := op.Spec.Args["command"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			r, err := primitives.RunShellState(ctx, cmd, workDir, SpecTimeout(op.Spec), nil, op.StateKey)
+			r, err := primitives.RunShellStateScoped(ctx, cmd, workDir, SpecTimeout(op.Spec), nil, op.StateKey, op.Scope)
 			result.Output = r.Content
 			result.OutputPath = r.OutputPath
 			if r.OutputPath != "" {
