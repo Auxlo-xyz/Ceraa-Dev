@@ -30,6 +30,7 @@ import (
 	"ceraa/harness/tool"
 	"ceraa/internal"
 	"ceraa/internal/agent"
+	"ceraa/internal/auditlog"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
 	"ceraa/internal/prompt"
@@ -263,28 +264,32 @@ func authorizeToolFor(sessionID string, chatID int64, actor runActor, token stri
 		// the tool name (tool.PermissionKey); the prompt still shows
 		// the name a human recognises.
 		permKey := tool.PermissionKey(name, args)
-		ready := func() {
-			event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: sessionID, Data: map[string]any{"tool": name, "perm_key": permKey, "args": args, "request_id": callID, "scope": scope}})
+		requester := approvalRequesterLabel(actor)
+		ready := func(receiptID string) {
+			event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: sessionID, Data: map[string]any{"tool": name, "perm_key": permKey, "args": args, "request_id": callID, "scope": scope, "receipt_id": receiptID, "requester": requester}})
 			// A background child can ask after the parent run (and its
 			// event subscriber) ended. Without a live subscriber the
 			// prompt would never render and the call would time out
-			// denied, so send it directly to the owner.
+			// denied, so send it directly to the owner. A member's
+			// prompt lands in the owner's DM, naming the member.
 			if token != "" && !permissionPromptSubscribed(sessionID) {
 				promptChatID, promptPrefix := promptDestination(chatID)
 				if promptChatID != 0 {
 					sendWithKeyboard(token, promptChatID,
-						promptPrefix+"🔒 Permission required for `"+name+"`\n"+summariseToolRequest(name, args),
-						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scope}))
+						permissionPromptText(promptPrefix, name, args, receiptID, requester),
+						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scope, ReceiptID: receiptID}))
 				}
 			}
 		}
-		var decision string
-		var err error
-		if memberForcedCall(actor, name) {
-			decision, err = permission.Default.CreateForced(ctx, sessionID, callID, 5*time.Minute, ready)
-		} else {
-			decision, err = permission.Default.CreateScoped(ctx, sessionID, callID, permKey, scope, 5*time.Minute, ready)
-		}
+		decision, _, err := permission.Default.CreateReceipt(ctx, permission.Request{
+			SessionID: sessionID, RequestID: callID, Tool: name, PermKey: permKey,
+			Scope: scope, AuditScope: approvalAuditScope(chatID),
+			ChatID: strconv.FormatInt(chatID, 10),
+			Requester: auditlog.Actor{
+				ID: actorIDString(actor), Role: actorRoleName(actor), Source: "telegram",
+			},
+			Args: args, Forced: memberForcedCall(actor, name), Timeout: 5 * time.Minute,
+		}, ready)
 		if err != nil {
 			return false, err
 		}

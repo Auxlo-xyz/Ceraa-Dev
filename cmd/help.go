@@ -178,6 +178,7 @@ var commandExamples = map[string]string{
 	"ceraa audit list":      "ceraa audit list --limit 20\nceraa audit list --type tool.completed --json",
 	"ceraa audit export":    "ceraa audit export --out audit.jsonl\nceraa audit export --format csv --scope owner",
 	"ceraa audit verify":    "ceraa audit verify",
+	"ceraa approvals":       "ceraa approvals\nceraa approvals show apr_0123abcd\nceraa approvals export --format csv",
 	"ceraa quickstart":      "ceraa quickstart",
 	"ceraa completion":      "ceraa completion bash > ~/.bash_completion.d/ceraa\nceraa completion zsh > \"${fpath[1]}/_ceraa\"",
 }

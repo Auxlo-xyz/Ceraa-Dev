@@ -460,6 +460,9 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/groups", s.handleGroups)
 	mux.HandleFunc("GET /api/audit", s.handleAudit)
 	mux.HandleFunc("GET /api/audit/export", s.handleAuditExport)
+	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
+	mux.HandleFunc("GET /api/approvals/export", s.handleApprovalsExport)
+	mux.HandleFunc("GET /api/approvals/{id}", s.handleApprovalShow)
 	mux.HandleFunc("POST /api/groups", s.handleSetGroup)
 	mux.HandleFunc("POST /api/sessions/{id}", s.handleRenameSession)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
@@ -1940,7 +1943,7 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no pending request with that id", http.StatusConflict)
 		return
 	}
-	writeJSON(w, map[string]any{"accepted": true})
+	writeJSON(w, map[string]any{"accepted": true, "receipt_id": s.receiptIDForRequest(req.RequestID)})
 }
 
 // handleAnswer relays a question reply. The text is passed through untouched:
