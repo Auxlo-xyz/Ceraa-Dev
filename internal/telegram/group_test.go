@@ -352,8 +352,16 @@ func TestGroupSessionsTopicsAndNew(t *testing.T) {
 	if err != nil || sess.Title != "Builders / Releases" {
 		t.Fatalf("topic session title = %+v err=%v", sess, err)
 	}
+	// A member /new is silence: the session is shared, resetting it is
+	// the owner's call.
+	memberNew := groupMsg(99, "/new@CeraaBot")
+	memberNew.IsTopicMessage, memberNew.MessageThreadID = true, 12
+	handleGroupMessage("tok", testOwnerID, update{UpdateID: 1, Message: memberNew})
+	if cfg := defaultState.group(testGroupID); cfg.Sessions["12"] != topic {
+		t.Fatalf("member /new reset the topic session: %+v", cfg.Sessions)
+	}
 	// /new in the topic replaces only that topic's session.
-	msg := groupMsg(99, "/new@CeraaBot")
+	msg := groupMsg(testOwnerID, "/new@CeraaBot")
 	msg.IsTopicMessage, msg.MessageThreadID = true, 12
 	handleGroupMessage("tok", testOwnerID, update{UpdateID: 1, Message: msg})
 	cfg := defaultState.group(testGroupID)
@@ -673,7 +681,7 @@ func TestGroupEnqueueCapturesSessionAndSender(t *testing.T) {
 	for gotText == "" && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if gotText != "[Ada] summarise" {
+	if gotText != "[member:Ada#99] summarise" {
 		t.Fatalf("queued prompt = %q", gotText)
 	}
 	if gotKey != sessionKey(testGroupID) || gotRun == nil {

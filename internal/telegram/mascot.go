@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -129,37 +130,55 @@ func groupSettingsMarkerPath() string {
 	return filepath.Join(paths.DataDir(), "bot-group-settings")
 }
 
-// ensureBotGroupSettings turns privacy mode off and allows group joins, once
-// per token, through Bot API 10.5 setMySettings. Group chat needs every
-// message delivered so mention and reply gating can decide; with privacy on
-// Telegram silently withholds ordinary messages and the bot looks broken.
-// Same fingerprint-marker contract as name and photo, best effort: failure
-// is for the log, never fatal, and the hint names the manual route. The
-// change applies when the bot joins a group, so groups it already sits in
-// need a remove and re-add, or admin rights, before all messages flow.
+// groupPrivacyOffRequested reports the owner's explicit opt-in to turning
+// Telegram privacy mode off, CERAA_GROUP_PRIVACY=off. Anything else,
+// including unset, keeps privacy mode as the owner left it in BotFather.
+func groupPrivacyOffRequested() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("CERAA_GROUP_PRIVACY")), "off")
+}
+
+// ensureBotGroupSettings allows group joins once per token and privacy
+// choice, through Bot API 10.5 setMySettings. Privacy mode is the owner's
+// decision, not provisioning's: it used to be forced off here, which
+// silently widened what Telegram delivers to the bot in every group.
+// Mention, reply, and command addressing all work with privacy on, so
+// groups function without it; only answer-all needs every message, and
+// that is the owner setting CERAA_GROUP_PRIVACY=off (or BotFather
+// /setprivacy Disable) and re-adding the bot. An install whose privacy
+// is already off keeps it off: nothing here turns it back on either.
+// Same fingerprint-marker contract as name and photo, best effort:
+// failure is for the log, never fatal, and the hint names the manual
+// route. The fingerprint carries the privacy choice, so changing the
+// setting re-applies once.
 func ensureBotGroupSettings(token string) error {
 	if token == "" {
 		return nil
 	}
+	privacyOff := groupPrivacyOffRequested()
 	marker := groupSettingsMarkerPath()
 	tokenSum := sha256.Sum256([]byte(token))
-	fingerprint := hex.EncodeToString(tokenSum[:]) + " privacy-off join-groups"
+	mode := "privacy-kept join-groups"
+	if privacyOff {
+		mode = "privacy-off join-groups"
+	}
+	fingerprint := hex.EncodeToString(tokenSum[:]) + " " + mode
 	if previous, err := os.ReadFile(marker); err == nil && string(previous) == fingerprint {
 		return nil
 	}
-	body, err := json.Marshal(map[string]bool{
-		"can_read_all_group_messages": true,
-		"can_join_groups":             true,
-	})
+	settings := map[string]bool{"can_join_groups": true}
+	if privacyOff {
+		settings["can_read_all_group_messages"] = true
+	}
+	body, err := json.Marshal(settings)
 	if err != nil {
 		return err
 	}
 	resp, err := doTelegramPost(api("setMySettings", token), body)
 	if err != nil {
-		return fmt.Errorf("set group settings: Telegram unreachable (manual route: BotFather /setprivacy Disable, then re-add the bot to each group)")
+		return fmt.Errorf("set group settings: Telegram unreachable (manual route: BotFather /setprivacy, then re-add the bot to each group)")
 	}
 	if resp == nil {
-		return fmt.Errorf("setMySettings returned no response (manual route: BotFather /setprivacy Disable, then re-add the bot to each group)")
+		return fmt.Errorf("setMySettings returned no response (manual route: BotFather /setprivacy, then re-add the bot to each group)")
 	}
 	defer resp.Body.Close()
 	var result struct {
@@ -168,16 +187,19 @@ func ensureBotGroupSettings(token string) error {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&result)
 	if resp.StatusCode >= 300 || !result.OK {
-		return fmt.Errorf("Telegram rejected group settings (%d): %s (manual route: BotFather /setprivacy Disable, then re-add the bot to each group)", resp.StatusCode, result.Description)
+		return fmt.Errorf("Telegram rejected group settings (%d): %s (manual route: BotFather /setprivacy, then re-add the bot to each group)", resp.StatusCode, result.Description)
 	}
 	// Verify through getMe and refresh the cached identity, so the welcome
 	// copy and logs carry the real privacy state.
 	if id, err := fetchBotIdentity(token); err == nil {
 		setBotIdentity(id)
-		if id.CanReadAllGroupMessages != nil && *id.CanReadAllGroupMessages {
+		switch {
+		case id.CanReadAllGroupMessages != nil && *id.CanReadAllGroupMessages:
 			logger.Info("telegram: privacy mode off, group messages will be delivered")
-		} else {
+		case privacyOff:
 			logger.Warn("telegram: setMySettings accepted but getMe still reports privacy mode on; re-add the bot to groups, or use BotFather /setprivacy Disable")
+		default:
+			logger.Info("telegram: privacy mode kept as configured; mention, reply, or command addressing reaches the bot in groups")
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {

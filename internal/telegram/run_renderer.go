@@ -59,6 +59,19 @@ type toolActivity struct {
 type runRenderer struct {
 	token  string
 	chatID int64
+	// threadID is the exact forum topic this run renders into, stamped
+	// at acceptance. Every send the renderer makes carries it, so a
+	// message in another topic mid-run cannot reroute this run's tool
+	// lines, preview, or final answer. Zero is the general area (or a
+	// private chat), never last-writer resolution.
+	threadID int
+	// groupRedacted withholds detailed activity from a group whose owner
+	// has not opted into it: tool lines render the generic action only
+	// and interim prose is not previewed, because a model-written
+	// summary or a half-finished answer can carry paths, names, and
+	// recalled context every member then reads. The final answer is
+	// addressed to the group either way. Private chats never redact.
+	groupRedacted bool
 	// sessionID names the run in the log line a published answer preview
 	// leaves behind. Empty when the caller does not know it.
 	sessionID string
@@ -146,12 +159,13 @@ func truncateStatus(value string, limit int) string {
 
 func newRunRenderer(token string, chatID int64) *runRenderer {
 	renderer := &runRenderer{
-		token:        token,
-		chatID:       chatID,
-		devMode:      chatID >= 0 && defaultState.devModeEnabled(),
-		started:      time.Now(),
-		streamSignal: make(chan struct{}, 1),
-		streamDone:   make(chan struct{}),
+		token:         token,
+		chatID:        chatID,
+		groupRedacted: chatID < 0 && !groupDetailedActivity(chatID),
+		devMode:       chatID >= 0 && defaultState.devModeEnabled(),
+		started:       time.Now(),
+		streamSignal:  make(chan struct{}, 1),
+		streamDone:    make(chan struct{}),
 	}
 	// No message is created here. The assistant message is created by
 	// ensureMessageLocked the first time there is something to put in it: the first
@@ -193,14 +207,14 @@ func (r *runRenderer) ensureMessageLocked() int {
 	if seed == "" {
 		return 0
 	}
-	if messageID, err := sendRichMessage(r.token, r.chatID, seed); err == nil {
+	if messageID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, seed); err == nil {
 		r.messageID = messageID
 		return messageID
 	}
 	// Carry the reply keyboard from creation. Every later step of the run only
 	// edits this message, and an edit that omits reply_markup leaves the existing
 	// one in place, so this one call covers the streamed text and the final answer.
-	r.messageID = sendWithKeyboard(r.token, r.chatID, seed, mainKeyboardFor(r.chatID))
+	r.messageID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, seed, mainKeyboardFor(r.chatID))
 	return r.messageID
 }
 
@@ -281,6 +295,14 @@ func (r *runRenderer) renderTools() {
 	}
 	work := make([]pending, 0, len(r.tools))
 	for _, tool := range r.tools {
+		if r.groupRedacted {
+			// Generic action only: the model-written summary is the
+			// disclosure, so it never reaches a group the owner has
+			// not opted into detail.
+			tool.summary = ""
+			tool.detail = ""
+			tool.counts = ""
+		}
 		text := formatToolActivityMode([]toolActivity{tool}, r.devMode)
 		if text == "" {
 			continue
@@ -296,9 +318,9 @@ func (r *runRenderer) renderTools() {
 
 	for _, item := range work {
 		if item.message == 0 {
-			id, err := sendRichMessage(r.token, r.chatID, item.text)
+			id, err := sendRichMessageThread(r.token, r.chatID, r.threadID, item.text)
 			if err != nil {
-				id = sendWithKeyboard(r.token, r.chatID, item.text, nil)
+				id = sendWithKeyboardThread(r.token, r.chatID, r.threadID, item.text, nil)
 			}
 			if id == 0 {
 				logger.Warn("Telegram tool message could not be created")
@@ -329,6 +351,11 @@ func (r *runRenderer) renderTools() {
 }
 
 func (r *runRenderer) renderStream() {
+	if r.groupRedacted {
+		// No live answer preview in a group without the owner's opt-in:
+		// interim prose is published only as the final answer.
+		return
+	}
 	r.mu.Lock()
 	// Nothing to draw yet means nothing to create. An empty message is not worth
 	// posting, which is what the eager message at run start was doing.
@@ -623,6 +650,14 @@ func (r *runRenderer) toolTextLocked() string {
 	if len(r.tools) == 0 {
 		return ""
 	}
+	if r.groupRedacted {
+		generic := make([]toolActivity, len(r.tools))
+		for i, tool := range r.tools {
+			tool.summary, tool.detail, tool.counts = "", "", ""
+			generic[i] = tool
+		}
+		return formatToolActivityMode(generic, r.devMode)
+	}
 	return formatToolActivityMode(r.tools, r.devMode)
 }
 
@@ -749,6 +784,12 @@ func (r *runRenderer) endThoughtBlock() {
 // the last, so the run ended showing only its final fragment and the chat held no
 // record of what it said along the way.
 func (r *runRenderer) endAnswerBlock() {
+	if r.groupRedacted {
+		r.mu.Lock()
+		r.streamContent = ""
+		r.mu.Unlock()
+		return
+	}
 	r.mu.Lock()
 	messageID := r.messageID
 	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
@@ -838,9 +879,9 @@ func (r *runRenderer) reasoning(value string) {
 	// of reasoning that arrived inside the window never got a message at all: the
 	// text was accumulated into a thought with no message to show it on.
 	if thoughtID == 0 {
-		thoughtMessageID, err := sendHTMLMessage(r.token, r.chatID, formatThought(value, true))
+		thoughtMessageID, err := sendHTMLMessageThread(r.token, r.chatID, r.threadID, formatThought(value, true))
 		if err != nil {
-			thoughtMessageID = sendPlainMessage(r.token, r.chatID, thoughtFallbackText(formatThought(value, true)))
+			thoughtMessageID = sendPlainMessageThread(r.token, r.chatID, r.threadID, thoughtFallbackText(formatThought(value, true)))
 		}
 		if thoughtMessageID == 0 {
 			return
@@ -1079,14 +1120,17 @@ func (r *runRenderer) logAnswerPreview(text string) {
 // the next block opens a bubble of its own, and finish does not reuse this
 // one, matching a preview that was kept on screen.
 func (r *runRenderer) publishPreviewBlock(text string) {
+	if r.groupRedacted {
+		return
+	}
 	r.mu.Lock()
 	stopped := r.stopped
 	r.mu.Unlock()
 	if stopped || text == "" {
 		return
 	}
-	if _, err := sendRichMessage(r.token, r.chatID, text); err != nil {
-		if sendWithKeyboard(r.token, r.chatID, text, mainKeyboardFor(r.chatID)) == 0 {
+	if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, text); err != nil {
+		if sendWithKeyboardThread(r.token, r.chatID, r.threadID, text, mainKeyboardFor(r.chatID)) == 0 {
 			logger.Warn("Telegram answer preview publication failed")
 			return
 		}
@@ -1144,7 +1188,7 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 		if len(answer) <= telegramRichMessageLimit {
 			if !r.publishRichMessage(answer, messageID) {
 				if messageID == 0 {
-					sendPlainFallback(r.token, r.chatID, answer)
+					sendPlainFallbackThread(r.token, r.chatID, r.threadID, answer)
 				} else {
 					if err := editTelegramMessage(r.token, r.chatID, messageID, answer); err != nil {
 						logger.Warn("Telegram final message fallback failed: " + err.Error())
@@ -1152,7 +1196,7 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 						// back to a fresh send, which does. Once that lands the
 						// preview is stale: it still shows the truncated fragment,
 						// so leaving it would have the user reading both.
-						if sendPlainFallback(r.token, r.chatID, answer) == 0 {
+						if sendPlainFallbackThread(r.token, r.chatID, r.threadID, answer) == 0 {
 							logger.Warn("Telegram final answer could not be delivered")
 						} else if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
 							logger.Warn("Telegram preview cleanup failed: " + err.Error())
@@ -1168,8 +1212,8 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 			chunks := chunkByBytes(answer, telegramRichMessageLimit)
 			if messageID == 0 {
 				for _, chunk := range chunks {
-					if _, err := sendRichMessage(r.token, r.chatID, chunk); err != nil {
-						sendPlainFallback(r.token, r.chatID, chunk)
+					if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, chunk); err != nil {
+						sendPlainFallbackThread(r.token, r.chatID, r.threadID, chunk)
 					}
 				}
 			} else {
@@ -1182,7 +1226,7 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 						// Deliver it as plain messages instead of dropping it,
 						// then retire the preview so the chat keeps neither the
 						// stale fragment nor a duplicate of this chunk.
-						if sendPlainFallback(r.token, r.chatID, first) > 0 {
+						if sendPlainFallbackThread(r.token, r.chatID, r.threadID, first) > 0 {
 							if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
 								logger.Warn("Telegram preview cleanup failed: " + err.Error())
 							}
@@ -1190,8 +1234,8 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 					}
 				}
 				for _, chunk := range chunks[1:] {
-					if _, err := sendRichMessage(r.token, r.chatID, chunk); err != nil {
-						sendPlainFallback(r.token, r.chatID, chunk)
+					if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, chunk); err != nil {
+						sendPlainFallbackThread(r.token, r.chatID, r.threadID, chunk)
 					}
 				}
 			}
@@ -1294,9 +1338,9 @@ func (r *runRenderer) publishThoughtMessage(text string, messageID int) bool {
 			return true
 		}
 	}
-	newMessageID, err := sendHTMLMessage(r.token, r.chatID, text)
+	newMessageID, err := sendHTMLMessageThread(r.token, r.chatID, r.threadID, text)
 	if err != nil {
-		newMessageID = sendPlainMessage(r.token, r.chatID, thoughtFallbackText(text))
+		newMessageID = sendPlainMessageThread(r.token, r.chatID, r.threadID, thoughtFallbackText(text))
 	}
 	if newMessageID == 0 {
 		return false
@@ -1314,7 +1358,7 @@ func (r *runRenderer) publishRichMessage(markdown string, messageID int) bool {
 	// newest thing the bot published in this chat, stream message included,
 	// since that is the message the user is looking at when they react.
 	if messageID != 0 {
-		chatReactionTargets.rememberBot(r.chatID, int64(messageID))
+		chatReactionTargets.rememberBotThread(r.chatID, r.threadID, int64(messageID))
 	}
 	if messageID != 0 {
 		// The streaming preview may already show exactly this text, because the
@@ -1340,7 +1384,7 @@ func (r *runRenderer) publishRichMessage(markdown string, messageID int) bool {
 			logger.Warn(fmt.Sprintf("Telegram rich edit of message %d refused (%s); sending replacement", messageID, err.Error()))
 		}
 	}
-	if _, err := sendRichMessage(r.token, r.chatID, markdown); err != nil {
+	if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, markdown); err != nil {
 		return false
 	}
 	if messageID != 0 {
@@ -1397,9 +1441,13 @@ func chunkByBytes(text string, maxBytes int) []string {
 // body to one plain send, which Telegram rejects wholesale over the cap, so a
 // long answer's tail vanished along with its head.
 func sendPlainFallback(token string, chatID int64, text string) int {
+	return sendPlainFallbackThread(token, chatID, -1, text)
+}
+
+func sendPlainFallbackThread(token string, chatID int64, threadID int, text string) int {
 	sent := 0
 	for _, piece := range chunkTelegramPlain(text, 4000) {
-		if sendPlainMessage(token, chatID, piece) != 0 {
+		if sendPlainMessageThread(token, chatID, threadID, piece) != 0 {
 			sent++
 		}
 	}
@@ -1523,6 +1571,10 @@ func sendHTMLMessage(token string, chatID int64, text string) (int, error) {
 	return sendMessagePayload(token, chatID, text, "HTML", nil)
 }
 
+func sendHTMLMessageThread(token string, chatID int64, threadID int, text string) (int, error) {
+	return sendMessagePayloadThread(token, chatID, threadID, text, "HTML", nil)
+}
+
 // thoughtFallbackText reduces a thought to the plain text it carries.
 //
 // Both wrappers are listed, and the expandable one first: the streaming form
@@ -1620,6 +1672,10 @@ func postTelegramEditMessage(token string, payload map[string]any) error {
 // a separate markup-only call instead. The endpoint is private and undocumented;
 // treat its payload as fixed.
 func sendRichMessage(token string, chatID int64, markdown string) (int, error) {
+	return sendRichMessageThread(token, chatID, -1, markdown)
+}
+
+func sendRichMessageThread(token string, chatID int64, threadID int, markdown string) (int, error) {
 	// Tables are healed at the send choke: the model's delimiter-order and
 	// missing-delimiter habits break Telegram's server-side parser, and the
 	// message the chat finally holds is the one written here.
@@ -1630,7 +1686,10 @@ func sendRichMessage(token string, chatID int64, markdown string) (int, error) {
 			"markdown": markdown,
 		},
 	}
-	if threadID := groupThreadFor(chatID); threadID != 0 {
+	if threadID < 0 {
+		threadID = groupThreadFor(chatID)
+	}
+	if threadID != 0 {
 		payload["message_thread_id"] = threadID
 	}
 	body, _ := json.Marshal(payload)

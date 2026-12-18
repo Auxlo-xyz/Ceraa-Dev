@@ -14,7 +14,7 @@ import (
 )
 
 func TestReactionTargetsRememberAndLookup(t *testing.T) {
-	targets := &reactionTargets{user: map[int64]int64{}, bot: map[int64]int64{}}
+	targets := &reactionTargets{user: map[reactionKey]int64{}, bot: map[reactionKey]int64{}}
 	targets.rememberUser(1, 100)
 	targets.rememberBot(1, 200)
 
@@ -86,7 +86,7 @@ func TestTelegramReactorReportsTelegramRefusal(t *testing.T) {
 }
 
 func TestTelegramReactorNeedsTargetAndConfig(t *testing.T) {
-	targets := &reactionTargets{user: map[int64]int64{}, bot: map[int64]int64{}}
+	targets := &reactionTargets{user: map[reactionKey]int64{}, bot: map[reactionKey]int64{}}
 	if _, ok := targets.lookup(5, tool.ReactionTargetReply); ok {
 		t.Fatal("fresh tracker: want miss")
 	}

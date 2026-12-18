@@ -176,8 +176,9 @@ func TestEnsureBotProfilePhotoFailureKeepsNoMarker(t *testing.T) {
 	}
 }
 
-func TestEnsureBotGroupSettingsSetsOnceAndVerifies(t *testing.T) {
+func TestEnsureBotGroupSettingsKeepsPrivacyByDefault(t *testing.T) {
 	t.Setenv("CERAA_HOME", t.TempDir())
+	t.Setenv("CERAA_GROUP_PRIVACY", "")
 	var settingsCalls atomic.Int32
 	var payload map[string]bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -202,8 +203,11 @@ func TestEnsureBotGroupSettingsSetsOnceAndVerifies(t *testing.T) {
 	if err := ensureBotGroupSettings("TOKEN"); err != nil {
 		t.Fatal(err)
 	}
-	if !payload["can_read_all_group_messages"] || !payload["can_join_groups"] {
-		t.Fatalf("payload = %v, want privacy off and join groups", payload)
+	if _, forced := payload["can_read_all_group_messages"]; forced {
+		t.Fatalf("payload = %v, privacy must be kept by default, not forced off", payload)
+	}
+	if !payload["can_join_groups"] {
+		t.Fatalf("payload = %v, want join groups", payload)
 	}
 	if id := botSelf(); id.CanReadAllGroupMessages == nil || !*id.CanReadAllGroupMessages {
 		t.Fatalf("identity privacy not verified: %+v", id)

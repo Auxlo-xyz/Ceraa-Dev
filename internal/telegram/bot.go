@@ -121,9 +121,21 @@ type tgMessage struct {
 	MigrateToChatID   int64 `json:"migrate_to_chat_id"`
 	MigrateFromChatID int64 `json:"migrate_from_chat_id"`
 	Photo             []struct {
-		FileID string `json:"file_id"`
+		FileID   string `json:"file_id"`
+		FileSize int64  `json:"file_size"`
 	} `json:"photo"`
-	Document *struct {
+	// ForwardOrigin marks a forwarded message. From is the forwarder, the
+	// only authenticated sender; the origin names where the content came
+	// from and must never be read as who is speaking now. A member
+	// forwarding the owner's old message is still a member speaking.
+	ForwardOrigin *struct {
+		Type       string  `json:"type"`
+		SenderUser *tgUser `json:"sender_user"`
+	} `json:"forward_origin"`
+	// ForwardDate is the pre-origin forwarding marker older clients and
+	// local Bot API servers still send.
+	ForwardDate int64 `json:"forward_date"`
+	Document    *struct {
 		FileID   string `json:"file_id"`
 		FileName string `json:"file_name"`
 		FileSize int64  `json:"file_size"`
@@ -203,15 +215,27 @@ const allowedUpdatesParam = "%5B%22message%22%2C%22callback_query%22%2C%22messag
 // one update per photo, and each used to become its own turn. The timer armed
 // on the first item is what flushes the last album of a batch, since nothing
 // else follows it.
+//
+// The collection key is chat, sender, topic, and media group: a
+// media_group_id is only unique inside one chat, so keying on it alone let
+// one chat's (or one member's, or one topic's) photos join another's album
+// and run under its session and sender label.
 type photoAlbum struct {
 	chatID   int64
+	key      uploadKey
 	caption  string
 	updateID int
 	fileIDs  []string
+	// reservations parallels fileIDs in a group: quota was reserved as
+	// each photo arrived, before any download, and flush settles or
+	// releases each one. Nil entries are private-chat photos.
+	reservations []*mediaReservation
 	// submit, when set, replaces the private enqueue: a group album runs
 	// against the group or topic session with the sender named, which the
-	// plain chat enqueue cannot express.
-	submit func(caption string)
+	// plain chat enqueue cannot express. ok reports whether at least one
+	// photo downloaded, so a refused album can release its run admission
+	// instead of queueing a run with no images.
+	submit func(caption string, ok bool)
 }
 
 const (
@@ -224,27 +248,48 @@ var (
 	albumGroups = map[string]*photoAlbum{}
 )
 
-// queueAlbumPhoto adds one photo of an album, arming the flush on its first.
-func queueAlbumPhoto(token, groupID string, chatID int64, updateID int, fileID, caption string) {
-	queueAlbumPhotoSubmit(token, groupID, chatID, updateID, fileID, caption, nil)
+// albumExists reports whether an album is already collecting, so a group
+// album admits its run once, on the first photo, not once per photo.
+func albumExists(key uploadKey, groupID string) bool {
+	albumMu.Lock()
+	defer albumMu.Unlock()
+	_, ok := albumGroups[albumKey(key, groupID)]
+	return ok
 }
 
-func queueAlbumPhotoSubmit(token, groupID string, chatID int64, updateID int, fileID, caption string, submit func(string)) {
+func albumKey(key uploadKey, groupID string) string {
+	return fmt.Sprintf("%d:%d:%d:%s", key.chatID, key.userID, key.threadID, groupID)
+}
+
+// queueAlbumPhoto adds one photo of an album, arming the flush on its first.
+func queueAlbumPhoto(token, groupID string, chatID, userID int64, updateID int, fileID string, size int64, caption string) {
+	queueAlbumPhotoSubmit(token, groupID, uploadKey{chatID: chatID, userID: userID}, updateID, fileID, size, caption, nil, nil)
+}
+
+// queueAlbumPhotoSubmit queues one album photo. reservation, when set, is
+// the group media quota already charged for this photo; a photo past the
+// album cap releases it rather than holding quota for a file that will
+// never download.
+func queueAlbumPhotoSubmit(token, groupID string, key uploadKey, updateID int, fileID string, size int64, caption string, reservation *mediaReservation, submit func(string, bool)) {
 	albumMu.Lock()
-	ab, ok := albumGroups[groupID]
+	mapKey := albumKey(key, groupID)
+	ab, ok := albumGroups[mapKey]
 	if !ok {
-		ab = &photoAlbum{chatID: chatID, submit: submit}
-		albumGroups[groupID] = ab
+		ab = &photoAlbum{chatID: key.chatID, key: key, submit: submit}
+		albumGroups[mapKey] = ab
 		go func() {
 			time.Sleep(albumFlushWindow)
 			albumMu.Lock()
-			delete(albumGroups, groupID)
+			delete(albumGroups, mapKey)
 			albumMu.Unlock()
 			flushAlbum(token, ab)
 		}()
 	}
 	if len(ab.fileIDs) < maxAlbumPhotos {
 		ab.fileIDs = append(ab.fileIDs, fileID)
+		ab.reservations = append(ab.reservations, reservation)
+	} else if reservation != nil {
+		reservation.release()
 	}
 	ab.updateID = updateID
 	if c := strings.TrimSpace(caption); c != "" && ab.caption == "" {
@@ -256,21 +301,43 @@ func queueAlbumPhotoSubmit(token, groupID string, chatID int64, updateID int, fi
 // flushAlbum downloads every photo of the album and submits one prompt.
 func flushAlbum(token string, ab *photoAlbum) {
 	if len(ab.fileIDs) == 0 {
+		if ab.submit != nil {
+			ab.submit(ab.caption, false)
+		}
 		return
 	}
-	noticeID := downloadNoticeStart(token, ab.chatID)
+	noticeID := downloadNoticeStartThread(token, ab.chatID, ab.key.threadID)
 	paths := make([]string, 0, len(ab.fileIDs))
-	for _, fileID := range ab.fileIDs {
-		path, err := downloadTelegramFile(token, fileID, 0, "")
+	for i, fileID := range ab.fileIDs {
+		var reservation *mediaReservation
+		if i < len(ab.reservations) {
+			reservation = ab.reservations[i]
+		}
+		maxBytes := int64(0)
+		if ab.chatID < 0 {
+			maxBytes = groupMediaMaxFileBytes
+		}
+		path, err := downloadTelegramFileCapped(token, fileID, 0, "", maxBytes)
 		if err != nil {
 			logger.Warn("telegram: album photo download failed: " + err.Error())
+			reservation.release()
 			continue
 		}
-		defaultState.noteUpload(ab.chatID, "photo", path, "")
+		if reservation != nil {
+			if info, statErr := os.Stat(path); statErr == nil {
+				reservation.settle(info.Size())
+			} else {
+				reservation.settle(0)
+			}
+		}
+		defaultState.noteUpload(ab.key, "photo", path, "")
 		paths = append(paths, path)
 	}
 	if len(paths) == 0 {
 		downloadNoticeDone(token, ab.chatID, noticeID, false)
+		if ab.submit != nil {
+			ab.submit(ab.caption, false)
+		}
 		return
 	}
 	downloadNoticeDone(token, ab.chatID, noticeID, true)
@@ -279,7 +346,7 @@ func flushAlbum(token string, ab *photoAlbum) {
 		caption = "Describe what you see in these images."
 	}
 	if ab.submit != nil {
-		ab.submit(caption)
+		ab.submit(caption, true)
 		return
 	}
 	enqueuePrompt(token, ab.chatID, caption, ab.updateID)
@@ -758,8 +825,21 @@ func sendHub(token string, chatID int64) {
 }
 
 func sendMessagePayload(token string, chatID int64, text string, parseMode string, kb map[string]any) (int, error) {
+	return sendMessagePayloadThread(token, chatID, -1, text, parseMode, kb)
+}
+
+// sendMessagePayloadThread sends into an exact topic: threadID 0 is the
+// group general area, a positive id is that forum topic, and -1 resolves
+// the last-noted topic for synchronous command replies, which run on the
+// poll loop where the last writer is the message being answered. A run
+// always passes its own topic, so a command or another topic's message
+// arriving mid-run cannot reroute the run's output.
+func sendMessagePayloadThread(token string, chatID int64, threadID int, text string, parseMode string, kb map[string]any) (int, error) {
 	payload := map[string]any{"chat_id": chatID, "text": text}
-	if threadID := groupThreadFor(chatID); threadID != 0 {
+	if threadID < 0 {
+		threadID = groupThreadFor(chatID)
+	}
+	if threadID != 0 {
 		payload["message_thread_id"] = threadID
 	}
 	if parseMode != "" {
@@ -817,21 +897,25 @@ func sendChunksForKeyboard(text string) []string {
 }
 
 func sendWithKeyboard(token string, chatID int64, text string, kb map[string]any) int {
+	return sendWithKeyboardThread(token, chatID, -1, text, kb)
+}
+
+func sendWithKeyboardThread(token string, chatID int64, threadID int, text string, kb map[string]any) int {
 	chunks := sendChunksForKeyboard(text)
 	if len(chunks) > 1 {
 		for _, chunk := range chunks[:len(chunks)-1] {
-			if sendWithKeyboard(token, chatID, chunk, nil) == 0 {
+			if sendWithKeyboardThread(token, chatID, threadID, chunk, nil) == 0 {
 				return 0
 			}
 		}
 		text = chunks[len(chunks)-1]
 	}
-	messageID, err := sendMessagePayload(token, chatID, text, "Markdown", kb)
+	messageID, err := sendMessagePayloadThread(token, chatID, threadID, text, "Markdown", kb)
 	if err == nil {
 		return messageID
 	}
 	if isTelegramParseError(err) {
-		messageID, fallbackErr := sendMessagePayload(token, chatID, text, "", kb)
+		messageID, fallbackErr := sendMessagePayloadThread(token, chatID, threadID, text, "", kb)
 		if fallbackErr == nil {
 			return messageID
 		}
@@ -883,7 +967,11 @@ func sendHTML(token string, chatID int64, text string, kb map[string]any) int {
 // keyboard only disappears once all of them are gone, which is what makes it
 // survive the deletion of any single command message.
 func sendPlainMessage(token string, chatID int64, text string) int {
-	messageID, err := sendMessagePayload(token, chatID, text, "", mainKeyboardFor(chatID))
+	return sendPlainMessageThread(token, chatID, -1, text)
+}
+
+func sendPlainMessageThread(token string, chatID int64, threadID int, text string) int {
+	messageID, err := sendMessagePayloadThread(token, chatID, threadID, text, "", mainKeyboardFor(chatID))
 	if err != nil {
 		logger.Warn("Telegram sendMessage failed: " + err.Error())
 		return 0
@@ -915,6 +1003,12 @@ func telegramRunOwner(ctx context.Context) (int64, bool) {
 type runActor struct {
 	userID     int64
 	restricted bool
+	// threadID is the forum topic the run belongs to, 0 for the group
+	// general area or a private chat. threadSet separates a run accepted
+	// for the general area from one whose topic was never stamped (a
+	// scheduled job), whose topic resolves from its session binding.
+	threadID  int
+	threadSet bool
 }
 
 func actorRoleName(actor runActor) string {
@@ -958,9 +1052,13 @@ type activeRun struct {
 	stop      func()
 	sessionID string
 	runID     string
-	// actorUserID is who started the run, so a steer can be refused when
-	// a different group member tries to ride into someone else's run.
+	// actorUserID is who started the run, so a steer or stop can be
+	// refused when a different group member tries to ride into or kill
+	// someone else's run.
 	actorUserID int64
+	// threadID is the topic the run renders into, so a stop from another
+	// topic does not reach it.
+	threadID int
 }
 
 // stopActiveRun cancels the chat's current run, if there is one. It reports
@@ -1591,7 +1689,7 @@ func Run() error {
 			// A pending question takes precedence over a new task: the user was
 			// asked something, so their next message is the answer.
 			if text := strings.TrimSpace(u.Message.Text); text != "" {
-				if requestID, answerSession, waiting := defaultState.takeAnswerSession(u.Message.Chat.ID); waiting {
+				if requestID, answerSession, waiting := defaultState.takeAnswerSession(u.Message.Chat.ID, u.Message.From.ID); waiting {
 					if answerSession == "" {
 						answerSession = currentSessionID(u.Message.Chat.ID)
 					}
@@ -1613,7 +1711,7 @@ func Run() error {
 				// media_group_id. Collect them and hand the run one turn with
 				// every image, instead of one run per photo.
 				if gid := u.Message.MediaGroupID; gid != "" {
-					queueAlbumPhoto(token, gid, u.Message.Chat.ID, u.UpdateID, u.Message.Photo[len(u.Message.Photo)-1].FileID, u.Message.Caption)
+					queueAlbumPhoto(token, gid, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Photo[len(u.Message.Photo)-1].FileID, u.Message.Photo[len(u.Message.Photo)-1].FileSize, u.Message.Caption)
 					continue
 				}
 				// Download largest photo via getFile -> attach to harness
@@ -1631,7 +1729,7 @@ func Run() error {
 					// through to the prompt path and the run kept waiting on the
 					// question. The answer carries the caption and the saved path,
 					// so the resumed run can read the file it was asked about.
-					if requestID, answerSession, waiting := defaultState.takeAnswerSession(u.Message.Chat.ID); waiting {
+					if requestID, answerSession, waiting := defaultState.takeAnswerSession(u.Message.Chat.ID, u.Message.From.ID); waiting {
 						if answerSession == "" {
 							answerSession = currentSessionID(u.Message.Chat.ID)
 						}
@@ -1646,7 +1744,7 @@ func Run() error {
 						}
 						// Stale expectation: fall through to the normal photo prompt.
 					}
-					defaultState.noteUpload(u.Message.Chat.ID, "photo", path, "")
+					defaultState.noteUpload(uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, "photo", path, "")
 					// A photo is a prompt, not a file waiting for one. The caption
 					// is the instruction when there is one; without it the run is
 					// asked to describe what it sees. Either way the user types
@@ -1668,7 +1766,7 @@ func Run() error {
 					logger.Warn("telegram: document download failed: " + err.Error())
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
 				} else {
-					defaultState.noteUpload(u.Message.Chat.ID, "document", path, u.Message.Document.FileName)
+					defaultState.noteUpload(uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, "document", path, u.Message.Document.FileName)
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
 				}
 				continue
@@ -1682,7 +1780,7 @@ func Run() error {
 					logger.Warn("telegram: voice download failed: " + err.Error())
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
 				} else {
-					defaultState.noteUpload(u.Message.Chat.ID, "voice", path, "")
+					defaultState.noteUpload(uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, "voice", path, "")
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
 				}
 				continue
@@ -1692,17 +1790,17 @@ func Run() error {
 				if name == "" {
 					name = strings.TrimSpace(u.Message.Audio.Title)
 				}
-				saveIncomingMedia(token, u.Message.Chat.ID, u.UpdateID, u.Message.Audio.FileID, u.Message.Audio.FileSize,
+				saveIncomingMedia(token, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Audio.FileID, u.Message.Audio.FileSize,
 					"audio", name)
 				continue
 			}
 			if u.Message.Video != nil {
-				saveIncomingMedia(token, u.Message.Chat.ID, u.UpdateID, u.Message.Video.FileID, u.Message.Video.FileSize,
+				saveIncomingMedia(token, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Video.FileID, u.Message.Video.FileSize,
 					"video", strings.TrimSpace(u.Message.Video.FileName))
 				continue
 			}
 			if u.Message.Animation != nil {
-				saveIncomingMedia(token, u.Message.Chat.ID, u.UpdateID, u.Message.Animation.FileID, u.Message.Animation.FileSize,
+				saveIncomingMedia(token, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Animation.FileID, u.Message.Animation.FileSize,
 					"animation", strings.TrimSpace(u.Message.Animation.FileName))
 				continue
 			}
@@ -1933,10 +2031,21 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 	if sessionID == "" {
 		sessionID = currentSessionID(chatID)
 	}
-	prompt = withUploadContext(chatID, prompt)
+	// The run's topic is stamped at acceptance for a group prompt. A run
+	// without a stamp (a scheduled job) resolves it from the session
+	// binding, never from whichever topic spoke last: last-writer routing
+	// sent one topic's answer into another whenever a message landed
+	// mid-run.
+	threadID := actor.threadID
+	if chatID < 0 && !actor.threadSet {
+		threadID = groupThreadForSession(chatID, sessionID)
+	}
+	actor.threadID, actor.threadSet = threadID, true
+	prompt = withUploadContext(uploadKey{chatID: chatID, userID: actor.userID, threadID: threadID}, prompt)
 	prompt = withReactionNotes(chatID, prompt)
 	runCtx, cancelRun := context.WithCancel(withRunActor(withTelegramRunOwner(context.Background(), chatID), actor))
 	renderer := newRunRenderer(token, chatID)
+	renderer.threadID = threadID
 	renderer.sessionID = sessionID
 	renderer.setCancel(cancelRun)
 	defer renderer.close()
@@ -1949,6 +2058,7 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 		stop:        renderer.stop,
 		sessionID:   sessionID,
 		actorUserID: actor.userID,
+		threadID:    threadID,
 	}
 	activeRuns.Store(chatID, active)
 	defer activeRuns.Delete(chatID)
@@ -2003,7 +2113,7 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 						// five minute timeout with nothing on screen to answer.
 						sendWithKeyboard(token, promptChatID,
 							promptPrefix+"🔒 Permission required for `"+tool+"`\n"+summariseToolRequest(tool, e.Data["args"]),
-							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, Tool: tool, Scope: scopeOfEvent(e.Data)}))
+							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: tool, Scope: scopeOfEvent(e.Data)}))
 					case event.TypeQuestion:
 						ques, _ := e.Data["question"].(string)
 						if ques == "" {
@@ -2027,11 +2137,11 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 							}
 						}
 						freeForm, _ := e.Data["free_form"].(bool)
-						kb := questionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID}, opts, freeForm)
+						kb := questionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID)}, opts, freeForm)
 						if freeForm {
 							// Mark the message as one whose next plain reply is an
 							// answer, so the typed text is not mistaken for a task.
-							defaultState.expectAnswerForSession(reqID, promptChatID, sessionID)
+							defaultState.expectAnswerForSession(reqID, promptChatID, promptAnswerer(promptChatID), sessionID)
 						}
 						sendMessageWithMarkup(token, promptChatID, promptPrefix+"❓ "+ques, kb)
 					}
@@ -2081,7 +2191,7 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 	// Kept alive for the whole run. A single sendChatAction expires after about
 	// five seconds, so a long task would otherwise appear to hang with no
 	// feedback. Stopped on every exit path below, including the timeout.
-	typing := newTypingIndicator(token, chatID)
+	typing := newTypingIndicatorThread(token, chatID, threadID)
 	typing.Start()
 	defer typing.Stop()
 	go func() {
@@ -2184,8 +2294,22 @@ func getInitialOffset(token string) int {
 // name is the sender's filename when the update carried one; only the MTProto
 // path reads it, to keep the extension on the saved file.
 func downloadTelegramFile(token, fileID string, size int64, name string) (string, error) {
+	return downloadTelegramFileCapped(token, fileID, size, name, 0)
+}
+
+// downloadTelegramFileCapped is downloadTelegramFile with a hard byte cap
+// enforced before the request (reported size), at getFile (announced
+// size), and while streaming (actual bytes), so neither a lying size nor
+// the uncapped MTProto path can write past it. A zero cap is the owner's
+// private chat, where large files are the point; the stream is still
+// bounded by the announced size there.
+func downloadTelegramFileCapped(token, fileID string, size int64, name string, maxBytes int64) (string, error) {
+	if maxBytes > 0 && size > maxBytes {
+		return "", fmt.Errorf("it is %s, over the %s group file limit; send it in the owner's private chat instead",
+			humanBytes(size), humanBytes(maxBytes))
+	}
 	if size > telegramDownloadLimit {
-		if path, err := mtprotoDownload(token, fileID, name); err == nil {
+		if path, err := mtprotoDownloadCapped(token, fileID, name, maxBytes); err == nil {
 			return path, nil
 		} else if err != errMTProtoUnavailable {
 			return "", fmt.Errorf("it is %s, over the 20 MB Bot API cap, and the built-in large-file download failed: %v", humanBytes(size), err)
@@ -2218,6 +2342,10 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 		}
 		return "", fmt.Errorf("getFile failed")
 	}
+	if maxBytes > 0 && out.Result.FileSize > maxBytes {
+		return "", fmt.Errorf("it is %s, over the %s group file limit; send it in the owner's private chat instead",
+			humanBytes(out.Result.FileSize), humanBytes(maxBytes))
+	}
 	fileURL := telegramFileBase + token + "/" + out.Result.FilePath
 	resp2, err := telegramFileClient.Get(fileURL)
 	if err != nil {
@@ -2232,23 +2360,31 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 		}
 		return "", fmt.Errorf("download returned HTTP %d: %s", resp2.StatusCode, detail)
 	}
-	// Save to the files directory, which survives reboots unlike /tmp. The name
-	// below is Telegram's, not the sender's: two uploads with the same remote
-	// name overwrite each other, and the save notice carries the original.
+	// Save to the files directory, which survives reboots unlike /tmp. The
+	// file is created 0600 under a name no existing upload holds: the old
+	// truncate-in-place at 0644 let one sender overwrite another's file
+	// and let any local account read both.
 	//
-	// The body streams straight into that file instead of landing in RAM first:
-	// a 20 MB document read through io.ReadAll sits in the heap until the next
-	// GC pass, while the streaming copy's peak stays at the copy buffer.
+	// The body streams straight into that file instead of landing in RAM
+	// first: a 20 MB document read through io.ReadAll sits in the heap
+	// until the next GC pass, while the streaming copy's peak stays at
+	// the copy buffer. The stream is limited to one byte past the cap
+	// (or the announced size), so an over-long body is refused instead
+	// of filling the disk and being reported saved.
 	dir := paths.FilesDir()
-	if merr := os.MkdirAll(dir, 0o755); merr != nil {
-		logger.Warn("telegram: create files dir: " + merr.Error())
-	}
-	dst := filepath.Join(dir, filepath.Base(out.Result.FilePath))
-	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, dst, err := createUploadFile(dir, filepath.Base(out.Result.FilePath))
 	if err != nil {
 		return "", err
 	}
-	written, copyErr := io.Copy(f, resp2.Body)
+	limit := maxBytes
+	if limit <= 0 {
+		limit = out.Result.FileSize
+	}
+	var body io.Reader = resp2.Body
+	if limit > 0 {
+		body = io.LimitReader(resp2.Body, limit+1)
+	}
+	written, copyErr := io.Copy(f, body)
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(dst)
@@ -2257,6 +2393,10 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 	if closeErr != nil {
 		_ = os.Remove(dst)
 		return "", closeErr
+	}
+	if limit > 0 && written > limit {
+		_ = os.Remove(dst)
+		return "", fmt.Errorf("download exceeded its announced size and was refused")
 	}
 	// A body cut short by a deadline or a dropped connection arrives complete
 	// enough to look like a file. Comparing against the size Telegram announced
@@ -2284,7 +2424,14 @@ func downloadTelegramFile(token, fileID string, size int64, name string) (string
 // first live document. A plain message edits cleanly; downloadNoticeDone
 // still falls back to delete-plus-fresh-line if an edit ever fails.
 func downloadNoticeStart(token string, chatID int64) int {
-	id, err := sendMessagePayload(token, chatID, "*…Downloading*", "Markdown", nil)
+	return downloadNoticeStartThread(token, chatID, -1)
+}
+
+// downloadNoticeStartThread posts the notice into an exact topic. An
+// album flush runs on a timer, after other topics may have spoken, so
+// last-writer routing would put its notice in the wrong topic.
+func downloadNoticeStartThread(token string, chatID int64, threadID int) int {
+	id, err := sendMessagePayloadThread(token, chatID, threadID, "*…Downloading*", "Markdown", nil)
 	if err != nil {
 		logger.Warn("telegram: download notice send failed: " + err.Error())
 		return 0
@@ -2323,7 +2470,7 @@ func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
 // "download failed": a file over Telegram's cap and a request that timed out
 // are different problems and the sender can only fix the first by sending
 // something smaller.
-func saveIncomingMedia(token string, chatID int64, updateID int, fileID string, size int64, kind, name string) {
+func saveIncomingMedia(token string, chatID, userID int64, updateID int, fileID string, size int64, kind, name string) {
 	GetDefaultInbox().CheckAndRecord(updateID)
 	noticeID := downloadNoticeStart(token, chatID)
 	path, err := downloadTelegramFile(token, fileID, size, name)
@@ -2333,7 +2480,7 @@ func saveIncomingMedia(token string, chatID int64, updateID int, fileID string, 
 		return
 	}
 	path = saveWithSenderName(path, name)
-	defaultState.noteUpload(chatID, kind, path, name)
+	defaultState.noteUpload(uploadKey{chatID: chatID, userID: userID}, kind, path, name)
 	downloadNoticeDone(token, chatID, noticeID, true)
 }
 
@@ -2368,25 +2515,26 @@ func saveWithSenderName(path, name string) string {
 		return path
 	}
 	dir := filepath.Dir(path)
-	dst := filepath.Join(dir, want)
-	if _, err := os.Stat(dst); err == nil {
-		ext := filepath.Ext(want)
-		stem := strings.TrimSuffix(want, ext)
-		for i := 1; i < 100; i++ {
-			cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-			if _, err := os.Stat(cand); err != nil {
-				dst = cand
-				break
-			}
+	ext := filepath.Ext(want)
+	stem := strings.TrimSuffix(want, ext)
+	for i := 0; i < 100; i++ {
+		dst := filepath.Join(dir, want)
+		if i > 0 {
+			dst = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		}
+		// Link, not rename: rename would silently overwrite a file
+		// another sender landed under the same name between the check
+		// and the move. Link fails when the name is taken, and the
+		// download keeps its private mode either way.
+		if err := os.Link(path, dst); err == nil {
+			_ = os.Remove(path)
+			_ = os.Chmod(dst, 0o600)
+			return dst
+		} else if !os.IsExist(err) {
+			return path
 		}
 	}
-	if dst == path {
-		return path
-	}
-	if err := os.Rename(path, dst); err != nil {
-		return path
-	}
-	return dst
+	return path
 }
 
 // rememberSenderProfile persists the sender's Telegram first name and

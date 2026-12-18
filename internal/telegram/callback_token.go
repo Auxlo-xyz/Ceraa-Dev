@@ -34,8 +34,15 @@ const callbackTokenBytes = 8
 type pendingCallback struct {
 	SessionID string
 	RequestID string
-	ChatID    int64
-	Tool      string
+	// ChatID and UserID bind the token to the chat it was issued in and
+	// the one user who may answer it. A token is a bearer string inside
+	// callback_data; without the binding, the same button rendered or
+	// replayed in another chat, or tapped by another user who can reach
+	// the chat, would answer a run it was never issued for. SessionID
+	// binds it to the asking run's session.
+	ChatID int64
+	UserID int64
+	Tool   string
 	// Scope is the actor+chat allow-always scope this request belongs to.
 	Scope string
 	// Answer is the text a question button submits. Empty for a permission, which
@@ -106,6 +113,16 @@ func peekCallbackToken(id string) (pendingCallback, bool) {
 	return p, ok
 }
 
+// callbackBoundTo reports whether a tap comes from the chat and user the
+// token was issued to. A zero UserID is a legacy or owner-unknown mint and
+// matches on chat alone; the chat must always match.
+func (p pendingCallback) callbackBoundTo(chatID, userID int64) bool {
+	if p.ChatID != 0 && p.ChatID != chatID {
+		return false
+	}
+	return p.UserID == 0 || p.UserID == userID
+}
+
 func dropCallbackToken(id string) {
 	callbackTokenMu.Lock()
 	defer callbackTokenMu.Unlock()
@@ -166,7 +183,7 @@ func questionKeyboard(p pendingCallback, options []string, freeForm bool) map[st
 		return newCallbackTokenWithTTL(p, question.DefaultTimeout+5*time.Minute)
 	}
 	for _, opt := range options {
-		optRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID, Answer: opt})
+		optRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID, UserID: p.UserID, Answer: opt})
 		rows = append(rows, []map[string]string{{"text": opt, "callback_data": "qans:" + optRef}})
 	}
 	// The type-an-answer row is unconditional. Without a way to type, the user
@@ -175,7 +192,7 @@ func questionKeyboard(p pendingCallback, options []string, freeForm bool) map[st
 	// the answer must be one of them. freeForm still matters to the renderer:
 	// it marks the next plain message as an answer up front, while here the
 	// user opts into typing by tapping first.
-	typeRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID})
+	typeRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID, UserID: p.UserID})
 	rows = append(rows, []map[string]string{{"text": "Type an answer", "callback_data": "qtype:" + typeRef}})
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}

@@ -29,6 +29,8 @@ const typingInterval = 4 * time.Second
 type typingIndicator struct {
 	token  string
 	chatID int64
+	// threadID is the run's exact topic, -1 for last-noted resolution.
+	threadID int
 
 	// interval is a field rather than a constant so a test can observe the
 	// refresh loop without waiting four seconds per tick, and so a global is not
@@ -45,7 +47,11 @@ type typingIndicator struct {
 }
 
 func newTypingIndicator(token string, chatID int64) *typingIndicator {
-	return &typingIndicator{token: token, chatID: chatID, interval: typingInterval}
+	return newTypingIndicatorThread(token, chatID, -1)
+}
+
+func newTypingIndicatorThread(token string, chatID int64, threadID int) *typingIndicator {
+	return &typingIndicator{token: token, chatID: chatID, threadID: threadID, interval: typingInterval}
 }
 
 // Start begins refreshing. Calling it again while already running does nothing.
@@ -112,7 +118,7 @@ func (t *typingIndicator) Stop() {
 // send performs one refresh. A failure is counted and otherwise ignored: the
 // indicator is cosmetic, and failing a run over it would be absurd.
 func (t *typingIndicator) send() {
-	if err := postChatAction(t.token, t.chatID, "typing"); err != nil {
+	if err := postChatActionThread(t.token, t.chatID, t.threadID, "typing"); err != nil {
 		t.mu.Lock()
 		t.failures++
 		t.mu.Unlock()
@@ -133,11 +139,18 @@ func (t *typingIndicator) Failures() int {
 // messages use. An indicator is cosmetic, so spending fifteen seconds retrying one
 // inside the refresh loop would delay the next refresh and accomplish nothing.
 func postChatAction(token string, chatID int64, action string) error {
+	return postChatActionThread(token, chatID, -1, action)
+}
+
+func postChatActionThread(token string, chatID int64, threadID int, action string) error {
 	if token == "" || chatID == 0 || action == "" {
 		return nil
 	}
 	payload := map[string]any{"chat_id": chatID, "action": action}
-	if threadID := groupThreadFor(chatID); threadID != 0 {
+	if threadID < 0 {
+		threadID = groupThreadFor(chatID)
+	}
+	if threadID != 0 {
 		payload["message_thread_id"] = threadID
 	}
 	body, err := json.Marshal(payload)

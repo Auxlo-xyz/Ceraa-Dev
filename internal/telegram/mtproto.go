@@ -32,6 +32,14 @@ const mtprotoDownloadChunkSize = 512 << 10 // 512 KB
 // 20 MB bot cap, while the raw upload.getFile the Bot API wraps has no such
 // limit.
 func mtprotoDownload(token, fileID, name string) (string, error) {
+	return mtprotoDownloadCapped(token, fileID, name, 0)
+}
+
+// mtprotoDownloadCapped is mtprotoDownload with a hard byte cap: the raw
+// path has no Bot API limit, so a group file admitted under a quota must
+// stop at the cap instead of streaming until the disk decides. The file
+// lands 0600 under a name no existing upload holds.
+func mtprotoDownloadCapped(token, fileID, name string, maxBytes int64) (string, error) {
 	appID, appHash, ok := mtprotoCredentials()
 	if !ok {
 		return "", errMTProtoUnavailable
@@ -42,10 +50,16 @@ func mtprotoDownload(token, fileID, name string) (string, error) {
 	}
 
 	dir := paths.FilesDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	base := senderFileName(name)
+	if base == "" {
+		sum := sha256.Sum256([]byte(fileID))
+		base = "telegram-" + hex.EncodeToString(sum[:4]) + ".bin"
+	}
+	created, dst, err := createUploadFile(dir, base)
+	if err != nil {
 		return "", err
 	}
-	dst := mtprotoDestPath(dir, fileID, name)
+	_ = created.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), mtprotoTimeout)
 	defer cancel()
@@ -55,7 +69,7 @@ func mtprotoDownload(token, fileID, name string) (string, error) {
 		if err := client.ensureBotAuthorized(ctx, token); err != nil {
 			return err
 		}
-		f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			return fmt.Errorf("create destination: %w", err)
 		}
@@ -80,6 +94,9 @@ func mtprotoDownload(token, fileID, name string) (string, error) {
 			}
 			if len(resp.Bytes) == 0 {
 				break
+			}
+			if maxBytes > 0 && offset+int64(len(resp.Bytes)) > maxBytes {
+				return fmt.Errorf("download exceeded the %s group file limit and was refused", humanBytes(maxBytes))
 			}
 			if _, err := f.Write(resp.Bytes); err != nil {
 				return fmt.Errorf("mtproto download write: %w", err)
