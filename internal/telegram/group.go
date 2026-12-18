@@ -755,12 +755,14 @@ func enqueueGroupPrompt(token string, msg *tgMessage, prompt string, updateID in
 		send(token, chatID, "Failed to open the group session: "+err.Error())
 		return false
 	}
-	label := senderLabel(msg.From, ownerID() > 0 && msg.From.ID == ownerID())
+	isOwner := ownerID() > 0 && msg.From.ID == ownerID()
+	label := senderLabel(msg.From, isOwner)
 	full := "[" + label + "] " + prompt
+	actor := runActor{userID: msg.From.ID, restricted: !isOwner}
 	chatTokens.Store(sessionKey(chatID), token)
 	chatDispatcher.EnqueueRun(sessionKey(chatID), full, updateID, func() {
 		noteGroupThread(chatID, threadID)
-		_ = handlePromptIn(token, chatID, full, updateID, sessionID, "")
+		_ = handlePromptInAs(token, chatID, full, updateID, sessionID, "", actor)
 	}, func(text string) bool {
 		// Steer only into a live run of the same session: a prompt for
 		// another topic must queue, not ride into the wrong history.
@@ -770,6 +772,11 @@ func enqueueGroupPrompt(token string, msg *tgMessage, prompt string, updateID in
 		}
 		run, ok := value.(*activeRun)
 		if !ok || run == nil || run.sessionID != sessionID {
+			return false
+		}
+		// A steer rides into the live run's registry and permission
+		// scope, so only the run's own actor (or the owner) may steer.
+		if !isOwner && run.actorUserID != msg.From.ID {
 			return false
 		}
 		return steerPrompt(chatID, text)

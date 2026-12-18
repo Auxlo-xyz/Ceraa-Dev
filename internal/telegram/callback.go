@@ -787,9 +787,12 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		dropCallbackToken(ref)
-		if decision == "allowAlways" && pending.Tool != "" {
-			permission.Default.AllowAlways(pending.Tool)
-			_ = defaultState.setAlwaysAllow(pending.Tool, true)
+		if decision == "allowAlways" && pending.Tool != "" && !memberBashScope(pending.Scope, pending.Tool) {
+			// Scoped to the requesting actor and chat. Member bash is
+			// excluded in authorizeToolFor, which never records it; this
+			// path mirrors the same scope for the prompt's own grant.
+			permission.Default.AllowAlwaysScoped(pending.Scope, pending.Tool)
+			_ = defaultState.setAlwaysAllowScoped(pending.Scope, pending.Tool, true)
 		}
 		editCallback(token, chatID, q.Message.MessageID, "Permission "+decision+" recorded", nil)
 		return
@@ -1106,14 +1109,16 @@ func handlePermissionMenuCallback(token string, chatID int64, action string) {
 		send(token, chatID, "🔒 Write, delete, move, copy, and risky shell operations require approval. Read/search tools run without approval.")
 	case "allow_read":
 		for _, name := range []string{"read", "glob", "grep"} {
-			permission.Default.AllowAlways(name)
-			_ = defaultState.setAlwaysAllow(name, true)
+			scope := alwaysAllowScope(ownerID(), chatID)
+			permission.Default.AllowAlwaysScoped(scope, name)
+			_ = defaultState.setAlwaysAllowScoped(scope, name, true)
 		}
 		send(token, chatID, "✅ Read/search tools will be allowed without prompts.")
 	case "reset":
 		for _, name := range []string{"read", "glob", "grep", "write", "bash"} {
-			permission.Default.ClearAlways(name)
-			_ = defaultState.setAlwaysAllow(name, false)
+			scope := alwaysAllowScope(ownerID(), chatID)
+			permission.Default.ClearAlwaysScoped(scope, name)
+			_ = defaultState.setAlwaysAllowScoped(scope, name, false)
 		}
 		send(token, chatID, "Permission policy reset.")
 	default:
