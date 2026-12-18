@@ -745,6 +745,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				Secondary:      r.memoryContext(sess),
 				CurrentSession: r.cfg.SessionID,
 				WorkDir:        workDir,
+				// The run's privacy scope bounds injection: a group
+				// run, whoever triggered it, matches group and shared
+				// memory only, so owner history never lands in front
+				// of members. Unresolved scope fails closed.
+				PrivacyScope: privacyScopeOrNone(scope),
 			})
 			r.memory.suppressSessions = nil
 			if related != "" {
@@ -3316,6 +3321,10 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			// is stamped here, after Translate, so a model-supplied
 			// argument can never widen it.
 			spec.Args["recent_scope"] = r.resolveScope(sess)
+			// Recall and remember enforce the same scope. Stamped
+			// after Translate like recent_scope, fail-closed when
+			// the surface could not resolve who it serves.
+			spec.Args["memory_scope"] = privacyScopeOrNone(r.resolveScope(sess))
 		}
 		if r.cfg.AdjustSpec != nil {
 			r.cfg.AdjustSpec(&spec)
@@ -3996,6 +4005,7 @@ func (r *Runner) recordGoalNotes(sess *sessionstore.Session, result operation.Re
 	}
 	slug := config.NoteSlug(r.cfg.WorkDir, r.cfg.SessionID)
 	if err := config.UpsertNote(notesDir, slug, config.NoteUpdate{
+		Privacy:   r.resolveScope(sess),
 		About:     current.Objective,
 		WorkDir:   config.NoteWorkDir(r.cfg.WorkDir),
 		Tags:      []string{"goal"},
@@ -4004,6 +4014,15 @@ func (r *Runner) recordGoalNotes(sess *sessionstore.Session, result operation.Re
 	}); err != nil {
 		logger.Warn(fmt.Sprintf("goal note persist failed (%s): %v", slug, err))
 	}
+}
+
+// privacyScopeOrNone maps an unresolved run scope to the fail-closed
+// scope that sees shared memory only.
+func privacyScopeOrNone(scope string) string {
+	if scope == "" {
+		return config.PrivacyNone
+	}
+	return scope
 }
 
 // goalSetupAfter is the number of completed tool calls a run may make before

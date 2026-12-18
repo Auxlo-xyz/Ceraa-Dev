@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,6 +89,10 @@ type NoteUpdate struct {
 	WorkDir   string
 	Tags      []string
 	UpdatedAt time.Time
+	// Privacy is the privacy scope the update belongs to. Empty is
+	// owner. An update whose privacy differs from the note already at
+	// the slug lands in a partitioned file, never merged into it.
+	Privacy   string
 	Decisions []string
 	Facts     []string
 }
@@ -96,6 +102,7 @@ type noteFrontmatter struct {
 	WorkDir   string   `yaml:"workdir,omitempty"`
 	Tags      []string `yaml:"tags,omitempty"`
 	UpdatedAt string   `yaml:"updated_at,omitempty"`
+	Privacy   string   `yaml:"privacy,omitempty"`
 }
 
 const (
@@ -105,6 +112,19 @@ const (
 )
 
 var notesWriteMu sync.Mutex
+
+// NotePrivacy reads a note file's privacy stamp. A missing file or a
+// note without frontmatter privacy reads as owner, the legacy default.
+func NotePrivacy(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return PrivacyOwner
+	}
+	if fm, _, ok := splitNoteFrontmatter(string(raw)); ok {
+		return NormalizePrivacy(fm.Privacy)
+	}
+	return PrivacyOwner
+}
 
 // UpsertNote creates or updates dir/<slug>.md atomically, appending only new
 // decisions/invariants and operational facts not already present in the file.
@@ -121,10 +141,23 @@ func UpsertNote(dir, slug string, update NoteUpdate) error {
 		return nil
 	}
 	slug = sanitizeNoteSlug(slug)
+	privacy := NormalizePrivacy(update.Privacy)
 	path := filepath.Join(dir, slug+".md")
 
 	notesWriteMu.Lock()
 	defer notesWriteMu.Unlock()
+
+	// A note file is one privacy scope. When the slug already holds a
+	// different scope's note, this update partitions to a suffixed file
+	// instead of merging group facts into the owner's note, or the
+	// reverse. The suffix is a hash of the scope, stable per group.
+	if raw, err := os.ReadFile(path); err == nil {
+		if fm, _, ok := splitNoteFrontmatter(string(raw)); !ok || NormalizePrivacy(fm.Privacy) != privacy {
+			sum := sha256.Sum256([]byte(privacy))
+			slug = slug + "--" + hex.EncodeToString(sum[:4])
+			path = filepath.Join(dir, slug+".md")
+		}
+	}
 
 	var fm noteFrontmatter
 	body := ""
@@ -178,6 +211,9 @@ func UpsertNote(dir, slug string, update NoteUpdate) error {
 		ts = time.Now()
 	}
 	fm.UpdatedAt = ts.UTC().Format("2006-01-02")
+	if privacy != PrivacyOwner {
+		fm.Privacy = privacy
+	}
 
 	updatedBody := strings.TrimSpace(body)
 	if updatedBody == "" {

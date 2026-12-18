@@ -101,10 +101,13 @@ func (e *MemoryEntry) UnmarshalJSON(data []byte) error {
 
 // MemoryEntry is one compaction's discarded head, plus the memory it produced.
 type MemoryEntry struct {
-	Kind      string                 `json:"kind,omitempty"`
-	Seq       int                    `json:"seq"`
-	At        time.Time              `json:"at"`
-	WorkDir   string                 `json:"work_dir,omitempty"`
+	Kind    string    `json:"kind,omitempty"`
+	Seq     int       `json:"seq"`
+	At      time.Time `json:"at"`
+	WorkDir string    `json:"work_dir,omitempty"`
+	// Privacy is the privacy scope of the session the fold came from.
+	// Empty is legacy: the session's stamp decides, else owner.
+	Privacy   string                 `json:"privacy,omitempty"`
 	Memory    string                 `json:"memory"`
 	Discarded []sessionstore.Message `json:"discarded,omitempty"`
 	// Absorbed is a merge's contribution: the memories a tier merge folded
@@ -443,6 +446,7 @@ type memoryIndexEntry struct {
 	Seq       int       `json:"seq"`
 	At        time.Time `json:"at"`
 	WorkDir   string    `json:"work_dir,omitempty"`
+	Privacy   string    `json:"privacy,omitempty"`
 	Memory    string    `json:"memory"`
 	Discarded string    `json:"discarded,omitempty"`
 }
@@ -462,6 +466,7 @@ func toMemoryIndexEntry(entry MemoryEntry) memoryIndexEntry {
 		Seq:       entry.Seq,
 		At:        entry.At,
 		WorkDir:   entry.WorkDir,
+		Privacy:   entry.Privacy,
 		Memory:    strings.TrimSpace(stripMemoryBoilerplate(stripScheduleSet(StripRelatedMemory(entry.Memory)))),
 		Discarded: stripScheduleSet(StripRelatedMemory(discardedExtract(entry.Discarded))),
 	}

@@ -272,6 +272,7 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 
 	r1 := New(RunnerConfig{
 		SessionID:       fmt.Sprintf("note-loop-1-%d", stamp),
+		Scope:           "owner",
 		SystemPrompt:    "STATIC",
 		Model:           llm.FromProvider(srv1.URL, "test", "test"),
 		ModelCatalogURL: "http://127.0.0.1:1",
@@ -317,6 +318,7 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 
 	r2 := New(RunnerConfig{
 		SessionID:       fmt.Sprintf("note-loop-2-%d", stamp),
+		Scope:           "owner",
 		SystemPrompt:    "STATIC",
 		Model:           llm.FromProvider(srv2.URL, "test", "test"),
 		ModelCatalogURL: "http://127.0.0.1:1",

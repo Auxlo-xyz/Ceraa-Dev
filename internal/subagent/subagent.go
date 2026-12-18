@@ -111,6 +111,12 @@ type Factory struct {
 	// Nil means the parent surface itself is ungated (local CLI owner).
 	NeedsAuthorization func(name string, args map[string]any) bool
 	AuthorizeTool      func(ctx context.Context, callID, name string, args map[string]any) (bool, error)
+	// PrivacyScope is the parent run's memory privacy scope, inherited
+	// whole: a child of a group run matches, recalls and remembers in
+	// group scope, never owner. Empty is the operator-surface default
+	// and reads as owner; a surface that could not resolve its scope
+	// passes config.PrivacyNone.
+	PrivacyScope string
 
 	mu       sync.Mutex
 	children map[string]*childRun
@@ -342,6 +348,7 @@ func (c *childAgent) runnerConfig(budget tool.RequestBudget) coordinator.RunnerC
 		// owner the same way the parent's would, in the parent's chat.
 		NeedsAuthorization: f.NeedsAuthorization,
 		AuthorizeTool:      f.AuthorizeTool,
+		Scope:              f.PrivacyScope,
 		// A child exists to return one answer to its parent. The goal went
 		// global, so without this a child that finds the owner's goal active
 		// would continue it inside the child run instead of answering, spending
@@ -401,6 +408,7 @@ func childCompactor(f *Factory) *compaction.Compactor {
 	c.MemoryDir = f.Cfg.SessionFile
 	c.GoalDir = f.Cfg.SessionFile
 	c.ResolveModel = f.ResolveModel
+	c.PrivacyScope = f.PrivacyScope
 	return c
 }
 

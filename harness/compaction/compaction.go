@@ -739,6 +739,10 @@ type Compactor struct {
 	// WorkDir is the workspace base name recorded on new memory entries so
 	// cross-session memory recall can prefer entries from the same project.
 	WorkDir string
+	// PrivacyScope is the privacy scope of the session this compactor
+	// folds, stamped on every memory entry it stores. Empty falls back
+	// to the session's own stamp, then owner.
+	PrivacyScope string
 	// Learn, if set, is asked to mine the discarded head for durable preferences
 	// immediately after the head is stored. It receives the raw discarded
 	// messages and the memory that was produced from them, never the compacted
@@ -1243,12 +1247,27 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	}
 	c.storeMemory(sess.ID, MemoryEntry{
 		Kind:     MemoryMerge,
+		Privacy:  c.entryPrivacy(sess),
 		Seq:      len(sess.Messages),
 		At:       time.Now().UTC(),
 		Memory:   text,
 		Absorbed: absorbed,
 		Stats:    memoryStats(sess, len(sess.Messages)),
 	})
+}
+
+// entryPrivacy resolves the privacy stamp for a stored entry: the
+// compactor's configured scope wins, then the session's stamp, then
+// owner. A group fold must never land owner-private where a later group
+// run cannot see it, nor shared where everyone can.
+func (c *Compactor) entryPrivacy(sess *sessionstore.Session) string {
+	if c.PrivacyScope != "" {
+		return c.PrivacyScope
+	}
+	if sess != nil && sess.Scope != "" {
+		return sess.Scope
+	}
+	return "owner"
 }
 
 // mergeOldestPair is the degradation path for a consolidation fold that could
@@ -1614,6 +1633,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	stats.MessagesAfter = len(newMessages)
 	c.storeMemory(sess.ID, MemoryEntry{
 		Kind:      MemoryFold,
+		Privacy:   c.entryPrivacy(sess),
 		Seq:       len(sess.Messages),
 		At:        time.Now().UTC(),
 		Memory:    text,

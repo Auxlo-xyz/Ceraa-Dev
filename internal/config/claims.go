@@ -59,13 +59,16 @@ const (
 )
 
 // Claim is one durable fact. Text is the fact in one sentence. Scope is
-// "global", "project:<slug>", or "person:<name>". Source names the write
+// the topic scope: "global", "project:<slug>", or "person:<name>".
+// Privacy is the privacy scope (see privacy.go): who may see the claim.
+// Empty is legacy and reads as owner-private. Source names the write
 // path: "remember", "compaction", "extractor", or "goal-close".
 type Claim struct {
 	ID         string      `json:"id"`
 	Type       ClaimType   `json:"type"`
 	Text       string      `json:"text"`
 	Scope      string      `json:"scope,omitempty"`
+	Privacy    string      `json:"privacy,omitempty"`
 	SessionID  string      `json:"session_id,omitempty"`
 	Source     string      `json:"source,omitempty"`
 	Confidence string      `json:"confidence,omitempty"` // high, medium; low never reaches the store
@@ -96,7 +99,15 @@ var claimsMu sync.Mutex
 // claimID derives a stable id from type, scope, and normalized text, so a
 // duplicate write lands on the same record instead of a second copy.
 func claimID(c Claim) string {
-	sum := sha256.Sum256([]byte(string(c.Type) + "\x00" + c.Scope + "\x00" + normalizeClaimText(c.Text)))
+	// Privacy joins the identity only outside owner scope, so legacy
+	// owner claims keep their ids and the same fact stated in a group
+	// is a separate record that cannot dedupe against, or retire, the
+	// owner's copy.
+	privacy := NormalizePrivacy(c.Privacy)
+	if privacy == PrivacyOwner {
+		privacy = ""
+	}
+	sum := sha256.Sum256([]byte(string(c.Type) + "\x00" + c.Scope + "\x00" + privacy + "\x00" + normalizeClaimText(c.Text)))
 	return "clm_" + hex.EncodeToString(sum[:8])
 }
 
@@ -195,6 +206,7 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 	if c.Scope == "" {
 		c.Scope = "global"
 	}
+	c.Privacy = NormalizePrivacy(c.Privacy)
 	if len(c.Triggers) > claimTriggerMax {
 		c.Triggers = c.Triggers[:claimTriggerMax]
 	}
@@ -219,6 +231,11 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 			return e, false, nil
 		}
 	}
+	if c.Supersedes != "" && c.Supersedes != c.ID {
+		if old, ok := byID[c.Supersedes]; ok && NormalizePrivacy(old.Privacy) != c.Privacy {
+			return Claim{}, false, fmt.Errorf("claim %s is outside this privacy scope", c.Supersedes)
+		}
+	}
 	writes := []Claim{c}
 	if c.Supersedes != "" && c.Supersedes != c.ID {
 		if old, ok := byID[c.Supersedes]; ok && old.Status == ClaimActive {
@@ -234,8 +251,17 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 }
 
 // ForgetClaim retires one active claim by id, or by exact normalized text
-// match when idOrText is not an id. Returns the retired claim.
+// match when idOrText is not an id. Returns the retired claim. It is the
+// owner-scope form; ForgetClaimScoped enforces a run's privacy scope.
 func ForgetClaim(path, idOrText string) (Claim, error) {
+	return ForgetClaimScoped(path, idOrText, PrivacyOwner)
+}
+
+// ForgetClaimScoped is ForgetClaim bounded to claims the run may write:
+// a group run can retire its own group's claims and nothing else, and a
+// claim outside the scope reads as absent rather than confirming it
+// exists.
+func ForgetClaimScoped(path, idOrText, runScope string) (Claim, error) {
 	claimsMu.Lock()
 	defer claimsMu.Unlock()
 	existing, err := loadClaimsLocked(path)
@@ -244,7 +270,7 @@ func ForgetClaim(path, idOrText string) (Claim, error) {
 	}
 	want := normalizeClaimText(idOrText)
 	for _, c := range existing {
-		if c.Status != ClaimActive {
+		if c.Status != ClaimActive || !PrivacyWritable(runScope, c.Privacy) {
 			continue
 		}
 		if c.ID == idOrText || normalizeClaimText(c.Text) == want {
@@ -304,6 +330,9 @@ func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
 	byID := map[string]Claim{}
 	docs := make([]MemoryDoc, 0, len(claims))
 	for _, c := range claims {
+		if !PrivacyVisible(q.PrivacyScope, c.Privacy) {
+			continue
+		}
 		if strings.HasPrefix(c.Scope, "project:") {
 			slug := strings.TrimPrefix(c.Scope, "project:")
 			if q.WorkDir == "" || NoteSlug(q.WorkDir, "") != slug {
@@ -341,10 +370,23 @@ func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
 // contain every query term, for the recall tool. Deterministic substring
 // over tokens, no ranking games: recall search is a lookup, not a match.
 func SearchClaims(path, query string) ([]Claim, error) {
+	return SearchClaimsScoped(path, query, PrivacyOwner)
+}
+
+// SearchClaimsScoped is SearchClaims bounded to claims visible from
+// runScope.
+func SearchClaimsScoped(path, query, runScope string) ([]Claim, error) {
 	claims, err := ActiveClaims(path, "")
 	if err != nil {
 		return nil, err
 	}
+	visible := claims[:0]
+	for _, c := range claims {
+		if PrivacyVisible(runScope, c.Privacy) {
+			visible = append(visible, c)
+		}
+	}
+	claims = visible
 	terms := tokenizeText(query)
 	if len(terms) == 0 {
 		return claims, nil

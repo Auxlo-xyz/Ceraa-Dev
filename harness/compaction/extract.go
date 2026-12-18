@@ -38,12 +38,12 @@ const (
 // tokens per day; zero or negative means the default. Enabled false is
 // the kill switch: no extraction, no watermark movement, work continues.
 type ExtractSettings struct {
-	Enabled          bool
-	DailyTokens      int
-	SessionTokens    int
-	MaxClaimsPerRun  int
-	ClaimsFile       string
-	Now              func() time.Time
+	Enabled         bool
+	DailyTokens     int
+	SessionTokens   int
+	MaxClaimsPerRun int
+	ClaimsFile      string
+	Now             func() time.Time
 }
 
 // ExtractSettingsFromEnv reads the operator controls:
@@ -415,6 +415,7 @@ func ExtractSessionDelta(ctx context.Context, dir string, sess *sessionstore.Ses
 			Type:       typ,
 			Text:       pc.Text,
 			Scope:      pc.Scope,
+			Privacy:    sess.Scope,
 			SessionID:  sess.ID,
 			Source:     "extractor",
 			Confidence: conf,

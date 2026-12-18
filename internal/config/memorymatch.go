@@ -29,7 +29,10 @@ type MemoryDoc struct {
 	HasEntry   bool      // whether EntryIndex was populated from an archive
 	At         time.Time // when the fold happened
 	WorkDir    string    // workspace base name where the fold was created
-	Memory     string
+	// Privacy is the privacy scope the entry belongs to. Empty is
+	// legacy and reads as owner-private.
+	Privacy string
+	Memory  string
 	// Discarded is the compact extract of the chat the fold dropped away:
 	// user turns and the nouns of what was done, not the tool chatter. A
 	// hit here says the work touched the topic, not that the memory says it,
@@ -53,6 +56,10 @@ type MemoryQuery struct {
 	Secondary      string
 	CurrentSession string
 	WorkDir        string
+	// PrivacyScope is the asking run's privacy scope. Only records
+	// visible from it match. Empty is the legacy caller shape and
+	// reads as owner; an unresolved surface passes PrivacyNone.
+	PrivacyScope string
 	// Usage is the ranking feedback for this store: how often the block showed
 	// a key and how often it was then opened. The weight applies in the scoring
 	// loop, before the sort and the cap, so a repeatedly ignored entry loses
@@ -355,6 +362,9 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		}
 		docIdx := int(c.doc)
 		doc := ix.docs[docIdx]
+		if !PrivacyVisible(q.PrivacyScope, doc.Privacy) {
+			continue
+		}
 		if doc.Uncompacted && q.CurrentSession != "" && doc.SessionID == q.CurrentSession {
 			continue
 		}

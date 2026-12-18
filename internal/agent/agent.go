@@ -92,9 +92,10 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	compactor.ResolveModel = resolveModel
 	cwd, _ := os.Getwd()
 	compactor.Learn = compaction.ChainLearn(compactor.Learn, internal.NoteLearner(internal.NoteLearnConfig{
-		Main:     modelConfig,
-		NotesDir: config.NotesDir(),
-		WorkDir:  cwd,
+		Main:       modelConfig,
+		NotesDir:   config.NotesDir(),
+		WorkDir:    cwd,
+		SessionDir: cfg.SessionFile,
 	}))
 	registry := tool.DefaultRegistryForUser(user)
 	attachSubagents(ctx, registry, cfg, user, provider, resolveModel, evaluationStore, store)
