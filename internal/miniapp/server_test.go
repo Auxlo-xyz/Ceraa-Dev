@@ -105,6 +105,7 @@ func newFixture(t *testing.T, allowID int64) (*Server, *sessionstore.Store, *eve
 func do(t *testing.T, handler http.Handler, method, target, initData string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, target, nil)
+	req.Host = "127.0.0.1:8787"
 	if initData != "" {
 		req.Header.Set("Authorization", "tma "+initData)
 	}
@@ -425,7 +426,7 @@ func TestEventsStreamsPublishedEvents(t *testing.T) {
 		}
 		opening += line
 	}
-	bus.Publish(event.Event{Type: event.TypePermission, SessionID: "ses-fixture", Data: map[string]any{"tool": "bash"}})
+	bus.Publish(event.Event{Type: event.TypePermission, SessionID: WebSessionID, Data: map[string]any{"tool": "bash"}})
 
 	var got string
 	for i := 0; i < 3 && !strings.Contains(got, "data:"); i++ {
@@ -628,6 +629,7 @@ func postJSON(t *testing.T, handler http.Handler, target, initData, body string)
 func sendJSON(t *testing.T, handler http.Handler, method, target, initData, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Host = "127.0.0.1:8787"
 	if initData != "" {
 		req.Header.Set("Authorization", "tma "+initData)
 	}
@@ -1292,6 +1294,7 @@ func TestASessionOutlivesItsPayload(t *testing.T) {
 	}
 	stale := initDataFor(t, testToken, testUser, 10*time.Minute)
 	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Authorization", "Ceraa "+token)
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -1309,6 +1312,7 @@ func TestAnExpiredSessionIsRefused(t *testing.T) {
 		"expired": {user: User{ID: testUser}, expires: time.Now().Add(-time.Minute)},
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Authorization", "Ceraa expired")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
@@ -1323,6 +1327,7 @@ func TestASessionForAnotherUserIsForbidden(t *testing.T) {
 		"other": {user: User{ID: testUser + 1}, expires: time.Now().Add(time.Hour)},
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Authorization", "Ceraa other")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)

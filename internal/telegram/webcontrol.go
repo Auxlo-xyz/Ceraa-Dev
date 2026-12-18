@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,6 +191,18 @@ func webSetActiveProvider(id string) error {
 	return defaultState.setProvider(id)
 }
 
+// providerOrigin reduces an endpoint to the scheme and host a credential
+// would be sent to. A path change on the same origin keeps the credential
+// with the same party; anything unparseable compares as itself, so a
+// malformed stored value never silently matches a new one.
+func providerOrigin(endpoint string) string {
+	parsed, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return strings.ToLower(strings.TrimSpace(endpoint))
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host)
+}
+
 // webSaveProvider creates or replaces a stored profile. The map arrives from
 // JSON, so every field is validated before anything is written: one bad field
 // must not store a profile the runner then chokes on.
@@ -225,6 +238,24 @@ func webSaveProvider(id string, profile map[string]any) error {
 	}
 	if stored.Model == "" {
 		return fmt.Errorf("model is required")
+	}
+	// Moving a profile to a new origin while keeping its stored
+	// credential hands that credential to the new host on the next run.
+	// A dashboard session holder could point an existing profile at a
+	// server they control and collect the key without ever seeing it.
+	// So an origin change must re-enter the key, and a
+	// subscription-bound profile, whose credential the form cannot
+	// re-enter, cannot be moved from here at all.
+	if existing, ok := providers.profiles()[id]; ok && existing.URL != "" &&
+		providerOrigin(existing.URL) != providerOrigin(stored.URL) {
+		if existing.Subscription != "" || existing.HermesProvider != "" {
+			return fmt.Errorf("this profile is bound to a subscription sign-in; its endpoint cannot be moved from the dashboard")
+		}
+		if raw, ok := profile["api_key"].(string); !ok || strings.TrimSpace(raw) == "" {
+			if strings.TrimSpace(existing.APIKey) != "" {
+				return fmt.Errorf("endpoint host changed: re-enter the API key to move this profile, the stored key is not carried to a new host")
+			}
+		}
 	}
 	if raw, ok := profile["api_key"].(string); ok && strings.TrimSpace(raw) != "" {
 		// A key arrives only when the user typed a new one. An empty value
@@ -1455,6 +1486,17 @@ func webFileRoot(rel string) (base, rest string, err error) {
 	default:
 		return "", "", fmt.Errorf("only files/ and workspace/ are browsable")
 	}
+	// Dotfiles are hidden from the listing, and hidden must mean
+	// unreachable, not merely unlisted: a direct path to .env or .git
+	// is exactly how a session holder would read what the listing
+	// declined to show. Any dot component in the remainder refuses
+	// the whole path, for list, read, write and delete alike, since
+	// they all share this root resolution.
+	for _, part := range strings.Split(rest, "/") {
+		if strings.HasPrefix(part, ".") && part != "." {
+			return "", "", fmt.Errorf("hidden files are not browsable")
+		}
+	}
 	return base, rest, nil
 }
 
@@ -1492,6 +1534,14 @@ func webResolveWithin(base, target string) (string, error) {
 	rel, err := filepath.Rel(root, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path escapes the file roots")
+	}
+	// The same dotfile rule on the resolved path: a symlink with an
+	// innocent name pointing at .env inside the root must not become
+	// the direct path the root check just refused.
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if strings.HasPrefix(part, ".") && part != "." {
+			return "", fmt.Errorf("hidden files are not browsable")
+		}
 	}
 	for _, part := range suffix {
 		real = filepath.Join(real, part)

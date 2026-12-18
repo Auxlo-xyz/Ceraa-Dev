@@ -129,9 +129,13 @@ func (s *Server) ensureLog() {
 		s.logMu.Lock()
 		s.logStop = cancel
 		s.logMu.Unlock()
-		sub := s.cfg.Bus.Subscribe(event.Wildcard, 1024)
+		// Scoped to this surface's own session, never the wildcard: the
+		// buffer replays to whoever holds a dashboard session, and other
+		// sessions' content, group runs included, is not this surface's
+		// to hand out. The app transports already subscribe this way.
+		sub := s.cfg.Bus.Subscribe(s.cfg.SessionID, 1024)
 		go func() {
-			defer s.cfg.Bus.Unsubscribe(event.Wildcard, sub)
+			defer s.cfg.Bus.Unsubscribe(s.cfg.SessionID, sub)
 			for {
 				select {
 				case <-ctx.Done():
