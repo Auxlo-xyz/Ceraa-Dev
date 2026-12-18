@@ -119,6 +119,9 @@ var defaultPatterns = []Pattern{
 	// Stripe-like, Anthropic, OpenAI
 	{Name: "provider api key", RE: regexp.MustCompile(`\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}`), noMarkerRecheck: true},
 	// xAI (Grok)
+	// Telegram bot token: <bot id>:<35 chars>. It rides in every Bot API URL,
+	// so any url.Error quoting the request carries it whole.
+	{Name: "telegram bot token", RE: regexp.MustCompile(`\d{5,}:[A-Za-z0-9_-]{30,}\b`), noMarkerRecheck: true},
 	{Name: "xai api key", RE: regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`), noMarkerRecheck: true},
 	// Groq
 	{Name: "groq api key", RE: regexp.MustCompile(`\bgsk_[A-Za-z0-9]{40,}`), noMarkerRecheck: true},

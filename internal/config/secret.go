@@ -47,3 +47,30 @@ func Secret(v string) string {
 func SecretRef(name string) string {
 	return SecretPrefix + name
 }
+
+// CredentialValues returns every credential value the config currently
+// holds, resolved through Secret refs: the Telegram bot token, the active
+// and profile provider keys, and subscription keys. It exists so the
+// process can register them all with the redactor at startup and on every
+// config change; a value the process holds but never registered is one
+// raw error line away from the log. Values only, never names or refs.
+func (c *Config) CredentialValues() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	add := func(v string) {
+		if resolved := Secret(v); resolved != "" {
+			out = append(out, resolved)
+		}
+	}
+	add(c.Telegram.BotToken)
+	add(c.LLM.APIKey)
+	for _, profile := range c.ProviderProfiles {
+		add(profile.APIKey)
+	}
+	for _, sub := range c.Subscriptions.Providers {
+		add(sub.APIKey)
+	}
+	return out
+}

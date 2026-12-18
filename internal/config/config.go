@@ -1,6 +1,7 @@
 package config
 
 import (
+	"ceraa/harness/redact"
 	"ceraa/internal/envs"
 	"encoding/json"
 	"fmt"
@@ -689,6 +690,11 @@ func loadFile(cfg *Config) error {
 func Save(cfg *Config) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
+	}
+	// A config change can introduce a new credential; arm the redactor
+	// with the new values before anything can log them.
+	for _, value := range cfg.CredentialValues() {
+		redact.RegisterLiteral(value)
 	}
 	path := filepath.Join(paths.DataDir(), "config.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
