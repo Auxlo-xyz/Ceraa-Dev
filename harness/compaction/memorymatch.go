@@ -223,19 +223,26 @@ var memoryBoilerplatePrefixes = []string{
 // block is recalled, folded, and recalled forever. An unclosed block is cut
 // to the end of the text, since everything after it came from the injection.
 func StripRelatedMemory(text string) string {
-	const open, close = "<related-memory>", "</related-memory>"
-	for {
-		start := strings.Index(text, open)
-		if start < 0 {
-			return text
+	for _, pair := range [][2]string{
+		{"<related-memory>", "</related-memory>"},
+		{"<context-pack>", "</context-pack>"},
+	} {
+		open, close := pair[0], pair[1]
+		for {
+			start := strings.Index(text, open)
+			if start < 0 {
+				break
+			}
+			rest := text[start+len(open):]
+			end := strings.Index(rest, close)
+			if end < 0 {
+				text = strings.TrimSpace(text[:start])
+				break
+			}
+			text = text[:start] + " " + rest[end+len(close):]
 		}
-		rest := text[start+len(open):]
-		end := strings.Index(rest, close)
-		if end < 0 {
-			return strings.TrimSpace(text[:start])
-		}
-		text = text[:start] + " " + rest[end+len(close):]
 	}
+	return text
 }
 
 // stripMemoryBoilerplate drops those prompt lines from a stored memory.

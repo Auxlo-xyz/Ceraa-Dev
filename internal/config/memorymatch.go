@@ -32,7 +32,18 @@ type MemoryDoc struct {
 	// Privacy is the privacy scope the entry belongs to. Empty is
 	// legacy and reads as owner-private.
 	Privacy string
-	Memory  string
+	// Trust is the source trust in (0,1]: owner-stated facts rank above
+	// extractor guesses and decay slower. Zero is legacy/unknown and
+	// reads as neutral, so old corpora keep their order.
+	Trust float64
+	// Source names the write path (remember, extractor, compaction,
+	// goal-close) for provenance in the block and audit surfaces.
+	Source string
+	// Entities are declared exact names (a client, product, person).
+	// A query carrying one verbatim is decisive evidence and earns a
+	// boost a shared ordinary word never does.
+	Entities []string
+	Memory   string
 	// Discarded is the compact extract of the chat the fold dropped away:
 	// user turns and the nouns of what was done, not the tool chatter. A
 	// hit here says the work touched the topic, not that the memory says it,
@@ -65,6 +76,9 @@ type MemoryQuery struct {
 	// loop, before the sort and the cap, so a repeatedly ignored entry loses
 	// its slot to a better one instead of just being reordered among the kept.
 	Usage map[string]MemoryUsage
+	// Now pins the recency clock. Zero reads the wall clock; tests and
+	// the evaluator set it so decay order is measurable, not racy.
+	Now time.Time
 }
 
 // MemoryUsage is one key's history: injected into the block, opened by the
@@ -198,6 +212,74 @@ func memoryRecencyWeight(age time.Duration) float64 {
 	return w
 }
 
+// memoryTrustWeight maps source trust to a ranking multiplier. Legacy
+// docs (Trust 0) are neutral. The spread is deliberately bounded: trust
+// reorders near-equal lexical matches, it never manufactures relevance
+// (the confidence floor is read on the raw score, before this).
+func memoryTrustWeight(trust float64) float64 {
+	if trust <= 0 {
+		return 1
+	}
+	if trust > 1 {
+		trust = 1
+	}
+	return 0.7 + 0.5*trust
+}
+
+// memoryDecayWeight is recency decay scaled by trust: a high-trust fact
+// (owner-stated) ages slowly, a low-trust extractor guess ages fast.
+// Legacy docs keep the plain recency curve.
+func memoryDecayWeight(age time.Duration, trust float64) float64 {
+	if trust <= 0 {
+		return memoryRecencyWeight(age)
+	}
+	if trust > 1 {
+		trust = 1
+	}
+	days := age.Hours() / 24
+	if days < 0 {
+		days = 0
+	}
+	// Half-life in days runs 5 (trust 0) to 45 (trust 1).
+	halfLife := 5 + 40*trust
+	w := 0.55 + 0.75*math.Exp(-days/halfLife)
+	if w > memorySameSessionBoost {
+		w = memorySameSessionBoost
+	}
+	return w
+}
+
+// staleLowTrust reports whether a doc has decayed out of matching: old,
+// low trust, and never opened. It is dropped, not merely demoted, so a
+// stale guess cannot spend block budget forever. An exact declared
+// entity in the query still surfaces it: naming the thing is intent.
+func staleLowTrust(doc MemoryDoc, now time.Time, usage map[string]MemoryUsage, exactEntity bool) bool {
+	if exactEntity || doc.Trust <= 0 || doc.Trust >= 0.65 || doc.At.IsZero() {
+		return false
+	}
+	if now.Sub(doc.At) < 180*24*time.Hour {
+		return false
+	}
+	return memoryUsageWeightFor(usage, doc) <= 1 && usage[MemoryUsageKey(doc)].Opened == 0 &&
+		(!doc.HasEntry || usage[OpenUsageKey(doc.SessionID, doc.EntryIndex)].Opened == 0)
+}
+
+// exactEntityHit reports whether the query carries one of the doc's
+// declared entities verbatim (case-insensitive, whole phrase).
+func exactEntityHit(query string, entities []string) bool {
+	if len(entities) == 0 || query == "" {
+		return false
+	}
+	low := " " + strings.Join(strings.Fields(strings.ToLower(query)), " ") + " "
+	for _, e := range entities {
+		e = strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(e))), " ")
+		if len(e) >= 3 && strings.Contains(low, " "+e+" ") {
+			return true
+		}
+	}
+	return false
+}
+
 // memorySynonymClusters are the general work and verification equivalences
 // memory recall needs: what the model says ("verify the fix") and what a
 // memory says ("checked, tests pass") meet through these. Project-specific
@@ -230,8 +312,13 @@ func BuildMemoryIndex(docs []MemoryDoc) *MemoryIndex {
 	texts := make([][]string, len(docs))
 	for i, doc := range docs {
 		mem[i] = doc.Memory
+		// Declared entities join the low field so a verbatim name
+		// generates a candidate even when the memory text paraphrases it.
 		disc[i] = doc.Discarded
-		texts[i] = []string{doc.Memory, doc.Discarded}
+		if len(doc.Entities) > 0 {
+			disc[i] += " " + strings.Join(doc.Entities, " ")
+		}
+		texts[i] = []string{doc.Memory, disc[i]}
 	}
 	return &MemoryIndex{docs: docs, mem: newBM25Index(mem), disc: newBM25Index(disc), entities: buildEntityIndex(texts)}
 }
@@ -341,7 +428,10 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		secondaryTopicWeights = idfScaledWeights(secondaryWeights, ix.mem, ix.disc)
 	}
 	primaryGrams := newQueryTrigrams(primary)
-	now := time.Now()
+	now := q.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
 	var scored []scoredMemory
 	for i := range candidates {
 		c := &candidates[i]
@@ -357,12 +447,16 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 			(evidenceTermCount(c.secondaryMask, c.secondaryExtra) >= 2 ||
 				singleRareTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms) ||
 				singleStrongTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms, c.secondaryScore))
-		if !primaryOK && !secondaryCarry {
-			continue
-		}
 		docIdx := int(c.doc)
 		doc := ix.docs[docIdx]
 		if !PrivacyVisible(q.PrivacyScope, doc.Privacy) {
+			continue
+		}
+		exact := exactEntityHit(q.Primary, doc.Entities)
+		if !primaryOK && !secondaryCarry && !exact {
+			continue
+		}
+		if staleLowTrust(doc, now, q.Usage, exact) {
 			continue
 		}
 		if doc.Uncompacted && q.CurrentSession != "" && doc.SessionID == q.CurrentSession {
@@ -380,7 +474,18 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 			adjusted *= memorySameWorkDirBoost
 		}
 		if !doc.At.IsZero() {
-			adjusted *= memoryRecencyWeight(now.Sub(doc.At))
+			adjusted *= memoryDecayWeight(now.Sub(doc.At), doc.Trust)
+		}
+		adjusted *= memoryTrustWeight(doc.Trust)
+		if exact {
+			adjusted *= 1.35
+		}
+		// Scope exactness: a record from the asking scope itself
+		// outranks an equally matching shared record. Visibility is
+		// unchanged; this only orders what may already be seen.
+		if scope := strings.TrimSpace(q.PrivacyScope); scope != "" && scope != PrivacyNone &&
+			NormalizePrivacy(doc.Privacy) == scope && scope != PrivacyShared {
+			adjusted *= 1.1
 		}
 		// Usage feedback lands here, before the sort and the cap: an entry the
 		// block kept showing and nobody opened must lose its slot to a better

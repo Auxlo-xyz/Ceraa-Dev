@@ -8,6 +8,7 @@ import "strings"
 func StripInjectedBlocks(text string) string {
 	for _, pair := range [][2]string{
 		{"<related-memory>", "</related-memory>"},
+		{"<context-pack>", "</context-pack>"},
 		{"<recent-sessions>", "</recent-sessions>"},
 		{"<conversation-checkpoint>", "</conversation-checkpoint>"},
 		{"<user>", "</user>"},

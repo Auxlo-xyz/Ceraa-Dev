@@ -98,6 +98,8 @@ type ExtractedClaim struct {
 	Confidence string
 	Scope      string
 	Triggers   []string
+	Key        string
+	Entities   []string
 }
 
 // ClaimExtractor turns a condensed delta into claim proposals. It returns

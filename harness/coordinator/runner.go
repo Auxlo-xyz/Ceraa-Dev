@@ -33,6 +33,7 @@ import (
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
+	"ceraa/internal/contextpack"
 	"ceraa/internal/sessiontombstone"
 
 	"ceraa/harness/tool"
@@ -739,6 +740,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			r.memory.notesDir = r.notesDir()
 			r.memory.claimsFile = config.ClaimsFile()
+			r.memory.packsDir = contextpack.DefaultDir()
 			// Recent-sessions selection happens before related-memory so
 			// the excerpted sessions can be suppressed there for this
 			// turn; rendering happens after, so the two blocks share
@@ -800,6 +802,20 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				PrivacyScope: privacyScopeOrNone(scope),
 			})
 			r.memory.suppressSessions = nil
+			// Business context packs load matched sections only,
+			// under their own cap, scope-bound like memory. The
+			// block rides in the user message for the same cache
+			// reason as related-memory.
+			if packBlock := r.memory.packBlockFor(config.MemoryQuery{
+				Primary: user, Secondary: r.memoryContext(sess),
+				PrivacyScope: privacyScopeOrNone(scope),
+			}); packBlock != "" {
+				if related != "" {
+					related = packBlock + "\n\n" + related
+				} else {
+					related = packBlock
+				}
+			}
 			if related != "" {
 				content = related + "\n\n" + user
 			}

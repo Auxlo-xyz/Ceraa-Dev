@@ -77,15 +77,26 @@ type Claim struct {
 	// SessionIDs is every session that contributed this claim. SessionID
 	// stays as the first contributor for older readers; cascade delete
 	// removes a claim only when no contributor remains.
-	SessionIDs []string    `json:"session_ids,omitempty"`
-	Source     string      `json:"source,omitempty"`
-	Confidence string      `json:"confidence,omitempty"` // high, medium; low never reaches the store
-	Triggers   []string    `json:"triggers,omitempty"`
-	Entities   []string    `json:"entities,omitempty"`
-	Supersedes string      `json:"supersedes,omitempty"`
-	Status     ClaimStatus `json:"status"`
-	CreatedAt  time.Time   `json:"created_at"`
-	UpdatedAt  time.Time   `json:"updated_at"`
+	SessionIDs []string `json:"session_ids,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Confidence string   `json:"confidence,omitempty"` // high, medium; low never reaches the store
+	// Key is the stable fact key (company.legal_name, client.acme.tone)
+	// that makes conflict detection certain-answer shaped: active
+	// claims sharing a key, scope, and privacy with different text are
+	// versions of one fact, not separate facts. Empty claims never
+	// conflict; guessing a key from prose would invent contradictions.
+	Key        string   `json:"key,omitempty"`
+	Triggers   []string `json:"triggers,omitempty"`
+	Entities   []string `json:"entities,omitempty"`
+	Supersedes string   `json:"supersedes,omitempty"`
+	// Undetermined and Conflicts are computed at read time, never
+	// stored: an equal-trust conflict on Key means no version is
+	// settled, and every surface must say so instead of picking one.
+	Undetermined bool        `json:"-"`
+	Conflicts    []string    `json:"-"`
+	Status       ClaimStatus `json:"status"`
+	CreatedAt    time.Time   `json:"created_at"`
+	UpdatedAt    time.Time   `json:"updated_at"`
 }
 
 const (
@@ -121,6 +132,127 @@ func claimID(c Claim) string {
 
 func normalizeClaimText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+}
+
+// NormalizeClaimKey canonicalizes a fact key: lowercase, trimmed,
+// internal whitespace collapsed to dots. Empty stays empty.
+func NormalizeClaimKey(key string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(key))), ".")
+}
+
+// ClaimTrust is the certain-answer trust of a claim, in (0,1], derived
+// from who wrote it and how sure they were. Owner-stated (remember)
+// dominates goal-close, which dominates compaction, which dominates the
+// idle extractor. Arrival order never decides a conflict; trust does,
+// and equal trust leaves the fact undetermined.
+func ClaimTrust(c Claim) float64 {
+	base := 0.6
+	switch strings.ToLower(strings.TrimSpace(c.Source)) {
+	case "remember":
+		base = 1.0
+	case "goal-close":
+		base = 0.9
+	case "compaction":
+		base = 0.75
+	case "extractor":
+		base = 0.6
+	case "":
+		base = 0.8
+	}
+	if strings.EqualFold(c.Confidence, "medium") {
+		base -= 0.15
+	}
+	if base < 0.1 {
+		base = 0.1
+	}
+	return base
+}
+
+// claimConflictGroup names the versions-of-one-fact bucket, or "" when
+// the claim carries no key and so cannot conflict.
+func claimConflictGroup(c Claim) string {
+	key := NormalizeClaimKey(c.Key)
+	if key == "" {
+		return ""
+	}
+	return key + "\x00" + c.Scope + "\x00" + NormalizePrivacy(c.Privacy)
+}
+
+// resolveClaimConflicts applies certain-answer discipline to a set of
+// active claims and returns the ones that may surface as settled, plus
+// one undetermined representative per unresolved group carrying every
+// conflicting version. A strictly higher-trust version dominates: the
+// losers are suppressed, not shown as alternatives. Equal top trust
+// with different text is undetermined: all top versions ride along so
+// no surface can present one as the fact.
+func resolveClaimConflicts(claims []Claim) []Claim {
+	groups := map[string][]Claim{}
+	var order []string
+	for _, c := range claims {
+		g := claimConflictGroup(c)
+		if g == "" {
+			continue
+		}
+		if _, ok := groups[g]; !ok {
+			order = append(order, g)
+		}
+		groups[g] = append(groups[g], c)
+	}
+	suppressed := map[string]bool{}
+	undetermined := map[string][]Claim{} // representative id -> versions
+	for _, g := range order {
+		versions := groups[g]
+		texts := map[string]bool{}
+		top := 0.0
+		for _, c := range versions {
+			texts[normalizeClaimText(c.Text)] = true
+			if t := ClaimTrust(c); t > top {
+				top = t
+			}
+		}
+		if len(texts) < 2 {
+			continue
+		}
+		var winners []Claim
+		for _, c := range versions {
+			if ClaimTrust(c) == top {
+				winners = append(winners, c)
+			} else {
+				suppressed[c.ID] = true
+			}
+		}
+		winTexts := map[string]bool{}
+		for _, c := range winners {
+			winTexts[normalizeClaimText(c.Text)] = true
+		}
+		if len(winTexts) < 2 {
+			continue // one dominant version: settled, losers suppressed
+		}
+		// Undetermined: keep every top version, mark the first as the
+		// representative the matcher surfaces, suppress the rest from
+		// surfacing as independent settled facts.
+		sort.Slice(winners, func(i, j int) bool { return winners[i].ID < winners[j].ID })
+		undetermined[winners[0].ID] = winners
+		for _, c := range winners[1:] {
+			suppressed[c.ID] = true
+		}
+	}
+	out := make([]Claim, 0, len(claims))
+	for _, c := range claims {
+		if suppressed[c.ID] {
+			continue
+		}
+		if versions, ok := undetermined[c.ID]; ok {
+			c.Undetermined = true
+			for _, v := range versions {
+				if v.ID != c.ID {
+					c.Conflicts = append(c.Conflicts, v.ID+": "+v.Text)
+				}
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ClaimSessions returns every session that contributed the claim.
@@ -246,6 +378,7 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 		c.Scope = "global"
 	}
 	c.Privacy = NormalizePrivacy(c.Privacy)
+	c.Key = NormalizeClaimKey(c.Key)
 	if len(c.Triggers) > claimTriggerMax {
 		c.Triggers = c.Triggers[:claimTriggerMax]
 	}
@@ -303,11 +436,35 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 		}
 	}
 	writes := []Claim{c}
+	retired := map[string]bool{}
 	if c.Supersedes != "" && c.Supersedes != c.ID {
 		if old, ok := byID[c.Supersedes]; ok && old.Status == ClaimActive {
 			old.Status = ClaimSuperseded
 			old.UpdatedAt = now
 			writes = append(writes, old)
+			retired[old.ID] = true
+		}
+	}
+	// Keyed supersede rules. An owner-stated correction (remember) or a
+	// strictly higher-trust version retires the older versions of the
+	// same fact in the same append. An equal- or lower-trust version
+	// retires nothing: both stay active and read back undetermined,
+	// because a background extractor must not silently overwrite a
+	// fact of equal standing by arriving later.
+	if group := claimConflictGroup(c); group != "" {
+		for _, old := range existing {
+			if old.Status != ClaimActive || old.ID == c.ID || retired[old.ID] {
+				continue
+			}
+			if claimConflictGroup(old) != group || normalizeClaimText(old.Text) == normalizeClaimText(c.Text) {
+				continue
+			}
+			if c.Source == "remember" || ClaimTrust(c) > ClaimTrust(old) {
+				old.Status = ClaimSuperseded
+				old.UpdatedAt = now
+				writes = append(writes, old)
+				retired[old.ID] = true
+			}
 		}
 	}
 	if err := appendClaimsLocked(path, writes); err != nil {
@@ -373,11 +530,16 @@ func ActiveClaims(path, scopePrefix string) ([]Claim, error) {
 
 // ClaimMatch is one scored claim for the related-memory block.
 type ClaimMatch struct {
-	Claim   Claim
-	Score   float64
-	Topic   string
-	Terms   []string
-	Snippet string
+	Claim Claim
+	// Undetermined mirrors Claim.Undetermined: conflicting equal-trust
+	// versions exist and Claim.Conflicts carries them. Renderers must
+	// not present the claim as settled.
+	Undetermined bool
+	Trust        float64
+	Score        float64
+	Topic        string
+	Terms        []string
+	Snippet      string
 }
 
 const maxClaimMatches = 2
@@ -393,6 +555,15 @@ func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
 	if err != nil || len(claims) == 0 {
 		return nil
 	}
+	// Conflict resolution runs over the visible set only, so a group
+	// claim can never suppress or unsettle an owner claim it cannot see.
+	visible := claims[:0]
+	for _, c := range claims {
+		if PrivacyVisible(q.PrivacyScope, c.Privacy) {
+			visible = append(visible, c)
+		}
+	}
+	claims = resolveClaimConflicts(visible)
 	byID := map[string]Claim{}
 	docs := make([]MemoryDoc, 0, len(claims))
 	for _, c := range claims {
@@ -406,10 +577,20 @@ func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
 			}
 		}
 		byID[c.ID] = c
-		low := strings.Join(append([]string{string(c.Type), c.Scope}, append(c.Triggers, c.Entities...)...), " ")
+		low := strings.Join(append([]string{string(c.Type), c.Scope, c.Key}, append(c.Triggers, c.Entities...)...), " ")
+		if c.Undetermined {
+			// The conflicting versions are part of what must surface:
+			// index their words too, or a query naming only the other
+			// version would miss the conflict entirely.
+			low += " " + strings.Join(c.Conflicts, " ")
+		}
 		docs = append(docs, MemoryDoc{
 			SessionID: "claim:" + c.ID,
 			At:        c.UpdatedAt,
+			Privacy:   c.Privacy,
+			Trust:     ClaimTrust(c),
+			Source:    c.Source,
+			Entities:  c.Entities,
 			Memory:    c.Text,
 			Discarded: low,
 		})
@@ -424,7 +605,7 @@ func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
 		if !ok {
 			continue
 		}
-		out = append(out, ClaimMatch{Claim: c, Score: m.Score, Topic: m.Topic, Terms: m.Terms, Snippet: m.Snippet})
+		out = append(out, ClaimMatch{Claim: c, Undetermined: c.Undetermined, Trust: ClaimTrust(c), Score: m.Score, Topic: m.Topic, Terms: m.Terms, Snippet: m.Snippet})
 		if len(out) == maxClaimMatches {
 			break
 		}
@@ -452,7 +633,7 @@ func SearchClaimsScoped(path, query, runScope string) ([]Claim, error) {
 			visible = append(visible, c)
 		}
 	}
-	claims = visible
+	claims = resolveClaimConflicts(visible)
 	terms := tokenizeText(query)
 	if len(terms) == 0 {
 		return claims, nil

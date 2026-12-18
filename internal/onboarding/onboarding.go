@@ -13,7 +13,6 @@
 package onboarding
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -26,6 +25,7 @@ import (
 	"ceraa/harness/scheduler"
 	"ceraa/internal/atomicfile"
 	"ceraa/internal/auditlog"
+	"ceraa/internal/contextpack"
 )
 
 const (
@@ -263,26 +263,18 @@ func (s *Service) Skip(actorID int64) (State, error) {
 	return st, nil
 }
 
-// packSeed is the context pack file content: owner scope, placeholder
-// fields to fill, and the gates that bind every run using it.
+// packSeed is the context pack file content: a structured owner-scope
+// pack (internal/contextpack) whose sections carry placeholder fields
+// to fill. Matching loads only relevant filled sections under a cap;
+// placeholders never inject. Jobs still stop on missing fields, which
+// the pack reports by name.
 func (s *Service) packSeed(t Template, st State) []byte {
-	fields := map[string]string{}
+	fields := make([]contextpack.SeedField, 0, len(t.PackFields))
 	for _, f := range t.PackFields {
-		fields[f.Key] = f.Placeholder
+		fields = append(fields, contextpack.SeedField{Key: f.Key, Label: f.Label, Placeholder: f.Placeholder})
 	}
-	doc := map[string]any{
-		"version":        1,
-		"scope":          "owner",
-		"template_id":    t.ID,
-		"business_type":  st.BusinessType,
-		"problem":        st.Problem,
-		"fields":         fields,
-		"data_sources":   t.DataSources,
-		"approval_gates": t.ApprovalGates,
-		"note":           "Fill each TODO field, then connect data sources. Jobs stop and report missing fields until placeholders are replaced. Nothing is sent externally without owner approval.",
-	}
-	data, _ := json.MarshalIndent(doc, "", "  ")
-	return append(data, '\n')
+	return contextpack.SeedJSON(t.ID, t.Name, t.ID, st.BusinessType, st.Problem,
+		fields, t.DataSources, t.ApprovalGates)
 }
 
 func jobID(templateID, key string) string { return "onboarding-" + templateID + "-" + key }

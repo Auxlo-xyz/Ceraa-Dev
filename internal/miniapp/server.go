@@ -25,6 +25,7 @@ import (
 	"ceraa/harness/sessionbundle"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/contextpack"
 	"ceraa/internal/envs"
 	"ceraa/internal/health"
 	"ceraa/internal/httppool"
@@ -292,6 +293,9 @@ type Config struct {
 	// Agents is the named-agents registry. Nil answers 503 like the
 	// other injected concerns; routes are owner-only either way.
 	Agents *namedagents.Service
+	// ContextPacks is the business context pack service. Nil answers
+	// 503 like the other injected concerns; routes are owner-only.
+	ContextPacks *contextpack.Service
 }
 
 // Server is the loopbound HTTP surface. One per process, started once and shut
@@ -467,6 +471,12 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/onboarding/preview", s.handleOnboardingPreview)
 	mux.HandleFunc("POST /api/onboarding/apply", s.handleOnboardingApply)
 	mux.HandleFunc("POST /api/onboarding/skip", s.handleOnboardingSkip)
+	mux.HandleFunc("GET /api/contextpacks", s.handleContextPacks)
+	mux.HandleFunc("POST /api/contextpacks", s.handleContextPackCreate)
+	mux.HandleFunc("PUT /api/contextpacks/{id}", s.handleContextPackUpdate)
+	mux.HandleFunc("POST /api/contextpacks/{id}/sections", s.handleContextPackSection)
+	mux.HandleFunc("DELETE /api/contextpacks/{id}", s.handleContextPackDelete)
+	mux.HandleFunc("POST /api/contextpacks/match", s.handleContextPackMatch)
 	mux.HandleFunc("GET /api/agents", s.handleAgents)
 	mux.HandleFunc("POST /api/agents", s.handleAgentCreate)
 	mux.HandleFunc("PUT /api/agents/{id}", s.handleAgentUpdate)
