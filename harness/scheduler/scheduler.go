@@ -40,27 +40,50 @@ const (
 )
 
 type Job struct {
-	ID         string        `json:"id"`
-	Name       string        `json:"name,omitempty"`
-	Prompt     string        `json:"prompt,omitempty"`
-	Command    string        `json:"command,omitempty"`
-	Args       []string      `json:"args,omitempty"`
-	Data       any           `json:"data,omitempty"`
-	SessionID  string        `json:"session_id,omitempty"`
-	ChatID     int64         `json:"chat_id,omitempty"`
-	Project    string        `json:"project,omitempty"`
-	Interval   time.Duration `json:"interval,omitempty"`
-	RunAt      time.Time     `json:"run_at,omitempty"`
-	Cron       string        `json:"cron,omitempty"`
-	Timezone   string        `json:"timezone,omitempty"`
-	NextRunAt  time.Time     `json:"next_run_at,omitempty"`
-	LastRunAt  time.Time     `json:"last_run_at,omitempty"`
-	LastStatus Status        `json:"last_status"`
-	LastError  string        `json:"last_error,omitempty"`
-	RunCount   int           `json:"run_count"`
-	CreatedAt  time.Time     `json:"created_at"`
-	UpdatedAt  time.Time     `json:"updated_at"`
-	AttemptID  string        `json:"attempt_id,omitempty"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name,omitempty"`
+	Prompt    string   `json:"prompt,omitempty"`
+	Command   string   `json:"command,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	Data      any      `json:"data,omitempty"`
+	SessionID string   `json:"session_id,omitempty"`
+	ChatID    int64    `json:"chat_id,omitempty"`
+	// CreatorID and CreatorRole identify who planted the job. Empty role is
+	// a legacy job and reads as owner-created. Scope is the privacy scope
+	// the job runs in, bound to ChatID at creation and rechecked at fire.
+	CreatorID   int64         `json:"creator_id,omitempty"`
+	CreatorRole string        `json:"creator_role,omitempty"`
+	Scope       string        `json:"scope,omitempty"`
+	Project     string        `json:"project,omitempty"`
+	Interval    time.Duration `json:"interval,omitempty"`
+	RunAt       time.Time     `json:"run_at,omitempty"`
+	Cron        string        `json:"cron,omitempty"`
+	Timezone    string        `json:"timezone,omitempty"`
+	NextRunAt   time.Time     `json:"next_run_at,omitempty"`
+	LastRunAt   time.Time     `json:"last_run_at,omitempty"`
+	LastStatus  Status        `json:"last_status"`
+	LastError   string        `json:"last_error,omitempty"`
+	RunCount    int           `json:"run_count"`
+	CreatedAt   time.Time     `json:"created_at"`
+	UpdatedAt   time.Time     `json:"updated_at"`
+	AttemptID   string        `json:"attempt_id,omitempty"`
+}
+
+// EffectiveCreatorRole resolves legacy jobs (no stamp) to owner.
+func (j Job) EffectiveCreatorRole() string {
+	if strings.TrimSpace(j.CreatorRole) == "" {
+		return "owner"
+	}
+	return strings.TrimSpace(j.CreatorRole)
+}
+
+// CanCancel reports whether actor may cancel: the owner may cancel any
+// job, a member only their own.
+func (j Job) CanCancel(actorID int64, isOwner bool) bool {
+	if isOwner {
+		return true
+	}
+	return actorID != 0 && j.CreatorID == actorID && j.EffectiveCreatorRole() == "member"
 }
 
 type Callback func(context.Context, Job) error
@@ -191,6 +214,22 @@ func (s *Store) Remove(id string) (bool, error) {
 		return s.saveUnlocked(doc)
 	})
 	return removed, err
+}
+
+// RemoveAuthorized removes a job only when the actor may cancel it.
+// Unauthorized and missing are indistinguishable to the caller.
+func (s *Store) RemoveAuthorized(id string, actorID int64, isOwner bool) (bool, error) {
+	job, err := s.Get(id)
+	if err != nil {
+		if errors.Is(err, ErrJobNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !job.CanCancel(actorID, isOwner) {
+		return false, nil
+	}
+	return s.Remove(id)
 }
 
 func (s *Store) Update(id string, update func(*Job) error) error {

@@ -648,7 +648,7 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 	// and the filesystem still decides what survives.
 	instructionProposer, _ := internal.ProposeScopes(modelConfig)
 
-	registry := telegramRegistry(cfg, "")
+	registry := telegramRegistry(cfg, "", 0, runActor{userID: ownerID()})
 	builder := coordinator.LiveRequestFor(webLiveRunnerConfig(webLiveDeps{
 		sessionID:           sess.ID,
 		cfg:                 cfg,
@@ -792,11 +792,14 @@ func webAddSchedule(job map[string]any) (string, error) {
 	}
 	id := fmt.Sprintf("job-%d", time.Now().UnixNano())
 	entry := scheduler.Job{
-		ID:        id,
-		Cron:      strings.TrimSpace(cron),
-		Prompt:    strings.TrimSpace(task),
-		SessionID: currentSessionID(defaultState.allowedUserID()),
-		ChatID:    defaultState.allowedUserID(),
+		ID:          id,
+		Cron:        strings.TrimSpace(cron),
+		Prompt:      strings.TrimSpace(task),
+		SessionID:   currentSessionID(defaultState.allowedUserID()),
+		ChatID:      defaultState.allowedUserID(),
+		CreatorID:   ownerID(),
+		CreatorRole: "owner",
+		Scope:       "owner",
 	}
 	if err := store.Add(entry); err != nil {
 		return "", err
@@ -813,7 +816,7 @@ func webDeleteSchedule(id string) error {
 	if err != nil {
 		return err
 	}
-	removed, err := store.Remove(id)
+	removed, err := store.RemoveAuthorized(id, ownerID(), true)
 	if err != nil {
 		return err
 	}

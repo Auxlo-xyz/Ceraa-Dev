@@ -998,7 +998,7 @@ func handleGroupCommand(token string, allowID int64, msg *tgMessage, name, args 
 	case "skill":
 		handleSkillsCommand(token, chatID)
 	case "schedule":
-		handleScheduleCommand(token, chatID, strings.TrimSpace("/schedule "+args))
+		handleScheduleCommand(token, chatID, runActor{userID: allowID}, strings.TrimSpace("/schedule "+args))
 	case "snapshots":
 		handleSnapshotsCommand(token, chatID)
 	case "revert":
@@ -1109,6 +1109,7 @@ func handleGroupConfigCommand(token string, msg *tgMessage, args string, isOwner
 		_ = defaultState.mutateGroup(chatID, msg.Chat.Title, func(g *groupConfig) {
 			g.Disabled = true
 		})
+		stopMemberGroupJobs(chatID)
 		send(token, chatID, "Group disabled. I will stay silent here until the owner enables it again.")
 	case "answerall":
 		if len(fields) < 2 || (fields[1] != "on" && fields[1] != "off") {
@@ -1247,6 +1248,7 @@ func handleMyChatMember(token string, allowID int64, u update) {
 		}
 		sendGroupEnablePrompt(token, chatID, ev.Chat.Title)
 	case !now && was:
+		stopMemberGroupJobs(chatID)
 		logger.Info(fmt.Sprintf("telegram: removed from group %d (%s), session history kept", chatID, ev.Chat.Title))
 	}
 }
@@ -1387,6 +1389,9 @@ func applyGroupUpdate(update GroupUpdate) error {
 	})
 	if err != nil {
 		return err
+	}
+	if update.Enabled != nil && !*update.Enabled {
+		stopMemberGroupJobs(chatID)
 	}
 	if update.Enabled != nil && *update.Enabled {
 		cfg := defaultState.group(chatID)

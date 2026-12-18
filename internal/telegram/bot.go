@@ -916,6 +916,13 @@ type runActor struct {
 	restricted bool
 }
 
+func actorRoleName(actor runActor) string {
+	if actor.restricted {
+		return "member"
+	}
+	return "owner"
+}
+
 type runActorKey struct{}
 
 func withRunActor(ctx context.Context, actor runActor) context.Context {
@@ -1222,11 +1229,15 @@ func Run() error {
 					// no interval) after one firing: runScheduledJob owns
 					// both rules.
 					done <- runScheduledJob(schedulerStore, job, func() error {
+						actor, verr := validateScheduledJob(schedulerStore, job)
+						if verr != nil {
+							defer chatDispatcher.Finish(key)
+							return verr
+						}
 						if job.ChatID != 0 {
-							// The same entry as a typed prompt: renderer, tool trail and
-							// the permission and question prompts are all wired, and
-							// handlePromptIn releases the slot itself.
-							return handlePromptInAs(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project, runActor{userID: ownerID()})
+							// The same entry as a typed prompt, as the job's
+							// creator in its own chat and scope.
+							return handlePromptInAs(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project, actor)
 						}
 						defer chatDispatcher.Finish(key)
 						return runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, nil, nil, nil)
@@ -1755,7 +1766,7 @@ func Run() error {
 				handleSkillsCommand(token, u.Message.Chat.ID)
 			case "/schedule":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleScheduleCommand(token, u.Message.Chat.ID, txt)
+				handleScheduleCommand(token, u.Message.Chat.ID, runActor{userID: ownerID()}, txt)
 			case "/stop", "/cancel":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleAbort(token, u.Message.Chat.ID, u.Message.MessageID)
@@ -2440,7 +2451,7 @@ func handleHarnessCommands(token string, updateID int, chatID int64, txt string)
 	}
 	if txt == "/schedule" || strings.HasPrefix(txt, "/schedule ") {
 		GetDefaultInbox().CheckAndRecord(updateID)
-		handleScheduleCommand(token, chatID, txt)
+		handleScheduleCommand(token, chatID, runActor{userID: ownerID()}, txt)
 		return true
 	}
 	return false

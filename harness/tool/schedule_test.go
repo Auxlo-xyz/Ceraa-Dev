@@ -122,3 +122,32 @@ func TestScheduleWithoutASchedulerFails(t *testing.T) {
 		t.Fatal("a tool with no scheduler file should fail instead of pretending")
 	}
 }
+
+func TestScheduleCancelAuthorizationAndCreatorStamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scheduler.json")
+	member := &ScheduleTool{SchedulerFile: path, ChatID: -1001, CreatorID: 99, CreatorRole: "member", Scope: "telegram-group:-1001"}
+	spec := scheduleSpec(t, member, map[string]any{"action": "create", "prompt": "x", "every": "30m"})
+	if _, err := member.Run(spec); err != nil {
+		t.Fatal(err)
+	}
+	store, _ := scheduler.New(path)
+	jobs, _ := store.List()
+	if len(jobs) != 1 || jobs[0].CreatorID != 99 || jobs[0].CreatorRole != "member" || jobs[0].Scope != "telegram-group:-1001" || jobs[0].ChatID != -1001 {
+		t.Fatalf("creator stamp = %+v", jobs)
+	}
+	other := &ScheduleTool{SchedulerFile: path, ChatID: -1001, CreatorID: 100, CreatorRole: "member", Scope: "telegram-group:-1001"}
+	out, err := other.Run(scheduleSpec(t, other, map[string]any{"action": "cancel", "id": jobs[0].ID}))
+	if err != nil || !strings.Contains(out, "No job") {
+		t.Fatalf("other member cancel = %q err=%v", out, err)
+	}
+	if jobs, _ = store.List(); len(jobs) != 1 {
+		t.Fatal("unauthorized cancel removed job")
+	}
+	owner := &ScheduleTool{SchedulerFile: path, ChatID: 42, CreatorID: 42, CreatorRole: "owner", Scope: "owner"}
+	if _, err := owner.Run(scheduleSpec(t, owner, map[string]any{"action": "cancel", "id": jobs[0].ID})); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, _ = store.List(); len(jobs) != 0 {
+		t.Fatal("owner cancel failed")
+	}
+}

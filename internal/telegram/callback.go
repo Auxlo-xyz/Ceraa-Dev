@@ -329,7 +329,7 @@ func handleCallback(token string, q *callbackQuery) {
 		if err == nil {
 			store, storeErr := scheduler.New(cfg.SchedulerFile)
 			if storeErr == nil {
-				_, _ = store.Remove(strings.TrimPrefix(data, "schedule:remove:"))
+				_, _ = store.RemoveAuthorized(strings.TrimPrefix(data, "schedule:remove:"), q.From.ID, q.From.ID == ownerID())
 			}
 		}
 		editCallback(token, chatID, q.Message.MessageID, "Scheduled job removed", menus.InlineForChat("schedule", 0, chatID, currentSessionID(chatID)))

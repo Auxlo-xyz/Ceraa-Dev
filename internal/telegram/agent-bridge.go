@@ -682,7 +682,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		actor = actorForChat(chatID)
 	}
 	compactor.PrivacyScope = telegramPrivacyScope(chatID)
-	registry := telegramRegistryForActor(cfg, user, actor)
+	registry := telegramRegistryForActor(cfg, user, chatID, actor)
 	// Subagents are attached here, where a run knows its provider, its project and
 	// its stores. Without this the task tool is registered and answers every call
 	// with "no factory is attached", which is the same failure the browser tool had:
@@ -711,7 +711,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		NewRegistry: func(user string) *tool.Registry {
 			// Children inherit the parent's restricted registry too:
 			// delegation must not widen the tool surface.
-			return telegramRegistryForActor(cfg, user, actor)
+			return telegramRegistryForActor(cfg, user, chatID, actor)
 		},
 		NeedsAuthorization: needsAuthorizationFor(actor),
 		PrivacyScope:       telegramPrivacyScope(chatID),
@@ -885,10 +885,8 @@ var silentTools = map[string]bool{"tg_react": true}
 // closes over the token and the chat, so the model is handed a tool that can
 // deliver a file without ever being able to read either.
 //
-// The destination is the authorised user, which for a single-user bot is the
-// chat the user is already in. Resolving it here rather than threading it
-// through the run means there is exactly one place that decides where output
-// goes.
+// The destination is the run's actual chat, bound here so the model can
+// never address another chat, least of all the owner DM from a group run.
 // resolveMediaToken is the credential the send_media tool delivers with. It
 // resolves in the same order the daemon does: environment first, config
 // second. A stale config value must never shadow a working environment one,
@@ -935,33 +933,49 @@ func restrictRegistryForMember(registry *tool.Registry) {
 	}
 }
 
-func telegramRegistryForActor(cfg *config.Config, user string, actor runActor) *tool.Registry {
-	registry := telegramRegistry(cfg, user)
+func telegramRegistryForActor(cfg *config.Config, user string, chatID int64, actor runActor) *tool.Registry {
+	registry := telegramRegistry(cfg, user, chatID, actor)
 	if actor.restricted {
 		restrictRegistryForMember(registry)
 	}
 	return registry
 }
 
-func telegramRegistry(cfg *config.Config, user string) *tool.Registry {
+// telegramRegistry binds chat-addressed tools to the run's actual chat and
+// actor, never silently to the owner DM: an owner run in a group schedules
+// and sends media in that group, under group scope. Only a run with no
+// chat (owner surfaces like the Mini App) falls back to the owner DM.
+func telegramRegistry(cfg *config.Config, user string, chatID int64, actor runActor) *tool.Registry {
 	registry := tool.DefaultRegistryForUser(user)
 	token := resolveMediaToken(cfg)
-	chatID := cfg.Telegram.AllowedUserID
-	if chatID == 0 {
-		chatID = defaultState.allowedUserID()
+	owner := cfg.Telegram.AllowedUserID
+	if owner == 0 {
+		owner = defaultState.allowedUserID()
 	}
-	if chatID == 0 {
+	if owner == 0 {
 		if parsed, err := strconv.ParseInt(os.Getenv("TELEGRAM_ALLOWED_USER_ID"), 10, 64); err == nil {
-			chatID = parsed
+			owner = parsed
 		}
 	}
-	// The schedule tool writes to the same store the boot loop fires from.
-	// Session and project arrive as stamped call args; the chat is bound here.
-	registry.Register(&tool.ScheduleTool{SchedulerFile: cfg.SchedulerFile, ChatID: chatID})
+	if chatID == 0 {
+		chatID = owner
+		if actor.userID == 0 {
+			actor.userID = owner
+		}
+	}
+	role := "owner"
+	if actor.restricted {
+		role = "member"
+	}
+	registry.Register(&tool.ScheduleTool{
+		SchedulerFile: cfg.SchedulerFile,
+		ChatID:        chatID,
+		CreatorID:     actor.userID,
+		CreatorRole:   role,
+		Scope:         telegramPrivacyScope(chatID),
+	})
 	if token != "" && chatID != 0 {
 		registry.Register(&tool.SendMediaTool{Sender: newTelegramMediaSender(token, chatID)})
-		// tg_react rides the same binding: the model names an emoji and a
-		// target, and the reactor holds the chat and the token.
 		registry.Register(&tool.TgReactTool{Reactor: newTelegramReactor(token, chatID)})
 	}
 	return registry
