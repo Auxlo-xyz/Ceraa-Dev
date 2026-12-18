@@ -8,6 +8,7 @@ type CommandSpec struct {
 func Commands() []CommandSpec {
 	return []CommandSpec{
 		{"start", "Open Ceraa"},
+		{"setup", "Problem-first setup and workflow templates"},
 		{"help", "Show available commands"},
 		{"keyboard", "Force the reply keyboard to reappear"},
 		{"apilog", "Toggle Telegram API call tracing"},

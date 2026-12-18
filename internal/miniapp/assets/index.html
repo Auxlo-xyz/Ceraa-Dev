@@ -1833,6 +1833,26 @@
     .health-row-name { font-size: 13.5px; font-weight: 600; color: var(--ink); }
     .health-row-sum { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
     .health-row-detail { font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; margin-top: 2px; }
+    /* Setup: problem-first onboarding. One card, three steps, gone
+       once setup is done, skipped, or the install predates it. */
+    .setup-q { font-size: 15px; font-weight: 650; color: var(--ink); margin-bottom: 4px; }
+    .setup-sub { font-size: 12.5px; color: var(--ink-2); margin-bottom: 12px; }
+    .setup-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 14px; }
+    .setup-chip { border: 1px solid var(--rule); background: var(--well); color: var(--ink-2);
+      border-radius: 999px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
+    .setup-chip.on { color: var(--ink); border-color: var(--ink-3); font-weight: 650; }
+    .setup-opt { display: block; width: 100%; text-align: left; border: 1px solid var(--rule);
+      background: var(--well); border-radius: 14px; padding: 12px 14px; margin-bottom: 8px; cursor: pointer; }
+    .setup-opt-name { font-size: 13.5px; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+    .setup-opt-sum { font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
+    .setup-plan-row { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid var(--rule); }
+    .setup-plan-row:first-of-type { border-top: 0; }
+    .setup-act { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+      color: var(--ink-3); min-width: 52px; padding-top: 2px; }
+    .setup-actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+    .setup-skip { margin-left: auto; background: none; border: 0; color: var(--ink-3);
+      font-size: 12.5px; cursor: pointer; padding: 6px 2px; }
+    .setup-err { font-size: 12.5px; color: var(--fault); margin-top: 10px; }
   /* ---- native dark (stops android force-dark from inverting) ---- */
     @media (prefers-color-scheme: dark) {
       :root {
@@ -2725,6 +2745,160 @@
             )}
           </div>
         </section>
+      );
+    }
+
+
+    // Problem-first setup. Renders only when the server says this
+    // install should be prompted: fresh or part-finished. Established,
+    // skipped, and completed installs get no card at all. Three steps:
+    // problem and business type, exact preview, confirm. Preview is a
+    // server call that writes nothing; apply sends confirm:true.
+    function SetupSection() {
+      const [view, setView] = useState(null);
+      const [step, setStep] = useState("problem");
+      const [biz, setBiz] = useState("");
+      const [plan, setPlan] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [err, setErr] = useState("");
+
+      useEffect(() => {
+        let alive = true;
+        Api.call("/api/onboarding").then((body) => {
+          if (!alive) return;
+          const v = body && body.onboarding;
+          if (!v || !v.should_prompt) return;
+          setView(v);
+          if (v.state && v.state.business_type) setBiz(v.state.business_type);
+          if (v.state && v.state.template_id && v.state.step === "preview") {
+            showPreview(v.state.template_id, v.state.business_type || "");
+          }
+        }).catch(() => { /* setup stays hidden when unavailable */ });
+        return () => { alive = false; };
+      }, []);
+
+      async function showPreview(templateId, businessType) {
+        setBusy(true); setErr("");
+        try {
+          const tmpl = (view ? view.templates : []).find((t) => t.id === templateId);
+          await Api.call("/api/onboarding/progress", "POST", {
+            business_type: businessType || biz,
+            problem: tmpl ? tmpl.problem : "",
+            template_id: templateId,
+            step: "preview"
+          });
+          const body = await Api.call("/api/onboarding/preview", "POST", { template_id: templateId });
+          setPlan(body.plan);
+          setStep("preview");
+        } catch (e) {
+          setErr(String(e.message || e));
+        } finally { setBusy(false); }
+      }
+
+      async function apply() {
+        if (!plan) return;
+        setBusy(true); setErr("");
+        try {
+          const body = await Api.call("/api/onboarding/apply", "POST", {
+            template_id: plan.template_id, confirm: true
+          });
+          setPlan(body.plan);
+          setStep("done");
+        } catch (e) {
+          setErr(String(e.message || e));
+        } finally { setBusy(false); }
+      }
+
+      async function skip() {
+        try { await Api.call("/api/onboarding/skip", "POST", {}); } catch (e) { /* hide anyway */ }
+        setView(null);
+      }
+
+      if (!view) return null;
+      const tmpl = plan ? view.templates.find((t) => t.id === plan.template_id) : null;
+
+      return (
+        <React.Fragment>
+          <div className="sec-head">
+            <h2 className="t-sec">Setup</h2>
+            <span className="card-pill">{step === "done" ? "done" : step}</span>
+          </div>
+          <div className="card">
+            {step === "problem" && (
+              <React.Fragment>
+                <div className="setup-q">What is the biggest problem?</div>
+                <div className="setup-sub">
+                  Pick one. You see the exact plan before anything is created.
+                  {!view.signals.provider_configured && " No provider is configured yet; jobs wait and report that instead of running."}
+                </div>
+                <div className="setup-sub" style={{ marginBottom: 0 }}>Business type</div>
+                <div className="setup-chips">
+                  {view.business_types.map((b) => (
+                    <button key={b} type="button" disabled={busy}
+                      className={"setup-chip" + (biz === b ? " on" : "")}
+                      onClick={() => setBiz(b)}>{b}</button>
+                  ))}
+                </div>
+                {view.templates.map((t) => (
+                  <button key={t.id} type="button" className="setup-opt" disabled={busy}
+                    onClick={() => showPreview(t.id, biz)}>
+                    <div className="setup-opt-name">{t.problem}</div>
+                    <div className="setup-opt-sum">{t.summary}</div>
+                  </button>
+                ))}
+                <div className="setup-actions">
+                  <button type="button" className="setup-skip" onClick={skip}>Skip setup</button>
+                </div>
+              </React.Fragment>
+            )}
+            {step === "preview" && plan && (
+              <React.Fragment>
+                <div className="setup-q">{tmpl ? tmpl.name : plan.template_id}</div>
+                <div className="setup-sub">Preview only. Nothing below exists yet unless marked exists or kept. No external sends.</div>
+                {plan.items.map((item, i) => (
+                  <div className="setup-plan-row" key={i}>
+                    <span className="setup-act">{item.action}</span>
+                    <span>
+                      <span className="setup-opt-name">{item.kind}: {item.name}</span>
+                      <div className="setup-opt-sum">{item.detail}</div>
+                    </span>
+                  </div>
+                ))}
+                <div className="setup-sub" style={{ marginTop: 12, marginBottom: 4 }}>You connect these yourself:</div>
+                {plan.data_sources.map((d) => <div className="setup-opt-sum" key={d}>- {d}</div>)}
+                <div className="setup-sub" style={{ marginTop: 12, marginBottom: 4 }}>Approval gates:</div>
+                {plan.approval_gates.map((g) => <div className="setup-opt-sum" key={g}>- {g}</div>)}
+                <div className="setup-actions">
+                  <button type="button" className="btn-solid" disabled={busy} onClick={apply}>
+                    {busy ? "Creating..." : "Create these"}
+                  </button>
+                  <button type="button" className="mini-btn" disabled={busy}
+                    onClick={() => { setStep("problem"); setPlan(null); }}>Back</button>
+                  <button type="button" className="setup-skip" onClick={skip}>Skip setup</button>
+                </div>
+              </React.Fragment>
+            )}
+            {step === "done" && plan && (
+              <React.Fragment>
+                <div className="setup-q">{tmpl ? tmpl.name : plan.template_id} is set up.</div>
+                <div className="setup-sub">
+                  Next: fill the TODO fields in the context pack, then connect a data source.
+                  Jobs draft for you and stop while fields are placeholders. Nothing is sent without your approval.
+                </div>
+                {plan.items.map((item, i) => (
+                  <div className="setup-plan-row" key={i}>
+                    <span className="setup-act">{item.action}</span>
+                    <span className="setup-opt-name">{item.kind}: {item.name}</span>
+                  </div>
+                ))}
+                <div className="setup-actions">
+                  <button type="button" className="btn-solid" onClick={() => setView(null)}>Done</button>
+                </div>
+              </React.Fragment>
+            )}
+            {err && <div className="setup-err">{err}</div>}
+          </div>
+        </React.Fragment>
       );
     }
 
@@ -4975,6 +5149,7 @@ contextLimit: p.context_limit || 0,
               )}
               {/* COLUMN 1: 9. STATUS AND CONTROL + QUICK RUN LEVERS */}
               <section className="col col-left">
+                <SetupSection />
                 <div className="sec-head">
                   <h2 className="t-sec">Live Runs</h2>
                 </div>
