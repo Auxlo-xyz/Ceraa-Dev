@@ -229,6 +229,7 @@ func TestTheWatchdogStillStartsNoTunnelUnasked(t *testing.T) {
 
 // stubWatcher stands in for the slice of the Mini App server the sweep needs.
 type stubWatcher struct {
+	desired      bool
 	addr         string
 	ensureCalls  int
 	ensureOrigin string
@@ -236,6 +237,7 @@ type stubWatcher struct {
 }
 
 func (w *stubWatcher) TunnelAddress() string { return w.addr }
+func (w *stubWatcher) TunnelDesired() bool   { return w.desired }
 
 func (w *stubWatcher) EnsureTunnel() (string, error) {
 	w.ensureCalls++

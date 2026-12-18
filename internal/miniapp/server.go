@@ -298,6 +298,12 @@ type Server struct {
 	// the same profile.
 	tunnelMu sync.Mutex
 	tunnel   *Tunnel
+	// tunnelDesired is the on-demand state: true while the owner is around
+	// (prewarmed or dashboard open), false while sleeping. The watchdog
+	// repairs only a desired tunnel, so an idle shutdown is never undone
+	// by the loop that exists to fix a dead one.
+	tunnelDesired  bool
+	tunnelActivity time.Time
 	// sessions holds the sessions minted from fresh initData, keyed by a
 	// random token. In memory on purpose: a restart revokes all of them.
 	sessionsMu sync.Mutex
@@ -490,6 +496,10 @@ func (s *Server) Handler() http.Handler {
 		if minted {
 			s.mintSession(w, user)
 		}
+		// An authenticated dashboard request is the keep-warm signal. The
+		// shell alone does not count: the watchdog probes it, and a probe
+		// resetting the timer would keep the tunnel up forever.
+		s.NoteTunnelActivity()
 		s.mux.ServeHTTP(w, r.WithContext(withActor(r.Context(), actor)))
 	})
 }
@@ -669,6 +679,7 @@ func (s *Server) Start() error {
 	// process is not missing from a page that opens a second later.
 	s.ensureLog()
 	s.http = &http.Server{Handler: s.Handler()}
+	go s.idleTunnelLoop()
 	go func() {
 		if err := s.http.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			warn("Mini App server stopped: " + err.Error())
@@ -701,6 +712,8 @@ func (s *Server) Address() string {
 func (s *Server) StartTunnel() (string, error) {
 	s.tunnelMu.Lock()
 	defer s.tunnelMu.Unlock()
+	s.tunnelDesired = true
+	s.tunnelActivity = time.Now()
 	if s.tunnel != nil {
 		return s.tunnel.Origin(), nil
 	}
@@ -745,6 +758,12 @@ func (s *Server) StartTunnel() (string, error) {
 // republishes a corpse on every tick.
 func (s *Server) EnsureTunnel() (string, error) {
 	s.tunnelMu.Lock()
+	if !s.tunnelDesired {
+		// Sleeping on purpose. Repairing this would undo the idle
+		// shutdown within one watchdog tick.
+		s.tunnelMu.Unlock()
+		return "", nil
+	}
 	if s.tunnel != nil {
 		if !s.tunnel.Gone() {
 			origin := s.tunnel.Origin()
@@ -837,6 +856,7 @@ func (s *Server) CloseTunnel() string {
 	s.tunnelMu.Lock()
 	tunnel := s.tunnel
 	s.tunnel = nil
+	s.tunnelDesired = false
 	s.tunnelMu.Unlock()
 	if tunnel == nil {
 		return ""
@@ -844,6 +864,76 @@ func (s *Server) CloseTunnel() string {
 	origin := tunnel.Origin()
 	tunnel.Close()
 	return origin
+}
+
+// PrewarmTunnel wakes the tunnel in the background on owner interaction,
+// so by the time Dashboard is tapped it is already warm. Nonblocking and
+// idempotent: a warm tunnel just gets its keep-warm window refreshed.
+func (s *Server) PrewarmTunnel() {
+	if !TunnelEnabled() || s.base.Err() != nil {
+		return
+	}
+	s.tunnelMu.Lock()
+	already := s.tunnel != nil
+	s.tunnelDesired = true
+	s.tunnelActivity = time.Now()
+	s.tunnelMu.Unlock()
+	if already {
+		return
+	}
+	go func() {
+		if _, err := s.EnsureTunnel(); err != nil {
+			logger.Warn("Mini App tunnel prewarm: " + err.Error())
+		}
+	}()
+}
+
+// NoteTunnelActivity refreshes the keep-warm window.
+func (s *Server) NoteTunnelActivity() {
+	s.tunnelMu.Lock()
+	s.tunnelActivity = time.Now()
+	s.tunnelMu.Unlock()
+}
+
+// TunnelDesired reports whether the tunnel should be up right now.
+func (s *Server) TunnelDesired() bool {
+	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
+	return s.tunnelDesired
+}
+
+// IdleShutdownTunnel sleeps the tunnel when the keep-warm window has run
+// out. Identity and route persist, so the next wake returns the same origin.
+func (s *Server) IdleShutdownTunnel(now time.Time) bool {
+	idle := TunnelIdleTimeout()
+	if idle <= 0 {
+		return false
+	}
+	s.tunnelMu.Lock()
+	if s.tunnel == nil || !s.tunnelDesired || now.Sub(s.tunnelActivity) < idle {
+		s.tunnelMu.Unlock()
+		return false
+	}
+	tunnel := s.tunnel
+	s.tunnel = nil
+	s.tunnelDesired = false
+	s.tunnelMu.Unlock()
+	tunnel.Close()
+	logger.Info("Mini App tunnel sleeping after " + idle.String() + " idle")
+	return true
+}
+
+func (s *Server) idleTunnelLoop() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.base.Done():
+			return
+		case now := <-ticker.C:
+			s.IdleShutdownTunnel(now)
+		}
+	}
 }
 
 // handleTunnel reports where this surface is reachable from outside the

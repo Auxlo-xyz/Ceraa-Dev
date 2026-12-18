@@ -66,6 +66,48 @@ const tunnelDrain = 500 * time.Millisecond
 // is: the common case is a single operator who wants the interface, and a
 // silent failure that looks like a broken feature costs more than an
 // unexpected tunnel.
+// TunnelIdleTimeout is the keep-warm window: how long the tunnel stays up
+// after the last owner interaction or dashboard request before it sleeps.
+// CERAA_MINIAPP_TUNNEL_IDLE_MINUTES overrides it; 0 means always on, the
+// escape hatch for an operator who would rather pay the idle connection.
+func TunnelIdleTimeout() time.Duration {
+	raw := strings.TrimSpace(envs.Get("MINIAPP_TUNNEL_IDLE_MINUTES"))
+	if raw == "" {
+		return 20 * time.Minute
+	}
+	minutes, err := strconv.Atoi(raw)
+	if err != nil || minutes < 0 {
+		return 20 * time.Minute
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+// SleepTunnelAtBoot disconnects a service a previous process left connected,
+// without provisioning a client or creating state. On-demand means down until
+// the owner shows up, including across a restart that inherited a live route.
+func SleepTunnelAtBoot() {
+	if recordedTunnelOrigin() == "" {
+		return
+	}
+	command := strings.TrimSpace(envs.Get("OPENTUNNEL"))
+	if command == "" {
+		command, _ = provision.LookupOpentunnel()
+	}
+	if command == "" {
+		return
+	}
+	env, err := tunnelEnv(false)
+	if err != nil {
+		return
+	}
+	if tunnelServiceState(command, env) == "stopped" {
+		return
+	}
+	if err := runTunnelCommand(command, env, "down"); err != nil {
+		warn("Mini App tunnel sleep at boot failed: " + err.Error())
+	}
+}
+
 func TunnelEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(envs.Get("MINIAPP_TUNNEL"))) {
 	case "0", "false", "no", "off", "none", "disabled":
