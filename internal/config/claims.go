@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ceraa/internal/atomicfile"
+	"ceraa/internal/sessiontombstone"
 )
 
 // The claim store: durable personal facts as typed records, matched per
@@ -64,12 +67,16 @@ const (
 // Empty is legacy and reads as owner-private. Source names the write
 // path: "remember", "compaction", "extractor", or "goal-close".
 type Claim struct {
-	ID         string      `json:"id"`
-	Type       ClaimType   `json:"type"`
-	Text       string      `json:"text"`
-	Scope      string      `json:"scope,omitempty"`
-	Privacy    string      `json:"privacy,omitempty"`
-	SessionID  string      `json:"session_id,omitempty"`
+	ID        string    `json:"id"`
+	Type      ClaimType `json:"type"`
+	Text      string    `json:"text"`
+	Scope     string    `json:"scope,omitempty"`
+	Privacy   string    `json:"privacy,omitempty"`
+	SessionID string    `json:"session_id,omitempty"`
+	// SessionIDs is every session that contributed this claim. SessionID
+	// stays as the first contributor for older readers; cascade delete
+	// removes a claim only when no contributor remains.
+	SessionIDs []string    `json:"session_ids,omitempty"`
 	Source     string      `json:"source,omitempty"`
 	Confidence string      `json:"confidence,omitempty"` // high, medium; low never reaches the store
 	Triggers   []string    `json:"triggers,omitempty"`
@@ -113,6 +120,32 @@ func claimID(c Claim) string {
 
 func normalizeClaimText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+}
+
+// ClaimSessions returns every session that contributed the claim.
+func ClaimSessions(c Claim) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, id := range append([]string{c.SessionID}, c.SessionIDs...) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+func withClaimSessions(c Claim, sessions []string) Claim {
+	c.SessionIDs = sessions
+	if len(sessions) > 0 {
+		c.SessionID = sessions[0]
+	} else {
+		c.SessionID = ""
+		c.SessionIDs = nil
+	}
+	return c
 }
 
 // LoadClaims folds the log at path into current state, newest version of
@@ -218,6 +251,10 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 	c.Status = ClaimActive
 	c.ID = claimID(c)
 
+	if sessiontombstone.Is(sessiontombstone.Path(filepath.Dir(path)), c.SessionID) {
+		return Claim{}, false, fmt.Errorf("session %s was deleted; its claims are not recorded", c.SessionID)
+	}
+	c = withClaimSessions(c, ClaimSessions(c))
 	claimsMu.Lock()
 	defer claimsMu.Unlock()
 	existing, err := loadClaimsLocked(path)
@@ -228,6 +265,29 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 	for _, e := range existing {
 		byID[e.ID] = e
 		if e.ID == c.ID && e.Status == ClaimActive {
+			// A duplicate from another session adds provenance, so
+			// deleting the first session cannot erase a fact the
+			// second also contributed.
+			sessions := ClaimSessions(e)
+			known := map[string]bool{}
+			for _, id := range sessions {
+				known[id] = true
+			}
+			added := false
+			for _, id := range ClaimSessions(c) {
+				if !known[id] {
+					sessions = append(sessions, id)
+					added = true
+				}
+			}
+			if !added {
+				return e, false, nil
+			}
+			e = withClaimSessions(e, sessions)
+			e.UpdatedAt = now
+			if err := appendClaimsLocked(path, []Claim{e}); err != nil {
+				return Claim{}, false, err
+			}
 			return e, false, nil
 		}
 	}
@@ -425,3 +485,132 @@ func GetClaim(path, id string) (Claim, bool, error) {
 
 // ClaimUsageKey names a claim in the shared usage ledger.
 func ClaimUsageKey(c Claim) string { return "claim:" + c.ID }
+
+// ScrubClaimsForSessions physically removes claim text contributed only
+// by the deleted sessions from the append-only log. Marking a claim
+// forgotten would leave its text readable in the log forever, so the
+// log is rewritten without those lines. A claim another session also
+// contributed keeps its text and loses only the deleted provenance.
+// Claims with no session provenance predate provenance tracking and
+// cannot be attributed, so they stay.
+func ScrubClaimsForSessions(path string, sessionIDs []string) (int, error) {
+	deleted := map[string]bool{}
+	for _, id := range sessionIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			deleted[id] = true
+		}
+	}
+	if len(deleted) == 0 {
+		return 0, nil
+	}
+	claimsMu.Lock()
+	defer claimsMu.Unlock()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	// First pass: provenance is the union across every line for a
+	// claim id, because a duplicate write appends a new line carrying
+	// the added contributor while older lines name only the first.
+	union := map[string]map[string]bool{}
+	var lines []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		lines = append(lines, line)
+		var c Claim
+		if json.Unmarshal([]byte(line), &c) != nil || c.ID == "" {
+			continue
+		}
+		if union[c.ID] == nil {
+			union[c.ID] = map[string]bool{}
+		}
+		for _, id := range ClaimSessions(c) {
+			union[c.ID][id] = true
+		}
+	}
+	droppedIDs := map[string]bool{}
+	keptSessions := map[string][]string{}
+	for id, sessions := range union {
+		if len(sessions) == 0 {
+			continue
+		}
+		var kept []string
+		for session := range sessions {
+			if !deleted[session] {
+				kept = append(kept, session)
+			}
+		}
+		sort.Strings(kept)
+		keptSessions[id] = kept
+		if len(kept) == 0 {
+			droppedIDs[id] = true
+		}
+	}
+	if len(droppedIDs) == 0 {
+		// Still strip deleted provenance from shared claims below.
+		shared := false
+		for _, line := range lines {
+			var c Claim
+			if json.Unmarshal([]byte(line), &c) == nil {
+				for _, id := range ClaimSessions(c) {
+					if deleted[id] {
+						shared = true
+					}
+				}
+			}
+		}
+		if !shared {
+			return 0, nil
+		}
+	}
+	var out []string
+	removed := 0
+	for _, line := range lines {
+		var c Claim
+		if json.Unmarshal([]byte(line), &c) != nil || c.ID == "" {
+			out = append(out, line)
+			continue
+		}
+		if droppedIDs[c.ID] {
+			removed++
+			continue
+		}
+		kept := keptSessions[c.ID]
+		changed := false
+		for _, id := range ClaimSessions(c) {
+			if deleted[id] {
+				changed = true
+			}
+		}
+		if len(kept) != len(ClaimSessions(c)) {
+			changed = true
+		}
+		if c.Supersedes != "" && droppedIDs[c.Supersedes] {
+			c.Supersedes = ""
+			changed = true
+		}
+		if !changed {
+			out = append(out, line)
+			continue
+		}
+		c = withClaimSessions(c, kept)
+		encoded, err := json.Marshal(c)
+		if err != nil {
+			return 0, err
+		}
+		out = append(out, string(encoded))
+	}
+	body := ""
+	if len(out) > 0 {
+		body = strings.Join(out, "\n") + "\n"
+	}
+	if err := atomicfile.Write(path, []byte(body), 0o600); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}

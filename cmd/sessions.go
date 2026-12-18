@@ -15,6 +15,7 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
 	"ceraa/internal/paths"
+	"ceraa/internal/sessiondelete"
 
 	"github.com/spf13/cobra"
 )
@@ -246,6 +247,66 @@ var sessionsExportCmd = &cobra.Command{
 	},
 }
 
+var sessionsDeleteMutation mutationFlags
+var sessionsDeleteOutput outputFlags
+
+var sessionsDeleteCmd = &cobra.Command{
+	Use:   "delete <session-id>",
+	Short: "Delete a session and everything derived from it",
+	Long: "Delete a session and everything derived from it: compaction memory, " +
+		"claims and notes learned from it, its goal, child sessions and subagents, " +
+		"scheduled jobs, snapshots it captured, spooled tool output, and shell state. " +
+		"Facts another session also contributed are kept. This cannot be undone.",
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runSessionDelete(cmd, args[0])
+	},
+}
+
+func runSessionDelete(cmd *cobra.Command, id string) error {
+	if filepath.Base(id) != id || id == "." || id == ".." {
+		return fmt.Errorf("invalid session id %q", id)
+	}
+	cfg, store, err := openSessionsStore()
+	if err != nil {
+		return err
+	}
+	planned, err := sessiondelete.Plan(store, id)
+	if err != nil {
+		return err
+	}
+	if !store.Exists(id) {
+		return fmt.Errorf("session %q not found", id)
+	}
+	if sessionsDeleteMutation.dryRun {
+		return emitResult(cmd, &sessionsDeleteOutput,
+			fmt.Sprintf("would delete %d session(s): %s", len(planned), strings.Join(planned, ", ")),
+			map[string]any{"dry_run": true, "sessions": planned})
+	}
+	if err := sessionsDeleteMutation.confirm(cmd, fmt.Sprintf("delete session %s and everything derived from it (%d session(s) total)", id, len(planned))); err != nil {
+		return err
+	}
+	// A running daemon owns bridge state and caches, so it performs the
+	// cascade; direct deletion is the no-daemon path. Either way the
+	// same sessiondelete code runs.
+	deleted, handled, err := sessionstore.CascadeDeleteRemote(id)
+	if err != nil {
+		return err
+	}
+	if !handled {
+		deleted, err = sessiondelete.Delete(sessiondelete.Options{
+			Store:         store,
+			SchedulerFile: cfg.SchedulerFile,
+		}, id)
+		if err != nil {
+			return err
+		}
+	}
+	return emitResult(cmd, &sessionsDeleteOutput,
+		fmt.Sprintf("deleted %d session(s): %s", len(deleted), strings.Join(deleted, ", ")),
+		map[string]any{"deleted": deleted})
+}
+
 var sessionsImportMutation mutationFlags
 var sessionsImportOutput outputFlags
 
@@ -269,12 +330,14 @@ var sessionsImportCmd = &cobra.Command{
 
 func init() {
 	addOutputFlags(sessionsCmd, &sessionsOutput)
-	sessionsCmd.AddCommand(sessionsExportCmd, sessionsImportCmd)
+	sessionsCmd.AddCommand(sessionsExportCmd, sessionsImportCmd, sessionsDeleteCmd)
 	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <session-id>.session.tar.gz, - for stdout)")
 	sessionsExportCmd.Flags().Bool("no-files", false, "leave the associated file contents out of the bundle")
 	sessionsExportCmd.Flags().Bool("current", false, "export the session named by CERAA_SESSION_ID")
 	sessionsImportCmd.Flags().Bool("force", false, "overwrite sessions, sidecars and files that already exist")
 	sessionsImportMutation.add(sessionsImportCmd)
+	sessionsDeleteMutation.add(sessionsDeleteCmd)
+	addOutputFlags(sessionsDeleteCmd, &sessionsDeleteOutput)
 	addOutputFlags(sessionsExportCmd, &sessionsExportOutput)
 	addOutputFlags(sessionsImportCmd, &sessionsImportOutput)
 }
@@ -446,6 +509,9 @@ func runSessionImport(out io.Writer, bundlePath string, force bool, o outputFlag
 	if err != nil {
 		return err
 	}
+	sessiondelete.ClearTombstones(sessiondelete.Options{
+		Store: store, SchedulerFile: cfg.SchedulerFile,
+	}, result.Sessions)
 	if o.json {
 		return writeJSON(out, struct {
 			Sessions      []string `json:"sessions"`

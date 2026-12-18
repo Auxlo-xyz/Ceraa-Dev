@@ -673,7 +673,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 								return err
 							}
 						}
-						captureForRollback(pf.path)
+						captureForRollback(pf.path, specSessionID(op))
 						return os.WriteFile(pf.path, []byte(pf.updated), 0o644)
 					})
 					if writeErr != nil {
@@ -757,7 +757,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 						return err
 					}
 				}
-				captureForRollback(p)
+				captureForRollback(p, specSessionID(op))
 				return os.WriteFile(p, []byte(updated), 0o644)
 			})
 			if err != nil {
@@ -799,7 +799,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				if existing, readErr := os.ReadFile(p); readErr == nil {
 					previous = string(existing)
 				}
-				captureForRollback(p)
+				captureForRollback(p, specSessionID(op))
 				if mode == "append" {
 					f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 					if err != nil {
@@ -842,7 +842,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				if err := checkFileStamp(p); err != nil {
 					return err
 				}
-				captureForRollback(p)
+				captureForRollback(p, specSessionID(op))
 				return os.Remove(p)
 			})
 			if err != nil {
@@ -903,7 +903,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 					// whichever happens to be first.
 					updated = content[:offset] + newText + content[offset+len(oldText):]
 				}
-				captureForRollback(p)
+				captureForRollback(p, specSessionID(op))
 				if err := os.WriteFile(p, []byte(updated), 0o644); err != nil {
 					return err
 				}
@@ -1375,4 +1375,11 @@ func specBatchFiles(raw any) []batchFileEdits {
 		out = append(out, batchFileEdits{path: p, edits: specEdits(entry["edits"])})
 	}
 	return out
+}
+
+// specSessionID reads the harness-stamped session id off a tool spec,
+// the provenance snapshot captures carry for cascade delete.
+func specSessionID(op Operation) string {
+	id, _ := op.Spec.Args["session_id"].(string)
+	return id
 }

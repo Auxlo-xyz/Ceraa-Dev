@@ -13,6 +13,8 @@ func TestAuthorizeSockDescendant(t *testing.T) {
 	denied := []sockRequest{
 		{Op: "list"},
 		{Op: "delete", ID: "owner-session"},
+		{Op: "cascade-delete", ID: "group-session", Cap: member},
+		{Op: "cascade-delete", ID: "owner-session", Cap: owner},
 		{Op: "load", ID: "owner-session"},
 		{Op: "load", ID: "owner-session", Cap: member},
 		{Op: "secret-snapshot"},

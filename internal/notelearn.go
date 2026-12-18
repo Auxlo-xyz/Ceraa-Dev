@@ -90,6 +90,7 @@ func NoteLearner(cfg NoteLearnConfig) func(context.Context, string, []sessionsto
 		if !useLLM {
 			update := extractDeterministicMemoryNotes(memory, workDir)
 			update.Privacy = privacy
+			update.SessionID = sessionID
 			if err := config.UpsertNote(notesDir, slug, update); err != nil {
 				logger.Warn(fmt.Sprintf("compaction note upsert failed (%s): %v", slug, err))
 			}
@@ -110,6 +111,7 @@ func NoteLearner(cfg NoteLearnConfig) func(context.Context, string, []sessionsto
 				claims = nil
 			}
 			update.Privacy = privacy
+			update.SessionID = sessionID
 			writeLearnedClaims(sessionID, claims, privacy)
 			if err := config.UpsertNote(notesDir, slug, update); err != nil {
 				logger.Warn(fmt.Sprintf("async compaction note upsert failed (%s): %v", slug, err))

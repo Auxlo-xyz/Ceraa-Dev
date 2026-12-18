@@ -584,3 +584,12 @@ func noteTopic(doc NoteDoc, primaryWeights, secondaryWeights map[string]float64)
 	}
 	return clean(firstNonHeading(doc.Body))
 }
+
+// invalidateNoteCache drops the cached corpus for dir so a cascade
+// delete is visible to the next match even when the rewrite kept the
+// same size and mtime granularity.
+func invalidateNoteCache(dir string) {
+	noteCacheMu.Lock()
+	delete(noteCache, dir)
+	noteCacheMu.Unlock()
+}

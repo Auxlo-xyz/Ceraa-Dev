@@ -209,3 +209,35 @@ func TestUploadContextNamesThePathAndTheReferent(t *testing.T) {
 		t.Error("a prompt with no uploads must pass through unchanged")
 	}
 }
+
+func TestBridgeStateForgetSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge-state.json")
+	state := loadBridgeStateFromFile(path)
+	if err := state.setSession(42, "session-a"); err != nil {
+		t.Fatal(err)
+	}
+	state.mu.Lock()
+	state.SessionProjects["session-a"] = "/tmp/proj"
+	state.Groups["-100"] = &groupConfig{Sessions: map[string]string{"0": "session-a", "7": "session-b"}}
+	state.mu.Unlock()
+	if err := state.forgetSessions([]string{"session-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.sessionID(42); got == "session-a" || got == "" || got == "42" {
+		t.Fatalf("private binding after forget = %q, want a fresh id", got)
+	}
+	if _, ok := state.SessionProjects["session-a"]; ok {
+		t.Fatal("session project pin retained")
+	}
+	group := state.Groups["-100"]
+	if _, ok := group.Sessions["0"]; ok {
+		t.Fatal("group binding retained")
+	}
+	if group.Sessions["7"] != "session-b" {
+		t.Fatal("other topic binding lost")
+	}
+	loaded := loadBridgeStateFromFile(path)
+	if loaded.sessionID(42) == "session-a" {
+		t.Fatal("forgotten binding persisted")
+	}
+}

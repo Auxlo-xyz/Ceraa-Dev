@@ -671,7 +671,7 @@ func handleCallback(token string, q *callbackQuery) {
 			{{"text": "Delete " + sess.DisplayTitle(), "callback_data": "session_delete_confirm:" + id}},
 			{{"text": "Cancel", "callback_data": "session_delete_cancel"}},
 		}}
-		editCallback(token, chatID, q.Message.MessageID, "Delete this session? This cannot be undone.", markup)
+		editCallback(token, chatID, q.Message.MessageID, "Delete this session and everything learned from it (memory, notes, goals, subagents, jobs)? This cannot be undone.", markup)
 		return
 	}
 	if data == "session_delete_cancel" {

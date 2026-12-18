@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // bridgeState is the bot's own runtime state: who is allowed to talk to it, which
@@ -351,6 +352,47 @@ func (s *bridgeState) setSession(chatID int64, sessionID string) error {
 		s.SessionProjects[sessionID] = root
 	}
 	s.mu.Unlock()
+	return s.save()
+}
+
+// forgetSessions drops every binding to a deleted session: private
+// chats get a fresh session id so the deleted id is never reused, group
+// topics lose their binding so the next message creates a fresh group
+// session, and per-session project pins go with the session.
+func (s *bridgeState) forgetSessions(ids []string) error {
+	deleted := map[string]bool{}
+	for _, id := range ids {
+		deleted[id] = true
+	}
+	s.mu.Lock()
+	changed := false
+	for chat, id := range s.ActiveSessions {
+		if deleted[id] {
+			s.ActiveSessions[chat] = fmt.Sprintf("tg-%d", time.Now().UnixNano())
+			changed = true
+		}
+	}
+	for id := range s.SessionProjects {
+		if deleted[id] {
+			delete(s.SessionProjects, id)
+			changed = true
+		}
+	}
+	for _, group := range s.Groups {
+		if group == nil {
+			continue
+		}
+		for topic, id := range group.Sessions {
+			if deleted[id] {
+				delete(group.Sessions, topic)
+				changed = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	if !changed {
+		return nil
+	}
 	return s.save()
 }
 

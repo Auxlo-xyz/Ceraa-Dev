@@ -17,6 +17,7 @@ import (
 	"ceraa/harness/flock"
 	"ceraa/internal/atomicfile"
 	"ceraa/internal/logger"
+	"ceraa/internal/sessiontombstone"
 )
 
 const schemaVersion = 1
@@ -113,6 +114,9 @@ func NewStore(path string) (*Store, error) {
 }
 
 func (s *Store) Add(job Job) error {
+	if sessiontombstone.Is(sessiontombstone.Path(filepath.Dir(s.path)), job.SessionID) {
+		return fmt.Errorf("session %s was deleted; its jobs are not recorded", job.SessionID)
+	}
 	if job.ID == "" {
 		return fmt.Errorf("%w: job id is empty", ErrInvalidSchedule)
 	}
@@ -807,4 +811,41 @@ func cronMatches(fields cronFields, candidate time.Time) bool {
 
 func atomicWrite(path string, data []byte) error {
 	return atomicfile.Write(path, data, 0o644)
+}
+
+// RemoveBySessionIDs removes every job bound to one of the sessions,
+// the cascade-delete leg for scheduled work. It reports how many went.
+func (s *Store) RemoveBySessionIDs(sessionIDs []string) (int, error) {
+	deleted := map[string]bool{}
+	for _, id := range sessionIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			deleted[id] = true
+		}
+	}
+	if len(deleted) == 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	err := s.withLock(func() error {
+		doc, err := s.loadUnlocked()
+		if err != nil {
+			return err
+		}
+		jobs := make([]Job, 0, len(doc.Jobs))
+		for _, job := range doc.Jobs {
+			if deleted[job.SessionID] {
+				removed++
+				continue
+			}
+			jobs = append(jobs, job)
+		}
+		if removed == 0 {
+			return nil
+		}
+		doc.Jobs = jobs
+		return s.saveUnlocked(doc)
+	})
+	return removed, err
 }

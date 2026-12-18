@@ -644,17 +644,39 @@ func (s *Store) Dir() string {
 }
 
 func (s *Store) AcquireRun(id string) (func(), error) {
-	hash := sha256.Sum256([]byte(id))
-	stateDir := filepath.Join(s.dir, ".state")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+	path, err := s.runLockPath(id)
+	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(stateDir, ".run-"+hex.EncodeToString(hash[:])+".lock")
 	lock, err := flock.Acquire(path)
 	if err != nil {
 		return nil, err
 	}
 	return func() { _ = lock.Release() }, nil
+}
+
+// TryAcquireRun is AcquireRun without blocking: cascade delete uses it
+// to refuse deleting a session whose run is in flight, since that run
+// would recreate the record on its next save.
+func (s *Store) TryAcquireRun(id string) (func(), error) {
+	path, err := s.runLockPath(id)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := flock.TryAcquire(path)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = lock.Release() }, nil
+}
+
+func (s *Store) runLockPath(id string) (string, error) {
+	hash := sha256.Sum256([]byte(id))
+	stateDir := filepath.Join(s.dir, ".state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return "", err
+	}
+	return filepath.Join(stateDir, ".run-"+hex.EncodeToString(hash[:])+".lock"), nil
 }
 
 // Exists reports whether a session has ever been written.

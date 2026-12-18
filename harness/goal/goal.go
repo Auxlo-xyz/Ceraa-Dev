@@ -12,6 +12,7 @@ import (
 
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/sessiontombstone"
 )
 
 type Status string
@@ -249,6 +250,12 @@ func (s *Store) putRawLocked(sessionID string, data []byte) error {
 // caller that encodes its own copy after Save reports a zeroed created_at,
 // which is what create_goal answered with while the file on disk was right.
 func (s *Store) Save(sessionID string, value Goal) (Goal, error) {
+	if strings.HasPrefix(sessionID, "session:") {
+		id := strings.TrimPrefix(sessionID, "session:")
+		if sessiontombstone.Is(sessiontombstone.Path(filepath.Join(s.dir, ".state")), id) {
+			return Goal{}, fmt.Errorf("session %s was deleted; its goal is not recorded", id)
+		}
+	}
 	saved, err := s.save(sessionID, value)
 	if err != nil {
 		return Goal{}, err
@@ -286,12 +293,17 @@ func (s *Store) save(sessionID string, value Goal) (Goal, error) {
 func (s *Store) Clear(sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = sessiondb.DocDelete(s.docName(sessionID))
+	docErr := sessiondb.DocDelete(s.docName(sessionID))
 	err := os.Remove(s.path(sessionID))
-	if os.IsNotExist(err) {
-		return nil
+	if err != nil && !os.IsNotExist(err) {
+		return err
 	}
-	return err
+	if docErr != nil {
+		return docErr
+	}
+	// The pre-faze import source, parked beside the goal file.
+	_ = os.Remove(s.path(sessionID) + ".pre-faze")
+	return nil
 }
 
 // statusRank orders a plan the way a run should work it: what is in flight

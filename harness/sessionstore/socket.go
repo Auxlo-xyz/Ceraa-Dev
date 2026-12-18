@@ -46,6 +46,37 @@ func socketPath() (string, error) {
 	return paths.SocketPath(), nil
 }
 
+// CascadeDeleteFunc performs a full cascade delete in the daemon
+// process, where bridge state and in-memory caches live. The telegram
+// package registers it; the socket serves it to the operator CLI so a
+// CLI delete while the daemon runs behaves exactly like a mini app
+// delete. Descendants never reach it: authorizeSock does not list it.
+type CascadeDeleteFunc func(id string) ([]string, error)
+
+var cascadeDelete CascadeDeleteFunc
+
+// RegisterCascadeDelete installs the daemon-side cascade handler.
+func RegisterCascadeDelete(fn CascadeDeleteFunc) { cascadeDelete = fn }
+
+// CascadeDeleteRemote asks a running daemon to cascade-delete id over
+// the session socket. handled is false when no daemon answers, so the
+// caller falls back to deleting directly.
+func CascadeDeleteRemote(id string) (deleted []string, handled bool, err error) {
+	sock, serr := socketPath()
+	if serr != nil {
+		return nil, false, nil
+	}
+	st, ok := dialSessionSocket(sock)
+	if !ok {
+		return nil, false, nil
+	}
+	resp, _, cerr := st.call(&sockRequest{Op: "cascade-delete", ID: id}, nil)
+	if cerr != nil {
+		return nil, true, cerr
+	}
+	return resp.IDs, true, nil
+}
+
 // sockRequest is one operation over the session socket. On save the record
 // bytes ride after the header; load returns them the same way. The Data the
 // callers hold goes through call's payload argument, never through this
@@ -205,6 +236,15 @@ func answerSock(req *sockRequest, data []byte, st storage, descendant bool) (soc
 			return sockResponse{Error: err.Error()}, nil
 		}
 		return sockResponse{OK: true}, nil
+	case "cascade-delete":
+		if cascadeDelete == nil {
+			return sockResponse{Error: "cascade delete is not available in this daemon; restart it and retry"}, nil
+		}
+		deleted, err := cascadeDelete(req.ID)
+		if err != nil {
+			return sockResponse{Error: err.Error()}, nil
+		}
+		return sockResponse{OK: true, IDs: deleted}, nil
 	case "exists":
 		return sockResponse{OK: true, Found: st.Exists(req.ID)}, nil
 	case "modified":

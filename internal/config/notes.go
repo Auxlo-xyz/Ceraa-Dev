@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"ceraa/internal/atomicfile"
 	"ceraa/internal/paths"
+	"ceraa/internal/sessiontombstone"
 	"gopkg.in/yaml.v3"
 )
 
@@ -92,7 +94,11 @@ type NoteUpdate struct {
 	// Privacy is the privacy scope the update belongs to. Empty is
 	// owner. An update whose privacy differs from the note already at
 	// the slug lands in a partitioned file, never merged into it.
-	Privacy   string
+	Privacy string
+	// SessionID is the session this update was learned from. It is
+	// recorded per bullet in the provenance sidecar so cascade delete
+	// can remove exactly this session's contribution.
+	SessionID string
 	Decisions []string
 	Facts     []string
 }
@@ -133,6 +139,9 @@ func NotePrivacy(path string) string {
 func UpsertNote(dir, slug string, update NoteUpdate) error {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
+		return nil
+	}
+	if update.SessionID != "" && (sessiontombstone.Is(sessiontombstone.Path(dir), update.SessionID) || sessiontombstone.Is(sessiontombstone.Path(filepath.Dir(dir)), update.SessionID)) {
 		return nil
 	}
 	decisions := cleanNoteItems(update.Decisions)
@@ -193,7 +202,10 @@ func UpsertNote(dir, slug string, update NoteUpdate) error {
 		newFacts = append(newFacts, "- "+item)
 	}
 	if existed && len(newDecisions) == 0 && len(newFacts) == 0 {
-		return nil
+		// The bullet already exists; this session still contributed
+		// it, and provenance must say so or deleting the first
+		// contributor would erase a shared fact.
+		return recordNoteProvenance(dir, filepath.Base(path), update.SessionID, decisions, facts)
 	}
 	if !existed && len(newDecisions) == 0 && len(newFacts) == 0 {
 		return nil
@@ -233,7 +245,10 @@ func UpsertNote(dir, slug string, update NoteUpdate) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(path, rendered, 0o644)
+	if err := atomicfile.Write(path, rendered, 0o644); err != nil {
+		return err
+	}
+	return recordNoteProvenance(dir, filepath.Base(path), update.SessionID, decisions, facts)
 }
 
 func splitNoteFrontmatter(content string) (noteFrontmatter, string, bool) {
@@ -420,5 +435,216 @@ func appendNoteSectionBullets(body, heading string, bullets []string, capBullets
 	out = append(out, before...)
 	out = append(out, sectionLines...)
 	out = append(out, after...)
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// noteProvenanceFile is the sidecar recording which sessions contributed
+// each note bullet. Bullets merge into shared Markdown, so provenance
+// cannot live in the note itself without polluting what the model
+// reads. Keys are "<file>\x00<normalized bullet>", plus "<file>\x00@file"
+// for the file-level contributors behind the frontmatter.
+const noteProvenanceFile = ".provenance.json"
+
+func loadNoteProvenance(dir string) map[string][]string {
+	out := map[string][]string{}
+	raw, err := os.ReadFile(filepath.Join(dir, noteProvenanceFile))
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		out = map[string][]string{}
+	}
+	return out
+}
+
+func saveNoteProvenance(dir string, prov map[string][]string) error {
+	path := filepath.Join(dir, noteProvenanceFile)
+	if len(prov) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.Marshal(prov)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(path, raw, 0o600)
+}
+
+func recordNoteProvenance(dir, file, sessionID string, decisions, facts []string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	prov := loadNoteProvenance(dir)
+	add := func(key string) {
+		for _, id := range prov[key] {
+			if id == sessionID {
+				return
+			}
+		}
+		prov[key] = append(prov[key], sessionID)
+	}
+	add(file + "\x00@file")
+	for _, item := range append(append([]string{}, decisions...), facts...) {
+		if k := normalizeNoteKey(item); k != "" {
+			add(file + "\x00" + k)
+		}
+	}
+	return saveNoteProvenance(dir, prov)
+}
+
+// DeleteNotesForSessions removes note bullets contributed only by the
+// deleted sessions. A bullet another session also contributed stays,
+// losing only the deleted provenance. Frontmatter learned solely from
+// a deleted session is scrubbed. Bullets with no provenance predate
+// tracking and cannot be attributed, so they stay.
+func DeleteNotesForSessions(dir string, sessionIDs []string) (int, error) {
+	deleted := map[string]bool{}
+	for _, id := range sessionIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			deleted[id] = true
+		}
+	}
+	if len(deleted) == 0 || strings.TrimSpace(dir) == "" {
+		return 0, nil
+	}
+	notesWriteMu.Lock()
+	defer notesWriteMu.Unlock()
+	prov := loadNoteProvenance(dir)
+	if len(prov) == 0 {
+		return 0, nil
+	}
+	removeBullets := map[string]map[string]bool{}
+	scrubFrontmatter := map[string]bool{}
+	changed := false
+	for key, sessions := range prov {
+		file, bullet, ok := strings.Cut(key, "\x00")
+		if !ok {
+			continue
+		}
+		var kept []string
+		for _, id := range sessions {
+			if !deleted[id] {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == len(sessions) {
+			continue
+		}
+		changed = true
+		if len(kept) > 0 {
+			prov[key] = kept
+			continue
+		}
+		delete(prov, key)
+		if bullet == "@file" {
+			scrubFrontmatter[file] = true
+			continue
+		}
+		if removeBullets[file] == nil {
+			removeBullets[file] = map[string]bool{}
+		}
+		removeBullets[file][bullet] = true
+	}
+	if !changed {
+		return 0, nil
+	}
+	removed := 0
+	files := map[string]bool{}
+	for file := range removeBullets {
+		files[file] = true
+	}
+	for file := range scrubFrontmatter {
+		files[file] = true
+	}
+	for file := range files {
+		if filepath.Base(file) != file {
+			continue
+		}
+		path := filepath.Join(dir, file)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return removed, err
+		}
+		fm, body, ok := splitNoteFrontmatter(string(raw))
+		if !ok {
+			body = string(raw)
+		}
+		var keptLines []string
+		for _, line := range strings.Split(body, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if (strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ")) && removeBullets[file][normalizeNoteKey(trimmed)] {
+				removed++
+				continue
+			}
+			keptLines = append(keptLines, line)
+		}
+		body = strings.TrimSpace(strings.Join(keptLines, "\n"))
+		body = dropEmptyNoteSections(body)
+		meaningful := false
+		for _, line := range strings.Split(body, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+				meaningful = true
+			}
+		}
+		if !meaningful {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return removed, err
+			}
+			continue
+		}
+		if scrubFrontmatter[file] {
+			fm.About = ""
+			fm.WorkDir = ""
+			fm.Tags = nil
+		}
+		rendered, err := renderNoteFile(fm, body)
+		if err != nil {
+			return removed, err
+		}
+		if err := atomicfile.Write(path, rendered, 0o644); err != nil {
+			return removed, err
+		}
+	}
+	if err := saveNoteProvenance(dir, prov); err != nil {
+		return removed, err
+	}
+	invalidateNoteCache(dir)
+	return removed, nil
+}
+
+// dropEmptyNoteSections removes the auto section headings when no
+// bullet remains under them, so a scrubbed note does not keep orphan
+// headings.
+func dropEmptyNoteSections(body string) string {
+	lines := strings.Split(body, "\n")
+	var out []string
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == noteHeadingDecisions || trimmed == noteHeadingFacts {
+			hasBullet := false
+			for _, next := range lines[i+1:] {
+				t := strings.TrimSpace(next)
+				if strings.HasPrefix(t, "## ") {
+					break
+				}
+				if strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ") {
+					hasBullet = true
+					break
+				}
+			}
+			if !hasBullet {
+				continue
+			}
+		}
+		out = append(out, line)
+	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }

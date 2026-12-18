@@ -148,6 +148,22 @@ func saveShellState(key string, st *shellState) {
 	}
 }
 
+// ForgetShellState drops one session's shell state, in memory and on
+// disk, for cascade delete. Exported variables can carry anything the
+// session touched, so they go with it.
+func ForgetShellState(key string) {
+	if key == "" {
+		return
+	}
+	shellStateStore.Lock()
+	delete(shellStateStore.m, key)
+	shellStateStore.Unlock()
+	if path, ok := shellStatePath(key); ok {
+		_ = os.Remove(path)
+		_ = os.Remove(path + ".tmp")
+	}
+}
+
 // maxDeltaLines caps how much one session's exported-state delta may grow. A
 // command that exports hundreds of variables is not carrying state, it is
 // dumping output; past the cap the newer changes stop accumulating rather than
