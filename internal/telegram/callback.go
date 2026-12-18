@@ -197,6 +197,33 @@ func handleCallback(token string, q *callbackQuery) {
 	fmt.Printf("callback handle id=%s data=%q message=%d\n", q.ID, q.Data, q.Message.MessageID)
 	chatID := q.Message.Chat.ID
 	data := q.Data
+	if chatID < 0 {
+		// Defense in depth behind handleGroupCallback: the private
+		// handler must never render owner furniture into a group, even
+		// if a future dispatch path forgets to route group taps away.
+		// Only the group-safe allowlist runs here, and only for the
+		// owner; a member tap is silence.
+		if q.From.ID != ownerID() {
+			return
+		}
+		if !groupCallbackSafe(data) {
+			redirectPrivateFlow(token, ownerID())
+			return
+		}
+		if data == "close" || data == "close_menu" {
+			// Closing in a group only strips the keyboard. The private
+			// close path re-renders the menu root, which would put the
+			// hub back in front of members.
+			menuTriggerByMessage.Delete(menuTriggerKey(chatID, q.Message.MessageID))
+			menuRootByMessage.Delete(menuTriggerKey(chatID, q.Message.MessageID))
+			menuTriggerPending.Delete(chatID)
+			removeCallbackMarkup(token, chatID, q.Message.MessageID, "Closed")
+			return
+		}
+		if data == "noop" || data == "group:enable" {
+			return
+		}
+	}
 	if triggerMessageID := menuTriggerForMessage(chatID, q.Message.MessageID); triggerMessageID > 0 {
 		setMenuTriggerPending(chatID, triggerMessageID)
 	} else {

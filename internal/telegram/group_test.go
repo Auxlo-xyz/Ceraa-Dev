@@ -395,9 +395,8 @@ func TestGroupCommandClassification(t *testing.T) {
 	}
 }
 
-func TestGroupCallbackOwnerOnlyAndBlocked(t *testing.T) {
+func TestGroupCallbackAllowlistMatrix(t *testing.T) {
 	groupTestState(t)
-	cap := beginCapture(t)
 	_ = defaultState.mutateGroup(testGroupID, "Builders", func(g *groupConfig) {
 		g.Approved, g.Present = true, true
 	})
@@ -407,21 +406,131 @@ func TestGroupCallbackOwnerOnlyAndBlocked(t *testing.T) {
 		q.Message = &tgCallbackMessage{Chat: tgChat{ID: testGroupID, Type: "supergroup", Title: "Builders"}, MessageID: 5}
 		return q
 	}
-	// Member tap on a permission button: silence in the chat.
-	handleGroupCallback("tok", testOwnerID, mk(99, "perm:abc:a"))
-	if strings.Contains(cap.text(), "Permission") {
-		t.Fatalf("member permission tap answered: %q", cap.text())
+	sendsTo := func(cap *capture, chatID int64) []capturedCall {
+		var out []capturedCall
+		for _, call := range cap.sends() {
+			if id, ok := call.Body["chat_id"].(float64); ok && int64(id) == chatID {
+				out = append(out, call)
+			}
+		}
+		return out
 	}
-	// Owner tap on a credential flow: refused toward the private chat.
-	handleGroupCallback("tok", testOwnerID, mk(testOwnerID, "title_key:set"))
-	if !strings.Contains(cap.text(), "private chat") {
-		t.Fatalf("blocked callback not refused: %q", cap.text())
+
+	// The allowlist itself: group-safe families only, default deny for
+	// every private family and for families that do not exist yet.
+	for _, data := range []string{"group:enable", "noop", "close", "close_menu", "menu:todos", "todo:0:toggle"} {
+		if !groupCallbackSafe(data) {
+			t.Errorf("group-safe callback denied: %q", data)
+		}
 	}
-	if groupCallbackAllowed("attach_session:x") || groupCallbackAllowed("onboarding:provider:custom") {
-		t.Fatal("blocked families allowed")
+	private := []string{
+		"menu:hub", "menu:provider", "menu:status", "menu:session", "menu:model",
+		"provider:codex", "provider:custom", "provider:remove_confirm:x",
+		"select_provider:x", "select_model:x", "model:1", "model_catalog_search",
+		"codex:login", "codex:check:x", "hermes:check:x", "xai:cancel:x",
+		"gemini:verified", "onboarding:provider:custom", "onboarding:claim",
+		"title_key:set", "title_model:custom", "skill:view", "skill:show:x",
+		"schedule:view", "schedule:remove:x", "snapshots:list", "revert:prompt",
+		"attach_session:x", "open_session:x", "session_delete:x", "show_messages:5",
+		"project:/tmp", "browse:/tmp", "tool:bash", "permission:reset",
+		"perm:abc:a", "qans:abc", "qtype:abc", "new_session", "context:clear",
+		"compact:now", "worktree:list", "run_command:/hub", "future_family:x", "",
 	}
-	if !groupCallbackAllowed("menu:model") || !groupCallbackAllowed("perm:abc:a") {
-		t.Fatal("ordinary owner callbacks blocked")
+	for _, data := range private {
+		if groupCallbackSafe(data) {
+			t.Errorf("private callback allowed in group: %q", data)
+		}
+	}
+
+	// Member taps: silence everywhere, whatever the callback names. In
+	// particular a member cannot answer a permission prompt, race a
+	// sign-in, or enable the group.
+	for _, data := range append([]string{"group:enable", "close", "todo:0:toggle"}, private...) {
+		cap := beginCapture(t)
+		handleGroupCallback("tok", testOwnerID, mk(99, data))
+		if got := cap.sends(); len(got) != 0 {
+			t.Fatalf("member tap %q produced sends: %+v", data, got)
+		}
+	}
+	if !defaultState.group(testGroupID).enabled() {
+		t.Fatal("member taps changed group state")
+	}
+
+	// Owner taps on private families: nothing renders in the group, the
+	// redirect lands in the private chat only.
+	for _, data := range private {
+		cap := beginCapture(t)
+		handleGroupCallback("tok", testOwnerID, mk(testOwnerID, data))
+		if got := sendsTo(cap, testGroupID); len(got) != 0 {
+			t.Fatalf("owner tap %q rendered in group: %+v", data, got)
+		}
+		dm := sendsTo(cap, testOwnerID)
+		if len(dm) != 1 || !strings.Contains(dm[0].Body["text"].(string), "private chat") {
+			t.Fatalf("owner tap %q DM redirect = %+v", data, dm)
+		}
+	}
+
+	// Defense in depth: the private handler itself refuses group taps,
+	// so a dispatch path that forgets handleGroupCallback still cannot
+	// render the hub into a group, for owner or member.
+	for _, from := range []int64{testOwnerID, 99} {
+		cap := beginCapture(t)
+		handleCallback("tok", mk(from, "menu:hub"))
+		if got := sendsTo(cap, testGroupID); len(got) != 0 {
+			t.Fatalf("handleCallback group hub from %d rendered: %+v", from, got)
+		}
+		if strings.Contains(cap.text(), "Ceraa hub") {
+			t.Fatalf("handleCallback group hub from %d leaked hub text: %q", from, cap.text())
+		}
+	}
+
+	// Owner close in a group strips the keyboard without re-rendering
+	// the menu root the private close path would replay.
+	menuRootByMessage.Store(menuTriggerKey(testGroupID, 5), menuRoot{name: "hub", text: "📋 Ceraa hub"})
+	defer menuRootByMessage.Delete(menuTriggerKey(testGroupID, 5))
+	cap := beginCapture(t)
+	handleGroupCallback("tok", testOwnerID, mk(testOwnerID, "close"))
+	if strings.Contains(cap.text(), "Ceraa hub") {
+		t.Fatalf("group close re-rendered hub: %q", cap.text())
+	}
+	if !calledMethod(cap.methods(), "editMessageReplyMarkup") {
+		t.Fatalf("group close did not strip keyboard: %v", cap.methods())
+	}
+
+	// Owner private-furniture commands redirect to DM, silent in group.
+	for _, cmd := range []string{"/hub@CeraaBot", "/model@CeraaBot", "/status@CeraaBot", "/provider@CeraaBot", "/codex-login@CeraaBot"} {
+		cap := beginCapture(t)
+		handleGroupMessage("tok", testOwnerID, update{UpdateID: 1, Message: groupMsg(testOwnerID, cmd)})
+		if got := sendsTo(cap, testGroupID); len(got) != 0 {
+			t.Fatalf("owner command %q rendered in group: %+v", cmd, got)
+		}
+		if dm := sendsTo(cap, testOwnerID); len(dm) != 1 {
+			t.Fatalf("owner command %q DM redirect = %+v", cmd, dm)
+		}
+	}
+	// Member reaching for the same commands: silence, no DM either.
+	cap = beginCapture(t)
+	handleGroupMessage("tok", testOwnerID, update{UpdateID: 2, Message: groupMsg(99, "/hub@CeraaBot")})
+	if got := cap.sends(); len(got) != 0 {
+		t.Fatalf("member hub command produced sends: %+v", got)
+	}
+
+	// A pending paste-back flow armed against the group is cancelled,
+	// never completed, and the owner is redirected to DM.
+	pendingProvider.Store(testGroupID, providerDraft{ID: "gemini", Stage: "code"})
+	defer pendingProvider.Delete(testGroupID)
+	cap = beginCapture(t)
+	if !handlePendingInput("tok", testGroupID, 7, "pasted-code") {
+		t.Fatal("group pending flow not consumed")
+	}
+	if _, ok := pendingProvider.Load(testGroupID); ok {
+		t.Fatal("group pending flow survived")
+	}
+	if got := sendsTo(cap, testGroupID); len(got) != 0 {
+		t.Fatalf("group pending flow rendered in group: %+v", got)
+	}
+	if dm := sendsTo(cap, testOwnerID); len(dm) != 1 {
+		t.Fatalf("group pending flow DM redirect = %+v", dm)
 	}
 }
 

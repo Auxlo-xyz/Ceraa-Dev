@@ -985,37 +985,23 @@ func handleGroupCommand(token string, allowID int64, msg *tgMessage, name, args 
 		handleAbort(token, chatID, msg.MessageID)
 	case "todos":
 		handleGroupTodos(token, msg, threadID)
-	case "hub", "menu":
-		sendHub(token, chatID)
-	case "status":
-		handleStatus(token, chatID)
-	case "sessions":
-		handleSessions(token, chatID)
-	case "model":
-		handleModelCommand(token, chatID, strings.TrimSpace("/model "+args))
-	case "agent":
-		handleAgentCommand(token, chatID, strings.TrimSpace("/agent "+args))
-	case "skill":
-		handleSkillsCommand(token, chatID)
-	case "schedule":
-		handleScheduleCommand(token, chatID, runActor{userID: allowID}, strings.TrimSpace("/schedule "+args))
-	case "snapshots":
-		handleSnapshotsCommand(token, chatID)
-	case "revert":
-		handleRevertCommand(token, chatID, strings.TrimSpace("/revert "+args))
 	case "restart":
 		handleRestart(token, chatID)
-	case "purge", "keyboard", "keyboard_reset", "apilog",
+	case "hub", "menu", "status", "sessions", "model", "agent", "skill",
+		"schedule", "snapshots", "revert",
+		"purge", "keyboard", "keyboard_reset", "apilog",
 		"codex-login", "codex_login", "codex-status", "codex_status",
 		"hermes-login", "hermes_login", "hermes-status", "hermes_status":
-		// These mint addresses, print sign-in codes, or only make sense in
-		// the private chat. Owner-only is not enough when the output would
-		// land in front of every member.
-		send(token, chatID, "That one runs in our private chat, not in a group.")
+		// Owner furniture and sign-in flows render private state: provider
+		// and model state, session titles, schedules, skill bodies, device
+		// codes, paste-back instructions. Owner-only is not enough when
+		// the output would land in front of every member, so the group
+		// hears nothing and the owner is redirected to the private chat.
+		redirectPrivateFlow(token, allowID)
 	default:
 		for _, m := range menus.All {
 			if m == name {
-				sendMessageWithMarkup(token, chatID, m, menus.InlineForChat(m, 0, chatID, currentSessionID(chatID)))
+				redirectPrivateFlow(token, allowID)
 				return
 			}
 		}
@@ -1044,7 +1030,7 @@ func groupHelpText(isOwner bool) string {
 		lines = append(lines,
 			"",
 			"Owner: /group"+at+" enable|disable|answerall on|off|cap <n>",
-			"/hub"+at+", /model"+at+", /status"+at+", /restart"+at+" also work here.",
+			"/restart"+at+" also works here. Hub, provider, model, status, sessions, skills, schedules, and snapshots run in our private chat.",
 		)
 	}
 	return strings.Join(lines, "\n")
@@ -1253,30 +1239,43 @@ func handleMyChatMember(token string, allowID int64, u update) {
 	}
 }
 
-// groupCallbackBlocked lists callback families that never run from a
-// group, even for the owner: credential entry, sign-in flows, and actions
-// that would bind this chat to a session or project outside the group.
-// The owner does these in the private chat.
-var groupCallbackBlocked = []string{
-	"onboarding:", "title_key:", "provider:custom", "codex:login",
-	"attach_session:", "open_session:", "session_delete", "session_rename:",
-	"project:", "browse:", "show_messages:",
-}
-
-func groupCallbackAllowed(data string) bool {
-	for _, prefix := range groupCallbackBlocked {
-		if strings.HasPrefix(data, prefix) {
-			return false
-		}
+// groupCallbackSafe is the allowlist of callback families that may run
+// from a group chat, and it is deliberately tiny: enabling the group,
+// dismissing a keyboard, and the group session's own todos, which /todos
+// already shows every member as plain text. Everything else is owner
+// furniture: hub and provider menus, device and paste-back sign-in,
+// sessions, schedules, skills, snapshots, permission and question
+// answers (those prompts are routed to the owner's private chat), and
+// any callback family added later. Default deny is the point: a new
+// private callback must not become group-reachable by forgetting to
+// block it here.
+func groupCallbackSafe(data string) bool {
+	switch data {
+	case "group:enable", "noop", "close", "close_menu", "menu:todos":
+		return true
 	}
-	return true
+	return strings.HasPrefix(data, "todo:")
 }
 
-// handleGroupCallback owns every callback tap in a group chat. All of them
-// are owner-only: menus are owner furniture, and permission and question
-// prompts for group runs are routed to the owner's private chat, so a
-// member tap here is never a legitimate answer. A member tap is answered
-// with silence in the chat and a closed spinner.
+// redirectPrivateFlow tells the owner, in the private chat, that the
+// flow they reached for runs there. The group hears nothing: naming the
+// flow in front of members is itself a disclosure, and a member who
+// learns a device code exists can race to approve it.
+func redirectPrivateFlow(token string, allowID int64) {
+	if allowID > 0 {
+		send(token, allowID, "That one runs in our private chat, not in a group. Use it here instead.")
+	}
+}
+
+// handleGroupCallback owns every callback tap in a group chat. All of
+// them are owner-only: menus are owner furniture, and permission and
+// question prompts for group runs are routed to the owner's private
+// chat, so a member tap here is never a legitimate answer. A member tap
+// is answered with silence in the chat and a closed spinner, whatever
+// the callback names. An owner tap outside the group-safe allowlist is
+// refused the same way in the group and redirected to the private chat,
+// so private state and sign-in material never render in front of
+// members and no member can race a device login the owner started here.
 func handleGroupCallback(token string, allowID int64, q *callbackQuery) {
 	chatID := q.Message.Chat.ID
 	noteGroupThread(chatID, q.Message.MessageThreadID)
@@ -1291,9 +1290,9 @@ func handleGroupCallback(token string, allowID int64, q *callbackQuery) {
 			"Ceraa enabled in this group. Mention me with a task, or reply to one of my messages.", nil)
 		return
 	}
-	if !groupCallbackAllowed(q.Data) {
+	if !groupCallbackSafe(q.Data) {
 		answerCallback(token, q.ID)
-		send(token, chatID, "That one runs in our private chat, not in a group.")
+		redirectPrivateFlow(token, allowID)
 		return
 	}
 	handleCallback(token, q)
