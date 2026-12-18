@@ -228,7 +228,11 @@ func TestAppAuthAcceptsOwnerProof(t *testing.T) {
 	}
 }
 
-// Pairing-code guessing is rate limited.
+// Pairing-code guessing is rate limited per address, on the failure path
+// only: further guesses are 429s, but the real code still pairs. A budget
+// that also refused the correct code would let anyone who knows the
+// tunnel URL lock the owner out by guessing badly on purpose. Guessing
+// against a data endpoint is charged to the same budget.
 func TestAppAuthRateLimitsGuessing(t *testing.T) {
 	ts := appTestServer(t, Config{AppToken: "tok-secret"})
 	for i := 0; i < appAuthFailureLimit; i++ {
@@ -238,9 +242,24 @@ func TestAppAuthRateLimitsGuessing(t *testing.T) {
 			t.Fatalf("guess %d status = %d, want 401", i, res.StatusCode)
 		}
 	}
-	res := appDo(t, http.MethodPost, ts.URL+"/v1/account/otp/verify", "", `{"otp":"tok-secret"}`)
+	res := appDo(t, http.MethodPost, ts.URL+"/v1/account/otp/verify", "", `{"otp":"guess"}`)
 	res.Body.Close()
 	if res.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("after limit status = %d, want 429", res.StatusCode)
+		t.Fatalf("guess after limit status = %d, want 429", res.StatusCode)
+	}
+	res = appDo(t, http.MethodGet, ts.URL+"/v1/messages", "wrong", "")
+	res.Body.Close()
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("data-endpoint guess after limit status = %d, want 429", res.StatusCode)
+	}
+	res = appDo(t, http.MethodPost, ts.URL+"/v1/account/otp/verify", "", `{"otp":"tok-secret"}`)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("correct code after guessing flood status = %d, want 200", res.StatusCode)
+	}
+	res = appDo(t, http.MethodGet, ts.URL+"/v1/messages", "tok-secret", "")
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("valid bearer after guessing flood status = %d, want 200", res.StatusCode)
 	}
 }

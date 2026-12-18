@@ -354,6 +354,7 @@ func TestTheTunnelEndpointIsNotOpenToTheMachine(t *testing.T) {
 	server, _, _ := newFixture(t, testUser)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/tunnel", nil)
+	req.Host = "127.0.0.1:8787"
 	server.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/tunnel without a payload = %d, want 401", rec.Code)

@@ -140,8 +140,7 @@ type wsFrame struct {
 // by replaying nothing yet (the client reconciles from /v1/messages), and
 // pings are answered so the connection stays up through proxies.
 func (s *Server) handleAppWS(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.appGate(w, r) {
 		return
 	}
 	if !headerHas(r.Header, "Connection", "upgrade") || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {

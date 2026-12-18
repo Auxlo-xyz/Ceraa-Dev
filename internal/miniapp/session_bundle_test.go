@@ -14,6 +14,7 @@ import (
 func doBody(t *testing.T, handler http.Handler, method, target, initData string, body io.Reader) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, target, body)
+	req.Host = "127.0.0.1:8787"
 	if initData != "" {
 		req.Header.Set("Authorization", "tma "+initData)
 	}

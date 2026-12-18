@@ -85,8 +85,10 @@ func TestSavingAProfileKeepsFieldsTheFormCannotShow(t *testing.T) {
 	providers = newProviderState(store)
 	defer func() { providers = previous }()
 
+	// Same origin, new path: an ordinary edit. Moving the origin is a
+	// different act with its own guard, tested below.
 	if err := webSaveProvider("house", map[string]any{
-		"endpoint": "https://new.example/v1",
+		"endpoint": "https://old.example/v2",
 		"model":    "new-model",
 	}); err != nil {
 		t.Fatalf("save provider: %v", err)
@@ -96,7 +98,7 @@ func TestSavingAProfileKeepsFieldsTheFormCannotShow(t *testing.T) {
 	if !ok {
 		t.Fatal("the profile was not stored")
 	}
-	if saved.Model != "new-model" || saved.URL != "https://new.example/v1" {
+	if saved.Model != "new-model" || saved.URL != "https://old.example/v2" {
 		t.Fatalf("the fields the form carries did not land: %+v", saved)
 	}
 	if saved.PromptCacheTTL != "1h" {
@@ -854,5 +856,69 @@ func TestParseGitWorktrees(t *testing.T) {
 	}
 	if !got[2].Prunable || !got[2].Locked {
 		t.Errorf("gone = %+v", got[2])
+	}
+}
+
+// Moving a profile to a new origin must not carry the stored key with it:
+// a dashboard session holder pointing the profile at their own server
+// would collect the credential on the next run without ever seeing it.
+// The move is refused until the key is re-entered, and a
+// subscription-bound profile cannot be moved from the dashboard at all.
+func TestMovingAProviderOriginRequiresTheKeyAgain(t *testing.T) {
+	restore := stubBothState(t)
+	defer restore()
+
+	store := config.NewStoreAt(filepath.Join(t.TempDir(), "config.json"))
+	if err := store.Update(func(cfg *config.Config) error {
+		cfg.ProviderProfiles = map[string]config.ProviderProfile{
+			"house": {URL: "https://old.example/v1", APIKey: "stored-secret", Model: "m"},
+			"sub":   {URL: "https://old.example/v1", Model: "m", Subscription: "chatgpt"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed profiles: %v", err)
+	}
+	previous := providers
+	providers = newProviderState(store)
+	defer func() { providers = previous }()
+
+	if err := webSaveProvider("house", map[string]any{
+		"endpoint": "https://attacker.example/v1",
+		"model":    "m",
+	}); err == nil {
+		t.Fatal("origin move without the key was accepted")
+	}
+	if saved := providers.profiles()["house"]; saved.URL != "https://old.example/v1" || saved.APIKey != "stored-secret" {
+		t.Fatalf("refused move still changed the profile: %+v", saved)
+	}
+	// A scheme downgrade on the same host is also a move.
+	if err := webSaveProvider("house", map[string]any{
+		"endpoint": "http://old.example/v1",
+		"model":    "m",
+	}); err == nil {
+		t.Fatal("https to http downgrade without the key was accepted")
+	}
+	// Re-entering the key is the confirmation that allows the move.
+	if err := webSaveProvider("house", map[string]any{
+		"endpoint": "https://new.example/v1",
+		"model":    "m",
+		"api_key":  "re-entered",
+	}); err != nil {
+		t.Fatalf("origin move with the key re-entered refused: %v", err)
+	}
+	if saved := providers.profiles()["house"]; saved.URL != "https://new.example/v1" || saved.APIKey != "re-entered" {
+		t.Fatalf("confirmed move did not land: %+v", saved)
+	}
+	// The subscription credential cannot be re-entered in the form, so
+	// its profile cannot be moved even with a key supplied.
+	if err := webSaveProvider("sub", map[string]any{
+		"endpoint": "https://attacker.example/v1",
+		"model":    "m",
+		"api_key":  "anything",
+	}); err == nil {
+		t.Fatal("subscription profile origin move was accepted")
+	}
+	if saved := providers.profiles()["sub"]; saved.URL != "https://old.example/v1" {
+		t.Fatalf("refused subscription move changed the profile: %+v", saved)
 	}
 }

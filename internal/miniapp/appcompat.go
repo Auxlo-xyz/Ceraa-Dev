@@ -202,25 +202,42 @@ func (s *Server) appAuthProof(r *http.Request) bool {
 		return ok && s.cfg.AllowID > 0 && user.ID == s.cfg.AllowID
 	case "tma":
 		user, err := Verify(value, s.cfg.Token, initDataBootstrap, time.Now())
-		return err == nil && s.cfg.AllowID > 0 && user.ID == s.cfg.AllowID
+		if err != nil || s.cfg.AllowID <= 0 || user.ID != s.cfg.AllowID {
+			return false
+		}
+		// The payload is spent here exactly as on the dashboard: one
+		// payload mints one session, and a replay after the mint window
+		// cannot trade a captured payload for the app token.
+		_, ok := s.claimSession(user, value)
+		return ok
 	}
 	return false
 }
 
-// appAuthGate rate limits credential-guessing against the app auth
-// endpoints. It returns false when the caller should be refused now.
-func (s *Server) appAuthGate(w http.ResponseWriter) bool {
-	if s.tooManyAppAuthFailures() {
+// refuseAppAuth records one app credential failure for this caller and
+// answers it. The budget is consulted only here, on the failure path, so
+// flooding refusals can never lock out the owner presenting the real
+// token or pairing code; once the per-address budget is spent, further
+// failures are 429s.
+func (s *Server) refuseAppAuth(w http.ResponseWriter, r *http.Request) {
+	if s.recordAppAuthFailure(r) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
-		return false
+		return
 	}
-	return true
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
-func (s *Server) refuseAppAuth(w http.ResponseWriter) {
-	s.recordAppAuthFailure()
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
+// appGate is the bearer check every app data endpoint shares, with the
+// same failure accounting as the auth endpoints: guessing the token
+// against /v1/messages is charged exactly like guessing it against the
+// pairing endpoint, and a valid token is never refused by the budget.
+func (s *Server) appGate(w http.ResponseWriter, r *http.Request) bool {
+	if s.appAuthorized(r) {
+		return true
+	}
+	s.refuseAppAuth(w, r)
+	return false
 }
 
 // handleAppOTPSend accepts any address and sends nothing. There is no mail
@@ -229,7 +246,13 @@ func (s *Server) refuseAppAuth(w http.ResponseWriter) {
 // proof. The generic success keeps the app flow moving without confirming
 // anything about the address.
 func (s *Server) handleAppOTPSend(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthGate(w) {
+	// Unauthenticated and answerable by design, so it is charged to the
+	// caller's budget: flooding it earns 429s, and because a valid
+	// credential bypasses the budget everywhere else, that flood cannot
+	// lock the owner out of pairing.
+	if s.recordAppAuthFailure(r) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
 	var req struct {
@@ -245,9 +268,6 @@ func (s *Server) handleAppOTPSend(w http.ResponseWriter, r *http.Request) {
 // already carry owner proof. Any other code is refused and counted against
 // the rate limit; the token is never handed to an unauthenticated caller.
 func (s *Server) handleAppOTPVerify(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthGate(w) {
-		return
-	}
 	var req struct {
 		Email string `json:"email"`
 		OTP   string `json:"otp"`
@@ -261,7 +281,7 @@ func (s *Server) handleAppOTPVerify(w http.ResponseWriter, r *http.Request) {
 	paired := s.cfg.AppToken != "" &&
 		subtle.ConstantTimeCompare([]byte(code), []byte(s.cfg.AppToken)) == 1
 	if !paired && !s.appAuthProof(r) {
-		s.refuseAppAuth(w)
+		s.refuseAppAuth(w, r)
 		return
 	}
 	email := strings.TrimSpace(req.Email)
@@ -278,8 +298,7 @@ func (s *Server) handleAppOTPVerify(w http.ResponseWriter, r *http.Request) {
 // handleAppUser answers the profile call. The app shows the name, so it is the
 // product name rather than a person's.
 func (s *Server) handleAppUser(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.appGate(w, r) {
 		return
 	}
 	writeJSON(w, map[string]any{"id": "ceraa", "email": "owner@ceraa.local", "name": "Ceraa"})
@@ -290,11 +309,8 @@ func (s *Server) handleAppUser(w http.ResponseWriter, r *http.Request) {
 // the token: this endpoint was the P0-1 leak, handing the configured token
 // to anyone who knew the tunnel URL.
 func (s *Server) handleAppToken(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthGate(w) {
-		return
-	}
 	if !s.appAuthProof(r) {
-		s.refuseAppAuth(w)
+		s.refuseAppAuth(w, r)
 		return
 	}
 	writeJSON(w, map[string]any{"token": s.cfg.AppToken, "expires_in": 31536000})
@@ -303,8 +319,7 @@ func (s *Server) handleAppToken(w http.ResponseWriter, r *http.Request) {
 // handleAppMessages is the one POST the chat uses: a batch fetch when the body
 // names message ids, a send otherwise.
 func (s *Server) handleAppMessages(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.appGate(w, r) {
 		return
 	}
 	var req struct {
@@ -366,8 +381,7 @@ func (s *Server) handleAppMessages(w http.ResponseWriter, r *http.Request) {
 // handleAppMessagesSync is the transcript pull: the app pages through it and
 // reconciles by id.
 func (s *Server) handleAppMessagesSync(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.appGate(w, r) {
 		return
 	}
 	rows := s.app.snapshot()
@@ -377,8 +391,7 @@ func (s *Server) handleAppMessagesSync(w http.ResponseWriter, r *http.Request) {
 // handleAppUpload stores an attachment under the files directory and answers
 // with where it landed. Unknown shapes from the app are stored as-is.
 func (s *Server) handleAppUpload(w http.ResponseWriter, r *http.Request) {
-	if !s.appAuthorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if !s.appGate(w, r) {
 		return
 	}
 	if s.cfg.FilesDir == "" {

@@ -65,13 +65,16 @@ func TestEditorRoundTripThroughTheRealServer(t *testing.T) {
 	auth := "tma " + signedInitData(token, 279058397)
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	shellReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	shellReq.Host = "127.0.0.1:8787"
+	handler.ServeHTTP(rec, shellReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("shell = %d, want 200", rec.Code)
 	}
 
 	get := func(path string) (*httptest.ResponseRecorder, map[string]any) {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:8787"
 		req.Header.Set("Authorization", auth)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -90,6 +93,7 @@ func TestEditorRoundTripThroughTheRealServer(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/files/write", strings.NewReader(`{"path":"files/hello.txt","content":"edited from the page"}`))
+	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Authorization", auth)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -111,6 +115,7 @@ func TestEditorRoundTripThroughTheRealServer(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/files/read?path=files/hello.txt", nil)
+	req.Host = "127.0.0.1:8787"
 	req.Header.Set("Authorization", "tma auth_date=1&hash=0000000000000000000000000000000000000000000000000000000000000000")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)

@@ -187,10 +187,19 @@ func tunnelEnv(create bool) ([]string, error) {
 			}
 		}
 	}
-	env := make([]string, 0, len(os.Environ())+len(dirs))
+	// Allowlist, not the full environment: the tunnel client is a
+	// downloaded child process and the daemon's environment carries bot
+	// and provider credentials it has no business holding. What survives
+	// is what a network client needs to run: path lookup, locale, time
+	// zone, temp and CA locations, and the proxy settings an operator may
+	// have configured for exactly this kind of egress.
+	env := make([]string, 0, len(dirs)+16)
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		if _, replaced := dirs[name]; replaced {
+			continue
+		}
+		if !tunnelEnvAllow(name) {
 			continue
 		}
 		env = append(env, kv)
@@ -199,6 +208,21 @@ func tunnelEnv(create bool) ([]string, error) {
 		env = append(env, name+"="+dirs[name])
 	}
 	return env, nil
+}
+
+// tunnelEnvAllow names the variables the tunnel child may inherit.
+func tunnelEnvAllow(name string) bool {
+	if strings.HasPrefix(name, "LC_") {
+		return true
+	}
+	switch name {
+	case "PATH", "LANG", "TZ", "TMPDIR", "USER", "LOGNAME", "SHELL",
+		"SSL_CERT_FILE", "SSL_CERT_DIR",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+		"http_proxy", "https_proxy", "no_proxy":
+		return true
+	}
+	return false
 }
 
 func mapValues(m map[string]string) []string {

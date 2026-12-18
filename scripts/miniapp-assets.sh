@@ -2,10 +2,10 @@
 # Regenerates the gzipped Mini App assets the binary embeds.
 #
 # index.html is the source: markup, CSS and the JSX app. The page served is
-# assembled from it here, not shipped as written: React and ReactDOM are inlined
-# from vendor/ instead of fetched from unpkg, and the JSX block is compiled with
-# esbuild instead of being sent to the phone for Babel to compile. The result
-# makes no third-party requests and has no in-browser compile step.
+# assembled from it here, not shipped as written: React, ReactDOM and the
+# Telegram bridge are inlined from vendor/, and the JSX block is compiled with
+# esbuild instead of being sent to the phone to compile. The result runs no
+# third-party script and has no in-browser compile step.
 #
 # The served page carries a marker naming the sha256 of index.html it was built
 # from, and TestEmbeddedAssetsMatchTheirSources fails when the two disagree, so
@@ -55,9 +55,8 @@ awk -v jsx="$tmpdir/app.js" -v react="vendor/react.production.min.js" -v reactdo
   p && /<\/script>/ { p = 0; next }
   p { next }
   /vendor\/telegram-web-app\.js/ { inline(tg); next }
-  /unpkg\.com\/react@18/ { inline(react); next }
-  /unpkg\.com\/react-dom@18/ { inline(reactdom); next }
-  /unpkg\.com\/@babel/ { next }
+  /vendor\/react\.production\.min\.js/ { inline(react); next }
+  /vendor\/react-dom\.production\.min\.js/ { inline(reactdom); next }
   /<head>/ { print; print marker; next }
   { print }
 ' index.html > "$tmpdir/index.served.html"

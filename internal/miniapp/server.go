@@ -3,6 +3,7 @@ package miniapp
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -41,10 +42,27 @@ import (
 // once they pass.
 const initDataBootstrap = 5 * time.Minute
 
-// sessionTTL bounds a minted session. It matches what a page used to get from
-// initData alone, so a page left open keeps working. Sessions live in memory:
-// a restart revokes every one, which is the revocation initData never had.
-const sessionTTL = 24 * time.Hour
+// sessionTTL bounds a minted session. A session is full dashboard access, so
+// it ends inside a day rather than matching the day initData used to grant:
+// a page left open overnight asks for a fresh launch instead of holding an
+// admin bearer indefinitely. Sessions live in memory, carry the revocation
+// epoch they were minted under, and RevokeSessions ends every one at once
+// without a restart.
+const sessionTTL = 12 * time.Hour
+
+// initDataMintWindow is how long one initData payload may present itself
+// after its first use. The page fires several calls before the first
+// response hands it the session header, so the same payload inside this
+// window is answered with the same session rather than a new one. After it,
+// the payload is spent: a replay mints nothing, even inside the bootstrap
+// freshness window, and revoking the session cannot be undone by replaying
+// the payload that minted it.
+const initDataMintWindow = time.Minute
+
+// maxSessionsPerUser bounds live minted sessions for the one admitted user.
+// Minting past it evicts the oldest, so a launch loop cannot accumulate
+// unbounded admin bearers.
+const maxSessionsPerUser = 8
 
 // sessionHeader carries a minted session back to the page, which sends it as
 // "Authorization: Ceraa <token>". A header rather than a cookie on purpose:
@@ -306,19 +324,20 @@ type Server struct {
 	tunnelActivity time.Time
 	// sessions holds the sessions minted from fresh initData, keyed by a
 	// random token. In memory on purpose: a restart revokes all of them.
-	sessionsMu sync.Mutex
-	sessions   map[string]miniSession
-	// authFailures is the refusal budget. authMu guards the window and its
-	// count; both are process-wide because the tunnel makes every caller
-	// look like loopback, so there is no per-address distinction to make.
-	authMu     sync.Mutex
-	authWindow time.Time
-	authCount  int
-	// appAuthWindow/appAuthCount are the tighter refusal budget for the
-	// Android app credential endpoints, where a guess is a pairing-code
-	// attempt rather than a page probe.
-	appAuthWindow time.Time
-	appAuthCount  int
+	// sessionEpoch is the revocation generation: bumping it ends every
+	// session minted under an earlier one. spentInitData records the hash
+	// of each payload that has minted, so one payload mints one session.
+	sessionsMu    sync.Mutex
+	sessions      map[string]miniSession
+	sessionEpoch  uint64
+	spentInitData map[[sha256.Size]byte]spentPayload
+	// authFailures is the refusal budget, keyed by surface and client
+	// address. Per-address rather than process-wide: one flooder must not
+	// spend the owner's budget. Tunnel callers share the loopback address,
+	// so the budget never refuses a credential that verifies; it only
+	// throttles and de-logs the failures themselves.
+	authMu       sync.Mutex
+	authFailures map[string]*failureBucket
 	// app is the transcript behind the Ceraa Android app surface.
 	app *appTranscript
 	// system samples host CPU, memory, network and battery for the
@@ -326,10 +345,28 @@ type Server struct {
 	system *systemSampler
 }
 
-// miniSession is one minted session: who it belongs to and when it ends.
+// miniSession is one minted session: who it belongs to, the revocation
+// epoch it was minted under, and when it ends.
 type miniSession struct {
 	user    User
+	epoch   uint64
+	created time.Time
 	expires time.Time
+}
+
+// spentPayload is the record of one initData payload that has minted: the
+// session it minted, when it first presented, and when the record may go
+// (the payload is stale by then and refused on freshness alone).
+type spentPayload struct {
+	token     string
+	firstSeen time.Time
+	expires   time.Time
+}
+
+// failureBucket is one address's refusal count inside its window.
+type failureBucket struct {
+	window time.Time
+	count  int
 }
 
 // New builds the routes without binding anything, so a test can drive the
@@ -357,6 +394,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/events", s.handlePoll)
 	mux.HandleFunc("GET /api/tunnel", s.handleTunnel)
 	mux.HandleFunc("GET /api/sessions", s.handleSessions)
+	mux.HandleFunc("POST /api/session/revoke", s.handleRevokeSessions)
 	mux.HandleFunc("POST /prompt", s.handlePrompt)
 	mux.HandleFunc("POST /api/permission", s.handlePermission)
 	mux.HandleFunc("POST /api/answer", s.handleAnswer)
@@ -462,6 +500,10 @@ func New(cfg Config) *Server {
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w, r)
+		if !s.allowedHost(r.Host) {
+			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+			return
+		}
 		// The Ceraa app has no Telegram initData. Its handlers check the app
 		// bearer token themselves, so its paths skip this gate rather than
 		// failing it.
@@ -473,33 +515,48 @@ func (s *Server) Handler() http.Handler {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
-		if s.tooManyFailures() {
-			w.Header().Set("Retry-After", "60")
-			http.Error(w, "too many requests", http.StatusTooManyRequests)
-			return
-		}
-		user, minted, err := s.identify(r)
+		// The credential is verified before the failure budget is
+		// consulted, never after. A budget checked first is a lockout
+		// anyone can trigger against the owner by flooding refusals;
+		// checked on the failure path only, it throttles guessing and
+		// log volume while a valid session or fresh initData always
+		// gets in.
+		user, payload, err := s.identify(r)
 		if err != nil {
+			if s.recordFailure(r) {
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
 			if !errors.Is(err, ErrMissingInitData) {
 				warn("Mini App request refused: " + err.Error())
 			}
-			s.recordFailure()
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		actor, err := actorForUser(user, s.cfg.AllowID)
-		if err != nil {
-			s.recordFailure()
+		if err != nil || !s.admitted(user) {
+			if s.recordFailure(r) {
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				return
+			}
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if !s.admitted(user) {
-			s.recordFailure()
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		if minted {
-			s.mintSession(w, user)
+		if payload != "" {
+			token, ok := s.claimSession(user, payload)
+			if !ok {
+				if s.recordFailure(r) {
+					w.Header().Set("Retry-After", "60")
+					http.Error(w, "too many requests", http.StatusTooManyRequests)
+					return
+				}
+				warn("Mini App initData replay refused")
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set(sessionHeader, token)
 		}
 		// An authenticated dashboard request is the keep-warm signal. The
 		// shell alone does not count: the watchdog probes it, and a probe
@@ -509,18 +566,35 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
+// contentSecurityPolicy is the dashboard's browser contract.
+//
+// The served page is self-contained: React, ReactDOM and the Telegram bridge
+// are inlined from vendor/ at build time and the JSX is compiled there too,
+// so no script origin beyond this one is ever needed and script-src says so.
+// Inline script stays allowed because the page is inline by construction;
+// what the policy removes is every other origin's ability to run, frame,
+// fetch or exfiltrate from the credential-bearing page. The one third party
+// left is Google Fonts, named for styles and font files only, where it can
+// neither run code nor read the session. frame-ancestors keeps Telegram Web
+// embedding working while refusing every other framer.
+const contentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self' 'unsafe-inline'; " +
+	"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+	"font-src 'self' data: https://fonts.gstatic.com; " +
+	"img-src 'self' data: blob:; " +
+	"media-src 'self' data: blob:; " +
+	"connect-src 'self'; " +
+	"worker-src 'none'; " +
+	"object-src 'none'; base-uri 'none'; form-action 'self'; " +
+	"frame-ancestors 'self' https://web.telegram.org"
+
 // setSecurityHeaders applies the responses that cost nothing and close the
 // browser's default allowances.
-//
-// A script CSP is not among them: the page runs inline scripts and compiles JSX
-// with Babel from a CDN, so any policy strict enough to stop an injected script
-// would stop the page too. object-src and base-uri are the two directives that
-// do not touch the scripts the page needs.
 func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "object-src 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", contentSecurityPolicy)
 	if strings.HasPrefix(r.URL.Path, apiPrefix) {
 		h.Set("Cache-Control", "no-store")
 	}
@@ -555,7 +629,7 @@ func (s *Server) servesShell(r *http.Request) bool {
 // the shell navigation; every API route must present Authorization, which is
 // the form the served page uses. Anything else would accept a bearer
 // credential from a URL, where it leaks through history, logs and Referer.
-func (s *Server) identify(r *http.Request) (*User, bool, error) {
+func (s *Server) identify(r *http.Request) (*User, string, error) {
 	initData := ""
 	if header := r.Header.Get("Authorization"); header != "" {
 		if parts := strings.SplitN(header, " ", 2); len(parts) == 2 {
@@ -568,9 +642,9 @@ func (s *Server) identify(r *http.Request) (*User, bool, error) {
 				// than silently retried against initData, so the page learns
 				// to drop it.
 				if user, ok := s.sessionUser(value); ok {
-					return &user, false, nil
+					return &user, "", nil
 				}
-				return nil, false, errSession
+				return nil, "", errSession
 			case "tma":
 				initData = value
 			}
@@ -580,13 +654,13 @@ func (s *Server) identify(r *http.Request) (*User, bool, error) {
 		initData = r.URL.Query().Get("initData")
 	}
 	if initData == "" {
-		return nil, false, ErrMissingInitData
+		return nil, "", ErrMissingInitData
 	}
 	user, err := Verify(initData, s.cfg.Token, initDataBootstrap, time.Now())
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	return user, true, nil
+	return user, initData, nil
 }
 
 // sessionUser resolves a session token, dropping it if it has expired.
@@ -594,7 +668,7 @@ func (s *Server) sessionUser(token string) (User, bool) {
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 	entry, ok := s.sessions[token]
-	if !ok {
+	if !ok || entry.epoch != s.sessionEpoch {
 		return User{}, false
 	}
 	if time.Now().After(entry.expires) {
@@ -604,28 +678,94 @@ func (s *Server) sessionUser(token string) (User, bool) {
 	return entry.user, true
 }
 
-// mintSession stores a session for user and announces it in a response
-// header. The map is pruned here rather than on a timer: minting is rare, and
-// expired entries are exactly what a mint is about to make more of.
-func (s *Server) mintSession(w http.ResponseWriter, user *User) {
-	token, err := newSessionToken()
-	if err != nil {
-		warn("Mini App session could not be minted: " + err.Error())
-		return
-	}
+// claimSession turns one verified initData payload into a session, exactly
+// once. The first presentation mints; the same payload inside
+// initDataMintWindow is handed the same token, because the page's first
+// calls race each other before any response can teach it the session
+// header. After the window, or once the minted session has been revoked or
+// has expired, the payload is spent and mints nothing: replaying a captured
+// payload cannot accumulate sessions or undo a revocation.
+func (s *Server) claimSession(user *User, payload string) (string, bool) {
+	hash := sha256.Sum256([]byte(payload))
 	now := time.Now()
 	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
 	if s.sessions == nil {
 		s.sessions = map[string]miniSession{}
 	}
+	if s.spentInitData == nil {
+		s.spentInitData = map[[sha256.Size]byte]spentPayload{}
+	}
 	for key, entry := range s.sessions {
-		if now.After(entry.expires) {
+		if now.After(entry.expires) || entry.epoch != s.sessionEpoch {
 			delete(s.sessions, key)
 		}
 	}
-	s.sessions[token] = miniSession{user: *user, expires: now.Add(sessionTTL)}
-	s.sessionsMu.Unlock()
-	w.Header().Set(sessionHeader, token)
+	for key, spent := range s.spentInitData {
+		if now.After(spent.expires) {
+			delete(s.spentInitData, key)
+		}
+	}
+	if spent, ok := s.spentInitData[hash]; ok {
+		if now.Sub(spent.firstSeen) > initDataMintWindow {
+			return "", false
+		}
+		if _, live := s.sessions[spent.token]; !live {
+			return "", false
+		}
+		return spent.token, true
+	}
+	token, err := newSessionToken()
+	if err != nil {
+		warn("Mini App session could not be minted: " + err.Error())
+		return "", false
+	}
+	// Bound the live bearers for this user, evicting the oldest first.
+	for {
+		count := 0
+		oldestKey := ""
+		var oldest time.Time
+		for key, entry := range s.sessions {
+			if entry.user.ID != user.ID {
+				continue
+			}
+			count++
+			if oldestKey == "" || entry.created.Before(oldest) {
+				oldestKey, oldest = key, entry.created
+			}
+		}
+		if count < maxSessionsPerUser {
+			break
+		}
+		delete(s.sessions, oldestKey)
+	}
+	s.sessions[token] = miniSession{
+		user: *user, epoch: s.sessionEpoch,
+		created: now, expires: now.Add(sessionTTL),
+	}
+	s.spentInitData[hash] = spentPayload{
+		token: token, firstSeen: now, expires: now.Add(initDataBootstrap),
+	}
+	return token, true
+}
+
+// RevokeSessions ends every minted session at once by advancing the
+// revocation epoch and dropping the table. A payload that minted one of
+// them stays spent, so revocation cannot be undone by replay; the owner
+// relaunches from Telegram for a fresh session.
+func (s *Server) RevokeSessions() {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	s.sessionEpoch++
+	s.sessions = map[string]miniSession{}
+}
+
+// handleRevokeSessions is the dashboard's own revocation switch: the owner
+// holding any live session can end all of them, including the one making
+// this request, which is the point when a session may have leaked.
+func (s *Server) handleRevokeSessions(w http.ResponseWriter, r *http.Request) {
+	s.RevokeSessions()
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 func newSessionToken() (string, error) {
@@ -636,53 +776,112 @@ func newSessionToken() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// recordFailure spends one unit of the refusal budget.
-func (s *Server) recordFailure() {
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	now := time.Now()
-	if s.authWindow.IsZero() || now.Sub(s.authWindow) >= authFailureWindow {
-		s.authWindow = now
-		s.authCount = 0
-	}
-	s.authCount++
-}
-
 const (
 	appAuthFailureLimit  = 10
 	appAuthFailureWindow = time.Minute
 )
 
-// recordAppAuthFailure spends one unit of the app-auth refusal budget.
-func (s *Server) recordAppAuthFailure() {
+// clientKey names the address a failure budget is charged to. The tunnel
+// makes its callers share the loopback address, which is exactly why the
+// budget is only ever consulted on the failure path: a shared bucket can
+// throttle refusals, never lock out a credential that verifies. Forwarded
+// headers are not read; a direct caller could forge them to dodge or to
+// frame another address.
+func clientKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if host == "" {
+		return "unknown"
+	}
+	return host
+}
+
+// recordBucket spends one unit of one address's refusal budget and reports
+// whether the budget was already spent before this failure, which is the
+// point where refusals become 429s and stop being logged one by one.
+func (s *Server) recordBucket(key string, limit int, window time.Duration) bool {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	if s.authFailures == nil {
+		s.authFailures = map[string]*failureBucket{}
+	}
 	now := time.Now()
-	if s.appAuthWindow.IsZero() || now.Sub(s.appAuthWindow) >= appAuthFailureWindow {
-		s.appAuthWindow = now
-		s.appAuthCount = 0
+	bucket, ok := s.authFailures[key]
+	if !ok || now.Sub(bucket.window) >= window {
+		if !ok && len(s.authFailures) >= 4096 {
+			// Bound the table: expired buckets go first, and a flood of
+			// fresh addresses shares one overflow bucket rather than
+			// growing memory without limit.
+			for name, entry := range s.authFailures {
+				if now.Sub(entry.window) >= window {
+					delete(s.authFailures, name)
+				}
+			}
+			if len(s.authFailures) >= 4096 {
+				key = "overflow"
+				bucket, ok = s.authFailures[key]
+				if ok && now.Sub(bucket.window) < window {
+					spent := bucket.count >= limit
+					bucket.count++
+					return spent
+				}
+			}
+		}
+		bucket = &failureBucket{window: now}
+		s.authFailures[key] = bucket
 	}
-	s.appAuthCount++
+	spent := bucket.count >= limit
+	bucket.count++
+	return spent
 }
 
-// tooManyAppAuthFailures reports whether the app-auth budget is spent.
-func (s *Server) tooManyAppAuthFailures() bool {
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	if s.appAuthWindow.IsZero() || time.Since(s.appAuthWindow) >= appAuthFailureWindow {
-		return false
-	}
-	return s.appAuthCount >= appAuthFailureLimit
+// recordFailure spends one unit of the Mini App refusal budget for this
+// caller and reports whether it was already spent.
+func (s *Server) recordFailure(r *http.Request) bool {
+	return s.recordBucket("miniapp:"+clientKey(r), authFailureLimit, authFailureWindow)
 }
 
-// tooManyFailures reports whether the budget for this window is spent.
-func (s *Server) tooManyFailures() bool {
-	s.authMu.Lock()
-	defer s.authMu.Unlock()
-	if s.authWindow.IsZero() || time.Since(s.authWindow) >= authFailureWindow {
+// recordAppAuthFailure spends one unit of the tighter app refusal budget,
+// where a guess is a pairing-code attempt rather than a page probe.
+func (s *Server) recordAppAuthFailure(r *http.Request) bool {
+	return s.recordBucket("app:"+clientKey(r), appAuthFailureLimit, appAuthFailureWindow)
+}
+
+// allowedHost reports whether a Host header names this surface.
+//
+// DNS rebinding is the attack: a name the attacker controls resolves to
+// loopback, the browser then treats this surface as same-origin with the
+// attacker's page, and only the credential stands in the way. IP literals
+// cannot rebind, localhost is this machine by definition, and the tunnel
+// host has one exact shape. Any other DNS name is refused unless the
+// operator named it in CERAA_MINIAPP_ALLOWED_HOSTS, which is the reverse
+// proxy case.
+func (s *Server) allowedHost(host string) bool {
+	name := strings.ToLower(strings.TrimSpace(host))
+	if h, _, err := net.SplitHostPort(name); err == nil {
+		name = h
+	}
+	name = strings.TrimSuffix(strings.Trim(name, "[]"), ".")
+	if name == "" {
 		return false
 	}
-	return s.authCount >= authFailureLimit
+	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		return true
+	}
+	if net.ParseIP(name) != nil {
+		return true
+	}
+	if validTunnelHost(name) {
+		return true
+	}
+	for _, allowed := range strings.Split(envs.Get("MINIAPP_ALLOWED_HOSTS"), ",") {
+		if strings.EqualFold(strings.TrimSpace(allowed), name) {
+			return true
+		}
+	}
+	return false
 }
 
 // admitted mirrors the bot's own gate on the user id alone. A Mini App has a
@@ -690,6 +889,22 @@ func (s *Server) tooManyFailures() bool {
 // match against and is left out rather than guessed at.
 func (s *Server) admitted(user *User) bool {
 	return s.cfg.AllowID > 0 && user.ID == s.cfg.AllowID
+}
+
+// loopbackBind reports whether an address binds loopback only. An empty
+// host binds every interface and a hostname is not loopback by assertion,
+// so both count as widening.
+func loopbackBind(address string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(address))
+	if err != nil {
+		return false
+	}
+	host = strings.TrimSuffix(strings.Trim(strings.ToLower(host), "[]"), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Start binds the loopback socket and serves in the background.
@@ -700,6 +915,17 @@ func (s *Server) Start() error {
 	}
 	if address == "" {
 		address = listenAddress
+	}
+	if !loopbackBind(address) {
+		// Widening the bind publishes an admin surface to the network
+		// the machine sits on. That is a decision, not a side effect of
+		// an address string, so it needs its own explicit yes.
+		switch strings.ToLower(strings.TrimSpace(envs.Get("MINIAPP_ALLOW_REMOTE_BIND"))) {
+		case "1", "true", "yes":
+			warn("Mini App binding non-loopback address " + address + " (CERAA_MINIAPP_ALLOW_REMOTE_BIND is set)")
+		default:
+			return fmt.Errorf("refusing non-loopback Mini App bind %q: set CERAA_MINIAPP_ALLOW_REMOTE_BIND=1 to publish it to the local network", address)
+		}
 	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
