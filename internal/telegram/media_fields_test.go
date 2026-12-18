@@ -87,9 +87,9 @@ func TestSaveWithSenderNameKeepsTheExtensionAndBothUploads(t *testing.T) {
 // The run is told what it can and cannot do with the file, so it does not read
 // audio or video as bytes and answer with mojibake.
 func TestUploadContextWarnsThatAudioAndVideoCannotBeRead(t *testing.T) {
-	defaultState.noteUpload(4242, "audio", "/files/The Quiet Decision.mp3", "The Quiet Decision.mp3")
-	defaultState.noteUpload(4242, "video", "/files/clip.mp4", "clip.mp4")
-	context := uploadContext(4242)
+	defaultState.noteUpload(uploadKey{chatID: 4242, userID: 4242}, "audio", "/files/The Quiet Decision.mp3", "The Quiet Decision.mp3")
+	defaultState.noteUpload(uploadKey{chatID: 4242, userID: 4242}, "video", "/files/clip.mp4", "clip.mp4")
+	context := uploadContext(uploadKey{chatID: 4242, userID: 4242})
 	for _, want := range []string{
 		"/files/The Quiet Decision.mp3",
 		"transcription is not available",
@@ -100,7 +100,7 @@ func TestUploadContextWarnsThatAudioAndVideoCannotBeRead(t *testing.T) {
 			t.Errorf("upload context missing %q:\n%s", want, context)
 		}
 	}
-	if leftover := defaultState.takeUploads(4242); len(leftover) != 0 {
+	if leftover := defaultState.takeUploads(uploadKey{chatID: 4242, userID: 4242}); len(leftover) != 0 {
 		t.Fatalf("upload context did not consume the notes: %+v", leftover)
 	}
 }

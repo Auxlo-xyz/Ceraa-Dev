@@ -258,7 +258,7 @@ func authorizeToolFor(sessionID string, chatID int64, actor runActor, token stri
 				if promptChatID != 0 {
 					sendWithKeyboard(token, promptChatID,
 						promptPrefix+"🔒 Permission required for `"+name+"`\n"+summariseToolRequest(name, args),
-						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, Tool: name, Scope: scope}))
+						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: name, Scope: scope}))
 				}
 			}
 		}
@@ -975,8 +975,8 @@ func telegramRegistry(cfg *config.Config, user string, chatID int64, actor runAc
 		Scope:         telegramPrivacyScope(chatID),
 	})
 	if token != "" && chatID != 0 {
-		registry.Register(&tool.SendMediaTool{Sender: newTelegramMediaSender(token, chatID)})
-		registry.Register(&tool.TgReactTool{Reactor: newTelegramReactor(token, chatID)})
+		registry.Register(&tool.SendMediaTool{Sender: newTelegramMediaSenderThread(token, chatID, actor.threadID)})
+		registry.Register(&tool.TgReactTool{Reactor: newTelegramReactorThread(token, chatID, actor.threadID)})
 	}
 	return registry
 }

@@ -27,14 +27,22 @@ import (
 type telegramMediaSender struct {
 	token  string
 	chatID int64
-	client *http.Client
+	// threadID is the run's exact forum topic, so media a topic run sends
+	// lands in that topic, not whichever topic spoke last.
+	threadID int
+	client   *http.Client
 }
 
 func newTelegramMediaSender(token string, chatID int64) tool.MediaSender {
+	return newTelegramMediaSenderThread(token, chatID, 0)
+}
+
+func newTelegramMediaSenderThread(token string, chatID int64, threadID int) tool.MediaSender {
 	return &telegramMediaSender{
-		token:  token,
-		chatID: chatID,
-		client: httppool.With(10 * time.Minute),
+		token:    token,
+		chatID:   chatID,
+		threadID: threadID,
+		client:   httppool.With(10 * time.Minute),
 	}
 }
 
@@ -65,7 +73,10 @@ func (s *telegramMediaSender) SendMedia(ctx context.Context, path, caption strin
 
 	// Files past the Bot API send cap go out over MTProto, the mirror of
 	// the download path in mtproto.go: the raw API carries no such limit.
-	if info, statErr := file.Stat(); statErr == nil && info.Size() > botAPISendLimit {
+	// The MTProto upload cannot name a topic, so a topic run stays on the
+	// Bot API path and hears its size error rather than landing the file
+	// in the general area in front of every member.
+	if info, statErr := file.Stat(); statErr == nil && info.Size() > botAPISendLimit && s.threadID == 0 {
 		if err := mtprotoUpload(s.token, s.chatID, path, filepath.Base(path), caption); err == nil {
 			return fmt.Sprintf("sent %s to the user", filepath.Base(path)), nil
 		} else if !errors.Is(err, errMTProtoUnavailable) {
@@ -84,6 +95,9 @@ func (s *telegramMediaSender) SendMedia(ctx context.Context, path, caption strin
 		_ = writer.WriteField(name, value)
 	}
 	writeField("chat_id", fmt.Sprintf("%d", s.chatID))
+	if s.threadID != 0 {
+		writeField("message_thread_id", fmt.Sprintf("%d", s.threadID))
+	}
 	if caption != "" {
 		writeField("caption", truncateForTelegram(caption))
 	}

@@ -33,13 +33,16 @@ type bridgeState struct {
 	loadErr        error
 	AllowedUserID  int64 `json:"allowed_user_id,omitempty"`
 	answerRequests map[string]answerExpectation
-	// pendingUploads holds files the user sent since the last run, oldest
-	// first, keyed by chat. A save notice goes to the chat as a message, which
+	// pendingUploads holds files a user sent since their last run, oldest
+	// first, keyed by chat, sender, and topic. Chat alone was not enough in
+	// a group: one member's file rode into the next run whoever asked for
+	// it, in whichever topic, which is both a disclosure and a prompt
+	// injection surface. A save notice goes to the chat as a message, which
 	// the next run never sees, so without this "check that file out" resolves
 	// against stale conversation instead of the file that just arrived.
 	// Runtime only, never persisted: a restart drops them, and the user can
 	// simply name the file again.
-	pendingUploads  map[int64][]uploadNote
+	pendingUploads  map[uploadKey][]uploadNote
 	ActiveSessions  map[string]string `json:"active_sessions,omitempty"`
 	Projects        map[string]string `json:"projects,omitempty"`
 	SessionProjects map[string]string `json:"session_projects,omitempty"`
@@ -713,7 +716,12 @@ func consumeForcedCompaction(sessionID string) bool {
 // the owner's private chat: the chat that types the answer is not the chat
 // whose session is waiting.
 type answerExpectation struct {
-	chatID    int64
+	chatID int64
+	// userID is who may answer. A question for a group run is answered in
+	// the owner's private chat, so chat alone would let any sender who can
+	// reach that chat answer it; zero means a legacy expectation with no
+	// recorded answerer, matched on chat only.
+	userID    int64
 	sessionID string
 }
 
@@ -721,16 +729,16 @@ type answerExpectation struct {
 // rather than starting a new task. Without this, a typed answer would be run as
 // if it were a prompt.
 func (s *bridgeState) expectAnswer(requestID string, chatID int64) {
-	s.expectAnswerForSession(requestID, chatID, "")
+	s.expectAnswerForSession(requestID, chatID, 0, "")
 }
 
-func (s *bridgeState) expectAnswerForSession(requestID string, chatID int64, sessionID string) {
+func (s *bridgeState) expectAnswerForSession(requestID string, chatID, userID int64, sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.answerRequests == nil {
 		s.answerRequests = make(map[string]answerExpectation)
 	}
-	s.answerRequests[requestID] = answerExpectation{chatID: chatID, sessionID: sessionID}
+	s.answerRequests[requestID] = answerExpectation{chatID: chatID, userID: userID, sessionID: sessionID}
 }
 
 // clearAnswer forgets the typed-answer expectation for one request. A
@@ -746,17 +754,19 @@ func (s *bridgeState) clearAnswer(requestID string) {
 // takeAnswer returns the chat a typed answer belongs to, and clears it so a
 // second message is treated as a task again.
 func (s *bridgeState) takeAnswer(chatID int64) (string, bool) {
-	requestID, _, ok := s.takeAnswerSession(chatID)
+	requestID, _, ok := s.takeAnswerSession(chatID, 0)
 	return requestID, ok
 }
 
 // takeAnswerSession also returns the asking session, empty when the
 // expectation predates session recording and the chat's own session applies.
-func (s *bridgeState) takeAnswerSession(chatID int64) (string, string, bool) {
+// A recorded answerer must match: another sender's message in the same chat
+// is a task, not the answer, and the expectation stays armed for its owner.
+func (s *bridgeState) takeAnswerSession(chatID, userID int64) (string, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for requestID, want := range s.answerRequests {
-		if want.chatID == chatID {
+		if want.chatID == chatID && (want.userID == 0 || want.userID == userID) {
 			delete(s.answerRequests, requestID)
 			return requestID, want.sessionID, true
 		}
@@ -767,8 +777,16 @@ func (s *bridgeState) takeAnswerSession(chatID int64) (string, string, bool) {
 // uploadContext renders waiting uploads as a prompt prefix. It names the
 // saved path every time, because the run needs something it can hand to read,
 // not just the knowledge that a file exists.
-func uploadContext(chatID int64) string {
-	notes := defaultState.takeUploads(chatID)
+// uploadKey binds a pending upload to the chat, sender, and topic it
+// arrived in. Only that sender's next run in that topic sees the file.
+type uploadKey struct {
+	chatID   int64
+	userID   int64
+	threadID int
+}
+
+func uploadContext(key uploadKey) string {
+	notes := defaultState.takeUploads(key)
 	if len(notes) == 0 {
 		return ""
 	}
@@ -796,9 +814,10 @@ func uploadContext(chatID int64) string {
 	return context
 }
 
-// withUploadContext prefixes a prompt with waiting uploads, if any.
-func withUploadContext(chatID int64, prompt string) string {
-	if context := uploadContext(chatID); context != "" {
+// withUploadContext prefixes a prompt with the sender's waiting uploads
+// in this chat and topic, if any.
+func withUploadContext(key uploadKey, prompt string) string {
+	if context := uploadContext(key); context != "" {
 		return context + "\n\n" + prompt
 	}
 	return prompt
@@ -814,31 +833,32 @@ type uploadNote struct {
 	name string
 }
 
-// maxPendingUploads bounds the notes kept per chat. Uploads without a
-// following prompt are abandoned, and an unbounded list would let them pile up
-// across a session of pure file drops.
+// maxPendingUploads bounds the notes kept per sender and topic. Uploads
+// without a following prompt are abandoned, and an unbounded list would let
+// them pile up across a session of pure file drops.
 const maxPendingUploads = 5
 
-// noteUpload records that a file arrived and is waiting for a prompt.
-func (s *bridgeState) noteUpload(chatID int64, kind, path, name string) {
+// noteUpload records that a file arrived and is waiting for its sender's
+// next prompt in the same chat and topic.
+func (s *bridgeState) noteUpload(key uploadKey, kind, path, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pendingUploads == nil {
-		s.pendingUploads = make(map[int64][]uploadNote)
+		s.pendingUploads = make(map[uploadKey][]uploadNote)
 	}
-	notes := append(s.pendingUploads[chatID], uploadNote{kind: kind, path: path, name: name})
+	notes := append(s.pendingUploads[key], uploadNote{kind: kind, path: path, name: name})
 	if len(notes) > maxPendingUploads {
 		notes = notes[len(notes)-maxPendingUploads:]
 	}
-	s.pendingUploads[chatID] = notes
+	s.pendingUploads[key] = notes
 }
 
 // takeUploads returns the waiting files, oldest first, and clears them so the
 // next prompt is not told about the same upload twice.
-func (s *bridgeState) takeUploads(chatID int64) []uploadNote {
+func (s *bridgeState) takeUploads(key uploadKey) []uploadNote {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	notes := s.pendingUploads[chatID]
-	delete(s.pendingUploads, chatID)
+	notes := s.pendingUploads[key]
+	delete(s.pendingUploads, key)
 	return notes
 }

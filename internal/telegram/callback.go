@@ -803,7 +803,9 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		pending, ok := peekCallbackToken(ref)
-		if !ok {
+		if !ok || !pending.callbackBoundTo(chatID, q.From.ID) {
+			// Not consumed on a binding mismatch: the legitimate tap in
+			// the issuing chat must still be able to answer.
 			send(token, chatID, "That permission request has expired. Send the message again.")
 			return
 		}
@@ -830,14 +832,14 @@ func handleCallback(token string, q *callbackQuery) {
 		// id, and handing it the token would leave the typed reply matching nothing.
 		ref := strings.TrimPrefix(data, "qtype:")
 		pending, ok := peekCallbackToken(ref)
-		if !ok {
+		if !ok || !pending.callbackBoundTo(chatID, q.From.ID) {
 			send(token, chatID, "That question has expired. Ask again.")
 			return
 		}
 		dropCallbackToken(ref)
 		// A question with no options is already free-form, so the prompt is just a
 		// reminder; one with options now allows an answer outside them.
-		defaultState.expectAnswerForSession(pending.RequestID, chatID, pending.SessionID)
+		defaultState.expectAnswerForSession(pending.RequestID, chatID, q.From.ID, pending.SessionID)
 		editCallback(token, chatID, q.Message.MessageID, "✍️ Reply with your answer.", nil)
 		return
 	}
@@ -852,7 +854,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// waiting. A tap that cannot be answered must leave its button intact.
 		ref := strings.TrimPrefix(data, "qans:")
 		pending, ok := peekCallbackToken(ref)
-		if !ok {
+		if !ok || !pending.callbackBoundTo(chatID, q.From.ID) {
 			send(token, chatID, "That question has expired. Ask again.")
 			return
 		}

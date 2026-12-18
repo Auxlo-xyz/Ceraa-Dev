@@ -17,23 +17,38 @@ import (
 // the newest message the user sent in a chat and the newest answer the bot
 // published there. The ids are runtime state, never a tool argument: the tool
 // names a target, the transport resolves it.
-type reactionTargets struct {
-	mu   sync.Mutex
-	user map[int64]int64
-	bot  map[int64]int64
+// reactionKey binds a target to its chat and topic: a run in one topic
+// must not react to a message in another.
+type reactionKey struct {
+	chatID   int64
+	threadID int
 }
 
-var chatReactionTargets = &reactionTargets{user: map[int64]int64{}, bot: map[int64]int64{}}
+type reactionTargets struct {
+	mu   sync.Mutex
+	user map[reactionKey]int64
+	bot  map[reactionKey]int64
+}
+
+var chatReactionTargets = &reactionTargets{user: map[reactionKey]int64{}, bot: map[reactionKey]int64{}}
 
 func (t *reactionTargets) rememberUser(chatID, messageID int64) {
+	t.rememberUserThread(chatID, 0, messageID)
+}
+
+func (t *reactionTargets) rememberUserThread(chatID int64, threadID int, messageID int64) {
 	t.mu.Lock()
-	t.user[chatID] = messageID
+	t.user[reactionKey{chatID, threadID}] = messageID
 	t.mu.Unlock()
 }
 
 func (t *reactionTargets) rememberBot(chatID, messageID int64) {
+	t.rememberBotThread(chatID, 0, messageID)
+}
+
+func (t *reactionTargets) rememberBotThread(chatID int64, threadID int, messageID int64) {
 	t.mu.Lock()
-	t.bot[chatID] = messageID
+	t.bot[reactionKey{chatID, threadID}] = messageID
 	t.mu.Unlock()
 }
 
@@ -42,14 +57,19 @@ func (t *reactionTargets) rememberBot(chatID, messageID int64) {
 // started from something the tracker never saw, and the caller reports that
 // rather than reacting to a guess.
 func (t *reactionTargets) lookup(chatID int64, target string) (int64, bool) {
+	return t.lookupThread(chatID, 0, target)
+}
+
+func (t *reactionTargets) lookupThread(chatID int64, threadID int, target string) (int64, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	key := reactionKey{chatID, threadID}
 	switch target {
 	case tool.ReactionTargetReply:
-		id, ok := t.user[chatID]
+		id, ok := t.user[key]
 		return id, ok && id > 0
 	case tool.ReactionTargetSelf:
-		id, ok := t.bot[chatID]
+		id, ok := t.bot[key]
 		return id, ok && id > 0
 	}
 	return 0, false
@@ -60,12 +80,17 @@ func (t *reactionTargets) lookup(chatID int64, target string) (int64, bool) {
 // The token and the chat id live here, on the bridge side, and are never
 // passed through a tool argument.
 type telegramReactor struct {
-	token  string
-	chatID int64
+	token    string
+	chatID   int64
+	threadID int
 }
 
 func newTelegramReactor(token string, chatID int64) tool.Reactor {
-	return &telegramReactor{token: token, chatID: chatID}
+	return newTelegramReactorThread(token, chatID, 0)
+}
+
+func newTelegramReactorThread(token string, chatID int64, threadID int) tool.Reactor {
+	return &telegramReactor{token: token, chatID: chatID, threadID: threadID}
 }
 
 // setMessageReactionBody is the payload setMessageReaction takes. Bots set one
@@ -85,7 +110,7 @@ func (s *telegramReactor) React(ctx context.Context, target, emoji string) (stri
 	if s.token == "" || s.chatID == 0 {
 		return "", fmt.Errorf("no Telegram destination is configured")
 	}
-	messageID, ok := chatReactionTargets.lookup(s.chatID, target)
+	messageID, ok := chatReactionTargets.lookupThread(s.chatID, s.threadID, target)
 	if !ok {
 		return "", fmt.Errorf("nothing to react to yet")
 	}
