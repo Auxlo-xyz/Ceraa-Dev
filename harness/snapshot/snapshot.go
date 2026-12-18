@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,7 +17,11 @@ import (
 // Captures file state before write for undo
 
 type Entry struct {
-	Path      string    `json:"path"`
+	Path string `json:"path"`
+	// SessionID is the session whose mutation captured this file, so
+	// cascade delete can remove its captures. Empty is a legacy capture
+	// that cannot be attributed and is retained.
+	SessionID string    `json:"session_id,omitempty"`
 	Hash      string    `json:"hash"`
 	Content   []byte    `json:"content,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
@@ -120,6 +125,12 @@ func (s *Store) Capture(path string) (*Entry, error) {
 // the snapshot file it was written to, so a journal can record which capture
 // belongs to which mutation. Capture is the same work with the name discarded.
 func (s *Store) CaptureNamed(path string) (*Entry, string, error) {
+	return s.CaptureNamedForSession(path, "")
+}
+
+// CaptureNamedForSession is CaptureNamed stamped with the mutating
+// session for cascade delete.
+func (s *Store) CaptureNamedForSession(path, sessionID string) (*Entry, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	abs, err := filepath.Abs(path)
@@ -135,6 +146,7 @@ func (s *Store) CaptureNamed(path string) (*Entry, string, error) {
 	}
 	entry := &Entry{
 		Path:      abs,
+		SessionID: sessionID,
 		Hash:      hash,
 		Content:   data,
 		Timestamp: time.Now(),
@@ -248,4 +260,79 @@ func (s *Store) Entries() ([]Entry, error) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Timestamp.After(entries[j].Timestamp) })
 	return entries, nil
+}
+
+// DeleteForSessions removes snapshot captures taken by the deleted
+// sessions and their rollback journal lines. Legacy captures with no
+// session stamp cannot be attributed and stay: they are workspace
+// undo history, and deleting another session's undo would be worse.
+func DeleteForSessions(dir string, sessionIDs []string) (int, error) {
+	deleted := map[string]bool{}
+	for _, id := range sessionIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			deleted[id] = true
+		}
+	}
+	if len(deleted) == 0 || strings.TrimSpace(dir) == "" {
+		return 0, nil
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "*.snap"))
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	removedFiles := map[string]bool{}
+	for _, match := range matches {
+		data, err := os.ReadFile(match)
+		if err != nil {
+			continue
+		}
+		var entry Entry
+		if json.Unmarshal(data, &entry) != nil || !deleted[entry.SessionID] {
+			continue
+		}
+		if err := os.Remove(match); err != nil {
+			return removed, err
+		}
+		removedFiles[filepath.Base(match)] = true
+		removed++
+	}
+	journalPath := filepath.Join(dir, "journal.log")
+	raw, err := os.ReadFile(journalPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return removed, nil
+		}
+		return removed, err
+	}
+	var kept []string
+	changed := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		drop := false
+		if len(parts) >= 2 && removedFiles[parts[1]] {
+			drop = true
+		}
+		if len(parts) >= 5 && deleted[parts[3]] {
+			drop = true
+		}
+		if drop {
+			changed = true
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if changed {
+		body := ""
+		if len(kept) > 0 {
+			body = strings.Join(kept, "\n") + "\n"
+		}
+		if err := os.WriteFile(journalPath, []byte(body), 0o600); err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
 }

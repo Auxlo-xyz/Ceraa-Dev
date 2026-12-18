@@ -46,7 +46,7 @@ func snapshotDir() (string, error) {
 // capture in the journal. It stays non-fatal exactly as the raw capture was:
 // a missed snapshot only narrows what a later rollback can restore, it never
 // blocks the write the caller asked for.
-func captureForRollback(path string) {
+func captureForRollback(path string, sessionIDs ...string) {
 	dir, err := snapshotDir()
 	if err != nil {
 		return
@@ -55,11 +55,15 @@ func captureForRollback(path string) {
 	if err != nil {
 		return
 	}
-	entry, file, err := store.CaptureNamed(path)
+	sessionID := ""
+	if len(sessionIDs) > 0 {
+		sessionID = sessionIDs[0]
+	}
+	entry, file, err := store.CaptureNamedForSession(path, sessionID)
 	if err != nil {
 		return
 	}
-	_ = appendJournal(dir, journalLine{At: entry.Timestamp.UnixNano(), File: file, Path: entry.Path, Kind: journalCapture})
+	_ = appendJournal(dir, journalLine{At: entry.Timestamp.UnixNano(), File: file, Path: entry.Path, SessionID: sessionID, Kind: journalCapture})
 }
 
 // MarkRollbackBoundary draws a rollback boundary: the workspace state at this
@@ -204,10 +208,11 @@ const (
 )
 
 type journalLine struct {
-	At   int64
-	File string
-	Path string
-	Kind string
+	At        int64
+	File      string
+	Path      string
+	SessionID string
+	Kind      string
 }
 
 func readJournal(dir string) ([]journalLine, error) {
@@ -235,6 +240,9 @@ func readJournal(dir string) ([]journalLine, error) {
 			line.File = parts[1]
 			line.Path = parts[2]
 		}
+		if len(parts) >= 5 {
+			line.SessionID = parts[3]
+		}
 		lines = append(lines, line)
 	}
 	return lines, nil
@@ -245,7 +253,7 @@ func appendJournal(dir string, line journalLine) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(f, "%d\t%s\t%s\t%s\n", line.At, line.File, line.Path, line.Kind)
+	fmt.Fprintf(f, "%d\t%s\t%s\t%s\t%s\n", line.At, line.File, line.Path, line.SessionID, line.Kind)
 	return f.Close()
 }
 
@@ -299,7 +307,7 @@ func pruneJournal(dir string) {
 	}
 	var b strings.Builder
 	for _, line := range kept {
-		fmt.Fprintf(&b, "%d\t%s\t%s\t%s\n", line.At, line.File, line.Path, line.Kind)
+		fmt.Fprintf(&b, "%d\t%s\t%s\t%s\t%s\n", line.At, line.File, line.Path, line.SessionID, line.Kind)
 	}
 	_ = os.WriteFile(filepath.Join(dir, journalName), []byte(b.String()), 0o600)
 }

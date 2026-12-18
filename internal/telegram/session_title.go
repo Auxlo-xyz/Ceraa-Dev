@@ -11,6 +11,7 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
 	"ceraa/internal/secret"
+	"ceraa/internal/sessiondelete"
 )
 
 var titleJobs sync.Map
@@ -196,10 +197,37 @@ func renameSession(sessionID, title string) error {
 	})
 }
 
+// deleteSession cascade-deletes a session and everything derived from
+// it: memory, claims, notes, goal, child sessions, jobs, snapshots.
+// Telegram, the mini app, and the CLI socket path all land here, so
+// delete means the same thing on every surface.
 func deleteSession(sessionID string) error {
+	_, err := cascadeDeleteSession(sessionID)
+	return err
+}
+
+func cascadeDeleteSession(sessionID string) ([]string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
 	store, err := configuredStore()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return store.Delete(sessionID)
+	deleted, err := sessiondelete.Delete(sessiondelete.Options{
+		Store:         store,
+		SchedulerFile: cfg.SchedulerFile,
+	}, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := defaultState.forgetSessions(deleted); err != nil {
+		return deleted, err
+	}
+	return deleted, nil
+}
+
+func init() {
+	sessionstore.RegisterCascadeDelete(cascadeDeleteSession)
 }

@@ -1416,11 +1416,7 @@ func webRenameSession(id, title string) error {
 }
 
 func webDeleteSession(id string) error {
-	store, err := configuredStore()
-	if err != nil {
-		return err
-	}
-	return store.Delete(id)
+	return deleteSession(id)
 }
 
 // webFileEditLimit caps both directions of the dashboard editor. A file past

@@ -2,6 +2,8 @@ package compaction
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/logger"
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/sessiontombstone"
 )
 
 // Compaction deletes the messages it folds. That is the point: the head is
@@ -294,6 +297,9 @@ func memoryDocIDs(dir string) ([]string, error) {
 // called, and losing the diagnostic is a smaller problem than failing the turn.
 func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 	if c.MemoryDir == "" || sessionID == "" {
+		return
+	}
+	if sessiontombstone.Is(sessiontombstone.Path(filepath.Join(c.MemoryDir, ".state")), sessionID) {
 		return
 	}
 	entry = stripInjectedRecall(entry)
@@ -998,4 +1004,95 @@ func migrateMemoryNamespacesAtBoot(memoryDir string) {
 		logger.Get().Warn("memory: could not record the namespace migration marker: " + perr.Error())
 	}
 	_ = sessiondb.DocDelete(sessiondb.DocName(legacyMemoryKeysMarker, memoryDir))
+}
+
+// DeleteMemory removes every compaction-derived record for one session:
+// the memory document and its legacy namespace, both index namespaces,
+// the sidecar import sources, the epoch and extraction watermark, and
+// the usage-ledger keys naming the session. After it returns, recall
+// and related-memory matching have nothing left to surface.
+func DeleteMemory(dir, sessionID string) error {
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	var firstErr error
+	for _, name := range []string{
+		memoryDocName(dir, sessionID),
+		legacyMemoryDocName(dir, sessionID),
+		memoryIndexDocName(dir, sessionID),
+		sessiondb.DocName(legacyMemoryIndexNamespace, dir) + "/" + sessionID,
+	} {
+		if err := sessiondb.DocDelete(name); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, path := range []string{
+		memoryPath(dir, sessionID),
+		legacyMemoryPath(dir, sessionID),
+		memoryPath(dir, sessionID) + ".pre-faze",
+		legacyMemoryPath(dir, sessionID) + ".pre-faze",
+		epochPath(dir, sessionID),
+		extractWatermarkPath(dir, sessionID),
+	} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	usage := LoadUsage(dir)
+	changed := false
+	for key := range usage {
+		if strings.HasPrefix(key, "open:"+sessionID+"/") || strings.HasPrefix(key, sessionID+"/") {
+			delete(usage, key)
+			changed = true
+		}
+	}
+	if changed {
+		SaveUsage(dir, usage)
+	}
+	// The seen set of every other session may name this session's
+	// entries; scrub those keys, and drop this session's own seen file.
+	seenFiles, _ := filepath.Glob(filepath.Join(dir, ".state", ".memory-seen-*.json"))
+	hash := sha256.Sum256([]byte(sessionID))
+	ownSeen := filepath.Join(dir, ".state", ".memory-seen-"+hex.EncodeToString(hash[:])+".json")
+	for _, path := range seenFiles {
+		if path == ownSeen {
+			_ = os.Remove(path)
+			continue
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			continue
+		}
+		var state struct {
+			Epoch int            `json:"epoch"`
+			Seen  map[string]int `json:"seen"`
+		}
+		if json.Unmarshal(raw, &state) != nil || state.Seen == nil {
+			continue
+		}
+		dirty := false
+		for key := range state.Seen {
+			if strings.HasPrefix(key, sessionID+"/") {
+				delete(state.Seen, key)
+				dirty = true
+			}
+		}
+		if dirty {
+			if out, merr := json.Marshal(state); merr == nil {
+				_ = os.WriteFile(path, out, 0o600)
+			}
+		}
+	}
+	_ = os.Remove(filepath.Join(dir, ".memory-seen-"+hex.EncodeToString(hash[:])+".json"))
+	recallSuggestions.Lock()
+	for owner, suggestion := range recallSuggestions.byOwner {
+		if owner == sessionID || suggestion.session == sessionID {
+			delete(recallSuggestions.byOwner, owner)
+		}
+	}
+	recallSuggestions.Unlock()
+	memoryCacheMu.Lock()
+	delete(memoryCache, dir)
+	memoryCacheMu.Unlock()
+	return firstErr
 }

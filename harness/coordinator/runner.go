@@ -32,6 +32,7 @@ import (
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
+	"ceraa/internal/sessiontombstone"
 
 	"ceraa/harness/tool"
 	"ceraa/internal/agentnote"
@@ -638,6 +639,19 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		return Result{}, fmt.Errorf("acquire session run: %w", err)
 	}
 	defer release()
+	if !r.store.Exists(r.cfg.SessionID) {
+		// A fresh record under a reused fixed id (the mini app web
+		// session) lifts the cascade-delete tombstone, so derived
+		// writers work for the new conversation.
+		for _, dir := range []string{
+			filepath.Join(r.store.Dir(), ".state"),
+			filepath.Dir(config.ClaimsFile()),
+			r.notesDir(),
+			filepath.Dir(r.notesDir()),
+		} {
+			_ = sessiontombstone.Clear(sessiontombstone.Path(dir), r.cfg.SessionID)
+		}
+	}
 	defer r.clearPromptTail()
 	// A keepalive armed for this session is about to be superseded by a real
 	// request for the same bytes. Two requests for one prefix is the cost this
@@ -4006,6 +4020,7 @@ func (r *Runner) recordGoalNotes(sess *sessionstore.Session, result operation.Re
 	slug := config.NoteSlug(r.cfg.WorkDir, r.cfg.SessionID)
 	if err := config.UpsertNote(notesDir, slug, config.NoteUpdate{
 		Privacy:   r.resolveScope(sess),
+		SessionID: r.cfg.SessionID,
 		About:     current.Objective,
 		WorkDir:   config.NoteWorkDir(r.cfg.WorkDir),
 		Tags:      []string{"goal"},
@@ -4247,7 +4262,10 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string, colla
 	if dir == "" {
 		dir = defaultToolOutputDir(r.cfg.GoalDir)
 	}
-	path := filepath.Join(dir, runID, r.safeResultName(operationID)+".txt")
+	// Keyed by session hash first, so cascade delete can remove one
+	// session's spooled output without touching another's. Legacy
+	// run-keyed spools cannot be attributed and stay.
+	path := filepath.Join(dir, sessiontombstone.Key(r.cfg.SessionID), runID, r.safeResultName(operationID)+".txt")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
 		if err := os.WriteFile(path, []byte(output), 0o600); err == nil {
 			trimmed := r.boundedView(output, limit, r.offloadNoticeWithPaging(path, output, limit))
@@ -4529,7 +4547,10 @@ func (r *Runner) repeatNotice(runID, operationID, output string) string {
 	if dir == "" {
 		dir = defaultToolOutputDir(r.cfg.GoalDir)
 	}
-	path := filepath.Join(dir, runID, r.safeResultName(operationID)+".txt")
+	// Keyed by session hash first, so cascade delete can remove one
+	// session's spooled output without touching another's. Legacy
+	// run-keyed spools cannot be attributed and stay.
+	path := filepath.Join(dir, sessiontombstone.Key(r.cfg.SessionID), runID, r.safeResultName(operationID)+".txt")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Sprintf("Identical to a tool result earlier in this run (%d bytes); not repeated.", len(output))
 	}

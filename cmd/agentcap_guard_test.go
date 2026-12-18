@@ -89,6 +89,7 @@ func TestAgentShellCapabilityScopesCLI(t *testing.T) {
 	export.Flags().Bool("current", false, "")
 	imp := guardCmd("sessions", "import")
 	secretList := guardCmd("secret", "list")
+	deleteCmd := guardCmd("sessions", "delete")
 
 	// Operator: no agent variables, everything runs.
 	t.Setenv(agentcap.EnvName, "")
@@ -110,6 +111,9 @@ func TestAgentShellCapabilityScopesCLI(t *testing.T) {
 	}
 	if err := guardAgentCLI(secretList, nil); err == nil {
 		t.Fatal("member reached secret list")
+	}
+	if err := guardAgentCLI(deleteCmd, []string{"group-session"}); err == nil {
+		t.Fatal("member reached sessions delete")
 	}
 	sessionsImportMutation.dryRun = false
 	if err := guardAgentCLI(imp, []string{"bundle.tar.gz"}); err == nil {
@@ -134,6 +138,9 @@ func TestAgentShellCapabilityScopesCLI(t *testing.T) {
 	}
 	if err := guardAgentCLI(secretList, nil); err == nil {
 		t.Fatal("owner shell reached secret list")
+	}
+	if err := guardAgentCLI(deleteCmd, []string{"owner-session"}); err == nil {
+		t.Fatal("owner shell reached sessions delete")
 	}
 
 	// Capability stripped, session stamp left: still an agent shell.
