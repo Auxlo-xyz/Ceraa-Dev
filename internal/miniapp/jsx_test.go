@@ -964,6 +964,11 @@ func TestStoredSecretsIconsEditAndNormalization(t *testing.T) {
 	if strings.Contains(markup, "animation: fadeSlideUp 0.36s cubic-bezier(0.22, 1, 0.36, 1) both") {
 		t.Error("board animation fill both traps fixed sheets inside the shell padding")
 	}
+	// The sheet opens calm: no autofocus on the Name input, so the
+	// keyboard only rises when the user taps a field.
+	if i := strings.Index(markup, "value={editSecretName}"); i < 0 || strings.Contains(markup[i:i+300], "autoFocus") {
+		t.Error("secret edit sheet autofocuses Name and pops the keyboard on open")
+	}
 	if strings.Contains(markup, "{editingSecret.length} chars") {
 		t.Error("sheet subtitle duplicates the chars unit the API already sends")
 	}
