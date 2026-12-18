@@ -17,6 +17,9 @@ import (
 type ScheduleTool struct {
 	SchedulerFile string
 	ChatID        int64
+	CreatorID     int64
+	CreatorRole   string
+	Scope         string
 }
 
 func (t *ScheduleTool) Name() string { return "schedule" }
@@ -108,7 +111,7 @@ func (t *ScheduleTool) Run(spec operation.Spec) (string, error) {
 		return t.list(store, spec)
 	case "cancel":
 		id, _ := spec.Args["id"].(string)
-		removed, err := store.Remove(id)
+		removed, err := store.RemoveAuthorized(id, t.CreatorID, t.creatorIsOwner())
 		if err != nil {
 			return "", err
 		}
@@ -129,12 +132,15 @@ func (t *ScheduleTool) create(store *scheduler.Store, spec operation.Spec) (stri
 		name = "self-scheduled follow-up"
 	}
 	job := scheduler.Job{
-		ID:        fmt.Sprintf("job_%d", time.Now().UnixNano()),
-		Name:      name,
-		Prompt:    prompt,
-		SessionID: sessionID,
-		ChatID:    t.ChatID,
-		Project:   project,
+		ID:          fmt.Sprintf("job_%d", time.Now().UnixNano()),
+		Name:        name,
+		Prompt:      prompt,
+		SessionID:   sessionID,
+		ChatID:      t.ChatID,
+		CreatorID:   t.CreatorID,
+		CreatorRole: t.creatorRole(),
+		Scope:       t.Scope,
+		Project:     project,
 	}
 	if raw, ok := spec.Args["interval"]; ok {
 		if n, ok := raw.(int64); ok {
@@ -173,7 +179,13 @@ func (t *ScheduleTool) list(store *scheduler.Store, spec operation.Spec) (string
 	}
 	var b strings.Builder
 	for _, job := range jobs {
-		if job.SessionID != sessionID {
+		if job.SessionID != sessionID || job.ChatID != t.ChatID {
+			continue
+		}
+		if t.Scope != "" && job.Scope != "" && job.Scope != t.Scope {
+			continue
+		}
+		if !t.creatorIsOwner() && !job.CanCancel(t.CreatorID, false) {
 			continue
 		}
 		when := "every " + job.Interval.String()
@@ -207,3 +219,12 @@ func int64Arg(raw any) int64 {
 	}
 	return 0
 }
+
+func (t *ScheduleTool) creatorRole() string {
+	if t.CreatorRole == "" {
+		return "owner"
+	}
+	return t.CreatorRole
+}
+
+func (t *ScheduleTool) creatorIsOwner() bool { return t.creatorRole() == "owner" }

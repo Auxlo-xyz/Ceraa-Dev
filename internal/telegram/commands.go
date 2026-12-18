@@ -888,7 +888,7 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 	return false
 }
 
-func handleScheduleCommand(token string, chatID int64, text string) {
+func handleScheduleCommand(token string, chatID int64, actor runActor, text string) {
 	cfg, err := config.Load()
 	if err != nil {
 		send(token, chatID, "Config error: "+err.Error())
@@ -916,13 +916,16 @@ func handleScheduleCommand(token string, chatID int64, text string) {
 			return
 		}
 		job := scheduler.Job{
-			ID:        fmt.Sprintf("job_%d", time.Now().UnixNano()),
-			Name:      "scheduled task",
-			Prompt:    strings.Join(parts[3:], " "),
-			SessionID: currentSessionID(chatID),
-			ChatID:    chatID,
-			Project:   defaultState.project(chatID),
-			Interval:  interval,
+			ID:          fmt.Sprintf("job_%d", time.Now().UnixNano()),
+			Name:        "scheduled task",
+			Prompt:      strings.Join(parts[3:], " "),
+			SessionID:   currentSessionID(chatID),
+			ChatID:      chatID,
+			CreatorID:   actor.userID,
+			CreatorRole: actorRoleName(actor),
+			Scope:       telegramPrivacyScope(chatID),
+			Project:     defaultState.project(chatID),
+			Interval:    interval,
 		}
 		if err := store.Add(job); err != nil {
 			send(token, chatID, "Schedule add failed: "+err.Error())
@@ -934,7 +937,7 @@ func handleScheduleCommand(token string, chatID int64, text string) {
 			send(token, chatID, "Usage: /schedule remove <job_id>")
 			return
 		}
-		removed, err := store.Remove(parts[2])
+		removed, err := store.RemoveAuthorized(parts[2], actor.userID, !actor.restricted)
 		if err != nil {
 			send(token, chatID, "Schedule remove failed: "+err.Error())
 			return

@@ -15,7 +15,7 @@ import (
 
 func TestMemberRegistryRestricted(t *testing.T) {
 	cfg := &config.Config{}
-	registry := telegramRegistryForActor(cfg, "prompt", runActor{userID: 99, restricted: true})
+	registry := telegramRegistryForActor(cfg, "prompt", -1001, runActor{userID: 99, restricted: true})
 	for _, name := range memberRestrictedTools {
 		if _, ok := registry.Get(name); ok {
 			t.Fatalf("restricted registry still carries %s", name)
@@ -33,7 +33,7 @@ func TestMemberRegistryRestricted(t *testing.T) {
 			}
 		}
 	}
-	owner := telegramRegistryForActor(cfg, "prompt", runActor{userID: 1})
+	owner := telegramRegistryForActor(cfg, "prompt", 1, runActor{userID: 1})
 	for _, name := range []string{"list_secrets", "run_command_with_secret", "schedule", "write", "one"} {
 		if _, ok := owner.Get(name); !ok {
 			t.Fatalf("owner registry lost %s", name)
