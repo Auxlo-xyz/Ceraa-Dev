@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"ceraa/harness/redact"
+	"ceraa/internal/auditlog"
 	faze "ceraa/internal/fazeffi"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
@@ -390,8 +391,8 @@ func set(name, value string, internal bool) error {
 	}
 
 	mu.Lock()
-	defer mu.Unlock()
 	if defaultStore == nil {
+		mu.Unlock()
 		return fmt.Errorf("secret store not initialized")
 	}
 
@@ -407,7 +408,33 @@ func set(name, value string, internal bool) error {
 	// persist runs under the write lock rather than taking its own: two
 	// entries written together must be the same bytes on disk as the ones
 	// in memory.
-	return defaultStore.persist(name, entry)
+	err = defaultStore.persist(name, entry)
+	mu.Unlock()
+	if err == nil {
+		auditSecret("secret.set", name, map[string]string{
+			"internal":      fmt.Sprint(internal),
+			"secret_length": fmt.Sprint(len(value)),
+		})
+	}
+	return err
+}
+
+// auditSecret records secret metadata changes: the name and length, never
+// the value. It runs after the store lock is released, because the audit
+// append fsyncs and a slow disk must not stall secret readers.
+func auditSecret(eventType, name string, detail map[string]string) {
+	if detail == nil {
+		detail = map[string]string{}
+	}
+	detail["secret_name"] = name
+	auditlog.RecordBestEffort(auditlog.Event{
+		Type:    eventType,
+		Actor:   auditlog.Actor{ID: "local", Role: "operator", Source: "secret"},
+		Scope:   "owner",
+		Outcome: "saved",
+		Summary: name,
+		Detail:  detail,
+	})
 }
 
 // Get decrypts and returns a secret.
@@ -875,6 +902,14 @@ func List() []string {
 // least one name. Reserved names are refused on both sides, and an
 // existing target is never overwritten.
 func RenameUser(oldName, newName string) error {
+	err := renameUser(oldName, newName)
+	if err == nil {
+		auditSecret("secret.renamed", newName, map[string]string{"previous_name": oldName})
+	}
+	return err
+}
+
+func renameUser(oldName, newName string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if defaultStore == nil {
@@ -914,6 +949,14 @@ func RenameUser(oldName, newName string) error {
 
 // Delete removes a secret.
 func Delete(name string) error {
+	err := deleteSecret(name)
+	if err == nil {
+		auditSecret("secret.deleted", name, nil)
+	}
+	return err
+}
+
+func deleteSecret(name string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if defaultStore == nil {

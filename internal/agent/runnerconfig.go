@@ -56,7 +56,12 @@ func BuildSessionRunner(d SessionRunnerDeps) coordinator.RunnerConfig {
 		// The operator's own surfaces share the owner scope. Telegram
 		// overrides through ChatID, which wins over Scope in the
 		// coordinator, so a group run never inherits this default.
-		Scope:                  "owner",
+		Scope: "owner",
+		// The operator's own surfaces act as the local owner in the audit
+		// log; Telegram overrides with the actual user and role.
+		ActorID:                "local",
+		ActorRole:              "owner",
+		ActorSource:            "local",
 		SystemPrompt:           prompt.System,
 		Model:                  d.Model,
 		ResolveModel:           d.ResolveModel,

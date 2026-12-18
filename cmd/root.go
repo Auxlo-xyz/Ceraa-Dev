@@ -518,6 +518,7 @@ func registerSubcommands() {
 	attach(memigrateCmd)
 	attach(memoryCmd)
 	attach(secretCmd)
+	attach(auditCmd)
 	attach(undoCmd)
 	attach(quickstartCmd)
 	applySubcommandSuggestions(root)

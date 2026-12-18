@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
+	"ceraa/internal/auditlog"
 	"ceraa/internal/paths"
 )
 
@@ -742,11 +744,57 @@ func Save(cfg *Config) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close config: %w", err)
 	}
+	previous, _ := os.ReadFile(path)
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("replace config: %w", err)
 	}
 	remove = false
+	auditConfigChange(previous, data, cfg)
 	return nil
+}
+
+// auditConfigChange records which top-level config keys changed, never
+// their values: a provider switch and a credential rotation look the same
+// here (key names only), which is the point. A save that changes nothing
+// records nothing.
+func auditConfigChange(previous, next []byte, cfg *Config) {
+	changed := changedTopLevelKeys(previous, next)
+	if len(changed) == 0 {
+		return
+	}
+	auditlog.RecordBestEffort(auditlog.Event{
+		Type:    "config.changed",
+		Actor:   auditlog.Actor{ID: "local", Role: "operator", Source: "config"},
+		Scope:   "owner",
+		Outcome: "saved",
+		Summary: "changed: " + strings.Join(changed, ", "),
+		Detail: map[string]string{
+			"changed_keys":    strings.Join(changed, ","),
+			"active_provider": cfg.ActiveProvider,
+			"model":           cfg.Model,
+		},
+	})
+}
+
+func changedTopLevelKeys(previous, next []byte) []string {
+	var before, after map[string]json.RawMessage
+	_ = json.Unmarshal(previous, &before)
+	if err := json.Unmarshal(next, &after); err != nil {
+		return nil
+	}
+	var changed []string
+	for key, value := range after {
+		if old, ok := before[key]; !ok || string(old) != string(value) {
+			changed = append(changed, key)
+		}
+	}
+	for key := range before {
+		if _, ok := after[key]; !ok {
+			changed = append(changed, key)
+		}
+	}
+	sort.Strings(changed)
+	return changed
 }
 
 // candidatePaths lists config.json locations in precedence order. The legacy

@@ -117,6 +117,14 @@ type Factory struct {
 	// and reads as owner; a surface that could not resolve its scope
 	// passes config.PrivacyNone.
 	PrivacyScope string
+	// ActorID, ActorRole, ActorSource and ChatID are the parent run's
+	// audit attribution, inherited whole: a child's tool calls are the
+	// parent actor's responsibility in the audit log, marked as coming
+	// through a subagent. Empty is the local operator default.
+	ActorID     string
+	ActorRole   string
+	ActorSource string
+	ChatID      int64
 
 	mu       sync.Mutex
 	children map[string]*childRun
@@ -302,6 +310,20 @@ func (c *childAgent) Run(ctx context.Context, brief string, budget tool.RequestB
 	return tool.SubagentResult{Final: result.Final, Yielded: yielded}, nil
 }
 
+func subagentActorSource(parent string) string {
+	if parent == "" {
+		return "subagent"
+	}
+	return parent + "/subagent"
+}
+
+func chatIDString(chatID int64) string {
+	if chatID == 0 {
+		return ""
+	}
+	return strconv.FormatInt(chatID, 10)
+}
+
 // runnerConfig is the coordinator config one child run drives.
 //
 // The child inherits three things it used to be denied: a compactor of its
@@ -349,6 +371,10 @@ func (c *childAgent) runnerConfig(budget tool.RequestBudget) coordinator.RunnerC
 		NeedsAuthorization: f.NeedsAuthorization,
 		AuthorizeTool:      f.AuthorizeTool,
 		Scope:              f.PrivacyScope,
+		ActorID:            f.ActorID,
+		ActorRole:          f.ActorRole,
+		ActorSource:        subagentActorSource(f.ActorSource),
+		ChatID:             chatIDString(f.ChatID),
 		// A child exists to return one answer to its parent. The goal went
 		// global, so without this a child that finds the owner's goal active
 		// would continue it inside the child run instead of answering, spending

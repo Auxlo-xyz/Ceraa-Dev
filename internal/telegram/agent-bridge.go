@@ -327,6 +327,16 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		NeedsAuthorization:  needsAuthorizationFor(d.actor),
 		AuthorizeTool:       authorizeToolFor(d.sessionID, d.chatID, d.actor, mediaTokenOrEmpty(d.cfg)),
 	})
+	rc.ActorSource = "telegram"
+	rc.ActorRole = actorRoleName(d.actor)
+	if d.actor.userID != 0 {
+		rc.ActorID = strconv.FormatInt(d.actor.userID, 10)
+	} else {
+		// An unresolved group actor stays unattributed rather than
+		// inheriting the local-owner default: the audit log must not
+		// credit the owner with a member's run.
+		rc.ActorID = "unknown"
+	}
 	if d.chatID != 0 {
 		rc.ChatID = strconv.FormatInt(d.chatID, 10)
 	} else {
@@ -731,6 +741,10 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		},
 		NeedsAuthorization: needsAuthorizationFor(actor),
 		PrivacyScope:       telegramPrivacyScope(chatID),
+		ActorID:            actorIDString(actor),
+		ActorRole:          actorRoleName(actor),
+		ActorSource:        "telegram",
+		ChatID:             chatID,
 		AuthorizeTool:      authorizeToolFor(sessionID, chatID, actor, resolveMediaToken(cfg)),
 		// Children inherit the project's rules, resolved from the same root
 		// the parent's instruction store reads.
