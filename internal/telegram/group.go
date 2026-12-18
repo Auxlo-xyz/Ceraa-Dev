@@ -53,14 +53,16 @@ const (
 
 // groupConfig is one group's persisted state. Approved is the owner's
 // decision, Present is whether the bot is currently in the chat, and
-// Disabled is the owner switching it off without revoking approval. The
-// group answers only when all three line up, which is what makes kick and
-// re-add, and disable and re-enable, distinct events with distinct results.
+// Disabled is the owner switching it off without revoking approval.
+// Suspended is approval revoked by removal: membership may change while
+// the bot is away, so a re-add never revives approval or the old session
+// binding on its own. The owner re-enables, and the group starts fresh.
 type groupConfig struct {
-	Title    string `json:"title,omitempty"`
-	Approved bool   `json:"approved,omitempty"`
-	Disabled bool   `json:"disabled,omitempty"`
-	Present  bool   `json:"present,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Approved  bool   `json:"approved,omitempty"`
+	Disabled  bool   `json:"disabled,omitempty"`
+	Present   bool   `json:"present,omitempty"`
+	Suspended bool   `json:"suspended,omitempty"`
 	// AnswerAll drops the addressing requirement: every member message is
 	// a prompt. Owner-set only, off by default.
 	AnswerAll bool `json:"answer_all,omitempty"`
@@ -70,6 +72,11 @@ type groupConfig struct {
 	// Sessions maps a topic key ("0" for the group itself, else the
 	// message_thread_id) to the session bound to it.
 	Sessions map[string]string `json:"sessions,omitempty"`
+	// ArchivedSessions holds bindings retired by removal, by topic key.
+	// The sessions themselves stay in the store for the owner (private
+	// chat and Mini App); they are never rebound to the group, whose
+	// membership may no longer be the audience that produced them.
+	ArchivedSessions map[string]string `json:"archived_sessions,omitempty"`
 	// UsageDay and UsageRuns are the daily counter. The day is the local
 	// calendar date, so rollover is a string compare, not a timer.
 	UsageDay  string `json:"usage_day,omitempty"`
@@ -82,6 +89,38 @@ type groupConfig struct {
 // enabled reports whether the group may run tasks right now.
 func (g *groupConfig) enabled() bool {
 	return g != nil && g.Approved && g.Present && !g.Disabled
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// suspendOnRemoval revokes approval when the bot leaves or is kicked.
+// Membership may change while it is away, so neither approval nor the
+// session binding nor answer-all survives removal. Bindings archive for
+// the owner; the group itself starts a fresh session on re-enable.
+func (g *groupConfig) suspendOnRemoval() {
+	if g.Approved || len(g.Sessions) > 0 {
+		g.Suspended = true
+	}
+	g.Approved = false
+	g.AnswerAll = false
+	if len(g.Sessions) > 0 {
+		if g.ArchivedSessions == nil {
+			g.ArchivedSessions = make(map[string]string)
+		}
+		for k, v := range g.Sessions {
+			g.ArchivedSessions[k] = v
+		}
+		g.Sessions = make(map[string]string)
+	}
 }
 
 // capLimit resolves the stored cap: zero is the default, negative is
@@ -114,12 +153,8 @@ func (s *bridgeState) group(chatID int64) *groupConfig {
 		return nil
 	}
 	cp := *g
-	if g.Sessions != nil {
-		cp.Sessions = make(map[string]string, len(g.Sessions))
-		for k, v := range g.Sessions {
-			cp.Sessions[k] = v
-		}
-	}
+	cp.Sessions = copyStringMap(g.Sessions)
+	cp.ArchivedSessions = copyStringMap(g.ArchivedSessions)
 	return &cp
 }
 
@@ -158,12 +193,8 @@ func (s *bridgeState) listGroups() []groupSnapshot {
 			continue
 		}
 		cp := *g
-		if g.Sessions != nil {
-			cp.Sessions = make(map[string]string, len(g.Sessions))
-			for k, v := range g.Sessions {
-				cp.Sessions[k] = v
-			}
-		}
+		cp.Sessions = copyStringMap(g.Sessions)
+		cp.ArchivedSessions = copyStringMap(g.ArchivedSessions)
 		out = append(out, groupSnapshot{ChatID: chatID, Config: cp})
 	}
 	s.mu.RUnlock()
@@ -1171,6 +1202,7 @@ func enableGroup(token string, chatID int64, title string) {
 		g.Approved = true
 		g.Disabled = false
 		g.Present = true
+		g.Suspended = false
 	})
 	if _, err := ensureGroupSession(chatID, title, 0, ""); err != nil {
 		logger.Warn("telegram: group session on enable failed: " + err.Error())
@@ -1184,12 +1216,23 @@ func enableGroup(token string, chatID int64, title string) {
 // sendGroupEnablePrompt posts the approval ask with the owner-only button.
 // Members see the text; only the owner's tap counts.
 func sendGroupEnablePrompt(token string, chatID int64, title string) {
+	sendGroupEnablePromptText(token, chatID,
+		"Ceraa is not enabled in this group yet. The owner can enable it here; after that, mention me with a task or reply to one of my messages. This group gets its own session.")
+}
+
+// sendGroupReaddPrompt is the welcome after a removal. Approval did not
+// survive the bot's absence, and the copy says why, so members are not
+// left guessing and the owner knows history was kept, not resumed.
+func sendGroupReaddPrompt(token string, chatID int64) {
+	sendGroupEnablePromptText(token, chatID,
+		"Back in this group. Membership may have changed while I was away, so the owner needs to enable me again before I run tasks here. Earlier history is kept for the owner; this group starts a fresh session.")
+}
+
+func sendGroupEnablePromptText(token string, chatID int64, text string) {
 	markup := map[string]any{"inline_keyboard": [][]map[string]string{
 		{{"text": "Enable in this group", "callback_data": "group:enable"}},
 	}}
-	sendMessageWithMarkup(token, chatID,
-		"Ceraa is not enabled in this group yet. The owner can enable it here; after that, mention me with a task or reply to one of my messages. This group gets its own session."+privacyHint(),
-		markup)
+	sendMessageWithMarkup(token, chatID, text+privacyHint(), markup)
 }
 
 // membershipPresent reports whether a my_chat_member status means the bot
@@ -1202,11 +1245,12 @@ func membershipPresent(status string) bool {
 	return false
 }
 
-// handleMyChatMember owns join and leave events. Joining posts one welcome
-// with the enable button when the group is not approved, and re-enables
-// silently-but-for-a-line when it was approved before. Leaving marks the
-// group not present and keeps approval, sessions, and usage, so a re-add
-// resumes where it left off.
+// handleMyChatMember owns join and leave events. Leaving suspends
+// approval and archives the session bindings: membership may change
+// while the bot is away, so a re-add must not silently revive either.
+// Joining always asks the owner to enable, with copy that distinguishes
+// a first join from a return. A group approved before this rule existed
+// and kicked since (approved, not present) is suspended on rejoin too.
 func handleMyChatMember(token string, allowID int64, u update) {
 	ev := u.MyChatMember
 	if ev == nil || !isGroupChat(ev.Chat.Type) {
@@ -1216,26 +1260,34 @@ func handleMyChatMember(token string, allowID int64, u update) {
 	was := membershipPresent(ev.OldChatMember.Status)
 	now := membershipPresent(ev.NewChatMember.Status)
 	cfg := defaultState.group(chatID)
-	_ = defaultState.mutateGroup(chatID, ev.Chat.Title, func(g *groupConfig) {
-		g.Present = now
-	})
 	switch {
 	case now && !was:
-		if cfg != nil && cfg.Approved && !cfg.Disabled {
-			if _, err := ensureGroupSession(chatID, ev.Chat.Title, 0, ""); err != nil {
-				logger.Warn("telegram: group session on rejoin failed: " + err.Error())
+		returning := cfg != nil && (cfg.Suspended || cfg.Approved)
+		_ = defaultState.mutateGroup(chatID, ev.Chat.Title, func(g *groupConfig) {
+			if g.Approved {
+				// Approved while absent, or approved before removal
+				// suspended approval: either way the audience the
+				// owner approved is not verified to be this one.
+				g.suspendOnRemoval()
 			}
-			send(token, chatID, "Back in this group. Mention me with a task, or reply to one of my messages.")
-			return
-		}
-		if cfg != nil && cfg.Approved && cfg.Disabled {
-			send(token, chatID, "Ceraa is disabled in this group. The owner can enable it with /group"+botAtSuffix()+" enable.")
+			g.Present = true
+		})
+		if returning {
+			sendGroupReaddPrompt(token, chatID)
 			return
 		}
 		sendGroupEnablePrompt(token, chatID, ev.Chat.Title)
 	case !now && was:
+		_ = defaultState.mutateGroup(chatID, ev.Chat.Title, func(g *groupConfig) {
+			g.Present = false
+			g.suspendOnRemoval()
+		})
 		stopMemberGroupJobs(chatID)
-		logger.Info(fmt.Sprintf("telegram: removed from group %d (%s), session history kept", chatID, ev.Chat.Title))
+		logger.Info(fmt.Sprintf("telegram: removed from group %d (%s), approval suspended, session history archived for the owner", chatID, ev.Chat.Title))
+	default:
+		_ = defaultState.mutateGroup(chatID, ev.Chat.Title, func(g *groupConfig) {
+			g.Present = now
+		})
 	}
 }
 
@@ -1307,11 +1359,13 @@ type GroupEntry struct {
 	Enabled      bool   `json:"enabled"`
 	Approved     bool   `json:"approved"`
 	Present      bool   `json:"present"`
+	Suspended    bool   `json:"suspended"`
 	AnswerAll    bool   `json:"answer_all"`
 	DailyCap     int    `json:"daily_cap"` // resolved: -1 unlimited
 	CapIsDefault bool   `json:"cap_is_default"`
 	UsedToday    int    `json:"used_today"`
 	Sessions     int    `json:"sessions"`
+	Archived     int    `json:"archived_sessions"`
 	Topics       int    `json:"topics"`
 }
 
@@ -1337,11 +1391,13 @@ func groupEntries() []GroupEntry {
 			Enabled:      cfg.enabled(),
 			Approved:     cfg.Approved,
 			Present:      cfg.Present,
+			Suspended:    cfg.Suspended,
 			AnswerAll:    cfg.AnswerAll,
 			DailyCap:     cfg.capLimit(),
 			CapIsDefault: cfg.DailyCap == 0,
 			UsedToday:    groupUsageToday(&cfg, today),
 			Sessions:     len(cfg.Sessions),
+			Archived:     len(cfg.ArchivedSessions),
 			Topics:       topics,
 		})
 	}
@@ -1374,6 +1430,7 @@ func applyGroupUpdate(update GroupUpdate) error {
 			if *update.Enabled {
 				g.Approved = true
 				g.Disabled = false
+				g.Suspended = false
 			} else {
 				g.Disabled = true
 			}
@@ -1437,6 +1494,10 @@ func privateGroupSummary() string {
 		cfg := snap.Config
 		status := "pending approval"
 		switch {
+		case cfg.Suspended && cfg.Present:
+			status = "awaiting owner re-enable after re-add"
+		case cfg.Suspended:
+			status = "removed, approval suspended"
 		case !cfg.Present:
 			status = "not in group"
 		case cfg.enabled():
