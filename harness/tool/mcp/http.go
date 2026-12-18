@@ -17,11 +17,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
+	"ceraa/harness/netguard"
 	"ceraa/internal/build"
-	"ceraa/internal/httppool"
 )
 
 // endpointAccept is what a request advertises: one JSON document or an event
@@ -47,8 +48,57 @@ type wireEnvelope struct {
 // streamable HTTP. The headers ride every request; the install lane passes
 // the endpoint's Authorization here, so the token lives in the secret store
 // and never in the manifest.
+//
+// The endpoint is untrusted input with a credential attached, so the
+// transport is the netguard one (private, loopback and metadata
+// destinations refused at dial time, DNS rebinding included), redirects
+// are refused (a 3xx would carry the Authorization header to whatever
+// host it names), and validateEndpoint requires https before the first
+// request: a secret must never travel to a plaintext or inward URL.
 func NewHTTP(endpoint string, headers http.Header) *Client {
-	return &Client{endpoint: endpoint, hdr: headers, httpc: httppool.Default(), nextID: 1}
+	return &Client{
+		endpoint: endpoint, hdr: headers, nextID: 1,
+		httpc: &http.Client{
+			Transport: netguard.Transport(),
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+// NewHTTPForTest is NewHTTP without endpoint validation, for httptest
+// servers on loopback. Production code must use NewHTTP.
+func NewHTTPForTest(endpoint string, headers http.Header) *Client {
+	c := NewHTTP(endpoint, headers)
+	c.insecureTest = true
+	c.httpc = &http.Client{}
+	return c
+}
+
+// ValidateEndpoint is the remote-endpoint admission check, shared by the
+// client and the install/config lanes so every route in agrees: https
+// only, no userinfo, and netguard's SSRF wall on the resolved addresses.
+func ValidateEndpoint(ctx context.Context, raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("remote mcp endpoint %q is not a URL with a host", raw)
+	}
+	if parsed.Scheme != "https" {
+		return fmt.Errorf("remote mcp endpoint %q is not https; credentials and tool traffic never travel in plaintext", raw)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("remote mcp endpoint %q carries userinfo; credentials belong in the secret store, not the URL", raw)
+	}
+	return netguard.CheckURL(ctx, raw)
+}
+
+// validateEndpoint runs ValidateEndpoint unless this is a test client.
+func (c *Client) validateEndpoint(ctx context.Context) error {
+	if c.insecureTest {
+		return nil
+	}
+	return ValidateEndpoint(ctx, c.endpoint)
 }
 
 // newEndpointRequest builds one POST to the endpoint with everything the
@@ -81,6 +131,10 @@ func (c *Client) newEndpointRequest(ctx context.Context, body []byte) (*http.Req
 // Transport failures mark the client dead, so the next call re-handshakes;
 // a JSON-RPC error response does not, the server is alive.
 func (c *Client) httpRequest(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if err := c.validateEndpoint(ctx); err != nil {
+		c.dead = true
+		return nil, err
+	}
 	id := c.nextID
 	c.nextID++
 	// A nil params is omitted, not marshalled as null: strict remote servers
@@ -108,6 +162,10 @@ func (c *Client) httpRequest(ctx context.Context, method string, params any) (js
 // httpNotify sends one notification. No answer is expected; a 2xx with no
 // body is the normal receipt.
 func (c *Client) httpNotify(method string) error {
+	if err := c.validateEndpoint(context.Background()); err != nil {
+		c.dead = true
+		return err
+	}
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
 	if err != nil {
 		return err

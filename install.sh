@@ -7,8 +7,8 @@
 # release asset, so install.sh fetches it from the installed tag.
 #
 # Usage:
-#   curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
-#   curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh -s -- --version v0.2.0
+#   curl --proto '=https' --proto-redir '=https' -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
+#   curl --proto '=https' --proto-redir '=https' -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh -s -- --version v0.2.0
 #
 # Options, passed after `--`:
 #   --version VERSION   release tag to install (default: the latest release)
@@ -71,7 +71,7 @@ if [ -z "$VERSION" ]; then
 else
   api="https://gitlab.com/api/v4/projects/$REPO/releases/$VERSION"
 fi
-body="$(curl -fsSL "$api")" || die "could not reach $api"
+body="$(curl --proto '=https' --proto-redir '=https' -fsSL "$api")" || die "could not reach $api"
 if [ -z "$VERSION" ]; then
   VERSION="$(printf '%s' "$body" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
   [ -n "$VERSION" ] || die "could not read a tag_name from the GitLab API response"
@@ -104,8 +104,8 @@ fi
 dl="$asset"
 if [ "$gzipped" -eq 1 ]; then dl="$asset.gz"; fi
 info "downloading"
-curl -fsSL -o "$tmp/$dl" "$asset_url" || die "download failed: $asset_url"
-curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url" || die "download failed: $sums_url"
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$dl" "$asset_url" || die "download failed: $asset_url"
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/SHA256SUMS" "$sums_url" || die "download failed: $sums_url"
 # Match by suffix and not by prefix: a substring match would also accept
 # "ceraa-linux-amd64-notreally".
 info "verifying checksum"
@@ -155,7 +155,7 @@ info "installed $INSTALL_DIR/ceraa"
 # The self-update helper lives in the repo, not among the release assets, so it
 # is fetched from the installed tag; tags that predate it fall back to main.
 selfup_raw() {
-  curl -fsSL "https://gitlab.com/api/v4/projects/$REPO/repository/files/scripts%2Fselfupdate.sh/raw?ref=$1" 2>/dev/null
+  curl --proto '=https' --proto-redir '=https' -fsSL "https://gitlab.com/api/v4/projects/$REPO/repository/files/scripts%2Fselfupdate.sh/raw?ref=$1" 2>/dev/null
 }
 selfup="$(selfup_raw "$VERSION")"
 [ -n "$selfup" ] || selfup="$(selfup_raw main)"
@@ -182,7 +182,7 @@ esac
 # gh_latest REPO: print the newest release version, without the v, by
 # following the releases/latest redirect to its tag URL.
 gh_latest() {
-  _url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
+  _url="$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
   case "$_url" in
     */releases/tag/v*) printf '%s' "${_url##*/releases/tag/v}" ;;
     *) return 1 ;;
@@ -245,11 +245,11 @@ install_faze_lib() {
   fi
   tarball="faze-cdylib-$fver-linux-amd64.tar.gz"
   base="https://github.com/EmperorMK/Faze/releases/download/v$fver"
-  curl -fsSL -o "$tmp/$tarball" "$base/$tarball" 2>/dev/null || {
+  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$tarball" "$base/$tarball" 2>/dev/null || {
     info "skipping $solib: could not download $tarball from the Faze v$fver release"
     return 0
   }
-  curl -fsSL -o "$tmp/faze-SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null || {
+  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/faze-SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null || {
     info "skipping $solib: could not download the Faze v$fver SHA256SUMS"
     return 0
   }
@@ -296,11 +296,11 @@ companion() { # name repo note
   fi
   cas="$name-linux-amd64"
   base="https://github.com/$repo/releases/download/v$cver"
-  curl -fsSL -o "$tmp/$cas" "$base/$cas" 2>/dev/null || {
+  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$cas" "$base/$cas" 2>/dev/null || {
     info "skipping $name: could not download $cas from its v$cver release"
     return 0
   }
-  curl -fsSL -o "$tmp/$cas.sum" "$base/SHA256SUMS" 2>/dev/null || {
+  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$cas.sum" "$base/SHA256SUMS" 2>/dev/null || {
     info "skipping $name: could not download its SHA256SUMS"
     return 0
   }

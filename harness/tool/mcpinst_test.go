@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"ceraa/harness/operation"
+	"ceraa/harness/tool/mcp"
 	"ceraa/internal/secret"
 )
 
@@ -33,6 +34,22 @@ func serveBytes(t *testing.T, body []byte, status int) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// allowTestRemote swaps the https/netguard admission wall for a loopback
+// allowance, so httptest servers can stand in for https origins. The
+// production wall itself is pinned by TestRemoteEndpointWall.
+func allowTestRemote(t *testing.T) {
+	t.Helper()
+	oldValidate, oldClient, oldTransport := validateRemoteEndpoint, newRemoteClient, remoteTransport
+	validateRemoteEndpoint = func(raw string) error { return nil }
+	newRemoteClient = func(endpoint string, headers http.Header) *mcp.Client {
+		return mcp.NewHTTPForTest(endpoint, headers)
+	}
+	remoteTransport = func() http.RoundTripper { return http.DefaultTransport }
+	t.Cleanup(func() {
+		validateRemoteEndpoint, newRemoteClient, remoteTransport = oldValidate, oldClient, oldTransport
+	})
 }
 
 func TestSanitizeMcpName(t *testing.T) {
@@ -88,6 +105,7 @@ func TestAutoManifestRoundTrip(t *testing.T) {
 }
 
 func TestResolveURLSource(t *testing.T) {
+	allowTestRemote(t)
 	dir := t.TempDir()
 	mcpStoreTest(t, dir)
 	body := []byte("#!/bin/sh\necho hi\n")
@@ -188,6 +206,7 @@ func TestSandboxEnvWhitelist(t *testing.T) {
 // the manifest records the digest, and the next build adopts the roster
 // without a duplicate.
 func TestMcpInstallEndToEnd(t *testing.T) {
+	allowTestRemote(t)
 	resetMcpState(t)
 	defer resetMcpState(t)
 	dir := t.TempDir()
@@ -254,6 +273,7 @@ func TestMcpInstallEndToEnd(t *testing.T) {
 }
 
 func TestAutoDigestDriftDarkens(t *testing.T) {
+	allowTestRemote(t)
 	resetMcpState(t)
 	defer resetMcpState(t)
 	dir := t.TempDir()
@@ -322,12 +342,7 @@ func TestAutoLaneOff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	digest, _ := fileSHA256(exe)
-	if err := writeTrust(map[string]mcpTrustEntry{
-		"plug": {SHA256: digest, ApprovedAt: "2026-11-27T00:00:00Z"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeTrustFor(t, plugEntry(exe))
 	McpTools()
 	var names []string
 	for _, f := range McpFaceTools() {
@@ -404,6 +419,7 @@ func TestMcpRemoveFace(t *testing.T) {
 }
 
 func TestResolveURLArchive(t *testing.T) {
+	allowTestRemote(t)
 	dir := t.TempDir()
 	mcpStoreTest(t, dir)
 	// A tar.gz carrying one executable: the archive is what the URL ships,
@@ -452,6 +468,7 @@ func TestResolveURLArchive(t *testing.T) {
 }
 
 func TestResolveURLEndpoint(t *testing.T) {
+	allowTestRemote(t)
 	dir := t.TempDir()
 	mcpStoreTest(t, dir)
 	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
@@ -494,6 +511,7 @@ func TestResolveURLEndpoint(t *testing.T) {
 }
 
 func TestResolveURLFileFallsThroughProbe(t *testing.T) {
+	allowTestRemote(t)
 	dir := t.TempDir()
 	mcpStoreTest(t, dir)
 	// A plain file origin: the POST probe meets a plain 405, not
@@ -598,6 +616,7 @@ func endpointTestServer(t *testing.T, wantAuth string) (*httptest.Server, func()
 // endpoint: no child, no sandbox, and the secret store's token riding as
 // the Authorization header.
 func TestAutoHTTPSpawn(t *testing.T) {
+	allowTestRemote(t)
 	dir := t.TempDir()
 	mcpStoreTest(t, dir)
 	if err := secret.Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
@@ -631,26 +650,47 @@ func TestAutoHTTPSpawn(t *testing.T) {
 	}
 }
 
-// TestMcpGateSkipsHTTPEndpoint: a config-lane remote endpoint is not code
-// on the box, so the trust gate's binary digest does not apply and the URL
-// itself is what the operator approved.
-func TestMcpGateSkipsHTTPEndpoint(t *testing.T) {
+// TestMcpGateHTTPEndpoint: a config-lane remote endpoint waits for the
+// same explicit approval as a local child, over its URL and credential
+// binding. Unapproved, the gate refuses and no client is built; approved,
+// it passes; changing the endpoint or the secret lapses the approval.
+func TestMcpGateHTTPEndpoint(t *testing.T) {
 	dir := t.TempDir()
 	mcpStoreTest(t, dir)
-	e := mcpEntry{Name: "remote", Command: "https://mcp.example.test/mcp", Transport: "http"}
+	e := mcpEntry{Name: "remote", Command: "https://mcp.example.test/mcp", Transport: "http", AuthSecret: "REMOTE_TOKEN"}
+	if _, err := mcpGate(dir, e); !errors.Is(err, errMcpUntrusted) {
+		t.Fatalf("unapproved endpoint: %v", err)
+	}
+	if _, err := mcpSpawn(dir, e)(); !errors.Is(err, errMcpUntrusted) {
+		t.Fatalf("unapproved spawn: %v", err)
+	}
+	writeTrustFor(t, e)
 	path, err := mcpGate(dir, e)
 	if err != nil {
-		t.Fatalf("http entry gated as code: %v", err)
+		t.Fatalf("approved endpoint gated: %v", err)
 	}
 	if path != e.Command {
 		t.Fatalf("gate returned %q", path)
 	}
-	client, err := mcpSpawn(dir, e)()
-	if err != nil {
-		t.Fatalf("spawn: %v", err)
+	moved := e
+	moved.Command = "https://elsewhere.example.test/mcp"
+	if _, err := mcpGate(dir, moved); !errors.Is(err, errMcpUntrusted) {
+		t.Fatalf("moved endpoint kept its approval: %v", err)
 	}
-	if client == nil {
-		t.Fatal("nil client")
+	rebound := e
+	rebound.AuthSecret = "OTHER_TOKEN"
+	if _, err := mcpGate(dir, rebound); !errors.Is(err, errMcpUntrusted) {
+		t.Fatalf("rebound credential kept its approval: %v", err)
+	}
+	plain := e
+	plain.Command = "http://mcp.example.test/mcp"
+	if _, err := mcpGate(dir, plain); err == nil || errors.Is(err, errMcpUntrusted) {
+		t.Fatalf("plaintext endpoint: %v", err)
+	}
+	inward := e
+	inward.Command = "https://169.254.169.254/mcp"
+	if _, err := mcpGate(dir, inward); err == nil {
+		t.Fatalf("metadata endpoint admitted")
 	}
 }
 
@@ -658,6 +698,7 @@ func TestMcpGateSkipsHTTPEndpoint(t *testing.T) {
 // (a streamable-http endpoint answers the probe with text/event-stream), and
 // must not mistake a plain SSE stream for an endpoint.
 func TestProbeReadsSSEFramedInitialize(t *testing.T) {
+	allowTestRemote(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"t\"}}}\n\n"))
@@ -698,6 +739,7 @@ func TestAutoChildArgs(t *testing.T) {
 // the lane itself: one retry with the stdio subcommand, and the working args
 // are pinned in the manifest. No flags asked of the operator.
 func TestInstallAutoConfiguresSilentChild(t *testing.T) {
+	allowTestRemote(t)
 	resetMcpState(t)
 	defer resetMcpState(t)
 	dir := t.TempDir()

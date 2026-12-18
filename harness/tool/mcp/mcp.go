@@ -71,9 +71,13 @@ type Client struct {
 	// bearer token among them), session the id the endpoint granted on
 	// initialize.
 	endpoint string
-	hdr      http.Header
-	session  string
-	httpc    *http.Client
+	// insecureTest skips the https/netguard endpoint validation. Only
+	// NewHTTPForTest sets it, for httptest servers on loopback; no
+	// production path may.
+	insecureTest bool
+	hdr          http.Header
+	session      string
+	httpc        *http.Client
 	// stderr collects what a stdio child writes there, capped, so a child
 	// that dies at startup names its cause instead of failing as an
 	// unreadable EOF.

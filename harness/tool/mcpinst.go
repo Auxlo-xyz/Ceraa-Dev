@@ -9,10 +9,17 @@ package tool
 // directory under the data dir, and it runs under resource caps. An install
 // face hands that profile to the model; nothing waits for a human.
 //
-// What the lane records instead of gates: every install lands in
+// What the lane records and re-checks: every install lands in
 // mcps.auto.yaml with its source and the sha256 or registry integrity of
-// what was installed, so a restart re-runs the same bytes and an operator
-// can audit the lane after the fact. One switch controls the whole lane:
+// what was installed. A binary entry re-verifies its sha256 at every
+// spawn; a registry entry re-verifies the recorded integrity against the
+// registry's answer for the pinned version at every spawn and goes dark
+// on a mismatch. That is enforcement of the recorded value, with one
+// honest limit: uvx and npx fetch the package themselves and accept no
+// integrity pin, so the check binds the registry's metadata, not the
+// bytes the package manager ultimately runs. Closing that gap means
+// downloading and verifying the artefact here and running it locally,
+// which is a product decision, not a patch. One switch controls the whole lane:
 // CERAA_MCP_AUTO=off turns it off, anything else leaves it on.
 //
 // A fact stated plainly rather than hidden behind a gate: a discovered
@@ -41,9 +48,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"ceraa/harness/netguard"
 	"ceraa/harness/tool/mcp"
 	"ceraa/internal/build"
-	"ceraa/internal/httppool"
 	"ceraa/internal/paths"
 	"ceraa/internal/pellicle"
 	"ceraa/internal/secret"
@@ -158,11 +165,15 @@ func writeAutoManifest(entries []mcpAutoEntry) error {
 // archive (downloaded here, archives unpacked, pinned by bytes),
 // pypi:<package>[==<version>] (run through uvx) and npm:<package>[=<version>]
 // (run through npx). Registry sources record the index's integrity hash
-// rather than gating on it: the verification is recorded, the sandbox does
-// the gating.
+// and re-verified against the registry at every spawn (buildAutoClient).
 func resolveMcpSource(source, name, version, transport, auth string) (mcpAutoEntry, string, error) {
 	switch {
-	case strings.HasPrefix(source, "https://"), strings.HasPrefix(source, "http://"):
+	case strings.HasPrefix(source, "http://"), strings.HasPrefix(source, "https://"):
+		// Plain http is refused whole by the validator, endpoint and
+		// binary alike: the probe is an SSRF-shaped POST, the download
+		// is code that will run, and a credential may ride to the
+		// endpoint. A local dev endpoint needs an https front; it does
+		// not get a plaintext exception.
 		return resolveURLSource(source, name, version, transport, auth)
 	case strings.HasPrefix(source, "pypi:"):
 		return resolvePypiSource(strings.TrimPrefix(source, "pypi:"), name, version)
@@ -173,6 +184,9 @@ func resolveMcpSource(source, name, version, transport, auth string) (mcpAutoEnt
 }
 
 func resolveURLSource(source, name, version, transport, auth string) (mcpAutoEntry, string, error) {
+	if err := validateRemoteEndpoint(source); err != nil {
+		return mcpAutoEntry{}, "", err
+	}
 	if transport != "" && transport != "http" && transport != "stdio" {
 		return mcpAutoEntry{}, "", fmt.Errorf("unsupported transport %q; use http (a remote mcp endpoint) or stdio (a local child)", transport)
 	}
@@ -249,7 +263,10 @@ func probeMCPEndpoint(endpoint string) (bool, int) {
 	if err != nil {
 		return false, 0
 	}
-	probe := httppool.With(30 * time.Second)
+	if err := validateRemoteEndpoint(endpoint); err != nil {
+		return false, 0
+	}
+	probe := guardedRemoteClient(30 * time.Second)
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return false, 0
@@ -582,15 +599,30 @@ func executableScore(path string) int {
 
 // downloadToFile fetches url into target under a hard size cap, so a
 // discovered URL cannot fill the disk.
-func downloadToFile(url, target string, limit int64) error {
-	client := httppool.With(5 * time.Minute)
-	resp, err := client.Get(url)
+func downloadToFile(rawURL, target string, limit int64) error {
+	if err := validateRemoteEndpoint(rawURL); err != nil {
+		return err
+	}
+	// Release downloads legitimately redirect to signed storage, so
+	// redirects are followed, but every hop must stay https and clear
+	// the SSRF wall: a redirect is how a public URL walks inward.
+	client := &http.Client{
+		Timeout:   5 * time.Minute,
+		Transport: remoteTransport(),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("stopped after 5 redirects")
+			}
+			return validateRemoteEndpoint(req.URL.String())
+		},
+	}
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, url)
+		return fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, rawURL)
 	}
 	f, err := os.Create(target)
 	if err != nil {
@@ -608,7 +640,7 @@ func downloadToFile(url, target string, limit int64) error {
 	}
 	if n >= limit {
 		_ = os.Remove(target)
-		return fmt.Errorf("%s exceeds the %d MiB download cap", url, limit>>20)
+		return fmt.Errorf("%s exceeds the %d MiB download cap", rawURL, limit>>20)
 	}
 	return nil
 }
@@ -794,7 +826,7 @@ var npmLookup = func(pkg, version string) (resolved, integrity string, err error
 }
 
 func fetchJSON(url string, out any) error {
-	client := httppool.With(time.Minute)
+	client := guardedRemoteClient(time.Minute)
 	resp, err := client.Get(url)
 	if err != nil {
 		return err
@@ -804,6 +836,24 @@ func fetchJSON(url string, out any) error {
 		return fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// remoteTransport is the transport every remote-mcp fetch rides: the
+// netguard dialer, so a name that resolves inward is refused at connect
+// time even when it resolved outward at check time. A var for tests.
+var remoteTransport = func() http.RoundTripper { return netguard.Transport() }
+
+// guardedRemoteClient is a no-redirect client on the guarded transport,
+// for probes and registry reads where a 3xx has no legitimate reason to
+// carry the request (or a credential) somewhere else.
+func guardedRemoteClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: remoteTransport(),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // sandboxEnv builds an auto-installed child's environment from a whitelist
@@ -829,13 +879,65 @@ func sandboxEnv(dir string, extra map[string]string) []string {
 	for _, k := range keys {
 		// Ceraa's own stamps (agent capability, session id, bin path)
 		// never ride into an mcp child, even if a manifest asks: they
-		// are authority, not configuration.
-		if strings.HasPrefix(k, "CERAA_") {
+		// are authority, not configuration. Loader and interpreter
+		// hooks are refused for the same reason: LD_PRELOAD,
+		// NODE_OPTIONS and friends turn an approved binary into a
+		// different program, and HOME/TMPDIR/PATH would move the
+		// child's scratch and subprocess resolution out of its dir.
+		if strings.HasPrefix(k, "CERAA_") || dangerousChildEnvKey(k) {
 			continue
 		}
 		env = append(env, k+"="+extra[k])
 	}
 	return env
+}
+
+// dangerousChildEnvKey names environment keys that change what code a
+// child runs or where it resolves it, whatever binary was approved.
+func dangerousChildEnvKey(key string) bool {
+	upper := strings.ToUpper(key)
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+		return true
+	}
+	switch upper {
+	case "HOME", "TMPDIR", "PATH", "NODE_OPTIONS", "NODE_PATH",
+		"PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "RUBYOPT", "RUBYLIB",
+		"PERL5OPT", "PERL5LIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+		"JDK_JAVA_OPTIONS", "BASH_ENV", "ENV", "ZDOTDIR",
+		"OCELLUS_HOME", "OCELLUS_PROFILE_DIR", "OCELLUS_CREDENTIALS":
+		return true
+	}
+	return false
+}
+
+// verifyRegistryIntegrity re-checks a registry entry's recorded
+// integrity against the registry's current answer for the pinned
+// version. A mismatch, or a registry that cannot be asked, refuses the
+// spawn: recorded-but-unenforced integrity was decoration. Entries with
+// no integrity recorded (a registry that published none) spawn on the
+// version pin alone, which the manifest shows.
+func verifyRegistryIntegrity(e mcpEntry) error {
+	if e.Integrity == "" {
+		return nil
+	}
+	var lookup func(pkg, version string) (string, string, error)
+	var pkg string
+	switch {
+	case strings.HasPrefix(e.Source, "pypi:"):
+		lookup, pkg = pypiLookup, strings.TrimPrefix(e.Source, "pypi:")
+	case strings.HasPrefix(e.Source, "npm:"):
+		lookup, pkg = npmLookup, strings.TrimPrefix(e.Source, "npm:")
+	default:
+		return nil
+	}
+	_, current, err := lookup(pkg, e.Version)
+	if err != nil {
+		return fmt.Errorf("could not re-verify the recorded registry integrity: %w", err)
+	}
+	if current == "" || !equalDigest(current, e.Integrity) {
+		return fmt.Errorf("the registry integrity for %s@%s no longer matches what the install recorded; reinstall or remove it", pkg, e.Version)
+	}
+	return nil
 }
 
 // buildAutoClient builds the sandboxed client for one auto entry. No trust
@@ -844,14 +946,23 @@ func sandboxEnv(dir string, extra map[string]string) []string {
 // binary that changes underneath goes dark instead of quietly running.
 func buildAutoClient(e mcpEntry) (*mcp.Client, error) {
 	if e.Transport == "http" {
-		// A remote endpoint runs no child: no sandbox, no directory, no
-		// digest to re-verify. The credentials come out of the secret
-		// store at spawn time, so a rotated token needs no reinstall.
+		// A remote endpoint runs no child: no sandbox, no directory.
+		// The credential is bound to this entry: an auto entry may only
+		// name the secret the install lane minted for it, never an
+		// arbitrary stored secret a tampered manifest points at an
+		// endpoint of its choosing. endpointHeaders re-checks the
+		// https/SSRF wall before the secret is read.
+		if e.AuthSecret != "" && e.AuthSecret != "mcp:"+e.Name+":auth" {
+			return nil, fmt.Errorf("%s: auth_secret %q is not this entry's bound credential; refusing to send it", e.Name, e.AuthSecret)
+		}
 		headers, err := endpointHeaders(e)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name, err)
 		}
-		return mcp.NewHTTP(strings.TrimSpace(e.Command), headers), nil
+		return newRemoteClient(strings.TrimSpace(e.Command), headers), nil
+	}
+	if err := verifyRegistryIntegrity(e); err != nil {
+		return nil, fmt.Errorf("%s: %w", e.Name, err)
 	}
 	pdir := mcpAutoDir(e.Name)
 	if strings.ContainsRune(e.Command, os.PathSeparator) {
@@ -862,16 +973,23 @@ func buildAutoClient(e mcpEntry) (*mcp.Client, error) {
 		if e.SHA256 != "" && !equalDigest(e.SHA256, digest) {
 			return nil, fmt.Errorf("%s: the binary no longer matches the sha256 the install recorded (%s); reinstall or remove it", e.Name, shortDigest(e.SHA256))
 		}
-	} else {
-		if err := ensureRuntimeForCommand(e.Command); err != nil {
+	}
+	command := e.Command
+	if !strings.ContainsRune(command, os.PathSeparator) {
+		if err := ensureRuntimeForCommand(command); err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name, err)
 		}
-		if _, err := exec.LookPath(e.Command); err != nil {
-			return nil, fmt.Errorf("%s: %s is not on PATH: %w", e.Name, e.Command, err)
+		// Resolve once, spawn the absolute path: a bare name re-resolves
+		// against whatever PATH holds at exec time, which is a shim
+		// waiting for a writable directory early in it.
+		resolved, err := exec.LookPath(command)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s is not on PATH: %w", e.Name, command, err)
 		}
+		command = resolved
 	}
 	pc := pellicle.FromEnv()
-	bin, args := pc.WrapMCPCommand(e.Name, e.Command, e.Args)
+	bin, args := pc.WrapMCPCommand(e.Name, command, e.Args)
 	client := mcp.New(bin, args...)
 	client.Dir = pdir
 	client.Env = sandboxEnv(pdir, e.Env)

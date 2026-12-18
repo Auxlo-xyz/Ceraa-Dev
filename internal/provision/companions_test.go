@@ -425,3 +425,60 @@ func TestRemoteDigestRefusesOversizedAndMalformedLists(t *testing.T) {
 		t.Errorf("remoteDigest = %q, %v, want the listed digest", digest, err)
 	}
 }
+
+// A PATH candidate under the temp dir, or group/world writable anywhere,
+// is never trusted; an explicit location with tight modes is.
+func TestTrustedCompanionFile(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ocellus")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho ocellus 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if trustedCompanionFile(bin, false) {
+		t.Error("temp-dir PATH candidate trusted")
+	}
+	if !trustedCompanionFile(bin, true) {
+		t.Error("explicit location with tight modes refused")
+	}
+	if err := os.Chmod(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if trustedCompanionFile(bin, true) {
+		t.Error("world-writable companion trusted")
+	}
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if trustedCompanionFile(bin, true) {
+		t.Error("companion in world-writable dir trusted")
+	}
+}
+
+// A provisioned copy whose bytes no longer match the recorded digest is
+// refused before it is ever executed.
+func TestRecordedDigestMatches(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "ocellus")
+	body := []byte("companion bytes")
+	if err := os.WriteFile(bin, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !recordedDigestMatches("ocellus", bin) {
+		t.Error("no recorded digest should pass on the probe alone")
+	}
+	sum := sha256.Sum256(body)
+	recordInstalledDigest("ocellus", hex.EncodeToString(sum[:]))
+	if !recordedDigestMatches("ocellus", bin) {
+		t.Error("matching digest refused")
+	}
+	if err := os.WriteFile(bin, []byte("swapped bytes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if recordedDigestMatches("ocellus", bin) {
+		t.Error("swapped copy trusted")
+	}
+}

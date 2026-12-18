@@ -215,29 +215,41 @@ func permissionPromptSubscribed(sessionID string) bool {
 }
 
 // needsAuthorizationFor is the permission gate for one actor. Owner runs
-// use the shared table. A restricted member run gates every bash call:
-// bash is the universal bypass around the tool layer, so each command is
-// owner-approved individually.
+// use the shared table. A restricted member run gates every bash call
+// (bash is the universal bypass around the tool layer) and every
+// connector or mcp call, read-shaped or not: those tools are removed
+// from a member registry outright, and this is the second wall if one
+// ever reaches the gate anyway.
 func needsAuthorizationFor(actor runActor) func(string, map[string]any) bool {
 	if !actor.restricted {
 		return tool.NeedsPermission
 	}
 	return func(name string, args map[string]any) bool {
-		if name == "bash" {
+		if name == "bash" || name == "one" || name == "mcp_use" || strings.Contains(name, ".") {
 			return true
 		}
 		return tool.NeedsPermission(name, args)
 	}
 }
 
-// memberBashScope reports whether a scope+tool pair is a restricted
-// member's bash, whose allow-always must never be recorded anywhere.
-func memberBashScope(scope, toolName string) bool {
-	if toolName != "bash" {
+// memberBashScope reports whether a scope+permission-key pair is a
+// restricted member's call whose allow-always must never be recorded
+// anywhere: bash, connector and mcp keys. The key, not the bare tool
+// name, is what pending callbacks carry.
+func memberBashScope(scope, permKey string) bool {
+	if permKey != "bash" && !strings.HasPrefix(permKey, "one:") &&
+		!strings.HasPrefix(permKey, "mcp_use:") && !strings.Contains(permKey, ".") {
 		return false
 	}
 	owner := ownerID()
 	return owner <= 0 || !strings.HasPrefix(scope, fmt.Sprintf("u%d:", owner))
+}
+
+// memberForcedCall reports whether this actor's call must be approved
+// individually every time, with allow-always never recorded.
+func memberForcedCall(actor runActor, name string) bool {
+	return actor.restricted &&
+		(name == "bash" || name == "one" || name == "mcp_use" || strings.Contains(name, "."))
 }
 
 // authorizeToolFor parks gated calls for the owner's decision, scoped to
@@ -247,8 +259,12 @@ func memberBashScope(scope, toolName string) bool {
 func authorizeToolFor(sessionID string, chatID int64, actor runActor, token string) func(context.Context, string, string, map[string]any) (bool, error) {
 	scope := alwaysAllowScope(actor.userID, chatID)
 	return func(ctx context.Context, callID, name string, args map[string]any) (bool, error) {
+		// Remembered decisions bind to the permission key, finer than
+		// the tool name (tool.PermissionKey); the prompt still shows
+		// the name a human recognises.
+		permKey := tool.PermissionKey(name, args)
 		ready := func() {
-			event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: sessionID, Data: map[string]any{"tool": name, "args": args, "request_id": callID, "scope": scope}})
+			event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: sessionID, Data: map[string]any{"tool": name, "perm_key": permKey, "args": args, "request_id": callID, "scope": scope}})
 			// A background child can ask after the parent run (and its
 			// event subscriber) ended. Without a live subscriber the
 			// prompt would never render and the call would time out
@@ -258,23 +274,23 @@ func authorizeToolFor(sessionID string, chatID int64, actor runActor, token stri
 				if promptChatID != 0 {
 					sendWithKeyboard(token, promptChatID,
 						promptPrefix+"🔒 Permission required for `"+name+"`\n"+summariseToolRequest(name, args),
-						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: name, Scope: scope}))
+						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scope}))
 				}
 			}
 		}
 		var decision string
 		var err error
-		if actor.restricted && name == "bash" {
+		if memberForcedCall(actor, name) {
 			decision, err = permission.Default.CreateForced(ctx, sessionID, callID, 5*time.Minute, ready)
 		} else {
-			decision, err = permission.Default.CreateScoped(ctx, sessionID, callID, name, scope, 5*time.Minute, ready)
+			decision, err = permission.Default.CreateScoped(ctx, sessionID, callID, permKey, scope, 5*time.Minute, ready)
 		}
 		if err != nil {
 			return false, err
 		}
-		if decision == "allowAlways" && !(actor.restricted && name == "bash") {
-			permission.Default.AllowAlwaysScoped(scope, name)
-			_ = defaultState.setAlwaysAllowScoped(scope, name, true)
+		if decision == "allowAlways" && !memberForcedCall(actor, name) {
+			permission.Default.AllowAlwaysScoped(scope, permKey)
+			_ = defaultState.setAlwaysAllowScoped(scope, permKey, true)
 		}
 		return decision == "allowOnce" || decision == "allowAlways", nil
 	}

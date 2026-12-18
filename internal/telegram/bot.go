@@ -2104,6 +2104,10 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 					switch e.Type {
 					case event.TypePermission:
 						tool, _ := e.Data["tool"].(string)
+						permKey, _ := e.Data["perm_key"].(string)
+						if permKey == "" {
+							permKey = tool
+						}
 						reqID, _ := e.Data["request_id"].(string)
 						// One token, three buttons. The request id, the tool name and
 						// the decision words all used to be inlined here, which put
@@ -2113,7 +2117,7 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 						// five minute timeout with nothing on screen to answer.
 						sendWithKeyboard(token, promptChatID,
 							promptPrefix+"🔒 Permission required for `"+tool+"`\n"+summariseToolRequest(tool, e.Data["args"]),
-							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: tool, Scope: scopeOfEvent(e.Data)}))
+							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scopeOfEvent(e.Data)}))
 					case event.TypeQuestion:
 						ques, _ := e.Data["question"].(string)
 						if ques == "" {
