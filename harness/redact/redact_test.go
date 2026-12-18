@@ -265,3 +265,19 @@ func TestRegisterSecretValueShortBoundary(t *testing.T) {
 		t.Errorf("below-minimum value scrubbed: %q", got)
 	}
 }
+
+// RegisteredInText is the provider-send scrub: registered values go, but
+// credential-shaped text that is not a held secret stays, so discussing
+// or writing code about api keys is not corrupted on its way to a model.
+func TestRegisteredInTextScrubsOnlyRegisteredValues(t *testing.T) {
+	ResetLiterals()
+	t.Cleanup(ResetLiterals)
+	RegisterSecretValue("held-secret-value-123")
+	out := RegisteredInText("the key is held-secret-value-123 and api_key=examplevalue123456 in code")
+	if strings.Contains(out, "held-secret-value-123") {
+		t.Fatalf("registered secret survived: %s", out)
+	}
+	if !strings.Contains(out, "api_key=examplevalue123456") {
+		t.Fatalf("unregistered credential-shaped text was masked: %s", out)
+	}
+}

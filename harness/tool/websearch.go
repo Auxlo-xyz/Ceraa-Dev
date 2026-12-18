@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/harness/netguard"
 	"ceraa/harness/operation"
-	"ceraa/internal/httppool"
 )
 
 const (
@@ -209,7 +209,20 @@ func callMcp(ctx context.Context, url string, payload mcpRequest, timeoutSecs in
 		return "", err
 	}
 
-	client := httppool.With(time.Duration(timeoutSecs) * time.Second)
+	// Fixed https backends carrying a search key (header, and query for
+	// Exa): the guarded transport pins the validated address and drops
+	// any proxy, and redirects are refused so the key cannot follow a
+	// cross-host hop.
+	if err := netguard.CheckURL(ctx, url); err != nil {
+		return "", err
+	}
+	client := &http.Client{
+		Timeout:   time.Duration(timeoutSecs) * time.Second,
+		Transport: netguard.Transport(),
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -223,6 +236,9 @@ func callMcp(ctx context.Context, url string, payload mcpRequest, timeoutSecs in
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", fmt.Errorf("search backend redirected (HTTP %d); refusing to follow with the key", resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))

@@ -440,7 +440,10 @@ func probeCodeAssistAccount(ctx context.Context, baseURL string, tokens CodexTok
 	for key, value := range codeAssistIdentityHeaders {
 		req.Header.Set(key, value)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	if err := ScrubProviderRequest(req); err != nil {
+		return nil, err
+	}
+	resp, err := GuardedProviderClient(nil).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("codeassist: account check: %w", err)
 	}

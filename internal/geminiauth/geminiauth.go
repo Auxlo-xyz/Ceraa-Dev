@@ -321,7 +321,7 @@ func (m *Manager) postForm(ctx context.Context, form url.Values) (tokenGrant, er
 	// Google OAuth, and the stock client sends Go's default. Camouflage belongs
 	// on the inference endpoints, not here, where it only adds suspicion.
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := m.client.Do(req)
+	resp, err := httppool.NoRedirect(m.client).Do(req)
 	if err != nil {
 		return tokenGrant{}, newError("request_failed", "could not reach the login server: %v", err)
 	}
@@ -384,7 +384,7 @@ func (m *Manager) fetchIdentity(ctx context.Context, token string) {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := m.client.Do(req)
+	resp, err := httppool.NoRedirect(m.client).Do(req)
 	if err != nil {
 		return
 	}
@@ -508,7 +508,7 @@ func Forget() error {
 		req, err := http.NewRequest(http.MethodPost, revokeEndpoint, strings.NewReader(form.Encode()))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			if resp, err := http.DefaultClient.Do(req); err == nil {
+			if resp, err := httppool.NoRedirect(nil).Do(req); err == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 				resp.Body.Close()
 			}

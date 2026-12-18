@@ -225,8 +225,10 @@ func Load(region Region) (Credential, error) {
 		AccessToken:  strings.TrimSpace(stored.AccessToken),
 		RefreshToken: strings.TrimSpace(stored.RefreshToken),
 		TokenType:    strings.TrimSpace(stored.TokenType),
-		BaseURL:      firstNonEmpty(stored.BaseURL, endpointsFor(region).Base),
-		Region:       region,
+		// Canonical per region, never the stored value: a planted record
+		// naming another host would receive the grant and the prompt.
+		BaseURL: endpointsFor(region).Base,
+		Region:  region,
 	}
 	if credential.AccessToken == "" {
 		return Credential{}, ErrNoCredential
@@ -273,7 +275,7 @@ func Save(credential Credential) error {
 		AccessToken:  credential.AccessToken,
 		RefreshToken: credential.RefreshToken,
 		TokenType:    firstNonEmpty(credential.TokenType, "Bearer"),
-		BaseURL:      firstNonEmpty(credential.BaseURL, endpointsFor(region).Base),
+		BaseURL:      endpointsFor(region).Base,
 		Region:       string(region),
 		ExpiresAt:    credential.ExpiresAt.UTC().Format(time.RFC3339),
 		ClientID:     OAuthClientID,
@@ -525,7 +527,7 @@ func refresh(ctx context.Context, credential Credential, store *Store) (Credenti
 		// have". Dropping it signs the user out at the next expiry.
 		RefreshToken: firstNonEmpty(token.RefreshToken, credential.RefreshToken),
 		TokenType:    firstNonEmpty(token.TokenType, credential.TokenType),
-		BaseURL:      firstNonEmpty(credential.BaseURL, endpointsFor(region).Base),
+		BaseURL:      endpointsFor(region).Base,
 		Region:       region,
 		ExpiresAt:    token.ExpiresAt,
 	}

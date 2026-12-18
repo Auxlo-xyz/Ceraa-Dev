@@ -219,7 +219,10 @@ func openAIModelIDs(ctx context.Context, client *http.Client, url string, header
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
-	response, err := client.Do(request)
+	if err := llm.ValidateProviderURL(url); err != nil {
+		return nil, err
+	}
+	response, err := llm.GuardedProviderClient(client).Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}

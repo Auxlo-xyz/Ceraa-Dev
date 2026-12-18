@@ -498,11 +498,10 @@ func (c *CatalogClient) refreshLocked(ctx context.Context) error {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	client := c.HTTPClient
-	if client == nil {
-		client = http.DefaultClient
+	if err := ValidateProviderURL(c.URL); err != nil {
+		return err
 	}
-	resp, err := client.Do(req)
+	resp, err := GuardedProviderClient(c.HTTPClient).Do(req)
 	if err != nil {
 		return err
 	}

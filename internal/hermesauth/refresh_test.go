@@ -22,15 +22,15 @@ func TestRefreshNousPortalUsesDirectTokenEndpoint(t *testing.T) {
 		if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("client_id") != defaultNousClientID {
 			t.Fatalf("form = %v", r.Form)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "new-invoke-jwt", "refresh_token": "rotated-refresh", "expires_in": 900, "inference_base_url": "https://inference.example/v1"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "new-invoke-jwt", "refresh_token": "rotated-refresh", "expires_in": 900, "inference_base_url": "https://inference-api.nousresearch.com/v1"})
 	}))
 	defer server.Close()
-	store := &Store{HTTPClient: server.Client()}
+	store := &Store{HTTPClient: server.Client(), PortalURL: server.URL}
 	credential, err := store.refreshCredential(context.Background(), Credential{Provider: "nous", PortalBaseURL: server.URL, ClientID: defaultNousClientID, RefreshToken: "old-refresh", BaseURL: "https://old.example/v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if credential.AccessToken != "new-invoke-jwt" || credential.RefreshToken != "rotated-refresh" || credential.BaseURL != "https://inference.example/v1" {
+	if credential.AccessToken != "new-invoke-jwt" || credential.RefreshToken != "rotated-refresh" || credential.BaseURL != "https://inference-api.nousresearch.com/v1" {
 		t.Fatalf("credential = %+v", credential)
 	}
 }

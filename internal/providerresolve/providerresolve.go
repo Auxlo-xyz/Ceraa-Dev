@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"ceraa/harness/llm"
@@ -52,10 +53,11 @@ func NewResolver(sessionID string) func(ctx context.Context, provider config.LLM
 		case llm.CodexSubscription:
 			// The credential comes from the encrypted store, not the profile, and
 			// the transport refuses to run without it.
-			if provider.URL == "" {
-				provider.URL = llm.CodexBaseURL
+			base, err := boundSubscriptionBase("Codex", provider.URL, llm.CodexBaseURL, "chatgpt.com")
+			if err != nil {
+				return llm.ProviderConfig{}, err
 			}
-			model.BaseURL = provider.URL
+			model.BaseURL = base
 			model.CodexNative = true
 			model.CodexTokens = codexTokens
 			return model, nil
@@ -67,7 +69,11 @@ func NewResolver(sessionID string) func(ctx context.Context, provider config.LLM
 			if err != nil {
 				return llm.ProviderConfig{}, err
 			}
-			model.BaseURL = firstNonEmpty(credential.BaseURL, llm.XaiBaseURL)
+			base, err := boundSubscriptionBase("xAI", credential.BaseURL, llm.XaiBaseURL, "api.x.ai")
+			if err != nil {
+				return llm.ProviderConfig{}, err
+			}
+			model.BaseURL = base
 			model.APIKey = credential.AccessToken
 			model.XaiNative = true
 			model.XaiTokens = xaiauth.NewTokenSource()
@@ -115,7 +121,11 @@ func NewResolver(sessionID string) func(ctx context.Context, provider config.LLM
 			if err != nil {
 				return llm.ProviderConfig{}, err
 			}
-			model.BaseURL = firstNonEmpty(provider.URL, llm.ClineGatewayBase)
+			base, err := boundSubscriptionBase("Cline", provider.URL, llm.ClineGatewayBase, "api.cline.bot")
+			if err != nil {
+				return llm.ProviderConfig{}, err
+			}
+			model.BaseURL = base
 			model.APIKey = credential.APIKey()
 			// The gateway answers 401 without this header set, and Go's default
 			// "Go-http-client/1.1" was being sent. A profile's own headers win, so
@@ -136,12 +146,21 @@ func NewResolver(sessionID string) func(ctx context.Context, provider config.LLM
 				return "ceraa_opencode"
 			}(), debugTag(credential.APIKey)))
 			// Zen is OpenAI-compatible, so it needs no transport of its own.
-			return opencodeauth.ApplyCredential(model, credential, sessionID), nil
+			resolved := opencodeauth.ApplyCredential(model, credential, sessionID)
+			if _, err := boundSubscriptionBase("OpenCode", resolved.BaseURL, llm.OpenCodeBaseURL, "opencode.ai"); err != nil {
+				return llm.ProviderConfig{}, err
+			}
+			return resolved, nil
 		case llm.GeminiSubscription:
 			if !geminiauth.SignedIn() {
 				return llm.ProviderConfig{}, fmt.Errorf("Gemini account is not signed in: sign in from the provider menu first")
 			}
-			model.BaseURL = firstNonEmpty(provider.URL, llm.CodeAssistBaseURL)
+			base, err := boundSubscriptionBase("Gemini", provider.URL, llm.CodeAssistBaseURL,
+				"daily-cloudcode-pa.googleapis.com", "daily-cloudcode-pa.sandbox.googleapis.com", "cloudcode-pa.googleapis.com")
+			if err != nil {
+				return llm.ProviderConfig{}, err
+			}
+			model.BaseURL = base
 			model.CodeAssistNative = true
 			model.CodeAssistTokens = geminiauth.NewTokenSource()
 			return model, nil
@@ -154,7 +173,11 @@ func NewResolver(sessionID string) func(ctx context.Context, provider config.LLM
 			if err != nil {
 				return llm.ProviderConfig{}, err
 			}
-			model.BaseURL = llm.NormalizeWorkBuddyURL(firstNonEmpty(provider.URL, llm.WorkBuddyBaseURL))
+			base, err := boundSubscriptionBase("WorkBuddy", llm.NormalizeWorkBuddyURL(provider.URL), llm.WorkBuddyBaseURL, "www.workbuddy.ai", "workbuddy.ai")
+			if err != nil {
+				return llm.ProviderConfig{}, err
+			}
+			model.BaseURL = base
 			model.APIKey = token
 			model.ExtraHeaders = llm.WorkBuddyRequestHeaders(provider.Model, manager.UID())
 			// The gateway has required the X-Conversation-* trio on every chat
@@ -198,6 +221,29 @@ func MiniMaxRegion(provider config.LLMProvider) minimaxauth.Region {
 		return minimaxauth.RegionCN
 	}
 	return minimaxauth.RegionGlobal
+}
+
+// boundSubscriptionBase binds a subscription credential to its issuer:
+// the profile URL is honoured only on the issuer's hosts, over https.
+// A profile (or a planted one) naming another host would otherwise
+// receive the subscription token and every prompt, and the token's
+// issuer never agreed to that. An empty profile URL takes the
+// canonical fallback.
+func boundSubscriptionBase(name, raw, fallback string, hosts ...string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return "", fmt.Errorf("%s subscription endpoint %q is not an https URL on the issuer; refusing to send the subscription token there", name, raw)
+	}
+	for _, host := range hosts {
+		if strings.EqualFold(parsed.Hostname(), host) {
+			return raw, nil
+		}
+	}
+	return "", fmt.Errorf("%s subscription endpoint host %q is not the issuer (%s); refusing to send the subscription token there", name, parsed.Hostname(), strings.Join(hosts, ", "))
 }
 
 // firstNonEmpty returns the first non-blank value.

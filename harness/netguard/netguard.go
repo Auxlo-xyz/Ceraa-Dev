@@ -20,9 +20,16 @@
 //     CheckURL can answer differently when the transport dials it, which is DNS
 //     rebinding; checking once at validation is a guard with a hole in it.
 //
-// Everything is fail-closed. A host that cannot be resolved is allowed through
-// here precisely so the real request fails with a real error rather than a
-// misleading one, and the dial-time check is what actually holds the line.
+// Everything is fail-closed. CheckURL lets an unresolvable host through so
+// the refusal a model sees is not a guard message about a name that does
+// not exist, but DialContext fails closed: it resolves once, validates
+// every answer, and dials the validated address itself. Dialing the name
+// again would be a second resolution an attacker-controlled zone can
+// answer differently (the TOCTOU this package exists to close), and
+// falling back to an unchecked dial on a lookup error would reopen it.
+// The transport also carries no proxy: with an environment proxy the
+// dialer only ever sees the proxy's address, the proxy resolves the real
+// target, and every check here is decoration.
 //
 // The one escape hatch is CERAA_ALLOW_PRIVATE_NET, a comma-separated list of
 // hosts, IPs or CIDRs. It exists because "look at the app I am running on
@@ -310,39 +317,73 @@ func CheckURL(ctx context.Context, raw string) error {
 	return nil
 }
 
-// DialContext is the connect-time half of the guard.
+// DialContext is the connect-time half of the guard, and the half that
+// holds. It resolves the name itself, validates every answer, and dials
+// a validated address directly: the address that was checked is the
+// address that is connected to, with no second resolution in between
+// for a rebinding zone to answer differently. TLS is unaffected: the
+// transport derives SNI and certificate verification from the URL host,
+// not from the dial address, so pinning the IP does not weaken either.
 //
-// Go's transport asks for the address it is about to open a socket to, after
-// its own DNS has run. That is the only point where the guard can be sure which
-// address it is actually reaching, and it is the point a rebinding attack
-// targets. CheckURL gives a good error; this one holds.
+// A lookup failure fails closed. Handing the name to a plain dialer on
+// error, as this once did, is an unchecked dial wearing an error path.
 func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
 	}
+	if metadataNames[strings.ToLower(host)] {
+		return nil, fmt.Errorf("%w: %s is the cloud instance metadata service", ErrBlocked, host)
+	}
+	dialer := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	if ip := net.ParseIP(host); ip != nil {
 		if err := CheckAddr(ip, host); err != nil {
 			return nil, err
 		}
-	} else {
-		lookup, cancel := context.WithTimeout(ctx, resolveTimeout)
-		defer cancel()
-		addrs, err := ActiveResolver.LookupIPAddr(lookup, host)
-		if err != nil {
-			// Hand the failure to the transport rather than inventing one, so a
-			// genuine DNS problem still reads as a DNS problem.
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, network, addr)
-		}
-		for _, resolved := range addrs {
-			if err := CheckAddr(resolved.IP, host); err != nil {
-				return nil, err
-			}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	}
+	lookup, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	addrs, err := ActiveResolver.LookupIPAddr(lookup, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("no addresses for %s", host)
+	}
+	for _, resolved := range addrs {
+		if err := CheckAddr(resolved.IP, host); err != nil {
+			return nil, err
 		}
 	}
-	dialer := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return dialer.DialContext(ctx, network, net.JoinHostPort(host, port))
+	// Dial the validated addresses in resolver order, honouring the
+	// address family the transport asked for. Every candidate was
+	// validated above, so trying the next one after a connect failure
+	// cannot walk inward.
+	var lastErr error
+	tried := false
+	for _, resolved := range addrs {
+		ip := resolved.IP
+		if network == "tcp4" && ip.To4() == nil {
+			continue
+		}
+		if network == "tcp6" && ip.To4() != nil {
+			continue
+		}
+		tried = true
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	if !tried {
+		return nil, fmt.Errorf("no %s addresses for %s", network, host)
+	}
+	return nil, lastErr
 }
 
 // Transport returns an http.Transport whose dialer enforces the guard at
@@ -360,6 +401,44 @@ func Transport() *http.Transport {
 	transportOnce.Do(func() {
 		sharedTransport = http.DefaultTransport.(*http.Transport).Clone()
 		sharedTransport.DialContext = DialContext
+		// No proxy, ever. DefaultTransport clones ProxyFromEnvironment,
+		// and a proxied request dials the proxy, not the target: the
+		// guard would validate the proxy's public address while the
+		// proxy resolved and connected to whatever the URL named,
+		// loopback and metadata included. An operator who needs a
+		// proxy for general egress still gets one on the unguarded
+		// transports; model-chosen destinations do not ride it.
+		sharedTransport.Proxy = nil
 	})
 	return sharedTransport
+}
+
+// Client returns an http.Client on the guarded transport with a redirect
+// policy that re-checks every hop: a 3xx is how a public URL walks the
+// request inward, and how an https request steps down to plaintext.
+// Same-scheme and http-to-https hops to public addresses pass; an
+// https-to-http downgrade and any hop CheckURL refuses do not. Callers
+// carrying credentials must not use this: they refuse redirects whole,
+// because even a public cross-host hop would receive the credential.
+func Client(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     Transport(),
+		CheckRedirect: CheckRedirect,
+	}
+}
+
+// CheckRedirect is the redirect policy Client installs, exported for
+// callers building their own client on Transport.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	if len(via) > 0 {
+		prev := via[len(via)-1].URL
+		if prev.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing redirect that downgrades https to %s", req.URL.Scheme)
+		}
+	}
+	return CheckURL(req.Context(), req.URL.String())
 }

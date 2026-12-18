@@ -401,10 +401,10 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 		return "", err
 	}
 
-	client := &http.Client{
-		Timeout:   time.Duration(timeout) * time.Second,
-		Transport: netguard.Transport(),
-	}
+	// Redirect hops are re-checked and never downgrade https: the dial
+	// guard alone would stop a private hop, but a downgrade to a public
+	// http host would still serve attacker-shaped content as the page.
+	client := netguard.Client(time.Duration(timeout) * time.Second)
 
 	// First attempt: browser user agent
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)

@@ -266,17 +266,18 @@ func stubRelease(t *testing.T, tag string, files map[string][]byte) *httptest.Se
 	})
 	// The faze cdylib leg defaults to nothing published: a test opts in by
 	// pointing distBranchBase at its own server.
-	mux.HandleFunc("/-/raw/dist/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/-/raw/", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 	srv := httptest.NewServer(mux)
 
-	oldLatest, oldTag, oldDownload := apiLatestURL, apiTagURL, releaseDownload
+	oldLatest, oldTag, oldDownload, oldDist := apiLatestURL, apiTagURL, releaseDownload, distBranchBase
 	apiLatestURL = srv.URL + "/latest"
 	apiTagURL = srv.URL + "/releases/"
 	releaseDownload = srv.URL + "/download/"
+	distBranchBase = srv.URL
 	t.Cleanup(func() {
-		apiLatestURL, apiTagURL, releaseDownload = oldLatest, oldTag, oldDownload
+		apiLatestURL, apiTagURL, releaseDownload, distBranchBase = oldLatest, oldTag, oldDownload, oldDist
 		srv.Close()
 	})
 	return srv
@@ -302,17 +303,18 @@ func stubReleaseNoLinks(t *testing.T, tag string, files map[string][]byte) {
 	})
 	// The faze cdylib leg defaults to nothing published: a test opts in by
 	// pointing distBranchBase at its own server.
-	mux.HandleFunc("/-/raw/dist/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/-/raw/", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 	srv := httptest.NewServer(mux)
 
-	oldLatest, oldTag, oldDownload := apiLatestURL, apiTagURL, releaseDownload
+	oldLatest, oldTag, oldDownload, oldDist := apiLatestURL, apiTagURL, releaseDownload, distBranchBase
 	apiLatestURL = srv.URL + "/latest"
 	apiTagURL = srv.URL + "/releases/"
 	releaseDownload = srv.URL + "/download/"
+	distBranchBase = srv.URL
 	t.Cleanup(func() {
-		apiLatestURL, apiTagURL, releaseDownload = oldLatest, oldTag, oldDownload
+		apiLatestURL, apiTagURL, releaseDownload, distBranchBase = oldLatest, oldTag, oldDownload, oldDist
 		srv.Close()
 	})
 }
@@ -733,5 +735,38 @@ func TestApplyRefusesToUpdateWhenTheCdylibFailsVerification(t *testing.T) {
 	got, _ := os.ReadFile(target)
 	if string(got) != string(before) {
 		t.Error("the install was touched by a failed cdylib leg")
+	}
+}
+
+// Same-source checksums mean the host choice is the trust choice: only
+// GitLab and its object storage may serve update bytes.
+func TestAssetHostAllowlist(t *testing.T) {
+	for _, raw := range []string{
+		"https://gitlab.com/api/v4/projects/x/releases/permalink/latest",
+		"https://storage.googleapis.com/gitlab-objects/x",
+		"http://127.0.0.1:8080/asset",
+	} {
+		if !assetHostAllowed(raw) {
+			t.Errorf("%s refused", raw)
+		}
+	}
+	for _, raw := range []string{
+		"https://attacker.example/ceraa-linux-amd64",
+		"https://gitlab.com.attacker.example/x",
+		"http://gitlab.com/x",
+		"https://user:pass@gitlab.com/x",
+	} {
+		if assetHostAllowed(raw) {
+			t.Errorf("%s allowed", raw)
+		}
+	}
+}
+
+func TestProbeEnvIsScrubbed(t *testing.T) {
+	t.Setenv("TELEGRAM_BOT_TOKEN", "bot-token-value")
+	for _, entry := range probeEnv() {
+		if strings.Contains(entry, "bot-token-value") {
+			t.Fatalf("probe env carries a credential: %s", entry)
+		}
 	}
 }

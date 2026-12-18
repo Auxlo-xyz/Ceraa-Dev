@@ -695,7 +695,7 @@ func (m *Manager) postForm(ctx context.Context, endpoint string, form url.Values
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
-	response, err := m.client().Do(request)
+	response, err := httppool.NoRedirect(m.client()).Do(request)
 	if err != nil {
 		return nil, err
 	}

@@ -83,6 +83,12 @@ func (b *idleTimeoutBody) Close() error { return b.body.Close() }
 // supplies its own HTTPClient still gets it: the window lives on the body, not on
 // the client.
 func (c *StreamingClient) doRequest(request *http.Request) (*http.Response, error) {
+	// The send-time wall: https (or loopback http) only, and registered
+	// secret values scrubbed from the body. Every transport funnels
+	// through here, so no provider lane can forget it.
+	if err := ScrubProviderRequest(request); err != nil {
+		return nil, err
+	}
 	response, err := c.http.Do(request)
 	if err != nil {
 		return nil, err

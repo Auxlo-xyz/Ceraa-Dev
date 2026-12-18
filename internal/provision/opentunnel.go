@@ -152,7 +152,9 @@ func opentunnelVersionOutput(path string) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Env = companionProbeEnv()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", false
 	}

@@ -68,7 +68,7 @@ current=$("$BIN" version 2>/dev/null | head -1 | awk '{print $2}')
 [ -n "$current" ] || die "cannot read the current version from $BIN version"
 
 log "fetching latest release from the mirror"
-latest=$(curl -fsSL "$MIRROR_API/releases?per_page=1" \
+latest=$(curl --proto '=https' --proto-redir '=https' -fsSL "$MIRROR_API/releases?per_page=1" \
   | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["tag_name"] if r else "")') \
   || die "cannot list releases"
 [ -n "$latest" ] || die "the mirror has no releases"
@@ -88,7 +88,7 @@ if [ "$newer" != "yes" ] && [ "$FORCE" != 1 ]; then
 fi
 
 log "resolving the $VARIANT linux-amd64 asset on $latest"
-release_json=$(curl -fsSL "$MIRROR_API/releases/$latest") || die "cannot read release $latest"
+release_json=$(curl --proto '=https' --proto-redir '=https' -fsSL "$MIRROR_API/releases/$latest") || die "cannot read release $latest"
 asset_name=$(printf '%s' "$release_json" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)
@@ -103,10 +103,15 @@ for link in r.get("assets", {}).get("links", []):
 [ -n "$asset_name" ] || die "no linux-amd64 $VARIANT asset on $latest"
 sums_url=$(printf '%s' "$release_json" | python3 -c '
 import json, sys
+from urllib.parse import urlparse
 r = json.load(sys.stdin)
 for link in r.get("assets", {}).get("links", []):
     if link.get("name") == "SHA256SUMS":
-        print(link["direct_asset_url"] if "direct_asset_url" in link else link["url"])
+        url = link.get("direct_asset_url") or link.get("url", "")
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname not in ("gitlab.com", "storage.googleapis.com"):
+            sys.exit("refusing SHA256SUMS URL off the GitLab host allowlist: " + url)
+        print(url)
         break
 ')
 [ -n "$sums_url" ] || die "no SHA256SUMS on $latest"
@@ -114,8 +119,8 @@ for link in r.get("assets", {}).get("links", []):
 stage=$(mktemp -d /tmp/ceraa-selfupdate.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 log "downloading $asset_name"
-curl -fsSL -o "$stage/$asset_name" "$asset_name" || die "download failed: $asset_name"
-curl -fsSL -o "$stage/SHA256SUMS" "$sums_url" || die "download failed: SHA256SUMS"
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$stage/$asset_name" "$asset_name" || die "download failed: $asset_name"
+curl --proto '=https' --proto-redir '=https' -fsSL -o "$stage/SHA256SUMS" "$sums_url" || die "download failed: SHA256SUMS"
 ( cd "$stage" && sha256sum -c --ignore-missing SHA256SUMS >/dev/null ) \
   || die "checksum mismatch for $asset_name"
 log "checksum ok"

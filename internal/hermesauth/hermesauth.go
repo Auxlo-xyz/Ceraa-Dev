@@ -268,7 +268,7 @@ func resolveFromSnapshot(snapshot Snapshot, providerID string) (Credential, erro
 			}
 		}
 		if token != "" {
-			return Credential{Provider: providerID, ID: "native", AccessToken: token, RefreshToken: state.RefreshToken, BaseURL: firstNonEmpty(state.InferenceBaseURL, state.BaseURL, defaultBaseURL(providerID)), TokenType: firstNonEmpty(state.TokenType, "Bearer"), Transport: transportForProvider(providerID), PortalBaseURL: firstNonEmpty(state.PortalBaseURL, defaultNousPortalURL), ClientID: state.ClientID, TokenEndpoint: state.TokenEndpoint, ExpiresAt: expiryOr(expiresAt, token), Source: "ceraa-native"}, nil
+			return Credential{Provider: providerID, ID: "native", AccessToken: token, RefreshToken: state.RefreshToken, BaseURL: boundInferenceURL(providerID, firstNonEmpty(state.InferenceBaseURL, state.BaseURL)), TokenType: firstNonEmpty(state.TokenType, "Bearer"), Transport: transportForProvider(providerID), PortalBaseURL: boundPortalURL(providerID, state.PortalBaseURL), ClientID: state.ClientID, TokenEndpoint: boundTokenEndpoint(providerID, state.TokenEndpoint), ExpiresAt: expiryOr(expiresAt, token), Source: "ceraa-native"}, nil
 		}
 	}
 	for _, entry := range snapshot.Pool[providerID] {
@@ -282,7 +282,7 @@ func resolveFromSnapshot(snapshot Snapshot, providerID string) (Credential, erro
 		if token == "" {
 			continue
 		}
-		return Credential{Provider: providerID, ID: entry.ID, AccessToken: token, RefreshToken: entry.RefreshToken, BaseURL: firstNonEmpty(entry.InferenceBaseURL, entry.BaseURL, defaultBaseURL(providerID)), TokenType: firstNonEmpty(entry.TokenType, "Bearer"), Transport: transportForProvider(providerID), ExpiresAt: expiryOr(entry.ExpiresAt, token), Source: firstNonEmpty(entry.Source, entry.ID)}, nil
+		return Credential{Provider: providerID, ID: entry.ID, AccessToken: token, RefreshToken: entry.RefreshToken, BaseURL: boundInferenceURL(providerID, firstNonEmpty(entry.InferenceBaseURL, entry.BaseURL)), TokenType: firstNonEmpty(entry.TokenType, "Bearer"), Transport: transportForProvider(providerID), ExpiresAt: expiryOr(entry.ExpiresAt, token), Source: firstNonEmpty(entry.Source, entry.ID)}, nil
 	}
 	state, ok := snapshot.Providers[providerID]
 	if !ok {
@@ -311,13 +311,12 @@ func resolveFromSnapshot(snapshot Snapshot, providerID string) (Credential, erro
 	if token == "" {
 		return Credential{}, ErrNoCredential
 	}
-	portalBaseURL := state.PortalBaseURL
+	portalBaseURL := boundPortalURL(providerID, state.PortalBaseURL)
 	clientID := state.ClientID
 	if providerID == "nous" {
-		portalBaseURL = firstNonEmpty(portalBaseURL, defaultNousPortalURL)
 		clientID = firstNonEmpty(clientID, defaultNousClientID)
 	}
-	return Credential{Provider: providerID, AccessToken: token, RefreshToken: refreshToken, BaseURL: firstNonEmpty(state.InferenceBaseURL, state.BaseURL, defaultBaseURL(providerID)), TokenType: firstNonEmpty(state.TokenType, "Bearer"), Transport: transportForProvider(providerID), PortalBaseURL: portalBaseURL, ClientID: clientID, TokenEndpoint: state.TokenEndpoint, ExpiresAt: expiryOr(expiresAt, token), Source: "auth.json"}, nil
+	return Credential{Provider: providerID, AccessToken: token, RefreshToken: refreshToken, BaseURL: boundInferenceURL(providerID, firstNonEmpty(state.InferenceBaseURL, state.BaseURL)), TokenType: firstNonEmpty(state.TokenType, "Bearer"), Transport: transportForProvider(providerID), PortalBaseURL: portalBaseURL, ClientID: clientID, TokenEndpoint: boundTokenEndpoint(providerID, state.TokenEndpoint), ExpiresAt: expiryOr(expiresAt, token), Source: "auth.json"}, nil
 }
 
 func needsRefresh(credential Credential, skew time.Duration) bool {

@@ -52,3 +52,20 @@ func Default() *http.Client {
 func With(timeout time.Duration) *http.Client {
 	return &http.Client{Transport: transport(), Timeout: timeout}
 }
+
+// NoRedirect clones client with redirects refused: the 3xx response is
+// returned as-is instead of followed. Credential-bearing requests (token
+// refresh, device grants, catalogue reads with a bearer) use it, because
+// Go strips only the headers it knows on a cross-host hop and replays
+// the body on 307/308, so following one hands the grant to whoever the
+// redirect names. The caller's client is never mutated.
+func NoRedirect(client *http.Client) *http.Client {
+	if client == nil {
+		client = Default()
+	}
+	clone := *client
+	clone.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &clone
+}

@@ -74,7 +74,10 @@ func verifyProviderWithHeaders(ctx context.Context, baseURL, apiKey, model strin
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := (httppool.With(20 * time.Second)).Do(req)
+	if err := llm.ScrubProviderRequest(req); err != nil {
+		return err
+	}
+	resp, err := llm.GuardedProviderClient(httppool.With(20 * time.Second)).Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot reach %s: %v", endpoint, err)
 	}
@@ -125,7 +128,10 @@ func verifyOpenCodeKey(ctx context.Context, baseURL, apiKey string, headers map[
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
-	resp, err := (httppool.With(20 * time.Second)).Do(req)
+	if err := llm.ScrubProviderRequest(req); err != nil {
+		return err
+	}
+	resp, err := llm.GuardedProviderClient(httppool.With(20 * time.Second)).Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot reach %s: %v", endpoint, err)
 	}
@@ -149,8 +155,8 @@ func providerModelsURL(baseURL string) (string, error) {
 	switch {
 	case trimmed == "":
 		return "", fmt.Errorf("provider URL is empty")
-	case !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://"):
-		return "", fmt.Errorf("provider URL must start with http:// or https://")
+	case llm.ValidateProviderURL(trimmed) != nil:
+		return "", llm.ValidateProviderURL(trimmed)
 	case strings.HasSuffix(trimmed, "/chat/completions"):
 		trimmed = strings.TrimSuffix(trimmed, "/chat/completions")
 	}
@@ -167,8 +173,8 @@ func providerCompletionsURL(baseURL string) (string, error) {
 	switch {
 	case trimmed == "":
 		return "", fmt.Errorf("provider URL is empty")
-	case !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://"):
-		return "", fmt.Errorf("provider URL must start with http:// or https://")
+	case llm.ValidateProviderURL(trimmed) != nil:
+		return "", llm.ValidateProviderURL(trimmed)
 	case strings.HasSuffix(trimmed, "/chat/completions"):
 		return trimmed, nil
 	}

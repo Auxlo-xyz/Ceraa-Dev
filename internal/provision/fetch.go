@@ -8,9 +8,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // pinnedAsset is one published release artefact, identified by more than its
@@ -24,12 +27,37 @@ type pinnedAsset struct {
 	sha256 string
 }
 
+// assetHostAllowed reports whether a provisioning download may come
+// from this URL. Release assets and their SHA256SUMS live on GitHub and
+// redirect to GitHub's signed storage; a hop or an initial URL naming
+// any other https host is refused, because the checksum that verifies
+// the binary is same-source: whoever chooses the host chooses both the
+// bytes and the digest that blesses them, and the allowlist is what
+// keeps that choice with the release publisher. Loopback http is the
+// explicit test/local-mirror seam and nothing else.
+func assetHostAllowed(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if parsed.Scheme == "http" {
+		ip := net.ParseIP(host)
+		return host == "localhost" || (ip != nil && ip.IsLoopback())
+	}
+	if parsed.Scheme != "https" {
+		return false
+	}
+	return host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")
+}
+
 // httpsRedirectClient follows redirects the way the default client does, with
-// two differences: a hop that downgrades to plain http is refused, and the
-// chain is capped explicitly. GitHub release downloads legitimately redirect
-// to signed storage, so redirects cannot simply be refused; what must never
-// happen is a silent step down to an unauthenticated scheme partway through
-// fetching a binary that will be executed.
+// three differences: a hop that downgrades to plain http is refused, a hop
+// off the asset host allowlist is refused, and the chain is capped
+// explicitly. GitHub release downloads legitimately redirect to signed
+// storage, so redirects cannot simply be refused; what must never happen
+// is a silent step to an unauthenticated scheme or an arbitrary host
+// partway through fetching a binary that will be executed.
 //
 // The transport is the default one, cloned, so proxy environment behaviour
 // is exactly what a plain http.Get would have done.
@@ -46,6 +74,9 @@ func httpsRedirectClient() *http.Client {
 			}
 			if req.URL.Scheme != "https" {
 				return fmt.Errorf("refusing redirect to non-https URL %s", req.URL.Redacted())
+			}
+			if !assetHostAllowed(req.URL.String()) {
+				return fmt.Errorf("refusing redirect to non-GitHub asset host %s", req.URL.Hostname())
 			}
 			return nil
 		},
@@ -93,6 +124,9 @@ func downloadPinned(ctx context.Context, url string, asset pinnedAsset, maxBytes
 // the path is handed back, so a rename cannot install a file whose
 // contents a crash would roll back.
 func downloadToTemp(ctx context.Context, url, name, dir string, maxBytes int64) (string, int64, string, error) {
+	if !assetHostAllowed(url) {
+		return "", 0, "", fmt.Errorf("refusing provisioning download from non-GitHub asset host in %s", url)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", 0, "", err

@@ -371,7 +371,7 @@ func postAccountJSON(ctx context.Context, client *http.Client, endpoint string, 
 		}
 		request.Header.Set(key, value)
 	}
-	response, err := client.Do(request)
+	response, err := httppool.NoRedirect(client).Do(request)
 	if err != nil {
 		return accountResponse{}, fmt.Errorf("%s: %w", action, err)
 	}
@@ -457,7 +457,7 @@ func fetchCatalogFrom(ctx context.Context, client *http.Client, catalogURL strin
 		return Catalog{}, err
 	}
 	request.Header.Set("Accept", "application/json")
-	response, err := client.Do(request)
+	response, err := httppool.NoRedirect(client).Do(request)
 	if err != nil {
 		return Catalog{}, fmt.Errorf("fetch cline catalog: %w", err)
 	}
