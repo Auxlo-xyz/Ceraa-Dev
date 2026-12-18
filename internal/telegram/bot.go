@@ -1857,9 +1857,16 @@ func Run() error {
 			case "/start":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				if !providerConfigured(cfg) {
-					sendMenuMarkup(token, u.Message.Chat.ID, "Welcome to Ceraa. Choose a provider to finish onboarding.", menus.Onboarding())
+					welcome := "Welcome to Ceraa. Choose a provider to finish onboarding."
+					if hint := onboardingPromptHint(); hint != "" {
+						welcome += "\n\n" + hint
+					}
+					sendMenuMarkup(token, u.Message.Chat.ID, welcome, menus.Onboarding())
 				} else {
 					sendHub(token, u.Message.Chat.ID)
+					if hint := onboardingPromptHint(); hint != "" {
+						send(token, u.Message.Chat.ID, hint)
+					}
 				}
 			case "/codex-login", "/codex_login":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
@@ -2633,6 +2640,11 @@ func handleHarnessCommands(token string, updateID int, chatID int64, txt string)
 	if txt == "/schedule" || strings.HasPrefix(txt, "/schedule ") {
 		GetDefaultInbox().CheckAndRecord(updateID)
 		handleScheduleCommand(token, chatID, runActor{userID: ownerID()}, txt)
+		return true
+	}
+	if txt == "/setup" || strings.HasPrefix(txt, "/setup ") {
+		GetDefaultInbox().CheckAndRecord(updateID)
+		handleSetupCommand(token, chatID, txt)
 		return true
 	}
 	return false
@@ -4550,6 +4562,10 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 	// that does not exist until New returns.
 	cfg.Health = func(ctx context.Context) (health.Report, error) {
 		return collectDaemonHealth(ctx, surface)
+	}
+	if svc, err := onboardingService(); err == nil {
+		svc.OwnerID = cfg.AllowID
+		cfg.Onboarding = svc
 	}
 	srv := miniapp.New(cfg)
 	surface = srv

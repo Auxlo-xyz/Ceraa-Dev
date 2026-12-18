@@ -29,6 +29,7 @@ import (
 	"ceraa/internal/health"
 	"ceraa/internal/httppool"
 	"ceraa/internal/logger"
+	"ceraa/internal/onboarding"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
 )
@@ -284,6 +285,9 @@ type Config struct {
 	// poll freshness and tunnel desire are the live values. Nil answers
 	// 503 like the other injected concerns.
 	Health func(ctx context.Context) (health.Report, error)
+	// Onboarding is the problem-first setup service. Nil answers 503
+	// like the other injected concerns.
+	Onboarding *onboarding.Service
 }
 
 // Server is the loopbound HTTP surface. One per process, started once and shut
@@ -454,6 +458,11 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/files/suggest", s.handleFileSuggest)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/onboarding", s.handleOnboarding)
+	mux.HandleFunc("POST /api/onboarding/progress", s.handleOnboardingProgress)
+	mux.HandleFunc("POST /api/onboarding/preview", s.handleOnboardingPreview)
+	mux.HandleFunc("POST /api/onboarding/apply", s.handleOnboardingApply)
+	mux.HandleFunc("POST /api/onboarding/skip", s.handleOnboardingSkip)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("POST /api/snapshots/revert", s.handleRevertSnapshot)
