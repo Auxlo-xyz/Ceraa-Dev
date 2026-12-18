@@ -66,13 +66,22 @@ func (s *Store) refreshCredential(ctx context.Context, credential Credential) (C
 	if credential.RefreshToken == "" {
 		return Credential{}, fmt.Errorf("hermes provider %q has no refresh token", credential.Provider)
 	}
-	endpoint := credential.TokenEndpoint
+	// The stored endpoint is honoured only on the issuer's token hosts;
+	// a planted record naming another host gets the canonical endpoint,
+	// never the refresh token.
+	endpoint := boundTokenEndpoint(credential.Provider, credential.TokenEndpoint)
 	clientID := credential.ClientID
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {credential.RefreshToken}}
 	headers := map[string]string{"Accept": "application/json"}
 	switch credential.Provider {
 	case "nous":
-		endpoint = firstNonEmpty(credential.PortalBaseURL, defaultNousPortalURL) + "/api/oauth/token"
+		// Store.PortalURL is a code-injected seam (tests); a stored
+		// portal base is bound to the issuer like every stored URL.
+		portal := boundPortalURL(credential.Provider, credential.PortalBaseURL)
+		if strings.TrimSpace(s.PortalURL) != "" {
+			portal = strings.TrimRight(strings.TrimSpace(s.PortalURL), "/")
+		}
+		endpoint = portal + "/api/oauth/token"
 		clientID = firstNonEmpty(clientID, defaultNousClientID)
 		form.Set("client_id", clientID)
 		headers["x-nous-refresh-token"] = credential.RefreshToken
@@ -91,7 +100,7 @@ func (s *Store) refreshCredential(ctx context.Context, credential Credential) (C
 		clientID = firstNonEmpty(clientID, xaiClientID)
 		form.Set("client_id", clientID)
 	case "minimax-oauth":
-		endpoint = firstNonEmpty(endpoint, firstNonEmpty(credential.PortalBaseURL, "https://api.minimax.io")+"/oauth/token")
+		endpoint = firstNonEmpty(endpoint, boundPortalURL(credential.Provider, credential.PortalBaseURL)+"/oauth/token")
 		clientID = firstNonEmpty(clientID, minimaxClientID)
 		form.Set("client_id", clientID)
 	default:
@@ -123,8 +132,12 @@ func (s *Store) refreshCredential(ctx context.Context, credential Credential) (C
 		updated.TokenType = strings.TrimSpace(value)
 	}
 	if credential.Provider == "nous" {
+		// A refresh answer naming a new inference host is honoured only
+		// on the issuer's hosts; anything else keeps the bound base.
 		if value, ok := payload["inference_base_url"].(string); ok && strings.TrimSpace(value) != "" {
-			updated.BaseURL = strings.TrimRight(strings.TrimSpace(value), "/")
+			if bound := boundInferenceURL(credential.Provider, value); bound != "" {
+				updated.BaseURL = bound
+			}
 		}
 	}
 	return updated, nil
@@ -146,7 +159,7 @@ func (s *Store) postToken(ctx context.Context, endpoint string, form url.Values,
 	if client == nil {
 		client = httppool.With(20 * time.Second)
 	}
-	response, err := client.Do(request)
+	response, err := httppool.NoRedirect(client).Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("token refresh request: %w", err)
 	}
@@ -175,7 +188,7 @@ func (s *Store) discoverXAITokenEndpoint(ctx context.Context) (string, error) {
 	if client == nil {
 		client = httppool.With(20 * time.Second)
 	}
-	response, err := client.Do(request)
+	response, err := httppool.NoRedirect(client).Do(request)
 	if err != nil {
 		return "", fmt.Errorf("xAI discovery: %w", err)
 	}
@@ -189,8 +202,8 @@ func (s *Store) discoverXAITokenEndpoint(ctx context.Context) (string, error) {
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&payload); err != nil {
 		return "", fmt.Errorf("decode xAI discovery: %w", err)
 	}
-	if err := validateTokenEndpoint(payload.TokenEndpoint); err != nil {
-		return "", err
+	if boundTokenEndpoint("xai-oauth", payload.TokenEndpoint) == "" {
+		return "", errors.New("xAI discovery names a token endpoint off the issuer host")
 	}
 	return payload.TokenEndpoint, nil
 }

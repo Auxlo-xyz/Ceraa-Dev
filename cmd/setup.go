@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -155,8 +154,8 @@ func checkProvider(cfg *config.Config, timeout time.Duration) doctorCheck {
 		apiKey = credential.AccessToken
 		baseURL = credential.BaseURL
 	}
-	if !validProviderURL(baseURL) {
-		return doctorCheck{"provider", "FAIL", "provider URL must use http:// or https://"}
+	if err := llm.ValidateProviderURL(baseURL); err != nil {
+		return doctorCheck{"provider", "FAIL", err.Error()}
 	}
 	probeURL := strings.TrimRight(baseURL, "/")
 	// The /models catalogue exists on plain OpenAI-compatible endpoints and
@@ -173,7 +172,10 @@ func checkProvider(cfg *config.Config, timeout time.Duration) doctorCheck {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := (httppool.With(timeout)).Do(req)
+	if err := llm.ScrubProviderRequest(req); err != nil {
+		return doctorCheck{"provider", "FAIL", err.Error()}
+	}
+	resp, err := llm.GuardedProviderClient(httppool.With(timeout)).Do(req)
 	if err != nil {
 		return doctorCheck{"provider", "FAIL", "cannot reach provider: " + err.Error()}
 	}
@@ -383,9 +385,10 @@ func checkParent(name, path string) doctorCheck {
 	return doctorCheck{name, "OK", path}
 }
 
+// validProviderURL is the doctor's spelling of the egress wall: https,
+// or http to loopback only.
 func validProviderURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+	return llm.ValidateProviderURL(raw) == nil
 }
 
 func runSetup(reader io.Reader, writer io.Writer) error {

@@ -25,6 +25,37 @@ VERIFY_ONLY=0
 die() { echo "install: $*" >&2; exit 1; }
 info() { echo "install: $*"; }
 
+# Same-source checksums mean the host choice is the trust choice: whoever
+# serves the asset also serves the SHA256SUMS that blesses it. Downloads
+# therefore stay on the publisher's hosts, initial URL and every redirect
+# hop alike (curl's --proto-redir pins the scheme; the effective URL
+# check pins the host the chain actually landed on). Signing the sums
+# would replace this and is a deferred product decision.
+check_gitlab_url() {
+  case "$1" in
+    https://gitlab.com/*|https://storage.googleapis.com/*) ;;
+    *) echo "install: refusing download from non-GitLab host: $1" >&2; return 1 ;;
+  esac
+}
+check_github_url() {
+  case "$1" in
+    https://github.com/*|https://*.githubusercontent.com/*) ;;
+    *) echo "install: refusing download from non-GitHub host: $1" >&2; return 1 ;;
+  esac
+}
+# dl_gitlab URL OUT / dl_github URL OUT: download, then verify where the
+# redirect chain landed before the bytes are trusted.
+dl_gitlab() {
+  check_gitlab_url "$1" || return 1
+  _eff="$(curl --proto '=https' --proto-redir '=https' -fsSL -o "$2" -w '%{url_effective}' "$1")" || return 1
+  check_gitlab_url "$_eff"
+}
+dl_github() {
+  check_github_url "$1" || return 1
+  _eff="$(curl --proto '=https' --proto-redir '=https' -fsSL -o "$2" -w '%{url_effective}' "$1")" || return 1
+  check_github_url "$_eff"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:?--version needs a value}"; shift 2 ;;
@@ -36,6 +67,19 @@ while [ $# -gt 0 ]; do
     *) die "unknown option $1" ;;
   esac
 done
+
+# The version rides into API and download URLs; only a release tag shape
+# may do that, never a path fragment.
+check_version() {
+  case "$1" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) die "version $1 is not a release tag like v1.4.9" ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9.+-]*) die "version $1 carries characters a release tag does not" ;;
+  esac
+}
+[ -z "$VERSION" ] || check_version "$VERSION"
 
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not on PATH"; }
 need uname
@@ -75,6 +119,7 @@ body="$(curl --proto '=https' --proto-redir '=https' -fsSL "$api")" || die "coul
 if [ -z "$VERSION" ]; then
   VERSION="$(printf '%s' "$body" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
   [ -n "$VERSION" ] || die "could not read a tag_name from the GitLab API response"
+  check_version "$VERSION"
 fi
 info "installing $VERSION ($asset)"
 
@@ -104,8 +149,8 @@ fi
 dl="$asset"
 if [ "$gzipped" -eq 1 ]; then dl="$asset.gz"; fi
 info "downloading"
-curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$dl" "$asset_url" || die "download failed: $asset_url"
-curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/SHA256SUMS" "$sums_url" || die "download failed: $sums_url"
+dl_gitlab "$asset_url" "$tmp/$dl" || die "download failed: $asset_url"
+dl_gitlab "$sums_url" "$tmp/SHA256SUMS" || die "download failed: $sums_url"
 # Match by suffix and not by prefix: a substring match would also accept
 # "ceraa-linux-amd64-notreally".
 info "verifying checksum"
@@ -153,12 +198,16 @@ mv "$tmp/$asset" "$INSTALL_DIR/ceraa" || die "could not write $INSTALL_DIR/ceraa
 info "installed $INSTALL_DIR/ceraa"
 
 # The self-update helper lives in the repo, not among the release assets, so it
-# is fetched from the installed tag; tags that predate it fall back to main.
+# is fetched from the installed tag only. There is no fallback to main: an
+# unverified executable script from a moving branch is exactly what the
+# checksum discipline above exists to refuse, and a tag that predates the
+# helper simply installs without it.
 selfup_raw() {
-  curl --proto '=https' --proto-redir '=https' -fsSL "https://gitlab.com/api/v4/projects/$REPO/repository/files/scripts%2Fselfupdate.sh/raw?ref=$1" 2>/dev/null
+  _url="https://gitlab.com/api/v4/projects/$REPO/repository/files/scripts%2Fselfupdate.sh/raw?ref=$1"
+  check_gitlab_url "$_url" || return 1
+  curl --proto '=https' --proto-redir '=https' -fsSL "$_url" 2>/dev/null
 }
 selfup="$(selfup_raw "$VERSION")"
-[ -n "$selfup" ] || selfup="$(selfup_raw main)"
 case "$selfup" in
   *selfupdate*)
     printf '%s\n' "$selfup" > "$tmp/selfupdate.sh"
@@ -183,6 +232,10 @@ esac
 # following the releases/latest redirect to its tag URL.
 gh_latest() {
   _url="$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
+  case "$_url" in
+    https://github.com/*) ;;
+    *) return 1 ;;
+  esac
   case "$_url" in
     */releases/tag/v*) printf '%s' "${_url##*/releases/tag/v}" ;;
     *) return 1 ;;
@@ -245,11 +298,11 @@ install_faze_lib() {
   fi
   tarball="faze-cdylib-$fver-linux-amd64.tar.gz"
   base="https://github.com/EmperorMK/Faze/releases/download/v$fver"
-  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$tarball" "$base/$tarball" 2>/dev/null || {
+  dl_github "$base/$tarball" "$tmp/$tarball" 2>/dev/null || {
     info "skipping $solib: could not download $tarball from the Faze v$fver release"
     return 0
   }
-  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/faze-SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null || {
+  dl_github "$base/SHA256SUMS" "$tmp/faze-SHA256SUMS" 2>/dev/null || {
     info "skipping $solib: could not download the Faze v$fver SHA256SUMS"
     return 0
   }
@@ -296,11 +349,11 @@ companion() { # name repo note
   fi
   cas="$name-linux-amd64"
   base="https://github.com/$repo/releases/download/v$cver"
-  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$cas" "$base/$cas" 2>/dev/null || {
+  dl_github "$base/$cas" "$tmp/$cas" 2>/dev/null || {
     info "skipping $name: could not download $cas from its v$cver release"
     return 0
   }
-  curl --proto '=https' --proto-redir '=https' -fsSL -o "$tmp/$cas.sum" "$base/SHA256SUMS" 2>/dev/null || {
+  dl_github "$base/SHA256SUMS" "$tmp/$cas.sum" 2>/dev/null || {
     info "skipping $name: could not download its SHA256SUMS"
     return 0
   }

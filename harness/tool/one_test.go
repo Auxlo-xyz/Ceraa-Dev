@@ -17,6 +17,9 @@ const oneTestKey = "sk_test_0123456789abcdef"
 // withOneServer points the tool at a local server and stubs the secret.
 func withOneServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
+	// The production client rides the netguard transport; the local
+	// test server needs the explicit loopback override.
+	t.Setenv("CERAA_ALLOW_PRIVATE_NET", "127.0.0.0/8")
 	srv := httptest.NewServer(handler)
 	oldBase, oldLookup := oneAPIBase, oneLookupSecret
 	oneAPIBase = srv.URL

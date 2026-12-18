@@ -678,7 +678,7 @@ func (m *Manager) revoke(ctx context.Context, rec record) {
 		request.Header.Set(key, value)
 	}
 	request.Header.Set(AuthHeaderName, rec.Grant)
-	response, err := m.client.Do(request)
+	response, err := httppool.NoRedirect(m.client).Do(request)
 	if err != nil || response == nil {
 		return
 	}

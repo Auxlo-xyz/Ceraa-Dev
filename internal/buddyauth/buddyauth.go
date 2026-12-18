@@ -485,7 +485,7 @@ func (m *Manager) doRequest(ctx context.Context, method, target string, headers 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := m.client.Do(req)
+	resp, err := httppool.NoRedirect(m.client).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1025,7 +1025,7 @@ func (m *Manager) RefreshToken(ctx context.Context) (string, error) {
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := m.client.Do(req)
+	resp, err := httppool.NoRedirect(m.client).Do(req)
 	if err != nil {
 		return "", newError("request_failed", "could not reach the login server: %v", err)
 	}

@@ -150,7 +150,9 @@ func dataDir() string {
 func isRipgrep(path string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Env = companionProbeEnv()
+	out, err := cmd.CombinedOutput()
 	return err == nil && strings.Contains(string(out), "ripgrep")
 }
 

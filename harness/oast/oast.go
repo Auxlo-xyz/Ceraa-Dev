@@ -45,7 +45,7 @@ import (
 	"sync"
 	"time"
 
-	"ceraa/internal/httppool"
+	"ceraa/harness/netguard"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
@@ -94,7 +94,15 @@ var baseDir = filepath.Join(paths.DataDir(), "oast")
 
 // httpClient is the only way this package reaches the network. Tests replace
 // it to drive a local interactsh-shaped server.
-var httpClient = httppool.With(15 * time.Second)
+var httpClient = &http.Client{
+	Timeout:   15 * time.Second,
+	Transport: netguard.Transport(),
+	// Register and poll carry the session secret; a redirect must not
+	// forward it to another host.
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // session is the persisted state: where to poll, who we are there, and the key
 // that decrypts what comes back.
@@ -459,6 +467,19 @@ func load() (*session, *rsa.PrivateKey, error) {
 	}
 	if s.Server == "" || s.CorrelationID == "" || s.SecretKey == "" {
 		return nil, nil, fmt.Errorf("session is incomplete")
+	}
+	// The persisted server is bound to the known list: a planted session
+	// naming another host would receive the secret key on register and
+	// poll. An unlisted server mints a fresh session instead.
+	known := false
+	for _, server := range Servers {
+		if strings.TrimRight(s.Server, "/") == strings.TrimRight(server, "/") {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return nil, nil, fmt.Errorf("session server %q is not a known oast server", s.Server)
 	}
 	key, err := decodePrivateKey(s.PrivateKey)
 	if err != nil {

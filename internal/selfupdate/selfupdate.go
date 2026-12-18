@@ -32,7 +32,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +72,61 @@ var (
 // binary and the prompt. Generous enough for a large binary on a slow link and
 // short enough that a hung endpoint is noticed while somebody is watching.
 const fetchBudget = 2 * time.Minute
+
+// assetHostAllowed reports whether an update fetch may come from this
+// URL. Release assets, their SHA256SUMS and the dist-branch library
+// live on GitLab, redirecting at most to GitLab's object storage. The
+// checksum is same-source, so whoever chooses the host chooses both
+// the bytes and the digest that blesses them; the allowlist keeps that
+// choice with the release publisher. Signing the sums is the product
+// decision that would replace this, and it is deferred, not forgotten.
+// Loopback http is the explicit test seam.
+func assetHostAllowed(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if parsed.Scheme == "http" {
+		ip := net.ParseIP(host)
+		return host == "localhost" || (ip != nil && ip.IsLoopback())
+	}
+	if parsed.Scheme != "https" {
+		return false
+	}
+	return host == "gitlab.com" || host == "storage.googleapis.com"
+}
+
+// updateClient is the only client update fetches ride: redirects stay
+// https and on the asset host allowlist, capped explicitly. The default
+// client followed a downgrade or a cross-host hop without a word.
+func updateClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if req.URL.Scheme != "https" && !assetHostAllowed(req.URL.String()) {
+				return fmt.Errorf("refusing redirect to non-https URL %s", req.URL.Redacted())
+			}
+			if !assetHostAllowed(req.URL.String()) {
+				return fmt.Errorf("refusing redirect to non-GitLab asset host %s", req.URL.Hostname())
+			}
+			return nil
+		},
+	}
+}
+
+// fetchChecked validates the initial URL against the allowlist and
+// sends through updateClient. Every update fetch goes through here, so
+// a release document naming an arbitrary asset host is refused before
+// the first byte, not after the checksum blesses it.
+func fetchChecked(req *http.Request) (*http.Response, error) {
+	if !assetHostAllowed(req.URL.String()) {
+		return nil, fmt.Errorf("refusing update fetch from non-GitLab asset host in %s", req.URL.Redacted())
+	}
+	return updateClient().Do(req)
+}
 
 // Size caps. A release binary has run to 60 MB unpacked since v1.1.0 and the
 // prompt is 7 KB; anything vastly larger is not the artifact that was asked
@@ -136,7 +193,7 @@ func Latest(ctx context.Context) (string, error) {
 	}
 	// Named, so the request identifies itself in GitLab's access logs.
 	req.Header.Set("User-Agent", "ceraa/"+build.Version)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := fetchChecked(req)
 	if err != nil {
 		return "", fmt.Errorf("reach %s: %w", apiLatestURL, err)
 	}
@@ -186,7 +243,7 @@ func fetchRelease(ctx context.Context, tag string) (string, map[string]string, e
 	}
 	// Named, so the request identifies itself in GitLab's access logs.
 	req.Header.Set("User-Agent", "ceraa/"+build.Version)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := fetchChecked(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("reach %s: %w", url, err)
 	}
@@ -520,6 +577,10 @@ func replaceInPlace(path string, data []byte, mode os.FileMode) error {
 // to parse for a reason that has nothing to do with the version.
 func probe(ctx context.Context, path string) (string, error) {
 	cmd := exec.CommandContext(ctx, path, "version")
+	// The candidate is checksum-verified but same-source, so it is not
+	// yet trusted with the daemon's environment: no bot token, no
+	// provider keys, just enough to answer `version`.
+	cmd.Env = probeEnv()
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
@@ -551,7 +612,7 @@ func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "ceraa/"+build.Version)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := fetchChecked(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", url, err)
 	}
@@ -611,7 +672,7 @@ func fetchToFile(ctx context.Context, url string, limit int64, f *os.File) (int6
 		return 0, "", err
 	}
 	req.Header.Set("User-Agent", "ceraa/"+build.Version)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := fetchChecked(req)
 	if err != nil {
 		return 0, "", fmt.Errorf("fetch %s: %w", url, err)
 	}
@@ -816,4 +877,15 @@ func parseVersion(value string) ([]int, string, bool) {
 		core = append(core, n)
 	}
 	return core, pre, true
+}
+
+// probeEnv is the scrubbed environment a candidate binary probes with.
+func probeEnv() []string {
+	env := []string{}
+	for _, key := range []string{"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ", "TMPDIR"} {
+		if v, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+v)
+		}
+	}
+	return env
 }

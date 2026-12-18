@@ -202,7 +202,7 @@ func (m *LoginManager) saveFromToken(_ string, token oauthdevice.Token) error {
 		Provider:      "nous",
 		AccessToken:   token.AccessToken,
 		RefreshToken:  token.RefreshToken,
-		BaseURL:       firstNonEmpty(payloadString(payload, "inference_base_url"), defaultNousInferenceURL),
+		BaseURL:       boundInferenceURL("nous", payloadString(payload, "inference_base_url")),
 		PortalBaseURL: firstNonEmpty(m.store.PortalURL, defaultNousPortalURL),
 		ClientID:      defaultNousClientID,
 		TokenType:     firstNonEmpty(token.TokenType, "Bearer"),
@@ -333,7 +333,7 @@ func (s *Store) postDeviceJSON(ctx context.Context, endpoint string, form url.Va
 	if client == nil {
 		client = httppool.With(20 * time.Second)
 	}
-	response, err := client.Do(request)
+	response, err := httppool.NoRedirect(client).Do(request)
 	if err != nil {
 		return nil, err
 	}

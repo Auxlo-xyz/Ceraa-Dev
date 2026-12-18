@@ -334,6 +334,18 @@ func maskPattern(pattern Pattern, text string, exemptRefs bool) string {
 	return b.String()
 }
 
+// RegisteredInText scrubs only values the process registered as secrets,
+// with no credential-shape patterns. This is the provider-send scrub: a
+// prompt may legitimately discuss "api_key=..." shapes or carry code that
+// pattern masking would corrupt, but a value this process actually holds
+// as a secret must never leave in a request body, whoever pasted it there.
+func RegisteredInText(text string) string {
+	if len(text) < MinShortLiteralLength {
+		return text
+	}
+	return scrubLiterals(text)
+}
+
 // SecretsInText scrubs credential-shaped values and every registered exact
 // value from arbitrary text. Each shape masks only the credential span (the
 // pattern's secret group), the same spans MaskAll masks, so the structure

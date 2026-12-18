@@ -684,7 +684,10 @@ func New(cfg ProviderConfig) *StreamingClient {
 			httpClient = &http.Client{Transport: PooledTransport(false, cfg.Timeout)}
 		}
 	}
-	return &StreamingClient{cfg: cfg, http: httpClient}
+	// The redirect policy rides every client, caller-supplied included:
+	// a credential header Go does not know must not follow a cross-host
+	// hop just because a caller built the client.
+	return &StreamingClient{cfg: cfg, http: GuardedProviderClient(httpClient)}
 }
 
 // skipThoughtSignatureValidator is one of the two sentinels Google documents

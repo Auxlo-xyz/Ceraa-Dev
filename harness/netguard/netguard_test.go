@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -243,4 +244,95 @@ func (s stubResolver) LookupIP(_ context.Context, _ string) ([]net.IP, error) {
 		out = append(out, addr.IP)
 	}
 	return out, nil
+}
+
+// The dial must land on the address that was validated, not on whatever
+// a second resolution of the name returns. The name here does not exist
+// in public DNS at all: a dialer that re-resolved by name would fail,
+// while the pinned dialer connects to the validated answer. The
+// loopback answer rides the explicit override, which is the only way a
+// private answer is ever validated.
+func TestDialContextPinsTheValidatedAddress(t *testing.T) {
+	t.Setenv(AllowPrivateEnv, "127.0.0.0/8")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		if conn, err := listener.Accept(); err == nil {
+			conn.Close()
+		}
+	}()
+	previous := ActiveResolver
+	ActiveResolver = stubResolver{addrs: []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}}
+	t.Cleanup(func() { ActiveResolver = previous })
+
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	conn, err := DialContext(context.Background(), "tcp", "pinned.invalid.example:"+port)
+	if err != nil {
+		t.Fatalf("pinned dial failed: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.RemoteAddr().String(); got != listener.Addr().String() {
+		t.Fatalf("dialed %s, want the validated %s", got, listener.Addr())
+	}
+}
+
+// A mixed answer, one public and one private, is refused whole at dial
+// time: trying only the public one would still be trusting a zone that
+// answers inward.
+func TestDialContextRefusesAMixedAnswer(t *testing.T) {
+	t.Setenv(AllowPrivateEnv, "")
+	previous := ActiveResolver
+	ActiveResolver = stubResolver{addrs: []net.IPAddr{
+		{IP: net.ParseIP("93.184.216.34")},
+		{IP: net.ParseIP("127.0.0.1")},
+	}}
+	t.Cleanup(func() { ActiveResolver = previous })
+	if _, err := DialContext(context.Background(), "tcp", "mixed.example:443"); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("mixed answer dial: %v", err)
+	}
+}
+
+// A lookup failure at dial time fails closed: no unchecked fallback dial.
+func TestDialContextFailsClosedOnLookupError(t *testing.T) {
+	t.Setenv(AllowPrivateEnv, "")
+	previous := ActiveResolver
+	ActiveResolver = stubResolver{err: errors.New("no such host")}
+	t.Cleanup(func() { ActiveResolver = previous })
+	if _, err := DialContext(context.Background(), "tcp", "gone.example:443"); err == nil {
+		t.Fatal("a failed lookup still produced a connection")
+	}
+}
+
+// With an environment proxy the dialer sees only the proxy, so the guard
+// transport must carry none.
+func TestTransportCarriesNoProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9")
+	if Transport().Proxy != nil {
+		t.Fatal("guarded transport honours a proxy; the target would never be checked")
+	}
+}
+
+// Redirect hops are re-checked and never downgrade https.
+func TestCheckRedirectRefusesDowngradeAndPrivateHop(t *testing.T) {
+	t.Setenv(AllowPrivateEnv, "")
+	mk := func(raw string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	if err := CheckRedirect(mk("http://example.com/"), []*http.Request{mk("https://example.com/")}); err == nil {
+		t.Fatal("https to http redirect was allowed")
+	}
+	if err := CheckRedirect(mk("http://127.0.0.1:8787/"), []*http.Request{mk("http://example.com/")}); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("redirect to loopback: %v", err)
+	}
+	if err := CheckRedirect(mk("https://93.184.216.34/"), []*http.Request{mk("http://93.184.216.34/")}); err != nil {
+		t.Fatalf("http to https upgrade refused: %v", err)
+	}
 }

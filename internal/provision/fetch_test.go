@@ -235,3 +235,39 @@ func TestProvisionTablesAreComplete(t *testing.T) {
 		t.Error("linux/386 maps to a ripgrep asset; 14.1.1 publishes none")
 	}
 }
+
+// Same-source checksums mean the host choice is the trust choice: only
+// GitHub and its signed storage may serve provisioning bytes.
+func TestAssetHostAllowlist(t *testing.T) {
+	for _, raw := range []string{
+		"https://github.com/EmperorMK/ocellus/releases/download/v1/ocellus-linux-amd64",
+		"https://objects.githubusercontent.com/github-production-release-asset/x",
+		"https://raw.githubusercontent.com/Auxlo-xyz/ceraa/dist/libfaze_cdylib.so",
+		"http://127.0.0.1:8080/asset",
+	} {
+		if !assetHostAllowed(raw) {
+			t.Errorf("%s refused", raw)
+		}
+	}
+	for _, raw := range []string{
+		"https://attacker.example/ocellus-linux-amd64",
+		"https://github.com.attacker.example/x",
+		"http://github.com/x",
+		"https://user:pass@github.com/x",
+	} {
+		if assetHostAllowed(raw) {
+			t.Errorf("%s allowed", raw)
+		}
+	}
+}
+
+// A candidate probe must not inherit the daemon's credentials.
+func TestCompanionProbeEnvIsScrubbed(t *testing.T) {
+	t.Setenv("TELEGRAM_BOT_TOKEN", "bot-token-value")
+	t.Setenv("OPENAI_API_KEY", "provider-key-value")
+	for _, entry := range companionProbeEnv() {
+		if strings.Contains(entry, "bot-token-value") || strings.Contains(entry, "provider-key-value") {
+			t.Fatalf("probe env carries a credential: %s", entry)
+		}
+	}
+}

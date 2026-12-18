@@ -378,7 +378,7 @@ func (m *Manager) exchange(ctx context.Context, code, verifier string) (oauthdev
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
 
-	response, err := m.client.Do(request)
+	response, err := httppool.NoRedirect(m.client).Do(request)
 	if err != nil {
 		return oauthdevice.Token{}, newError("request_failed", "could not reach the token endpoint: %v", err)
 	}
@@ -512,7 +512,7 @@ func (m *Manager) RefreshToken(ctx context.Context) (string, error) {
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
-	response, err := m.client.Do(request)
+	response, err := httppool.NoRedirect(m.client).Do(request)
 	if err != nil {
 		return "", newError("request_failed", "could not reach the token endpoint: %v", err)
 	}
@@ -698,7 +698,7 @@ func (m *Manager) postRaw(ctx context.Context, url string, encoded []byte) ([]by
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
-	response, err := m.client.Do(request)
+	response, err := httppool.NoRedirect(m.client).Do(request)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -745,6 +745,16 @@ func resolveLatestVersion(repo string) (string, error) {
 		return "", fmt.Errorf("latest release lookup got HTTP %d", resp.StatusCode)
 	}
 	location := resp.Header.Get("Location")
+	// The tag is read from the redirect, so the redirect itself is
+	// bound: GitHub (or the loopback test seam), never an arbitrary
+	// host naming a version the installer then fetches. A relative
+	// Location resolves against the request URL first.
+	if resolved, err := resp.Location(); err == nil {
+		location = resolved.String()
+	}
+	if !assetHostAllowed(location) {
+		return "", fmt.Errorf("latest release redirect to %q is off the asset host allowlist", location)
+	}
 	i := strings.LastIndex(location, "/releases/tag/")
 	if i < 0 {
 		return "", fmt.Errorf("latest release redirect %q names no tag", location)
@@ -961,6 +971,9 @@ func remoteDigest(sumsURL, asset string) (string, error) {
 // prefix. The client's transport is the cloned default, so proxy
 // environment behaviour is unchanged.
 func fetchBounded(url, what string, maxBytes int64) ([]byte, error) {
+	if !assetHostAllowed(url) {
+		return nil, fmt.Errorf("refusing %s fetch from non-GitHub asset host in %s", what, url)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), companionBudget)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

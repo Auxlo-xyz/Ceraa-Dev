@@ -116,7 +116,10 @@ func Load() (Credential, error) {
 		RefreshToken: strings.TrimSpace(stored.RefreshToken),
 		TokenType:    strings.TrimSpace(stored.TokenType),
 		Scope:        strings.TrimSpace(stored.Scope),
-		BaseURL:      firstNonEmpty(stored.BaseURL, InferenceBaseURL),
+		// The stored base is not honoured: a planted record naming another
+		// host would receive the subscription token and the prompt. The
+		// issuer has one inference host, so it is canonical.
+		BaseURL: InferenceBaseURL,
 	}
 	if credential.AccessToken == "" {
 		return Credential{}, ErrNoCredential
@@ -137,7 +140,7 @@ func Save(credential Credential) error {
 		RefreshToken: credential.RefreshToken,
 		TokenType:    firstNonEmpty(credential.TokenType, "Bearer"),
 		Scope:        credential.Scope,
-		BaseURL:      firstNonEmpty(credential.BaseURL, InferenceBaseURL),
+		BaseURL:      InferenceBaseURL,
 		ExpiresAt:    credential.ExpiresAt.UTC().Format(time.RFC3339),
 	})
 	if err != nil {
@@ -178,7 +181,7 @@ func DiscoverFrom(ctx context.Context, discoveryURL string, client *http.Client)
 		return Discovery{}, err
 	}
 	request.Header.Set("Accept", "application/json")
-	response, err := client.Do(request)
+	response, err := httppool.NoRedirect(client).Do(request)
 	if err != nil {
 		return Discovery{}, fmt.Errorf("xai oauth discovery: %w", err)
 	}
@@ -362,7 +365,7 @@ func refresh(ctx context.Context, credential Credential, store *Store) (Credenti
 		RefreshToken: firstNonEmpty(token.RefreshToken, credential.RefreshToken),
 		TokenType:    firstNonEmpty(token.TokenType, credential.TokenType),
 		Scope:        firstNonEmpty(token.Scope, credential.Scope),
-		BaseURL:      firstNonEmpty(credential.BaseURL, InferenceBaseURL),
+		BaseURL:      InferenceBaseURL,
 		ExpiresAt:    token.ExpiresAt,
 	}
 	if refreshed.AccessToken == "" {

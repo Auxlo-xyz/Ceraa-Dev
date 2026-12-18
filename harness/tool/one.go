@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode"
 
+	"ceraa/harness/netguard"
 	"ceraa/harness/operation"
 	"ceraa/internal/secret"
 )
@@ -46,6 +47,9 @@ const oneSecretName = "ONE_KEY"
 // a 3xx to another host would hand the key to whoever the redirect names.
 var oneHTTPClient = &http.Client{
 	Timeout: 60 * time.Second,
+	// The guarded transport pins the validated address and carries no
+	// proxy, so api.withone.ai cannot be rebound inward under the key.
+	Transport: netguard.Transport(),
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
