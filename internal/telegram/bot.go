@@ -1346,6 +1346,13 @@ func Run() error {
 							defer chatDispatcher.Finish(key)
 							return verr
 						}
+						if _, isRhythm := isRhythmJob(job); isRhythm {
+							// Rhythm drafts are generated, not run:
+							// cited numbers, quiet hours and caps
+							// checked, delivered to the owner only.
+							defer chatDispatcher.Finish(key)
+							return runRhythmJob(token, job)
+						}
 						if job.ChatID != 0 {
 							// The same entry as a typed prompt, as the job's
 							// creator in its own chat and scope.
@@ -2651,6 +2658,16 @@ func handleHarnessCommands(token string, updateID int, chatID int64, txt string)
 	if txt == "/agents" || strings.HasPrefix(txt, "/agents ") {
 		GetDefaultInbox().CheckAndRecord(updateID)
 		handleAgentsCommand(token, chatID, txt)
+		return true
+	}
+	if txt == "/rhythm" || strings.HasPrefix(txt, "/rhythm ") {
+		GetDefaultInbox().CheckAndRecord(updateID)
+		handleRhythmCommand(token, chatID, txt)
+		return true
+	}
+	if txt == "/metrics" || strings.HasPrefix(txt, "/metrics ") {
+		GetDefaultInbox().CheckAndRecord(updateID)
+		handleMetricsCommand(token, chatID, txt)
 		return true
 	}
 	return false
@@ -4574,6 +4591,10 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 		cfg.Onboarding = svc
 	}
 	cfg.ContextPacks = &contextpack.Service{Dir: contextpack.DefaultDir(), OwnerID: cfg.AllowID}
+	if svc, err := metricsService(); err == nil {
+		svc.OwnerID = cfg.AllowID
+		cfg.Metrics = svc
+	}
 	seedNamedAgentsIfFresh()
 	if svc, err := namedAgentsService(); err == nil {
 		svc.OwnerID = cfg.AllowID

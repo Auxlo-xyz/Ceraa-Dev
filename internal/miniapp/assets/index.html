@@ -3177,6 +3177,215 @@
       }
     }
 
+    // Metrics and rhythm. Owner-only card: every number shows its
+    // source and freshness, adding one requires the source, and the
+    // rhythm is opt-in with preview before confirm. Drafts are
+    // generated from cited sources and go to the owner only.
+    // Unavailable means no card.
+    function MetricsSection() {
+      const [data, setData] = useState(null);
+      const [adding, setAdding] = useState(false);
+      const [form, setForm] = useState({ name: "", value: "", unit: "", period: "",
+        source_kind: "file", source_ref: "", computed_by: "", confidence: "medium", max_age_hours: "168" });
+      const [rhythm, setRhythm] = useState(null);
+      const [plan, setPlan] = useState(null);
+      const [draft, setDraft] = useState("");
+      const [busy, setBusy] = useState(false);
+      const [err, setErr] = useState("");
+
+      async function load() {
+        const body = await Api.call("/api/metrics");
+        setData(body);
+        setRhythm(body.rhythm || {});
+        return body;
+      }
+      useEffect(() => {
+        let alive = true;
+        Api.call("/api/metrics").then((body) => { if (alive) { setData(body); setRhythm(body.rhythm || {}); } })
+          .catch(() => { /* metrics stay hidden when unavailable */ });
+        return () => { alive = false; };
+      }, []);
+
+      function set(key, value) { setForm((f) => ({ ...f, [key]: value })); }
+      async function add() {
+        setBusy(true); setErr("");
+        try {
+          await Api.call("/api/metrics", "POST", {
+            name: form.name, value: Number(form.value), unit: form.unit,
+            period: { label: form.period },
+            source: { kind: form.source_kind, ref: form.source_ref },
+            computed_by: form.computed_by, confidence: form.confidence,
+            max_age_hours: Number(form.max_age_hours) || 0,
+          });
+          await load();
+          setAdding(false);
+        } catch (e) { setErr(String(e.message || e)); }
+        finally { setBusy(false); }
+      }
+      function rhythmBody() {
+        return { config: {
+          enabled: rhythm.enabled || {},
+          times: rhythm.times || {},
+          timezone: rhythm.timezone || "UTC",
+          quiet_start: rhythm.quiet_start || "22:00",
+          quiet_end: rhythm.quiet_end || "07:00",
+          daily_cap: Number(rhythm.daily_cap) || 3,
+        } };
+      }
+      async function preview() {
+        setBusy(true); setErr("");
+        try {
+          const body = await Api.call("/api/rhythm/preview", "POST", rhythmBody());
+          setPlan(body.plan);
+        } catch (e) { setErr(String(e.message || e)); }
+        finally { setBusy(false); }
+      }
+      async function apply() {
+        setBusy(true); setErr("");
+        try {
+          const body = await Api.call("/api/rhythm/apply", "POST", { ...rhythmBody(), confirm: true });
+          setPlan(body.plan);
+          await load();
+        } catch (e) { setErr(String(e.message || e)); }
+        finally { setBusy(false); }
+      }
+      async function draftNow(kind) {
+        setBusy(true); setErr("");
+        try {
+          const body = await Api.call("/api/rhythm/draft", "POST", { kind });
+          setDraft(body.draft || "");
+        } catch (e) { setErr(String(e.message || e)); }
+        finally { setBusy(false); }
+      }
+      function toggleKind(kind) {
+        setPlan(null);
+        setRhythm((r) => ({ ...r, enabled: { ...(r.enabled || {}), [kind]: !(r.enabled || {})[kind] } }));
+      }
+
+      if (!data || !rhythm) return null;
+      const records = (data.metrics || []).slice(0, 6);
+      const kinds = [["morning", "Morning plan"], ["evening", "Evening review"], ["mistake", "Mistake review (Sun)"]];
+
+      return (
+        <React.Fragment>
+          <div className="sec-head">
+            <h2 className="t-sec">Metrics &amp; rhythm</h2>
+            <button type="button" className="action-link" disabled={busy}
+              onClick={() => setAdding(!adding)}>
+              {adding ? "Cancel" : "+ Metric"}
+            </button>
+          </div>
+          <div className="card">
+            {records.length === 0 && !adding && (
+              <div className="setup-sub" style={{ marginBottom: 10 }}>
+                No sourced metrics yet. Add a number with where it came from; reports cite the source and flag anything missing instead of estimating.
+              </div>
+            )}
+            {records.map((m) => (
+              <div className="agent-handoff" key={m.id}>
+                <div><strong>{m.name}: {m.value} {m.unit}</strong> · {m.period && m.period.label} · {m.freshness}</div>
+                <div className="agent-meta">source {m.source && m.source.kind}:{m.source && m.source.ref} · computed by {m.computed_by} · confidence {m.confidence}</div>
+                {(m.issues || []).map((issue) => (
+                  <div className="setup-err" key={issue} style={{ marginTop: 2 }}>Flagged: {issue}</div>
+                ))}
+              </div>
+            ))}
+            {adding && (
+              <div className="agent-form">
+                <div className="agent-two">
+                  <label>Name<input type="text" className="input-clean" value={form.name} placeholder="Revenue"
+                    onChange={(e) => set("name", e.target.value)} /></label>
+                  <label>Value<input type="number" className="input-clean" value={form.value} placeholder="1250"
+                    onChange={(e) => set("value", e.target.value)} /></label>
+                </div>
+                <div className="agent-two">
+                  <label>Unit<input type="text" className="input-clean" value={form.unit} placeholder="USD"
+                    onChange={(e) => set("unit", e.target.value)} /></label>
+                  <label>Period<input type="text" className="input-clean" value={form.period} placeholder="2026-W51"
+                    onChange={(e) => set("period", e.target.value)} /></label>
+                </div>
+                <label>Source kind
+                  <span className="setup-chips">
+                    {["file", "url", "tool", "session", "audit"].map((k) => (
+                      <button key={k} type="button" disabled={busy}
+                        className={"setup-chip" + (form.source_kind === k ? " on" : "")}
+                        onClick={() => set("source_kind", k)}>{k}</button>
+                    ))}
+                  </span>
+                </label>
+                <label>Source reference<input type="text" className="input-clean" value={form.source_ref}
+                  placeholder="books/dec.csv" onChange={(e) => set("source_ref", e.target.value)} /></label>
+                <div className="agent-two">
+                  <label>Computed by<input type="text" className="input-clean" value={form.computed_by}
+                    placeholder="spreadsheet" onChange={(e) => set("computed_by", e.target.value)} /></label>
+                  <label>Fresh for (hours)<input type="number" className="input-clean" value={form.max_age_hours}
+                    onChange={(e) => set("max_age_hours", e.target.value)} /></label>
+                </div>
+                <label>Confidence
+                  <span className="setup-chips">
+                    {["high", "medium", "low"].map((k) => (
+                      <button key={k} type="button" disabled={busy}
+                        className={"setup-chip" + (form.confidence === k ? " on" : "")}
+                        onClick={() => set("confidence", k)}>{k}</button>
+                    ))}
+                  </span>
+                </label>
+                <div className="setup-actions" style={{ marginTop: 0 }}>
+                  <button type="button" className="btn-solid" disabled={busy || !form.name.trim() || !form.source_ref.trim()} onClick={add}>Record with source</button>
+                </div>
+              </div>
+            )}
+            <div style={{ marginTop: 14 }}>
+              <div className="agent-meta" style={{ marginBottom: 6 }}>PROACTIVE RHYTHM · OPT-IN · DRAFT ONLY</div>
+              <span className="setup-chips">
+                {kinds.map(([kind, label]) => (
+                  <button key={kind} type="button" disabled={busy}
+                    className={"setup-chip" + ((rhythm.enabled || {})[kind] ? " on" : "")}
+                    onClick={() => toggleKind(kind)}>
+                    {label} {(rhythm.times || {})[kind] || ""}
+                  </button>
+                ))}
+              </span>
+              <div className="agent-form">
+                <div className="agent-two">
+                  <label>Timezone<input type="text" className="input-clean" value={rhythm.timezone || ""}
+                    placeholder="Africa/Lagos"
+                    onChange={(e) => { setPlan(null); setRhythm((r) => ({ ...r, timezone: e.target.value })); }} /></label>
+                  <label>Daily cap<input type="number" className="input-clean" value={rhythm.daily_cap || 3}
+                    onChange={(e) => { setPlan(null); setRhythm((r) => ({ ...r, daily_cap: e.target.value })); }} /></label>
+                </div>
+                <div className="agent-two">
+                  <label>Quiet from<input type="text" className="input-clean" value={rhythm.quiet_start || "22:00"}
+                    onChange={(e) => { setPlan(null); setRhythm((r) => ({ ...r, quiet_start: e.target.value })); }} /></label>
+                  <label>Quiet until<input type="text" className="input-clean" value={rhythm.quiet_end || "07:00"}
+                    onChange={(e) => { setPlan(null); setRhythm((r) => ({ ...r, quiet_end: e.target.value })); }} /></label>
+                </div>
+              </div>
+              <div className="setup-actions">
+                <button type="button" className="mini-btn" disabled={busy} onClick={preview}>Preview</button>
+                <button type="button" className="btn-solid" disabled={busy || !plan || plan.applied} onClick={apply}>
+                  {plan && plan.applied ? "Applied" : "Confirm rhythm"}
+                </button>
+                <button type="button" className="mini-btn" disabled={busy} onClick={() => draftNow("morning")}>Draft now</button>
+              </div>
+              {plan && (
+                <div className="setup-sub" style={{ marginTop: 10, marginBottom: 0 }}>
+                  {(plan.jobs || []).map((j) => (
+                    <div key={j.id}>{j.id} · cron {j.cron} · next {j.next_run_at}</div>
+                  ))}
+                  {(plan.notes || []).map((n) => <div key={n}>{n}</div>)}
+                </div>
+              )}
+              {draft && (
+                <div className="agent-handoff" style={{ marginTop: 10, whiteSpace: "pre-wrap" }}>{draft}</div>
+              )}
+            </div>
+            {err && <div className="setup-err">{err}</div>}
+          </div>
+        </React.Fragment>
+      );
+    }
+
     // =========================================================================
     // GROUNDED CERAA CONSTANTS & CLOSED SETS
     // =========================================================================
@@ -5426,6 +5635,7 @@ contextLimit: p.context_limit || 0,
               <section className="col col-left">
                 <SetupSection />
                 <AgentsSection />
+                <MetricsSection />
                 <div className="sec-head">
                   <h2 className="t-sec">Live Runs</h2>
                 </div>
