@@ -7,6 +7,7 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/permission"
 	"ceraa/harness/question"
+	"ceraa/harness/redact"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessioncontrol"
 	"ceraa/harness/sessionstore"
@@ -1120,6 +1121,7 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	redact.RegisterLiteral(startup.token)
 	token := startup.token
 
 	// Provision before the logger, because the line below is the first thing an
@@ -1169,7 +1171,7 @@ func Run() error {
 	// Arm exact-value redaction with everything already stored, before a single
 	// tool can run. Patterns alone only catch vendor-shaped credentials, and a
 	// secret a person chose has no prefix to recognise.
-	armSecretRedaction()
+	armSecretRedaction(cfg)
 
 	if defaultState.loadErr != nil {
 		return fmt.Errorf("bridge state: %w", defaultState.loadErr)
