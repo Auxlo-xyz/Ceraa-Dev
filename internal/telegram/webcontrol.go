@@ -517,7 +517,14 @@ func webTools() ([]string, []miniapp.ToolEntry, error) {
 	}
 	defaultState.mu.RLock()
 	allowed := make([]string, 0, len(defaultState.AlwaysAllow))
-	for name := range defaultState.AlwaysAllow {
+	ownerScope := defaultState.ownerPrivateScope()
+	for key := range defaultState.AlwaysAllow {
+		// The page toggles owner-private grants only; member and group
+		// scopes are not listed and cannot be widened from here.
+		scope, name := splitAlwaysAllowKey(key)
+		if scope != "" && scope != ownerScope {
+			continue
+		}
 		// A removed tool must not keep a toggle. The entry is dead state from
 		// before the tool was deleted, and the menu cannot even untoggle it
 		// because webSetToolAllowed refuses unknown names, so it would sit on
@@ -548,10 +555,11 @@ func webSetToolAllowed(name string, allowed bool) error {
 	if err := defaultState.setAlwaysAllow(name, allowed); err != nil {
 		return err
 	}
+	scope := defaultState.ownerPrivateScope()
 	if allowed {
-		permission.Default.AllowAlways(name)
+		permission.Default.AllowAlwaysScoped(scope, name)
 	} else {
-		permission.Default.ClearAlways(name)
+		permission.Default.ClearAlwaysScoped(scope, name)
 	}
 	return nil
 }

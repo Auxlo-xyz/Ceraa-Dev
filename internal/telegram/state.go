@@ -131,7 +131,11 @@ func loadBridgeStateFromFile(path string) *bridgeState {
 				state.AlwaysAllow = make(map[string]bool)
 			}
 			for _, t := range tool.DefaultRegistry().All() {
-				state.AlwaysAllow[t.Name()] = true
+				// Seeded grants are owner-private scope only: a fresh
+				// install's convenience must never pre-approve a group
+				// member's run. Plain keys only when no owner is known
+				// yet; they migrate to owner-private on claim/load.
+				state.AlwaysAllow[alwaysAllowKey(state.ownerPrivateScope(), t.Name())] = true
 			}
 			state.path = path
 			if err := state.save(); err != nil {
@@ -143,8 +147,60 @@ func loadBridgeStateFromFile(path string) *bridgeState {
 	} else if state.AlwaysAllow == nil {
 		state.AlwaysAllow = make(map[string]bool)
 	}
+	state.migrateAlwaysAllow()
 	state.path = path
 	return state
+}
+
+// alwaysAllowScope names one actor in one chat. Allow-always grants are
+// scoped to it: approving a tool as the owner in private chat says
+// nothing about a group, and nothing about any member.
+func alwaysAllowScope(userID, chatID int64) string {
+	return fmt.Sprintf("u%d:c%d", userID, chatID)
+}
+
+// ownerPrivateScope is the scope legacy unscoped grants migrate to: the
+// owner, in their private chat (whose id is the user id). Empty when no
+// owner is known yet, which keeps plain legacy keys until claim.
+func (s *bridgeState) ownerPrivateScope() string {
+	if s.AllowedUserID <= 0 {
+		return ""
+	}
+	return alwaysAllowScope(s.AllowedUserID, s.AllowedUserID)
+}
+
+func alwaysAllowKey(scope, toolName string) string {
+	if scope == "" {
+		return toolName
+	}
+	return scope + "|" + toolName
+}
+
+// splitAlwaysAllowKey parses a stored key into scope and tool. A plain
+// key is a legacy unscoped grant.
+func splitAlwaysAllowKey(key string) (scope, toolName string) {
+	if i := strings.LastIndex(key, "|"); i >= 0 {
+		return key[:i], key[i+1:]
+	}
+	return "", key
+}
+
+// migrateAlwaysAllow rewrites legacy plain grants to owner-private scope.
+// Idempotent; a no-op until an owner is known.
+func (s *bridgeState) migrateAlwaysAllow() {
+	scope := s.ownerPrivateScope()
+	if scope == "" || s.AlwaysAllow == nil {
+		return
+	}
+	for key, allowed := range s.AlwaysAllow {
+		if !allowed {
+			continue
+		}
+		if existing, toolName := splitAlwaysAllowKey(key); existing == "" {
+			s.AlwaysAllow[alwaysAllowKey(scope, toolName)] = true
+			delete(s.AlwaysAllow, key)
+		}
+	}
 }
 
 // legacySelection is the provider and model state an older bridge-state.json held.
@@ -422,21 +478,34 @@ func (s *bridgeState) setTimezone(chatID int64, tz string) error {
 	return s.save()
 }
 
+// setAlwaysAllow records a grant in owner-private scope. Surfaces that
+// know a narrower actor+chat scope use setAlwaysAllowScoped.
 func (s *bridgeState) setAlwaysAllow(toolName string, allowed bool) error {
+	return s.setAlwaysAllowScoped(s.ownerPrivateScope(), toolName, allowed)
+}
+
+func (s *bridgeState) setAlwaysAllowScoped(scope, toolName string, allowed bool) error {
 	s.mu.Lock()
+	if s.AlwaysAllow == nil {
+		s.AlwaysAllow = make(map[string]bool)
+	}
 	if allowed {
-		s.AlwaysAllow[toolName] = true
+		s.AlwaysAllow[alwaysAllowKey(scope, toolName)] = true
 	} else {
-		delete(s.AlwaysAllow, toolName)
+		delete(s.AlwaysAllow, alwaysAllowKey(scope, toolName))
 	}
 	s.mu.Unlock()
 	return s.save()
 }
 
 func (s *bridgeState) alwaysAllowed(toolName string) bool {
+	return s.alwaysAllowedScoped(s.ownerPrivateScope(), toolName)
+}
+
+func (s *bridgeState) alwaysAllowedScoped(scope, toolName string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.AlwaysAllow[toolName]
+	return s.AlwaysAllow[alwaysAllowKey(scope, toolName)]
 }
 
 // updateCheckEnabled reports whether the startup release check may run. The
@@ -524,6 +593,7 @@ func (s *bridgeState) claimAllowedUserID(id int64) (bool, error) {
 		return false, nil
 	}
 	s.AllowedUserID = id
+	s.migrateAlwaysAllow()
 	s.mu.Unlock()
 	if err := s.save(); err != nil {
 		return false, err

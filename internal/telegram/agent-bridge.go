@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ceraa/harness/cachewarm"
@@ -175,6 +176,7 @@ func refreshAgentCache(sessionID string, ctx context.Context, signature string) 
 type agentRunDeps struct {
 	sessionID           string
 	chatID              int64
+	actor               runActor
 	cfg                 *config.Config
 	providerConfig      config.LLMProvider
 	modelConfig         llm.ProviderConfig
@@ -193,6 +195,89 @@ type agentRunDeps struct {
 	onStreamRestart     func()
 	onRunStarted        func(string)
 	onRunFinished       func(string, sessionstore.RunStatus)
+}
+
+// permissionPromptSubscribers counts live run event subscribers per
+// session, so authorizeToolFor knows whether publishing the permission
+// event will actually render a prompt.
+var permissionPromptSubscribers sync.Map // sessionID -> *int32 count via atomic
+
+func markPermissionPromptSubscriber(sessionID string) func() {
+	counter, _ := permissionPromptSubscribers.LoadOrStore(sessionID, new(int32))
+	n := counter.(*int32)
+	atomic.AddInt32(n, 1)
+	return func() { atomic.AddInt32(n, -1) }
+}
+
+func permissionPromptSubscribed(sessionID string) bool {
+	counter, ok := permissionPromptSubscribers.Load(sessionID)
+	return ok && atomic.LoadInt32(counter.(*int32)) > 0
+}
+
+// needsAuthorizationFor is the permission gate for one actor. Owner runs
+// use the shared table. A restricted member run gates every bash call:
+// bash is the universal bypass around the tool layer, so each command is
+// owner-approved individually.
+func needsAuthorizationFor(actor runActor) func(string, map[string]any) bool {
+	if !actor.restricted {
+		return tool.NeedsPermission
+	}
+	return func(name string, args map[string]any) bool {
+		if name == "bash" {
+			return true
+		}
+		return tool.NeedsPermission(name, args)
+	}
+}
+
+// memberBashScope reports whether a scope+tool pair is a restricted
+// member's bash, whose allow-always must never be recorded anywhere.
+func memberBashScope(scope, toolName string) bool {
+	if toolName != "bash" {
+		return false
+	}
+	owner := ownerID()
+	return owner <= 0 || !strings.HasPrefix(scope, fmt.Sprintf("u%d:", owner))
+}
+
+// authorizeToolFor parks gated calls for the owner's decision, scoped to
+// this actor in this chat. Allow-always is recorded in that scope only,
+// and never for a restricted member's bash: that grant would silently
+// convert every later command into a pre-approved one.
+func authorizeToolFor(sessionID string, chatID int64, actor runActor, token string) func(context.Context, string, string, map[string]any) (bool, error) {
+	scope := alwaysAllowScope(actor.userID, chatID)
+	return func(ctx context.Context, callID, name string, args map[string]any) (bool, error) {
+		ready := func() {
+			event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: sessionID, Data: map[string]any{"tool": name, "args": args, "request_id": callID, "scope": scope}})
+			// A background child can ask after the parent run (and its
+			// event subscriber) ended. Without a live subscriber the
+			// prompt would never render and the call would time out
+			// denied, so send it directly to the owner.
+			if token != "" && !permissionPromptSubscribed(sessionID) {
+				promptChatID, promptPrefix := promptDestination(chatID)
+				if promptChatID != 0 {
+					sendWithKeyboard(token, promptChatID,
+						promptPrefix+"🔒 Permission required for `"+name+"`\n"+summariseToolRequest(name, args),
+						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, Tool: name, Scope: scope}))
+				}
+			}
+		}
+		var decision string
+		var err error
+		if actor.restricted && name == "bash" {
+			decision, err = permission.Default.CreateForced(ctx, sessionID, callID, 5*time.Minute, ready)
+		} else {
+			decision, err = permission.Default.CreateScoped(ctx, sessionID, callID, name, scope, 5*time.Minute, ready)
+		}
+		if err != nil {
+			return false, err
+		}
+		if decision == "allowAlways" && !(actor.restricted && name == "bash") {
+			permission.Default.AllowAlwaysScoped(scope, name)
+			_ = defaultState.setAlwaysAllowScoped(scope, name, true)
+		}
+		return decision == "allowOnce" || decision == "allowAlways", nil
+	}
 }
 
 // agentRunnerConfig builds the RunnerConfig for one Telegram run.
@@ -214,16 +299,8 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 		EvaluationStore:     d.evaluationStore,
 		Compactor:           d.compactor,
 		ForcedCompaction:    func() bool { return consumeForcedCompaction(d.sessionID) },
-		NeedsAuthorization:  tool.NeedsPermission,
-		AuthorizeTool: func(ctx context.Context, callID, name string, args map[string]any) (bool, error) {
-			decision, err := permission.Default.Create(ctx, d.sessionID, callID, name, 5*time.Minute, func() {
-				event.Default.Publish(event.Event{Type: event.TypePermission, SessionID: d.sessionID, Data: map[string]any{"tool": name, "args": args, "request_id": callID}})
-			})
-			if err != nil {
-				return false, err
-			}
-			return decision == "allowOnce" || decision == "allowAlways", nil
-		},
+		NeedsAuthorization:  needsAuthorizationFor(d.actor),
+		AuthorizeTool:       authorizeToolFor(d.sessionID, d.chatID, d.actor, mediaTokenOrEmpty(d.cfg)),
 	})
 	if d.chatID != 0 {
 		rc.ChatID = strconv.FormatInt(d.chatID, 10)
@@ -586,7 +663,15 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	// what was asked for.
 	logger.Info(fmt.Sprintf("agent run: provider=%s model=%s reasoning=%q native_gemini=%v host=%s",
 		providerID, providerConfig.Model, string(reasoning), llm.UsesGeminiNative(providerConfig.Model, providerConfig.URL), providerConfig.URL))
-	registry := telegramRegistry(cfg, user)
+	chatID, hasChat := telegramRunOwner(parent)
+	if !hasChat {
+		chatID = defaultState.chatIDForSession(sessionID)
+	}
+	actor, hasActor := runActorFrom(parent)
+	if !hasActor {
+		actor = actorForChat(chatID)
+	}
+	registry := telegramRegistryForActor(cfg, user, actor)
 	// Subagents are attached here, where a run knows its provider, its project and
 	// its stores. Without this the task tool is registered and answers every call
 	// with "no factory is attached", which is the same failure the browser tool had:
@@ -613,21 +698,22 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 		Store:           store,
 		WallClock:       operation.TaskTimeout,
 		NewRegistry: func(user string) *tool.Registry {
-			return telegramRegistry(cfg, user)
+			// Children inherit the parent's restricted registry too:
+			// delegation must not widen the tool surface.
+			return telegramRegistryForActor(cfg, user, actor)
 		},
+		NeedsAuthorization: needsAuthorizationFor(actor),
+		AuthorizeTool:      authorizeToolFor(sessionID, chatID, actor, resolveMediaToken(cfg)),
 		// Children inherit the project's rules, resolved from the same root
 		// the parent's instruction store reads.
 		InstructionRules: internal.InstructionRules(projectRoot, instructionProposer),
 		InstructionStale: internal.InstructionStale(projectRoot),
 	})
 
-	chatID, hasChat := telegramRunOwner(parent)
-	if !hasChat {
-		chatID = defaultState.chatIDForSession(sessionID)
-	}
 	runConfig := agentRunnerConfig(agentRunDeps{
 		sessionID:           sessionID,
 		chatID:              chatID,
+		actor:               actor,
 		cfg:                 cfg,
 		providerConfig:      providerConfig,
 		modelConfig:         modelConfig,
@@ -795,11 +881,54 @@ var silentTools = map[string]bool{"tg_react": true}
 // resolves in the same order the daemon does: environment first, config
 // second. A stale config value must never shadow a working environment one,
 // or the bot talks while its own media tool answers 401 on the same chat.
+func mediaTokenOrEmpty(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return resolveMediaToken(cfg)
+}
+
 func resolveMediaToken(cfg *config.Config) string {
 	if token := os.Getenv("TELEGRAM_BOT_TOKEN"); token != "" {
 		return token
 	}
 	return config.Secret(cfg.Telegram.BotToken)
+}
+
+// memberRestrictedTools are removed from a restricted group member's
+// registry outright, not merely gated: secret access, scheduling, media
+// to the owner's chat, connected apps, the mcp face, goal and memory
+// mutation, questions to the owner, and direct file writes. What stays
+// is read-leaning: read, webfetch, websearch, recall, get_goal, bash
+// (every command owner-approved), and delegation, whose children inherit
+// this same registry and gate.
+var memberRestrictedTools = []string{
+	"list_secrets", "run_command_with_secret",
+	"schedule", "send_media", "tg_react",
+	"one", "mcp_use",
+	"write", "edit_line", "batch_edit_file", "delete_file",
+	"create_goal", "update_goal", "remember", "question",
+}
+
+func restrictRegistryForMember(registry *tool.Registry) {
+	for _, name := range memberRestrictedTools {
+		registry.Remove(name)
+	}
+	// Direct config-mcp tools are namespaced name.tool; none of them are
+	// member-safe by default, mutating or not.
+	for _, t := range registry.All() {
+		if strings.Contains(t.Name(), ".") {
+			registry.Remove(t.Name())
+		}
+	}
+}
+
+func telegramRegistryForActor(cfg *config.Config, user string, actor runActor) *tool.Registry {
+	registry := telegramRegistry(cfg, user)
+	if actor.restricted {
+		restrictRegistryForMember(registry)
+	}
+	return registry
 }
 
 func telegramRegistry(cfg *config.Config, user string) *tool.Registry {

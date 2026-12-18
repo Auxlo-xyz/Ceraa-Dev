@@ -368,3 +368,36 @@ func TestSubagentForRecoversFromDiskAfterRestart(t *testing.T) {
 		t.Fatal("an unknown id resolved to something")
 	}
 }
+
+// A child inherits the parent's permission policy exactly. Delegation
+// used to disable authorization, so a member prompt that persuaded the
+// model to delegate got ungated bash, writes and secret use.
+func TestChildInheritsParentAuthorization(t *testing.T) {
+	asked := []string{}
+	f := &Factory{
+		Cfg:         &config.Config{SessionFile: t.TempDir()},
+		ProviderCfg: config.LLMProvider{URL: "https://x", Model: "m"},
+		NeedsAuthorization: func(name string, args map[string]any) bool {
+			return name == "bash" || name == "write"
+		},
+		AuthorizeTool: func(ctx context.Context, callID, name string, args map[string]any) (bool, error) {
+			asked = append(asked, name)
+			return false, nil
+		},
+	}
+	c := &childAgent{factory: f, id: "p-sub-general-1", kind: "general"}
+	cfg := c.runnerConfig(tool.RequestBudget{})
+	if cfg.NeedsAuthorization == nil || cfg.AuthorizeTool == nil {
+		t.Fatal("child runner config lost the parent permission policy")
+	}
+	if !cfg.NeedsAuthorization("bash", nil) || cfg.NeedsAuthorization("read", nil) {
+		t.Fatal("child gate table differs from the parent's")
+	}
+	allowed, err := cfg.AuthorizeTool(context.Background(), "c1", "bash", nil)
+	if err != nil || allowed {
+		t.Fatalf("child authorize = %v, %v, want parent denial honored", allowed, err)
+	}
+	if len(asked) != 1 || asked[0] != "bash" {
+		t.Fatalf("parent approver asked about %v, want [bash]", asked)
+	}
+}

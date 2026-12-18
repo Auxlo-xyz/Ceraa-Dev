@@ -614,10 +614,17 @@ func applyStateOverrides() {
 		alwaysAllow[toolName] = allowed
 	}
 	defaultState.mu.RUnlock()
-	for toolName, allowed := range alwaysAllow {
-		if allowed {
-			permission.Default.AllowAlways(toolName)
+	for key, allowed := range alwaysAllow {
+		if !allowed {
+			continue
 		}
+		scope, toolName := splitAlwaysAllowKey(key)
+		if scope == "" {
+			// Legacy plain grant with no owner known at load: owner-private
+			// only, never global.
+			scope = defaultState.ownerPrivateScope()
+		}
+		permission.Default.AllowAlwaysScoped(scope, toolName)
 	}
 }
 
@@ -900,6 +907,40 @@ func telegramRunOwner(ctx context.Context) (int64, bool) {
 	return chatID, ok && chatID != 0
 }
 
+// runActor is who a run acts for. Restricted means a group member who is
+// not the owner: their runs get the restricted registry and owner-approved
+// bash. The zero actor is unknown and resolves fail-closed in a group.
+type runActor struct {
+	userID     int64
+	restricted bool
+}
+
+type runActorKey struct{}
+
+func withRunActor(ctx context.Context, actor runActor) context.Context {
+	return context.WithValue(ctx, runActorKey{}, actor)
+}
+
+func runActorFrom(ctx context.Context) (runActor, bool) {
+	actor, ok := ctx.Value(runActorKey{}).(runActor)
+	return actor, ok
+}
+
+// actorForChat resolves the actor for a run when the entry point did not
+// stamp one: private chat is the owner, a group with no stamped actor is
+// restricted and unknown, never owner.
+func actorForChat(chatID int64) runActor {
+	if chatID < 0 {
+		return runActor{restricted: true}
+	}
+	return runActor{userID: chatID}
+}
+
+func scopeOfEvent(data map[string]any) string {
+	scope, _ := data["scope"].(string)
+	return scope
+}
+
 // activeRun is the cancellable state of the run in progress for one chat.
 type activeRun struct {
 	cancel context.CancelFunc
@@ -908,6 +949,9 @@ type activeRun struct {
 	stop      func()
 	sessionID string
 	runID     string
+	// actorUserID is who started the run, so a steer can be refused when
+	// a different group member tries to ride into someone else's run.
+	actorUserID int64
 }
 
 // stopActiveRun cancels the chat's current run, if there is one. It reports
@@ -1181,7 +1225,7 @@ func Run() error {
 							// The same entry as a typed prompt: renderer, tool trail and
 							// the permission and question prompts are all wired, and
 							// handlePromptIn releases the slot itself.
-							return handlePromptIn(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project)
+							return handlePromptInAs(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project, runActor{userID: ownerID()})
 						}
 						defer chatDispatcher.Finish(key)
 						return runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, nil, nil, nil)
@@ -1855,6 +1899,12 @@ func handlePrompt(token string, chatID int64, prompt string, updateID int) {
 // returned error is the run's real outcome: a typed prompt ignores it (the
 // chat already saw the failure), a scheduled job records it as LastStatus.
 func handlePromptIn(token string, chatID int64, prompt string, updateID int, sessionID, project string) error {
+	return handlePromptInAs(token, chatID, prompt, updateID, sessionID, project, actorForChat(chatID))
+}
+
+// handlePromptInAs is handlePromptIn with the acting user stamped, so the
+// run's registry and permission scope match who actually asked.
+func handlePromptInAs(token string, chatID int64, prompt string, updateID int, sessionID, project string, actor runActor) error {
 	if project == "" {
 		project = defaultState.project(chatID)
 	}
@@ -1871,7 +1921,7 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 	}
 	prompt = withUploadContext(chatID, prompt)
 	prompt = withReactionNotes(chatID, prompt)
-	runCtx, cancelRun := context.WithCancel(withTelegramRunOwner(context.Background(), chatID))
+	runCtx, cancelRun := context.WithCancel(withRunActor(withTelegramRunOwner(context.Background(), chatID), actor))
 	renderer := newRunRenderer(token, chatID)
 	renderer.sessionID = sessionID
 	renderer.setCancel(cancelRun)
@@ -1881,9 +1931,10 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 	// button was tried and removed; the typing indicator already shows that work is
 	// happening, so the extra message was noise.
 	active := &activeRun{
-		cancel:    cancelRun,
-		stop:      renderer.stop,
-		sessionID: sessionID,
+		cancel:      cancelRun,
+		stop:        renderer.stop,
+		sessionID:   sessionID,
+		actorUserID: actor.userID,
 	}
 	activeRuns.Store(chatID, active)
 	defer activeRuns.Delete(chatID)
@@ -1894,6 +1945,7 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 	// private chat, named with the group: the tool request can carry paths
 	// and arguments no member should see, and only the owner's tap counts.
 	promptChatID, promptPrefix := promptDestination(chatID)
+	defer markPermissionPromptSubscriber(sessionID)()
 	eventDone := make(chan struct{})
 	eventReady := make(chan struct{})
 	go func() {
@@ -1937,7 +1989,7 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 						// five minute timeout with nothing on screen to answer.
 						sendWithKeyboard(token, promptChatID,
 							promptPrefix+"🔒 Permission required for `"+tool+"`\n"+summariseToolRequest(tool, e.Data["args"]),
-							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, Tool: tool}))
+							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, Tool: tool, Scope: scopeOfEvent(e.Data)}))
 					case event.TypeQuestion:
 						ques, _ := e.Data["question"].(string)
 						if ques == "" {

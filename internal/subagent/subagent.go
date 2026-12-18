@@ -103,6 +103,14 @@ type Factory struct {
 	// keeps the child's snapshot frozen, the same contract the parent's nil
 	// keeps.
 	InstructionStale func() bool
+	// NeedsAuthorization and AuthorizeTool are the parent run's permission
+	// policy, inherited whole. A child must never be less gated than its
+	// parent: delegation used to disable authorization entirely, so a
+	// group member prompt that persuaded the model to delegate got
+	// ungated bash, writes, secret use, mcp installs and scheduling.
+	// Nil means the parent surface itself is ungated (local CLI owner).
+	NeedsAuthorization func(name string, args map[string]any) bool
+	AuthorizeTool      func(ctx context.Context, callID, name string, args map[string]any) (bool, error)
 
 	mu       sync.Mutex
 	children map[string]*childRun
@@ -329,10 +337,11 @@ func (c *childAgent) runnerConfig(budget tool.RequestBudget) coordinator.RunnerC
 		MaxRequests: budget.Soft,
 		YieldAt:     budget.YieldAt,
 		HardGrace:   budget.HardAfter,
-		// A child cannot ask the person anything. The question tool blocks on an
-		// answer that cannot arrive, because the prompt it would surface is the
-		// parent's chat and nobody is looking at it for a child's question.
-		NeedsAuthorization: func(name string, args map[string]any) bool { return false },
+		// The child inherits the parent's permission policy exactly: same
+		// gate table, same approver. A gated call in a child prompts the
+		// owner the same way the parent's would, in the parent's chat.
+		NeedsAuthorization: f.NeedsAuthorization,
+		AuthorizeTool:      f.AuthorizeTool,
 		// A child exists to return one answer to its parent. The goal went
 		// global, so without this a child that finds the owner's goal active
 		// would continue it inside the child run instead of answering, spending

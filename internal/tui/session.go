@@ -226,6 +226,9 @@ func (s *Session) build() error {
 		User:             "cli",
 		InstructionRules: internal.InstructionRules(s.workDir, instructionProposer),
 		InstructionStale: internal.InstructionStale(s.workDir),
+		// Children inherit the terminal owner's permission policy.
+		NeedsAuthorization: s.needsAuthorization,
+		AuthorizeTool:      s.authorizeTool,
 	})
 
 	s.registry = func() (*tool.Registry, error) { return registry, nil }

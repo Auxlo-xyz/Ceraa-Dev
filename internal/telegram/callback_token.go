@@ -36,6 +36,8 @@ type pendingCallback struct {
 	RequestID string
 	ChatID    int64
 	Tool      string
+	// Scope is the actor+chat allow-always scope this request belongs to.
+	Scope string
 	// Answer is the text a question button submits. Empty for a permission, which
 	// carries its decision in the callback data instead.
 	Answer string
