@@ -351,11 +351,24 @@ func watchMiniAppButton(srv miniAppWatcher, token string) {
 type miniAppWatcher interface {
 	TunnelAddress() string
 	EnsureTunnel() (string, error)
+	TunnelDesired() bool
 }
 
 // sweepMiniAppTunnel is one pass of the watchdog over the tunnel's state.
 func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
-	if srv.TunnelAddress() == "" && !bootTunnelWanted.Load() {
+	if !srv.TunnelDesired() && !bootTunnelWanted.Load() {
+		// Sleeping on purpose. The menu button must not keep advertising
+		// a dead origin, so it goes back to a plain label until wake.
+		if miniAppPublishedOrigin() != "" {
+			if err := clearChatMenuButton(token, "App"); err != nil {
+				logger.Warn("Mini App menu button not cleared: " + err.Error())
+				return
+			}
+			noteMiniAppPublished("")
+		}
+		return
+	}
+	if srv.TunnelAddress() == "" && !bootTunnelWanted.Load() && !srv.TunnelDesired() {
 		// Nothing published and the boot path did not ask for a public
 		// surface. Starting one unasked is /web's decision, not this
 		// loop's.
@@ -1249,6 +1262,24 @@ func Run() error {
 		logger.Info("Mini App listening on " + srv.Address())
 		return srv, nil
 	}
+	// prewarmMiniApp wakes the tunnel on owner interaction. Private only:
+	// group chatter must not spend the relay connection, and the dashboard
+	// is an owner surface.
+	prewarmMiniApp := func() {
+		if !miniapp.Enabled() || !miniapp.TunnelEnabled() {
+			return
+		}
+		if srv, err := startMiniApp(); err == nil {
+			srv.PrewarmTunnel()
+			// Republish the menu button once warm: while asleep it is a
+			// plain label, so wake is what points it back at the origin.
+			go func() {
+				if origin, err := srv.EnsureTunnel(); err == nil && origin != "" && origin != miniAppPublishedOrigin() {
+					republishMiniAppAddress(token, origin)
+				}
+			}()
+		}
+	}
 	// Registered unconditionally, and before any of them can run: a surface
 	// opened on demand by /web is still a surface, and one that is never closed
 	// leaves a port holding a listener for a process that has already gone.
@@ -1268,7 +1299,7 @@ func Run() error {
 		switch {
 		case err != nil:
 			logger.Warn("Mini App disabled: " + err.Error())
-		case miniapp.TunnelEnabled():
+		case miniapp.TunnelEnabled() && miniapp.TunnelIdleTimeout() <= 0:
 			// The public front is a separate decision from opening the port,
 			// because this one puts the port on the internet. It is opened in
 			// the background: a cold handshake is seconds of wall clock and the
@@ -1288,6 +1319,16 @@ func Run() error {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}
 			go settleBootMiniAppButton(token, srv)
+		case miniapp.TunnelEnabled():
+			// On-demand: sleep until the owner interacts. Prewarm on any
+			// private message or callback wakes it in the background, and
+			// it sleeps again after the keep-warm window. The menu button
+			// is a plain label while asleep, never a dead origin.
+			miniapp.SleepTunnelAtBoot()
+			if err := clearChatMenuButton(token, "App"); err != nil {
+				logger.Warn("Mini App menu button not cleared: " + err.Error())
+			}
+			logger.Info("Mini App tunnel on demand: prewarm on interaction, sleep after " + miniapp.TunnelIdleTimeout().String() + " idle")
 		}
 	}
 
@@ -1437,6 +1478,7 @@ func Run() error {
 					send(token, chatID, "Unauthorized.")
 					continue
 				}
+				prewarmMiniApp()
 				handleCallback(token, u.CallbackQuery)
 				if configured := defaultState.allowedUserID(); configured > 0 {
 					allowID = configured
@@ -1485,6 +1527,7 @@ func Run() error {
 			}
 			// The newest authorised user message is what tg_react's reply
 			// target resolves to.
+			prewarmMiniApp()
 			chatReactionTargets.rememberUser(int64(u.Message.Chat.ID), int64(u.Message.MessageID))
 			rememberSenderProfile(u.Message.Chat.ID, u.Message.From.FirstName, u.Message.From.Username)
 			// A pending question takes precedence over a new task: the user was
