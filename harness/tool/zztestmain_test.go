@@ -8,7 +8,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv("CERAA_ANOMIS_HELPER") == "1" {
+	if os.Getenv("ANOMIS_HELPER") == "1" {
 		runAnomisHelper()
 		os.Exit(0)
 	}

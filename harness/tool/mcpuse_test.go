@@ -226,12 +226,12 @@ mcps:
     command: ` + exe + `
     args: ["-test.run=TestAnomisHelperProcess"]
     env:
-      CERAA_ANOMIS_HELPER: "1"
+      ANOMIS_HELPER: "1"
   - name: gate
     command: ` + exe + `
     args: ["-test.run=TestAnomisHelperProcess"]
     env:
-      CERAA_ANOMIS_HELPER: "1"
+      ANOMIS_HELPER: "1"
 `
 	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -312,7 +312,7 @@ mcps:
     command: ` + exe + `
     args: ["-test.run=TestAnomisHelperProcess"]
     env:
-      CERAA_ANOMIS_HELPER: "1"
+      ANOMIS_HELPER: "1"
   - name: held
     command: /bin/false
 `
@@ -345,7 +345,7 @@ func TestNamespacedMCPToolUsesChildName(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := mcp.New(exe, "-test.run=TestAnomisHelperProcess")
-	c.Env = append(os.Environ(), "CERAA_ANOMIS_HELPER=1")
+	c.Env = append(os.Environ(), "ANOMIS_HELPER=1")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := c.Start(ctx); err != nil {
@@ -498,7 +498,7 @@ func TestMcpFaceEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := "\nmcps:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      CERAA_ANOMIS_HELPER: \"1\"\n"
+	raw := "\nmcps:\n  - name: plug\n    command: " + exe + "\n    args: [\"-test.run=TestAnomisHelperProcess\"]\n    env:\n      ANOMIS_HELPER: \"1\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "mcps.yaml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}

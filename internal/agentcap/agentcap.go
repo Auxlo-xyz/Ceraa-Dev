@@ -158,3 +158,19 @@ func readFull(conn net.Conn, buf []byte) (int, error) {
 	}
 	return total, nil
 }
+
+// Session returns the session a capability is bound to, when the token
+// is live. The socket layer uses it to scope document reads to the
+// capability's own session without widening the op set.
+func Session(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	c, ok := registry[hash(token)]
+	if !ok || time.Now().After(c.expires) {
+		return "", false
+	}
+	return c.session, true
+}

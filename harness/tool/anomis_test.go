@@ -14,7 +14,7 @@ import (
 )
 
 // runAnomisHelper is the tiny MCP server the adapter tests drive, run by
-// re-executing this test binary under CERAA_ANOMIS_HELPER=1. TestMain in
+// re-executing this test binary under ANOMIS_HELPER=1. TestMain in
 // zztestmain_test.go routes there before any test runs.
 func runAnomisHelper() {
 	in := bufio.NewScanner(os.Stdin)
@@ -79,7 +79,7 @@ func TestMCPToolAdapterPassesArgumentsThrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := mcp.New(exe, "-test.run=TestAnomisHelperProcess")
-	c.Env = append(os.Environ(), "CERAA_ANOMIS_HELPER=1")
+	c.Env = append(os.Environ(), "ANOMIS_HELPER=1")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := c.Start(ctx); err != nil {
@@ -155,7 +155,7 @@ func TestToolErrorSurfacesTheChildText(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := mcp.New(exe, "-test.run=TestAnomisHelperProcess")
-	c.Env = append(os.Environ(), "CERAA_ANOMIS_HELPER=1")
+	c.Env = append(os.Environ(), "ANOMIS_HELPER=1")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := c.Start(ctx); err != nil {

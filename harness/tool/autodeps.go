@@ -191,9 +191,92 @@ func checkDiskSpace(dir string, need uint64) error {
 	return nil
 }
 
-// extractTarGz unpacks a .tar.gz preserving regular files and symlinks
-// (node's npm and npx are symlinks into lib/node_modules). Entries are
-// confined to dir; one that would escape is refused.
+const (
+	maxArchiveEntries = 100000
+	maxArchiveBytes   = 512 << 20
+)
+
+// confinedArchiveTarget resolves an archive entry name under dir and
+// refuses absolute or traversing names. Parent components are checked
+// separately before any write, so a symlink planted by an earlier entry
+// cannot redirect a later one outside dir.
+func confinedArchiveTarget(dir, name string) (string, error) {
+	clean := filepath.Clean(name)
+	if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("archive entry %q escapes the extraction directory", name)
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(root, clean)
+	if target != root && !strings.HasPrefix(target, root+string(filepath.Separator)) {
+		return "", fmt.Errorf("archive entry %q escapes the extraction directory", name)
+	}
+	return target, nil
+}
+
+// ensureArchiveParent creates target's parent chain, refusing any existing
+// symlink component. MkdirAll alone would happily follow a planted link.
+func ensureArchiveParent(dir, target string) error {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	parent := filepath.Dir(target)
+	rel, err := filepath.Rel(root, parent)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("archive entry escapes the extraction directory")
+	}
+	cur := root
+	if err := os.MkdirAll(cur, 0o755); err != nil {
+		return err
+	}
+	if rel == "." {
+		return nil
+	}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		if st, err := os.Lstat(cur); err == nil {
+			if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+				return fmt.Errorf("archive entry parent %q is not a plain directory", part)
+			}
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Mkdir(cur, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// confinedLinkTarget resolves a symlink or hardlink destination and
+// refuses anything landing outside dir. Internal links (node's npm/npx)
+// keep working; escaping links are refused outright.
+func confinedLinkTarget(dir, target, linkname string) (string, error) {
+	if linkname == "" {
+		return "", fmt.Errorf("archive link has no target")
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	dest := linkname
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(filepath.Dir(target), dest)
+	}
+	dest = filepath.Clean(dest)
+	if dest != root && !strings.HasPrefix(dest, root+string(filepath.Separator)) {
+		return "", fmt.Errorf("archive link %q escapes the extraction directory", linkname)
+	}
+	return dest, nil
+}
+
+// extractTarGz unpacks a .tar.gz preserving regular files and internal
+// symlinks (node's npm and npx are symlinks into lib/node_modules).
+// Entries are confined to dir; escaping names and links are refused.
 func extractTarGz(path, dir string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -208,11 +291,14 @@ func extractTarGz(path, dir string) error {
 	return extractTarStream(gz, dir)
 }
 
-// extractTarStream unpacks one tar stream preserving regular files and
-// symlinks. Entries are confined to dir; one that would escape is refused.
-// The release-asset lane reuses it for plain and bzip2 tarballs.
+// extractTarStream unpacks one tar stream. Confinement is checked per
+// entry: names, parent symlink components, and link destinations must
+// all resolve inside dir. Total unpacked bytes and entry count are
+// capped, special files are refused, and setuid/setgid bits are stripped.
 func extractTarStream(r io.Reader, dir string) error {
 	tr := tar.NewReader(r)
+	var total int64
+	entries := 0
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -221,25 +307,41 @@ func extractTarStream(r io.Reader, dir string) error {
 		if err != nil {
 			return err
 		}
-		name := filepath.Clean(hdr.Name)
-		if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
-			return fmt.Errorf("archive entry %q escapes the extraction directory", hdr.Name)
+		entries++
+		if entries > maxArchiveEntries {
+			return fmt.Errorf("archive carries more than %d entries", maxArchiveEntries)
 		}
-		target := filepath.Join(dir, name)
+		target, err := confinedArchiveTarget(dir, hdr.Name)
+		if err != nil {
+			return err
+		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := ensureArchiveParent(dir, target); err != nil {
 				return err
 			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if st, err := os.Lstat(target); err == nil {
+				if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+					return fmt.Errorf("archive entry %q collides with a non-directory", hdr.Name)
+				}
+			} else if err := os.Mkdir(target, 0o755); err != nil {
 				return err
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(hdr.Mode)&0o777)
+		case tar.TypeReg, tar.TypeRegA:
+			if hdr.Size < 0 || total+hdr.Size > maxArchiveBytes {
+				return fmt.Errorf("archive unpacks to more than the %d MiB cap", maxArchiveBytes>>20)
+			}
+			if err := ensureArchiveParent(dir, target); err != nil {
+				return err
+			}
+			if st, err := os.Lstat(target); err == nil && st.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("archive entry %q would write through a symlink", hdr.Name)
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(hdr.Mode)&0o755)
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, tr)
+			n, copyErr := io.Copy(out, io.LimitReader(tr, maxArchiveBytes-total+1))
 			closeErr := out.Close()
 			if copyErr != nil {
 				return copyErr
@@ -247,8 +349,17 @@ func extractTarStream(r io.Reader, dir string) error {
 			if closeErr != nil {
 				return closeErr
 			}
+			total += n
+			if total > maxArchiveBytes {
+				return fmt.Errorf("archive unpacks to more than the %d MiB cap", maxArchiveBytes>>20)
+			}
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			dest, err := confinedLinkTarget(dir, target, hdr.Linkname)
+			if err != nil {
+				return err
+			}
+			_ = dest
+			if err := ensureArchiveParent(dir, target); err != nil {
 				return err
 			}
 			_ = os.Remove(target)
@@ -256,12 +367,23 @@ func extractTarStream(r io.Reader, dir string) error {
 				return err
 			}
 		case tar.TypeLink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			// Hardlink names are archive-root relative.
+			src, err := confinedArchiveTarget(dir, hdr.Linkname)
+			if err != nil {
 				return err
 			}
-			if err := os.Link(filepath.Join(dir, filepath.Clean(hdr.Linkname)), target); err != nil {
+			if err := ensureArchiveParent(dir, target); err != nil {
 				return err
 			}
+			if st, err := os.Lstat(src); err != nil || !st.Mode().IsRegular() {
+				return fmt.Errorf("archive hardlink %q does not name an extracted regular file", hdr.Linkname)
+			}
+			_ = os.Remove(target)
+			if err := os.Link(src, target); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("archive entry %q has unsupported type %q", hdr.Name, hdr.Typeflag)
 		}
 	}
 }
