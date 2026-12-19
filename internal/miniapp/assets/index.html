@@ -4093,7 +4093,7 @@
           setModelSheet((sheet) => {
             if (!sheet || sheet.id !== prof.id) return sheet;
             const merged = live.length ? Array.from(new Set([sheet.current, ...live].filter(Boolean))) : sheet.models;
-            return { ...sheet, models: merged, served: live.length > 0, loading: false, source: (body && body.source) || "" };
+            return { ...sheet, models: merged, served: live.length > 0, loading: false, source: (body && body.source) || "", fetchError: (body && body.error) || "" };
           });
         }).catch(() => {
           setModelSheet((sheet) => (sheet && sheet.id === prof.id ? { ...sheet, loading: false } : sheet));
@@ -6870,9 +6870,11 @@ contextLimit: p.context_limit || 0,
                         <div className="secret-edit-hint">
                           {modelSheet.loading
                             ? "Loading live models..."
-                            : modelSheet.served
-                              ? "Live models from this provider. Typing another id uses it as-is."
-                              : "No live list from this provider. Type any model id to use it."}
+                            : modelSheet.fetchError
+                              ? "Live model fetch failed: " + modelSheet.fetchError
+                              : modelSheet.served
+                                ? "Live models from this provider. Typing another id uses it as-is."
+                                : "No live list from this provider. Type any model id to use it."}
                         </div>
                         {modelError && (
                           <div className="secret-edit-hint" style={{ color: "var(--fault)", fontWeight: 600 }}>{modelError}</div>
