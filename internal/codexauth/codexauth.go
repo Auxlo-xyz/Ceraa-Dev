@@ -21,6 +21,7 @@ package codexauth
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +82,8 @@ const (
 	keyAccessToken  = "codex_access_token"
 	keyRefreshToken = "codex_refresh_token"
 	keyExpiresAt    = "codex_expires_at"
+	keyIDToken      = "codex_id_token"
+	keyAccountID    = "codex_account_id"
 )
 
 // startHint is the prerequisite a user must know before waiting, because when
@@ -419,6 +422,15 @@ func storeTokens(tokens tokenResponse, now time.Time) error {
 	if err := secret.Set(keyAccessToken, tokens.AccessToken); err != nil {
 		return err
 	}
+	if tokens.IDToken != "" {
+		_ = secret.Set(keyIDToken, tokens.IDToken)
+		if accountID := accountIDFromJWT(tokens.IDToken); accountID != "" {
+			_ = secret.Set(keyAccountID, accountID)
+		}
+	}
+	if accountID := accountIDFromJWT(tokens.AccessToken); accountID != "" {
+		_ = secret.Set(keyAccountID, accountID)
+	}
 	if tokens.RefreshToken != "" {
 		if err := secret.Set(keyRefreshToken, tokens.RefreshToken); err != nil {
 			return err
@@ -549,7 +561,7 @@ func Authenticated() bool {
 // Forget removes the stored credentials. Deleting a key that is not there is a
 // no-op, so this is safe to call when nothing is signed in.
 func Forget() error {
-	for _, key := range []string{keyAccessToken, keyRefreshToken, keyExpiresAt} {
+	for _, key := range []string{keyAccessToken, keyRefreshToken, keyExpiresAt, keyIDToken, keyAccountID} {
 		if err := secret.Delete(key); err != nil {
 			return err
 		}
@@ -754,10 +766,51 @@ func pollInterval(raw any) time.Duration {
 // SignOut removes the stored Codex grant. No provider revoke endpoint is
 // called; the local credential is what Ceraa can actually withdraw.
 func SignOut() error {
-	for _, key := range []string{keyAccessToken, keyRefreshToken, keyExpiresAt} {
+	for _, key := range []string{keyAccessToken, keyRefreshToken, keyExpiresAt, keyIDToken, keyAccountID} {
 		if err := secret.Delete(key); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// AccountID returns the ChatGPT account id from stored auth, decoding the
+// id/access token JWT claim when older installs never stored it separately.
+func AccountID() string {
+	if value, err := secret.Get(keyAccountID); err == nil && value != "" {
+		return value
+	}
+	for _, key := range []string{keyIDToken, keyAccessToken} {
+		if value, err := secret.Get(key); err == nil {
+			if accountID := accountIDFromJWT(value); accountID != "" {
+				_ = secret.Set(keyAccountID, accountID)
+				return accountID
+			}
+		}
+	}
+	return ""
+}
+
+func accountIDFromJWT(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Auth struct {
+			AccountID string `json:"chatgpt_account_id"`
+		} `json:"https://api.openai.com/auth"`
+		AccountID string `json:"chatgpt_account_id"`
+	}
+	if json.Unmarshal(raw, &claims) != nil {
+		return ""
+	}
+	if claims.Auth.AccountID != "" {
+		return claims.Auth.AccountID
+	}
+	return claims.AccountID
 }

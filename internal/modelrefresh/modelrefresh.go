@@ -88,11 +88,39 @@ func codexFetcher(client *http.Client) Fetcher {
 			if err != nil {
 				return nil, fmt.Errorf("codex token: %w", err)
 			}
-			return openAIModelIDs(ctx, client, llm.CodexBaseURL+"/models", map[string]string{
-				"Authorization": "Bearer " + token,
-			})
+			return FetchCodexModels(ctx, client, llm.CodexBaseURL, token, codexauth.AccountID())
 		},
 	}
+}
+
+// CodexClientVersion gates the account model list upstream; override with
+// CERAA_CODEX_CLIENT_VERSION when the CLI moves ahead of this pin.
+const CodexClientVersion = "0.159.3"
+
+func codexClientVersion() string {
+	if v := strings.TrimSpace(os.Getenv("CERAA_CODEX_CLIENT_VERSION")); v != "" {
+		return v
+	}
+	return CodexClientVersion
+}
+
+// FetchCodexModels reads the account model list with the identity headers
+// the ChatGPT backend requires.
+func FetchCodexModels(ctx context.Context, client *http.Client, baseURL, token, accountID string) ([]string, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("codex models: no access token stored")
+	}
+	if strings.TrimSpace(accountID) == "" {
+		return nil, fmt.Errorf("codex models: no ChatGPT account id in stored auth, sign in again")
+	}
+	url := strings.TrimRight(baseURL, "/") + "/models?client_version=" + codexClientVersion()
+	return openAIModelIDs(ctx, client, url, map[string]string{
+		"Authorization":      "Bearer " + token,
+		"ChatGPT-Account-ID": accountID,
+		"originator":         "codex_cli_rs",
+		"User-Agent":         "codex_cli_rs/" + codexClientVersion(),
+		"version":            codexClientVersion(),
+	})
 }
 
 func claudeFetcher(client *http.Client) Fetcher {
@@ -250,6 +278,10 @@ func openAIModelIDs(ctx context.Context, client *http.Client, url string, header
 		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		detail := providerErrorDetail(body)
+		if detail != "" {
+			return nil, fmt.Errorf("GET %s: HTTP %d: %s", url, response.StatusCode, detail)
+		}
 		return nil, fmt.Errorf("GET %s: HTTP %d", url, response.StatusCode)
 	}
 	var payload struct {
@@ -418,4 +450,28 @@ func FetchEndpointModels(ctx context.Context, endpoint, key string) ([]string, e
 		headers["Authorization"] = "Bearer " + key
 	}
 	return openAIModelIDs(ctx, httppool.With(15*time.Second), ModelsURL(endpoint), headers)
+}
+
+// providerErrorDetail extracts a short provider reason, never credentials.
+func providerErrorDetail(body []byte) string {
+	var payload struct {
+		Detail string `json:"detail"`
+		Error  struct {
+			Message string `json:"message"`
+			Code    string `json:"code"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	detail := ""
+	if json.Unmarshal(body, &payload) == nil {
+		detail = firstNonEmpty(payload.Detail, payload.Error.Message, payload.Message)
+		if payload.Error.Code != "" && detail != "" {
+			detail += " (" + payload.Error.Code + ")"
+		}
+	}
+	detail = strings.TrimSpace(detail)
+	if len(detail) > 240 {
+		detail = detail[:240] + "..."
+	}
+	return detail
 }

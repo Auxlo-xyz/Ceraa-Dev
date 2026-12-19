@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,5 +189,42 @@ func TestFetchEndpointModelsUsesStoredKey(t *testing.T) {
 	models, err := FetchEndpointModels(context.Background(), server.URL+"/v1/chat/completions", "stored-key")
 	if err != nil || len(models) != 2 || auth != "Bearer stored-key" {
 		t.Fatalf("models=%v auth=%q err=%v", models, auth, err)
+	}
+}
+
+func TestFetchCodexModelsHeadersQueryParse(t *testing.T) {
+	var gotPath, gotQuery, auth, account, originator string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		auth = r.Header.Get("Authorization")
+		account = r.Header.Get("ChatGPT-Account-ID")
+		originator = r.Header.Get("originator")
+		_, _ = w.Write([]byte(`{"models":[{"slug":"gpt-a"},{"id":"gpt-b"}]}`))
+	}))
+	defer server.Close()
+	models, err := FetchCodexModels(context.Background(), server.Client(), server.URL+"/backend-api/codex", "tok", "acct-1")
+	if err != nil || len(models) != 2 || models[0] != "gpt-a" || models[1] != "gpt-b" {
+		t.Fatalf("models=%v err=%v", models, err)
+	}
+	if gotPath != "/backend-api/codex/models" || gotQuery != "client_version="+CodexClientVersion {
+		t.Fatalf("path=%s query=%s", gotPath, gotQuery)
+	}
+	if auth != "Bearer tok" || account != "acct-1" || originator != "codex_cli_rs" {
+		t.Fatalf("auth=%q account=%q originator=%q", auth, account, originator)
+	}
+}
+
+func TestFetchCodexModelsSurfacesStatusReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"detail":"client version too old"}`))
+	}))
+	defer server.Close()
+	_, err := FetchCodexModels(context.Background(), server.Client(), server.URL, "tok", "acct")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 403") || !strings.Contains(err.Error(), "client version too old") {
+		t.Fatalf("err=%v", err)
+	}
+	if _, err := FetchCodexModels(context.Background(), server.Client(), server.URL, "tok", ""); err == nil || !strings.Contains(err.Error(), "account id") {
+		t.Fatalf("missing account err=%v", err)
 	}
 }
