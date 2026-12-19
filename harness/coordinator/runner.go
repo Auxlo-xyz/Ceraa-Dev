@@ -319,9 +319,10 @@ type Runner struct {
 	// unchanged state re-rides every eighth refresh as a drift guard.
 	goalTailSent  string
 	goalTailSkips int
-	// summaryRepairUsed bounds the missing-summary repair retry to once
-	// per run; after that the server-derived label is the last resort.
-	summaryRepairUsed bool
+	// summaryRepairs bounds summary repair retries per run; a valid
+	// summary resets it. After the cap the natural server-derived label
+	// is the last resort, never a raw command or path.
+	summaryRepairs int
 
 	// taskSignals is pinged by the default background-delivery wiring
 	// after each report is submitted to the inbox, so a waiting run can
@@ -1944,7 +1945,7 @@ var summaryExemptTools = map[string]bool{
 	"create_goal": true, "get_goal": true, "update_goal": true,
 }
 
-const summaryPropertyDescription = "Required first field: one short present-tense line for the user, under 90 chars. Example: \"Reading the tunnel config\"."
+const summaryPropertyDescription = "Required first: natural language, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\". No commands, paths, code."
 
 // schemaDeclaresSummary reports whether a tool's own schema already owns a
 // summary property (an MCP server tool can). Injection skips those and the
@@ -2051,25 +2052,92 @@ var genericSummaries = map[string]bool{
 	"running command": true, "using tool": true, "tool call": true,
 }
 
+// normalizeToolSummary collapses a model-written summary to one line.
+func normalizeToolSummary(raw any) string {
+	text, _ := raw.(string)
+	text = strings.Join(strings.Fields(text), " ")
+	return strings.Trim(text, "\"'")
+}
+
+// summaryProblem reports why a summary is not plain natural language, or
+// "" when it is usable. GPT-family models kept copying the call itself
+// into the field ("running export XDG_CONFIG_HOME=/path; ...",
+// "editing /path/main.rs"), which reads as raw machinery, not a label
+// for the user. Commands, paths, code, flags, assignments and tool
+// names are rejected so the repair retry can ask for a rewrite.
+func summaryProblem(toolName, text string) string {
+	if len([]rune(text)) < 3 {
+		return "summary is missing or too short"
+	}
+	lower := strings.ToLower(text)
+	if genericSummaries[lower] || strings.EqualFold(text, toolName) ||
+		strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " ")) {
+		return "summary is generic or just the tool name"
+	}
+	fields := strings.Fields(text)
+	first := strings.ToLower(strings.Trim(fields[0], ".,:;"))
+	rawStarters := map[string]bool{
+		"running": true, "editing": true, "executing": true, "using": true,
+		"bash": true, "read": true, "write": true, "edit": true,
+		"edit_line": true, "batch_edit_file": true, "webfetch": true,
+		"websearch": true, "subagent": true, "mcp_use": true,
+		"export": true, "cd": true, "ls": true, "cat": true, "grep": true,
+		"rg": true, "git": true, "go": true, "cargo": true, "npm": true,
+		"curl": true, "sudo": true, "env": true, "mkdir": true, "rm": true,
+		"cp": true, "mv": true, "python": true, "python3": true, "node": true,
+	}
+	if rawStarters[first] {
+		return "summary starts like a command or tool name, not natural language"
+	}
+	if strings.ContainsAny(text, ";|<>`$\\{}[]()") ||
+		strings.Contains(text, "&&") || strings.Contains(text, "||") ||
+		strings.Contains(text, "=>") || strings.Contains(text, "::") ||
+		strings.Contains(text, "://") {
+		return "summary contains shell syntax or code"
+	}
+	for _, token := range fields {
+		tok := strings.Trim(token, ".,:;!?\"'")
+		if strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") {
+			return "summary contains a file path"
+		}
+		if strings.Contains(tok, "_") || strings.Contains(tok, "=") {
+			return "summary contains a code identifier or assignment"
+		}
+		if len(tok) > 1 && strings.HasPrefix(tok, "-") {
+			return "summary contains a command flag"
+		}
+		if i := strings.LastIndex(tok, "."); i > 0 && i < len(tok)-1 {
+			ext := tok[i+1:]
+			if len(ext) <= 5 && strings.Trim(ext, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == "" &&
+				strings.Trim(tok[:i], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == "" {
+				return "summary contains a file name or code"
+			}
+		}
+		for i := 1; i < len(tok); i++ {
+			if tok[i-1] >= 'a' && tok[i-1] <= 'z' && tok[i] >= 'A' && tok[i] <= 'Z' {
+				return "summary contains a code identifier"
+			}
+		}
+	}
+	return ""
+}
+
 // extractToolSummary pulls the model-written summary out of args and deletes
 // it, so validation, Translate, permission prompts and MCP forwarding never
 // see it. A tool whose own schema declares summary keeps its real argument.
-// Anything missing or junk returns "" and the renderer falls back to the
-// template line; a cosmetic field never costs an error turn.
+// Anything missing or not natural language returns the natural
+// server-derived label; a cosmetic field never costs an error turn.
 func extractToolSummary(toolName string, schema map[string]any, args map[string]any) string {
 	if schemaDeclaresSummary(schema) {
 		return ""
 	}
 	raw, present := args["summary"]
 	delete(args, "summary")
-	text, _ := raw.(string)
-	text = strings.Join(strings.Fields(text), " ")
-	text = strings.Trim(text, "\"'")
-	if !present || len([]rune(text)) < 3 || genericSummaries[strings.ToLower(text)] ||
-		strings.EqualFold(text, toolName) || strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " ")) {
+	text := normalizeToolSummary(raw)
+	if !present || summaryProblem(toolName, text) != "" {
 		if !summaryExemptTools[toolName] {
 			n := summaryOmissions.Add(1)
-			logger.Info(fmt.Sprintf("tool summary omitted or junk for %s after repair retry, server-derived label used (total %d)", toolName, n))
+			logger.Info(fmt.Sprintf("tool summary omitted or not natural language for %s after repair retries, server-derived label used (total %d)", toolName, n))
 			return deriveToolSummary(toolName, args)
 		}
 		return ""
@@ -2080,52 +2148,130 @@ func extractToolSummary(toolName string, schema map[string]any, args map[string]
 	return redact.SecretsInText(text)
 }
 
-// validToolSummary reports whether args carry a usable model-written
-// summary, mirroring extractToolSummary's junk rules without consuming it.
-func validToolSummary(toolName string, args map[string]any) bool {
-	text, _ := args["summary"].(string)
-	text = strings.Join(strings.Fields(text), " ")
-	text = strings.Trim(text, "\"'")
-	return len([]rune(text)) >= 3 && !genericSummaries[strings.ToLower(text)] &&
-		!strings.EqualFold(text, toolName) &&
-		!strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " "))
+// toolSummaryProblem reports why args carry no usable natural-language
+// summary, mirroring extractToolSummary's rules without consuming it.
+func toolSummaryProblem(toolName string, args map[string]any) string {
+	return summaryProblem(toolName, normalizeToolSummary(args["summary"]))
 }
 
-// deriveToolSummary builds the user-facing label server-side when the model
-// omitted summary, from the argument that identifies the call. Salient
-// fields only, redacted and capped; never a payload dump.
+func validToolSummary(toolName string, args map[string]any) bool {
+	return toolSummaryProblem(toolName, args) == ""
+}
+
+// summaryFileWords turns a path into plain words for a derived label:
+// the stem only, never the path or extension ("main.rs" becomes
+// "the main file", "runner.go" becomes "the runner file").
+func summaryFileWords(path string) string {
+	base := filepath.Base(strings.TrimSpace(path))
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	stem = strings.NewReplacer("-", " ", "_", " ").Replace(stem)
+	var words []string
+	for _, w := range strings.Fields(stem) {
+		w = strings.Trim(w, "0123456789")
+		if w != "" {
+			words = append(words, strings.ToLower(w))
+		}
+		if len(words) == 3 {
+			break
+		}
+	}
+	if len(words) == 0 {
+		return "the file"
+	}
+	if words[0] == "readme" {
+		return "the project guide"
+	}
+	return "the " + strings.Join(words, " ") + " file"
+}
+
+// deriveToolSummary builds the user-facing label server-side when the
+// model summary is missing or not natural language. Plain words only:
+// never the raw command, path, query payload, or tool name. The old
+// verb-plus-argument shape produced exactly the raw lines users saw
+// ("Running export XDG_CONFIG_HOME=...", "Editing /path/main.rs").
 func deriveToolSummary(toolName string, args map[string]any) string {
-	verbs := map[string]string{
-		"bash": "Running", "read": "Reading", "write": "Writing", "edit_line": "Editing",
-		"batch_edit_file": "Editing", "webfetch": "Fetching", "websearch": "Searching for",
-		"recall": "Recalling", "remember": "Remembering", "forget": "Forgetting",
-		"subagent": "Delegating", "research": "Researching", "send_media": "Sending",
-		"mcp_use": "Calling", "question": "Asking",
-	}
-	verb, ok := verbs[toolName]
-	if !ok {
-		verb = "Using " + strings.ReplaceAll(toolName, "_", " ")
-	}
-	for _, key := range []string{"path", "file_path", "query", "url", "objective", "command", "name", "tool", "pattern"} {
+	str := func(key string) string {
 		value, _ := args[key].(string)
-		value = strings.Join(strings.Fields(value), " ")
-		if value == "" {
-			continue
-		}
-		if key == "command" {
-			fields := strings.Fields(value)
-			if len(fields) > 4 {
-				fields = fields[:4]
-			}
-			value = strings.Join(fields, " ")
-		}
-		label := verb + " " + value
-		if runes := []rune(label); len(runes) > 90 {
-			label = strings.TrimSpace(string(runes[:90]))
-		}
-		return redact.SecretsInText(label)
+		return strings.Join(strings.Fields(value), " ")
 	}
-	return verb
+	switch toolName {
+	case "bash":
+		cmd := strings.ToLower(str("command"))
+		switch {
+		case strings.Contains(cmd, "go test"), strings.Contains(cmd, "cargo test"),
+			strings.Contains(cmd, "pytest"), strings.Contains(cmd, "npm test"),
+			strings.Contains(cmd, "bun test"):
+			return "Testing the change"
+		case strings.Contains(cmd, "go build"), strings.Contains(cmd, "cargo build"),
+			strings.Contains(cmd, "npm run build"), strings.Contains(cmd, "make "):
+			return "Building the project"
+		case strings.HasPrefix(cmd, "git status"), strings.HasPrefix(cmd, "git diff"),
+			strings.HasPrefix(cmd, "git log"), strings.HasPrefix(cmd, "git show"):
+			return "Checking the repository state"
+		case strings.HasPrefix(cmd, "git commit"):
+			return "Saving the work to the repository"
+		case strings.HasPrefix(cmd, "git push"):
+			return "Publishing the latest commit"
+		case strings.HasPrefix(cmd, "cd "), strings.HasPrefix(cmd, "export "),
+			strings.Contains(cmd, "xdg_config_home"), strings.HasPrefix(cmd, "env "):
+			return "Setting up the workspace"
+		case strings.HasPrefix(cmd, "ls"), strings.HasPrefix(cmd, "find "),
+			strings.HasPrefix(cmd, "rg "), strings.HasPrefix(cmd, "grep "),
+			strings.HasPrefix(cmd, "cat "), strings.HasPrefix(cmd, "head "),
+			strings.HasPrefix(cmd, "tail "):
+			return "Looking through the project files"
+		case strings.HasPrefix(cmd, "curl "), strings.HasPrefix(cmd, "wget "):
+			return "Checking the remote service"
+		case strings.HasPrefix(cmd, "mkdir"), strings.HasPrefix(cmd, "cp "),
+			strings.HasPrefix(cmd, "mv "), strings.HasPrefix(cmd, "rm "):
+			return "Organizing the project files"
+		default:
+			return "Working in the terminal"
+		}
+	case "read":
+		if path := str("path"); path != "" {
+			return "Reading " + summaryFileWords(path)
+		}
+		if path := str("file_path"); path != "" {
+			return "Reading " + summaryFileWords(path)
+		}
+		return "Reading the file"
+	case "write":
+		if path := str("path"); path != "" {
+			return "Writing " + summaryFileWords(path)
+		}
+		return "Writing the file"
+	case "edit_line", "batch_edit_file":
+		if path := str("path"); path != "" {
+			return "Updating " + summaryFileWords(path)
+		}
+		if path := str("file_path"); path != "" {
+			return "Updating " + summaryFileWords(path)
+		}
+		return "Updating the file"
+	case "webfetch":
+		return "Reading a web page"
+	case "websearch":
+		return "Searching the web for background"
+	case "recall":
+		return "Recalling what matters here"
+	case "remember":
+		return "Remembering that for later"
+	case "forget":
+		return "Forgetting that as asked"
+	case "subagent":
+		return "Delegating a background task"
+	case "research":
+		return "Researching the question"
+	case "send_media":
+		return "Sending the file"
+	case "mcp_use":
+		return "Calling an external tool"
+	case "question":
+		return "Asking a quick question"
+	default:
+		return "Working on the next step"
+	}
 }
 
 // syncToolWindow freezes the declarations for this epoch and reports the
@@ -3429,15 +3575,19 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			}
 			continue
 		}
-		if r.cfg.ToolSummaries && !summaryExemptTools[toolName] && !schemaDeclaresSummary(t.Schema()) && !validToolSummary(toolName, args) && !r.summaryRepairUsed {
-			r.summaryRepairUsed = true
-			corrective = true
-			message := "Error: " + toolName + " call is missing the required summary field. Retry the same call once with summary first: one short present-tense line for the user, under 90 chars, example \"Reading the tunnel config\". Keep every other argument identical. Do not narrate the error or the goal status."
-			results[call.ID] = message
-			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "missing summary"); err != nil {
-				return nil, nil, false, err
+		if r.cfg.ToolSummaries && !summaryExemptTools[toolName] && !schemaDeclaresSummary(t.Schema()) {
+			if problem := toolSummaryProblem(toolName, args); problem == "" {
+				r.summaryRepairs = 0
+			} else if r.summaryRepairs < 5 {
+				r.summaryRepairs++
+				corrective = true
+				message := "Error: summary rejected: " + problem + ". Retry the same call once and rewrite the summary only, in plain natural language for the user, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\", \"editing /path/main.rs\". Never a command, path, code, or tool name. Keep every other argument identical. Do not narrate the error or the goal status."
+				results[call.ID] = message
+				if err := r.persistPreparedFailure(sess, runID, call.ID, message, "invalid summary"); err != nil {
+					return nil, nil, false, err
+				}
+				continue
 			}
-			continue
 		}
 		summary := extractToolSummary(toolName, t.Schema(), args)
 		if cleaned, err := json.Marshal(args); err == nil {
@@ -4989,7 +5139,7 @@ func (r *Runner) refreshGoalTail() {
 	} else {
 		r.goalTailSent = rendered
 		r.goalTailSkips = 0
-		r.summaryRepairUsed = false
+		r.summaryRepairs = 0
 	}
 	skip := unchanged && r.goalTailSkips%8 != 0
 	r.promptMu.Unlock()
@@ -5010,7 +5160,7 @@ func (r *Runner) clearPromptTail() {
 	r.goalTail = nil
 	r.goalTailSent = ""
 	r.goalTailSkips = 0
-	r.summaryRepairUsed = false
+	r.summaryRepairs = 0
 }
 
 // resetTrimmedIfFolded clears the repeat dedup when a compaction has
