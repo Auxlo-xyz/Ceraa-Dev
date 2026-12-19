@@ -1349,6 +1349,15 @@ func TestSessionCardsPlainIconsNoDownload(t *testing.T) {
 		"border: none;",
 		"width: 40px;",
 		"height: 40px;",
+		// Tight pair aligned under the chat icon: touching 32px boxes
+		// halve the visible gap, negative margin cancels the centering
+		// inset so the pencil lines up with the chat icon column.
+		`className="session-icon-actions"`,
+		".session-icon-actions {",
+		"gap: 0;",
+		"margin-left: -8.5px;",
+		".session-icon-actions .icon-btn {",
+		"width: 32px;",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("plain session icons lost %q", want)
