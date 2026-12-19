@@ -36,8 +36,8 @@ type MemoryDoc struct {
 	// extractor guesses and decay slower. Zero is legacy/unknown and
 	// reads as neutral, so old corpora keep their order.
 	Trust float64
-	// Source names the write path (remember, extractor, compaction,
-	// goal-close) for provenance in the block and audit surfaces.
+	// Source names the write path (compaction, goal-close; remember
+	// and extractor legacy) for provenance in the block and audit surfaces.
 	Source string
 	// Entities are declared exact names (a client, product, person).
 	// A query carrying one verbatim is decisive evidence and earns a

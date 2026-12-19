@@ -112,7 +112,7 @@ type Factory struct {
 	NeedsAuthorization func(name string, args map[string]any) bool
 	AuthorizeTool      func(ctx context.Context, callID, name string, args map[string]any) (bool, error)
 	// PrivacyScope is the parent run's memory privacy scope, inherited
-	// whole: a child of a group run matches, recalls and remembers in
+	// whole: a child of a group run matches, recalls and forgets in
 	// group scope, never owner. Empty is the operator-surface default
 	// and reads as owner; a surface that could not resolve its scope
 	// passes config.PrivacyNone.

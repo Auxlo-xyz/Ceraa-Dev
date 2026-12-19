@@ -2269,8 +2269,6 @@ func deriveToolSummary(toolName string, args map[string]any) string {
 		return "Searching the web for background"
 	case "recall":
 		return "Recalling what matters here"
-	case "remember":
-		return "Remembering that for later"
 	case "forget":
 		return "Forgetting that as asked"
 	case "subagent":
@@ -3716,7 +3714,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			// is stamped here, after Translate, so a model-supplied
 			// argument can never widen it.
 			spec.Args["recent_scope"] = r.resolveScope(sess)
-			// Recall and remember enforce the same scope. Stamped
+			// Recall and forget enforce the same scope. Stamped
 			// after Translate like recent_scope, fail-closed when
 			// the surface could not resolve who it serves.
 			spec.Args["memory_scope"] = privacyScopeOrNone(r.resolveScope(sess))

@@ -14,9 +14,8 @@ import (
 // model and no cue-word guessing over the transcript: the session
 // knows what happened, and the harness only validates shape, caps,
 // dedupe, supersession, and privacy scope before anything is stored.
-// Explicit remember remains the immediate path for a rule stated
-// mid-session; harvest is how everything else durable reaches the
-// claim store, the hot-delta overlay, and bond consolidation.
+// Harvest is how durable facts reach the claim store, the hot-delta
+// overlay, and bond consolidation; there is no write tool.
 
 const (
 	// harvestHeading is the summary section the template requires and
