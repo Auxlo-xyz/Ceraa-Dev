@@ -1355,10 +1355,22 @@
       margin-top: 12px;
       flex-wrap: wrap;
     }
-    .provider-edit-btn { margin-left: auto; flex: none; }
-    .provider-active-tick { margin-left: auto; flex: none; }
-    .provider-active-tick + .provider-edit-btn { margin-left: 0; }
-    .provider-active-tick .goal-mark { margin-top: 0; }
+    /* Tick and pencil share one right-side row so both icon buttons sit
+       on the same horizontal level, centered against each other. */
+    .provider-card-actions {
+      display: flex;
+      align-items: center;
+      margin-left: auto;
+      flex: none;
+    }
+    .provider-card-actions .icon-btn { margin: 0; }
+    .provider-active-tick > span {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 0;
+    }
+    .provider-active-tick .goal-mark { display: block; margin-top: 0; }
     .provider-active-tick:disabled { cursor: default; opacity: 1; }
     /* Model picker trigger on provider cards: plain small text, no edges.
        SF Pro Display where the device has it, system sans elsewhere, no
@@ -6473,6 +6485,7 @@ contextLimit: p.context_limit || 0,
                             <line x1="6" y1="17.5" x2="6.01" y2="17.5" />
                           </svg>
                           <span className="card-title">{prof.name}</span>
+                          <span className="provider-card-actions">
                           <button type="button" className="icon-btn provider-active-tick"
                             aria-label={isAct ? `${prof.name} is the active provider` : `Set ${prof.name} as active provider`}
                             aria-pressed={isAct} title={isAct ? "Active provider" : "Set active"}
@@ -6487,6 +6500,7 @@ contextLimit: p.context_limit || 0,
                                 <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
                               </svg>
                           </button>
+                          </span>
                         </div>
                         <button type="button" className="model-text-btn"
                           aria-label={`Choose model for ${prof.name}`} title="Choose model"

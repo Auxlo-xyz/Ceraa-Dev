@@ -1580,7 +1580,12 @@ func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 		"`${prof.name} is the active provider`",
 		"pickProvider(prof.id)",
 		`className="icon-btn provider-edit-btn"`,
-		".provider-active-tick { margin-left: auto;",
+		`className="provider-card-actions"`,
+		".provider-card-actions {",
+		"align-items: center;",
+		".provider-active-tick > span {",
+		"display: inline-flex;",
+		".provider-active-tick .goal-mark { display: block; margin-top: 0; }",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("provider card lost %q", want)
