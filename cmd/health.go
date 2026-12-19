@@ -89,15 +89,16 @@ func runHealth(cmd *cobra.Command) error {
 }
 
 func printHealthReport(out io.Writer, report health.Report, verbose bool) {
-	fmt.Fprintf(out, "Ceraa health: %s (%d healthy, %d degraded, %d unhealthy, %d unknown) · ceraa %s\n",
+	fmt.Fprintf(out, "Ceraa health: %s (%d healthy, %d degraded, %d unhealthy, %d unknown, %d info) · ceraa %s\n",
 		report.Status, report.Counts.Healthy, report.Counts.Degraded,
-		report.Counts.Unhealthy, report.Counts.Unknown, report.Version)
+		report.Counts.Unhealthy, report.Counts.Unknown, report.Counts.Info, report.Version)
 	for _, check := range report.Checks {
 		mark := map[health.Status]string{
 			health.StatusHealthy:   "OK  ",
 			health.StatusDegraded:  "WARN",
 			health.StatusUnhealthy: "FAIL",
 			health.StatusUnknown:   "?   ",
+			health.StatusInfo:      "INFO",
 		}[check.Status]
 		fmt.Fprintf(out, "[%s] %-24s %s\n", mark, check.Name, check.Summary)
 		if check.Detail != "" && (verbose || check.Status != health.StatusHealthy) {

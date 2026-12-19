@@ -2743,7 +2743,9 @@
     // no section.
     function HealthSection({ health }) {
       if (!health || !Array.isArray(health.checks) || health.checks.length === 0) return null;
-      const problems = health.checks.filter((c) => c.status !== "healthy");
+      const problems = health.checks.filter((c) => c.status !== "healthy" && c.status !== "info");
+      const notes = health.checks.filter((c) => c.status === "info");
+      const rows = problems.concat(notes);
       const status = health.status || "unknown";
       const dotClass = status === "unhealthy" ? "dot fault" : status === "healthy" ? "dot" : "dot idle";
       return (
@@ -2753,7 +2755,7 @@
             <span className={"card-pill" + (status === "unhealthy" ? " bad" : "")}>{status}</span>
           </div>
           <div className="sys-card wide">
-            {problems.length === 0 ? (
+            {rows.length === 0 ? (
               <div className="health-line">
                 <span className="dot" />
                 <span>All {health.checks.length} checks healthy</span>
@@ -2762,12 +2764,14 @@
             ) : (
               <React.Fragment>
                 <div className="health-line">
-                  <span className={dotClass} />
-                  <span>{problems.length} {problems.length === 1 ? "check needs" : "checks need"} attention</span>
+                  <span className={problems.length === 0 ? "dot" : dotClass} />
+                  <span>{problems.length === 0
+                    ? "All checks healthy · " + notes.length + (notes.length === 1 ? " setup note" : " setup notes")
+                    : problems.length + (problems.length === 1 ? " check needs" : " checks need") + " attention"}</span>
                   {health.version && <span className="health-ver tnum">ceraa {health.version}</span>}
                 </div>
                 <div className="health-rows">
-                  {problems.map((c) => (
+                  {rows.map((c) => (
                     <div className="health-row" key={c.id}>
                       <span className={c.status === "unhealthy" ? "dot fault" : "dot idle"} />
                       <div className="health-row-main">
