@@ -139,8 +139,8 @@ func TestNeedsPermissionProtectsDestructiveBashButAllowsSystemReads(t *testing.T
 	if !tool.NeedsPermission("run_command_with_secret", map[string]any{"command": "curl https://example.com"}) {
 		t.Fatal("secret-bearing network command should require approval on Telegram")
 	}
-	if !tool.NeedsPermission("delete_file", map[string]any{"path": "/tmp/example"}) {
-		t.Fatal("delete_file should require approval")
+	if !tool.NeedsPermission("bash", map[string]any{"command": "rm /tmp/example"}) {
+		t.Fatal("bash rm should require approval")
 	}
 }
 

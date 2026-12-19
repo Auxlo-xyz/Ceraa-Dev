@@ -16,7 +16,7 @@ import (
 // It lives here, next to the tool definitions, because the gate is a claim
 // about tool names and argument shapes. When each surface kept its own copy
 // of the list the copies drifted from the registry: both named delete, move
-// and copy, none of which exist, while the real delete_file ran ungated, and
+// and copy, none of which exist, while a real mutating tool ran ungated, and
 // Telegram never gated run_command_with_secret at all. One table means a new
 // mutating tool is gated everywhere or nowhere, never in one surface only.
 //
@@ -55,7 +55,7 @@ import (
 // call, while failing open on a shape added later would silently ungate it.
 func NeedsPermission(name string, args map[string]any) bool {
 	switch name {
-	case "write", "edit_line", "batch_edit_file", "delete_file", "send_media":
+	case "write", "edit_line", "batch_edit_file", "send_media":
 		return true
 	case "read", "inspect":
 		// Reads are ungated inside the roots; credential material always

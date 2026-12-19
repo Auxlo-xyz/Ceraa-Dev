@@ -2083,8 +2083,6 @@ func cleanToolLabel(name string) string {
 		return "Writing a file"
 	case "edit", "edit_line", "batch_edit_file":
 		return "Editing a file"
-	case "delete_file":
-		return "Deleting a file"
 	case "glob":
 		return "Finding files"
 	case "grep":

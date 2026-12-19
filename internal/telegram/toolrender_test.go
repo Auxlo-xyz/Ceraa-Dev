@@ -66,7 +66,7 @@ func TestEveryRegisteredToolHasAClass(t *testing.T) {
 		"subagent", "fts_search", "question", "todowrite",
 		"create_goal", "get_goal", "update_goal", "websearch",
 		"glob", "grep", "apply_patch", "compaction",
-		"delete_file", "research", "mcp_use", "anomis_scan",
+		"research", "mcp_use", "anomis_scan",
 	}
 	for _, name := range registered {
 		for _, status := range []string{"🔄", "✓", "⚠"} {
@@ -165,7 +165,6 @@ func TestOtherToolMarksAreUnchanged(t *testing.T) {
 	}{
 		{name: "read", want: "📚 read"},
 		{name: "bash", want: "<b>bash</b>"},
-		{name: "delete_file", want: "✓ <b>delete file</b>"},
 		{name: "mcp_use", want: "✓ <b>mcp use</b>"},
 		{name: "unknown_tool", want: "✓ <b>unknown tool</b>"},
 	} {

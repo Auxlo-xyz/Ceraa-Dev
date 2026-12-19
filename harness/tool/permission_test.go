@@ -4,8 +4,8 @@ import "testing"
 
 // TestNeedsPermissionGatesMutationsAndLeavesReadsAlone pins the shared gate
 // table. The cases that matter most are the ones the old per-surface lists
-// got wrong: delete_file asked nowhere because the lists named the dead
-// tools delete, move and copy, and one POST, mcp_use install, schedule
+// got wrong: a mutating tool asked nowhere because the lists named the
+// dead tools delete, move and copy, and one POST, mcp_use install, schedule
 // create and send_media never asked at all.
 func TestNeedsPermissionGatesMutationsAndLeavesReadsAlone(t *testing.T) {
 	cases := []struct {
@@ -17,7 +17,6 @@ func TestNeedsPermissionGatesMutationsAndLeavesReadsAlone(t *testing.T) {
 		{"write asks", "write", map[string]any{"path": "x", "content": "y"}, true},
 		{"edit_line asks", "edit_line", map[string]any{"path": "x"}, true},
 		{"batch_edit_file asks", "batch_edit_file", map[string]any{"path": "x"}, true},
-		{"delete_file asks", "delete_file", map[string]any{"path": "x"}, true},
 		{"send_media asks", "send_media", map[string]any{"path": "/tmp/x.png"}, true},
 
 		{"read does not ask", "read", map[string]any{"path": "x"}, false},
@@ -28,7 +27,7 @@ func TestNeedsPermissionGatesMutationsAndLeavesReadsAlone(t *testing.T) {
 		{"get_goal does not ask", "get_goal", nil, false},
 
 		// Dead names from the old lists must not come back: no such tools
-		// exist, so gating them only hid the missing delete_file entry.
+		// exist, so gating them only hid a missing mutating-tool entry.
 		{"dead delete does not ask", "delete", map[string]any{"path": "x"}, false},
 		{"dead move does not ask", "move", map[string]any{"path": "x"}, false},
 		{"dead copy does not ask", "copy", map[string]any{"path": "x"}, false},
@@ -36,6 +35,8 @@ func TestNeedsPermissionGatesMutationsAndLeavesReadsAlone(t *testing.T) {
 		{"bash read does not ask", "bash", map[string]any{"command": "cat /etc/hosts"}, false},
 		{"bash ordinary command does not ask", "bash", map[string]any{"command": "go test ./..."}, false},
 		{"bash rm asks", "bash", map[string]any{"command": "rm -rf /tmp/x"}, true},
+		{"bash plain rm asks", "bash", map[string]any{"command": "rm /tmp/x.txt"}, true},
+		{"bash chained rm asks", "bash", map[string]any{"command": "cd /tmp && rm x.txt"}, true},
 		{"bash sudo asks", "bash", map[string]any{"command": "sudo ls"}, true},
 		{"bash curl asks", "bash", map[string]any{"command": "curl https://example.com"}, true},
 		{"bash git push asks", "bash", map[string]any{"command": "git push origin main"}, true},

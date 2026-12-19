@@ -15,7 +15,7 @@ func TestPlanModeAllowed(t *testing.T) {
 			t.Errorf("%s refused in plan mode", name)
 		}
 	}
-	for _, name := range []string{"bash", "write", "edit_line", "delete_file", "send_media", "subagent", "research", "forget", "create_goal", "update_goal", "run_command_with_secret", "tg_react", "unknown_tool", "mcp.tool"} {
+	for _, name := range []string{"bash", "write", "edit_line", "send_media", "subagent", "research", "forget", "create_goal", "update_goal", "run_command_with_secret", "tg_react", "unknown_tool", "mcp.tool"} {
 		if PlanModeAllowed(name, nil) {
 			t.Errorf("%s allowed in plan mode", name)
 		}
