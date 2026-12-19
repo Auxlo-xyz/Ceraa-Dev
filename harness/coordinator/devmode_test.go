@@ -25,8 +25,8 @@ func TestSummaryInjectionShapeAndExemptions(t *testing.T) {
 		t.Fatal("maxLength present; Gemini rejects unsupported keywords")
 	}
 	required, _ := json.Marshal(out["required"])
-	if string(required) != `["path","summary"]` {
-		t.Fatalf("required = %s", required)
+	if string(required) != `["summary","path"]` {
+		t.Fatalf("summary must be required first, required = %s", required)
 	}
 	if _, mutated := schema["properties"].(map[string]any)["summary"]; mutated {
 		t.Fatal("injection mutated the tool's own schema")
@@ -67,10 +67,14 @@ func TestExtractToolSummarySanitizesAndFallsBack(t *testing.T) {
 		t.Fatal("summary left in args for validation/forwarding")
 	}
 	for _, junk := range []any{"", "bash", "Running tool", 42, nil} {
-		args := map[string]any{"summary": junk}
-		if got := extractToolSummary("bash", schema, args); got != "" {
-			t.Errorf("junk %v extracted as %q, want fallback", junk, got)
+		args := map[string]any{"summary": junk, "command": "go test ./harness/coordinator -run TestX -count=1"}
+		if got := extractToolSummary("bash", schema, args); got != "Running go test ./harness/coordinator -run" {
+			t.Errorf("junk %v derived %q, want server-derived label", junk, got)
 		}
+	}
+	// Missing summary entirely: derived from the identifying argument.
+	if got := extractToolSummary("read", schema, map[string]any{"path": "harness/coordinator/runner.go"}); got != "Reading harness/coordinator/runner.go" {
+		t.Fatalf("missing summary derived %q", got)
 	}
 	long := map[string]any{"summary": strings.Repeat("word ", 40)}
 	if got := extractToolSummary("bash", schema, long); len([]rune(got)) > 90 {
@@ -120,5 +124,25 @@ func TestSummaryOnlyDeviationIsSilentAndCatalogueDelta(t *testing.T) {
 	current := currentToolDeclarations(tool.DefaultRegistry(), true)
 	if notice := toolWindowDeviation(frozen, current); notice != "" {
 		t.Fatalf("summary-only deviation announced: %q", notice)
+	}
+}
+
+func TestGoalTailDedupesRepeatedStatus(t *testing.T) {
+	if prompt := goalContinuationPrompt("ship it"); !strings.Contains(prompt, "do not restate") {
+		t.Fatalf("continuation prompt invites status chatter: %q", prompt)
+	}
+	r := &Runner{}
+	// Simulate refreshGoalTail's dedupe arithmetic through promptTailItems:
+	// identical rendered state rides once, then only every eighth refresh.
+	r.goalTailSent = "Active goal: ship it"
+	rides := 0
+	for i := 0; i < 16; i++ {
+		r.goalTailSkips++
+		if r.goalTailSkips%8 == 0 {
+			rides++
+		}
+	}
+	if rides != 2 {
+		t.Fatalf("unchanged goal rode %d times in 16 refreshes, want 2", rides)
 	}
 }

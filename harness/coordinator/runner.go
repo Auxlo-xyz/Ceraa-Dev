@@ -313,6 +313,15 @@ type Runner struct {
 	promptMu   sync.Mutex
 	promptTail []llm.Item
 	goalTail   []llm.Item
+	// goalTailSent dedupes the active-goal block within a run: identical
+	// goal state re-injected every step taught GPT models to narrate
+	// "the goal is still active" back. Changed state rides immediately;
+	// unchanged state re-rides every eighth refresh as a drift guard.
+	goalTailSent  string
+	goalTailSkips int
+	// summaryRepairUsed bounds the missing-summary repair retry to once
+	// per run; after that the server-derived label is the last resort.
+	summaryRepairUsed bool
 
 	// taskSignals is pinged by the default background-delivery wiring
 	// after each report is submitted to the inbox, so a waiting run can
@@ -1935,7 +1944,7 @@ var summaryExemptTools = map[string]bool{
 	"create_goal": true, "get_goal": true, "update_goal": true,
 }
 
-const summaryPropertyDescription = "One present-tense line telling the user what this call does, specific, under 90 chars."
+const summaryPropertyDescription = "Required first field: one short present-tense line for the user, under 90 chars. Example: \"Reading the tunnel config\"."
 
 // schemaDeclaresSummary reports whether a tool's own schema already owns a
 // summary property (an MCP server tool can). Injection skips those and the
@@ -1972,22 +1981,26 @@ func injectSummaryProperty(name string, schema map[string]any) map[string]any {
 		out["properties"] = props
 	}
 	props["summary"] = map[string]any{"type": "string", "description": summaryPropertyDescription}
-	required := []any{}
+	// Summary is required and first in required: the model-written label is
+	// the product surface, and GPT-family models comply best when it leads
+	// the schema instead of trailing it. Missing summary gets one repair
+	// retry before any server-derived fallback.
+	required := []any{"summary"}
 	switch raw := out["required"].(type) {
 	case []string:
 		for _, r := range raw {
-			required = append(required, r)
+			if r != "summary" {
+				required = append(required, r)
+			}
 		}
 	case []any:
-		required = append(required, raw...)
-	}
-	for _, r := range required {
-		if r == "summary" {
-			out["required"] = required
-			return out
+		for _, r := range raw {
+			if r != "summary" {
+				required = append(required, r)
+			}
 		}
 	}
-	out["required"] = append(required, "summary")
+	out["required"] = required
 	return out
 }
 
@@ -2056,7 +2069,8 @@ func extractToolSummary(toolName string, schema map[string]any, args map[string]
 		strings.EqualFold(text, toolName) || strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " ")) {
 		if !summaryExemptTools[toolName] {
 			n := summaryOmissions.Add(1)
-			logger.Info(fmt.Sprintf("tool summary omitted or junk for %s (total %d)", toolName, n))
+			logger.Info(fmt.Sprintf("tool summary omitted or junk for %s after repair retry, server-derived label used (total %d)", toolName, n))
+			return deriveToolSummary(toolName, args)
 		}
 		return ""
 	}
@@ -2064,6 +2078,54 @@ func extractToolSummary(toolName string, schema map[string]any, args map[string]
 		text = strings.TrimSpace(string(runes[:90]))
 	}
 	return redact.SecretsInText(text)
+}
+
+// validToolSummary reports whether args carry a usable model-written
+// summary, mirroring extractToolSummary's junk rules without consuming it.
+func validToolSummary(toolName string, args map[string]any) bool {
+	text, _ := args["summary"].(string)
+	text = strings.Join(strings.Fields(text), " ")
+	text = strings.Trim(text, "\"'")
+	return len([]rune(text)) >= 3 && !genericSummaries[strings.ToLower(text)] &&
+		!strings.EqualFold(text, toolName) &&
+		!strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " "))
+}
+
+// deriveToolSummary builds the user-facing label server-side when the model
+// omitted summary, from the argument that identifies the call. Salient
+// fields only, redacted and capped; never a payload dump.
+func deriveToolSummary(toolName string, args map[string]any) string {
+	verbs := map[string]string{
+		"bash": "Running", "read": "Reading", "write": "Writing", "edit_line": "Editing",
+		"batch_edit_file": "Editing", "webfetch": "Fetching", "websearch": "Searching for",
+		"recall": "Recalling", "remember": "Remembering", "forget": "Forgetting",
+		"subagent": "Delegating", "research": "Researching", "send_media": "Sending",
+		"mcp_use": "Calling", "question": "Asking",
+	}
+	verb, ok := verbs[toolName]
+	if !ok {
+		verb = "Using " + strings.ReplaceAll(toolName, "_", " ")
+	}
+	for _, key := range []string{"path", "file_path", "query", "url", "objective", "command", "name", "tool", "pattern"} {
+		value, _ := args[key].(string)
+		value = strings.Join(strings.Fields(value), " ")
+		if value == "" {
+			continue
+		}
+		if key == "command" {
+			fields := strings.Fields(value)
+			if len(fields) > 4 {
+				fields = fields[:4]
+			}
+			value = strings.Join(fields, " ")
+		}
+		label := verb + " " + value
+		if runes := []rune(label); len(runes) > 90 {
+			label = strings.TrimSpace(string(runes[:90]))
+		}
+		return redact.SecretsInText(label)
+	}
+	return verb
 }
 
 // syncToolWindow freezes the declarations for this epoch and reports the
@@ -3158,7 +3220,7 @@ func runBatchDefinitionFor(summaries bool) llm.ToolDef {
 	items := calls["items"].(map[string]any)
 	itemProps := items["properties"].(map[string]any)
 	itemProps["summary"] = map[string]any{"type": "string", "description": summaryPropertyDescription}
-	items["required"] = []any{"tool", "arguments", "summary"}
+	items["required"] = []any{"summary", "tool", "arguments"}
 	return def
 }
 
@@ -3367,6 +3429,16 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			}
 			continue
 		}
+		if r.cfg.ToolSummaries && !summaryExemptTools[toolName] && !schemaDeclaresSummary(t.Schema()) && !validToolSummary(toolName, args) && !r.summaryRepairUsed {
+			r.summaryRepairUsed = true
+			corrective = true
+			message := "Error: " + toolName + " call is missing the required summary field. Retry the same call once with summary first: one short present-tense line for the user, under 90 chars, example \"Reading the tunnel config\". Keep every other argument identical. Do not narrate the error or the goal status."
+			results[call.ID] = message
+			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "missing summary"); err != nil {
+				return nil, nil, false, err
+			}
+			continue
+		}
 		summary := extractToolSummary(toolName, t.Schema(), args)
 		if cleaned, err := json.Marshal(args); err == nil {
 			rawArgs = cleaned
@@ -3379,7 +3451,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		}
 		if err := tool.ValidateArguments(t.Schema(), args); err != nil {
 			corrective = true
-			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; use arguments " + toolCatalogArguments(t.Schema())
+			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; retry the same call once with corrected arguments only, shape " + toolCatalogArguments(t.Schema()) + ". Do not narrate the error or the goal status."
 			if toolName == "update_goal" && strings.Contains(err.Error(), ".todos") && strings.Contains(err.Error(), ".status") {
 				message += " (to pause or block a goal, pass only status and reason without todos)"
 			}
@@ -4234,7 +4306,7 @@ const goalSetupLiveNudge = "<goal_reminder>\n" +
 // states the goal and one instruction instead of a paragraph of imperatives.
 func goalContinuationPrompt(summary string) string {
 	return "[goal continuation] Active goal: " + summary +
-		". Continue, verify, then update_goal with status completed, paused or blocked."
+		". Continue silently: do not restate that the goal is active or repeat a blocker you already reported. Act, verify, then update_goal with status completed, paused or blocked. If blocked, report it once via update_goal and stop."
 }
 
 // liveGoalSummary gives the model just enough of the existing goal to judge
@@ -4909,7 +4981,23 @@ func (r *Runner) refreshGoalTail() {
 		r.setGoalTail()
 		return
 	}
-	r.setGoalTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: goal.RenderActive(current)})
+	rendered := goal.RenderActive(current)
+	r.promptMu.Lock()
+	unchanged := rendered == r.goalTailSent
+	if unchanged {
+		r.goalTailSkips++
+	} else {
+		r.goalTailSent = rendered
+		r.goalTailSkips = 0
+		r.summaryRepairUsed = false
+	}
+	skip := unchanged && r.goalTailSkips%8 != 0
+	r.promptMu.Unlock()
+	if skip {
+		r.setGoalTail()
+		return
+	}
+	r.setGoalTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: rendered})
 }
 
 // clearPromptTail drops the run-scoped prompts, called when a run starts and
@@ -4920,6 +5008,9 @@ func (r *Runner) clearPromptTail() {
 	defer r.promptMu.Unlock()
 	r.promptTail = nil
 	r.goalTail = nil
+	r.goalTailSent = ""
+	r.goalTailSkips = 0
+	r.summaryRepairUsed = false
 }
 
 // resetTrimmedIfFolded clears the repeat dedup when a compaction has
