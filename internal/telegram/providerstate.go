@@ -266,6 +266,20 @@ func (p *providerState) setModel(model string) error {
 	return nil
 }
 
+// setDefaultModel writes the default provider's model: the base LLM block
+// the default card renders and the runner resolves, plus the top-level
+// model setting the menu maintains, so the two never disagree about which
+// model the default provider answers with.
+func (p *providerState) setDefaultModel(model string) error {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	return p.store.Update(func(cfg *config.Config) error {
+		cfg.LLM.Model = strings.TrimSpace(model)
+		cfg.Model = strings.TrimSpace(model)
+		return nil
+	})
+}
+
 func (p *providerState) setAgent(agent string) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()

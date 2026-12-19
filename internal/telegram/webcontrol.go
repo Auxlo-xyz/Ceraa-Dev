@@ -124,6 +124,20 @@ func webMeta() map[string]any {
 	}
 }
 
+// servedModels is the model list a profile's subscription grant serves,
+// mirroring the Telegram picker's rule: OpenCode Zen's keyless grant serves
+// only the free whitelist, so offering the keyed list would offer models
+// the route answers 401 with. Plain endpoint profiles return nil.
+func servedModels(subscription string, hasKey bool) []string {
+	if subscription == "" {
+		return nil
+	}
+	if subscription == llm.OpenCodeSubscription && !opencodeauth.SignedIn() && !hasKey {
+		return llm.OpenCodePublicFreeModels
+	}
+	return llm.SubscriptionModels(subscription)
+}
+
 func webProviders() (string, []miniapp.ProviderEntry, error) {
 	active := defaultState.provider()
 	profiles := providers.profiles()
@@ -154,6 +168,7 @@ func webProviders() (string, []miniapp.ProviderEntry, error) {
 			OutputCap:    cfg.LLM.MaxOutputTokens,
 			CacheMode:    cfg.LLM.PromptCacheMode,
 			HasKey:       strings.TrimSpace(cfg.LLM.APIKey) != "",
+			Models:       servedModels(cfg.LLM.Subscription, strings.TrimSpace(cfg.LLM.APIKey) != ""),
 		}
 		if catalog != nil && strings.TrimSpace(cfg.LLM.Model) != "" {
 			if metadata, err := catalog.Lookup(ctx, cfg.LLM.Model); err == nil {
@@ -173,6 +188,7 @@ func webProviders() (string, []miniapp.ProviderEntry, error) {
 			OutputCap:    profile.MaxOutputTokens,
 			CacheMode:    profile.PromptCacheMode,
 			HasKey:       strings.TrimSpace(profile.APIKey) != "",
+			Models:       servedModels(profile.Subscription, strings.TrimSpace(profile.APIKey) != ""),
 		}
 		// Pricing comes from the catalog when it knows the model, and the
 		// entry reports unusable otherwise. A lookup that fails for any
@@ -216,7 +232,14 @@ func webSaveProvider(id string, profile map[string]any) error {
 	// under that name would shadow it in some lookups and not others, which
 	// is how a provider gets two definitions that disagree.
 	if id == "default" {
-		return fmt.Errorf("the default provider is edited through run parameters, not profiles")
+		// The model picker edits the default card's model in place. Only a
+		// model-only write is allowed here; every other default field stays
+		// with run parameters and config, as before.
+		raw, ok := profile["model"].(string)
+		if !ok || len(profile) != 1 || strings.TrimSpace(raw) == "" {
+			return fmt.Errorf("the default provider is edited through run parameters, not profiles")
+		}
+		return providers.setDefaultModel(strings.TrimSpace(raw))
 	}
 	// Start from what is already stored, not from a zero value. The form carries
 	// six of the ten profile fields, so building the replacement from the body

@@ -1461,9 +1461,9 @@ func TestAddCircleButtonsReplacePlusText(t *testing.T) {
 	for _, want := range []string{
 		`className="add-circle-btn"`,
 		`aria-label="Add profile"`,
-		`"Cancel adding secret" : "Add secret"`,
+		`aria-label="Add secret"`,
+		"onClick={openAddSecret}",
 		`"Cancel new schedule" : "New schedule"`,
-		"aria-expanded={addingSecret}",
 		"aria-expanded={addingJob}",
 		".add-circle-btn.is-open svg {",
 		"onClick={() => openProfileSheet(null)}",
@@ -1572,9 +1572,64 @@ func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 		"aria-label={`Edit ${prof.name}`}",
 		`title="Edit"`,
 		"Set active",
+		`className="icon-btn provider-edit-btn"`,
+		".provider-edit-btn { margin-left: auto;",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("provider card lost %q", want)
 		}
+	}
+}
+
+// Provider cards carry a small plain model text button (SF Pro Display stack,
+// no edges, no external fetch) opening a bottom-sheet model picker in the
+// stored-secret sheet style, with search/manual entry and a model-only save.
+func TestProviderCardModelTextButtonOpensPickerSheet(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		`className="model-text-btn"`,
+		"Choose model for ${prof.name}",
+		"{prof.model || \"Choose model\"}",
+		`.model-text-btn {`,
+		`font-family: "SF Pro Display", -apple-system`,
+		"border: none;",
+		"openModelSheet(prof)",
+		`aria-label={"Choose model for " + modelSheet.name}`,
+		"Search or type a model id",
+		"Models this subscription serves.",
+		"Known from your profiles. Type any model id to use it.",
+		`Api.call("/api/providers/" + encodeURIComponent(modelSheet.id), "POST", { model: next })`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("model picker lost %q", want)
+		}
+	}
+}
+
+// Adding a secret uses the same bottom sheet as editing one; the legacy
+// inline drawer form is gone.
+func TestAddSecretUsesBottomSheet(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{
+		`aria-label="Add secret"`,
+		"<div className=\"sheet-title\">Add secret</div>",
+		"Sealed at rest · value never shown",
+		"onSubmit={handleSaveSecret}",
+		"closeAddSecret",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("add secret sheet lost %q", want)
+		}
+	}
+	if strings.Contains(markup, `className="drawer-form" onSubmit={handleSaveSecret}`) {
+		t.Error("add secret still renders the inline drawer form")
 	}
 }
