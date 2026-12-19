@@ -1040,8 +1040,11 @@
        only drops the base band's bottom padding rather than leaving a gap
        under the stat row. */
     .hero-band.centered { justify-content: center; text-align: center; }
-      .speed-row { justify-content: center; }
-      .speed-centered { width: 100%; text-align: center; }
+    /* Speed sits in the Status card as a plain status row, same rhythm
+       as context and Version: icon, title, subline, value right where
+       the toggles sit. No hero number inside a row list. */
+    .speed-value { text-align: right; white-space: nowrap; }
+    .speed-unit { color: var(--accent); font-size: 12px; font-weight: 700; margin-left: 4px; }
     .hero-band.flush {
       padding-bottom: 4px;
       min-height: 0;
@@ -5338,11 +5341,17 @@ contextLimit: p.context_limit || 0,
                   </div>
 
                   <div className="h-row speed-row">
-                    <div className="speed-centered">
-                      <div className="t-row">Speed</div>
-                      <div className="t-hero tnum">
+                    <div className="h-left">
+                      <svg className="status-icon done" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z" /></svg>
+                      <div>
+                        <div className="t-row">Speed</div>
+                        <div className="t-body">Tokens per second</div>
+                      </div>
+                    </div>
+                    <div className="h-right">
+                      <div className="t-row tnum speed-value">
                         {fmtRate(activityTps.rate)}
-                        <span className="hero-unit">TOKENS/S</span>
+                        <span className="speed-unit">tok/s</span>
                       </div>
                     </div>
                   </div>
