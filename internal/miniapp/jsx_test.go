@@ -1160,3 +1160,32 @@ func TestProviderAndSubscriptionSheets(t *testing.T) {
 		}
 	}
 }
+
+// The Metrics & rhythm card was removed from the dashboard at the
+// owner's direction: no heading, no orphan box, no UI calls to the
+// metrics or rhythm APIs. The backend APIs stay; only the card goes.
+func TestMetricsRhythmCardRemoved(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{
+		"MetricsSection",
+		"Metrics &amp; rhythm",
+		"/api/metrics",
+		"/api/rhythm",
+		"Confirm rhythm",
+		"No sourced metrics yet",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("removed Metrics & rhythm card left %q behind", gone)
+		}
+	}
+	// Neighbours survive: Agents above, Live Runs below.
+	for _, want := range []string{"<AgentsSection />", "Live Runs"} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("dashboard lost %q beside the removed card", want)
+		}
+	}
+}
