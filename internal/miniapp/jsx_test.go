@@ -481,6 +481,11 @@ func TestTheContextWindowIsNotReadRawFromConfig(t *testing.T) {
 	// The reasoning dial card carries no provenance note under the value: the
 	// resolved number alone stands there, so the helper that worded it is gone
 	// rather than left defined-but-unused.
+	// The Reasoning Effort card shows the effort and dial only: no
+	// CONTEXT LIMIT row under it. The Context card hero keeps the number.
+	if strings.Contains(markup, "CONTEXT LIMIT") || strings.Contains(markup, `suffix="k tok"`) {
+		t.Error("the Reasoning Effort card carries the CONTEXT LIMIT row again")
+	}
 	if strings.Contains(markup, "contextLimitNote") {
 		t.Error("the dead context-limit note helper is back; nothing calls it")
 	}
