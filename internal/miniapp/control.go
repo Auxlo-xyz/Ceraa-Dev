@@ -31,6 +31,11 @@ type ProviderEntry struct {
 	CacheMode     string `json:"cache_mode,omitempty"`
 	PricingUsable bool   `json:"pricing_usable"`
 	HasKey        bool   `json:"has_key"`
+	// Models is the model list this profile's grant is known to serve
+	// (subscription profiles). Empty for a plain endpoint profile: the
+	// dashboard then offers known models and manual entry instead of
+	// inventing a catalog the endpoint never stated.
+	Models []string `json:"models,omitempty"`
 }
 
 // ToolEntry names one tool the runner can offer the model.

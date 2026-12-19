@@ -925,3 +925,46 @@ func TestMovingAProviderOriginRequiresTheKeyAgain(t *testing.T) {
 		t.Fatalf("refused subscription move changed the profile: %+v", saved)
 	}
 }
+
+// The model picker edits the default card in place with a model-only write;
+// any wider default edit stays refused.
+func TestDefaultProviderModelOnlySave(t *testing.T) {
+	restore := stubBothState(t)
+	defer restore()
+	store := config.NewStoreAt(filepath.Join(t.TempDir(), "config.json"))
+	if err := store.Update(func(cfg *config.Config) error {
+		cfg.LLM.URL = "https://old.example/v1"
+		cfg.LLM.Model = "old-model"
+		return nil
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	previous := providers
+	providers = newProviderState(store)
+	defer func() { providers = previous }()
+
+	if err := webSaveProvider("default", map[string]any{"model": "new-model"}); err != nil {
+		t.Fatalf("model-only save: %v", err)
+	}
+	cfg, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.LLM.Model != "new-model" || cfg.Model != "new-model" || cfg.LLM.URL != "https://old.example/v1" {
+		t.Fatalf("default model write landed wrong: %+v / %q", cfg.LLM, cfg.Model)
+	}
+	if err := webSaveProvider("default", map[string]any{"model": "x", "endpoint": "https://evil.example/v1"}); err == nil {
+		t.Fatal("a wider default edit was allowed through the model picker route")
+	}
+}
+
+// Subscription profiles carry the models their grant serves; plain endpoint
+// profiles carry none, so the picker never invents a catalog.
+func TestServedModelsOnlyForSubscriptions(t *testing.T) {
+	if got := servedModels("", true); got != nil {
+		t.Fatalf("plain profile models = %v, want nil", got)
+	}
+	if got := servedModels(llm.CodexSubscription, false); len(got) == 0 {
+		t.Fatal("codex subscription served no models")
+	}
+}
