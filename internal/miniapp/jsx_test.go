@@ -1187,14 +1187,19 @@ func TestSpeedAndDevModeSwapped(t *testing.T) {
 	markup := stripComments(string(page))
 	// Speed lives in the Status card where the Dev Mode row used to
 	// be: after the Status heading, before Reasoning Effort. It is a
-	// plain status row aligned with context and Version above it:
+	// plain status row aligned with context above and Version below:
 	// icon, title, subline in h-left, value right in h-right where
 	// the toggles sit. No centered hero number inside the row list.
 	status := strings.Index(markup, `<h2 className="t-sec">Status</h2>`)
 	speed := strings.Index(markup, `className="h-row speed-row"`)
+	version := strings.Index(markup, `<div className="t-row">Version {botStatus.version}</div>`)
 	reasoning := strings.Index(markup, `<h2 className="t-sec">Reasoning Effort</h2>`)
-	if status < 0 || speed < status || reasoning < speed {
-		t.Error("speed row is not inside the Status card")
+	if status < 0 || speed < status || version < speed || reasoning < version {
+		t.Error("Status order is not context, Speed, Version")
+	}
+	// Version row is text only: no toggle, no update-check control.
+	if strings.Contains(markup, "toggleUpdateCheck") || strings.Contains(markup, "Toggle update check") {
+		t.Error("Version row still carries the update check toggle")
 	}
 	row := markup[speed:]
 	if end := strings.Index(row, "</div>\n                </div>"); end > 0 {
