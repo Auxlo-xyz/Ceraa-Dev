@@ -270,13 +270,13 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 
 	total := strings.Count(markup, `className="hero-band"`)
 	flush := strings.Count(markup, `className="hero-band flush"`) + strings.Count(markup, `className="hero-band flush centered"`)
-	// 12 since Speed moved into the Status card as a centered row and
-	// Dev Mode took its standalone card; no hero band there.
-	if flush != 12 {
-		t.Errorf("%d bands are flush, want the 12 that hold a whole card", flush)
+	// 11 since the Always-Allow List hero card was removed; the Tools
+	// toggles below it stay, they are the actual control.
+	if flush != 11 {
+		t.Errorf("%d bands are flush, want the 11 that hold a whole card", flush)
 	}
-	if total+flush != 12 {
-		t.Errorf("found %d bands total (%d plain, %d flush), want 12; a card was added or lost", total+flush, total, flush)
+	if total+flush != 11 {
+		t.Errorf("found %d bands total (%d plain, %d flush), want 11; a card was added or lost", total+flush, total, flush)
 	}
 
 	lines := strings.Split(markup, "\n")
@@ -1349,6 +1349,30 @@ func TestProjectRootsCardRemoved(t *testing.T) {
 	// Neighbours survive: the mounted count hero and workspace root above,
 	// Git Worktrees below.
 	for _, want := range []string{"Mounted Project Roots", "Workspace Root (Env-Pinned)", "Git Worktrees"} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("dashboard lost %q beside the removed card", want)
+		}
+	}
+}
+
+func TestAlwaysAllowListCardRemoved(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{
+		`<h2 className="t-sec">Always-Allow List</h2>`,
+		"config.AlwaysAllow",
+		"Tools off this list prompt for approval",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("removed Always-Allow List card left %q behind", gone)
+		}
+	}
+	// The Tools toggles are the control itself and survive; only the
+	// hero count card above them went.
+	for _, want := range []string{`<h2 className="t-sec">Tools</h2>`, "toggleAlwaysAllow"} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("dashboard lost %q beside the removed card", want)
 		}
