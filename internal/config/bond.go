@@ -6,27 +6,29 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"ceraa/internal/atomicfile"
 )
 
-// bond.md is the standing core: identity, preferences, and rules that
-// ride every owner turn under a hard cap, Muse MEMORY.md style but
-// deliberately smaller. Everything else stays pull or matched: topic,
-// people, and group notes under the notes directory, claims with
-// provenance and supersession, compaction originals behind recall.
-// The generated section is consolidated deterministically from active
-// claims, never by asking a model to evaluate recommendations, so a
-// 30B model receives the same core a frontier model does, only less
-// of the matched tail.
+// bond.md is the one standing memory file: known user facts in the
+// rendered core, then a detail index below that slice. Identity,
+// preferences, and rules ride every owner turn under a hard cap.
+// Topic, people, and group notes stay pull or matched under the notes
+// directory, claims keep provenance and supersession, and compaction
+// originals stay behind recall. The generated core is consolidated
+// deterministically from active claims, never by asking a model to
+// evaluate recommendations, so a 30B model receives the same core a
+// frontier model does, only less of the matched tail.
 
 const (
-	bondGeneratedOpen  = "<!-- ceraa:generated-bond -->"
-	bondGeneratedClose = "<!-- /ceraa:generated-bond -->"
-	bondGeneratedCap   = 6000
+	bondGeneratedOpen    = "<!-- ceraa:generated-bond -->"
+	bondGeneratedClose   = "<!-- /ceraa:generated-bond -->"
+	memoryGeneratedOpen  = "<!-- ceraa:generated-memory -->"
+	memoryGeneratedClose = "<!-- /ceraa:generated-memory -->"
+	migratedMemoryOpen   = "<!-- ceraa:migrated-memory-manual -->"
+	migratedMemoryClose  = "<!-- /ceraa:migrated-memory-manual -->"
+	bondGeneratedCap     = 6000
 )
 
-// BondFile is the standing-core location: CERAA_BOND_FILE overrides,
+// BondFile is the standing memory location: CERAA_BOND_FILE overrides,
 // else bond.md beside the notes directory.
 func BondFile() string {
 	if f := strings.TrimSpace(os.Getenv("CERAA_BOND_FILE")); f != "" {
@@ -111,9 +113,13 @@ func RenderBond(path string, budgetChars int) string {
 		return ""
 	}
 	body := strings.TrimSpace(string(raw))
+	if _, stripped, ok := splitNoteFrontmatter(body); ok {
+		body = strings.TrimSpace(stripped)
+	}
 	if body == "" {
 		return ""
 	}
+	body = stripBondDetailSections(body)
 	body = strings.ReplaceAll(body, "</bond>", "< /bond>")
 	const head = "<bond>\nStanding core about the user. Already selected; use it directly.\n"
 	const tail = "\n</bond>"
@@ -135,8 +141,9 @@ func RenderBond(path string, budgetChars int) string {
 
 // ConsolidateBondIfStale regenerates bond prose when the claim log is
 // newer than bond.md. It is the deterministic fallback path; the
-// background job (ConsolidateMemory) also refreshes MEMORY.md and
-// people/group pages and may substitute validated model prose.
+// background job (ConsolidateMemory) also refreshes the detail index
+// inside bond.md and people/group pages, and may substitute validated
+// model prose.
 func ConsolidateBondIfStale(claimsPath, bondPath string) error {
 	if claimsPath == "" || bondPath == "" {
 		return nil
@@ -155,11 +162,12 @@ func ConsolidateBondIfStale(claimsPath, bondPath string) error {
 	return writeBondProjection(bondPath, resolveClaimsByPrivacy(claims), LoadNoteDocsFrom(NotesDir()), "")
 }
 
-// EnsureMemoryLayout scaffolds the Muse-style file layout under
-// the notes directory: MEMORY.md index plus topics, people, and
-// groups folders. Existing files are never touched. Note matching
-// already walks subdirectories, so files dropped there join the
-// matched block with no further wiring.
+// EnsureMemoryLayout scaffolds detail-note folders under the notes
+// directory: topics, people, and groups. There is no MEMORY.md index
+// file; the index lives inside bond.md below the rendered core slice.
+// Existing files are never touched. Note matching already walks
+// subdirectories, so files dropped there join the matched block with
+// no further wiring.
 func EnsureMemoryLayout(notesDir string) error {
 	if strings.TrimSpace(notesDir) == "" {
 		return nil
@@ -169,12 +177,65 @@ func EnsureMemoryLayout(notesDir string) error {
 			return err
 		}
 	}
-	index := filepath.Join(notesDir, "MEMORY.md")
-	if _, err := os.Stat(index); os.IsNotExist(err) {
-		body := "# Memory\n\nStanding core lives in bond.md. Detail lives in topics/, people/, and groups/ notes, matched per message and readable on demand.\n"
-		return atomicfile.Write(index, []byte(body), 0o600)
-	}
 	return nil
+}
+
+// stripBondDetailSections removes the detail index and migrated legacy
+// manual block from a bond body. RenderBond uses it so only the core
+// slice reaches the cached prompt prefix; index churn below the slice
+// cannot move that prefix.
+func stripBondDetailSections(body string) string {
+	body = removeMarkedSection(body, memoryGeneratedOpen, memoryGeneratedClose)
+	body = removeMarkedSection(body, migratedMemoryOpen, migratedMemoryClose)
+	return strings.TrimSpace(body)
+}
+
+func removeMarkedSection(body, open, close string) string {
+	for {
+		i := strings.Index(body, open)
+		if i < 0 {
+			return body
+		}
+		j := strings.Index(body[i:], close)
+		if j < 0 {
+			return strings.TrimSpace(body[:i])
+		}
+		end := i + j + len(close)
+		body = strings.TrimSpace(body[:i] + "\n" + body[end:])
+	}
+}
+
+func extractMarkedSection(body, open, close string) string {
+	i := strings.Index(body, open)
+	if i < 0 {
+		return ""
+	}
+	rest := body[i:]
+	j := strings.Index(rest, close)
+	if j < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:j+len(close)])
+}
+
+func markedSectionBody(section, open, close string) string {
+	section = strings.TrimSpace(section)
+	section = strings.TrimPrefix(section, open)
+	section = strings.TrimSuffix(section, close)
+	return strings.TrimSpace(section)
+}
+
+// ExistingBondProse returns the generated core prose already in bond.md,
+// or "" when there is none. Background consolidation uses it for a
+// migration-only pass so folding a legacy MEMORY.md into bond.md does
+// not churn the rendered core.
+func ExistingBondProse(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	section := extractMarkedSection(string(raw), bondGeneratedOpen, bondGeneratedClose)
+	return markedSectionBody(section, bondGeneratedOpen, bondGeneratedClose)
 }
 
 // capBondBody truncates whole lines while reserving a third of the
