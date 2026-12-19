@@ -270,11 +270,13 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 
 	total := strings.Count(markup, `className="hero-band"`)
 	flush := strings.Count(markup, `className="hero-band flush"`) + strings.Count(markup, `className="hero-band flush centered"`)
-	if flush != 14 {
-		t.Errorf("%d bands are flush, want the 14 that hold a whole card", flush)
+	// 13 since the standalone Context card was removed; its usage row
+	// lives in the Status card now.
+	if flush != 13 {
+		t.Errorf("%d bands are flush, want the 13 that hold a whole card", flush)
 	}
-	if total+flush != 14 {
-		t.Errorf("found %d bands total (%d plain, %d flush), want 14; a card was added or lost", total+flush, total, flush)
+	if total+flush != 13 {
+		t.Errorf("found %d bands total (%d plain, %d flush), want 13; a card was added or lost", total+flush, total, flush)
 	}
 
 	lines := strings.Split(markup, "\n")
@@ -560,8 +562,10 @@ func TestTheIdleRunRowSaysItOnceAndShortly(t *testing.T) {
 	if !strings.Contains(markup, ">No active run</div>") {
 		t.Error("Live Runs idle card does not read No active run")
 	}
-	if got := strings.Count(markup, `"No active run"`); got != 2 {
-		t.Errorf("%d copies of \"No active run\", want 2: the row label and the idle step placeholder", got)
+	// One copy: the idle step placeholder. The Status row that used to
+	// repeat it now shows context usage instead.
+	if got := strings.Count(markup, `"No active run"`); got != 1 {
+		t.Errorf("%d copies of \"No active run\", want 1: the idle step placeholder", got)
 	}
 }
 
@@ -1197,20 +1201,37 @@ func TestSpeedCardShowsOnlyTheRate(t *testing.T) {
 	}
 }
 
-func TestContextCardShowsPercentUsedOnly(t *testing.T) {
+func TestStatusRowShowsContextPercentUsed(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
 		t.Fatalf("read the dashboard: %v", err)
 	}
 	markup := stripComments(string(page))
-	for _, want := range []string{"% USED", "context_used_tokens", "contextUsedTok", "of \" + fmtInt(total) + \" tokens", "No context usage reported yet"} {
+	// Context usage lives in the Status card first row: percent as the
+	// title, exact numbers as the subline, never mashed together.
+	for _, want := range []string{
+		`Math.round((used / total) * 100) + "% used"`,
+		"context_used_tokens", "contextUsedTok",
+		"fmtInt(used) + \" of \" + fmtInt(total) + \" tokens\"",
+		"No context usage reported yet",
+	} {
 		if !strings.Contains(markup, want) {
-			t.Errorf("context card lost %q", want)
+			t.Errorf("status context row lost %q", want)
 		}
 	}
-	for _, gone := range []string{"Compact Now", "Not compacted from here yet", "triggerManualCompaction"} {
+	// The standalone Context card is gone, heading and all.
+	for _, gone := range []string{
+		`<h2 className="t-sec">Context</h2>`, "% USED",
+		"Compact Now", "Not compacted from here yet", "triggerManualCompaction",
+	} {
 		if strings.Contains(markup, gone) {
-			t.Errorf("context card still renders %q", gone)
+			t.Errorf("standalone context card still renders %q", gone)
+		}
+	}
+	// Neighbours survive the removal.
+	for _, want := range []string{"Saved Skills", "Reasoning Effort"} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("neighbour %q lost with the context card", want)
 		}
 	}
 }
