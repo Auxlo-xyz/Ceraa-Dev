@@ -1015,9 +1015,18 @@ func migrateMemoryNamespacesAtBoot(memoryDir string) {
 
 // DeleteMemory removes every compaction-derived record for one session:
 // the memory document and its legacy namespace, both index namespaces,
-// the sidecar import sources, the epoch and extraction watermark, and
+// the sidecar import sources, the epoch and legacy extraction
+// watermark, and
 // the usage-ledger keys naming the session. After it returns, recall
 // and related-memory matching have nothing left to surface.
+// legacyExtractWatermarkPath names the per-session cursor the removed
+// cue-word extractor maintained. Nothing writes it any more; session
+// deletion still removes it so old installs leave no orphan state.
+func legacyExtractWatermarkPath(dir, sessionID string) string {
+	hash := sha256.Sum256([]byte(sessionID))
+	return filepath.Join(usageStateDir(dir), ".extract-watermark-"+hex.EncodeToString(hash[:8])+".json")
+}
+
 func DeleteMemory(dir, sessionID string) error {
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(sessionID) == "" {
 		return nil
@@ -1039,7 +1048,7 @@ func DeleteMemory(dir, sessionID string) error {
 		memoryPath(dir, sessionID) + ".pre-faze",
 		legacyMemoryPath(dir, sessionID) + ".pre-faze",
 		epochPath(dir, sessionID),
-		extractWatermarkPath(dir, sessionID),
+		legacyExtractWatermarkPath(dir, sessionID),
 	} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) && firstErr == nil {
 			firstErr = err

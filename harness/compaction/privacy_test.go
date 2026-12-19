@@ -1,7 +1,6 @@
 package compaction
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -124,23 +123,5 @@ func TestLegacyEntryInheritsGroupSessionStamp(t *testing.T) {
 	}
 	if strings.Contains(out, "legacy group relay") {
 		t.Fatalf("legacy group entry leaked to owner private:\n%s", out)
-	}
-}
-
-func TestExtractionStampsSessionPrivacy(t *testing.T) {
-	dir := t.TempDir()
-	sess := &sessionstore.Session{ID: "group-extract", Scope: privacyGroup, Messages: []sessionstore.Message{
-		{Role: "user", Content: "I prefer dark themes, always"},
-	}}
-	extract := func(_ context.Context, _, _ string) ([]ExtractedClaim, int, error) {
-		return []ExtractedClaim{{Type: "preference", Text: "Prefers dark themes.", Confidence: "high"}}, 0, nil
-	}
-	res, err := ExtractSessionDelta(context.Background(), dir, sess, extract, extractTestSettings(dir))
-	if err != nil || res.ClaimsWritten != 1 {
-		t.Fatalf("extract = %+v, %v", res, err)
-	}
-	claims, err := config.ActiveClaims(filepath.Join(dir, "claims.jsonl"), "")
-	if err != nil || len(claims) != 1 || claims[0].Privacy != privacyGroup {
-		t.Fatalf("extracted claim privacy: %+v err=%v", claims, err)
 	}
 }

@@ -43,7 +43,7 @@ const (
 	ClaimPerson     ClaimType = "person"
 )
 
-// ClaimTypeFromName validates an extractor or tool supplied type. An
+// ClaimTypeFromName validates a harvest or tool supplied type. An
 // invented type is discarded rather than written, the same rule the old
 // memory log writer applied.
 func ClaimTypeFromName(name string) (ClaimType, bool) {
@@ -66,7 +66,9 @@ const (
 // the topic scope: "global", "project:<slug>", or "person:<name>".
 // Privacy is the privacy scope (see privacy.go): who may see the claim.
 // Empty is legacy and reads as owner-private. Source names the write
-// path: "remember", "compaction", "extractor", or "goal-close".
+// path: "remember", "compaction", or "goal-close". ("extractor" is
+// legacy: claims written before session-authored harvest replaced
+// cue-word extraction keep their provenance and trust.)
 type Claim struct {
 	ID        string    `json:"id"`
 	Type      ClaimType `json:"type"`
@@ -130,6 +132,29 @@ func claimID(c Claim) string {
 	return "clm_" + hex.EncodeToString(sum[:8])
 }
 
+// ClaimRetired reports whether the claim this record would write
+// already exists in the log in a non-active state: forgotten by the
+// owner or superseded by a correction. Harvest paths check it before
+// AddClaim, because AddClaim dedupes only against active records and
+// would otherwise resurrect a retired fact when a later summary
+// carries its bullet forward.
+func ClaimRetired(path string, c Claim) bool {
+	if c.Scope == "" {
+		c.Scope = "global"
+	}
+	id := claimID(c)
+	existing, err := LoadClaims(path)
+	if err != nil {
+		return false
+	}
+	for _, e := range existing {
+		if e.ID == id {
+			return e.Status != ClaimActive
+		}
+	}
+	return false
+}
+
 func normalizeClaimText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
 }
@@ -142,8 +167,9 @@ func NormalizeClaimKey(key string) string {
 
 // ClaimTrust is the certain-answer trust of a claim, in (0,1], derived
 // from who wrote it and how sure they were. Owner-stated (remember)
-// dominates goal-close, which dominates compaction, which dominates the
-// idle extractor. Arrival order never decides a conflict; trust does,
+// dominates goal-close, which dominates compaction harvest, which
+// dominates legacy extractor claims. Arrival order never decides a
+// conflict; trust does,
 // and equal trust leaves the fact undetermined.
 func ClaimTrust(c Claim) float64 {
 	base := 0.6
@@ -449,7 +475,7 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 	// strictly higher-trust version retires the older versions of the
 	// same fact in the same append. An equal- or lower-trust version
 	// retires nothing: both stay active and read back undetermined,
-	// because a background extractor must not silently overwrite a
+	// because a background harvest must not silently overwrite a
 	// fact of equal standing by arriving later.
 	if group := claimConflictGroup(c); group != "" {
 		for _, old := range existing {
