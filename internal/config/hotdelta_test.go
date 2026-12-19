@@ -22,10 +22,13 @@ func TestHotDeltaScopeCapAndShown(t *testing.T) {
 	add(Claim{Type: ClaimProfile, Text: "Lives in Lagos.", Source: "remember", Privacy: PrivacyOwner})
 	add(Claim{Type: ClaimConstraint, Text: "Group secret rule.", Source: "remember", Privacy: "telegram-group:-1001"})
 	add(Claim{Type: ClaimPreference, Text: "Prefers blue.", Source: "extractor", Privacy: PrivacyOwner})
+	// Legacy remember preferences no longer ride the overlay: only
+	// constraints are hot, whatever wrote them.
+	add(Claim{Type: ClaimPreference, Text: "Prefers green.", Source: "remember", Privacy: PrivacyOwner})
 
 	block, ids := HotDeltaBlock(path, PrivacyOwner, since, nil, 1600, 8)
 	if !strings.Contains(block, "Never push") || strings.Contains(block, "Group secret") ||
-		strings.Contains(block, "Lagos") || strings.Contains(block, "Prefers blue") {
+		strings.Contains(block, "Lagos") || strings.Contains(block, "Prefers blue") || strings.Contains(block, "Prefers green") {
 		t.Fatalf("owner hot delta wrong:\n%s", block)
 	}
 	if len(ids) != 1 || ids[0] != ownerRule.ID {

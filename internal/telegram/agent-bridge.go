@@ -976,7 +976,7 @@ var memberRestrictedTools = []string{
 	"schedule", "send_media", "tg_react",
 	"one", "mcp_use",
 	"write", "edit_line", "batch_edit_file", "delete_file",
-	"create_goal", "update_goal", "remember", "question",
+	"create_goal", "update_goal", "forget", "question",
 }
 
 func restrictRegistryForMember(registry *tool.Registry) {

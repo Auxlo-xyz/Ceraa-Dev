@@ -66,9 +66,10 @@ const (
 // the topic scope: "global", "project:<slug>", or "person:<name>".
 // Privacy is the privacy scope (see privacy.go): who may see the claim.
 // Empty is legacy and reads as owner-private. Source names the write
-// path: "remember", "compaction", or "goal-close". ("extractor" is
-// legacy: claims written before session-authored harvest replaced
-// cue-word extraction keep their provenance and trust.)
+// path: "compaction" or "goal-close". ("remember" and "extractor" are
+// legacy: claims written before the remember tool retired and before
+// session-authored harvest replaced cue-word extraction keep their
+// provenance and trust.)
 type Claim struct {
 	ID        string    `json:"id"`
 	Type      ClaimType `json:"type"`
@@ -166,9 +167,9 @@ func NormalizeClaimKey(key string) string {
 }
 
 // ClaimTrust is the certain-answer trust of a claim, in (0,1], derived
-// from who wrote it and how sure they were. Owner-stated (remember)
-// dominates goal-close, which dominates compaction harvest, which
-// dominates legacy extractor claims. Arrival order never decides a
+// from who wrote it and how sure they were. Legacy owner-stated
+// (remember) dominates goal-close, which dominates compaction
+// harvest, which dominates legacy extractor claims. Arrival order never decides a
 // conflict; trust does,
 // and equal trust leaves the fact undetermined.
 func ClaimTrust(c Claim) float64 {
@@ -471,7 +472,8 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 			retired[old.ID] = true
 		}
 	}
-	// Keyed supersede rules. An owner-stated correction (remember) or a
+	// Keyed supersede rules. A legacy owner-stated correction (remember)
+	// or a
 	// strictly higher-trust version retires the older versions of the
 	// same fact in the same append. An equal- or lower-trust version
 	// retires nothing: both stay active and read back undetermined,

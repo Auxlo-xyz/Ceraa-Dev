@@ -2113,8 +2113,8 @@ func cleanToolLabel(name string) string {
 		return "Setting a schedule"
 	case "recall":
 		return "Recalling memory"
-	case "remember":
-		return "Saving to memory"
+	case "forget":
+		return "Forgetting that as asked"
 	case "list_secrets":
 		return "Listing stored secrets"
 	case "send_media":

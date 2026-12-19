@@ -67,7 +67,7 @@ const (
 var profileTools = map[string][]string{
 	ProfileCore: {
 		"read", "write", "edit_line", "batch_edit_file", "bash",
-		"webfetch", "websearch", "recall", "remember",
+		"webfetch", "websearch", "recall", "forget",
 		"get_goal", "create_goal", "update_goal", "question",
 		"subagent", "research",
 	},

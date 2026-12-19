@@ -14,16 +14,13 @@ import (
 // session, or a tier change refreshes the snapshot and the overlay
 // clears because its claims are inside the core by then.
 //
-// Only hard claims ride the overlay: constraints from any source, and
-// preferences the owner stated explicitly (remember). Ordinary facts
-// wait for consolidation; putting everything here would rebuild the
-// prefix cost in the tail.
+// Only hard claims ride the overlay: constraints from any source.
+// Preferences and ordinary facts wait for consolidation and matched
+// memory; putting everything here would rebuild the prefix cost in
+// the tail.
 
 func isHotClaim(c Claim) bool {
-	if c.Type == ClaimConstraint {
-		return true
-	}
-	return c.Type == ClaimPreference && strings.EqualFold(c.Source, "remember")
+	return c.Type == ClaimConstraint
 }
 
 // HotDeltaCap sizes the overlay by tier, in chars and items. Above the

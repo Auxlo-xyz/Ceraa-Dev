@@ -9,49 +9,36 @@ import (
 	"ceraa/internal/config"
 )
 
-func TestRememberRecallPrivacyScopes(t *testing.T) {
+func TestForgetRecallPrivacyScopes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "claims.jsonl")
 	group := "telegram-group:-1001"
-	remember := &RememberTool{}
+	forget := &ForgetTool{}
 	recall := &RecallMemoryTool{}
 
-	ownerSpec, err := remember.Translate(map[string]any{
-		"action": "remember", "type": "preference",
-		"text": "Owner writing preference is private.", "privacy": "shared",
+	// Seed claims the way harvest and legacy writes leave them: one
+	// owner-shared, one owner-private, one group-scoped.
+	if _, _, err := config.AddClaim(path, config.Claim{
+		Type: config.ClaimPreference, Text: "Owner writing preference is private.",
+		Privacy: config.PrivacyShared, Source: "compaction",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	private, _, err := config.AddClaim(path, config.Claim{
+		Type: config.ClaimPreference, Text: "Owner private writing preference.", Source: "remember",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownerSpec.Args["claims_file"] = path
-	ownerSpec.Args["memory_scope"] = config.PrivacyOwner
-	if _, err := remember.Run(ownerSpec); err != nil {
+	if _, _, err := config.AddClaim(path, config.Claim{
+		Type: config.ClaimDecision, Text: "Group writing decision stands.",
+		Privacy: group, Source: "compaction",
+	}); err != nil {
 		t.Fatal(err)
 	}
-	// Owner explicitly shared, so the group may open it. A second,
-	// unshared owner claim must stay invisible.
 	claims, err := config.ActiveClaims(path, "")
-	if err != nil || len(claims) != 1 || claims[0].Privacy != config.PrivacyShared {
-		t.Fatalf("shared claim: %+v err=%v", claims, err)
+	if err != nil || len(claims) != 3 {
+		t.Fatalf("seeded claims: %+v err=%v", claims, err)
 	}
-	private, _, err := config.AddClaim(path, config.Claim{Type: config.ClaimPreference, Text: "Owner private writing preference."})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// A group run asking to share still writes group scope.
-	groupSpec, err := remember.Translate(map[string]any{
-		"action": "remember", "type": "decision",
-		"text": "Group writing decision stands.", "privacy": "shared",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	groupSpec.Args["claims_file"] = path
-	groupSpec.Args["memory_scope"] = group
-	if _, err := remember.Run(groupSpec); err != nil {
-		t.Fatal(err)
-	}
-	claims, _ = config.ActiveClaims(path, "")
 	for _, c := range claims {
 		if strings.Contains(c.Text, "Group writing") && c.Privacy != group {
 			t.Fatalf("group claim privacy = %q, want %q", c.Privacy, group)
@@ -71,25 +58,23 @@ func TestRememberRecallPrivacyScopes(t *testing.T) {
 	}
 
 	// Group forget cannot retire the owner-private claim.
-	forgetSpec, err := remember.Translate(map[string]any{"action": "forget", "id": private.ID})
+	forgetSpec, err := forget.Translate(map[string]any{"id": private.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	forgetSpec.Args["claims_file"] = path
 	forgetSpec.Args["memory_scope"] = group
-	if _, err := remember.Run(forgetSpec); err == nil {
+	if _, err := forget.Run(forgetSpec); err == nil {
 		t.Fatal("group forgot owner-private claim")
 	}
 	// Unresolved scope cannot write at all.
-	noneSpec, err := remember.Translate(map[string]any{
-		"action": "remember", "type": "decision", "text": "Unresolved writing decision.",
-	})
+	noneSpec, err := forget.Translate(map[string]any{"id": private.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	noneSpec.Args["claims_file"] = path
 	noneSpec.Args["memory_scope"] = config.PrivacyNone
-	if _, err := remember.Run(noneSpec); err == nil {
-		t.Fatal("unresolved scope wrote a claim")
+	if _, err := forget.Run(noneSpec); err == nil {
+		t.Fatal("unresolved scope forgot a claim")
 	}
 }
