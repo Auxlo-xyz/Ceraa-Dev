@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Ceraa</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font-family: "Fredoka", system-ui, -apple-system, sans-serif; }
+  .bg { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  html[data-theme="dark"] .bg-light { display: none; }
+  html[data-theme="light"] .bg-dark { display: none; }
+  .center {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px; padding: 24px;
+    text-align: center;
+  }
+  /* 8s loading animation placeholder: replace with the real animation.
+     The wake event publishes 2.5s in (ceraa-wake-splash.js), so the
+     dashboard is normally up before this finishes. */
+  .mascot { width: 96px; height: 96px; border-radius: 28px; animation: wake-rise 8s ease-in-out forwards; }
+  @keyframes wake-rise {
+    0% { transform: scale(0.82) translateY(14px); opacity: 0.55; }
+    35% { transform: scale(1.04) translateY(0); opacity: 1; }
+    70% { transform: scale(1) translateY(-4px); opacity: 1; }
+    100% { transform: scale(1.02) translateY(0); opacity: 1; }
+  }
+  .bar { width: 168px; height: 5px; border-radius: 999px; overflow: hidden; background: rgba(255,255,255,0.35); }
+  html[data-theme="light"] .bar { background: rgba(0,60,140,0.18); }
+  .bar-fill { height: 100%; width: 0; border-radius: 999px; background: #22cfff; animation: wake-fill 8s linear forwards; }
+  @keyframes wake-fill { from { width: 0; } to { width: 100%; } }
+  .status { font-size: 17px; font-weight: 500; color: #ffffff; text-shadow: 0 1px 8px rgba(0, 40, 90, 0.45); }
+  html[data-theme="light"] .status { color: #0a2a4a; text-shadow: none; }
+  .retry {
+    display: none; border: 0; border-radius: 999px; padding: 12px 28px;
+    font: inherit; font-size: 16px; font-weight: 600; cursor: pointer;
+    background: #0062ff; color: #ffffff;
+  }
+  .retry.show { display: block; }
+</style>
+</head>
+<body>
+  <img class="bg bg-dark" src="bg-dark.svg" alt="">
+  <img class="bg bg-light" src="bg-light.svg" alt="">
+  <main class="center">
+    <img class="mascot" src="mascot.svg" alt="Ceraa">
+    <div class="bar"><div class="bar-fill"></div></div>
+    <div class="status" id="status">Waking Ceraa...</div>
+    <button class="retry" id="retry" type="button">Retry</button>
+  </main>
+  <script src="ceraa-nostr.js"></script>
+  <script src="ceraa-wake-splash.js"></script>
+  <script>
+    document.documentElement.dataset.theme = CeraaWake.theme();
+    var statusEl = document.getElementById("status");
+    var retryBtn = document.getElementById("retry");
+    function run() {
+      retryBtn.classList.remove("show");
+      var fill = document.querySelector(".bar-fill");
+      var clone = fill.cloneNode();
+      fill.replaceWith(clone);
+      CeraaWake.start({
+        onStatus: function (s) { statusEl.textContent = s; },
+        onTimeout: function () { retryBtn.classList.add("show"); },
+      });
+    }
+    retryBtn.onclick = run;
+    run();
+  </script>
+</body>
+</html>

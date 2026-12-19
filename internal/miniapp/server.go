@@ -344,6 +344,9 @@ type Server struct {
 	// by the loop that exists to fix a dead one.
 	tunnelDesired  bool
 	tunnelActivity time.Time
+	// wakeMu guards lastWake, the wake relay cooldown stamp.
+	wakeMu   sync.Mutex
+	lastWake time.Time
 	// sessions holds the sessions minted from fresh initData, keyed by a
 	// random token. In memory on purpose: a restart revokes all of them.
 	// sessionEpoch is the revocation generation: bumping it ends every
@@ -997,6 +1000,7 @@ func (s *Server) Start() error {
 	s.ensureLog()
 	s.http = &http.Server{Handler: s.Handler()}
 	go s.idleTunnelLoop()
+	s.startWakeRelay()
 	go func() {
 		if err := s.http.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			warn("Mini App server stopped: " + err.Error())
