@@ -1209,27 +1209,21 @@ func TestSpeedAndDevModeSwapped(t *testing.T) {
 		`<div className="h-left">`,
 		`className="status-icon done"`,
 		`<div className="t-row">Speed</div>`,
-		`<div className="t-body">Tokens per second</div>`,
-		`<div className="h-right">`,
-		`className="t-row tnum speed-value"`,
-		`className="speed-unit">tok/s</span>`,
+		`<div className="t-body">{fmtRate(activityTps.rate)} tokens per second</div>`,
 	} {
 		if !strings.Contains(row, want) {
 			t.Errorf("speed row lost aligned piece %q", want)
 		}
 	}
-	for _, gone := range []string{"speed-centered", "t-hero", "hero-unit", "TOKENS/S"} {
+	for _, gone := range []string{"speed-centered", "t-hero", "hero-unit", "TOKENS/S", "speed-value", "speed-unit", "h-right", "tok/s"} {
 		if strings.Contains(row, gone) {
 			t.Errorf("speed row still carries hero piece %q", gone)
 		}
 	}
-	// Value at a quarter of t-row 15px, unit a quarter of 12px, right aligned.
-	for _, want := range []string{
-		".speed-value { text-align: right; white-space: nowrap; font-size: 3.75px; }",
-		".speed-unit { color: var(--accent); font-size: 3px;",
-	} {
-		if !strings.Contains(markup, want) {
-			t.Errorf("speed value size pin lost %q", want)
+	// No right-side value: the rate lives in the subheading.
+	for _, gone := range []string{".speed-value", ".speed-unit", "11.25px"} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("speed right-value CSS survived %q", gone)
 		}
 	}
 	if strings.Contains(markup, ".speed-centered") || strings.Contains(markup, ".speed-row { justify-content: center; }") {
