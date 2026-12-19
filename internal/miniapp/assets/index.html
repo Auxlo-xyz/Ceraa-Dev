@@ -1085,6 +1085,47 @@
       text-decoration: underline;
     }
 
+    /* Provider Profiles add control: a plain light-grey circle with a
+       centered plus, no text label. The accessible name carries the
+       meaning the old text link spelled out. */
+    .provider-hero-side {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+    }
+    .add-circle-btn {
+      width: 44px;
+      height: 44px;
+      border: none;
+      border-radius: 50%;
+      background: var(--well);
+      color: var(--ink);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex: 0 0 auto;
+      padding: 0;
+    }
+    .add-circle-btn:hover {
+      background: var(--well-hover);
+    }
+    .add-circle-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .add-circle-btn svg {
+      width: 20px;
+      height: 20px;
+      display: block;
+      transition: transform 0.18s ease;
+    }
+    /* Toggle add controls turn the plus into a close mark while their
+       form is open, so cancel stays one tap on the same circle. */
+    .add-circle-btn.is-open svg {
+      transform: rotate(45deg);
+    }
+
     /* Clean Hairline Rows */
     /* Code editor (file browser) */
     /* A fixed inset-0 overlay escapes body's --tg-top padding, so Telegram's
@@ -6174,8 +6215,10 @@ contextLimit: p.context_limit || 0,
                     </div>
                   </div>
                   <div>
-                    <button className="action-link" onClick={() => setAddingJob(!addingJob)}>
-                      {addingJob ? "Cancel" : "+ New schedule"}
+                    <button type="button" className={"add-circle-btn" + (addingJob ? " is-open" : "")} aria-label={addingJob ? "Cancel new schedule" : "New schedule"} title={addingJob ? "Cancel new schedule" : "New schedule"} aria-expanded={addingJob} onClick={() => setAddingJob(!addingJob)}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
                     </button>
                   </div>
                 </div>
@@ -6303,9 +6346,11 @@ contextLimit: p.context_limit || 0,
                       <span className="hero-unit">PROFILES</span>
                     </div>
                   </div>
-                  <div>
-                    <button className="action-link" onClick={() => openProfileSheet(null)}>
-                      + Add profile
+                  <div className="provider-hero-side">
+                    <button type="button" className="add-circle-btn" aria-label="Add profile" title="Add profile" onClick={() => openProfileSheet(null)}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
                     </button>
                     <div className="t-body">Active: {activeProfile.name}</div>
                   </div>
@@ -6599,15 +6644,21 @@ contextLimit: p.context_limit || 0,
                       <span className="hero-unit">KEYS</span>
                     </div>
                   </div>
-                  <div>
+                  <div className="provider-hero-side">
                     <button
-                      className="action-link"
+                      type="button"
+                      className={"add-circle-btn" + (addingSecret ? " is-open" : "")}
+                      aria-label={addingSecret ? "Cancel adding secret" : "Add secret"}
+                      title={addingSecret ? "Cancel adding secret" : "Add secret"}
+                      aria-expanded={addingSecret}
                       onClick={() => {
                         setAddingSecret(!addingSecret);
                         setSecretError(null);
                       }}
                     >
-                      {addingSecret ? "Cancel" : "+ Add secret"}
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
                     </button>
                     <div className="t-body">Names & byte lengths only</div>
                   </div>

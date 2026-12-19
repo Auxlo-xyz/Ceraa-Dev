@@ -1446,3 +1446,35 @@ func TestSessionCardsPlainIconsNoDownload(t *testing.T) {
 		}
 	}
 }
+
+func TestAddCircleButtonsReplacePlusText(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{"+ Add", "+ New schedule"} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("miniapp still renders the %q text button", gone)
+		}
+	}
+	for _, want := range []string{
+		`className="add-circle-btn"`,
+		`aria-label="Add profile"`,
+		`"Cancel adding secret" : "Add secret"`,
+		`"Cancel new schedule" : "New schedule"`,
+		"aria-expanded={addingSecret}",
+		"aria-expanded={addingJob}",
+		".add-circle-btn.is-open svg {",
+		"onClick={() => openProfileSheet(null)}",
+		".add-circle-btn {",
+		"border-radius: 50%;",
+		"background: var(--well);",
+		"place-items: center;",
+		`d="M12 5v14M5 12h14"`,
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("add circle buttons lost %q", want)
+		}
+	}
+}
