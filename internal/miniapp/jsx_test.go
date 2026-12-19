@@ -1185,20 +1185,41 @@ func TestSpeedAndDevModeSwapped(t *testing.T) {
 		t.Fatalf("read the dashboard: %v", err)
 	}
 	markup := stripComments(string(page))
-	// Speed lives in the Status card, centered, where the Dev Mode row
-	// used to be: after the Status heading, before Reasoning Effort.
+	// Speed lives in the Status card where the Dev Mode row used to
+	// be: after the Status heading, before Reasoning Effort. It is a
+	// plain status row aligned with context and Version above it:
+	// icon, title, subline in h-left, value right in h-right where
+	// the toggles sit. No centered hero number inside the row list.
 	status := strings.Index(markup, `<h2 className="t-sec">Status</h2>`)
 	speed := strings.Index(markup, `className="h-row speed-row"`)
 	reasoning := strings.Index(markup, `<h2 className="t-sec">Reasoning Effort</h2>`)
 	if status < 0 || speed < status || reasoning < speed {
 		t.Error("speed row is not inside the Status card")
 	}
-	if !strings.Contains(markup, ".speed-row { justify-content: center; }") ||
-		!strings.Contains(markup, ".speed-centered { width: 100%; text-align: center; }") {
-		t.Error("speed value is not center-aligned in the Status card")
+	row := markup[speed:]
+	if end := strings.Index(row, "</div>\n                </div>"); end > 0 {
+		row = row[:end]
 	}
-	if !strings.Contains(markup, "TOKENS/S") {
-		t.Error("speed row lost the big tokens/s number")
+	for _, want := range []string{
+		`<div className="h-left">`,
+		`className="status-icon done"`,
+		`<div className="t-row">Speed</div>`,
+		`<div className="t-body">Tokens per second</div>`,
+		`<div className="h-right">`,
+		`className="t-row tnum speed-value"`,
+		`className="speed-unit">tok/s</span>`,
+	} {
+		if !strings.Contains(row, want) {
+			t.Errorf("speed row lost aligned piece %q", want)
+		}
+	}
+	for _, gone := range []string{"speed-centered", "t-hero", "hero-unit", "TOKENS/S"} {
+		if strings.Contains(row, gone) {
+			t.Errorf("speed row still carries hero piece %q", gone)
+		}
+	}
+	if strings.Contains(markup, ".speed-centered") || strings.Contains(markup, ".speed-row { justify-content: center; }") {
+		t.Error("centered speed CSS survived the alignment fix")
 	}
 	// Dev Mode took the standalone card on Activity, between Agent
 	// Split and Top Models, toggle behavior intact.
