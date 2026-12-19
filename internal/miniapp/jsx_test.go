@@ -784,7 +784,6 @@ func TestEveryAddedDataCardPagesLikeTheFileBrowser(t *testing.T) {
 	cards := map[string]string{
 		"goalsPager":         "usePager(activeSession.todos, 8, activeSession.id)",
 		"cachePager":         "usePager(endpointCacheStats, 6)",
-		"rootsPager":         "usePager(projectRoots, 8)",
 		"worktreesPager":     "usePager(worktrees, 8)",
 		"skillsPager":        "usePager(skills, 6)",
 		"mcpsPager":          "usePager(mcps, 8)",
@@ -1005,8 +1004,7 @@ func TestStoredSecretsIconsEditAndNormalization(t *testing.T) {
 	}
 }
 
-// Empty orphans hide like Stored Secrets: Project Roots keeps its heading
-// and Add action but drops the empty card, Configured Profiles and
+// Empty orphans hide like Stored Secrets: Configured Profiles and
 // Subscription Auth States drop heading, list, and pager at zero.
 func TestEmptyOrphanSectionsHide(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
@@ -1015,10 +1013,8 @@ func TestEmptyOrphanSectionsHide(t *testing.T) {
 	}
 	markup := stripComments(string(page))
 	for _, want := range []string{
-		"{projectRoots.length > 0 && (",
 		"{providerProfiles.length > 0 && (",
 		"{subscriptions.length > 0 && (",
-		"+ Add project root",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("empty orphan guard lost %q", want)
@@ -1325,6 +1321,34 @@ func TestMetricsRhythmCardRemoved(t *testing.T) {
 	}
 	// Neighbour survives: Live Runs below.
 	for _, want := range []string{"Live Runs"} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("dashboard lost %q beside the removed card", want)
+		}
+	}
+}
+
+func TestProjectRootsCardRemoved(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{
+		`<h2 className="t-sec">Project Roots</h2>`,
+		"+ Add project root",
+		"handleAddProjectRoot",
+		"rootsPager",
+		"addingRoot",
+		"newRootInput",
+		"projectCurrent",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("removed Project Roots card left %q behind", gone)
+		}
+	}
+	// Neighbours survive: the mounted count hero and workspace root above,
+	// Git Worktrees below.
+	for _, want := range []string{"Mounted Project Roots", "Workspace Root (Env-Pinned)", "Git Worktrees"} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("dashboard lost %q beside the removed card", want)
 		}
