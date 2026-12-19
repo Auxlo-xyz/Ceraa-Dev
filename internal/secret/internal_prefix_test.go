@@ -105,3 +105,28 @@ func TestSetUserRefusesReservedNames(t *testing.T) {
 		t.Fatalf("the reserved credential was replaced: value=%q err=%v", got, err)
 	}
 }
+
+func TestProviderAPIKeyFallsBackForMigratedDefault(t *testing.T) {
+	dir := t.TempDir()
+	if err := Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set("provider_api_key_default", "legacy-key"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"config", "config-2"} {
+		got, err := ProviderAPIKey(id)
+		if err != nil || got != "legacy-key" {
+			t.Errorf("ProviderAPIKey(%q) = %q, %v", id, got, err)
+		}
+	}
+	if _, err := ProviderAPIKey("other"); err == nil {
+		t.Error("unrelated provider inherited the legacy default key")
+	}
+	if err := Set("provider_api_key_config", "new-key"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ProviderAPIKey("config"); got != "new-key" {
+		t.Errorf("migrated profile key = %q, want its own key first", got)
+	}
+}
