@@ -1088,12 +1088,6 @@
     /* Provider Profiles add control: a plain light-grey circle with a
        centered plus, no text label. The accessible name carries the
        meaning the old text link spelled out. */
-    .provider-hero-side {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 8px;
-    }
     .add-circle-btn {
       width: 44px;
       height: 44px;
@@ -6346,13 +6340,12 @@ contextLimit: p.context_limit || 0,
                       <span className="hero-unit">PROFILES</span>
                     </div>
                   </div>
-                  <div className="provider-hero-side">
+                  <div>
                     <button type="button" className="add-circle-btn" aria-label="Add profile" title="Add profile" onClick={() => openProfileSheet(null)}>
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
                         <path d="M12 5v14M5 12h14" />
                       </svg>
                     </button>
-                    <div className="t-body">Active: {activeProfile.name}</div>
                   </div>
                 </div>
                 </div>
@@ -6644,7 +6637,7 @@ contextLimit: p.context_limit || 0,
                       <span className="hero-unit">KEYS</span>
                     </div>
                   </div>
-                  <div className="provider-hero-side">
+                  <div>
                     <button
                       type="button"
                       className={"add-circle-btn" + (addingSecret ? " is-open" : "")}
@@ -6660,7 +6653,6 @@ contextLimit: p.context_limit || 0,
                         <path d="M12 5v14M5 12h14" />
                       </svg>
                     </button>
-                    <div className="t-body">Names & byte lengths only</div>
                   </div>
                 </div>
                 </div>
