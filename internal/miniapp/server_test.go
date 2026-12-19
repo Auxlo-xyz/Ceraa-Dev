@@ -1243,7 +1243,6 @@ func TestTheShippedScriptIsWhole(t *testing.T) {
 		"/api/stop",       // stopping the run it is displaying
 		"/api/sessions",   // the session list
 		"/api/secrets",    // and the settings surface
-		"/api/compaction", // the one control that writes to a session
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the shipped shell no longer contains %q; the script is not whole and the "+

@@ -269,7 +269,7 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 	}
 
 	total := strings.Count(markup, `className="hero-band"`)
-	flush := strings.Count(markup, `className="hero-band flush"`)
+	flush := strings.Count(markup, `className="hero-band flush"`) + strings.Count(markup, `className="hero-band flush centered"`)
 	if flush != 14 {
 		t.Errorf("%d bands are flush, want the 14 that hold a whole card", flush)
 	}
@@ -279,7 +279,7 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 
 	lines := strings.Split(markup, "\n")
 	for i, line := range lines {
-		if !strings.Contains(line, `className="hero-band flush"`) {
+		if !strings.Contains(line, `className="hero-band flush"`) && !strings.Contains(line, `className="hero-band flush centered"`) {
 			continue
 		}
 		if !opensACardAbove(lines, i) {
@@ -1178,12 +1178,33 @@ func TestSpeedCardShowsOnlyTheRate(t *testing.T) {
 	if !strings.Contains(markup, `<h2 className="t-sec">Speed</h2>`) {
 		t.Error("speed card heading is not Speed")
 	}
+	if !strings.Contains(markup, "hero-band flush centered") || !strings.Contains(markup, ".hero-band.centered { justify-content: center; text-align: center; }") {
+		t.Error("speed value is not center-aligned in its card")
+	}
 	if !strings.Contains(markup, "TOKENS/S") {
 		t.Error("speed card lost the big tokens/s number")
 	}
 	for _, gone := range []string{"Throughput", "Output tokens", "Decode time", "Timed runs"} {
 		if strings.Contains(markup, gone) {
 			t.Errorf("speed card still renders %q", gone)
+		}
+	}
+}
+
+func TestContextCardShowsPercentUsedOnly(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, want := range []string{"% USED", "context_used_tokens", "contextUsedTok", "of \" + fmtInt(total) + \" tokens", "No context usage reported yet"} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("context card lost %q", want)
+		}
+	}
+	for _, gone := range []string{"Compact Now", "Not compacted from here yet", "triggerManualCompaction"} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("context card still renders %q", gone)
 		}
 	}
 }

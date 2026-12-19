@@ -107,3 +107,22 @@ func TestWebSessionStatsPointsCarryRequests(t *testing.T) {
 		t.Fatalf("points = %+v, want one point with req 7", points)
 	}
 }
+
+// Context fill is the newest assistant turn's provider-reported request
+// size, not lifetime totals: later user text and older turns do not count.
+func TestWebSessionStatsContextUsedIsNewestAssistantReport(t *testing.T) {
+	sess := &sessionstore.Session{ID: "s1", Messages: []sessionstore.Message{
+		{Role: llm.RoleAssistant, Usage: llm.UsageInfo{InputTokens: 50000, OutputTokens: 100}},
+		{Role: llm.RoleUser, Content: "next"},
+		{Role: llm.RoleAssistant, Usage: llm.UsageInfo{InputTokens: 94208, OutputTokens: 0}},
+		{Role: llm.RoleUser, Content: "pending"},
+	}}
+	summary, _ := webSessionStats(sess, map[string]*endpointAggregate{})
+	if got := summary["context_used_tokens"]; got != 94208 {
+		t.Fatalf("context_used_tokens = %v, want 94208", got)
+	}
+	empty, _ := webSessionStats(&sessionstore.Session{ID: "s2"}, map[string]*endpointAggregate{})
+	if got := empty["context_used_tokens"]; got != 0 {
+		t.Fatalf("empty context_used_tokens = %v, want 0 unknown", got)
+	}
+}
