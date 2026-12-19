@@ -88,3 +88,45 @@ func TestPrewarmRespectsTunnelOff(t *testing.T) {
 		t.Fatal("prewarm woke a disabled tunnel")
 	}
 }
+
+// Boot auto-provision path: StartTunnel (what settleBootMiniAppButton calls
+// at startup, provisioning the client through the resolver seam) brings the
+// tunnel up with no owner interaction, then the 20 minute idle window sleeps
+// it at the boundary, and an authorized interaction (prewarm) wakes it again.
+func TestBootProvisionThenIdleSleepAtTwentyMinutesAndWake(t *testing.T) {
+	isolateTunnel(t)
+	client := fakeOpentunnel(t)
+	previous := resolveTunnelClient
+	resolveTunnelClient = func() (string, string) { return client, "" }
+	t.Cleanup(func() { resolveTunnelClient = previous })
+	t.Setenv("CERAA_MINIAPP_TUNNEL_IDLE_MINUTES", "20")
+
+	srv, _, _ := newFixture(t, testUser)
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer srv.Close()
+
+	origin, err := srv.StartTunnel()
+	if err != nil || origin != fakeOrigin {
+		t.Fatalf("boot StartTunnel = (%q, %v), want %q", origin, err, fakeOrigin)
+	}
+	boot := time.Now()
+	if srv.IdleShutdownTunnel(boot.Add(19*time.Minute + 59*time.Second)) {
+		t.Fatal("slept before the 20 minute window ran out")
+	}
+	if !srv.IdleShutdownTunnel(boot.Add(20 * time.Minute)) {
+		t.Fatal("did not sleep at the 20 minute boundary")
+	}
+	if srv.TunnelAddress() != "" || srv.TunnelDesired() {
+		t.Fatal("tunnel still up or desired after idle sleep")
+	}
+	srv.PrewarmTunnel()
+	deadline := time.Now().Add(10 * time.Second)
+	for srv.TunnelAddress() == "" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if srv.TunnelAddress() != fakeOrigin {
+		t.Fatalf("wake origin = %q, want %q", srv.TunnelAddress(), fakeOrigin)
+	}
+}

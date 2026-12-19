@@ -283,7 +283,7 @@ type PollInput struct {
 
 // TunnelInput is the Mini App tunnel's desired and actual state. Desired
 // is nil when the caller cannot know it (the CLI): a stopped tunnel is
-// then the ordinary on-demand sleep, not a fault.
+// then the ordinary idle sleep, not a fault.
 type TunnelInput struct {
 	Enabled        bool
 	DisabledReason string
@@ -589,9 +589,9 @@ func (c *Collector) checkTunnel() Check {
 			check.Detail = "it is provisioned on first tunnel start"
 		}
 	default:
-		// CLI view of a stopped service: starts on demand.
+		// CLI view of a stopped service: idle sleep after boot provisioning.
 		check.Status = StatusHealthy
-		check.Summary = "tunnel starts on demand"
+		check.Summary = "tunnel auto-provisions on boot, sleeps when idle"
 	}
 	return check
 }
