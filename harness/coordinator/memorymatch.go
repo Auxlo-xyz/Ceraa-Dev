@@ -61,6 +61,9 @@ type memoryMatcher struct {
 	// their headline, and printing both is paying twice for one fact.
 	// Set by the runner before blockFor, cleared after.
 	suppressSessions map[string]bool
+	// budgets sizes the block for the model tier. Zero value reads
+	// as standard so existing callers keep current behaviour.
+	budgets config.TierBudgets
 }
 
 func newMemoryMatcher() *memoryMatcher {
@@ -93,20 +96,34 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	// The ledger rides the query so the weight lands inside Match, before its
 	// sort and cap: a demoted entry must lose its slot, not just its order.
 	q.Usage = compaction.LoadUsage(dir)
-	matches := m.matchFn(dir, q)
+	budgets := m.budgets
+	if budgets.RelatedChars <= 0 {
+		budgets = config.BudgetsForTier(config.TierStandard)
+	}
+	memQ := q
+	memQ.MaxMatches = budgets.MaxMemories
+	matches := m.matchFn(dir, memQ)
 
 	var noteMatches []config.NoteMatch
 	if m.noteMatchFn != nil {
-		noteMatches = m.noteMatchFn(m.notesDir, q)
+		noteQ := q
+		noteQ.MaxMatches = budgets.MaxNotes
+		noteMatches = m.noteMatchFn(m.notesDir, noteQ)
 	} else if m.notesDir != "" {
-		noteMatches = config.MatchNotes(m.notesDir, q)
+		noteQ := q
+		noteQ.MaxMatches = budgets.MaxNotes
+		noteMatches = config.MatchNotes(m.notesDir, noteQ)
 	}
 
 	var claimMatches []config.ClaimMatch
 	if m.claimMatchFn != nil {
-		claimMatches = m.claimMatchFn(m.claimsFile, q)
+		claimQ := q
+		claimQ.MaxMatches = budgets.MaxClaims
+		claimMatches = m.claimMatchFn(m.claimsFile, claimQ)
 	} else if m.claimsFile != "" {
-		claimMatches = config.MatchClaims(m.claimsFile, q)
+		claimQ := q
+		claimQ.MaxMatches = budgets.MaxClaims
+		claimMatches = config.MatchClaims(m.claimsFile, claimQ)
 	}
 
 	if len(matches) == 0 && len(noteMatches) == 0 && len(claimMatches) == 0 {
@@ -151,6 +168,16 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	// already ordered them.
 	rankedMemories := keptMemories
 	keptMemories = dedupMemoryMatches(keptMemories)
+
+	if len(keptClaims) > budgets.MaxClaims {
+		keptClaims = keptClaims[:budgets.MaxClaims]
+	}
+	if len(keptNotes) > budgets.MaxNotes {
+		keptNotes = keptNotes[:budgets.MaxNotes]
+	}
+	if len(keptMemories) > budgets.MaxMemories {
+		keptMemories = keptMemories[:budgets.MaxMemories]
+	}
 
 	// Keep the combined block bounded when several sources fit: claims
 	// are the densest facts, so memories yield slots first.
@@ -275,36 +302,16 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 	}
 
 	total := len(keptNotes) + len(keptMemories) + len(keptClaims)
-	var header string
-	switch {
-	case len(keptClaims) > 0 && (len(keptNotes) > 0 || len(keptMemories) > 0):
-		header = fmt.Sprintf("%d memories match. use recall for sessions and claims or read for notes:", total)
-	case len(keptClaims) > 0:
-		noun := "claims match"
-		if total == 1 {
-			noun = "claim matches"
-		}
-		header = fmt.Sprintf("%d %s. use recall to open one:", total, noun)
-	case len(keptNotes) > 0 && len(keptMemories) > 0:
-		header = fmt.Sprintf("%d memories match. use recall for sessions or read for notes:", total)
-	case len(keptNotes) > 0:
-		noun := "note matches"
-		if total == 1 {
-			noun = "note match"
-		}
-		header = fmt.Sprintf("%d %s. use read to see full details:", total, noun)
-	default:
-		noun := "memories match"
-		if total == 1 {
-			noun = "memory match"
-		}
-		header = fmt.Sprintf("%d %s. use recall to see full details:", total, noun)
-	}
+	// Deterministic selection, not a recommendation: the harness
+	// already ranked and capped these. Small models fumble blocks
+	// that ask them to evaluate pointers, so the header states the
+	// selection as fact and the lines carry the content.
+	header := fmt.Sprintf("Relevant memory selected for this message (%d):", total)
 
 	// Aggregate budget: drop lowest ranked lines (the tail) until the
 	// block fits. Claims and notes rank ahead of memories in line order,
 	// so memory lines and the top snippet yield first.
-	for len(lines) > 1 && len(header)+len(strings.Join(lines, "\n")) > relatedMemoryBudgetChars {
+	for len(lines) > 1 && len(header)+len(strings.Join(lines, "\n")) > budgets.RelatedChars {
 		lines = lines[:len(lines)-1]
 	}
 	return "<related-memory>\n" + header + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
@@ -339,7 +346,11 @@ func (m *memoryMatcher) packBlockFor(q config.MemoryQuery) string {
 		svc := &contextpack.Service{Dir: m.packsDir}
 		matchFn = svc.Match
 	}
-	result := matchFn(q.Primary+" "+q.Secondary, q.PrivacyScope, contextPackBudgetChars)
+	packBudget := m.budgets.PackChars
+	if packBudget <= 0 {
+		packBudget = contextPackBudgetChars
+	}
+	result := matchFn(q.Primary+" "+q.Secondary, q.PrivacyScope, packBudget)
 	if result.Block == "" || len(result.Sections) == 0 {
 		return ""
 	}

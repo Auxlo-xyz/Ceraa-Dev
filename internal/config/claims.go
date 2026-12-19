@@ -606,7 +606,11 @@ func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
 			continue
 		}
 		out = append(out, ClaimMatch{Claim: c, Undetermined: c.Undetermined, Trust: ClaimTrust(c), Score: m.Score, Topic: m.Topic, Terms: m.Terms, Snippet: m.Snippet})
-		if len(out) == maxClaimMatches {
+		capMatches := maxClaimMatches
+		if q.MaxMatches > 0 {
+			capMatches = q.MaxMatches
+		}
+		if len(out) == capMatches {
 			break
 		}
 	}

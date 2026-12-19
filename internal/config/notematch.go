@@ -477,7 +477,11 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		return di.Slug < dj.Slug
 	})
 
-	kept := make([]NoteMatch, 0, maxNoteMatches)
+	capMatches := maxNoteMatches
+	if q.MaxMatches > 0 {
+		capMatches = q.MaxMatches
+	}
+	kept := make([]NoteMatch, 0, capMatches)
 	for _, s := range scored {
 		doc := ix.docs[s.docIdx]
 		topic := noteTopic(doc, primaryTopicWeights, secondaryTopicWeights)
@@ -487,7 +491,7 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 			Topic: topic,
 			Terms: matchTerms(doc.Slug+" "+doc.WorkDir+" "+doc.About+" "+doc.Body, primaryWeights, memoryTermsMax),
 		})
-		if len(kept) == maxNoteMatches {
+		if len(kept) == capMatches {
 			break
 		}
 	}
