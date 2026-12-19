@@ -554,6 +554,12 @@ func TestTheIdleRunRowSaysItOnceAndShortly(t *testing.T) {
 	if got := strings.Count(markup, `"No active run in flight"`); got != 0 {
 		t.Errorf("%d copies of the long idle wording remain; the row is meant to read \"No active run\"", got)
 	}
+	if strings.Contains(markup, "Idle. Runs start from Telegram.") {
+		t.Error("Live Runs idle card still carries the old Telegram tagline")
+	}
+	if !strings.Contains(markup, ">No active run</div>") {
+		t.Error("Live Runs idle card does not read No active run")
+	}
 	if got := strings.Count(markup, `"No active run"`); got != 2 {
 		t.Errorf("%d copies of \"No active run\", want 2: the row label and the idle step placeholder", got)
 	}
