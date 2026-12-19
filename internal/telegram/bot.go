@@ -427,6 +427,18 @@ type miniAppWatcher interface {
 // sweepMiniAppTunnel is one pass of the watchdog over the tunnel's state.
 func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
 	if !srv.TunnelDesired() && !bootTunnelWanted.Load() {
+		if miniapp.WakeRelayConfigured() && miniAppPublishedOrigin() != "" {
+			// Sleeping, but the button points at the wake splash, which
+			// is exactly how it wakes. Keep it, repairing only drift.
+			if want := miniAppMenuURL(miniAppPublishedOrigin()); want != miniAppPublishedButtonURL() {
+				if err := setChatMenuButton(token, miniAppMenuButtonText, want); err != nil {
+					logger.Warn("Mini App menu button not updated: " + err.Error())
+					return
+				}
+				noteMiniAppPublished(miniAppPublishedOrigin())
+			}
+			return
+		}
 		// Sleeping on purpose. The menu button must not keep advertising
 		// a dead origin, so it goes back to a plain label until wake.
 		if miniAppPublishedOrigin() != "" {
@@ -476,6 +488,10 @@ var (
 	miniappMu        sync.Mutex
 	miniappServer    *miniapp.Server
 	miniappPublished string
+	// miniappPublishedButton is the exact URL last given to the menu
+	// button. With the wake relay configured that is the splash URL,
+	// which carries the wake tag, so it is compared but never logged.
+	miniappPublishedButton string
 )
 
 // miniAppPublishedOrigin is the address the menu button was last given.
@@ -493,6 +509,24 @@ func noteMiniAppPublished(origin string) {
 	miniappMu.Lock()
 	defer miniappMu.Unlock()
 	miniappPublished = origin
+	if origin == "" {
+		miniappPublishedButton = ""
+	} else {
+		miniappPublishedButton = miniapp.WakeMenuURL(origin)
+	}
+}
+
+func miniAppPublishedButtonURL() string {
+	miniappMu.Lock()
+	defer miniappMu.Unlock()
+	return miniappPublishedButton
+}
+
+// miniAppMenuURL is the URL for the menu button: the wake splash when
+// the relay is configured, the origin itself otherwise. Never log it,
+// the splash form carries the wake tag.
+func miniAppMenuURL(origin string) string {
+	return miniapp.WakeMenuURL(origin)
 }
 
 // bootTunnelWanted records that the boot path declared the Mini App public:
@@ -610,7 +644,7 @@ func clearChatMenuButton(token string, text string) error {
 // function is what keeps them from disagreeing.
 func publishMiniAppAddress(token string, chatID int64, address string) {
 	send(token, chatID, "Mini App:\n"+address)
-	if err := setChatMenuButton(token, miniAppMenuButtonText, address); err != nil {
+	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(address)); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
@@ -650,7 +684,7 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 	// advertising a sleeping origin forever.
 	bootTunnelWanted.Store(false)
 	logger.Info("Mini App shared at " + address)
-	if err := setChatMenuButton(token, miniAppMenuButtonText, address); err != nil {
+	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(address)); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
@@ -1501,7 +1535,16 @@ func Run() error {
 			// that creates the identity. The button is taken back to a plain
 			// label first, so it is never wrong, only briefly incomplete, and
 			// the same address is set back when the tunnel is up.
-			if err := clearChatMenuButton(token, miniAppMenuButtonStartingText); err != nil {
+			if miniapp.WakeRelayConfigured() && miniapp.RecordedTunnelOrigin() != "" {
+				// The splash is tappable while provisioning runs: it
+				// publishes a wake ping and waits for the origin.
+				origin := miniapp.RecordedTunnelOrigin()
+				if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(origin)); err != nil {
+					logger.Warn("Mini App menu button not updated: " + err.Error())
+				} else {
+					noteMiniAppPublished(origin)
+				}
+			} else if err := clearChatMenuButton(token, miniAppMenuButtonStartingText); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}
 			bootTunnelWanted.Store(true)

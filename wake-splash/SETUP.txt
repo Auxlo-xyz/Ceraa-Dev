@@ -1,0 +1,67 @@
+Ceraa wake splash: setup
+========================
+
+What this is
+------------
+Tap the Ceraa menu button while the tunnel is asleep and you get this
+splash instead of a dead page. The loading animation plays (8 seconds,
+placeholder in index.html, replace with the real animation), 2.5
+seconds in the page publishes a signed ephemeral Nostr wake event to a
+few public relays, the daemon's idle relay subscriptions see it and
+start the tunnel, and the splash redirects into the mini app when the
+daemon answers, normally before the animation ends.
+
+No account, no backend, no worker, no Cloudflare. Public Nostr relays
+forward the event; ephemeral events (kind 24134) are not stored. Wake
+is not access: the event only starts the tunnel, and the mini app's
+Telegram auth still gates everything behind the splash. Anyone who
+learns an install's wake tag can ring the doorbell, nothing more, and
+the daemon rate-limits wakes with a 10 second cooldown.
+
+Publish the splash on GitHub Pages
+----------------------------------
+The splash must be publicly reachable, and the Ceraa source repo is
+private, so it cannot serve it. Use a small public repo:
+
+  1. Create a public repo, e.g. ceraa-wake.
+  2. Copy this wake-splash folder's contents to the repo root:
+     index.html, ceraa-nostr.js, ceraa-wake-splash.js, bg-dark.svg,
+     bg-light.svg, mascot.svg. (SETUP.txt and the test file are not
+     needed on Pages.)
+  3. Repo Settings, Pages, deploy from the main branch root.
+  4. Your splash URL is https://<you>.github.io/ceraa-wake/
+
+Point Ceraa at it
+-----------------
+Set in the daemon environment and restart:
+
+  CERAA_WAKE_SPLASH_URL=https://<you>.github.io/ceraa-wake/
+
+That is all. The daemon generates a per-install wake tag (stored 0600
+in the data directory as wake-tag, delete the file to rotate it),
+subscribes to the default public relays, and points the menu button at
+the splash with tag, origin, and relays as parameters. The button
+stays on the splash while the tunnel sleeps, which is how it wakes.
+
+Optional:
+  CERAA_WAKE_RELAYS=wss://relay.example,wss://relay2.example
+      Replace the default relay list. The same list is handed to the
+      splash, so both ends always agree. Use several: relays are
+      volunteers' servers with no SLA, any one delivering is enough.
+  CERAA_WAKE=off
+      Hard disable, even with a splash configured. Unsetting
+      CERAA_WAKE_SPLASH_URL also disables and restores the plain
+      origin menu button exactly as before.
+
+Notes
+-----
+- The splash signs with a throwaway key per page load
+  (ceraa-nostr.js, vendored BIP-340, no CDN). The tag is the
+  credential; the key exists because relays reject unsigned events.
+- Dark and light backgrounds are the exact mini app background SVGs.
+  Theme comes from Telegram's theme params, no SDK script.
+- The redirect preserves the URL fragment verbatim so Telegram
+  initData survives into the mini app.
+- If the daemon is offline the splash times out after 20 seconds with
+  a retry button instead of spinning forever.
+- Tests: node ceraa-wake-splash.test.mjs
