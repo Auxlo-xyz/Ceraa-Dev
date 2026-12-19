@@ -280,3 +280,21 @@ func TestCheckedToolSchemasAreCoherent(t *testing.T) {
 		}
 	}
 }
+
+// The delete_file tool is retired: bash rm carries the same approval gate
+// through the risky-command scan, so a dedicated schema entry only cost
+// catalogue tokens on every turn.
+func TestDeleteFileToolRetired(t *testing.T) {
+	reg := DefaultRegistry()
+	if _, ok := reg.Get("delete_file"); ok {
+		t.Fatal("delete_file tool still registered")
+	}
+	for _, offered := range reg.Offered() {
+		if offered.Name() == "delete_file" {
+			t.Fatal("delete_file still offered to the model")
+		}
+	}
+	if !NeedsPermission("bash", map[string]any{"command": "rm /tmp/x.txt"}) {
+		t.Fatal("bash rm must keep the approval gate delete_file had")
+	}
+}

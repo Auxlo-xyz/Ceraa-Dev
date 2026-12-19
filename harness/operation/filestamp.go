@@ -61,8 +61,3 @@ func checkFileStamp(path string) error {
 	}
 	return fmt.Errorf("%s changed on disk since it was last read; read it again before editing", key)
 }
-
-// forgetFileStamp drops a deleted file's entry.
-func forgetFileStamp(path string) {
-	fileStamps.Delete(canonicalEditPath(path))
-}

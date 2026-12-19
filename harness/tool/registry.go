@@ -284,46 +284,6 @@ func (w *WriteTool) MutationKey(args map[string]any) string {
 	return path
 }
 
-// DeleteFileTool - removes one file through the edit layer.
-//
-// It exists so a whole-file removal stays inside the tools that capture a
-// rollback snapshot, instead of being the one mutation that has to go through
-// bash.
-type DeleteFileTool struct{}
-
-func (d *DeleteFileTool) Name() string { return "delete_file" }
-func (d *DeleteFileTool) Description() string {
-	return "Delete one file at the given path."
-}
-func (d *DeleteFileTool) Schema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"path": map[string]any{"type": "string"},
-		},
-		"required": []string{"path"},
-	}
-}
-func (d *DeleteFileTool) Translate(args map[string]any) (operation.Spec, error) {
-	p, _ := args["path"].(string)
-	if p == "" {
-		return operation.Spec{}, fmt.Errorf("path is required")
-	}
-	return operation.Spec{Type: "delete_file", Args: map[string]any{"path": p}}, nil
-}
-func (d *DeleteFileTool) TranslateResult(op operation.Operation) string {
-	if op.Output != "" {
-		return op.Output
-	}
-	return "deleted"
-}
-func (d *DeleteFileTool) Sequential() bool        { return true }
-func (d *DeleteFileTool) SequentialQueue() string { return "file" }
-func (d *DeleteFileTool) MutationKey(args map[string]any) string {
-	path, _ := args["path"].(string)
-	return path
-}
-
 // batchEditRecordSchema is one edit record: a replacement, a replace-all, or a
 // range between two anchors. Types only: the definition is resent every turn,
 // so a property description costs more than it teaches.
@@ -593,7 +553,6 @@ func DefaultRegistry() *Registry {
 	r.Register(&BashTool{})
 	r.Register(&ReadTool{})
 	r.Register(&WriteTool{})
-	r.Register(&DeleteFileTool{})
 	r.Register(&EditTool{})
 	r.Register(&BatchEditFileTool{})
 	r.Register(&RunCommandWithSecretTool{})

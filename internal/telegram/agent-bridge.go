@@ -975,7 +975,7 @@ var memberRestrictedTools = []string{
 	"list_secrets", "run_command_with_secret",
 	"schedule", "send_media", "tg_react",
 	"one", "mcp_use",
-	"write", "edit_line", "batch_edit_file", "delete_file",
+	"write", "edit_line", "batch_edit_file",
 	"create_goal", "update_goal", "forget", "question",
 }
 

@@ -816,31 +816,6 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				delta := countLineDelta(previous, after)
 				result.LinesAdded, result.LinesRemoved = delta.added, delta.removed
 			}
-		case "delete_file":
-			p, _ := op.Spec.Args["path"].(string)
-			workDir, _ := op.Spec.Args["workdir"].(string)
-			var guardErr error
-			p, guardErr = guardedPath(p, workDir)
-			if guardErr != nil {
-				result.Error = guardErr.Error()
-				result.Status = StatusFailed
-				break
-			}
-			err := withMutationLock(p, func() error {
-				if err := checkFileStamp(p); err != nil {
-					return err
-				}
-				captureForRollback(p, specSessionID(op))
-				return os.Remove(p)
-			})
-			if err != nil {
-				result.Error = err.Error()
-				result.Status = StatusFailed
-			} else {
-				forgetFileStamp(p)
-				result.Output = "deleted " + p
-				result.Status = StatusCompleted
-			}
 		case "edit_line", "edit":
 			// "edit" is the type stored by sessions from before the tool was
 			// renamed; both dispatch to the same work.

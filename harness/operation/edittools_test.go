@@ -224,22 +224,6 @@ func TestWriteAppendAddsToTheEnd(t *testing.T) {
 	}
 }
 
-func TestDeleteFileOperation(t *testing.T) {
-	dir := t.TempDir()
-	path := write(t, dir, "f.txt", "gone\n")
-
-	result := runEdit(t, "delete_file", map[string]any{"path": path})
-	if result.Status != StatusCompleted {
-		t.Fatalf("delete_file reported %s: %s", result.Status, result.Error)
-	}
-	if !strings.Contains(result.Output, path) {
-		t.Errorf("output = %q, want the resolved path", result.Output)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("file still exists: %v", err)
-	}
-}
-
 // The result names the resolved path, so an edit against the wrong copy of a
 // file is visible immediately.
 func TestBatchEchoesResolvedPath(t *testing.T) {
