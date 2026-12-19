@@ -40,7 +40,8 @@ import (
 // nothing more.
 //
 // Configuration:
-//   CERAA_WAKE_SPLASH_URL  static splash page, e.g. https://you.github.io/ceraa-wake/
+//   CERAA_WAKE_SPLASH_URL  static splash page; the official one is
+//                          https://auxlo-xyz.github.io/ceraa-wake-splash/
 //                          Unset means the relay is off and behavior is
 //                          exactly as before.
 //   CERAA_WAKE_RELAYS      optional comma-separated wss:// relay list,

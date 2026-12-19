@@ -18,24 +18,23 @@ Telegram auth still gates everything behind the splash. Anyone who
 learns an install's wake tag can ring the doorbell, nothing more, and
 the daemon rate-limits wakes with a 10 second cooldown.
 
-Publish the splash on GitHub Pages
-----------------------------------
-The splash must be publicly reachable, and the Ceraa source repo is
-private, so it cannot serve it. Use a small public repo:
+The official splash
+-------------------
+Hosted on GitHub Pages from the public Auxlo-xyz/ceraa-wake-splash
+repo:
 
-  1. Create a public repo, e.g. ceraa-wake.
-  2. Copy this wake-splash folder's contents to the repo root:
-     index.html, ceraa-nostr.js, ceraa-wake-splash.js, bg-dark.svg,
-     bg-light.svg, mascot.svg. (SETUP.txt and the test file are not
-     needed on Pages.)
-  3. Repo Settings, Pages, deploy from the main branch root.
-  4. Your splash URL is https://<you>.github.io/ceraa-wake/
+  https://auxlo-xyz.github.io/ceraa-wake-splash/
+
+Use it as is, or publish your own copy: the splash must be publicly
+reachable and the Ceraa source repo is private, so it cannot serve
+it. Create a small public repo, copy this wake-splash folder's
+contents to the root, and enable Pages from the main branch root.
 
 Point Ceraa at it
 -----------------
 Set in the daemon environment and restart:
 
-  CERAA_WAKE_SPLASH_URL=https://<you>.github.io/ceraa-wake/
+  CERAA_WAKE_SPLASH_URL=https://auxlo-xyz.github.io/ceraa-wake-splash/
 
 That is all. The daemon generates a per-install wake tag (stored 0600
 in the data directory as wake-tag, delete the file to rotate it),
