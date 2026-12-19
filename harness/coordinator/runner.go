@@ -835,6 +835,15 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					related = packBlock
 				}
 			}
+			// Memrie dual-run over the related block alone (packs
+			// stay old-store): shadow injects old and logs the
+			// diff, cutover injects the engine, any degradation
+			// injects old. Never blocks past the client deadline.
+			var bondAge time.Duration
+			if sess.BondSnapshotAt != nil {
+				bondAge = time.Since(*sess.BondSnapshotAt)
+			}
+			related = r.memrieRelated(related, user, scope, bondAge)
 			if related != "" {
 				content = related + "\n\n" + user
 			}
@@ -2719,12 +2728,12 @@ func (r *Runner) bondSnapshot(sess *sessionstore.Session) string {
 	tier := config.TierForModel(r.cfg.Model.Model, limit)
 	budget := config.BudgetsForTier(tier).BondChars
 	if sess == nil {
-		return config.RenderBond(config.BondFile(), budget)
+		return r.memrieBond(config.RenderBond(config.BondFile(), budget), budget)
 	}
 	if sess.BondSnapshot != "" && sess.BondSnapshotEpoch == sess.PrefixRewrites && sess.BondSnapshotTier == string(tier) {
 		return sess.BondSnapshot
 	}
-	bond := config.RenderBond(config.BondFile(), budget)
+	bond := r.memrieBond(config.RenderBond(config.BondFile(), budget), budget)
 	sess.BondSnapshot = bond
 	sess.BondSnapshotEpoch = sess.PrefixRewrites
 	sess.BondSnapshotTier = string(tier)
@@ -2767,6 +2776,9 @@ func (r *Runner) hotDeltaBlock(sess *sessionstore.Session, scope string) string 
 		shown[id] = true
 	}
 	block, ids := config.HotDeltaBlock(config.ClaimsFile(), scope, *sess.BondSnapshotAt, shown, capChars, maxItems)
+	if engineBlock, engineIDs := r.memrieHotDelta(block, scope, *sess.BondSnapshotAt, shown); engineIDs != nil {
+		block, ids = engineBlock, engineIDs
+	}
 	if block == "" {
 		return ""
 	}

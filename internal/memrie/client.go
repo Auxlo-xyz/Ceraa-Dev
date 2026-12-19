@@ -1,0 +1,439 @@
+// Package memrie is the Ceraa client for the Memrie memory engine
+// sidecar. Memrie owns claims, bond, matching, hot delta, notes and
+// episodes behind a stdio JSON-lines protocol (protocol 1); Ceraa
+// keeps its Markdown/JSONL stores as the fallback and the rollback
+// path. Every call here degrades: an absent binary, a crash, a
+// timeout or a protocol mismatch returns an error the caller turns
+// into the old behaviour, never a blocked turn.
+package memrie
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ceraa/internal/config"
+	"ceraa/internal/logger"
+)
+
+// Mode is the cutover flag. CERAA_MEMORY_ENGINE selects it:
+//   - off:    never spawn Memrie, old stores only (rollback).
+//   - shadow: dual-run, inject the old blocks, log the diffs.
+//   - memrie: inject Memrie blocks, old stores stay as fallback.
+//
+// Shadow is the default so a fresh install measures the engine
+// before trusting it; the flip to memrie is one env var, and the
+// flip back is the same var.
+type Mode string
+
+const (
+	ModeOff    Mode = "off"
+	ModeShadow Mode = "shadow"
+	ModeEngine Mode = "memrie"
+)
+
+func ModeFromEnv() Mode {
+	switch Mode(strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_MEMORY_ENGINE")))) {
+	case ModeOff, "legacy", "none":
+		return ModeOff
+	case ModeEngine, "on", "cutover":
+		return ModeEngine
+	default:
+		return ModeShadow
+	}
+}
+
+// ProtocolVersion is the sidecar protocol this client speaks. A
+// hello that names anything else degrades to the old stores.
+const ProtocolVersion = 1
+
+const (
+	defaultTimeout   = 1500 * time.Millisecond
+	backoffBase      = time.Second
+	backoffCap       = 30 * time.Second
+	maxResponseBytes = 4 << 20
+)
+
+// DBPath is the engine database: CERAA_MEMRIE_DB overrides, else
+// memrie.db beside claims.jsonl so one data root holds both.
+func DBPath() string {
+	if f := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_DB")); f != "" {
+		return f
+	}
+	return filepath.Join(filepath.Dir(config.ClaimsFile()), "memrie.db")
+}
+
+// helloDeadline bounds spawn+hello on a turn. The background
+// kick normally warms the engine first; an explicit timeout env
+// wins so operators can tighten it.
+func helloDeadline() time.Duration {
+	if strings.TrimSpace(os.Getenv("CERAA_MEMRIE_TIMEOUT_MS")) != "" {
+		return callTimeout()
+	}
+	return 2 * time.Second
+}
+
+func callTimeout() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_TIMEOUT_MS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Millisecond
+		}
+	}
+	return defaultTimeout
+}
+
+// Hit is one matched memory from the engine.
+type Hit struct {
+	ID         string  `json:"id"`
+	Kind       string  `json:"kind"`
+	Text       string  `json:"text"`
+	Scope      string  `json:"scope"`
+	Status     string  `json:"status"`
+	Score      float64 `json:"score"`
+	Source     string  `json:"source"`
+	Session    string  `json:"session"`
+	RecordedAt int64   `json:"recorded_at"`
+}
+
+type MatchResult struct {
+	Hits   []Hit  `json:"hits"`
+	Text   string `json:"text"`
+	Tokens int    `json:"tokens"`
+}
+
+type BondResult struct {
+	Text      string `json:"text"`
+	Hash      string `json:"hash"`
+	Tokens    int    `json:"tokens"`
+	Watermark int64  `json:"watermark"`
+}
+
+type HotDeltaResult struct {
+	Text   string `json:"text"`
+	Tokens int    `json:"tokens"`
+	Claims []struct {
+		ID string `json:"id"`
+	} `json:"claims"`
+}
+
+type Hello struct {
+	Protocol     int      `json:"protocol"`
+	Version      string   `json:"version"`
+	Capabilities []string `json:"capabilities"`
+}
+
+// Client supervises one sidecar process. Calls are serialized on
+// the pipe; a failure kills the process (the pipe may be desynced)
+// and arms an exponential backoff before the next spawn attempt, so
+// a crash-looping engine costs one failed call per backoff window,
+// not one per turn.
+type Client struct {
+	bin string
+	db  string
+
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    *bufio.Reader
+	nextID    int64
+	failures  int
+	retryAt   time.Time
+	lastError string
+	hello     *Hello
+	// spawn is a seam for tests.
+	spawn func() (*exec.Cmd, io.WriteCloser, io.ReadCloser, error)
+}
+
+func NewClient(bin, db string) *Client {
+	if db == "" {
+		db = DBPath()
+	}
+	return &Client{bin: bin, db: db}
+}
+
+// Status is the doctor/health view: mode, binary, last failure.
+type Status struct {
+	Mode      Mode
+	Bin       string
+	DB        string
+	Running   bool
+	Version   string
+	Protocol  int
+	LastError string
+	RetryIn   time.Duration
+}
+
+func (c *Client) Status() Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := Status{Mode: ModeFromEnv(), Bin: c.bin, DB: c.db, Running: c.cmd != nil, LastError: c.lastError}
+	if c.hello != nil {
+		st.Version = c.hello.Version
+		st.Protocol = c.hello.Protocol
+	}
+	if d := time.Until(c.retryAt); d > 0 {
+		st.RetryIn = d
+	}
+	return st
+}
+
+// ErrDegraded marks every failure the caller should treat as
+// "use the old stores", which is all of them.
+var ErrDegraded = errors.New("memrie degraded")
+
+func (c *Client) failLocked(err error) error {
+	c.teardownLocked()
+	c.failures++
+	backoff := backoffBase << min(c.failures-1, 5)
+	if backoff > backoffCap {
+		backoff = backoffCap
+	}
+	c.retryAt = time.Now().Add(backoff)
+	c.lastError = err.Error()
+	logger.Get().Info(fmt.Sprintf("memrie: degraded (%v); old memory stores serve, retry in %s", err, backoff))
+	return fmt.Errorf("%w: %v", ErrDegraded, err)
+}
+
+func (c *Client) teardownLocked() {
+	if c.stdin != nil {
+		_ = c.stdin.Close()
+	}
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+		go func(cmd *exec.Cmd) { _ = cmd.Wait() }(c.cmd)
+	}
+	c.cmd, c.stdin, c.stdout, c.hello = nil, nil, nil, nil
+}
+
+// Close stops the sidecar. Safe to call repeatedly.
+func (c *Client) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.teardownLocked()
+}
+
+func (c *Client) startLocked(ctx context.Context) error {
+	if c.cmd != nil {
+		return nil
+	}
+	if c.bin == "" {
+		return c.failLocked(errors.New("memrie binary not resolved"))
+	}
+	if wait := time.Until(c.retryAt); wait > 0 {
+		return fmt.Errorf("%w: backing off %s after %s", ErrDegraded, wait.Round(time.Millisecond), c.lastError)
+	}
+	spawn := c.spawn
+	if spawn == nil {
+		spawn = func() (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+			if err := os.MkdirAll(filepath.Dir(c.db), 0o755); err != nil {
+				return nil, nil, nil, err
+			}
+			cmd := exec.Command(c.bin, "engine", "--db", c.db)
+			cmd.Stderr = os.Stderr
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if err := cmd.Start(); err != nil {
+				return nil, nil, nil, err
+			}
+			return cmd, stdin, stdout, nil
+		}
+	}
+	cmd, stdin, stdout, err := spawn()
+	if err != nil {
+		return c.failLocked(fmt.Errorf("spawn %s: %w", c.bin, err))
+	}
+	c.cmd, c.stdin = cmd, stdin
+	c.stdout = bufio.NewReaderSize(stdout, 64<<10)
+	var hello Hello
+	if err := c.callLocked(ctx, helloDeadline(), "hello", nil, &hello); err != nil {
+		return err // callLocked already armed the backoff
+	}
+	if hello.Protocol != ProtocolVersion {
+		return c.failLocked(fmt.Errorf("protocol mismatch: engine speaks %d, client speaks %d", hello.Protocol, ProtocolVersion))
+	}
+	c.hello = &hello
+	c.failures = 0
+	c.lastError = ""
+	return nil
+}
+
+type wireRequest struct {
+	ID     int64          `json:"id"`
+	Method string         `json:"method"`
+	Params map[string]any `json:"params,omitempty"`
+}
+
+type wireResponse struct {
+	ID     int64           `json:"id"`
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result"`
+	Error  string          `json:"error"`
+}
+
+// Call runs one protocol method under the degrade deadline. The
+// deadline is the contract: memory never blocks a turn past it.
+func (c *Client) Call(ctx context.Context, method string, params map[string]any, out any) error {
+	return c.call(ctx, callTimeout(), method, params, out)
+}
+
+// CallLong is Call with an explicit deadline, for migration and
+// consolidation where the caller is background work, not a turn.
+func (c *Client) CallLong(ctx context.Context, timeout time.Duration, method string, params map[string]any, out any) error {
+	return c.call(ctx, timeout, method, params, out)
+}
+
+func (c *Client) call(ctx context.Context, timeout time.Duration, method string, params map[string]any, out any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.startLocked(ctx); err != nil {
+		return err
+	}
+	return c.callLocked(ctx, timeout, method, params, out)
+}
+
+func (c *Client) callLocked(ctx context.Context, timeout time.Duration, method string, params map[string]any, out any) error {
+	c.nextID++
+	id := c.nextID
+	line, err := json.Marshal(wireRequest{ID: id, Method: method, Params: params})
+	if err != nil {
+		return err
+	}
+	type outcome struct {
+		resp wireResponse
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		if _, err := c.stdin.Write(append(line, '\n')); err != nil {
+			done <- outcome{err: fmt.Errorf("write: %w", err)}
+			return
+		}
+		raw, err := readLine(c.stdout, maxResponseBytes)
+		if err != nil {
+			done <- outcome{err: fmt.Errorf("read: %w", err)}
+			return
+		}
+		var resp wireResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			done <- outcome{err: fmt.Errorf("bad response line: %w", err)}
+			return
+		}
+		done <- outcome{resp: resp}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return c.failLocked(fmt.Errorf("%s: %w", method, ctx.Err()))
+	case <-timer.C:
+		// A late answer would desync the pipe; kill and respawn.
+		return c.failLocked(fmt.Errorf("%s: timeout after %s", method, timeout))
+	case o := <-done:
+		if o.err != nil {
+			return c.failLocked(fmt.Errorf("%s: %w", method, o.err))
+		}
+		if o.resp.ID != id {
+			return c.failLocked(fmt.Errorf("%s: response id %d, want %d", method, o.resp.ID, id))
+		}
+		if !o.resp.OK {
+			// A method error is the engine answering, not dying:
+			// keep the process, surface the error.
+			return fmt.Errorf("memrie %s: %s", method, o.resp.Error)
+		}
+		if out != nil && len(o.resp.Result) > 0 {
+			if err := json.Unmarshal(o.resp.Result, out); err != nil {
+				return c.failLocked(fmt.Errorf("%s: decode result: %w", method, err))
+			}
+		}
+		return nil
+	}
+}
+
+func readLine(r *bufio.Reader, limit int) ([]byte, error) {
+	var buf []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		buf = append(buf, chunk...)
+		if len(buf) > limit {
+			return nil, fmt.Errorf("response over %d bytes", limit)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return buf, err
+	}
+}
+
+// Typed calls. Scope is the Ceraa privacy scope verbatim (owner,
+// shared, telegram-group:<id>, none): the engine filters in SQL
+// before ranking, so isolation matches the old stores.
+
+func (c *Client) Match(ctx context.Context, query, scope, tier, session string, shown []string) (MatchResult, error) {
+	var out MatchResult
+	err := c.Call(ctx, "match", map[string]any{
+		"query": query, "scope": scope, "tier": tier, "session": session, "shown": shown,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) Bond(ctx context.Context, scope, tier string) (BondResult, error) {
+	var out BondResult
+	err := c.Call(ctx, "bond", map[string]any{"scope": scope, "tier": tier}, &out)
+	return out, err
+}
+
+func (c *Client) HotDelta(ctx context.Context, scope, tier string, sinceMs int64, shown []string) (HotDeltaResult, error) {
+	var out HotDeltaResult
+	err := c.Call(ctx, "hot_delta", map[string]any{
+		"scope": scope, "tier": tier, "since": sinceMs, "shown": shown,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) Harvest(ctx context.Context, session, scope, summary string) (map[string]any, error) {
+	var out map[string]any
+	err := c.CallLong(ctx, 30*time.Second, "harvest", map[string]any{
+		"session": session, "scope": scope, "summary": summary,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) Forget(ctx context.Context, scope, idOrText string) (map[string]any, error) {
+	var out map[string]any
+	err := c.Call(ctx, "forget", map[string]any{"scope": scope, "id_or_text": idOrText}, &out)
+	return out, err
+}
+
+func (c *Client) Recall(ctx context.Context, query, scope, tier string) (MatchResult, error) {
+	var out MatchResult
+	err := c.Call(ctx, "recall", map[string]any{"query": query, "scope": scope, "tier": tier}, &out)
+	return out, err
+}
+
+func (c *Client) Doctor(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	err := c.Call(ctx, "doctor", nil, &out)
+	return out, err
+}
+
+func (c *Client) Stats(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	err := c.Call(ctx, "stats", nil, &out)
+	return out, err
+}

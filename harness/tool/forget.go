@@ -6,6 +6,7 @@ import (
 
 	"ceraa/harness/operation"
 	"ceraa/internal/config"
+	"ceraa/internal/memrie"
 )
 
 // ForgetTool retires a durable claim when the user corrects or retracts
@@ -63,5 +64,6 @@ func (t *ForgetTool) Run(spec operation.Spec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	memrie.DualForget(runScope, c.ID)
 	return fmt.Sprintf("forgotten %s: %s", c.ID, c.Text), nil
 }
