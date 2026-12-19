@@ -1996,7 +1996,7 @@ func providerConfigured(cfg *config.Config) bool {
 	// profile. Named profiles no longer inherit the base key, so without
 	// this lookup a working custom install reads as unconfigured and /start
 	// loops the user back to onboarding forever.
-	_, err := secret.Get("provider_api_key_" + id)
+	_, err := secret.ProviderAPIKey(id)
 	return err == nil
 }
 

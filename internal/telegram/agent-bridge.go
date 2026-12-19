@@ -1088,7 +1088,7 @@ func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvi
 		// store-held key sends the base provider's key on every run while
 		// verification, which uses the pasted key, passes: a valid key and
 		// a 401 on every real call. That was the custom-provider incident.
-		if key, err := secret.Get("provider_api_key_" + providerID); err == nil {
+		if key, err := secret.ProviderAPIKey(providerID); err == nil {
 			result.APIKey = key
 		}
 	}
@@ -1118,7 +1118,7 @@ func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvi
 		result.HermesProvider = profile.HermesProvider
 	}
 	if result.APIKey == "" && providerID != "" {
-		if key, err := secret.Get("provider_api_key_" + providerID); err == nil {
+		if key, err := secret.ProviderAPIKey(providerID); err == nil {
 			result.APIKey = key
 		}
 	}

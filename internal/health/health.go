@@ -440,7 +440,7 @@ func providerFromConfig(cfg *config.Config) ProviderInput {
 	}
 	key := strings.TrimSpace(provider.APIKey)
 	if key == "" {
-		if stored, err := secret.Get("provider_api_key_" + cfg.EffectiveProviderID()); err == nil {
+		if stored, err := secret.ProviderAPIKey(cfg.EffectiveProviderID()); err == nil {
 			key = stored
 		}
 	}

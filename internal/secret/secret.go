@@ -438,6 +438,20 @@ func auditSecret(eventType, name string, detail map[string]string) {
 }
 
 // Get decrypts and returns a secret.
+// ProviderAPIKey reads a provider profile key from the store. A legacy
+// profile literally named "default" migrates to "config" (or config-N); its
+// key may still live under provider_api_key_default, so migrated ids fall
+// back to that name instead of losing the credential in the rename.
+func ProviderAPIKey(providerID string) (string, error) {
+	if value, err := Get("provider_api_key_" + providerID); err == nil {
+		return value, nil
+	}
+	if providerID == "config" || strings.HasPrefix(providerID, "config-") {
+		return Get("provider_api_key_default")
+	}
+	return "", fmt.Errorf("secret %q not found", "provider_api_key_"+providerID)
+}
+
 func Get(name string) (string, error) {
 	mu.RLock()
 	defer mu.RUnlock()

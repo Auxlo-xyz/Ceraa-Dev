@@ -105,7 +105,7 @@ func checkConfig(cfg *config.Config) doctorCheck {
 	subscription := isSubscriptionProvider(provider.Subscription)
 	apiKey := provider.APIKey
 	if apiKey == "" && !subscription {
-		if key, err := secret.Get("provider_api_key_" + cfg.EffectiveProviderID()); err == nil {
+		if key, err := secret.ProviderAPIKey(cfg.EffectiveProviderID()); err == nil {
 			apiKey = key
 		}
 	}

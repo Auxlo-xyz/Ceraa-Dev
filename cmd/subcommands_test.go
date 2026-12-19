@@ -142,14 +142,21 @@ func TestSetupDoesNotPersistEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if saved.LLM.URL == "https://env.example/v1" || saved.LLM.Model == "env/model" {
-		t.Errorf("environment overrides were written to config.json: url=%q model=%q", saved.LLM.URL, saved.LLM.Model)
+	profile, ok := saved.ProviderProfile("config")
+	if !ok {
+		t.Fatal("legacy base provider was not migrated to the config profile")
 	}
-	if saved.LLM.MaxOutputTokens == 4096 {
+	if profile.URL == "https://env.example/v1" || profile.Model == "env/model" {
+		t.Errorf("environment overrides were written to config.json: url=%q model=%q", profile.URL, profile.Model)
+	}
+	if profile.MaxOutputTokens == 4096 {
 		t.Error("CERAA_MAX_OUTPUT_TOKENS was written to config.json")
 	}
-	if saved.LLM.URL != "https://file.example/v1" || saved.LLM.Model != "from-file" {
-		t.Errorf("setup discarded the stored provider: url=%q model=%q", saved.LLM.URL, saved.LLM.Model)
+	if profile.URL != "https://file.example/v1" || profile.Model != "from-file" {
+		t.Errorf("setup discarded the stored provider: url=%q model=%q", profile.URL, profile.Model)
+	}
+	if saved.LLM.URL != "" || saved.LLM.Model != "" {
+		t.Errorf("legacy base block still carries a provider: url=%q model=%q", saved.LLM.URL, saved.LLM.Model)
 	}
 	if saved.Telegram.BotToken == "" {
 		t.Error("setup did not save the token it was given")
