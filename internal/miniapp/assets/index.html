@@ -1043,9 +1043,6 @@
     /* Speed sits in the Status card as a plain status row, same rhythm
        as context and Version: icon, title, subline, value right where
        the toggles sit. No hero number inside a row list. */
-    /* Quarter of the t-row size (15px) and its unit (12px), by request. */
-    .speed-value { text-align: right; white-space: nowrap; font-size: 3.75px; }
-    .speed-unit { color: var(--accent); font-size: 3px; font-weight: 700; margin-left: 1px; }
     .hero-band.flush {
       padding-bottom: 4px;
       min-height: 0;
@@ -5302,13 +5299,7 @@ contextLimit: p.context_limit || 0,
                       <svg className="status-icon done" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z" /></svg>
                       <div>
                         <div className="t-row">Speed</div>
-                        <div className="t-body">Tokens per second</div>
-                      </div>
-                    </div>
-                    <div className="h-right">
-                      <div className="t-row tnum speed-value">
-                        {fmtRate(activityTps.rate)}
-                        <span className="speed-unit">tok/s</span>
+                        <div className="t-body">{fmtRate(activityTps.rate)} tokens per second</div>
                       </div>
                     </div>
                   </div>
