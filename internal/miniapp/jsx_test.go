@@ -1188,6 +1188,28 @@ func TestSpeedCardShowsOnlyTheRate(t *testing.T) {
 	}
 }
 
+func TestNamedAgentsCardRemoved(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{
+		"AgentsSection",
+		"No named agents yet",
+		"/api/agents",
+		"+ New agent",
+		"agent-handoff",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("removed named Agents card left %q behind", gone)
+		}
+	}
+	if !strings.Contains(markup, "Live Runs") {
+		t.Error("Live Runs neighbour lost with the Agents card")
+	}
+}
+
 func TestMetricsRhythmCardRemoved(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
@@ -1206,8 +1228,8 @@ func TestMetricsRhythmCardRemoved(t *testing.T) {
 			t.Errorf("removed Metrics & rhythm card left %q behind", gone)
 		}
 	}
-	// Neighbours survive: Agents above, Live Runs below.
-	for _, want := range []string{"<AgentsSection />", "Live Runs"} {
+	// Neighbour survives: Live Runs below.
+	for _, want := range []string{"Live Runs"} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("dashboard lost %q beside the removed card", want)
 		}
