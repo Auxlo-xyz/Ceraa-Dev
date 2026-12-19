@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"ceraa/internal/codexauth"
+	"ceraa/internal/config"
 	"ceraa/internal/hermesauth"
 	"ceraa/internal/oauthdevice"
 )
@@ -36,6 +37,13 @@ func selectProviderForTest(t *testing.T, id string) {
 			t.Fatalf("restore %s: %v", previous, err)
 		}
 	})
+}
+
+func seedConfiguredModel(t *testing.T, providerID, model string) {
+	t.Helper()
+	if err := providers.setProfile(providerID, config.ProviderProfile{Model: model, Subscription: providerID}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // stubTelegramAPI keeps the activation confirmation off the network, and records
@@ -98,6 +106,7 @@ func TestASupersededSignInDoesNotOverwriteANewerChoice(t *testing.T) {
 func TestASignInStillSwitchesWhenNothingElseWasChosen(t *testing.T) {
 	captureMinimaxNotify(t)
 	stubTelegramAPI(t)
+	seedConfiguredModel(t, "minimax", "configured-minimax-model")
 
 	selectProviderForTest(t, "minimax")
 	trackMinimaxFlow("f-quiet", 78, true, "minimax")
@@ -118,6 +127,7 @@ func TestASignInStillSwitchesWhenNothingElseWasChosen(t *testing.T) {
 func TestAnUntrackedSelectionStillSwitches(t *testing.T) {
 	captureMinimaxNotify(t)
 	stubTelegramAPI(t)
+	seedConfiguredModel(t, "minimax", "configured-minimax-model")
 
 	selectProviderForTest(t, "xai")
 	trackMinimaxFlow("f-blind", 79, true, "")
@@ -223,11 +233,11 @@ func TestEveryProviderRespectsTheSelectionMadeAfterItsSignInStarted(t *testing.T
 			}
 
 			// The user chooses something else while the sign-in is pending.
-			selectProviderForTest(t, "default")
+			selectProviderForTest(t, "other")
 			tc.deliver(flowID)
 
-			if got := defaultState.provider(); got != "default" {
-				t.Errorf("active provider = %q, want default: a %s sign-in that finished after a "+
+			if got := defaultState.provider(); got != "other" {
+				t.Errorf("active provider = %q, want other: a %s sign-in that finished after a "+
 					"deliberate switch overwrote it", got, tc.provider)
 			}
 		})

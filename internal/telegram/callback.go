@@ -236,14 +236,6 @@ func handleCallback(token string, q *callbackQuery) {
 	if data == "noop" {
 		return
 	}
-	if data == "title_model:default" {
-		if err := saveTitleModel("gemini-3.5-flash-lite"); err != nil {
-			send(token, chatID, "Model save failed: "+err.Error())
-			return
-		}
-		editCallback(token, chatID, q.Message.MessageID, "✅ Title model set to gemini-3.5-flash-lite", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
-		return
-	}
 	if data == "title_model:custom" {
 		pendingTitleSetting.Store(chatID, "model")
 		markup := map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "Cancel", "callback_data": "title_setting_cancel"}}}}
@@ -274,10 +266,6 @@ func handleCallback(token string, q *callbackQuery) {
 		providerID := strings.TrimPrefix(data, "onboarding:provider:")
 		draft := providerDraft{ID: providerID, Stage: "model"}
 		switch providerID {
-		case "openrouter":
-			draft.URL = "https://openrouter.ai/api/v1"
-		case "poolside":
-			draft.URL = "https://inference.poolside.ai/v1"
 		case "hermes":
 			draft.URL = ""
 		case "codex":
@@ -442,7 +430,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// Confirmation before deleting: removal switches the active provider to
 		// default, which changes where the next task goes.
 		editHTML(token, chatID, q.Message.MessageID,
-			"Remove provider <b>"+html.EscapeString(providerID)+"</b>?\n\nIf it is the active provider, Ceraa switches to <b>default</b>.",
+			"Remove provider <b>"+html.EscapeString(providerID)+"</b>?\n\nIf it is the active provider, no provider will be active.",
 			map[string]any{"inline_keyboard": [][]map[string]string{{
 				{"text": "Remove", "callback_data": "provider:remove_confirm:" + providerID},
 				{"text": "✕ Cancel", "callback_data": "menu:provider"},
@@ -466,7 +454,7 @@ func handleCallback(token string, q *callbackQuery) {
 			" from_runtime=" + strconv.FormatBool(fromState) + " from_config=" + strconv.FormatBool(fromConfig))
 		note := ""
 		if wasActive {
-			note = "\n\nIt was active, so Ceraa is now on <b>default</b>."
+			note = "\n\nIt was active, so no provider is active now."
 		}
 		if !fromState && !fromConfig {
 			note += "\n\nIt was not present in either store, so nothing changed."

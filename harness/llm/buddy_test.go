@@ -5,39 +5,6 @@ import (
 	"testing"
 )
 
-// Wire ids travel verbatim: the endpoint routes on these exact strings, so
-// the picker offers them directly rather than through a display-name mapping
-// that could drift from what the server accepts.
-func TestWorkBuddyModelPool(t *testing.T) {
-	if len(WorkBuddyModels) == 0 {
-		t.Fatal("empty model pool")
-	}
-	seen := map[string]bool{}
-	for _, id := range WorkBuddyModels {
-		if strings.TrimSpace(id) == "" {
-			t.Error("blank model id in the pool")
-		}
-		if seen[id] {
-			t.Errorf("duplicate id %q", id)
-		}
-		seen[id] = true
-	}
-	if !IsWorkBuddyModel("deepseek-v4.1-flash") || !IsWorkBuddyModel("default-model") || !IsWorkBuddyModel("DeepSeek-V4.1-Flash") {
-		t.Error("known ids not recognised (matching is case-insensitive)")
-	}
-	// The roster tracks /v3/config, where these replaced the older asia-only
-	// and pre-release ids; a pool that loses them hides models the account has.
-	if !IsWorkBuddyModel("glm-5.3-flash") || !IsWorkBuddyModel("minimax-m3.1-flash") {
-		t.Error("current roster ids missing from the pool")
-	}
-	if IsWorkBuddyModel("gpt-9") || IsWorkBuddyModel("") {
-		t.Error("unknown or empty id accepted")
-	}
-	if DefaultWorkBuddyModel == "" {
-		t.Error("a pool without a default cannot activate with an empty model")
-	}
-}
-
 // A stored bare domain must heal to the versioned API root: it has no chat
 // route, and the WAF in front of it blocks large streaming bodies with a 403
 // page while small ones fall through to a 405.

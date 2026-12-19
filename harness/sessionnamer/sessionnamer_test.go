@@ -11,13 +11,13 @@ import (
 	"ceraa/harness/sessionstore"
 )
 
-func TestDefaultConfigUsesGeminiFlashLite(t *testing.T) {
+func TestDefaultConfigHasNoHardcodedTitleModel(t *testing.T) {
 	t.Setenv("CERAA_TITLE_API_KEY", "")
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("CERAA_TITLE_API_URL", "")
 	t.Setenv("CERAA_TITLE_MODEL", "")
 	cfg := DefaultConfig()
-	if cfg.APIURL != DefaultAPIURL || cfg.Model != DefaultModel {
+	if cfg.APIURL != DefaultAPIURL || cfg.Model != "" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }

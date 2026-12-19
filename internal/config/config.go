@@ -262,7 +262,6 @@ func DefaultConfig() *Config {
 		ModelCatalogURL:          "https://openrouter.ai/api/v1/models",
 		ModelCatalogRefreshHours: 24,
 		TitleAPIURL:              "https://generativelanguage.googleapis.com/v1beta",
-		TitleModel:               "gemini-3.5-flash-lite",
 		EvaluationFile:           filepath.Join(base, "evaluations.json"),
 		SchedulerFile:            filepath.Join(base, "scheduler.json"),
 		AppFilesDir:              filepath.Join(base, "app-files"),
@@ -366,6 +365,106 @@ func standaloneProfile(profile ProviderProfile) LLMProvider {
 	}
 }
 
+// MigrateLegacyProvider turns the old synthetic "default" provider into a
+// named profile when, and only when, the user actually configured it. An
+// empty base block produces no profile and no active provider. A configured
+// base block is preserved as "config" (or the next free config-N name), and
+// an active selection of "default"/empty follows it. Existing named profiles
+// are never overwritten.
+func (c *Config) MigrateLegacyProvider() {
+	if c.ProviderProfiles == nil {
+		c.ProviderProfiles = map[string]ProviderProfile{}
+	}
+	unique := func() string {
+		if _, ok := c.ProviderProfiles["config"]; !ok {
+			return "config"
+		}
+		for i := 2; ; i++ {
+			id := fmt.Sprintf("config-%d", i)
+			if _, ok := c.ProviderProfiles[id]; !ok {
+				return id
+			}
+		}
+	}
+	if profile, ok := c.ProviderProfiles["default"]; ok {
+		delete(c.ProviderProfiles, "default")
+		id := unique()
+		c.ProviderProfiles[id] = profile
+		if strings.TrimSpace(c.ActiveProvider) == "default" {
+			c.ActiveProvider = id
+		}
+	}
+	base := c.LLM
+	configured := strings.TrimSpace(base.URL) != "" || strings.TrimSpace(base.Model) != "" ||
+		strings.TrimSpace(base.APIKey) != "" || strings.TrimSpace(base.Subscription) != "" ||
+		strings.TrimSpace(base.HermesProvider) != ""
+	if configured {
+		profile := ProviderProfile{URL: base.URL, APIKey: base.APIKey, Model: base.Model, Reasoning: base.Reasoning, ReasoningEfforts: base.ReasoningEfforts, ReasoningDefault: base.ReasoningDefault, ReasoningMandatory: base.ReasoningMandatory, ContextLimit: base.ContextLimit, MaxOutputTokens: base.MaxOutputTokens, PromptCacheMode: base.PromptCacheMode, PromptCacheTTL: base.PromptCacheTTL, ServiceTier: base.ServiceTier, Subscription: base.Subscription, HermesProvider: base.HermesProvider}
+		id := ""
+		for name, existing := range c.ProviderProfiles {
+			if existing.URL == profile.URL && existing.Model == profile.Model && existing.APIKey == profile.APIKey && existing.Subscription == profile.Subscription {
+				id = name
+				break
+			}
+		}
+		if id == "" {
+			id = unique()
+			c.ProviderProfiles[id] = profile
+		}
+		if active := strings.TrimSpace(c.ActiveProvider); active == "" || active == "default" {
+			c.ActiveProvider = id
+		}
+		c.LLM = LLMProvider{}
+	} else if strings.TrimSpace(c.ActiveProvider) == "default" {
+		c.ActiveProvider = ""
+	}
+}
+
+// migrateRuntimeDefaultProfile folds a legacy bridge-state profile literally
+// named "default" into the named profile set. It runs only on load paths, not
+// from MigrateLegacyProvider, so constructing a Config in memory never reads
+// bridge-state.json as a side effect. Existing profiles are never overwritten;
+// a collision lands in config-N. An empty/default active selection follows it.
+func (c *Config) migrateRuntimeDefaultProfile() {
+	state, err := LoadRuntimeState()
+	if err != nil {
+		return
+	}
+	profile, ok := state.ProviderProfiles["default"]
+	if !ok {
+		return
+	}
+	if c.ProviderProfiles == nil {
+		c.ProviderProfiles = map[string]ProviderProfile{}
+	}
+	id := ""
+	for name, existing := range c.ProviderProfiles {
+		if existing.URL == profile.URL && existing.Model == profile.Model && existing.APIKey == profile.APIKey && existing.Subscription == profile.Subscription {
+			id = name
+			break
+		}
+	}
+	if id == "" {
+		if _, exists := c.ProviderProfiles["config"]; !exists {
+			id = "config"
+		} else {
+			for i := 2; ; i++ {
+				candidate := fmt.Sprintf("config-%d", i)
+				if _, exists := c.ProviderProfiles[candidate]; !exists {
+					id = candidate
+					break
+				}
+			}
+		}
+		c.ProviderProfiles[id] = profile
+	}
+	if active := strings.TrimSpace(c.ActiveProvider); active == "" || active == "default" {
+		if strings.TrimSpace(state.Provider) == "" || strings.TrimSpace(state.Provider) == "default" {
+			c.ActiveProvider = id
+		}
+	}
+}
+
 // EffectiveProviderID names the provider that will actually serve, whether it came
 // from config.json or from the runtime selection.
 //
@@ -373,18 +472,16 @@ func standaloneProfile(profile ProviderProfile) LLMProvider {
 // menu, so reporting it directly printed "provider=" with nothing after it on a
 // perfectly working install.
 func (c *Config) EffectiveProviderID() string {
+	c.MigrateLegacyProvider()
 	if id := strings.TrimSpace(c.ActiveProvider); id != "" {
 		return id
 	}
 	if state, _, ok := activeRuntimeSelection(); ok {
-		if name := strings.TrimSpace(state.Provider); name != "" {
+		if name := strings.TrimSpace(state.Provider); name != "" && name != "default" {
 			return name
 		}
 	}
-	if strings.TrimSpace(c.LLM.URL) == "" && strings.TrimSpace(c.LLM.Model) == "" {
-		return "default"
-	}
-	return "config"
+	return ""
 }
 
 // RemoveProviderProfile deletes a stored profile from config.json.
@@ -396,9 +493,6 @@ func (c *Config) RemoveProviderProfile(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("provider name is empty")
-	}
-	if id == "default" {
-		return fmt.Errorf("the default provider is the base configuration and cannot be removed")
 	}
 	if _, ok := c.ProviderProfiles[id]; !ok {
 		return fmt.Errorf("no provider named %s", id)
@@ -428,22 +522,11 @@ func (c *Config) ActiveLLM() LLMProvider {
 }
 
 func (c *Config) activeLLM() LLMProvider {
-	id := c.ActiveProvider
+	c.MigrateLegacyProvider()
+	id := strings.TrimSpace(c.ActiveProvider)
 	if id == "" {
-		id = "default"
+		return c.withRuntimeSelection(LLMProvider{})
 	}
-	if id == "default" {
-		// Grandfathered: the base block serves the default id exactly as
-		// before, so existing installs keep working.
-		profile, ok := c.ProviderProfile(id)
-		if !ok {
-			return c.withRuntimeSelection(c.LLM)
-		}
-		return c.withRuntimeSelection(mergeProfile(c.LLM, profile))
-	}
-	// Named profiles resolve standalone: from the config profile, else from
-	// the runtime selection for this id, never from the base block. An
-	// empty URL stays empty and fails closed as unconfigured.
 	profile, ok := c.ProviderProfile(id)
 	if !ok {
 		profile = ProviderProfile{}
@@ -477,11 +560,8 @@ func (c *Config) withRuntimeSelectionFor(id string, base LLMProvider) LLMProvide
 // withRuntimeSelection adopts the provider the running service selected, but only
 // when nothing else named an endpoint.
 //
-// The trigger is an unresolved endpoint rather than a missing profile, because
-// ProviderProfile synthesises a profile from the base block for the "default" id
-// and so reports success even when that block is empty. Keying the fallback on
-// !ok left it unreachable on the common path, which is the shape of bug this whole
-// change exists to fix.
+// The trigger is an unresolved endpoint: only a named profile with an endpoint
+// counts as configured, otherwise the legacy runtime selection may still serve.
 func (c *Config) withRuntimeSelection(base LLMProvider) LLMProvider {
 	if strings.TrimSpace(base.URL) != "" {
 		return base
@@ -509,20 +589,16 @@ func (c *Config) ProviderProfile(id string) (ProviderProfile, bool) {
 		profile.APIKey = Secret(profile.APIKey)
 		return profile, true
 	}
-	if id == "default" {
-		return ProviderProfile{URL: c.LLM.URL, APIKey: Secret(c.LLM.APIKey), Model: c.LLM.Model, ContextLimit: c.LLM.ContextLimit, MaxOutputTokens: c.LLM.MaxOutputTokens, PromptCacheMode: c.LLM.PromptCacheMode, PromptCacheTTL: c.LLM.PromptCacheTTL, ServiceTier: c.LLM.ServiceTier, Subscription: c.LLM.Subscription, HermesProvider: c.LLM.HermesProvider}, true
-	}
 	return ProviderProfile{}, false
 }
 
 func (c *Config) ProviderIDs() []string {
-	ids := make([]string, 0, len(c.ProviderProfiles)+1)
-	ids = append(ids, "default")
+	c.MigrateLegacyProvider()
+	ids := make([]string, 0, len(c.ProviderProfiles))
 	for id := range c.ProviderProfiles {
-		if id != "default" {
-			ids = append(ids, id)
-		}
+		ids = append(ids, id)
 	}
+	sort.Strings(ids)
 	return ids
 }
 
@@ -539,6 +615,8 @@ func LoadPersisted() (*Config, error) {
 	if err := loadFile(cfg); err != nil {
 		return nil, fmt.Errorf("config file: %w", err)
 	}
+	cfg.MigrateLegacyProvider()
+	cfg.migrateRuntimeDefaultProfile()
 	armCredentialRedaction(cfg)
 	return cfg, nil
 }
@@ -550,6 +628,8 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config file: %w", err)
 	}
 	applyEnv(cfg)
+	cfg.MigrateLegacyProvider()
+	cfg.migrateRuntimeDefaultProfile()
 	armCredentialRedaction(cfg)
 	return cfg, nil
 }
@@ -928,8 +1008,13 @@ func activeRuntimeSelection() (RuntimeState, ProviderProfile, bool) {
 		return RuntimeState{}, ProviderProfile{}, false
 	}
 	id := state.Provider
-	if id == "" {
-		id = "default"
+	if id == "" || id == "default" {
+		profile, ok := state.ProviderProfiles["default"]
+		if !ok {
+			return RuntimeState{}, ProviderProfile{}, false
+		}
+		state.Provider = "config"
+		return state, profile, true
 	}
 	profile, ok := state.ProviderProfiles[id]
 	if !ok {

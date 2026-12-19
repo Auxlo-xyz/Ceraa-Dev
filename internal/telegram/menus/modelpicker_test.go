@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 )
@@ -14,7 +15,10 @@ import (
 // models, so a provider activated with a hardcoded default and nothing could
 // move it. The picker is the fix, and this asserts it exists and is reachable.
 func TestSubscriptionProvidersOfferAModelPicker(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
 	for _, providerID := range []string{"codex", "hermes", "xai", "minimax", "cline"} {
+		llm.SetRefreshedModels(subscriptionForProvider(providerID), []string{"live-model"}, time.Now())
 		raw, _ := json.Marshal(InlineForChat(providerID+":models", 0, 1, ""))
 		if !strings.Contains(string(raw), "provider:"+providerID+":model:") {
 			t.Errorf("/%s:models has no model buttons: %s", providerID, raw)
@@ -38,6 +42,9 @@ func TestSignedInSubscriptionMenuOffersModels(t *testing.T) {
 
 // Every model offered has to be one the provider actually serves.
 func TestPickerOffersOnlyKnownModels(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.ClineSubscription, []string{"live-cline-model"}, time.Now())
 	raw, _ := json.Marshal(InlineForChat("cline:models", 0, 1, ""))
 	seen := 0
 	for _, row := range InlineForChat("cline:models", 0, 1, "")["inline_keyboard"].([][]map[string]string) {
@@ -68,6 +75,9 @@ func isKnownClineModel(model string) bool {
 func TestCatalogShowsTheActiveSubscriptionProvidersOwnModels(t *testing.T) {
 	for _, providerID := range []string{"codex", "hermes", "xai", "minimax", "cline"} {
 		t.Run(providerID, func(t *testing.T) {
+			llm.ClearRefreshedModels()
+			t.Cleanup(llm.ClearRefreshedModels)
+			llm.SetRefreshedModels(subscriptionForProvider(providerID), []string{"live-model"}, time.Now())
 			withActiveProvider(t, providerID)
 			raw, _ := json.Marshal(ModelCatalogForChat(1, ""))
 			body := string(raw)
@@ -90,6 +100,9 @@ func TestCatalogShowsTheActiveSubscriptionProvidersOwnModels(t *testing.T) {
 // qualified, because a model id the provider does not serve is a hard failure and
 // a display name is never sent.
 func TestCatalogKeepsTheExactGatewayModelID(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.ClineSubscription, []string{"live-cline-model"}, time.Now())
 	restore := withActiveProvider(t, "cline")
 	defer restore()
 
@@ -113,6 +126,9 @@ func TestCatalogKeepsTheExactGatewayModelID(t *testing.T) {
 
 // Every offered entry has to be selectable, or the button is decorative.
 func TestCatalogEntriesAreSelectable(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.XAISubscription, []string{"live-model"}, time.Now())
 	restore := withActiveProvider(t, "xai")
 	defer restore()
 
@@ -135,6 +151,9 @@ func TestCatalogEntriesAreSelectable(t *testing.T) {
 // If that is not populated for this provider, the index resolves against whatever
 // was left from a previous catalog and silently picks the wrong model.
 func TestCatalogChoiceResolvesToTheOfferedModel(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.ClineSubscription, []string{"live-cline-model"}, time.Now())
 	restore := withActiveProvider(t, "cline")
 	defer restore()
 

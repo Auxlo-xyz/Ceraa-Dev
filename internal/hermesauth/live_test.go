@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"ceraa/harness/llm"
 	"ceraa/internal/secret"
 )
 
@@ -91,16 +90,4 @@ func TestLiveModelCatalog(t *testing.T) {
 		t.Logf("  %-42s owned_by=%s", entry.ID, entry.OwnedBy)
 	}
 
-	served := map[string]bool{}
-	for _, entry := range entries {
-		served[entry.ID] = true
-	}
-	for _, known := range llm.HermesModels {
-		if !served[known] {
-			t.Errorf("compiled model %q is not served by the endpoint", known)
-		}
-	}
-	if !served[llm.DefaultHermesModel] {
-		t.Errorf("default model %q is not served by the endpoint", llm.DefaultHermesModel)
-	}
 }

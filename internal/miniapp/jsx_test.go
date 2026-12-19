@@ -1557,8 +1557,10 @@ func TestRunConfigOmitsNumericCapFields(t *testing.T) {
 }
 
 // Provider profile cards stay one line of identity plus actions:
-// no model/API URL subline, Edit is the plain pencil icon, and
-// Set active remains a labelled button.
+// no model/API URL subline, Edit is the plain pencil icon, and the
+// Goals tick is the active-provider control: filled blue when active,
+// grey outline and tappable when inactive. No ACTIVE pill or Set active
+// button remains on the card.
 func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
@@ -1571,9 +1573,14 @@ func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 	for _, want := range []string{
 		"aria-label={`Edit ${prof.name}`}",
 		`title="Edit"`,
-		"Set active",
+		`className="icon-btn provider-active-tick"`,
+		"<GoalMark done={isAct} />",
+		"aria-pressed={isAct}",
+		"`Set ${prof.name} as active provider`",
+		"`${prof.name} is the active provider`",
+		"pickProvider(prof.id)",
 		`className="icon-btn provider-edit-btn"`,
-		".provider-edit-btn { margin-left: auto;",
+		".provider-active-tick { margin-left: auto;",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("provider card lost %q", want)

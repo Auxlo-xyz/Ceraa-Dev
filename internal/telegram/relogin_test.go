@@ -3,6 +3,7 @@ package telegram
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/config"
@@ -42,20 +43,22 @@ func TestKeepingTheActiveModelReadsTheModelNotTheAgent(t *testing.T) {
 	if err := providers.setAgent("build"); err != nil {
 		t.Fatal(err)
 	}
-	if err := providers.setModel(llm.DefaultMiniMaxModel); err != nil {
+	if err := providers.setModel("configured-minimax-model"); err != nil {
 		t.Fatal(err)
 	}
 	model, agent := providers.modelAndAgent()
-	if model != llm.DefaultMiniMaxModel {
-		t.Errorf("model = %q, want %q", model, llm.DefaultMiniMaxModel)
+	if model != "configured-minimax-model" {
+		t.Errorf("model = %q, want %q", model, "configured-minimax-model")
 	}
 	if agent != "build" {
 		t.Errorf("agent = %q, want build", agent)
 	}
 
 	// With the model set, the helper must keep it rather than fall back.
+	llm.SetRefreshedModels(llm.MiniMaxSubscription, []string{"configured-minimax-model"}, time.Now())
+	t.Cleanup(llm.ClearRefreshedModels)
 	chosen := minimaxModelForAccount("")
-	if chosen != llm.DefaultMiniMaxModel {
+	if chosen != "configured-minimax-model" {
 		t.Errorf("minimaxModelForAccount = %q, want the active model", chosen)
 	}
 	// And with the model belonging to another provider, it must fall back to this
@@ -64,8 +67,8 @@ func TestKeepingTheActiveModelReadsTheModelNotTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	chosen = minimaxModelForAccount("")
-	if chosen != llm.DefaultMiniMaxModel {
-		t.Errorf("minimaxModelForAccount = %q, want the MiniMax default", chosen)
+	if chosen != "" {
+		t.Errorf("minimaxModelForAccount = %q, want empty for foreign model", chosen)
 	}
 }
 
@@ -91,7 +94,7 @@ func TestMinimaxProfileAlwaysCarriesAModel(t *testing.T) {
 
 	profile := config.ProviderProfile{
 		URL:          llm.MiniMaxBaseURL,
-		Model:        llm.DefaultMiniMaxModel,
+		Model:        "configured-minimax-model",
 		Subscription: llm.MiniMaxSubscription,
 	}
 	if err := providers.setProfile("minimax", profile); err != nil {

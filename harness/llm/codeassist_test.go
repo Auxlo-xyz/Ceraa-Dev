@@ -79,11 +79,11 @@ func TestBuildCodeAssistBodyEnvelope(t *testing.T) {
 		MaxTokens: 1024,
 		SessionID: "sess-9",
 	}
-	body, err := buildCodeAssistBody(req, "medium")
+	body, err := buildCodeAssistBody(req, "Configured Model", "medium")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body["model"] != "gemini-3.8-flash-medium" {
+	if body["model"] != "configured-model-medium" {
 		t.Errorf("model = %v, want the tier-suffixed upstream id", body["model"])
 	}
 	if body["project"] != CodeAssistProject {
@@ -128,7 +128,7 @@ func TestCodeAssistSerialisesTheStablePrefixBeforeTheConversation(t *testing.T) 
 		MaxTokens: 1024,
 		SessionID: "sess-9",
 	}
-	body, err := buildCodeAssistBody(req, "medium")
+	body, err := buildCodeAssistBody(req, "Configured Model", "medium")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,11 +221,11 @@ func TestGrowingTheConversationLeavesTheStablePrefixByteIdentical(t *testing.T) 
 		}
 		return s[:cut]
 	}
-	first, err := buildCodeAssistBody(base, "medium")
+	first, err := buildCodeAssistBody(base, "Configured Model", "medium")
 	if err != nil {
 		t.Fatalf("building the first body: %v", err)
 	}
-	second, err := buildCodeAssistBody(grown, "medium")
+	second, err := buildCodeAssistBody(grown, "Configured Model", "medium")
 	if err != nil {
 		t.Fatalf("building the second body: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestCodeAssistTransportStreamsContent(t *testing.T) {
 	var refreshed int32
 	client := &StreamingClient{
 		cfg: ProviderConfig{
-			Model:            "Gemini 3.8 Flash",
+			Model:            "Configured Model",
 			BaseURL:          srv.URL,
 			CodeAssistNative: true,
 			CodeAssistTokens: stubCodeAssistCreds{token: "tok-test", refreshed: &refreshed},
@@ -338,7 +338,7 @@ func TestCodeAssistTransportStreamsContent(t *testing.T) {
 	if path != "/v1internal:streamGenerateContent" {
 		t.Errorf("path = %q, want the streaming method", path)
 	}
-	if body["model"] != "gemini-3.8-flash-medium" {
+	if body["model"] != "configured-model-medium" {
 		t.Errorf("envelope model = %v", body["model"])
 	}
 	if body["project"] != CodeAssistProject {
@@ -363,7 +363,7 @@ func TestCodeAssistTransportRefreshesOnceOn401(t *testing.T) {
 
 	client := &StreamingClient{
 		cfg: ProviderConfig{
-			Model:            "Gemini 3.8 Flash",
+			Model:            "Configured Model",
 			BaseURL:          srv.URL,
 			CodeAssistNative: true,
 			CodeAssistTokens: stubCodeAssistCreds{token: "tok-test", refreshed: &refreshed},
@@ -482,7 +482,7 @@ func TestCodeAssistStreamSurfacesValidationLink(t *testing.T) {
 
 	client := &StreamingClient{
 		cfg: ProviderConfig{
-			Model:            "Gemini 3.8 Flash",
+			Model:            "Configured Model",
 			BaseURL:          srv.URL,
 			CodeAssistNative: true,
 			CodeAssistTokens: stubCodeAssistCreds{token: "tok-test", refreshed: new(int32)},

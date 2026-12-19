@@ -38,7 +38,7 @@ func TestRemoveProviderProfileDeletesOnlyTheTarget(t *testing.T) {
 
 // Deleting the active provider must not leave the bot pointing at a profile that
 // no longer exists, which would fail every later request.
-func TestRemoveActiveProviderFallsBackToDefault(t *testing.T) {
+func TestRemoveActiveProviderLeavesNoActiveProvider(t *testing.T) {
 	state := newTestState(t)
 	if err := state.setProviderProfile("codex", config.ProviderProfile{Model: "gpt-5.6-luna"}); err != nil {
 		t.Fatalf("seed: %v", err)
@@ -49,8 +49,8 @@ func TestRemoveActiveProviderFallsBackToDefault(t *testing.T) {
 	if _, err := state.removeProviderProfile("codex"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	if got := state.provider(); got != "default" {
-		t.Errorf("active provider = %q, want default", got)
+	if got := state.provider(); got != "" {
+		t.Errorf("active provider = %q, want none", got)
 	}
 }
 
@@ -72,10 +72,10 @@ func TestRemoveActiveProviderKeepsActiveWhenRemovingAnother(t *testing.T) {
 	}
 }
 
-func TestRemoveProviderRefusesDefault(t *testing.T) {
+func TestRemoveProviderDefaultIsUnknown(t *testing.T) {
 	state := newTestState(t)
 	if _, err := state.removeProviderProfile("default"); err == nil {
-		t.Fatal("removing default should be refused: it is the base configuration, not a stored profile")
+		t.Fatal("removing default should fail: there is no default profile")
 	}
 }
 

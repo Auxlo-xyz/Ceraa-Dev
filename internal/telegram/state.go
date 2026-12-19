@@ -260,8 +260,42 @@ func readLegacySelection(data []byte) (legacySelection, bool, error) {
 // clobber a choice the user has since made through the consolidated path.
 func adoptLegacySelection(legacy legacySelection) error {
 	return providers.store.Update(func(cfg *config.Config) error {
-		if strings.TrimSpace(cfg.ActiveProvider) == "" && strings.TrimSpace(legacy.Provider) != "" {
-			cfg.ActiveProvider = strings.TrimSpace(legacy.Provider)
+		if cfg.ProviderProfiles == nil {
+			cfg.ProviderProfiles = map[string]config.ProviderProfile{}
+		}
+		// A legacy profile literally named "default" is preserved under a named
+		// id; there is no default profile in the consolidated config.
+		legacyDefaultID := ""
+		if profile, ok := legacy.ProviderProfiles["default"]; ok {
+			for name, existing := range cfg.ProviderProfiles {
+				if existing.URL == profile.URL && existing.Model == profile.Model && existing.APIKey == profile.APIKey && existing.Subscription == profile.Subscription {
+					legacyDefaultID = name
+					break
+				}
+			}
+			if legacyDefaultID == "" {
+				if _, exists := cfg.ProviderProfiles["config"]; !exists {
+					legacyDefaultID = "config"
+				} else {
+					for i := 2; ; i++ {
+						candidate := "config-" + strconv.Itoa(i)
+						if _, exists := cfg.ProviderProfiles[candidate]; !exists {
+							legacyDefaultID = candidate
+							break
+						}
+					}
+				}
+				cfg.ProviderProfiles[legacyDefaultID] = profile
+			}
+		}
+		if strings.TrimSpace(cfg.ActiveProvider) == "" || strings.TrimSpace(cfg.ActiveProvider) == "default" {
+			if strings.TrimSpace(legacy.Provider) == "default" && legacyDefaultID != "" {
+				cfg.ActiveProvider = legacyDefaultID
+			} else if strings.TrimSpace(legacy.Provider) != "" && strings.TrimSpace(legacy.Provider) != "default" {
+				cfg.ActiveProvider = strings.TrimSpace(legacy.Provider)
+			} else if strings.TrimSpace(cfg.ActiveProvider) == "default" {
+				cfg.ActiveProvider = legacyDefaultID
+			}
 		}
 		if strings.TrimSpace(cfg.Model) == "" && strings.TrimSpace(legacy.Model) != "" {
 			cfg.Model = strings.TrimSpace(legacy.Model)
@@ -273,8 +307,8 @@ func adoptLegacySelection(legacy legacySelection) error {
 			cfg.Reasoning = strings.TrimSpace(legacy.Reasoning)
 		}
 		for name, profile := range legacy.ProviderProfiles {
-			if cfg.ProviderProfiles == nil {
-				cfg.ProviderProfiles = map[string]config.ProviderProfile{}
+			if name == "default" {
+				continue
 			}
 			if _, exists := cfg.ProviderProfiles[name]; !exists {
 				cfg.ProviderProfiles[name] = profile
@@ -672,18 +706,11 @@ func (s *bridgeState) setProviderProfile(name string, profile config.ProviderPro
 	return providers.setProfile(name, profile)
 }
 
-// removeProviderProfile deletes a stored profile, reporting whether one was there.
-//
-// "default" is refused: it is not a stored profile but the top-level provider
-// settings, so deleting it would have nothing to remove and would leave the
-// bot with no provider at all.
+// removeProviderProfile deletes a stored profile.
 func (s *bridgeState) removeProviderProfile(name string) (bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false, errors.New("provider name is empty")
-	}
-	if name == "default" {
-		return false, errors.New("the default provider is the base configuration and cannot be removed; switch to another provider instead")
 	}
 	return providers.removeProfile(name)
 }

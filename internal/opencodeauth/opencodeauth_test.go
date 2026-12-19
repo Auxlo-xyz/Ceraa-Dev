@@ -419,7 +419,7 @@ func TestTheResolvedConfigReachesTheWireComplete(t *testing.T) {
 	defer server.Close()
 
 	model := ApplyCredential(llm.ProviderConfig{
-		BaseURL: server.URL, Model: llm.DefaultOpenCodeModel, APIKey: "zk-1",
+		BaseURL: server.URL, Model: "configured-model", APIKey: "zk-1",
 	}, Credential{APIKey: "zk-1", ProjectID: "ws-7"}, "ses-ceraa-conversation")
 
 	client := llm.New(model)

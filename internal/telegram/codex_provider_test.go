@@ -16,7 +16,7 @@ import (
 func TestProviderResolverWiresCodexTransport(t *testing.T) {
 	provider := config.LLMProvider{
 		URL:          llm.CodexBaseURL,
-		Model:        llm.DefaultCodexModel,
+		Model:        "configured-codex-model",
 		Subscription: llm.CodexSubscription,
 	}
 	resolve := providerModelResolver(provider, "tg-codex-transport")
@@ -40,7 +40,7 @@ func TestProviderResolverWiresCodexTransport(t *testing.T) {
 // to the Codex endpoint, because that is the only host it can work against.
 func TestProviderResolverFillsMissingCodexURL(t *testing.T) {
 	resolve := providerModelResolver(config.LLMProvider{
-		Model:        llm.DefaultCodexModel,
+		Model:        "configured-codex-model",
 		Subscription: llm.CodexSubscription,
 	}, "tg-codex-url")
 	model, err := resolve(context.Background())

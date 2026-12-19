@@ -44,8 +44,19 @@ func TestNousDeviceLoginStoresNativeCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if flow.UserCode != "CODE-1" || flow.VerificationURL == "" {
+	if flow.UserCode != "CODE-1" || flow.VerificationURL != "https://portal.example/device?code=CODE-1" {
 		t.Fatalf("flow = %+v", flow)
+	}
+	checked, err := manager.Check(flow.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked.ID != flow.ID || checked.UserCode != flow.UserCode || checked.VerificationURL != flow.VerificationURL {
+		t.Fatalf("checked flow lost sheet fields: %+v want %+v", checked, flow)
+	}
+	listed := manager.ListFlows()
+	if len(listed) != 1 || listed[0].VerificationURL != flow.VerificationURL || listed[0].UserCode != flow.UserCode {
+		t.Fatalf("listed flows lost sheet fields: %+v", listed)
 	}
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {

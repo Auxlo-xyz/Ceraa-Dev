@@ -50,193 +50,7 @@ const OpenCodeSubscription = "opencode"
 // a 404 instead.
 const OpenCodeBaseURL = "https://opencode.ai/zen/v1"
 
-// DefaultOpenCodeModel is the model selected when Zen is chosen without one.
-//
-// Space Bunny, because it was the first of the models measured to answer from
-// outside OpenCode and it streams, returns reasoning, and costs nothing.
-//
-// The free name on Zen is not a promise that the model answers here. Sweeping
-// all eighty-five ids with a real key on 2026-10-01 gave eight that answer a
-// third-party client, eleven refused with FreeTierError ("can only be used from
-// within OpenCode"), seventy asking for funds, one that does not speak this
-// protocol at all, and one with no route on this endpoint. Re-measured
-// 2026-10-14 against the 1.19.0 client: the gateway checks the request shape
-// as well as the model (User-Agent suffix, low-counter session id, marker tool
-// definitions), and with the full contract in place the free ids answer again.
-// The gate is per model, not per client, so a default picked on the strength
-// of a name ending in -free would be a default that does not answer.
-const DefaultOpenCodeModel = "space-bunny-free"
-
-// OpenCodeFreeModels are the Zen ids upstream lists as free, in the order they
-// should be offered, with the default first.
-//
-// This is the list the picker reads, so a model the catalog shows is a model
-// that exists upstream rather than a retired id. space-bunny-free and
-// mimo-v2.6-flash-free are proven to answer from here with the full gateway
-// contract; the rest share the same gate and the same FreeTierError shape.
-// exo-free and fledge-alpha-free are absent because upstream answers 410
-// ModelDeprecated for them, and cat-jam-free and step-5-preview-free are
-// present because the current upstream docs list them.
-//
-// Not here: the two Muse Spark contributor models speak /responses rather than
-// chat/completions, which is a different transport this program does not
-// speak; jev-1.13-free reports ModelProtocolUnsupported and
-// ling-3.0-flash-fin-free has no route on this endpoint.
-var OpenCodeFreeModels = []string{
-	"space-bunny-free",
-	"big-pickle",
-	"mimo-v2.6-flash-free",
-	"mimo-v2.5-free",
-	"longcat-2.5-preview-free",
-	"nemotron-3-ultra-free",
-	"nemotron-3.5-lightning-free",
-	"cat-jam-free",
-	"step-5-preview-free",
-}
-
-// OpenCodeModels lists the model ids Zen serves, in the order they should be
-// offered.
-//
-// Read from a live GET /zen/v1/models rather than copied from another provider's
-// catalog: the remote model catalog this codebase already has is keyed on
-// OpenAI-compatible hosts and would contain none of these. Eighty-five entries,
-// sorted so the free tier comes first, followed by the paid ones.
-//
-// Free here means it bills nothing, not that it is reachable. The free ids
-// answer from here only with the full gateway contract (see EnsureOpenCodeTraffic
-// and internal/opencodeauth); the rest of the free tier is refused with
-// FreeTierError or has no route on this endpoint, and seventy paid ones need
-// balance in the account. All of them stay in the list because either stops
-// applying the moment OpenCode changes its mind or the account is topped up, and
-// a picker that silently dropped models would hide the reason a user's choice did
-// not work. What does not change is the default, which is the first id proven
-// to answer.
-//
-// The ids are lowercase and the endpoint serves them case-insensitively, but
-// IsOpenCodeModel compares case-insensitively anyway so a user typing Claude-Sonnet-5
-// is not told the model does not exist.
-var OpenCodeModels = []string{
-	// Free tier. OpenCodeFreeModels first, in the same order, so the top of
-	// the picker is the upstream free set that answers with the contract.
-	"space-bunny-free",
-	"big-pickle",
-	"mimo-v2.6-flash-free",
-	"mimo-v2.5-free",
-	"longcat-2.5-preview-free",
-	"nemotron-3-ultra-free",
-	"nemotron-3.5-lightning-free",
-	"cat-jam-free",
-	"step-5-preview-free",
-	// Still free, still listed, refused from here: Muse Spark speaks
-	// /responses only, jev-1.13 reports ModelProtocolUnsupported,
-	// ling-3.0-flash-fin has no route on chat/completions, and
-	// deepseek-v4-flash is unavailable upstream. fledge-alpha-free and
-	// exo-free are gone entirely: upstream answers 410 ModelDeprecated.
-	"muse-spark-1.3-contributor-free",
-	"muse-spark-1.2-contributor-free",
-	"jev-1.13-free",
-	"ling-3.0-flash-fin-free",
-	"deepseek-v4-flash-free",
-
-	// Paid, grouped by vendor.
-	"claude-fable-5",
-	"claude-fable-5-1",
-	"claude-opus-5-5",
-	"claude-opus-5",
-	"claude-opus-4-8",
-	"claude-opus-4-7",
-	"claude-opus-4-6",
-	"claude-opus-4-5",
-	"claude-sonnet-5-5",
-	"claude-sonnet-5",
-	"claude-sonnet-4-6",
-	"claude-sonnet-4-5",
-	"claude-sonnet-4",
-	"claude-haiku-4-5",
-	"gemini-3.6-flash",
-	"gemini-3.8-flash",
-	"gemini-3.7-flash",
-	"gemini-3.5-flash-lite",
-	"gemini-3.5-flash",
-	"gemini-3.1-pro",
-	"gemini-3-flash",
-	"gpt-6-astra",
-	"gpt-6.1-sol",
-	"gpt-6-sol",
-	"gpt-6-luna",
-	"gpt-5.6-sol",
-	"gpt-5.6-terra",
-	"gpt-5.6-luna",
-	"gpt-5.5",
-	"gpt-5.5-pro",
-	"gpt-5.4",
-	"gpt-5.4-pro",
-	"gpt-5.4-mini",
-	"gpt-5.4-nano",
-	"gpt-5.3-codex-spark",
-	"gpt-5.3-codex",
-	"gpt-5.2",
-	"gpt-5.2-codex",
-	"gpt-5.1",
-	"gpt-5.1-codex-max",
-	"gpt-5.1-codex",
-	"gpt-5.1-codex-mini",
-	"gpt-5",
-	"gpt-5-codex",
-	"gpt-5-nano",
-	"grok-build-0.1",
-	"grok-4.7",
-	"grok-4.6",
-	"grok-4.5",
-	"muse-spark-1.3",
-	"muse-spark-1.2",
-	"deepseek-v4.1-flash",
-	"deepseek-v4-pro",
-	"deepseek-v4-flash",
-	"deepseek-v4-flash-vision-exp",
-	"glm-5.3-flash",
-	"glm-5.3",
-	"glm-5.2",
-	"glm-5.1",
-	"glm-5",
-	"minimax-m3",
-	"minimax-m2.7",
-	"minimax-m2.5",
-	"kimi-k3",
-	"kimi-k2.7-code",
-	"kimi-k2.6",
-	"kimi-k2.5",
-	"jev-1.13",
-}
-
-// containsFold reports whether the id is in the list, case- and
-// whitespace-insensitive on both sides. One helper, so the eight Is*Model
-// predicates cannot drift into comparing differently.
-func containsFold(models []string, id string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(id))
-	for _, known := range models {
-		if trimmed == strings.ToLower(strings.TrimSpace(known)) {
-			return true
-		}
-	}
-	return false
-}
-
-// containsFoldID is containsFold for lists that carry more than the id.
-func containsFoldID[T any](models []T, id func(T) string, model string) bool {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range models {
-		if trimmed == strings.ToLower(strings.TrimSpace(id(known))) {
-			return true
-		}
-	}
-	return false
-}
-
-// IsOpenCodeModel reports whether a model id is one the gateway is known to serve.
-func IsOpenCodeModel(model string) bool {
-	return containsFold(OpenCodeModels, model)
-}
+func IsOpenCodeModel(model string) bool { return IsSubscriptionModel(OpenCodeSubscription, model) }
 
 // OpenCodePublicBaseURL is the chat-completions root the OpenCode CLI itself
 // uses when it runs with no account behind it, validated live against
@@ -252,42 +66,8 @@ func IsOpenCodeModel(model string) bool {
 // live SSE chunks on a streamed completion.
 const OpenCodePublicBaseURL = "https://opencode.ai/inference/openai/v1"
 
-// OpenCodePublicFreeModels lists the model ids the public (keyless) route is
-// known to serve, in the order they should be offered, with the one verified
-// live first.
-//
-// Provenance, both measured 2026-10-18: glm-5.3-flash-free answered with a
-// live streamed completion replayed from the CLI's own traffic after the
-// gate contract was met; the rest are read from the CLI's provider whitelist,
-// which the CLI filters for anonymous users, so an id on it is served rather
-// than guessed at. It says nothing about which of them answer: only the first
-// has been proven here, and the others share the gate and stay listed so a
-// user who picks one gets the gateway's own error rather than a missing id.
-var OpenCodePublicFreeModels = []string{
-	"glm-5.3-flash-free",
-	"space-bunny-free",
-	"deepseek-v4.1-flash-free",
-	"longcat-2.5-preview-free",
-	"mimo-v2.6-flash-free",
-	"nemotron-3-ultra-free",
-	"nemotron-3.5-lightning-free",
-	"nemotron-3.5-super-vl-free",
-	"beam-free",
-}
-
-// DefaultOpenCodePublicModel is the model selected when the public Zen tier is
-// chosen without one.
-//
-// glm-5.3-flash-free, because it is the one model measured answering the
-// public route from outside OpenCode with a live streamed completion. The same
-// honesty rule as DefaultOpenCodeModel applies: free and served are different
-// claims, and the default carries the served one.
-const DefaultOpenCodePublicModel = "glm-5.3-flash-free"
-
-// IsOpenCodePublicFreeModel reports whether a model id is one the public Zen
-// route is known to serve without a credential.
 func IsOpenCodePublicFreeModel(model string) bool {
-	return containsFold(OpenCodePublicFreeModels, model)
+	return IsSubscriptionModel(OpenCodeSubscription, model)
 }
 
 // OpenCodeTrafficTools are the tool names Zen's free tier looks for in a
@@ -451,40 +231,7 @@ var openCodeTrafficSchemas = map[string]map[string]any{
 // URL would send requests to an endpoint that does not serve this credential.
 const HermesBaseURL = "https://inference-api.nousresearch.com/v1"
 
-// DefaultHermesModel is the model selected when Hermes is chosen without one.
-const DefaultHermesModel = "upstage/solar-pro4:free"
-
-// HermesModels lists the free-tier model IDs the Nous Portal inference endpoint
-// serves.
-//
-// Kept as a list so IsHermesModel can refuse anything else, the same way Codex
-// does. The endpoint is closed and returns a hard 400 for a model it does not
-// serve, so picking a plausible-looking ID is a guaranteed failure rather than a
-// maybe.
-//
-// The list is the free tier only, and the `:free` suffix is load-bearing: most of
-// these also exist as a paid route under the bare name, and the suffix is what
-// selects the free one. The account is served roughly 417 models in total,
-// including paid ones, so this is a policy about which routes to offer rather
-// than a description of the endpoint. `TestLiveModelCatalog` reads the live
-// catalog and fails if anything here stops being served.
-//
-// An earlier list named `hermes-4-405b` and friends. Those name no model the
-// endpoint serves, and the free names without their suffix draw a 400.
-var HermesModels = []string{
-	"inclusionai/ling-3.0-flash-sante:free",
-	"inclusionai/ling-3.0-flash-fin:free",
-	"poolside/laguna-s-2.1:free",
-	"poolside/laguna-xs-2.1:free",
-	"meituan/longcat-2.0:free",
-	"stepfun/step-3.7-flash:free",
-	"upstage/solar-pro4:free",
-}
-
-// IsHermesModel reports whether a model ID is known to work on the endpoint.
-func IsHermesModel(model string) bool {
-	return containsFold(HermesModels, model)
-}
+func IsHermesModel(model string) bool { return IsSubscriptionModel(HermesSubscription, model) }
 
 // XAISubscription identifies an xAI/Grok subscription profile.
 //
@@ -500,53 +247,12 @@ const XAISubscription = "xai"
 // near-miss that produces an authenticated request answered by a 404.
 const XaiBaseURL = "https://api.x.ai/v1"
 
-// XaiModels lists the model IDs the xAI provider is known to serve, with their
-// context windows.
-//
-// From the same manifest. The default is grok-4.7, which is also what OpenClaw
-// selects when no model is named, so an account that works there works here.
-var XaiModels = []struct {
-	ID            string
-	ContextWindow int
-}{
-	{"grok-4.7", 500_000},
-	{"grok-4.6", 500_000},
-	{"grok-4.5", 500_000},
-	{"grok-build-0.1", 256_000},
-	{"grok-4.3", 1_000_000},
-	{"grok-4.20-0309-reasoning", 1_000_000},
-	{"grok-4.20-0309-non-reasoning", 1_000_000},
-}
-
-// DefaultXaiModel is the model selected when xAI is chosen without one.
-const DefaultXaiModel = "grok-4.7"
-
 // XaiMaxOutputTokens is the output cap OpenClaw uses for xAI.
 const XaiMaxOutputTokens = 64_000
 
-// IsXaiModel reports whether a model ID is one the xAI endpoint is known to serve.
-func IsXaiModel(model string) bool {
-	return containsFoldID(XaiModels, func(known struct {
-		ID            string
-		ContextWindow int
-	}) string {
-		return known.ID
-	}, model)
-}
+func IsXaiModel(model string) bool { return IsSubscriptionModel(XAISubscription, model) }
 
-// XaiContextWindow returns a model's context window, or 0 when it is unknown.
-//
-// Zero rather than a guess: an invented window either triggers compaction far
-// too early or lets a request grow past what the endpoint accepts.
-func XaiContextWindow(model string) int {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range XaiModels {
-		if trimmed == known.ID {
-			return known.ContextWindow
-		}
-	}
-	return 0
-}
+func XaiContextWindow(string) int { return 0 }
 
 // MiniMaxSubscription identifies a MiniMax subscription profile.
 //
@@ -583,28 +289,6 @@ const MiniMaxMessagesAuth = MessagesAuthBearer
 // own host list rather than from a probe.
 const MiniMaxCNBaseURL = "https://agent.minimaxi.com/mavis/api/v1/llm/v1"
 
-// DefaultMiniMaxModel is the model selected when MiniMax is chosen without one.
-//
-// M3 on the /anthropic path. It used to carry a comment saying M2.7 belonged to
-// the OpenAI-compatible /v1 host instead, which the live check in
-// TestLiveEveryServedModelIDIsHonoured disproves: the Messages API answers 200
-// with model "MiniMax-M2.7" for that id, so it is served here too.
-const DefaultMiniMaxModel = "MiniMax-M3"
-
-// MiniMaxModels lists the model ids the subscription is known to serve.
-//
-// MiniMax-M3.1-Flash-Preview is not in the account's own /v1/models response,
-// which still lists only the M3/M2 series with has_more: false. It was found by
-// asking the Messages API and reading the model field the response echoes back,
-// which is the only trustworthy signal here: the endpoint answers 200 to any
-// model id at all and quietly serves MiniMax-M3, so a list that omits a real
-// model is misleading in the same way a wrong id looks like it works.
-var MiniMaxModels = []string{
-	"MiniMax-M3.1-Flash-Preview",
-	"MiniMax-M3",
-	"MiniMax-M2.7",
-}
-
 // DeepSeekSubscription identifies a DeepSeek account profile.
 //
 // Distinct from a DeepSeek API-key profile: this one authenticates with the
@@ -621,35 +305,7 @@ const DeepSeekBaseURL = "https://api.deepseek.com/anthropic"
 // with: x-dsh-auth-token, not x-api-key and not a bearer token.
 const DeepSeekMessagesAuth = MessagesAuthDsh
 
-// DefaultDeepSeekModel is the model selected when DeepSeek is chosen without
-// one.
-//
-// The provider's own catalog lists deepseek-flash first, so this is a judgment
-// call rather than a mirror: v4-pro is described as suited to complex or
-// quality-critical work, which is what an agent turn is. Both ids below come
-// from packages/llm/llm-deepseek/src/models.ts; whether the account endpoint
-// accepts them on the wire is unverified pending a live probe, and if it
-// rejects one the picker still offers it, which is the failure to revisit.
-const DefaultDeepSeekModel = "deepseek-v4-pro"
-
-// DeepSeekModels lists the model ids the account catalog names.
-var DeepSeekModels = []string{
-	"deepseek-v4-pro",
-	"deepseek-flash",
-}
-
-// DeepSeekContextWindow returns a model's context window, or 0 when unknown.
-// Their defaults.ts states 1,000,000 for the catalog; unknown ids get zero
-// rather than a guess, for the reason MiniMax's comment above gives.
-func DeepSeekContextWindow(model string) int {
-	trimmed := strings.ToLower(strings.TrimSpace(model))
-	for _, known := range DeepSeekModels {
-		if trimmed == known {
-			return 1000000
-		}
-	}
-	return 0
-}
+func DeepSeekContextWindow(string) int { return 0 }
 
 // ClaudeSubscription identifies a Claude account profile: a Pro/Max OAuth
 // grant from a browser sign-in, served by the native Messages API with the
@@ -664,51 +320,13 @@ const ClaudeBaseURL = "https://api.anthropic.com"
 // account grant with: Bearer plus the OAuth beta pair, not x-api-key.
 const ClaudeMessagesAuth = MessagesAuthClaudeOAuth
 
-// DefaultClaudeModel is the model selected when Claude is chosen without
-// one. Sonnet is the agent workhorse: opus for the turns that earn it.
-const DefaultClaudeModel = "claude-sonnet-4-5"
+func IsClaudeModel(model string) bool { return IsSubscriptionModel(ClaudeSubscription, model) }
 
-// ClaudeModels lists the model ids an account grant may serve. Bare family
-// names resolve server-side on OAuth. Whether the endpoint accepts each id
-// on the wire is unverified pending a live probe: if it rejects one the
-// picker still offers it, which is the failure to revisit.
-var ClaudeModels = []string{
-	"claude-opus-4-1",
-	"claude-sonnet-4-5",
-	"claude-haiku-4-5",
-	"claude-opus-4-0",
-	"claude-sonnet-4-0",
-	"claude-3-5-sonnet-latest",
-	"claude-3-5-haiku-latest",
-}
+func ClaudeContextWindow(string) int { return 0 }
 
-// IsClaudeModel reports whether the account endpoint serves a model id.
-// Same shape as IsDeepSeekModel so every activation path asks the question
-// the same way, rather than one path inheriting and another forcing.
-func IsClaudeModel(model string) bool {
-	return containsFold(ClaudeModels, model)
-}
+func IsMiniMaxModel(model string) bool { return IsSubscriptionModel(MiniMaxSubscription, model) }
 
-// ClaudeContextWindow returns a model's context window, or 0 when unknown.
-// Unknown ids get zero rather than a guess.
-func ClaudeContextWindow(model string) int {
-	if IsClaudeModel(model) {
-		return 200000
-	}
-	return 0
-}
-
-// IsMiniMaxModel reports whether a model id is one the subscription serves.
-func IsMiniMaxModel(model string) bool {
-	return containsFold(MiniMaxModels, model)
-}
-
-// IsDeepSeekModel reports whether the account endpoint serves a model id.
-// Same shape as IsMiniMaxModel so every activation path asks the question
-// the same way, rather than one path inheriting and another forcing.
-func IsDeepSeekModel(model string) bool {
-	return containsFold(DeepSeekModels, model)
-}
+func IsDeepSeekModel(model string) bool { return IsSubscriptionModel(DeepSeekSubscription, model) }
 
 // ClineSubscription identifies a Cline Account profile.
 //
@@ -723,110 +341,21 @@ const ClineSubscription = "cline"
 // OpenAI-compatible, so the existing chat transport serves it with no adaptation.
 const ClineGatewayBase = "https://api.cline.bot/api/v1"
 
-// ClineModels are the gateway's free-tier model ids, from the public catalog.
-//
-// Read from /ai/cline/recommended-models rather than assumed, and refreshed on
-// 2026-10-22: that fetch answered four buckets (recommended 6, free 6,
-// clinePass 13, clineCloud 1). Only `free` belongs here. The previous list had
-// gone stale in a way worth remembering: its four cline-free ids had moved to
-// cline-pass (paid) and its two stealth ids had left the catalog entirely, so
-// every entry a signed-in free account could pick was either billable or gone.
-// The ids are namespaced by the tier that serves them, and the free tier is not
-// all cline-free: three vendors serve their own free ids.
-var ClineModels = []struct {
-	ID   string
-	Name string
-}{
-	{"cline-free/minimax-m3.1-flash", "Minimax M3.1 Flash"},
-	{"reflection/beam-free", "Beam"},
-	{"cline-free/nemotron-3.5-super-vl", "Nemotron 3.5 Super VL"},
-	{"nvidia/nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning"},
-	{"poolside/laguna-s-2.1-free", "Laguna S 2.1"},
-	{"cline-free/solar-mini4", "Solar Mini 4"},
-}
+func IsClineModel(model string) bool { return IsSubscriptionModel(ClineSubscription, model) }
 
-// DefaultClineModel is the model selected when Cline is chosen without one.
-//
-// A free flash model, because the free tier is what a signed-in account can use
-// without a paid plan and activation must land on something the account can
-// actually call. It replaces Mimo V2.6 Flash, which the 2026-10-22 catalog fetch
-// showed had moved to cline-pass; the free DeepSeek flash model is gone for the
-// same reason, and the earlier note that it answered with contentless
-// completions is kept here only as the reason to distrust a new default until a
-// live turn proves it.
-const DefaultClineModel = "cline-free/minimax-m3.1-flash"
-
-// IsClineModel reports whether a model id is one the gateway's free tier serves.
-func IsClineModel(model string) bool {
-	return containsFoldID(ClineModels, func(known struct {
-		ID   string
-		Name string
-	}) string {
-		return known.ID
-	}, model)
-}
-
-// SubscriptionModels returns the model ids a subscription provider is known to
-// serve, in the order they should be offered.
-//
-// The remote model catalog is not usable for these. It is a shared list keyed on
-// OpenAI-compatible hosts and it only filters by a poolside prefix, so every
-// subscription provider's models were absent from it and there was no way to
-// pick one: the provider activated with a hardcoded default and nothing could
-// change it. The lists here are the ones the transports already validate
-// against, so a picker offers exactly what the endpoint will accept.
+// SubscriptionModels returns only model ids fetched live from the provider or
+// its catalog. There is no baked fallback: an empty result means the picker
+// offers configured/manual entry until a live list arrives.
 func SubscriptionModels(subscription string) []string {
-	// A live-fetched list wins when the modelrefresh package has read one:
-	// see the comment on SetRefreshedModels.
 	if models, _, ok := RefreshedModels(subscription); ok {
 		return models
 	}
-	return BakedSubscriptionModels(subscription)
+	return nil
 }
 
-// BakedSubscriptionModels returns the model ids a subscription provider shipped
-// with this binary, in the baked order, regardless of any live-fetched list. The
-// pickers read SubscriptionModels; this is the fallback underneath it and what
-// diagnostics compare a live list against.
-func BakedSubscriptionModels(subscription string) []string {
-	switch subscription {
-	case CodexSubscription:
-		return append([]string(nil), CodexModels...)
-	case HermesSubscription:
-		return append([]string(nil), HermesModels...)
-	case XAISubscription:
-		out := make([]string, 0, len(XaiModels))
-		for _, model := range XaiModels {
-			out = append(out, model.ID)
-		}
-		return out
-	case MiniMaxSubscription:
-		return append([]string(nil), MiniMaxModels...)
-	case DeepSeekSubscription:
-		return append([]string(nil), DeepSeekModels...)
-	case ClaudeSubscription:
-		return append([]string(nil), ClaudeModels...)
-	case ClineSubscription:
-		out := make([]string, 0, len(ClineModels))
-		for _, model := range ClineModels {
-			out = append(out, model.ID)
-		}
-		return out
-	case GeminiSubscription:
-		return append([]string(nil), GeminiCodeAssistModels...)
-	case WorkBuddySubscription:
-		return append([]string(nil), WorkBuddyModels...)
-	case OpenCodeSubscription:
-		return append([]string(nil), OpenCodeModels...)
-	default:
-		return nil
-	}
-}
-
-// IsSubscriptionModel reports whether a model belongs to a subscription provider.
-//
-// Kept separate from IsClineModel and friends because a caller picking a model is
-// asking "does this provider serve it", not "is it the default".
+// IsSubscriptionModel reports whether a live-fetched list contains model.
+// Configured/manual models are preserved by callers even when no live list
+// has arrived; this predicate never invents a served set.
 func IsSubscriptionModel(subscription, model string) bool {
 	for _, known := range SubscriptionModels(subscription) {
 		if strings.EqualFold(strings.TrimSpace(model), strings.TrimSpace(known)) {
@@ -834,35 +363,4 @@ func IsSubscriptionModel(subscription, model string) bool {
 		}
 	}
 	return false
-}
-
-// DefaultModelFor returns a subscription provider's default model.
-//
-// One place, so a picker and an activation cannot disagree about what the default
-// is. Returns empty for a provider that is not a subscription.
-func DefaultModelFor(subscription string) string {
-	switch subscription {
-	case CodexSubscription:
-		return DefaultCodexModel
-	case HermesSubscription:
-		return DefaultHermesModel
-	case XAISubscription:
-		return DefaultXaiModel
-	case MiniMaxSubscription:
-		return DefaultMiniMaxModel
-	case DeepSeekSubscription:
-		return DefaultDeepSeekModel
-	case ClaudeSubscription:
-		return DefaultClaudeModel
-	case ClineSubscription:
-		return DefaultClineModel
-	case OpenCodeSubscription:
-		return DefaultOpenCodeModel
-	case GeminiSubscription:
-		return DefaultGeminiCodeAssistModel
-	case WorkBuddySubscription:
-		return DefaultWorkBuddyModel
-	default:
-		return ""
-	}
 }

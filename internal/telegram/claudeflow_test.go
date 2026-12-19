@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/claudeauth"
@@ -78,8 +79,11 @@ func TestProviderClaudeCallbackReachesTheEntryPoint(t *testing.T) {
 }
 
 func TestClaudeModelMenuIsScopedToClaude(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.ClaudeSubscription, []string{"live-claude-model", "live-claude-model-2"}, time.Now())
 	claude := strings.Join(flattenButtons(menus.SubscriptionModelMenu("claude")), "\n")
-	if !strings.Contains(claude, "claude-sonnet-4-5") || !strings.Contains(claude, "claude-opus-4-1") {
+	if !strings.Contains(claude, "live-claude-model") || !strings.Contains(claude, "live-claude-model-2") {
 		t.Errorf("the Claude model list does not offer the account catalog:\n%s", claude)
 	}
 	for _, foreign := range []string{"MiniMax", "grok", "gpt-6", "deepseek"} {
@@ -143,6 +147,7 @@ func TestClaudeCodeStageExchangesAndActivates(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	seen := captureClaudeNotify(t)
+	seedConfiguredModel(t, "claude", "configured-claude-model")
 	stubClaudeExchange(t, nil)
 	trackClaudeFlow(int64(79), claudeFlowOwner{flowOwner: flowOwner{chatID: int64(79), activate: true, activeAtStart: ""}, flow: testClaudeFlow()})
 	defer clearClaudeFlow(int64(79))
@@ -241,6 +246,8 @@ func TestClaudeActivationInheritsAServedModel(t *testing.T) {
 			os.Unsetenv("CERAA_MODEL")
 		}
 	}()
+	llm.SetRefreshedModels(llm.ClaudeSubscription, []string{"claude-sonnet-4-5"}, time.Now())
+	t.Cleanup(llm.ClearRefreshedModels)
 	if err := providers.setModel("claude-sonnet-4-5"); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +257,7 @@ func TestClaudeActivationInheritsAServedModel(t *testing.T) {
 	if err := providers.setModel("deepseek-flash"); err != nil {
 		t.Fatal(err)
 	}
-	if got := claudeModelForAccount(); got != llm.DefaultClaudeModel {
-		t.Fatalf("claudeModelForAccount = %q, want the default for a foreign model", got)
+	if got := claudeModelForAccount(); got != "" {
+		t.Fatalf("claudeModelForAccount = %q, want empty for a foreign model", got)
 	}
 }

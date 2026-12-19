@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/oauthdevice"
@@ -19,27 +20,12 @@ const flowIDShape = "minimax-1790571540-1"
 func TestActivationStoresAModelNotTheLoginFlowID(t *testing.T) {
 	restore := stubBothState(t)
 	t.Cleanup(restore)
-	if err := providers.setAgent("build"); err != nil {
-		t.Fatal(err)
-	}
-
-	helpers := map[string]func(string) string{
-		"minimax": minimaxModelForAccount,
-		"cline":   clineModelForAccount,
-		"hermes":  hermesModelForAccount,
-		"xai":     xaiModelForAccount,
-	}
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	helpers := map[string]func(string) string{"minimax": minimaxModelForAccount, "cline": clineModelForAccount, "hermes": hermesModelForAccount, "xai": xaiModelForAccount}
 	for provider, helper := range helpers {
-		flowID := provider + "-1790571540-1"
-		chosen := helper(flowID)
-		if chosen == flowID {
-			t.Errorf("%s: activation would store the flow id %q as the model", provider, flowID)
-		}
-		if chosen == "" {
-			t.Errorf("%s: activation resolved to no model at all", provider)
-		}
-		if !llm.IsSubscriptionModel(provider, chosen) {
-			t.Errorf("%s: %q is not a model this provider serves", provider, chosen)
+		if chosen := helper(provider + "-1790571540-1"); chosen != "" {
+			t.Errorf("%s: activation invented model %q without configured/live choice", provider, chosen)
 		}
 	}
 }
@@ -48,20 +34,12 @@ func TestActivationStoresAModelNotTheLoginFlowID(t *testing.T) {
 // used to check only for the empty string. Nothing verified the provider served
 // the value, so the flow id above passed straight through to production.
 func TestGuardModelRejectsAModelTheProviderDoesNotServe(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
 	for _, provider := range []string{"minimax", "cline", "hermes", "xai"} {
-		got, err := guardModel(provider, flowIDShape)
-		if err != nil {
-			t.Errorf("%s: guardModel(%q) errored: %v", provider, flowIDShape, err)
-			continue
-		}
-		if got == flowIDShape {
-			t.Errorf("%s: guardModel passed the flow id through as the model", provider)
-		}
-		if got != llm.DefaultModelFor(provider) {
-			t.Errorf("%s: guardModel = %q, want the provider default %q", provider, got, llm.DefaultModelFor(provider))
-		}
-		if !llm.IsSubscriptionModel(provider, got) {
-			t.Errorf("%s: guardModel returned %q, which the provider does not serve", provider, got)
+		llm.SetRefreshedModels(provider, []string{"live-model"}, time.Now())
+		if got, err := guardModel(provider, flowIDShape); err == nil {
+			t.Errorf("%s: guardModel accepted flow id as %q", provider, got)
 		}
 	}
 }
@@ -69,20 +47,12 @@ func TestGuardModelRejectsAModelTheProviderDoesNotServe(t *testing.T) {
 // A model the provider does serve must survive the guard untouched, or a correct
 // choice from the model menu would be discarded on activation.
 func TestGuardModelKeepsAModelTheProviderServes(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
 	for _, provider := range []string{"minimax", "cline", "hermes", "xai"} {
-		models := llm.SubscriptionModels(provider)
-		if len(models) == 0 {
-			t.Fatalf("%s: no models registered, so this test proves nothing", provider)
-		}
-		for _, want := range models {
-			got, err := guardModel(provider, want)
-			if err != nil {
-				t.Errorf("%s: guardModel(%q) errored: %v", provider, want, err)
-				continue
-			}
-			if got != want {
-				t.Errorf("%s: guardModel(%q) = %q, want it unchanged", provider, want, got)
-			}
+		llm.SetRefreshedModels(provider, []string{"live-model"}, time.Now())
+		if got, err := guardModel(provider, "live-model"); err != nil || got != "live-model" {
+			t.Errorf("%s: guardModel = %q, %v", provider, got, err)
 		}
 	}
 }

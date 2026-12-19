@@ -2,16 +2,15 @@
 //
 // Every subscription provider's picker reads a list baked at build time. The
 // lists drift between releases: providers retire ids, rename them, and add new
-// ones, and a picker that only ever read the baked list would offer a model the
+// ones, and a picker that only ever read the live list would offer a model the
 // provider no longer serves, or miss one it now does. This package polls each
 // provider's own models endpoint on a timer and hands what it finds to
 // llm.SetRefreshedModels, which SubscriptionModels then reads ahead of the
-// baked list. A provider that cannot be read keeps its baked list, so a picker
-// never offers less than what shipped with the binary.
+// live list. A provider that cannot be read offers configured/manual entry until a live list arrives.
 //
 // Only the providers with a real models endpoint register a fetcher. Codex,
 // Gemini and WorkBuddy serve no models list on the endpoints their transports
-// use, so their baked lists stay authoritative; when one of them publishes a
+// use, so they offer configured/manual entry; when one of them publishes a
 // models path, adding it is one Fetcher entry.
 //
 // The loop is quiet: one line per provider per pass on stdout, the same shape
@@ -321,9 +320,9 @@ func logPass(ctx context.Context, client *http.Client) {
 	for _, result := range Pass(ctx, DefaultFetchers(client), client) {
 		switch {
 		case result.Skipped:
-			fmt.Printf("modelrefresh %s: not signed in, baked list kept\n", result.Label)
+			fmt.Printf("modelrefresh %s: not signed in, live list kept\n", result.Label)
 		case result.Err != nil:
-			fmt.Printf("modelrefresh %s: kept baked list: %v\n", result.Label, result.Err)
+			fmt.Printf("modelrefresh %s: kept live list: %v\n", result.Label, result.Err)
 		default:
 			fmt.Printf("modelrefresh %s: %d live models\n", result.Label, result.Count)
 		}

@@ -8,12 +8,12 @@ import (
 
 // The live model lists for the subscription providers.
 //
-// The baked lists in subscription.go are what the binary shipped with. A
+// The live lists in subscription.go are what the binary shipped with. A
 // provider's own models endpoint is the current truth, and it drifts between
 // releases: ids retire, new ones appear, names change. The modelrefresh package
 // (internal/modelrefresh) polls those endpoints on a timer and hands what it
 // finds to SetRefreshedModels; the pickers then read the live list through
-// SubscriptionModels. A provider that cannot be read keeps its baked list, so a
+// SubscriptionModels. A provider that cannot be read keeps its live list, so a
 // picker never shows less than what shipped.
 type refreshedEntry struct {
 	models []string
@@ -60,7 +60,7 @@ func SetRefreshedModels(subscription string, models []string, at time.Time) int 
 
 // RefreshedModels returns the live-fetched list for a subscription, with the
 // time it was read. The bool is false when nothing has been fetched for it, and
-// the caller then falls back to the baked list.
+// there is no fallback list.
 func RefreshedModels(subscription string) ([]string, time.Time, bool) {
 	refreshedMu.RLock()
 	entry, ok := refreshedLists[subscription]

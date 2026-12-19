@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/geminiauth"
@@ -82,6 +83,7 @@ func TestGeminiCodeStageActivates(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	seen := captureGeminiNotify(t)
+	seedConfiguredModel(t, "gemini", "configured-gemini-model")
 	if err := providers.setActive("opencode"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,8 +126,11 @@ func TestGeminiCodeStageFailureNotifies(t *testing.T) {
 
 // The model list is scoped to Gemini: one model, routed back through it.
 func TestGeminiModelMenuIsScopedToGemini(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.GeminiSubscription, []string{"live-gemini-model"}, time.Now())
 	menu := strings.Join(flattenButtons(menus.SubscriptionModelMenu("gemini")), "\n")
-	if !strings.Contains(menu, "Gemini 3.8 Flash") {
+	if !strings.Contains(menu, "live-gemini-model") {
 		t.Errorf("the Gemini model list does not offer its model:\n%s", menu)
 	}
 	for _, foreign := range []string{"grok", "MiniMax", "claude", "deepseek", "qmodel"} {
@@ -159,6 +164,7 @@ func TestGeminiCodeStageCapturesVerificationStep(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	seen := captureGeminiNotify(t)
+	seedConfiguredModel(t, "gemini", "configured-gemini-model")
 	if err := providers.setActive("opencode"); err != nil {
 		t.Fatal(err)
 	}

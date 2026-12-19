@@ -46,6 +46,22 @@ func (s *Store) loadLocked() (*Config, error) {
 		return nil, err
 	}
 	applyEnv(cfg)
+	cfg.MigrateLegacyProvider()
+	cfg.migrateRuntimeDefaultProfile()
+	return cfg, nil
+}
+
+// loadPersistedLocked is the editing base for Update. Environment overrides are
+// runtime-only: loading them here and writing the whole document back would
+// silently turn CERAA_* values (including an env-configured legacy provider)
+// into permanent config.
+func (s *Store) loadPersistedLocked() (*Config, error) {
+	cfg := DefaultConfig()
+	if err := loadFileAt(cfg, s.path); err != nil {
+		return nil, err
+	}
+	cfg.MigrateLegacyProvider()
+	cfg.migrateRuntimeDefaultProfile()
 	return cfg, nil
 }
 
@@ -70,7 +86,7 @@ func (s *Store) Update(fn func(*Config) error) error {
 		return err
 	}
 	defer lock.Release()
-	cfg, err := s.loadLocked()
+	cfg, err := s.loadPersistedLocked()
 	if err != nil {
 		return err
 	}

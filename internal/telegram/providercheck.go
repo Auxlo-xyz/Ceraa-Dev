@@ -252,19 +252,19 @@ func providerFailureHint(body []byte) string {
 	switch {
 	case strings.Contains(text, "FreeTierError"), strings.Contains(text, "free tier can only be used"):
 		return "That model is only served from inside the OpenCode app, so no key works for it from here. " +
-			"Pick another model under Model: " + llm.DefaultOpenCodeModel + " is the free one that answers outside the app."
+			"Pick another model under Model from the live list, or enter one manually in the Mini App."
 	case strings.Contains(text, "Insufficient account funds"):
 		return "The key is good, the model is good, and the account has no balance. " +
-			"Add funds at opencode.ai, or pick " + llm.DefaultOpenCodeModel + " which costs nothing."
+			"Add funds at opencode.ai, or pick a free model from the live list under Model."
 	case strings.Contains(text, "OpenCode Go subscription"):
 		return "That model belongs to OpenCode Go, which needs a $10/month subscription. " +
 			"Zen models under Model do not."
 	case strings.Contains(text, "ModelProtocolUnsupported"), strings.Contains(text, "does not support this protocol"):
 		return "That model does not speak chat/completions, so no key works for it from here. " +
-			"Pick another model under Model: " + llm.DefaultOpenCodeModel + " is the free one that answers outside the app."
+			"Pick another model under Model from the live list, or enter one manually in the Mini App."
 	case strings.Contains(text, "Cannot find any route") && strings.Contains(text, "chat/completions"):
 		return "Zen has no chat/completions route for that model id. " +
-			"Pick another model under Model: " + llm.DefaultOpenCodeModel + " is the free one that answers outside the app."
+			"Pick another model under Model from the live list, or enter one manually in the Mini App."
 	case strings.Contains(text, "Model is unavailable"):
 		return "Zen does not serve that model id. Pick one from Model rather than typing one."
 	case strings.Contains(text, "ModelDeprecated"), strings.Contains(text, "has been deprecated"):

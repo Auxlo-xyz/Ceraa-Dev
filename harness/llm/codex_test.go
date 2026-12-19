@@ -578,29 +578,14 @@ func TestUsesCodexNative(t *testing.T) {
 }
 
 func TestIsCodexModel(t *testing.T) {
-	// The allow-list is the operator's, and this test deliberately asserts only
-	// properties of the list rather than claims about the remote endpoint.
-	//
-	// It used to name gpt-5.6-sol and gpt-6-sol as IDs "another client still
-	// ships" that the endpoint refuses. Both are served, and the list went stale
-	// on exactly that reasoning: the previous list was informed by another client
-	// and pruned by what looked wrong, while its own comment claimed the
-	// opposite. A test cannot establish what a remote API serves; a probe or the
-	// operator can, and only one of those may be cited in a comment.
-	for _, model := range CodexModels {
-		if !IsCodexModel(model) {
-			t.Errorf("IsCodexModel(%q) = false, but it is in CodexModels", model)
-		}
+	ClearRefreshedModels()
+	defer ClearRefreshedModels()
+	if IsCodexModel("configured-model") {
+		t.Error("model accepted without a live list")
 	}
-
-	// What the function can prove locally is that it is an allow-list: anything
-	// absent is refused, so an unknown id is never sent and 400s.
-	for _, unknown := range []string{
-		"gpt-5-codex", "codex-mini-latest", "not-a-model", "", "GPT-5.6-LUNA-EXTRA",
-	} {
-		if IsCodexModel(unknown) {
-			t.Errorf("IsCodexModel(%q) = true, but it is not in the allow-list", unknown)
-		}
+	SetRefreshedModels(CodexSubscription, []string{"live-model"}, time.Now())
+	if !IsCodexModel(" LIVE-MODEL ") || IsCodexModel("other") {
+		t.Error("live Codex list not honoured exactly")
 	}
 }
 

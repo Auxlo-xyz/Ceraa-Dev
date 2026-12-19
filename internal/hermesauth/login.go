@@ -249,7 +249,16 @@ func (m *LoginManager) Check(flowID string) (*LoginFlow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("login flow %q not found", flowID)
 	}
-	return &LoginFlow{of: oauth}, nil
+	return loginFlowFromOAuth(oauth), nil
+}
+
+// loginFlowFromOAuth copies the snapshot fields callers render. Check and
+// ListFlows used to return a bare wrapper, so the Mini App sheet received a
+// user code with an empty verification URL and could not show the sign-in
+// page link that Start had already minted.
+func loginFlowFromOAuth(oauth *oauthdevice.Flow) *LoginFlow {
+	snap := oauth.Snapshot()
+	return &LoginFlow{of: oauth, ID: snap.ID, UserCode: snap.UserCode, VerificationURL: snap.VerificationURL}
 }
 
 // Cancel stops a flow the user abandoned. The shared manager marks it cancelled
@@ -261,7 +270,7 @@ func (m *LoginManager) Cancel(flowID string) error {
 func (m *LoginManager) ListFlows() []*LoginFlow {
 	var flows []*LoginFlow
 	for _, oauth := range m.deviceManager().ListFlows() {
-		flows = append(flows, &LoginFlow{of: oauth})
+		flows = append(flows, loginFlowFromOAuth(oauth))
 	}
 	return flows
 }

@@ -55,10 +55,9 @@ func TestTitleSettingsMenuUsesInlineControls(t *testing.T) {
 		t.Fatal("expected inline keyboard")
 	}
 	want := map[string]bool{
-		"title_model:default": false,
-		"title_model:custom":  false,
-		"title_key:set":       false,
-		"title_test":          false,
+		"title_model:custom": false,
+		"title_key:set":      false,
+		"title_test":         false,
 	}
 	for _, row := range rows {
 		for _, button := range row {

@@ -145,18 +145,7 @@ func TestClineActivationModelIsNeverCarriedOver(t *testing.T) {
 		t.Skip("the active model is already a Cline model, so there is nothing to guard")
 	}
 	model := clineModelForAccount("")
-	if !llm.IsClineModel(model) {
-		t.Errorf("activation chose %q, which the gateway does not serve; carried over from %q", model, current)
-	}
-}
-
-// The default has to be on the free tier, since that is what a signed-in account
-// can actually use.
-func TestDefaultClineModelIsOnTheFreeTier(t *testing.T) {
-	if !llm.IsClineModel(llm.DefaultClineModel) {
-		t.Errorf("default model %q is not in the free tier", llm.DefaultClineModel)
-	}
-	if !strings.HasPrefix(llm.ClineGatewayBase, "https://api.cline.bot") {
-		t.Errorf("gateway base = %q", llm.ClineGatewayBase)
+	if model != "" {
+		t.Errorf("activation invented model %q without configured/live choice; current %q", model, current)
 	}
 }

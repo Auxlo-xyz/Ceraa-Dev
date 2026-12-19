@@ -304,7 +304,7 @@ func ProviderEntries() ([]ProviderEntry, string) {
 	add := func(id string, profile config.ProviderProfile) {
 		entry, ok := merged[id]
 		if !ok {
-			entry = &ProviderEntry{ID: id, Removable: id != "default"}
+			entry = &ProviderEntry{ID: id, Removable: true}
 			merged[id] = entry
 		}
 		entry.Profile = profile
@@ -315,7 +315,6 @@ func ProviderEntries() ([]ProviderEntry, string) {
 		for id, profile := range cfg.ProviderProfiles {
 			add(id, profile)
 		}
-		add("default", config.ProviderProfile{URL: cfg.LLM.URL, Model: cfg.LLM.Model})
 	}
 	entries := make([]ProviderEntry, 0, len(merged))
 	for _, entry := range merged {
@@ -323,9 +322,6 @@ func ProviderEntries() ([]ProviderEntry, string) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
 	active := selection().ActiveProvider
-	if active == "" {
-		active = "default"
-	}
 	return entries, active
 }
 
@@ -498,15 +494,9 @@ func genericCatalogEntries() []llm.ModelMetadata {
 	}
 	state := selection()
 	active := state.ActiveProvider
-	if active == "" {
-		active = "default"
-	}
 	profileURL := ""
 	if profile, ok := state.Profiles[active]; ok {
 		profileURL = profile.URL
-	}
-	if profileURL == "" {
-		profileURL = cfg.LLM.URL
 	}
 	catalog := llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, time.Duration(cfg.ModelCatalogRefreshHours)*time.Hour)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -785,19 +775,8 @@ func ModelCatalogForChat(chatID int64, query string) map[string]any {
 // Exported because the pager's navigation callbacks re-enter it with the
 // tier and page they move to.
 func ModelCatalogPaged(chatID int64, query, tier string, page int) map[string]any {
-	cfg, _ := config.Load()
 	state := selection()
 	active := state.ActiveProvider
-	if active == "" {
-		active = "default"
-	}
-	profileURL := ""
-	if profile, ok := state.Profiles[active]; ok {
-		profileURL = profile.URL
-	}
-	if profileURL == "" && cfg != nil {
-		profileURL = cfg.LLM.URL
-	}
 	// A subscription provider is served its own gateway, and the remote catalog is
 	// a list of namespaced ids for OpenAI-compatible hosts that it does not
 	// serve. Asking it for one of those models produces a request the endpoint
@@ -809,6 +788,11 @@ func ModelCatalogPaged(chatID int64, query, tier string, page int) map[string]an
 	var filtered []llm.ModelMetadata
 	if own := subscriptionCatalogEntries(active); len(own) > 0 {
 		filtered = own
+	} else if subscriptionForProvider(active) != "" {
+		// A subscription with no live list gets manual entry only. Falling
+		// through to the generic catalog would offer ids its gateway may not
+		// serve, which is the baked-list problem in another form.
+		filtered = nil
 	} else {
 		filtered = genericCatalogEntries()
 	}
@@ -1046,10 +1030,12 @@ func projectMenu(roots ...string) map[string]any {
 }
 
 func settingsMenu() map[string]any {
-	cfg, _ := config.Load()
+	entries, active := ProviderEntries()
 	model, url, limit := "unknown", "", 0
-	if cfg != nil {
-		model, url, limit = cfg.LLM.Model, cfg.LLM.URL, cfg.LLM.ContextLimit
+	for _, entry := range entries {
+		if entry.ID == active {
+			model, url, limit = entry.Profile.Model, entry.Profile.URL, entry.Profile.ContextLimit
+		}
 	}
 	rows := [][]map[string]string{
 		{{"text": model, "callback_data": "menu:provider"}},
@@ -1063,22 +1049,17 @@ func settingsMenu() map[string]any {
 
 func titleSettingsMenu() map[string]any {
 	cfg, _ := config.Load()
-	model := "gemini-3.5-flash-lite"
-	if cfg != nil && cfg.TitleModel != "" {
+	model := ""
+	if cfg != nil {
 		model = cfg.TitleModel
 	}
-	defaultLabel := "Gemini 3.5 Flash Lite"
-	if model == "gemini-3.5-flash-lite" {
-		defaultLabel = "✓ " + defaultLabel
-	}
-	customLabel := "Custom model: " + model
-	if model == "gemini-3.5-flash-lite" {
-		customLabel = "Enter custom model ID"
+	current := "Not configured"
+	if model != "" {
+		current = "Current: " + model
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Current: " + model, "callback_data": "noop"}},
-		{{"text": defaultLabel, "callback_data": "title_model:default"}},
-		{{"text": customLabel, "callback_data": "title_model:custom"}},
+		{{"text": current, "callback_data": "noop"}},
+		{{"text": "Enter custom model ID", "callback_data": "title_model:custom"}},
 		{{"text": "Set Gemini API key", "callback_data": "title_key:set"}, {"text": "Test title model", "callback_data": "title_test"}},
 		{{"text": "Settings", "callback_data": "menu:settings"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
@@ -1232,7 +1213,6 @@ func simpleMenu(name, msg string) map[string]any {
 
 func Onboarding() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "OpenRouter", "callback_data": "onboarding:provider:openrouter"}, {"text": "Poolside", "callback_data": "onboarding:provider:poolside"}},
 		{{"text": "Hermes subscription", "callback_data": "onboarding:provider:hermes"}, {"text": "Codex (ChatGPT)", "callback_data": "onboarding:provider:codex"}},
 		{{"text": "Custom provider", "callback_data": "onboarding:provider:custom"}},
 		{{"text": "Lock bot to this account", "callback_data": "onboarding:claim"}, {"text": "✕ Close", "callback_data": "close"}},
@@ -1382,13 +1362,11 @@ func openCodeKeyless() bool {
 
 // subscriptionModelChoices is the model list a provider's grants actually serve.
 //
-// Identical to llm.SubscriptionModels except for OpenCode Zen's keyless grant,
-// where the served set is the free whitelist and the keyed list would offer
-// models the route answers 401 with. Kept as a filter rather than spread
-// through the three renderers so the list and the validation cannot drift.
+// Live lists only. There is no baked subscription list and no separate
+// keyless whitelist; without a refreshed list the picker offers manual entry.
 func subscriptionModelChoices(subscription string) []string {
 	if subscription == llm.OpenCodeSubscription && openCodeKeyless() {
-		return llm.OpenCodePublicFreeModels
+		return llm.SubscriptionModels(llm.OpenCodeSubscription)
 	}
 	return llm.SubscriptionModels(subscription)
 }
@@ -1453,13 +1431,8 @@ func subscriptionAuthMenu(label string, signedIn, active bool, entry string, key
 			row(rekey, relogin),
 		})
 	case keyBased:
-		// The only keyBased provider also serves a keyless tier the origin
-		// knows, so the "nothing here yet" state is not a dead end: this row
-		// switches the provider on with no key at all (the keyless tier
-		// activates as it is), and pasting a key trades the whitelist for the
-		// full catalog. The row reads like every other provider's switch row.
-		// Reaching onboarding from here is the same startOpenCodeOnboarding
-		// the other rows reach.
+		// The keyBased provider can also run keyless once a model is configured
+		// or entered manually; no baked free-tier model is substituted.
 		rows = append(rows, []map[string]string{
 			row("Switch to "+label, entry),
 			row("Model", entry+":models"),
@@ -1548,7 +1521,11 @@ func subscriptionModelMenu(providerID string, tier string, page int) map[string]
 	subscription := subscriptionForProvider(providerID)
 	models := subscriptionModelChoices(subscription)
 	if len(models) == 0 {
+		// No live list has arrived and there is no baked fallback. Manual entry
+		// remains available; the generic catalog is not substituted for a
+		// subscription gateway list.
 		return map[string]any{"inline_keyboard": [][]map[string]string{
+			{{"text": "⌨ Enter model ID", "callback_data": "provider:model_manual"}},
 			{{"text": "Back", "callback_data": "menu:" + providerID}},
 		}}
 	}
@@ -1674,9 +1651,8 @@ func CodexMenu(authenticated bool, active string) map[string]any {
 
 // RemoveProviderMenu lists the providers that can actually be deleted.
 //
-// "default" is excluded because it is the base configuration rather than a
-// stored profile, and sessions may still be running against the active provider,
-// so the active one is marked rather than hidden.
+// Only stored named profiles are listed; there is no default profile. The
+// active one is marked rather than hidden.
 func RemoveProviderMenu(active string) map[string]any {
 	// The same merged view the select menu uses. It listed only the runtime store
 	// before, so a provider held in config.json was selectable but had no row here
