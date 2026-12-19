@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -274,6 +275,71 @@ type ToolDef struct {
 	Name        string
 	Description string
 	Parameters  map[string]any
+}
+
+// OrderedParameters marshals a tool schema with the summary property first
+// inside properties and first in required. Go maps marshal keys sorted, so
+// without this the model reads summary near the end of every schema and
+// GPT-family models drop it about one call in four. JSON object order is
+// not semantic for providers, but it is what the model reads.
+func OrderedParameters(params map[string]any) json.RawMessage {
+	props, _ := params["properties"].(map[string]any)
+	if _, ok := props["summary"]; !ok {
+		raw, _ := json.Marshal(params)
+		return raw
+	}
+	var b strings.Builder
+	b.WriteString("{")
+	first := true
+	writeKey := func(key string, value any) {
+		if !first {
+			b.WriteString(",")
+		}
+		first = false
+		k, _ := json.Marshal(key)
+		v, _ := json.Marshal(value)
+		b.Write(k)
+		b.WriteString(":")
+		b.Write(v)
+	}
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		if k != "properties" && k != "required" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		writeKey(k, params[k])
+	}
+	// properties with summary first, rest sorted
+	var pb strings.Builder
+	pb.WriteString("{")
+	propKeys := make([]string, 0, len(props))
+	for k := range props {
+		if k != "summary" {
+			propKeys = append(propKeys, k)
+		}
+	}
+	sort.Strings(propKeys)
+	ordered := append([]string{"summary"}, propKeys...)
+	for i, k := range ordered {
+		if i > 0 {
+			pb.WriteString(",")
+		}
+		kb, _ := json.Marshal(k)
+		vb, _ := json.Marshal(props[k])
+		pb.Write(kb)
+		pb.WriteString(":")
+		pb.Write(vb)
+	}
+	pb.WriteString("}")
+	writeKey("properties", json.RawMessage(pb.String()))
+	if req, ok := params["required"]; ok {
+		writeKey("required", req)
+	}
+	b.WriteString("}")
+	return json.RawMessage(b.String())
 }
 
 type StreamedToolCall struct {
@@ -1279,7 +1345,7 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 			function := map[string]any{
 				"name":        tool.Name,
 				"description": tool.Description,
-				"parameters":  tool.Parameters,
+				"parameters":  OrderedParameters(tool.Parameters),
 			}
 			if compatibility.StrictTools {
 				function["strict"] = true

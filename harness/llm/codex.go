@@ -387,7 +387,7 @@ func (c *StreamingClient) streamResponses(ctx context.Context, req StreamRequest
 				"type":        "function",
 				"name":        tool.Name,
 				"description": tool.Description,
-				"parameters":  tool.Parameters,
+				"parameters":  OrderedParameters(tool.Parameters),
 			})
 		}
 		body["tools"] = tools

@@ -558,7 +558,7 @@ func anthropicTools(tools []ToolDef, cfg ProviderConfig) []map[string]any {
 		converted = append(converted, map[string]any{
 			"name":         tool.Name,
 			"description":  tool.Description,
-			"input_schema": tool.Parameters,
+			"input_schema": OrderedParameters(tool.Parameters),
 		})
 	}
 	if anthropicCacheMode(cfg) == "explicit" && len(converted) > 0 {
