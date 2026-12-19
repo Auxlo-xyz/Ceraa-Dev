@@ -1584,6 +1584,18 @@
       width: 15px;
       height: 15px;
     }
+    /* Session pencil/trash sit tight under the chat icon: the 32px button
+       boxes touch, halving the visible icon gap, and the negative margin
+       cancels the first button's centering inset so the pencil's left edge
+       aligns with the chat icon above it. */
+    .session-icon-actions {
+      display: flex;
+      gap: 0;
+      margin-left: -8.5px;
+    }
+    .session-icon-actions .icon-btn {
+      width: 32px;
+    }
     /* Selection tick: the circle fills sienna with a light check the moment
        its card is the inspected one, so a tap answers visibly. */
     .select-tick {
@@ -5450,7 +5462,7 @@ contextLimit: p.context_limit || 0,
                           </div>
                         ) : null}
                         <div className="card-actions" style={{ justifyContent: "space-between", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
-                          <div style={{ display: "flex", gap: 8 }}>
+                          <div className="session-icon-actions">
                             <button
                               type="button"
                               className="icon-btn"
