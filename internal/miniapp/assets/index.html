@@ -3951,13 +3951,12 @@
       // their timed runs took. Summed before dividing, so a long run weighs more
       // than a short one instead of every session counting equally.
       const activityTps = useMemo(() => {
-        let output = 0, seconds = 0, runs = 0;
+        let output = 0, seconds = 0;
         sessions.forEach((s) => {
           output += s.tpsOutput || 0;
           seconds += s.tpsSeconds || 0;
-          runs += s.tpsRuns || 0;
         });
-        return { output, seconds, runs, rate: seconds > 0 ? output / seconds : 0 };
+        return { rate: seconds > 0 ? output / seconds : 0 };
       }, [sessions]);
 
       // Daily usage for the Activity board, bucketed client-side from the
@@ -4432,15 +4431,6 @@ contextLimit: p.context_limit || 0,
       // come from run timestamps, not from a timer around each request.
       function fmtRate(n) {
         return (n || 0).toFixed(1);
-      }
-
-      function fmtDuration(seconds) {
-        const s = Math.round(seconds || 0);
-        if (s < 60) return s + "s";
-        const m = Math.floor(s / 60);
-        const rest = s % 60;
-        if (m < 60) return m + "m " + rest + "s";
-        return Math.floor(m / 60) + "h " + (m % 60) + "m";
       }
 
       // Eighteen Monday-aligned week columns of seven cells, keyed by local
@@ -7595,7 +7585,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="sec-head">
-                  <h2 className="t-sec">Throughput</h2>
+                  <h2 className="t-sec">Speed</h2>
                 </div>
 
                 <div className="card">
@@ -7605,20 +7595,6 @@ contextLimit: p.context_limit || 0,
                       {fmtRate(activityTps.rate)}
                       <span className="hero-unit">TOKENS/S</span>
                     </div>
-                  </div>
-                </div>
-                <div style={{ padding: "0 16px 14px" }}>
-                  <div className="split-row">
-                    <span className="t-body">Output tokens</span>
-                    <span className="t-mono split-count">{fmtInt(activityTps.output)}</span>
-                  </div>
-                  <div className="split-row">
-                    <span className="t-body">Decode time</span>
-                    <span className="t-mono split-count">{fmtDuration(activityTps.seconds)}</span>
-                  </div>
-                  <div className="split-row">
-                    <span className="t-body">Timed runs</span>
-                    <span className="t-mono split-count">{fmtInt(activityTps.runs)}</span>
                   </div>
                 </div>
                 </div>

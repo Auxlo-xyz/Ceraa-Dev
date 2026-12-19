@@ -1164,6 +1164,25 @@ func TestProviderAndSubscriptionSheets(t *testing.T) {
 // The Metrics & rhythm card was removed from the dashboard at the
 // owner's direction: no heading, no orphan box, no UI calls to the
 // metrics or rhythm APIs. The backend APIs stay; only the card goes.
+func TestSpeedCardShowsOnlyTheRate(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	if !strings.Contains(markup, `<h2 className="t-sec">Speed</h2>`) {
+		t.Error("speed card heading is not Speed")
+	}
+	if !strings.Contains(markup, "TOKENS/S") {
+		t.Error("speed card lost the big tokens/s number")
+	}
+	for _, gone := range []string{"Throughput", "Output tokens", "Decode time", "Timed runs"} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("speed card still renders %q", gone)
+		}
+	}
+}
+
 func TestMetricsRhythmCardRemoved(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
