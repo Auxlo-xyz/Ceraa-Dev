@@ -1557,11 +1557,13 @@ func TestRunConfigOmitsNumericCapFields(t *testing.T) {
 }
 
 // Provider profile cards stay one line of identity plus actions:
-// no model/API URL subline, Edit is the plain pencil icon, and the
-// Goals tick is the active-provider control: filled blue circle when
-// active, plain grey tick with no circle and tappable when inactive.
-// Pencil sits left of the tick. No ACTIVE pill or Set active button
-// remains on the card.
+// no model/API URL subline, Edit is the plain pencil icon, and only
+// the selected provider shows a plain tick with no circle. The title
+// area is the accessible activation button; pencil and model controls
+// are separate. Selected pencil sits left of the tick; non-selected
+// cards render no tick slot, so their pencil moves right into the
+// tick's slot, vertically aligned with it. No ACTIVE pill or
+// Set active button remains on the card.
 func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
@@ -1571,14 +1573,24 @@ func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 	if strings.Contains(markup, "{prof.model} · {prof.endpoint}") {
 		t.Error("provider card still renders the model and API URL line")
 	}
-	if strings.Index(markup, `className="icon-btn provider-edit-btn"`) > strings.Index(markup, `className="icon-btn provider-active-tick"`) {
+	if strings.Index(markup, `className="icon-btn provider-edit-btn"`) > strings.Index(markup, `className="provider-selected-tick"`) {
 		t.Error("provider pencil should sit left of the tick")
+	}
+	for _, gone := range []string{
+		`className="icon-btn provider-active-tick"`,
+		".provider-active-tick",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("provider card still carries removed tick control %q", gone)
+		}
 	}
 	for _, want := range []string{
 		"aria-label={`Edit ${prof.name}`}",
 		`title="Edit"`,
-		`className="icon-btn provider-active-tick"`,
-		"<GoalMark done={true} />",
+		`className="provider-title-btn"`,
+		".provider-title-btn {",
+		`className="provider-selected-tick"`,
+		"{isAct && (\n                            <span className=\"provider-selected-tick\" aria-hidden=\"true\">",
 		`className="provider-plain-tick"`,
 		".provider-plain-tick { display: block; color: var(--ink-3); }",
 		"aria-pressed={isAct}",
@@ -1587,11 +1599,12 @@ func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 		"pickProvider(prof.id)",
 		`className="icon-btn provider-edit-btn"`,
 		`className="provider-card-actions"`,
+		"{!prof.subscription && (",
+		"subscription: !!p.subscription",
 		".provider-card-actions {",
 		"align-items: center;",
-		".provider-active-tick > span {",
+		".provider-selected-tick {",
 		"display: inline-flex;",
-		".provider-active-tick .goal-mark { display: block; margin-top: 0; }",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("provider card lost %q", want)

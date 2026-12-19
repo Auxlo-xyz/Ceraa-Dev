@@ -31,6 +31,10 @@ type ProviderEntry struct {
 	CacheMode     string `json:"cache_mode,omitempty"`
 	PricingUsable bool   `json:"pricing_usable"`
 	HasKey        bool   `json:"has_key"`
+	// Subscription marks a built-in OAuth/subscription-bound profile.
+	// Its endpoint and credential are managed by sign-in, so the
+	// dashboard offers no profile edit pencil for it.
+	Subscription bool `json:"subscription,omitempty"`
 	// Models is the model list this profile's grant is known to serve
 	// (subscription profiles). Empty for a plain endpoint profile: the
 	// dashboard then offers known models and manual entry instead of

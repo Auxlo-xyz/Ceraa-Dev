@@ -160,6 +160,7 @@ func webProviders() (string, []miniapp.ProviderEntry, error) {
 			OutputCap:    profile.MaxOutputTokens,
 			CacheMode:    profile.PromptCacheMode,
 			HasKey:       strings.TrimSpace(profile.APIKey) != "",
+			Subscription: llm.IsSubscription(profile.Subscription),
 			Models:       servedModels(profile.Subscription, strings.TrimSpace(profile.APIKey) != ""),
 		}
 		// Pricing comes from the catalog when it knows the model, and the
