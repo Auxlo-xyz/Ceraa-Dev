@@ -187,7 +187,7 @@ func truncateRunes(s string, limit int) string {
 var internalArgKeys = map[string]bool{
 	"session_id": true, "request_id": true, "goal_dir": true,
 	"memory_dir": true, "sessionstore_dir": true, "operator_hosts": true,
-	"recent_scope": true, "memory_scope": true, "workdir": true,
+	"recent_scope": true, "memory_scope": true, "memory_tier": true, "workdir": true,
 }
 
 // contentArgKeys carry bulk content (a file body, a prompt) whose audit

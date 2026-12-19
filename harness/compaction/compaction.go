@@ -1257,6 +1257,19 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	// the same reason the fold does: whatever produced the pairing, the request
 	// is refused while it is broken.
 	sess.Messages = refreshScheduleBlocks(dropOrphanToolResults(out), block)
+	// The merge harvested the merged memories and removed checkpoint
+	// markers ahead of the watermark; shift it by the markers removed
+	// so it keeps naming the same turn. A zero watermark stays zero:
+	// the dirty window then starts after the merged checkpoint.
+	if sess.HarvestWatermark > first {
+		sess.HarvestWatermark -= len(indices) - 1
+		if sess.HarvestWatermark > len(sess.Messages) {
+			sess.HarvestWatermark = len(sess.Messages)
+		}
+		if sess.HarvestWatermark < 0 {
+			sess.HarvestWatermark = 0
+		}
+	}
 	// A merge rewrites the front of the prompt, so it counts as a prefix rewrite
 	// for the same reason a fold does: the next request re-bills everything after
 	// the position it moved.
@@ -1667,13 +1680,25 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		})
 		newMessages = append(newMessages, capped...)
 	}
+	// Where the retained tail starts in the rewritten transcript,
+	// read here while the counts are exact: the orphan sweep below
+	// only removes tool results, and none stand ahead of the tail, so
+	// this index survives it.
+	retainedTailStart := len(newMessages)
 	newMessages = append(newMessages, middleMessages...)
 	newMessages = append(newMessages, recentMessages...)
 	newMessages = dropOrphanToolResults(newMessages)
 	// Standing checkpoints kept from before the fold carry their own
 	// snapshots; only the fresh one on the newest checkpoint stays.
 	newMessages = refreshScheduleBlocks(newMessages, block)
+	// The fold harvested the head it replaced, so the micro-harvest
+	// watermark re-anchors behind the new checkpoint: the retained
+	// tail is still dirty unless a flush had already covered the
+	// whole pre-fold transcript, in which case it stays covered.
+	fullyHarvested := len(sess.Messages) > 0 && sess.HarvestWatermark >= len(sess.Messages)
 	sess.Messages = newMessages
+	sess.HarvestWatermark = foldHarvestWatermark(newMessages, retainedTailStart, fullyHarvested)
+	sess.HarvestRetryAfter = nil
 	pruneRunHistory(sess)
 	// A fold is the one rewrite an epoch pays for: everything from the checkpoint
 	// onward is re-billed at full price on the next request, which is why the

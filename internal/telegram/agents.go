@@ -168,9 +168,13 @@ func handleAgentsCommand(token string, chatID int64, text string) {
 		send(token, chatID, agent.Name+" is scoped to "+agent.Scope+" and runs there, not in this chat.")
 		return
 	}
+	previous := currentSessionID(chatID)
 	if err := defaultState.setSession(chatID, agent.SessionID); err != nil {
 		send(token, chatID, "Could not switch session: "+err.Error())
 		return
+	}
+	if previous != agent.SessionID {
+		flushHarvestOnSessionClose(chatID, previous)
 	}
 	send(token, chatID, "Now talking to "+agent.Name+" ("+agent.Role+"), session "+agent.SessionID+". /sessions switches back.")
 }

@@ -118,11 +118,33 @@ func parseMemoryHarvest(memory string) []harvestClaim {
 // secret redaction live in AddClaim; this layer adds the harvest cap,
 // the resurrection guard, and correction supersession.
 func HarvestMemoryClaims(claimsPath, sessionID, privacy, memory string) (int, error) {
+	return harvestMemoryClaims(claimsPath, sessionID, privacy, memory, "compaction", "")
+}
+
+// HarvestMemoryClaimsAs is HarvestMemoryClaims with the speaker
+// named, for a caller that knows who stated the harvested facts.
+// The author stamps both stores; it never widens the privacy
+// scope, so a group claim stays group memory whoever authored it.
+func HarvestMemoryClaimsAs(claimsPath, sessionID, privacy, memory, authorID string) (int, error) {
+	return harvestMemoryClaims(claimsPath, sessionID, privacy, memory, "compaction", authorID)
+}
+
+// harvestMemoryClaims is HarvestMemoryClaims with the write path named,
+// so an idle or session-close micro-harvest (microharvest.go) stores
+// through the same parser and gates and differs only in provenance.
+func harvestMemoryClaims(claimsPath, sessionID, privacy, memory, source, authorID string) (int, error) {
 	proposals := parseMemoryHarvest(memory)
 	if len(proposals) == 0 || strings.TrimSpace(claimsPath) == "" {
 		return 0, nil
 	}
 	privacy = config.NormalizePrivacy(privacy)
+	// Speaker attribution where known. Callers fold whole sessions,
+	// and stored session messages carry no speaker stamp, so a
+	// group fold usually cannot name one author for its bullets:
+	// those claims stay unattributed rather than guessing. An
+	// owner-scope session is the owner's own surface and stamps
+	// "owner" (config.ClaimAuthor); a group claim never does.
+	authorID = config.ClaimAuthor(privacy, authorID)
 	existing, err := config.LoadClaims(claimsPath)
 	if err != nil {
 		return 0, err
@@ -134,9 +156,10 @@ func HarvestMemoryClaims(claimsPath, sessionID, privacy, memory string) (int, er
 			Text:       p.text,
 			Privacy:    privacy,
 			SessionID:  sessionID,
-			Source:     "compaction",
+			Source:     source,
 			Confidence: "high",
 			Key:        p.key,
+			AuthorID:   authorID,
 		}
 		if p.correction && p.key != "" {
 			// The session author marked this a correction of a keyed
@@ -174,6 +197,6 @@ func HarvestMemoryClaims(claimsPath, sessionID, privacy, memory string) (int, er
 			existing = append(existing, stored)
 		}
 	}
-	memrie.DualHarvest(sessionID, privacy, memory, written)
+	memrie.DualHarvest(sessionID, privacy, memory, written, authorID)
 	return written, nil
 }

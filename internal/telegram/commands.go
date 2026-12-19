@@ -77,6 +77,10 @@ func currentSessionID(chatID int64) string {
 }
 
 func startNewSession(token string, chatID int64) {
+	// The session being left gets its closing micro-harvest once the
+	// new binding stands; the idle sweep only visits bound sessions,
+	// so this is its last chance to record what it settled.
+	previous := currentSessionID(chatID)
 	store, err := configuredStore()
 	if err != nil {
 		send(token, chatID, "Failed to create session: "+err.Error())
@@ -90,6 +94,9 @@ func startNewSession(token string, chatID int64) {
 	if err := defaultState.setSession(chatID, id); err != nil {
 		send(token, chatID, "Session created, but state save failed: "+err.Error())
 		return
+	}
+	if previous != id {
+		flushHarvestOnSessionClose(chatID, previous)
 	}
 	send(token, chatID, "🆕 New session started. Send a task to name it automatically.")
 }

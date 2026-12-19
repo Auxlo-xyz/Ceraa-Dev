@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -52,19 +51,33 @@ func takeClaimWrites() int64 { return claimWrites.Swap(0) }
 // were written. Shadow mode exists to collect these before
 // cutover; cutover keeps collecting so a regression is visible.
 type TurnRecord struct {
-	At          time.Time `json:"at"`
-	Mode        Mode      `json:"mode"`
-	Scope       string    `json:"scope"`
-	Session     string    `json:"session,omitempty"`
-	OldChars    int       `json:"old_chars"`
-	NewChars    int       `json:"new_chars"`
-	OldHits     int       `json:"old_hits"`
-	NewHits     int       `json:"new_hits"`
-	OnlyOld     []string  `json:"only_old,omitempty"`
-	OnlyNew     []string  `json:"only_new,omitempty"`
-	BondAgeSec  int64     `json:"bond_age_sec"`
-	ClaimWrites int64     `json:"claim_writes"`
-	Degraded    string    `json:"degraded,omitempty"`
+	At   time.Time `json:"at"`
+	Mode Mode      `json:"mode"`
+	// Channel names the dual-run seam: related, hot_delta, or
+	// bond. Empty on records written before classification.
+	Channel     string   `json:"channel,omitempty"`
+	Scope       string   `json:"scope"`
+	Session     string   `json:"session,omitempty"`
+	OldChars    int      `json:"old_chars"`
+	NewChars    int      `json:"new_chars"`
+	OldHits     int      `json:"old_hits"`
+	NewHits     int      `json:"new_hits"`
+	OnlyOld     []string `json:"only_old,omitempty"`
+	OnlyNew     []string `json:"only_new,omitempty"`
+	BondAgeSec  int64    `json:"bond_age_sec"`
+	BondHash    string   `json:"bond_hash,omitempty"`
+	ClaimWrites int64    `json:"claim_writes"`
+	Degraded    string   `json:"degraded,omitempty"`
+	// Classification is the shadow verdict (see shadow.go):
+	// clean, expected, or blocker, with the hard failures and
+	// expected-diff tallies that produced it.
+	Classification Classification `json:"classification,omitempty"`
+	Blockers       []Blocker      `json:"blockers,omitempty"`
+	Expected       ExpectedCounts `json:"expected"`
+	BudgetChars    int            `json:"budget_chars,omitempty"`
+	ItemCap        int            `json:"item_cap,omitempty"`
+	LatencyMs      int64          `json:"latency_ms,omitempty"`
+	DegradeKind    string         `json:"degrade_kind,omitempty"`
 }
 
 // DiffIDs compares hit id sets. Old ids come from the injected
@@ -99,12 +112,26 @@ func RecordTurn(rec TurnRecord) {
 	if rec.At.IsZero() {
 		rec.At = time.Now().UTC()
 	}
-	rec.ClaimWrites = takeClaimWrites()
+	if rec.Classification == "" {
+		v := classifyRecord(rec)
+		rec.Classification, rec.Blockers, rec.Expected = v.Classification, v.Blockers, v.Expected
+		if rec.DegradeKind == "" {
+			rec.DegradeKind = v.DegradeKind
+		}
+	}
+	// Claim writes are per-turn harvest accounting; only the
+	// related record drains the counter, or a bond refresh or
+	// hot-delta record earlier in the turn would steal the count.
+	if rec.Channel == "" || rec.Channel == "related" {
+		rec.ClaimWrites = takeClaimWrites()
+	}
 	logger.Get().Info(fmt.Sprintf(
-		"memrie turn mode=%s scope=%s old=%dch/%d new=%dch/%d only_old=%d only_new=%d bond_age=%ds claim_writes=%d degraded=%q",
-		rec.Mode, rec.Scope, rec.OldChars, rec.OldHits, rec.NewChars, rec.NewHits,
-		len(rec.OnlyOld), len(rec.OnlyNew), rec.BondAgeSec, rec.ClaimWrites, rec.Degraded))
-	path := filepath.Join(filepath.Dir(DBPath()), "memrie-shadow.jsonl")
+		"memrie turn mode=%s channel=%s scope=%s class=%s blockers=%d expected=+%d/-%d/~%d old=%dch/%d new=%dch/%d only_old=%d only_new=%d bond_age=%ds claim_writes=%d latency_ms=%d degraded=%q",
+		rec.Mode, rec.Channel, rec.Scope, rec.Classification, len(rec.Blockers),
+		rec.Expected.SemanticAdditions, rec.Expected.WeakLexicalDrops, rec.Expected.NeutralReplacements,
+		rec.OldChars, rec.OldHits, rec.NewChars, rec.NewHits,
+		len(rec.OnlyOld), len(rec.OnlyNew), rec.BondAgeSec, rec.ClaimWrites, rec.LatencyMs, rec.Degraded))
+	path := ShadowLogPath()
 	if raw, err := json.Marshal(rec); err == nil {
 		if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			_, _ = f.Write(append(raw, '\n'))
@@ -174,56 +201,130 @@ func RenderHotDelta(text string) string {
 	return "<hot-delta>\n" + body + "\n</hot-delta>"
 }
 
+// ConsultInput is one related-memory dual-run. Old carries the
+// metadata of the hits the old block injected (kind and status
+// at least) so the shadow verdict can tell a dropped constraint
+// from a weak lexical drop; ItemCap is the tier item ceiling
+// the new block must fit, zero when unknown.
+type ConsultInput struct {
+	Bin         string
+	Query       string
+	Scope       string
+	Tier        string
+	Session     string
+	OldBlock    string
+	Old         []HitMeta
+	BudgetChars int
+	ItemCap     int
+	BondAge     time.Duration
+}
+
 // Consult is the per-turn dual-run: match on the engine, diff
 // against the old block, record instrumentation, and return the
 // block to inject (old in shadow, engine in cutover, old on any
-// degradation). oldIDs are the claim ids the old block carries.
+// degradation). oldIDs are the claim ids the old block carries;
+// callers that know the old hits' kinds use ConsultTurn so the
+// classification can see dropped constraints.
 func Consult(ctx context.Context, bin, query, scope, tier, session, oldBlock string, oldIDs []string, budgetChars int, bondAge time.Duration) string {
+	old := make([]HitMeta, 0, len(oldIDs))
+	for _, id := range oldIDs {
+		old = append(old, HitMeta{ID: id})
+	}
+	return ConsultTurn(ctx, ConsultInput{
+		Bin: bin, Query: query, Scope: scope, Tier: tier, Session: session,
+		OldBlock: oldBlock, Old: old, BudgetChars: budgetChars, BondAge: bondAge,
+	})
+}
+
+// ConsultTurn is Consult with old-hit metadata and the item cap.
+func ConsultTurn(ctx context.Context, in ConsultInput) string {
 	mode := ModeFromEnv()
 	if mode == ModeOff {
-		return oldBlock
+		return in.OldBlock
 	}
-	client := Shared(bin)
-	res, err := client.Match(ctx, query, scope, tier, session, nil)
+	client := Shared(in.Bin)
+	start := time.Now()
+	res, err := client.Match(ctx, in.Query, in.Scope, in.Tier, in.Session, nil)
 	rec := TurnRecord{
-		Mode: mode, Scope: scope, Session: session,
-		OldChars: len(oldBlock), OldHits: len(oldIDs),
-		BondAgeSec: int64(bondAge.Seconds()),
+		Mode: mode, Channel: "related", Scope: in.Scope, Session: in.Session,
+		OldChars: len(in.OldBlock), OldHits: len(in.Old),
+		BondAgeSec:  int64(in.BondAge.Seconds()),
+		BudgetChars: in.BudgetChars, ItemCap: in.ItemCap,
+		LatencyMs: time.Since(start).Milliseconds(),
 	}
 	if err != nil {
 		rec.Degraded = err.Error()
+		v := ClassifyDiff(ClassifyInput{RunScope: in.Scope, Old: in.Old, Degraded: rec.Degraded})
+		rec.Classification, rec.Blockers, rec.Expected, rec.DegradeKind = v.Classification, v.Blockers, v.Expected, v.DegradeKind
 		RecordTurn(rec)
-		return oldBlock
+		return in.OldBlock
 	}
-	newBlock := RenderRelated(res.Hits, budgetChars)
-	newIDs := make([]string, 0, len(res.Hits))
+	newBlock := RenderRelated(res.Hits, in.BudgetChars)
+	newMeta := make([]HitMeta, 0, len(res.Hits))
 	for _, h := range res.Hits {
-		newIDs = append(newIDs, h.ID)
+		newMeta = append(newMeta, HitMeta{ID: h.ID, Kind: h.Kind, Status: h.Status, Scope: h.Scope, ScopeKnown: true})
 	}
 	rec.NewChars, rec.NewHits = len(newBlock), len(res.Hits)
-	rec.OnlyOld, rec.OnlyNew = DiffIDs(oldIDs, newIDs)
+	rec.OnlyOld, rec.OnlyNew = DiffIDs(metaIDs(in.Old), metaIDs(newMeta))
+	v := ClassifyDiff(ClassifyInput{
+		RunScope: in.Scope, Old: in.Old, New: newMeta,
+		OldChars: rec.OldChars, NewChars: rec.NewChars,
+		BudgetChars: in.BudgetChars, ItemCap: in.ItemCap,
+	})
+	rec.Classification, rec.Blockers, rec.Expected = v.Classification, v.Blockers, v.Expected
 	RecordTurn(rec)
 	if mode == ModeEngine {
 		return newBlock
 	}
-	return oldBlock
+	return in.OldBlock
+}
+
+func metaIDs(hits []HitMeta) []string {
+	ids := make([]string, 0, len(hits))
+	for _, h := range hits {
+		ids = append(ids, h.ID)
+	}
+	return ids
 }
 
 // BondBlock is the bond dual-run: engine bond in cutover, old
 // render in shadow or on degradation. The cached snapshot the
 // caller holds is the fallback, so a dead engine never empties
-// the standing core.
+// the standing core. Each refresh records a bond-channel turn
+// record (budget, degrade, hash). Mid-epoch instability is not
+// observable here: the caller pins the snapshot per session
+// epoch and only calls on refresh, so a hash change between
+// calls is a legitimate consolidation until proven otherwise;
+// ClassifyDiff still verdicts it when a caller passes the
+// previous hash and epoch state.
 func BondBlock(ctx context.Context, bin, scope, tier, oldBlock string, budgetChars int) string {
 	mode := ModeFromEnv()
 	if mode == ModeOff || scope != "owner" {
 		return oldBlock
 	}
+	start := time.Now()
 	res, err := Shared(bin).Bond(ctx, scope, tier)
+	rec := TurnRecord{
+		Mode: mode, Channel: "bond", Scope: scope,
+		OldChars: len(oldBlock), BudgetChars: budgetChars,
+		LatencyMs: time.Since(start).Milliseconds(),
+	}
 	if err != nil {
+		rec.Degraded = err.Error()
+		v := ClassifyDiff(ClassifyInput{RunScope: scope, Degraded: rec.Degraded})
+		rec.Classification, rec.Blockers, rec.DegradeKind = v.Classification, v.Blockers, v.DegradeKind
+		RecordTurn(rec)
 		logger.Get().Info(fmt.Sprintf("memrie bond degraded, cached bond serves: %v", err))
 		return oldBlock
 	}
 	newBlock := RenderBond(res.Text, budgetChars)
+	rec.NewChars, rec.BondHash = len(newBlock), res.Hash
+	v := ClassifyDiff(ClassifyInput{
+		RunScope: scope, OldChars: rec.OldChars, NewChars: rec.NewChars,
+		BudgetChars: budgetChars, BondHash: res.Hash,
+	})
+	rec.Classification, rec.Blockers, rec.Expected = v.Classification, v.Blockers, v.Expected
+	RecordTurn(rec)
 	if mode == ModeShadow {
 		logger.Get().Info(fmt.Sprintf("memrie bond shadow old=%dch new=%dch hash=%s", len(oldBlock), len(newBlock), res.Hash))
 		return oldBlock
@@ -234,26 +335,88 @@ func BondBlock(ctx context.Context, bin, scope, tier, oldBlock string, budgetCha
 	return newBlock
 }
 
+// HotDeltaInput is one hot-delta dual-run. Old carries the
+// overlay items the old block injected, marked Hot, so a rule
+// the engine drops verdicts as a blocker instead of a lexical
+// drop. BudgetChars and ItemCap are the tier overlay caps.
+type HotDeltaInput struct {
+	Bin         string
+	Scope       string
+	Tier        string
+	Session     string
+	Since       time.Time
+	Shown       []string
+	OldBlock    string
+	Old         []HitMeta
+	BudgetChars int
+	ItemCap     int
+}
+
 // HotDeltaBlock is the hot-delta dual-run, same contract.
+// Reconciliation ownership: the delta is keyed to the pinned
+// bond snapshot watermark, whichever engine rendered that
+// snapshot. Shadow and degradation return the old block with nil
+// ids, so the caller records the old ids as shown; cutover
+// returns the engine block with its ids (empty but non-nil when
+// the engine has nothing new, which still replaces the old
+// block: the engine is authoritative, not merely additive).
+// Consolidation never moves the watermark in either mode, so a
+// delta claim is absorbed exactly once, at the next snapshot
+// epoch, by the same side that owns the bond then.
 func HotDeltaBlock(ctx context.Context, bin, scope, tier string, since time.Time, shown []string, oldBlock string) (string, []string) {
+	return HotDeltaTurn(ctx, HotDeltaInput{
+		Bin: bin, Scope: scope, Tier: tier, Since: since, Shown: shown, OldBlock: oldBlock,
+	})
+}
+
+// HotDeltaTurn is HotDeltaBlock with old-overlay metadata and
+// caps, and records a hot_delta-channel turn record per call:
+// the overlay is where a dropped rule hurts most, so its diff
+// belongs in the same gate as the related block.
+func HotDeltaTurn(ctx context.Context, in HotDeltaInput) (string, []string) {
 	mode := ModeFromEnv()
 	if mode == ModeOff {
-		return oldBlock, nil
+		return in.OldBlock, nil
 	}
-	res, err := Shared(bin).HotDelta(ctx, scope, tier, since.UnixMilli(), shown)
+	start := time.Now()
+	res, err := Shared(in.Bin).HotDelta(ctx, in.Scope, in.Tier, in.Since.UnixMilli(), in.Shown)
+	rec := TurnRecord{
+		Mode: mode, Channel: "hot_delta", Scope: in.Scope, Session: in.Session,
+		OldChars: len(in.OldBlock), OldHits: len(in.Old),
+		BudgetChars: in.BudgetChars, ItemCap: in.ItemCap,
+		LatencyMs: time.Since(start).Milliseconds(),
+	}
 	if err != nil {
-		return oldBlock, nil
+		rec.Degraded = err.Error()
+		v := ClassifyDiff(ClassifyInput{RunScope: in.Scope, Old: in.Old, Degraded: rec.Degraded})
+		rec.Classification, rec.Blockers, rec.Expected, rec.DegradeKind = v.Classification, v.Blockers, v.Expected, v.DegradeKind
+		RecordTurn(rec)
+		return in.OldBlock, nil
 	}
 	newBlock := RenderHotDelta(res.Text)
-	if mode == ModeShadow {
-		logger.Get().Info(fmt.Sprintf("memrie hot-delta shadow old=%dch new=%dch", len(oldBlock), len(newBlock)))
-		return oldBlock, nil
-	}
-	ids := make([]string, 0, len(res.Claims))
+	newMeta := make([]HitMeta, 0, len(res.Claims))
 	for _, cl := range res.Claims {
-		ids = append(ids, cl.ID)
+		newMeta = append(newMeta, HitMeta{ID: cl.ID, Kind: cl.Kind, Status: cl.Status, Scope: cl.Scope, ScopeKnown: cl.Scope != "", Hot: true})
 	}
-	return newBlock, ids
+	rec.NewChars, rec.NewHits = len(newBlock), len(res.Claims)
+	rec.OnlyOld, rec.OnlyNew = DiffIDs(metaIDs(in.Old), metaIDs(newMeta))
+	v := ClassifyDiff(ClassifyInput{
+		RunScope: in.Scope, Old: in.Old, New: newMeta,
+		OldChars: rec.OldChars, NewChars: rec.NewChars,
+		BudgetChars: in.BudgetChars, ItemCap: in.ItemCap,
+	})
+	rec.Classification, rec.Blockers, rec.Expected = v.Classification, v.Blockers, v.Expected
+	// An empty overlay on both sides carries no signal and
+	// would double the log volume; degraded and non-empty
+	// diffs always record.
+	if rec.Classification != ClassClean || rec.OldHits > 0 || rec.NewHits > 0 {
+		RecordTurn(rec)
+	}
+	if mode == ModeShadow {
+		logger.Get().Info(fmt.Sprintf("memrie hot-delta shadow old=%dch new=%dch class=%s blockers=%d", len(in.OldBlock), len(newBlock), rec.Classification, len(rec.Blockers)))
+		return in.OldBlock, nil
+	}
+	return newBlock, metaIDs(newMeta)
 }
 
 // DualHarvest mirrors a compaction harvest into the engine in the
@@ -261,7 +424,7 @@ func HotDeltaBlock(ctx context.Context, bin, scope, tier string, since time.Time
 // Shadow and cutover both dual-write, so the engine never falls
 // behind the old store while it is being measured. No-op when off
 // or when no client has connected yet; migration covers the gap.
-func DualHarvest(session, scope, summary string, written int) {
+func DualHarvest(session, scope, summary string, written int, authorID string) {
 	NoteClaimWrites(written)
 	if ModeFromEnv() == ModeOff {
 		return
@@ -275,7 +438,7 @@ func DualHarvest(session, scope, summary string, written int) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		_, _ = client.Harvest(ctx, session, scope, summary)
+		_, _ = client.Harvest(ctx, session, scope, summary, authorID)
 	}()
 }
 

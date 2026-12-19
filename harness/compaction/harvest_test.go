@@ -226,3 +226,35 @@ func TestNoCueWordExtractionPathRemains(t *testing.T) {
 		}
 	}
 }
+
+func TestHarvestAuthorAttributionByScope(t *testing.T) {
+	memory := "## Memory Harvest\n- rule: Pin the agenda before the standup starts.\n"
+	// Owner-scope session stamps the owner.
+	ownerPath := filepath.Join(t.TempDir(), "claims.jsonl")
+	if _, err := HarvestMemoryClaims(ownerPath, "ses-o", config.PrivacyOwner, memory); err != nil {
+		t.Fatal(err)
+	}
+	claims, _ := config.ActiveClaims(ownerPath, "")
+	if len(claims) != 1 || claims[0].AuthorID != "owner" {
+		t.Fatalf("owner harvest author: %+v", claims)
+	}
+	// Group fold with no named speaker stays unattributed: never
+	// promoted to owner, and privacy stays the group's.
+	groupPath := filepath.Join(t.TempDir(), "claims.jsonl")
+	if _, err := HarvestMemoryClaims(groupPath, "ses-g", "telegram-group:42", memory); err != nil {
+		t.Fatal(err)
+	}
+	claims, _ = config.ActiveClaims(groupPath, "")
+	if len(claims) != 1 || claims[0].AuthorID != "" || claims[0].Privacy != "telegram-group:42" {
+		t.Fatalf("group harvest author/privacy: %+v", claims)
+	}
+	// A caller that knows the speaker stamps them; scope unchanged.
+	namedPath := filepath.Join(t.TempDir(), "claims.jsonl")
+	if _, err := HarvestMemoryClaimsAs(namedPath, "ses-g2", "telegram-group:42", memory, "tg:777"); err != nil {
+		t.Fatal(err)
+	}
+	claims, _ = config.ActiveClaims(namedPath, "")
+	if len(claims) != 1 || claims[0].AuthorID != "tg:777" || claims[0].Privacy != "telegram-group:42" {
+		t.Fatalf("named group harvest author/privacy: %+v", claims)
+	}
+}

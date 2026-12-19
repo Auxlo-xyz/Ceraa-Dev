@@ -36,6 +36,20 @@ for line in sys.stdin:
         result = {"claim": {"id": p.get("id","")}, "outcome": {"inserted": True}}
     elif m in ("bond_manual", "note", "episode", "forget"):
         result = {"ok": True, "id": "x"}
+    elif m == "recall":
+        marker = os.environ.get("FAKE_MEMRIE_MARKER", "")
+        if marker:
+            open(marker, "a").write("recall\n")
+        hits = [] if mode == "empty" else [
+            {"id": "clm_new", "kind": "fact", "text": "engine fact", "scope": p.get("scope",""), "status": "active", "score": 1.0, "source": "harvest", "session": "s1", "recorded_at": 1766102400000},
+            {"id": "ep_1", "kind": "episode", "text": "folded summary", "scope": p.get("scope",""), "status": "active", "score": 0.5, "session": "s1", "recorded_at": 1766102400000},
+        ]
+        result = {"scope": p.get("scope",""), "hits": hits}
+    elif m == "consolidate":
+        marker = os.environ.get("FAKE_MEMRIE_MARKER", "")
+        if marker:
+            open(marker, "a").write("consolidate\n")
+        result = {"changed": True, "hash": "h", "deduped": 1, "backfilled": 2, "pruned_vectors": 3}
     elif m == "export":
         os.makedirs(os.path.join(p["path"], "notes", "topics"), exist_ok=True)
         open(os.path.join(p["path"], "claims.jsonl"), "w").write('{"id":"clm_new"}\n')

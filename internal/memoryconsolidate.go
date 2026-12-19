@@ -9,12 +9,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/atomicfile"
 	"ceraa/internal/config"
 	"ceraa/internal/logger"
+	"ceraa/internal/memrie"
+	"ceraa/internal/provision"
 )
 
 // Background memory consolidation: the Muse-style maintenance pass.
@@ -39,7 +42,55 @@ var claimCitationRe = regexp.MustCompile(`\[clm_[0-9a-f]+\]`)
 
 // ConsolidateMemoryBackground runs one maintenance pass. Safe to call
 // on a timer; hash gating makes unchanged inputs cheap.
+//
+// Ownership follows CERAA_MEMORY_ENGINE (see memrie.RunConsolidation):
+// off runs the old pass only; shadow runs the old pass, which solely
+// owns bond.md, the detail index and the notes/pages tree, plus the
+// engine pass, which writes only its database and cannot race the
+// files; memrie runs the engine pass only and the old pass is
+// disabled, so bond/index/pages are engine-owned and the old files
+// stay frozen as the rollback. The engine leg runs in the background
+// (provisioning may download the sidecar, and the idle sweep has
+// folds to get to); passes never overlap, and a skipped pass is
+// harmless because both sides are hash-gated and the next sweep
+// retries.
 func ConsolidateMemoryBackground(main llm.ProviderConfig) {
+	switch memrie.ModeFromEnv() {
+	case memrie.ModeOff:
+		consolidateMemoryOld(main)
+	case memrie.ModeShadow:
+		consolidateMemoryOld(main)
+		memrieConsolidationPass()
+	default: // memrie: engine owns bond/index/pages, old pass disabled
+		memrieConsolidationPass()
+	}
+}
+
+var memrieConsolidationMu sync.Mutex
+
+// memrieConsolidationPass is a seam for tests, which run the engine
+// leg synchronously against a fake sidecar.
+var memrieConsolidationPass = func() {
+	if !memrieConsolidationMu.TryLock() {
+		return
+	}
+	go func() {
+		defer memrieConsolidationMu.Unlock()
+		bin, _ := provision.EnsureMemrie()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		// oldPass is unreachable here: off and shadow already ran
+		// it above, and memrie mode must never run it. Passing the
+		// no-op keeps RunConsolidation the single routing table
+		// without giving this goroutine a second old pass to race
+		// the sweep's.
+		memrie.RunConsolidation(ctx, bin, func() {})
+	}()
+}
+
+// consolidateMemoryOld is the old-store maintenance pass described
+// at the top of this file. It runs in off and shadow modes only.
+func consolidateMemoryOld(main llm.ProviderConfig) {
 	notesDir := config.NotesDir()
 	claimsPath := config.ClaimsFile()
 	bondPath := config.BondFile()

@@ -66,7 +66,7 @@ const (
 // the topic scope: "global", "project:<slug>", or "person:<name>".
 // Privacy is the privacy scope (see privacy.go): who may see the claim.
 // Empty is legacy and reads as owner-private. Source names the write
-// path: "compaction" or "goal-close". ("remember" and "extractor" are
+// path: "compaction", "micro-harvest", or "goal-close". ("remember" and "extractor" are
 // legacy: claims written before the remember tool retired and before
 // session-authored harvest replaced cue-word extraction keep their
 // provenance and trust.)
@@ -88,7 +88,14 @@ type Claim struct {
 	// claims sharing a key, scope, and privacy with different text are
 	// versions of one fact, not separate facts. Empty claims never
 	// conflict; guessing a key from prose would invent contradictions.
-	Key        string   `json:"key,omitempty"`
+	Key string `json:"key,omitempty"`
+	// AuthorID is who stated the claim when the write path knows:
+	// a speaker id in a group, or "owner" for an owner-scope
+	// session. Empty means unknown. Attribution only: it never
+	// widens Privacy, and a group claim keeps its group privacy
+	// whoever authored it, so group memory is never promoted to
+	// owner memory by naming its author.
+	AuthorID   string   `json:"author_id,omitempty"`
 	Triggers   []string `json:"triggers,omitempty"`
 	Entities   []string `json:"entities,omitempty"`
 	Supersedes string   `json:"supersedes,omitempty"`
@@ -168,9 +175,10 @@ func NormalizeClaimKey(key string) string {
 
 // ClaimTrust is the certain-answer trust of a claim, in (0,1], derived
 // from who wrote it and how sure they were. Legacy owner-stated
-// (remember) dominates goal-close, which dominates compaction
-// harvest, which dominates legacy extractor claims. Arrival order never decides a
-// conflict; trust does,
+// (remember) dominates goal-close, which dominates session-authored
+// harvest (compaction and micro-harvest alike: the same session model
+// wrote both), which dominates legacy extractor claims. Arrival order
+// never decides a conflict; trust does,
 // and equal trust leaves the fact undetermined.
 func ClaimTrust(c Claim) float64 {
 	base := 0.6
@@ -179,7 +187,7 @@ func ClaimTrust(c Claim) float64 {
 		base = 1.0
 	case "goal-close":
 		base = 0.9
-	case "compaction":
+	case "compaction", "micro-harvest":
 		base = 0.75
 	case "extractor":
 		base = 0.6
@@ -193,6 +201,22 @@ func ClaimTrust(c Claim) float64 {
 		base = 0.1
 	}
 	return base
+}
+
+// ClaimAuthor resolves the author stamp for a claim written in
+// privacy scope privacy by authorID. A known speaker wins. An
+// owner-scope session with no named speaker is the owner's own
+// surface, so it stamps "owner". A group or shared claim with no
+// named speaker stays unknown: guessing "owner" there would
+// promote group memory to owner memory.
+func ClaimAuthor(privacy, authorID string) string {
+	if a := strings.TrimSpace(authorID); a != "" {
+		return a
+	}
+	if NormalizePrivacy(privacy) == PrivacyOwner {
+		return PrivacyOwner
+	}
+	return ""
 }
 
 // claimConflictGroup names the versions-of-one-fact bucket, or "" when
@@ -405,6 +429,7 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 		c.Scope = "global"
 	}
 	c.Privacy = NormalizePrivacy(c.Privacy)
+	c.AuthorID = strings.TrimSpace(c.AuthorID)
 	c.Key = NormalizeClaimKey(c.Key)
 	if len(c.Triggers) > claimTriggerMax {
 		c.Triggers = c.Triggers[:claimTriggerMax]
@@ -440,6 +465,12 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 				known[id] = true
 			}
 			added := false
+			if e.AuthorID == "" && c.AuthorID != "" {
+				// A duplicate that knows its author backfills a
+				// record written before attribution existed.
+				e.AuthorID = c.AuthorID
+				added = true
+			}
 			for _, id := range ClaimSessions(c) {
 				if !known[id] {
 					sessions = append(sessions, id)

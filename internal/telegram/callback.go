@@ -694,9 +694,13 @@ func handleCallback(token string, q *callbackQuery) {
 			send(token, chatID, "Session not found: "+id)
 			return
 		}
+		previous := currentSessionID(chatID)
 		if err := defaultState.setSession(chatID, id); err != nil {
 			send(token, chatID, "Failed to save active session: "+err.Error())
 			return
+		}
+		if previous != id {
+			flushHarvestOnSessionClose(chatID, previous)
 		}
 		editCallback(token, chatID, q.Message.MessageID, fmt.Sprintf("✅ Opened %s (%d messages)", sess.DisplayTitle(), len(sess.Messages)), menus.InlineForChat("session", 0, chatID, id))
 		return

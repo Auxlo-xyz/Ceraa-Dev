@@ -490,18 +490,37 @@ func firstNonEmpty(values ...string) string {
 // stores, and doctor says so instead of failing the install.
 func checkMemrie() doctorCheck {
 	mode := memrie.ModeFromEnv()
+	gate := shadowGateSuffix()
 	if mode == memrie.ModeOff {
-		return doctorCheck{"memory engine", "OK", "off (CERAA_MEMORY_ENGINE=off); Markdown and JSONL stores serve"}
+		return doctorCheck{"memory engine", "OK", "off (CERAA_MEMORY_ENGINE=off); Markdown and JSONL stores serve" + gate}
 	}
 	bin, ok := provision.EnsureMemrie()
 	if !ok || bin == "" {
-		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie not available; memory degrades to Markdown and JSONL stores, turns unaffected", mode)}
+		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie not available; memory degrades to Markdown and JSONL stores, turns unaffected%s", mode, gate)}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	doc, err := memrie.Shared(bin).Doctor(ctx)
 	if err != nil {
-		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie degraded (%v); cached bond and old stores serve", mode, err)}
+		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie degraded (%v); cached bond and old stores serve%s", mode, err, gate)}
 	}
-	return doctorCheck{"memory engine", "OK", fmt.Sprintf("mode=%s memrie %v protocol %v db=%s", mode, doc["version"], doc["protocol"], memrie.DBPath())}
+	return doctorCheck{"memory engine", "OK", fmt.Sprintf("mode=%s memrie %v protocol %v db=%s%s", mode, doc["version"], doc["protocol"], memrie.DBPath(), gate)}
+}
+
+// shadowGateSuffix is the cutover soak at a glance: records
+// measured, records blocked, and whether the window is
+// zero-blocker. No soak thresholds are invented here; the
+// required record count and span are the operator's call, and
+// sampled quality review of the expected diffs stays manual.
+func shadowGateSuffix() string {
+	gate, err := memrie.CutoverGateSummary(0, 0)
+	if err != nil || gate.Records == 0 {
+		return ""
+	}
+	suffix := fmt.Sprintf("; shadow gate records=%d blocked=%d zero_blockers=%v span=%s (sampled quality review manual)",
+		gate.Records, gate.Blocked, gate.ZeroBlockers, gate.Span.Round(time.Minute))
+	if gate.Truncated {
+		suffix += " [tail window]"
+	}
+	return suffix
 }

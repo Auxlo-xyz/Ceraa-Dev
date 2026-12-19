@@ -37,6 +37,13 @@ const idleCompactInterval = 5 * time.Minute
 // the runner holds that transcript in memory and a second writer saving under
 // it would lose turns. Silent by design: it repairs cost, not correctness, and
 // a message every few minutes would be worse than the spend it prevents.
+//
+// The same sweep carries the micro-harvest flush for sessions that will
+// never fold: small or abandoned conversations whose durable facts a
+// compaction harvest would never reach. The fold wins when both are
+// due, and a session a fold is coming for is left to the fold, whose
+// summary harvests the head and whose save would otherwise be delayed
+// past the cache seam by the flush's own write.
 func watchIdleSessions() {
 	ticker := time.NewTicker(idleCompactInterval)
 	defer ticker.Stop()
@@ -79,27 +86,33 @@ func sweepIdleSessions(now time.Time) {
 		if _, running := activeRuns.Load(chatID); running {
 			continue
 		}
-		foldIdleSession(cfg, store, sessionID, now, ttl)
+		sweepIdleSession(cfg, store, chatID, sessionID, now, ttl)
 	}
 }
 
-// foldIdleSession folds one session if it is idle past the cache seam. A run
-// in flight is the caller's to exclude: this takes the session id only, so a
-// caller that cannot prove quiet must not call it.
-func foldIdleSession(cfg *config.Config, store *sessionstore.Store, sessionID string, now time.Time, ttl time.Duration) {
+// sweepIdleSession folds one session if it is idle past the cache seam,
+// or micro-harvests it if it is idle past the flush threshold and no
+// fold is coming for it. A run in flight is the caller's to exclude.
+func sweepIdleSession(cfg *config.Config, store *sessionstore.Store, chatID int64, sessionID string, now time.Time, ttl time.Duration) {
 	lastActive, err := store.LastModified(sessionID)
 	if err != nil {
 		return
 	}
-	// The fold decision can only fire past the cache seam, and the seam is
-	// known before the session is read. A session idle short of it, or one
-	// with no known seam, is left alone without paying the full read.
-	if ttl <= 0 || now.Sub(lastActive) < time.Duration(float64(ttl)*compaction.IdleCompactFraction) {
+	idle := now.Sub(lastActive)
+	seamReached := ttl > 0 && idle >= time.Duration(float64(ttl)*compaction.IdleCompactFraction)
+	microDue := idle >= compaction.MicroHarvestIdleAfter
+	// Both decisions are known to be no before the session is read: a
+	// session idle short of the seam and short of the flush threshold
+	// is left alone without paying the full read.
+	if !seamReached && !microDue {
 		return
 	}
 	sess, err := store.Load(sessionID)
 	if err != nil {
 		logger.Warn(fmt.Sprintf("idle compaction %s: %s", sessionID, err.Error()))
+		return
+	}
+	if sess.ID != sessionID {
 		return
 	}
 	compactor := newCompactor(cfg, cfg.EffectiveProviderID(), sessionID)
@@ -112,6 +125,21 @@ func foldIdleSession(cfg *config.Config, store *sessionstore.Store, sessionID st
 	tokens, growth, limit := compactor.ReportedContext(sess), compactor.GrowthSinceCheckpoint(sess), compactor.ContextWindow()
 	decision := compaction.DecideIdleCompact(now, lastActive, ttl, tokens, growth, limit)
 	if !decision.Fold {
+		if !microDue {
+			return
+		}
+		// A session big enough to fold, with growth enough to fold,
+		// whose seam has not arrived yet: the fold is coming and its
+		// summary harvests the head. Flushing now would spend a second
+		// call on the same stretch and its watermark save would move
+		// the mtime the seam is measured from, pushing the fold past
+		// the cache lapse it exists to beat. The retained tail stays
+		// dirty behind the fold's watermark and flushes on a later
+		// idle episode.
+		if ttl > 0 && !seamReached && tokens >= compaction.IdleMinTokens && growth >= compaction.MinFoldGrowthTokens {
+			return
+		}
+		microHarvestSession(cfg, store, chatID, sess, now, "idle", true)
 		return
 	}
 	// In-band like the Mini App button: the summariser sees the conversation
