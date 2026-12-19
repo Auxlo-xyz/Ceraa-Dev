@@ -49,15 +49,11 @@ var providers = newProviderState(config.NewStore())
 // snapshot reads the current selection.
 func (p *providerState) snapshot() (*config.Config, error) { return p.store.Load() }
 
-// active returns the selected provider id, defaulting to "default".
-//
-// An unreadable config is reported as "default" rather than guessed at: a run on
-// the wrong provider is worse than a run that says which provider it could not
-// read, and the caller logs the error alongside.
+// active returns the selected provider id, or empty when none is selected.
 func (p *providerState) active() string {
 	cfg, err := p.store.Load()
-	if err != nil || strings.TrimSpace(cfg.ActiveProvider) == "" {
-		return "default"
+	if err != nil {
+		return ""
 	}
 	return strings.TrimSpace(cfg.ActiveProvider)
 }
@@ -76,8 +72,8 @@ func (p *providerState) profiles() map[string]config.ProviderProfile {
 
 func (p *providerState) setActive(provider string) error {
 	provider = strings.TrimSpace(provider)
-	if provider == "" {
-		provider = "default"
+	if provider == "default" {
+		return errors.New("there is no default provider; choose a named profile")
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -127,6 +123,9 @@ func (p *providerState) setProfile(name string, profile config.ProviderProfile) 
 	if name == "" {
 		return errors.New("provider name is empty")
 	}
+	if name == "default" {
+		return errors.New("there is no default provider; choose a named profile")
+	}
 	// Thinking parameters are resolved here, at the one place every provider is
 	// written through, so a model added by subscription, by API key or by hand
 	// in the dashboard carries the same answer. Resolving anywhere else leaves
@@ -174,16 +173,10 @@ func resolveProfileThinking(store *config.Store, profile *config.ProviderProfile
 }
 
 // removeProfile deletes a stored profile and reports whether one was there.
-//
-// "default" is refused: it is not a stored profile but the base configuration, so
-// deleting it would have nothing to remove and would leave no provider at all.
 func (p *providerState) removeProfile(name string) (bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false, errors.New("provider name is empty")
-	}
-	if name == "default" {
-		return false, errors.New("the default provider is the base configuration and cannot be removed; switch to another provider instead")
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -194,10 +187,8 @@ func (p *providerState) removeProfile(name string) (bool, error) {
 		}
 		delete(cfg.ProviderProfiles, name)
 		removed = true
-		// Removing the active provider must not leave the selection pointing at a
-		// profile that no longer exists.
 		if strings.TrimSpace(cfg.ActiveProvider) == name {
-			cfg.ActiveProvider = "default"
+			cfg.ActiveProvider = ""
 		}
 		return nil
 	})
@@ -208,12 +199,9 @@ func (p *providerState) removeProfile(name string) (bool, error) {
 func (p *providerState) activeProfile() (string, config.ProviderProfile, bool) {
 	cfg, err := p.store.Load()
 	if err != nil {
-		return "default", config.ProviderProfile{}, false
+		return "", config.ProviderProfile{}, false
 	}
 	id := strings.TrimSpace(cfg.ActiveProvider)
-	if id == "" {
-		id = "default"
-	}
 	profile, ok := cfg.ProviderProfiles[id]
 	if !ok {
 		return id, config.ProviderProfile{}, false
@@ -264,20 +252,6 @@ func (p *providerState) setModel(model string) error {
 	// config.Load and freeze this switch exactly the way the old provider pin
 	// froze provider switches. The file is the source of truth.
 	return nil
-}
-
-// setDefaultModel writes the default provider's model: the base LLM block
-// the default card renders and the runner resolves, plus the top-level
-// model setting the menu maintains, so the two never disagree about which
-// model the default provider answers with.
-func (p *providerState) setDefaultModel(model string) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	return p.store.Update(func(cfg *config.Config) error {
-		cfg.LLM.Model = strings.TrimSpace(model)
-		cfg.Model = strings.TrimSpace(model)
-		return nil
-	})
 }
 
 func (p *providerState) setAgent(agent string) error {

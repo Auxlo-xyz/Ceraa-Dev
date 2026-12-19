@@ -90,7 +90,7 @@ func TestTelegramResolverGivesHermesItsClientIdentity(t *testing.T) {
 	t.Setenv("HERMES_HOME", store.Home)
 
 	profile := config.LLMProvider{
-		URL: llm.HermesBaseURL, Model: llm.DefaultHermesModel,
+		URL: llm.HermesBaseURL, Model: "configured-hermes-model",
 		Subscription: llm.HermesSubscription, HermesProvider: "nous",
 	}
 	model, err := providerModelResolver(profile, "tg-hermes-ua")(context.Background())
@@ -151,7 +151,7 @@ func TestTelegramResolverGivesOpenCodeItsHeaderContract(t *testing.T) {
 	}
 
 	profile := config.LLMProvider{
-		URL: llm.OpenCodeBaseURL, Model: llm.DefaultOpenCodeModel,
+		URL: llm.OpenCodeBaseURL, Model: "configured-opencode-model",
 		Subscription: llm.OpenCodeSubscription,
 	}
 	model, err := providerModelResolver(profile, "tg-opencode")(context.Background())
@@ -201,7 +201,7 @@ func TestTelegramResolverAcceptsOpenCodeFromTheProfileKey(t *testing.T) {
 		t.Fatalf("secret store: %v", err)
 	}
 	profile := config.LLMProvider{
-		URL: llm.OpenCodeBaseURL, Model: llm.DefaultOpenCodeModel,
+		URL: llm.OpenCodeBaseURL, Model: "configured-opencode-model",
 		Subscription: llm.OpenCodeSubscription, APIKey: "zk-profile",
 	}
 	model, err := providerModelResolver(profile, "tg-opencode-profile")(context.Background())

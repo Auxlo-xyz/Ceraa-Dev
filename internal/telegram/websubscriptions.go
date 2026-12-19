@@ -159,7 +159,7 @@ func webSubscriptionAction(token string) func(id, action, value string) (miniapp
 				return miniapp.SubscriptionFlow{}, err
 			}
 			if defaultState.provider() == id {
-				_ = defaultState.setProvider("default")
+				_ = defaultState.setProvider("")
 			}
 			return subscriptionFlowState(id), nil
 		case "cancel":

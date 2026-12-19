@@ -121,20 +121,25 @@ func TestRuntimeSelectionWithAnUnknownProviderFallsThrough(t *testing.T) {
 	}
 }
 
-// Unset fields in the runtime profile must keep the base value rather than
-// blanking it. The two files are written by different code and populate different
-// fields.
-func TestRuntimeProfileMergeKeepsBaseFields(t *testing.T) {
+// A configured legacy base migrates to the named "config" profile and, as
+// before, wins over a stale runtime selection. Its fields never merge into a
+// different runtime profile.
+func TestLegacyBaseMigratesAndWinsOverRuntimeSelection(t *testing.T) {
 	writeRuntimeState(t, `{"provider":"p","provider_profiles":{"p":{"url":"https://p.example","model":"m"}}}`)
 	cfg := DefaultConfig()
+	cfg.LLM.URL = "https://legacy.example"
+	cfg.LLM.Model = "legacy-model"
 	cfg.LLM.PromptCacheMode = "auto"
 	cfg.LLM.MaxOutputTokens = 8192
 	got := cfg.ActiveLLM()
-	if got.PromptCacheMode != "auto" {
-		t.Errorf("prompt cache mode = %q, want the base value auto", got.PromptCacheMode)
+	if got.URL != "https://legacy.example" || got.Model != "legacy-model" {
+		t.Errorf("ActiveLLM = %+v, want migrated legacy profile", got)
 	}
-	if got.MaxOutputTokens != 8192 {
-		t.Errorf("max output tokens = %d, want the base value 8192", got.MaxOutputTokens)
+	if cfg.ActiveProvider != "config" || cfg.ProviderProfiles["config"].Model != "legacy-model" {
+		t.Errorf("legacy base was not preserved as named config profile: active %q profiles %+v", cfg.ActiveProvider, cfg.ProviderProfiles)
+	}
+	if _, ok := cfg.ProviderProfiles["default"]; ok {
+		t.Error("synthetic default profile still present")
 	}
 }
 

@@ -124,16 +124,11 @@ func webMeta() map[string]any {
 	}
 }
 
-// servedModels is the model list a profile's subscription grant serves,
-// mirroring the Telegram picker's rule: OpenCode Zen's keyless grant serves
-// only the free whitelist, so offering the keyed list would offer models
-// the route answers 401 with. Plain endpoint profiles return nil.
+// servedModels returns only a live-fetched subscription list. Plain profiles
+// and subscriptions without a live list use configured/manual models.
 func servedModels(subscription string, hasKey bool) []string {
 	if subscription == "" {
 		return nil
-	}
-	if subscription == llm.OpenCodeSubscription && !opencodeauth.SignedIn() && !hasKey {
-		return llm.OpenCodePublicFreeModels
 	}
 	return llm.SubscriptionModels(subscription)
 }
@@ -153,30 +148,7 @@ func webProviders() (string, []miniapp.ProviderEntry, error) {
 	if cfg != nil {
 		catalog = llm.NewCatalogClient(cfg.ModelCatalogURL, cfg.ModelCatalogCache, time.Duration(cfg.ModelCatalogRefreshHours)*time.Hour)
 	}
-	// The default provider is top-level config, not a stored profile, and most
-	// installs run on exactly it. A list without it is empty for those installs,
-	// and an empty provider picker reads as a broken dashboard rather than an
-	// account with one provider. It leads because it is the common case.
 	list := []miniapp.ProviderEntry{}
-	if cfg != nil {
-		def := miniapp.ProviderEntry{
-			ID:           "default",
-			Endpoint:     cfg.LLM.URL,
-			Model:        cfg.LLM.Model,
-			Reasoning:    cfg.LLM.Reasoning,
-			ContextLimit: cfg.LLM.ContextLimit,
-			OutputCap:    cfg.LLM.MaxOutputTokens,
-			CacheMode:    cfg.LLM.PromptCacheMode,
-			HasKey:       strings.TrimSpace(cfg.LLM.APIKey) != "",
-			Models:       servedModels(cfg.LLM.Subscription, strings.TrimSpace(cfg.LLM.APIKey) != ""),
-		}
-		if catalog != nil && strings.TrimSpace(cfg.LLM.Model) != "" {
-			if metadata, err := catalog.Lookup(ctx, cfg.LLM.Model); err == nil {
-				def.PricingUsable = metadata.PricingUsable()
-			}
-		}
-		list = append(list, def)
-	}
 	for _, name := range names {
 		profile := profiles[name]
 		entry := miniapp.ProviderEntry{
@@ -228,18 +200,8 @@ func webSaveProvider(id string, profile map[string]any) error {
 	if id == "" {
 		return fmt.Errorf("provider name is empty")
 	}
-	// Default is top-level config, not a stored profile. Writing a profile
-	// under that name would shadow it in some lookups and not others, which
-	// is how a provider gets two definitions that disagree.
 	if id == "default" {
-		// The model picker edits the default card's model in place. Only a
-		// model-only write is allowed here; every other default field stays
-		// with run parameters and config, as before.
-		raw, ok := profile["model"].(string)
-		if !ok || len(profile) != 1 || strings.TrimSpace(raw) == "" {
-			return fmt.Errorf("the default provider is edited through run parameters, not profiles")
-		}
-		return providers.setDefaultModel(strings.TrimSpace(raw))
+		return fmt.Errorf("there is no default provider; add or edit a named profile")
 	}
 	// Start from what is already stored, not from a zero value. The form carries
 	// six of the ten profile fields, so building the replacement from the body
@@ -440,15 +402,15 @@ func webRunParams() map[string]any {
 		// travels alongside so the row can say what the model could take.
 		active := cfg.ActiveLLM()
 		effective, source, advertised := resolveContextLimitForDisplay(cfg)
-		out["context_limit"] = cfg.LLM.ContextLimit
+		out["context_limit"] = active.ContextLimit
 		out["context_limit_effective"] = effective
 		out["context_limit_source"] = string(source)
 		out["context_limit_advertised"] = advertised
 		out["max_output_tokens"] = active.MaxOutputTokens
 		out["max_tool_result_chars"] = cfg.MaxToolResultChars
 		out["max_concurrent_tools"] = cfg.MaxConcurrentTools
-		out["prompt_cache_mode"] = cfg.LLM.PromptCacheMode
-		out["prompt_cache_ttl"] = cfg.LLM.PromptCacheTTL
+		out["prompt_cache_mode"] = active.PromptCacheMode
+		out["prompt_cache_ttl"] = active.PromptCacheTTL
 
 	}
 	return out
@@ -520,12 +482,27 @@ func webSetRunParams(update map[string]any) error {
 	if err != nil {
 		return err
 	}
+	cfg.MigrateLegacyProvider()
+	activeID := strings.TrimSpace(cfg.ActiveProvider)
+	profile, hasProfile := cfg.ProviderProfiles[activeID]
+	needsProfile := false
+	for _, key := range []string{"context_limit", "max_output_tokens"} {
+		if _, ok := numeric[key]; ok {
+			needsProfile = true
+		}
+	}
+	if len(stringsSet) > 0 {
+		needsProfile = true
+	}
+	if needsProfile && !hasProfile {
+		return fmt.Errorf("no active provider profile to update")
+	}
 	for key, raw := range numeric {
 		switch key {
 		case "context_limit":
-			cfg.LLM.ContextLimit = raw.(int)
+			profile.ContextLimit = raw.(int)
 		case "max_output_tokens":
-			cfg.LLM.MaxOutputTokens = raw.(int)
+			profile.MaxOutputTokens = raw.(int)
 		case "max_tool_result_chars":
 			cfg.MaxToolResultChars = raw.(int)
 		case "max_concurrent_tools":
@@ -538,10 +515,13 @@ func webSetRunParams(update map[string]any) error {
 	for key, raw := range stringsSet {
 		switch key {
 		case "prompt_cache_mode":
-			cfg.LLM.PromptCacheMode = raw
+			profile.PromptCacheMode = raw
 		case "prompt_cache_ttl":
-			cfg.LLM.PromptCacheTTL = raw
+			profile.PromptCacheTTL = raw
 		}
+	}
+	if hasProfile {
+		cfg.ProviderProfiles[activeID] = profile
 	}
 	// Load, mutate, save under the store's own lock discipline. The menu
 	// setters persist the same way through the provider state; the numeric

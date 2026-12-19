@@ -541,8 +541,8 @@ func TestTheDashboardReportsAContextLimitTheRunnerWouldActuallyUse(t *testing.T)
 	effective, _ := params["context_limit_effective"].(int)
 	source, _ := params["context_limit_source"].(string)
 
-	if configured != 0 {
-		t.Errorf("configured context_limit = %d, want the raw base 0 so the row stays editable", configured)
+	if configured != 200000 {
+		t.Errorf("configured context_limit = %d, want active profile 200000", configured)
 	}
 	if effective != 200000 {
 		t.Errorf("effective context limit = %d, want the profile's 200000; reporting the floor here is a plausible wrong number", effective)
@@ -558,7 +558,6 @@ func TestTheDashboardReportsAContextLimitTheRunnerWouldActuallyUse(t *testing.T)
 func TestTheDashboardNamesTheContextLimitFloorWhenNothingStates(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
-	t.Setenv("CERAA_HOME", t.TempDir())
 
 	if got, _ := config.Load(); got.LLM.ContextLimit != 0 {
 		t.Fatalf("the fixture assumes context_limit is unset by default, got %d", got.LLM.ContextLimit)
@@ -575,8 +574,17 @@ func TestTheDashboardNamesTheContextLimitFloorWhenNothingStates(t *testing.T) {
 		t.Errorf("context limit source = %q, want %q", source, llm.ContextFromDefault)
 	}
 
-	// A limit configured on the base is a decision somebody made, so it must win
-	// outright rather than be second-guessed by the resolver the display shares.
+	// With no active profile there is nowhere honest to store a profile-scoped
+	// limit; it must not be written to a synthetic default/base profile.
+	if err := webSetRunParams(map[string]any{"context_limit": float64(200000)}); err == nil {
+		t.Fatal("set context_limit without an active profile was accepted")
+	}
+	if err := providers.setProfile("work", config.ProviderProfile{URL: "https://work.example/v1", Model: "configured-model"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := providers.setActive("work"); err != nil {
+		t.Fatal(err)
+	}
 	if err := webSetRunParams(map[string]any{"context_limit": float64(200000)}); err != nil {
 		t.Fatalf("set context_limit: %v", err)
 	}
@@ -926,15 +934,16 @@ func TestMovingAProviderOriginRequiresTheKeyAgain(t *testing.T) {
 	}
 }
 
-// The model picker edits the default card in place with a model-only write;
-// any wider default edit stays refused.
-func TestDefaultProviderModelOnlySave(t *testing.T) {
+// There is no default card to edit. A configured legacy base migrates to the
+// named "config" profile, which is editable like any other named profile.
+func TestDefaultProviderSaveIsRejectedAndLegacyBaseMigrates(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	store := config.NewStoreAt(filepath.Join(t.TempDir(), "config.json"))
 	if err := store.Update(func(cfg *config.Config) error {
 		cfg.LLM.URL = "https://old.example/v1"
 		cfg.LLM.Model = "old-model"
+		cfg.ActiveProvider = "default"
 		return nil
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
@@ -943,18 +952,21 @@ func TestDefaultProviderModelOnlySave(t *testing.T) {
 	providers = newProviderState(store)
 	defer func() { providers = previous }()
 
-	if err := webSaveProvider("default", map[string]any{"model": "new-model"}); err != nil {
-		t.Fatalf("model-only save: %v", err)
+	if err := webSaveProvider("default", map[string]any{"model": "new-model"}); err == nil {
+		t.Fatal("saving a default provider was accepted")
 	}
-	cfg, err := store.Load()
-	if err != nil {
-		t.Fatalf("load: %v", err)
+	profiles := providers.profiles()
+	if _, ok := profiles["default"]; ok {
+		t.Fatal("default profile listed after migration")
 	}
-	if cfg.LLM.Model != "new-model" || cfg.Model != "new-model" || cfg.LLM.URL != "https://old.example/v1" {
-		t.Fatalf("default model write landed wrong: %+v / %q", cfg.LLM, cfg.Model)
+	if profiles["config"].Model != "old-model" || providers.active() != "config" {
+		t.Fatalf("legacy base did not migrate to active config profile: %+v active %q", profiles, providers.active())
 	}
-	if err := webSaveProvider("default", map[string]any{"model": "x", "endpoint": "https://evil.example/v1"}); err == nil {
-		t.Fatal("a wider default edit was allowed through the model picker route")
+	if err := webSaveProvider("config", map[string]any{"model": "new-model"}); err != nil {
+		t.Fatalf("model-only save on migrated config: %v", err)
+	}
+	if got := providers.profiles()["config"]; got.Model != "new-model" || got.URL != "https://old.example/v1" {
+		t.Fatalf("migrated config model write landed wrong: %+v", got)
 	}
 }
 
@@ -964,7 +976,13 @@ func TestServedModelsOnlyForSubscriptions(t *testing.T) {
 	if got := servedModels("", true); got != nil {
 		t.Fatalf("plain profile models = %v, want nil", got)
 	}
-	if got := servedModels(llm.CodexSubscription, false); len(got) == 0 {
-		t.Fatal("codex subscription served no models")
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	if got := servedModels(llm.CodexSubscription, false); len(got) != 0 {
+		t.Fatalf("codex subscription invented baked models %v", got)
+	}
+	llm.SetRefreshedModels(llm.CodexSubscription, []string{"live-model"}, time.Now())
+	if got := servedModels(llm.CodexSubscription, false); len(got) != 1 || got[0] != "live-model" {
+		t.Fatalf("codex live models = %v", got)
 	}
 }

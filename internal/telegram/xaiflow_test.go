@@ -175,7 +175,7 @@ func TestXaiActivationModelIsNeverCarriedOverFromAnotherProvider(t *testing.T) {
 		t.Skip("the active model is already an xAI model, so there is nothing to guard")
 	}
 	model := xaiModelForAccount("")
-	if !llm.IsXaiModel(model) {
-		t.Errorf("activation chose %q, which Grok does not serve; it was carried over from %q", model, current)
+	if model != "" {
+		t.Errorf("activation invented model %q without configured/live choice; current %q", model, current)
 	}
 }

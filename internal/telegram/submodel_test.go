@@ -3,6 +3,7 @@ package telegram
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/config"
@@ -19,14 +20,16 @@ func TestSelectingAModelWritesTheProfile(t *testing.T) {
 	restore := stubState(t)
 	defer restore()
 
-	selectSubscriptionModel("test-token", 1, "cline", llm.DefaultClineModel)
+	llm.SetRefreshedModels(llm.ClineSubscription, []string{"live-cline-model"}, time.Now())
+	t.Cleanup(llm.ClearRefreshedModels)
+	selectSubscriptionModel("test-token", 1, "cline", "live-cline-model")
 
 	profile, ok := currentProfile("cline")
 	if !ok {
 		t.Fatal("no profile was written for the chosen model")
 	}
-	if profile.Model != llm.DefaultClineModel {
-		t.Errorf("profile model = %q, want %q", profile.Model, llm.DefaultClineModel)
+	if profile.Model != "live-cline-model" {
+		t.Errorf("profile model = %q, want %q", profile.Model, "live-cline-model")
 	}
 	if profile.Subscription != llm.ClineSubscription {
 		t.Errorf("the subscription marker was lost: %q", profile.Subscription)
@@ -49,7 +52,9 @@ func TestChoosingAModelKeepsTheRestOfTheProfile(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	selectSubscriptionModel("test-token", 1, "cline", llm.DefaultClineModel)
+	llm.SetRefreshedModels(llm.ClineSubscription, []string{"live-cline-model"}, time.Now())
+	t.Cleanup(llm.ClearRefreshedModels)
+	selectSubscriptionModel("test-token", 1, "cline", "live-cline-model")
 
 	profile, ok := currentProfile("cline")
 	if !ok {
@@ -62,7 +67,7 @@ func TestChoosingAModelKeepsTheRestOfTheProfile(t *testing.T) {
 		t.Errorf("choosing a model discarded the context limit: %d -> %d",
 			original.ContextLimit, profile.ContextLimit)
 	}
-	if profile.Model != llm.DefaultClineModel {
+	if profile.Model != "live-cline-model" {
 		t.Errorf("the model was not changed: %q", profile.Model)
 	}
 }
@@ -112,7 +117,9 @@ func TestProviderModelCallbackRoutes(t *testing.T) {
 			restore := stubState(t)
 			defer restore()
 
-			want := llm.DefaultModelFor(marker)
+			want := "live-model"
+			llm.SetRefreshedModels(marker, []string{want}, time.Now())
+			t.Cleanup(llm.ClearRefreshedModels)
 			data := "provider:" + providerID + ":model:" + want
 			var query callbackQuery
 			if err := json.Unmarshal([]byte(`{"id":"1","data":"`+data+`","message":{"chat":{"id":7},"message_id":5}}`), &query); err != nil {

@@ -47,18 +47,6 @@ var codeAssistIdentityHeaders = map[string]string{
 	"x-vscode-sessionid": "proxy",
 }
 
-// GeminiCodeAssistModels is the served set: one model, chosen by tier suffix
-// rather than by name.
-var GeminiCodeAssistModels = []string{
-	"Gemini 3.8 Flash",
-}
-
-// DefaultGeminiCodeAssistModel is the only served model.
-const DefaultGeminiCodeAssistModel = "Gemini 3.8 Flash"
-
-// geminiCodeAssistUpstream is the directory id the envelope routes on.
-const geminiCodeAssistUpstream = "gemini-3.8-flash"
-
 // geminiCodeAssistTiers are the selectable thinking tiers.
 var geminiCodeAssistTiers = []string{"low", "medium", "high", "tiered"}
 
@@ -266,7 +254,7 @@ func codeAssistFirstUserText(req StreamRequest) string {
 // A map cannot express a deliberate field order at all, because encoding/json
 // sorts map keys alphabetically. The envelope itself stays a map: its keys are
 // routing metadata that callers assert on by name, and it is marshalled whole.
-func buildCodeAssistBody(req StreamRequest, tier string) (map[string]any, error) {
+func buildCodeAssistBody(req StreamRequest, model, tier string) (map[string]any, error) {
 	inner := buildGeminiRequest(req, "")
 	budget, ok := geminiCodeAssistBudgets[tier]
 	if !ok {
@@ -284,7 +272,7 @@ func buildCodeAssistBody(req StreamRequest, tier string) (map[string]any, error)
 		},
 	}
 	return map[string]any{
-		"model":   geminiCodeAssistUpstream + "-" + tier,
+		"model":   codeAssistModelID(model, tier),
 		"project": CodeAssistProject,
 		"request": codeAssistRequest{
 			SystemInstruction: inner.SystemInstruction,
@@ -297,6 +285,17 @@ func buildCodeAssistBody(req StreamRequest, tier string) (map[string]any, error)
 		"requestId": newUUIDv4(),
 		"userAgent": "antigravity",
 	}, nil
+}
+
+func codeAssistModelID(model, tier string) string {
+	id := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(model)), "-"))
+	for _, suffix := range geminiCodeAssistTiers {
+		id = strings.TrimSuffix(id, "-"+suffix)
+	}
+	if id == "" {
+		return ""
+	}
+	return id + "-" + tier
 }
 
 // streamCodeAssist is the Gemini Code Assist transport: the v1internal
@@ -312,7 +311,7 @@ func (c *StreamingClient) streamCodeAssist(ctx context.Context, req StreamReques
 		bases[0] = CodeAssistBaseURL
 	}
 	tier := CodeAssistTier(req.Reason)
-	body, err := buildCodeAssistBody(req, tier)
+	body, err := buildCodeAssistBody(req, c.cfg.Model, tier)
 	if err != nil {
 		return err
 	}

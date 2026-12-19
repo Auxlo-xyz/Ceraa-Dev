@@ -1,11 +1,13 @@
 package telegram
 
 import (
+	"ceraa/harness/llm"
 	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/telegram/menus"
@@ -89,6 +91,7 @@ func TestBuddyLoginSuccessActivates(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	seen := captureBuddyNotify(t)
+	seedConfiguredModel(t, "workbuddy", "configured-workbuddy-model")
 	if err := providers.setActive("opencode"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +127,9 @@ func TestBuddyLoginFailureNotifies(t *testing.T) {
 // routed back through its own provider. The list is paged at eight rows, so
 // the ids are collected across every page rather than read off page 0.
 func TestBuddyModelMenusAreScopedPerRegion(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.WorkBuddySubscription, []string{"live-workbuddy-model", "live-workbuddy-model-2"}, time.Now())
 	seen := map[string]bool{}
 	for page := 0; page < 8; page++ {
 		newOnes := 0
@@ -141,7 +147,7 @@ func TestBuddyModelMenusAreScopedPerRegion(t *testing.T) {
 			break
 		}
 	}
-	if !seen["provider:workbuddy:model:default-model"] || !seen["provider:workbuddy:model:glm-5.3-flash"] {
+	if !seen["provider:workbuddy:model:live-workbuddy-model"] || !seen["provider:workbuddy:model:live-workbuddy-model-2"] {
 		t.Errorf("the workbuddy list misses intl ids: %v", seen)
 	}
 	// The pager caps a page at eight model rows.

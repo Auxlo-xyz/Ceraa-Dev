@@ -59,9 +59,8 @@ func TestApplyCredentialRoutesFreeTierToThePublicBase(t *testing.T) {
 		t.Errorf("BaseURL = %q, want %q; the keyed root would refuse this bearer",
 			model.BaseURL, llm.OpenCodePublicBaseURL)
 	}
-	if model.Model != llm.DefaultOpenCodePublicModel {
-		t.Errorf("Model = %q, want %q: a free session needs a model the whitelist serves",
-			model.Model, llm.DefaultOpenCodePublicModel)
+	if model.Model != "" {
+		t.Errorf("Model = %q, want empty without configured/manual choice", model.Model)
 	}
 	if model.MaxRetries < OpenCodeFreeRetries {
 		t.Errorf("MaxRetries = %d, want at least %d: one first-200 admission never opens without it",
@@ -82,24 +81,11 @@ func TestApplyCredentialKeepsAFreeWhitelistModel(t *testing.T) {
 
 	grant, _ := CredentialFor(context.Background(), "")
 	model := ApplyCredential(llm.ProviderConfig{
-		BaseURL: llm.OpenCodePublicBaseURL, Model: llm.OpenCodePublicFreeModels[1],
+		BaseURL: llm.OpenCodePublicBaseURL, Model: "configured-model",
 	}, grant, "ses-ceraa-free-2")
 
-	if model.Model != llm.OpenCodePublicFreeModels[1] {
+	if model.Model != "configured-model" {
 		t.Errorf("Model = %q, want the stored whitelist id", model.Model)
-	}
-}
-
-// The default model must be one the whitelist actually serves, and the default
-// must be the one measured answering live: free and served are different
-// claims, and the constant carrying the measured one is what "default" means.
-func TestDefaultPublicModelServes(t *testing.T) {
-	if !llm.IsOpenCodePublicFreeModel(llm.DefaultOpenCodePublicModel) {
-		t.Fatalf("DefaultOpenCodePublicModel %q is outside OpenCodePublicFreeModels", llm.DefaultOpenCodePublicModel)
-	}
-	if llm.DefaultOpenCodePublicModel != "glm-5.3-flash-free" {
-		t.Fatalf("DefaultOpenCodePublicModel = %q; only glm-5.3-flash-free was measured answering live",
-			llm.DefaultOpenCodePublicModel)
 	}
 }
 

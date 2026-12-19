@@ -121,11 +121,11 @@ func TestRemovingTheActiveProfileMovesTheSelection(t *testing.T) {
 	if err != nil || !removed {
 		t.Fatalf("removeProfile = %v, %v", removed, err)
 	}
-	if got := providers.active(); got != "default" {
-		t.Errorf("active after removal = %q, want default", got)
+	if got := providers.active(); got != "" {
+		t.Errorf("active after removal = %q, want none", got)
 	}
 	if _, err := providers.removeProfile("default"); err == nil {
-		t.Error("the default provider was removable, which would leave no provider at all")
+		t.Error("a default provider existed to remove")
 	}
 }
 

@@ -42,6 +42,7 @@ func truncateRunesSuffix(text string, limit int, suffix string) string {
 
 type providerDraft struct {
 	URL   string
+	Key   string
 	Model string
 	ID    string
 	Stage string
@@ -776,6 +777,25 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 				return true
 			}
 			draft.Model = text
+			if draft.Key != "" {
+				// OpenCode key-first onboarding: model now chosen manually, save.
+				pendingProvider.Delete(chatID)
+				if err := opencodeauth.Save(opencodeauth.Credential{APIKey: draft.Key}); err != nil {
+					send(token, chatID, "OpenCode credential save failed: "+err.Error())
+					return true
+				}
+				profile := config.ProviderProfile{URL: draft.URL, Model: draft.Model, Subscription: llm.OpenCodeSubscription}
+				if err := defaultState.setProviderProfile(draft.ID, profile); err != nil {
+					send(token, chatID, "Provider profile save failed: "+err.Error())
+					return true
+				}
+				if err := defaultState.setProvider(draft.ID); err != nil {
+					send(token, chatID, "Provider activation failed: "+err.Error())
+					return true
+				}
+				send(token, chatID, "✅ "+draft.ID+" is configured and active with model "+draft.Model+".")
+				return true
+			}
 			if draft.ID == llm.HermesSubscription {
 				pendingProvider.Delete(chatID)
 				profile := config.ProviderProfile{Model: draft.Model, Subscription: llm.HermesSubscription}
@@ -800,14 +820,19 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 				send(token, chatID, "API key cannot be empty.")
 				return true
 			}
-			pendingProvider.Delete(chatID)
-			// A provider onboarded straight to the key stage never collected a
-			// model, so it has none to verify or to save. Zen serves a fixed
-			// catalog and the default is the one the picker shows first, which
-			// is the same choice the user would have made from the list.
 			if draft.Model == "" {
-				draft.Model = llm.DefaultOpenCodeModel
+				if profile, ok := currentProfile(draft.ID); ok {
+					draft.Model = profile.Model
+				}
 			}
+			if draft.Model == "" {
+				draft.Key = text
+				draft.Stage = "model"
+				pendingProvider.Store(chatID, draft)
+				send(token, chatID, "Send the model ID for "+draft.ID+".")
+				return true
+			}
+			pendingProvider.Delete(chatID)
 			// Prove the base URL, model, and key work together before storing
 			// them, so a bad combination is reported here rather than on the
 			// user's first real task.

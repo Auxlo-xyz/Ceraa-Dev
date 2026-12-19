@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func TestLiveEveryServedModelIDIsHonoured(t *testing.T) {
 	client := &http.Client{Timeout: 60 * time.Second}
 	endpoint := InferenceBaseURL(RegionGlobal) + "/v1/messages"
 
-	for _, model := range llm.MiniMaxModels {
+	for _, model := range strings.Split(os.Getenv("CERAA_TEST_MINIMAX_MODELS"), ",") {
 		payload, _ := json.Marshal(map[string]any{
 			"model":      model,
 			"max_tokens": 8,

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/config"
@@ -48,33 +49,19 @@ func newTelegramCapture(t *testing.T) *telegramCapture {
 // on the key prompt. The keyless grant is what the CLI itself serves on with
 // no account, and the profile it writes has to be the one the request resolves
 // through: public route, whitelist model.
-func TestOpenCodeEntryActivatesTheFreeTierWithoutAKey(t *testing.T) {
+func TestOpenCodeEntryWithoutModelDoesNotInventOne(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
-
 	newTelegramCapture(t)
 	openCodeEntryPoint("test-token", 42)
-
-	profile, ok := currentProfile(llm.OpenCodeSubscription)
-	if !ok {
-		t.Fatal("no OpenCode profile was written by the free entry")
-	}
-	if profile.URL != llm.OpenCodePublicBaseURL {
-		t.Errorf("URL = %q, want %q; a keyed-root profile is a guaranteed refusal without a key",
-			profile.URL, llm.OpenCodePublicBaseURL)
-	}
-	if profile.Model != llm.DefaultOpenCodePublicModel {
-		t.Errorf("Model = %q, want the default selected from the whitelist", profile.Model)
-	}
-	if profile.Subscription != llm.OpenCodeSubscription {
-		t.Errorf("Subscription = %q, want %q; the resolver would lose the header contract",
-			profile.Subscription, llm.OpenCodeSubscription)
+	if _, ok := currentProfile(llm.OpenCodeSubscription); ok {
+		t.Fatal("OpenCode entry invented a profile/model without a configured choice")
 	}
 }
 
 // The activator keeps a stored model that the free whitelist serves: activation
 // is not a model picker, and a user's existing choice is not a bug.
-func TestOpenCodeFreeActivationKeepsAWhitelistModel(t *testing.T) {
+func TestOpenCodeFreeActivationKeepsConfiguredModel(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 
@@ -94,30 +81,18 @@ func TestOpenCodeFreeActivationKeepsAWhitelistModel(t *testing.T) {
 	}
 }
 
-// A model outside the free whitelist is replaced by the free default rather
-// than sent: the keyed free list carries ids the public route does not, and the
-// resolution path would answer 401 on the first real usage. big-pickle is on
-// the keyed list and not on the measured public whitelist.
-func TestOpenCodeFreeActivationReplacesAnOutsideModel(t *testing.T) {
+// A configured/manual model is preserved; no baked whitelist replaces it.
+func TestOpenCodeFreeActivationKeepsManualModel(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
-
-	if err := defaultState.setProviderProfile(llm.OpenCodeSubscription, config.ProviderProfile{
-		URL: llm.OpenCodeBaseURL, Model: "big-pickle",
-		Subscription: llm.OpenCodeSubscription,
-	}); err != nil {
+	if err := defaultState.setProviderProfile(llm.OpenCodeSubscription, config.ProviderProfile{URL: llm.OpenCodeBaseURL, Model: "manual-model", Subscription: llm.OpenCodeSubscription}); err != nil {
 		t.Fatal(err)
 	}
-
 	newTelegramCapture(t)
 	activateOpenCodePublicProvider("test-token", 42, "")
-
 	profile, _ := currentProfile(llm.OpenCodeSubscription)
-	if profile.Model != llm.DefaultOpenCodePublicModel {
-		t.Errorf("Model = %q, want the free default; big-pickle is not measured on the public route", profile.Model)
-	}
-	if profile.URL != llm.OpenCodePublicBaseURL {
-		t.Errorf("URL = %q, want the free tier's own route after re-activation", profile.URL)
+	if profile.Model != "manual-model" || profile.URL != llm.OpenCodePublicBaseURL {
+		t.Errorf("profile = %+v, want manual model on public route", profile)
 	}
 }
 
@@ -132,14 +107,16 @@ func TestOpenCodeModelPickKeepsTheCatalogWithAKey(t *testing.T) {
 	}
 
 	newTelegramCapture(t)
-	selectSubscriptionModel("test-token", 42, "opencode", llm.DefaultOpenCodeModel)
+	llm.SetRefreshedModels(llm.OpenCodeSubscription, []string{"configured-opencode-model"}, time.Now())
+	t.Cleanup(llm.ClearRefreshedModels)
+	selectSubscriptionModel("test-token", 42, "opencode", "configured-opencode-model")
 
 	profile, ok := currentProfile(llm.OpenCodeSubscription)
 	if !ok {
 		t.Fatal("the keyed pick wrote no profile")
 	}
-	if profile.Model != llm.DefaultOpenCodeModel {
-		t.Errorf("Model = %q, want %q accepted under the keyed grant", profile.Model, llm.DefaultOpenCodeModel)
+	if profile.Model != "configured-opencode-model" {
+		t.Errorf("Model = %q, want %q accepted under the keyed grant", profile.Model, "configured-opencode-model")
 	}
 }
 

@@ -19,11 +19,11 @@ func TestZenRefusalsSayWhatToDo(t *testing.T) {
 	}{
 		"free tier": {
 			body:   `{"type":"error","error":{"type":"FreeTierError","message":"OpenCode's free tier can only be used from within OpenCode"}}`,
-			wanted: []string{"inside the OpenCode app", "space-bunny-free"},
+			wanted: []string{"inside the OpenCode app", "live list"},
 		},
 		"no funds": {
 			body:   `{"error":{"message":"Upstream request failed: Insufficient account funds"}}`,
-			wanted: []string{"no balance", "costs nothing"},
+			wanted: []string{"no balance", "free model from the live list"},
 		},
 		"go subscription": {
 			body:   `{"error":{"message":"Upstream request failed: An active OpenCode Go subscription is required to use Go models."}}`,
@@ -72,11 +72,11 @@ func TestZenProtocolAndRouteRefusalsSayWhatToDo(t *testing.T) {
 	}{
 		"protocol unsupported": {
 			body:   `{"type":"error","error":{"type":"ModelProtocolUnsupported","message":"Model does not support this protocol."}}`,
-			wanted: []string{"chat/completions", "space-bunny-free"},
+			wanted: []string{"chat/completions", "live list"},
 		},
 		"no route": {
 			body:   `{"status":404,"message":"Cannot find any route matching [POST] https://opencode.ai/zen/v1/chat/completions"}`,
-			wanted: []string{"chat/completions", "space-bunny-free"},
+			wanted: []string{"chat/completions", "live list"},
 		},
 	}
 	for name, tc := range cases {

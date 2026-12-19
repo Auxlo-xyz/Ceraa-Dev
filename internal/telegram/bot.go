@@ -2947,9 +2947,10 @@ func selectCodexProvider(token string, chatID int64) {
 // is one this account can actually serve, because the endpoint rejects anything
 // else outright.
 func activateCodexProvider(token string, chatID int64) {
-	model := llm.DefaultCodexModel
-	if configured := codexModelForAccount(); configured != "" {
-		model = configured
+	model := codexModelForAccount()
+	if model == "" {
+		codexNotify(token, chatID, "Codex sign-in succeeded. Choose a model in the Mini App or Model menu to finish activation.", codexStatusKeyboard(true, false))
+		return
 	}
 	profile := config.ProviderProfile{
 		URL:             llm.CodexBaseURL,
@@ -2991,13 +2992,7 @@ const codexContextLimit = 200000
 
 // codexModelForAccount returns a configured Codex model when one is already
 // known to work, so a re-login keeps the user's choice.
-func codexModelForAccount() string {
-	_, model := defaultState.values()
-	if llm.IsCodexModel(model) {
-		return model
-	}
-	return ""
-}
+func codexModelForAccount() string { return configuredSubscriptionModel(llm.CodexSubscription) }
 
 // hermesModelForAccount picks the model to activate.
 //
@@ -3016,16 +3011,12 @@ func codexModelForAccount() string {
 func hermesModelForAccount(flowID string) string {
 	if flowID != "" {
 		if value, ok := hermesLoginModels.Load(flowID); ok {
-			if model, _ := value.(string); model != "" {
-				return model
+			if model, _ := value.(string); strings.TrimSpace(model) != "" {
+				return strings.TrimSpace(model)
 			}
 		}
 	}
-	current, _ := defaultState.values()
-	if llm.IsHermesModel(current) {
-		return current
-	}
-	return llm.DefaultHermesModel
+	return configuredSubscriptionModel(llm.HermesSubscription)
 }
 
 // selectHermesProvider is the Hermes entry point, mirroring selectCodexProvider.
@@ -3169,13 +3160,7 @@ func activateXaiProvider(token string, chatID int64, flowID string) {
 // out as the model id, into the model-identity block, and into the pricing
 // lookup, which reported model_not_found and priced nothing. One value
 // means the mistake cannot be made again.
-func xaiModelForAccount(flowID string) string {
-	current, _ := defaultState.values()
-	if llm.IsXaiModel(current) {
-		return current
-	}
-	return llm.DefaultXaiModel
-}
+func xaiModelForAccount(flowID string) string { return configuredSubscriptionModel("xai") }
 
 // selectMinimaxProvider is the MiniMax entry point, mirroring the other
 // subscription providers.
@@ -3584,13 +3569,7 @@ func startDeepSeekLogin(token string, chatID int64) {
 // rejects. Same rule as every other activation path: the model follows the
 // provider from one source of truth, never pinned by whichever provider was
 // active before.
-func deepseekModelForAccount() string {
-	current, _ := defaultState.values()
-	if llm.IsDeepSeekModel(current) {
-		return current
-	}
-	return llm.DefaultDeepSeekModel
-}
+func deepseekModelForAccount() string { return configuredSubscriptionModel(llm.DeepSeekSubscription) }
 
 func activateDeepSeekProvider(token string, chatID int64) {
 	deepseekActivation.activate(token, chatID)
@@ -3632,13 +3611,7 @@ func startGeminiLogin(token string, chatID int64) {
 // Reuses the active model only when it is one the subscription serves, so a
 // model left over from another provider cannot produce a profile the endpoint
 // rejects.
-func geminiModelForAccount() string {
-	current, _ := defaultState.values()
-	if llm.IsSubscriptionModel(llm.GeminiSubscription, current) {
-		return current
-	}
-	return llm.DefaultGeminiCodeAssistModel
-}
+func geminiModelForAccount() string { return configuredSubscriptionModel(llm.GeminiSubscription) }
 
 // activateGeminiProvider saves the Gemini profile and makes it active.
 func activateGeminiProvider(token string, chatID int64) {
@@ -3976,13 +3949,7 @@ func startBuddyLogin(token string, chatID int64, product buddyauth.Product) {
 // Reuses the active model only when it is one the product serves, so a model
 // left over from another provider cannot produce a profile the endpoint
 // rejects.
-func buddyModelForAccount() string {
-	current, _ := defaultState.values()
-	if llm.IsSubscriptionModel(llm.WorkBuddySubscription, current) {
-		return current
-	}
-	return llm.DefaultWorkBuddyModel
-}
+func buddyModelForAccount() string { return configuredSubscriptionModel(llm.WorkBuddySubscription) }
 
 // activateBuddyProvider saves the product profile and makes it active.
 func activateBuddyProvider(token string, chatID int64, product buddyauth.Product) {
@@ -4102,13 +4069,7 @@ func startClaudeLogin(token string, chatID int64) {
 // endpoint rejects. Same rule as every other activation path: the model
 // follows the provider from one source of truth, never pinned by whichever
 // provider was active before.
-func claudeModelForAccount() string {
-	current, _ := defaultState.values()
-	if llm.IsClaudeModel(current) {
-		return current
-	}
-	return llm.DefaultClaudeModel
-}
+func claudeModelForAccount() string { return configuredSubscriptionModel(llm.ClaudeSubscription) }
 
 func activateClaudeProvider(token string, chatID int64) {
 	claudeActivation.activate(token, chatID)
@@ -4163,12 +4124,17 @@ func handleClaudeCodeStage(token string, chatID int64, text string) bool {
 // out as the model id, into the model-identity block, and into the pricing
 // lookup, which reported model_not_found and priced nothing. One value
 // means the mistake cannot be made again.
-func minimaxModelForAccount(flowID string) string {
+func minimaxModelForAccount(flowID string) string { return configuredSubscriptionModel("minimax") }
+
+func configuredSubscriptionModel(providerID string) string {
+	if profile, ok := currentProfile(providerID); ok && strings.TrimSpace(profile.Model) != "" {
+		return strings.TrimSpace(profile.Model)
+	}
 	current, _ := defaultState.values()
-	if llm.IsMiniMaxModel(current) {
+	if llm.IsSubscriptionModel(subscriptionMarkerFor(providerID), current) {
 		return current
 	}
-	return llm.DefaultMiniMaxModel
+	return ""
 }
 
 // guardModel refuses to activate a provider with no model.
@@ -4182,19 +4148,18 @@ func minimaxModelForAccount(flowID string) string {
 // Nothing checked that the provider actually served the value, so a login flow
 // id written by an activation bug survived and went out as the model id.
 func guardModel(providerID, model string) (string, error) {
+	if subscriptionMarkerFor(providerID) == "" {
+		return "", fmt.Errorf("unknown subscription provider %q", providerID)
+	}
 	model = strings.TrimSpace(model)
 	if model == "" {
-		return "", fmt.Errorf("cannot activate %s with no model", providerID)
+		return "", fmt.Errorf("choose a model for %s first (live list or manual entry)", providerID)
 	}
-	if !llm.IsSubscriptionModel(providerID, model) {
-		// A wrong model is recoverable, an absent one is not, so only this case
-		// falls back. Logging keeps the substitution visible in the log rather
-		// than silent.
-		logger.Warn(providerID + " activation: " + model + " is not served by this provider")
-		model = llm.DefaultModelFor(providerID)
-		if model == "" {
-			return "", fmt.Errorf("cannot activate %s: it serves no known model", providerID)
-		}
+	if profile, ok := currentProfile(providerID); ok && strings.EqualFold(strings.TrimSpace(profile.Model), model) {
+		return model, nil
+	}
+	if live := llm.SubscriptionModels(subscriptionMarkerFor(providerID)); len(live) > 0 && !llm.IsSubscriptionModel(subscriptionMarkerFor(providerID), model) {
+		return "", fmt.Errorf("model %q is not in the live %s model list; choose a listed model or enter one manually in the Mini App", model, providerID)
 	}
 	return model, nil
 }
@@ -4272,9 +4237,6 @@ func activateOpenCodeProvider(token string, chatID int64, model string) {
 			model = profile.Model
 		}
 	}
-	if !llm.IsOpenCodeModel(model) {
-		model = llm.DefaultOpenCodeModel
-	}
 	model, err := guardModel(llm.OpenCodeSubscription, model)
 	if err != nil {
 		logger.Warn("OpenCode activate: " + err.Error())
@@ -4298,31 +4260,17 @@ func activateOpenCodeProvider(token string, chatID int64, model string) {
 }
 
 // activateOpenCodePublicProvider saves a keyless Zen profile on the public
-// route and makes it active.
-//
-// It does not reuse activateOpenCodeProvider with a different URL, and the
-// reason is the model catalog: the keyed list and the free whitelist are
-// different sets, and running the saved model through guardModel would push an
-// id the public route refuses with a warning that named the wrong rule
-// (guardModel validates against the keyed list). A free profile carries a free
-// model or nothing; a keyless grant never has the full catalog to fall back on.
-// The same logic makes the URL explicit here: a profile left pointing at the
-// keyed root would be rewritten by ApplyCredential at resolve time, but the
-// stored profile should already say what the session will actually use.
-//
-// A stored model that is not on the public whitelist is replaced by
-// DefaultOpenCodePublicModel rather than sent. The one realistic case is a
-// keyed free-list id the public tier does not serve; glm-5.3-flash-free and
-// space-bunny-free are on both, and the honest default is the model measured
-// live, same as DefaultOpenCodeModel upstream.
+// route and makes it active. The model must already be configured or chosen
+// manually/live; no baked free-tier default is substituted.
 func activateOpenCodePublicProvider(token string, chatID int64, model string) {
 	if model == "" {
-		if profile, ok := currentProfile(llm.OpenCodeSubscription); ok && llm.IsOpenCodePublicFreeModel(profile.Model) {
+		if profile, ok := currentProfile(llm.OpenCodeSubscription); ok {
 			model = profile.Model
 		}
 	}
-	if !llm.IsOpenCodePublicFreeModel(model) {
-		model = llm.DefaultOpenCodePublicModel
+	if strings.TrimSpace(model) == "" {
+		send(token, chatID, "Choose a model for OpenCode Zen first in the Mini App or Model menu.")
+		return
 	}
 	profile := config.ProviderProfile{
 		URL:          llm.OpenCodePublicBaseURL,
@@ -4412,13 +4360,7 @@ func activateClineProvider(token string, chatID int64, flowID string) {
 // out as the model id, into the model-identity block, and into the pricing
 // lookup, which reported model_not_found and priced nothing. One value
 // means the mistake cannot be made again.
-func clineModelForAccount(flowID string) string {
-	current, _ := defaultState.values()
-	if llm.IsClineModel(current) {
-		return current
-	}
-	return llm.DefaultClineModel
-}
+func clineModelForAccount(flowID string) string { return configuredSubscriptionModel("cline") }
 
 // selectSubscriptionModel writes a chosen model into a subscription profile.
 //
@@ -4440,16 +4382,7 @@ func selectSubscriptionModel(token string, chatID int64, providerID, model strin
 	// Only a model this provider is known to serve, so a crafted callback cannot
 	// write a profile the endpoint will reject.
 	if !llm.IsSubscriptionModel(marker, model) {
-		send(token, chatID, "That is not a "+providerID+" model.")
-		return
-	}
-	// The keyless grant serves the public whitelist, and a keyed-only id on that
-	// route is a 401 with everything else in place, which the user cannot debug
-	// from the error text. OpenCode Zen is the only subscription whose reachable
-	// set shrinks without a credential, so it is the only one that needs the
-	// second check: every other provider's SignedIn covers the whole list.
-	if marker == llm.OpenCodeSubscription && !openCodeKeyed() && !llm.IsOpenCodePublicFreeModel(model) {
-		send(token, chatID, "That is not a model the free tier serves. Add a key from Provider → OpenCode Zen for the full catalog.")
+		send(token, chatID, "That model is not in the live "+providerID+" list. Enter it manually in the Mini App if it is correct.")
 		return
 	}
 	profile := config.ProviderProfile{Model: model, Subscription: marker}
@@ -4501,6 +4434,8 @@ func subscriptionMarkerFor(providerID string) string {
 		return llm.OpenCodeSubscription
 	case "deepseek":
 		return llm.DeepSeekSubscription
+	case "claude":
+		return llm.ClaudeSubscription
 	case "gemini":
 		return llm.GeminiSubscription
 	case "workbuddy":

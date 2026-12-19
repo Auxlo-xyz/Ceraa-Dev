@@ -57,3 +57,25 @@ func TestHubFallbackStillRenders(t *testing.T) {
 		t.Fatal("hub menu list is empty")
 	}
 }
+
+// Hermes is a device login like xAI/Codex: the sheet state must carry the
+// verification URL and user code, or the UI has no sign-in page link to show.
+func TestHermesSubscriptionFlowStateCarriesSignInLink(t *testing.T) {
+	isolateState(t)
+	t.Setenv("HERMES_HOME", t.TempDir())
+	manager := stubHermesManager(t)
+	flow := waitForHermesSuccess(t, manager)
+	previousOwner := defaultState.AllowedUserID
+	defaultState.AllowedUserID = 4242
+	t.Cleanup(func() { defaultState.AllowedUserID = previousOwner })
+	trackHermesFlow(flow.ID, 4242, true, "")
+	defer clearHermesFlow(flow.ID)
+
+	state := subscriptionFlowState("hermes")
+	if state.VerificationURL != "https://portal.example/device" {
+		t.Fatalf("verification_url = %q, want Hermes sign-in page", state.VerificationURL)
+	}
+	if state.UserCode != "UC-1234" {
+		t.Fatalf("user_code = %q, want UC-1234", state.UserCode)
+	}
+}

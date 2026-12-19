@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/deepseekauth"
@@ -108,8 +109,11 @@ func TestDeepSeekReloginStartsALogin(t *testing.T) {
 // list showing another provider's ids would write a profile the endpoint
 // rejects on first use.
 func TestDeepSeekModelMenuIsScopedToDeepSeek(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.DeepSeekSubscription, []string{"live-deepseek-model", "live-deepseek-model-2"}, time.Now())
 	deepseek := strings.Join(flattenButtons(menus.SubscriptionModelMenu("deepseek")), "\n")
-	if !strings.Contains(deepseek, "deepseek-v4-pro") || !strings.Contains(deepseek, "deepseek-flash") {
+	if !strings.Contains(deepseek, "live-deepseek-model") || !strings.Contains(deepseek, "live-deepseek-model-2") {
 		t.Errorf("the DeepSeek model list does not offer the account catalog:\n%s", deepseek)
 	}
 	for _, foreign := range []string{"MiniMax", "grok", "gpt-6", "claude"} {
@@ -177,6 +181,7 @@ func TestDeepSeekCodeStageExchangesAndActivates(t *testing.T) {
 	restore := stubBothState(t)
 	defer restore()
 	seen := captureDeepSeekNotify(t)
+	seedConfiguredModel(t, "deepseek", "configured-deepseek-model")
 	stubDeepSeekExchange(t, nil)
 	trackDeepSeekFlow(int64(79), deepseekFlowOwner{flowOwner: flowOwner{chatID: int64(79), activate: true, activeAtStart: ""}, flow: testDeepSeekFlow()})
 	defer clearDeepSeekFlow(int64(79))
@@ -278,6 +283,8 @@ func TestDeepSeekActivationInheritsAServedModel(t *testing.T) {
 			os.Unsetenv("CERAA_MODEL")
 		}
 	}()
+	llm.SetRefreshedModels(llm.DeepSeekSubscription, []string{"deepseek-flash"}, time.Now())
+	t.Cleanup(llm.ClearRefreshedModels)
 	if err := providers.setModel("deepseek-flash"); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +294,7 @@ func TestDeepSeekActivationInheritsAServedModel(t *testing.T) {
 	if err := providers.setModel("gpt-6-luna"); err != nil {
 		t.Fatal(err)
 	}
-	if got := deepseekModelForAccount(); got != llm.DefaultDeepSeekModel {
-		t.Errorf("deepseekModelForAccount = %q, want the default for an unserved model", got)
+	if got := deepseekModelForAccount(); got != "" {
+		t.Errorf("deepseekModelForAccount = %q, want empty for an unserved model", got)
 	}
 }

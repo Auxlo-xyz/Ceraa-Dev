@@ -1063,17 +1063,8 @@ func telegramProviderUsesGeminiThoughtSignatures(_ string, provider config.LLMPr
 }
 
 func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvider {
-	result := cfg.LLM
-	// "default" and "config" both name the base block itself (the latter is
-	// what EffectiveProviderID reports when the base block serves without a
-	// named active provider). Both keep the legacy merge so existing
-	// base-block installs keep working. Every other id resolves standalone:
-	// no field inherits the base block, and an empty URL stays empty and
-	// fails closed as unconfigured instead of silently running on another
-	// provider's endpoint and key.
-	if providerID != "default" && providerID != "config" {
-		result = config.LLMProvider{}
-	}
+	cfg.MigrateLegacyProvider()
+	result := config.LLMProvider{}
 	profile, ok := cfg.ProviderProfile(providerID)
 	if custom, exists := defaultState.providerProfiles()[providerID]; exists {
 		profile = custom
@@ -1091,7 +1082,7 @@ func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvi
 		// OpenCode credentials have their own encrypted namespace. Do not inherit
 		// the generic base-provider key, which CredentialFor would prefer.
 		result.APIKey = ""
-	} else if providerID != "default" {
+	} else {
 		// A key held in the secret store for this provider wins over the
 		// inherited base key. Without this a provider onboarded with a
 		// store-held key sends the base provider's key on every run while
@@ -1126,7 +1117,7 @@ func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvi
 	if profile.HermesProvider != "" {
 		result.HermesProvider = profile.HermesProvider
 	}
-	if result.APIKey == "" && providerID != "default" {
+	if result.APIKey == "" && providerID != "" {
 		if key, err := secret.Get("provider_api_key_" + providerID); err == nil {
 			result.APIKey = key
 		}

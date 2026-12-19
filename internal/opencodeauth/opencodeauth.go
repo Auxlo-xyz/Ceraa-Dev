@@ -463,9 +463,6 @@ func ApplyCredential(model llm.ProviderConfig, credential Credential, sessionID 
 		// names /zen/v1 (mostly from a keyed profile whose key was removed)
 		// would send a guaranteed refusal rather than question it.
 		model.BaseURL = llm.OpenCodePublicBaseURL
-		if strings.TrimSpace(model.Model) == "" {
-			model.Model = llm.DefaultOpenCodePublicModel
-		}
 		// The tier answers a session that has never succeeded with 503 until
 		// one does, then answers everything after. Six attempts at the
 		// gateway schedule covers that admission: four is a coin, six is what

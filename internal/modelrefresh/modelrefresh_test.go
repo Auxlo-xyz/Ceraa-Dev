@@ -49,7 +49,7 @@ func TestPassStoresCleanLiveList(t *testing.T) {
 	}
 }
 
-func TestPassKeepsBakedListOnFailure(t *testing.T) {
+func TestPassLeavesNoListOnFailure(t *testing.T) {
 	defer llm.ClearRefreshedModels()
 	server := openAIStubServer(t, http.StatusInternalServerError, `{"error":"boom"}`)
 	fetcher := Fetcher{
@@ -63,15 +63,8 @@ func TestPassKeepsBakedListOnFailure(t *testing.T) {
 	if results[0].Err == nil {
 		t.Fatalf("a failed fetch should record an error, got %+v", results)
 	}
-	got := llm.SubscriptionModels(llm.XAISubscription)
-	want := llm.BakedSubscriptionModels(llm.XAISubscription)
-	if len(got) != len(want) {
-		t.Fatalf("baked list should survive a failed fetch, got %d ids want %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("baked list changed at %d: got %q want %q", i, got[i], want[i])
-		}
+	if got := llm.SubscriptionModels(llm.XAISubscription); len(got) != 0 {
+		t.Fatalf("failed fetch invented models %v", got)
 	}
 }
 
@@ -117,17 +110,15 @@ func TestPassRefusesEmptyList(t *testing.T) {
 	}
 }
 
-func TestClearRestoresBaked(t *testing.T) {
+func TestClearLeavesNoList(t *testing.T) {
 	llm.SetRefreshedModels(llm.XAISubscription, []string{"live-a"}, time.Now())
 	defer llm.ClearRefreshedModels()
 	if got := llm.SubscriptionModels(llm.XAISubscription); len(got) != 1 || got[0] != "live-a" {
 		t.Fatalf("live list should win, got %q", got)
 	}
 	llm.ClearRefreshedModels()
-	want := llm.BakedSubscriptionModels(llm.XAISubscription)
-	got := llm.SubscriptionModels(llm.XAISubscription)
-	if len(got) != len(want) {
-		t.Fatalf("clear should restore the baked list, got %d ids want %d", len(got), len(want))
+	if got := llm.SubscriptionModels(llm.XAISubscription); len(got) != 0 {
+		t.Fatalf("clear invented models %v", got)
 	}
 }
 

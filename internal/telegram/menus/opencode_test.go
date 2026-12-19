@@ -2,6 +2,9 @@ package menus
 
 import (
 	"encoding/json"
+	"time"
+
+	"ceraa/harness/llm"
 	"strings"
 	"testing"
 )
@@ -11,6 +14,9 @@ import (
 // user who does not know an id goes to find one. Both spellings of the entry
 // reach it: the menu name and the callback data the menu emits.
 func TestOpenCodeModelCatalogIsReachableFromItsMenu(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.OpenCodeSubscription, []string{"live-model"}, time.Now())
 	for _, name := range []string{"opencode", "provider:opencode"} {
 		keyboard := InlineForChat(name+":models", 0, 1, "")
 		raw, err := json.Marshal(keyboard)

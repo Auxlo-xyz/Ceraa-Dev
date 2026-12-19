@@ -2,10 +2,12 @@ package telegram
 
 import (
 	"encoding/json"
+	"time"
+
+	"ceraa/harness/llm"
 	"strings"
 	"testing"
 
-	"ceraa/harness/llm"
 	"ceraa/internal/telegram/menus"
 )
 
@@ -36,6 +38,10 @@ func TestProviderScreenButtonsAreAllRouted(t *testing.T) {
 // model list of a provider you are not currently on is the normal way to decide
 // before switching, so the two come apart constantly.
 func TestSubscriptionModelMenuIsScopedToItsProvider(t *testing.T) {
+	llm.ClearRefreshedModels()
+	t.Cleanup(llm.ClearRefreshedModels)
+	llm.SetRefreshedModels(llm.XAISubscription, []string{"live-xai-model"}, time.Now())
+	llm.SetRefreshedModels(llm.MiniMaxSubscription, []string{"live-minimax-model"}, time.Now())
 	xai := strings.Join(flattenButtons(menus.SubscriptionModelMenu("xai")), "\n")
 	minimax := strings.Join(flattenButtons(menus.SubscriptionModelMenu("minimax")), "\n")
 
@@ -73,7 +79,7 @@ func TestRouteProviderCallbackShapes(t *testing.T) {
 		// Codex has a model list but its own activate and login callbacks, so
 		// "provider:codex" and "provider:codex:relogin" are deliberately not routes.
 		{"provider:codex:models", "codex", providerRouteModels, "all:0"},
-		{"provider:codex:model:" + llm.DefaultModelFor(llm.CodexSubscription), "codex", providerRoutePickModel, llm.DefaultModelFor(llm.CodexSubscription)},
+		{"provider:codex:model:" + "live-model", "codex", providerRoutePickModel, "live-model"},
 		{"provider:codex", "", providerRouteNone, ""},
 		{"provider:codex:relogin", "", providerRouteNone, ""},
 		{"menu:xai", "", providerRouteNone, ""},

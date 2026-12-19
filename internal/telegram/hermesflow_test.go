@@ -195,8 +195,8 @@ func TestHermesActivationModelIsNeverCarriedOverFromAnotherProvider(t *testing.T
 		t.Skip("the active model is already a Hermes model, so there is nothing to guard")
 	}
 	model := hermesModelForAccount("")
-	if !llm.IsHermesModel(model) {
-		t.Errorf("activation chose %q, which the Nous Portal does not serve; it was carried over from %q", model, current)
+	if model != "" {
+		t.Errorf("activation invented model %q without configured/live choice; current %q", model, current)
 	}
 }
 

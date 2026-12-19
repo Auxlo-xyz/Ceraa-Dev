@@ -199,33 +199,33 @@ func TestOnboardingMenuUsesInlineProviderChoices(t *testing.T) {
 			found[button["callback_data"]] = true
 		}
 	}
-	for _, callback := range []string{"onboarding:provider:openrouter", "onboarding:provider:poolside", "onboarding:provider:custom", "onboarding:provider:hermes", "onboarding:provider:codex", "onboarding:claim"} {
+	for _, callback := range []string{"onboarding:provider:custom", "onboarding:provider:hermes", "onboarding:provider:codex", "onboarding:claim"} {
 		if !found[callback] {
 			t.Fatalf("missing onboarding button %q", callback)
 		}
 	}
 }
 
-func TestModelMenuOffersProviderButtons(t *testing.T) {
+func TestModelMenuOffersProviderButtonsWithoutDefault(t *testing.T) {
 	markup := menus.Inline("provider", 0)
 	keyboardRows, ok := markup["inline_keyboard"].([][]map[string]string)
 	if !ok {
 		t.Fatal("expected model inline keyboard")
 	}
-	foundProvider := false
+	foundDefault := false
 	foundCustom := false
 	for _, row := range keyboardRows {
 		for _, button := range row {
 			if button["callback_data"] == "select_provider:default" {
-				foundProvider = true
+				foundDefault = true
 			}
 			if button["callback_data"] == "provider:custom" {
 				foundCustom = true
 			}
 		}
 	}
-	if !foundProvider || !foundCustom {
-		t.Fatal("expected saved-provider and custom-provider buttons")
+	if foundDefault || !foundCustom {
+		t.Fatal("expected custom-provider button and no default provider button")
 	}
 }
 

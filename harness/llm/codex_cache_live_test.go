@@ -66,7 +66,7 @@ func TestLiveCodexCacheAffinity(t *testing.T) {
 
 	client := New(ProviderConfig{
 		BaseURL:     CodexBaseURL,
-		Model:       DefaultCodexModel,
+		Model:       os.Getenv("CERAA_TEST_CODEX_MODEL"),
 		CodexNative: true,
 		CodexTokens: liveCodexTokens{},
 		MaxRetries:  1,

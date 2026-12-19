@@ -18,7 +18,6 @@ const (
 	// first-class field there, while the OpenAI-compatibility path carries it in a
 	// non-standard field that has to be reshaped as Google changes it.
 	DefaultAPIURL = "https://generativelanguage.googleapis.com/v1beta"
-	DefaultModel  = "gemini-3.5-flash-lite"
 )
 
 type Config struct {
@@ -34,9 +33,6 @@ func DefaultConfig() Config {
 		apiURL = DefaultAPIURL
 	}
 	model := envs.Get("TITLE_MODEL")
-	if model == "" {
-		model = DefaultModel
-	}
 	return Config{APIURL: apiURL, APIKey: apiKey, Model: model}
 }
 
@@ -51,7 +47,7 @@ func Generate(ctx context.Context, cfg Config, sess *sessionstore.Session) (stri
 		cfg.APIURL = DefaultAPIURL
 	}
 	if cfg.Model == "" {
-		cfg.Model = DefaultModel
+		return "", fmt.Errorf("title model is not configured")
 	}
 	userText, assistantText := conversationExcerpt(sess)
 	if userText == "" {
