@@ -343,7 +343,7 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 	// alongside the note switches to "read for notes:". Either proves
 	// the note pointer is there; pinning one wording made this test
 	// fail in the full suite, where the earlier session also matches.
-	notePointer := strings.Contains(gotUser, "use read to see full details:") ||
+	notePointer := strings.Contains(gotUser, "Relevant memory selected for this message") ||
 		strings.Contains(gotUser, "read for notes:")
 	if !notePointer || !strings.Contains(gotUser, "- note ") {
 		t.Fatalf("expected note pointer in <related-memory>: %q", gotUser)

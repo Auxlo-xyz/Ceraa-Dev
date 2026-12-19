@@ -79,6 +79,9 @@ type MemoryQuery struct {
 	// Now pins the recency clock. Zero reads the wall clock; tests and
 	// the evaluator set it so decay order is measurable, not racy.
 	Now time.Time
+	// MaxMatches caps returned matches for the model tier. Zero
+	// keeps the standard caps.
+	MaxMatches int
 }
 
 // MemoryUsage is one key's history: injected into the block, opened by the
@@ -506,7 +509,11 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		}
 		return di.Seq > dj.Seq
 	})
-	kept := make([]MemoryMatch, 0, maxMemoryMatches)
+	capMatches := maxMemoryMatches
+	if q.MaxMatches > 0 {
+		capMatches = q.MaxMatches
+	}
+	kept := make([]MemoryMatch, 0, capMatches)
 	perSession := map[string]int{}
 	for _, s := range scored {
 		doc := ix.docs[s.docIdx]
@@ -532,7 +539,7 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 			Terms:   matchTerms(doc.Memory+" "+doc.Discarded, primaryWeights, memoryTermsMax),
 			Snippet: memorySnippet(doc, topic),
 		})
-		if len(kept) == maxMemoryMatches {
+		if len(kept) == capMatches {
 			break
 		}
 	}

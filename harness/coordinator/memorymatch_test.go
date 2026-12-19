@@ -20,13 +20,13 @@ func TestMemoryBlockDedupsWithinCompactionEpoch(t *testing.T) {
 	}
 	q := config.MemoryQuery{Primary: "what about the cutover", CurrentSession: "sess-1"}
 	first := m.blockFor(dir, q)
-	if !strings.Contains(first, "<related-memory>") || !strings.Contains(first, "1 memory match") {
+	if !strings.Contains(first, "<related-memory>") || !strings.Contains(first, "selected for this message (1)") {
 		t.Fatalf("bad block: %q", first)
 	}
 	if !strings.Contains(first, "- session:tg-a (2026-11-18): streamleap cutover") {
 		t.Fatalf("missing topic line: %q", first)
 	}
-	if !strings.Contains(first, "use recall to see full details") {
+	if !strings.Contains(first, "Relevant memory selected for this message") {
 		t.Fatalf("missing recall pointer: %q", first)
 	}
 	if sID, _, hasEntry, ok := compaction.RecallSuggestion("sess-1"); !ok || sID != "tg-a" || hasEntry {
@@ -60,7 +60,7 @@ func TestMemoryBlockPluralAndCap(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
-	if !strings.Contains(got, "3 memories match") {
+	if !strings.Contains(got, "Relevant memory selected for this message (3)") {
 		t.Fatalf("bad plural block: %q", got)
 	}
 	if strings.Count(got, "\n- ") != 3 {
@@ -118,7 +118,7 @@ func TestMemoryBlockIncludesNotesAndDedupes(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "wrangler deploy"})
-	if !strings.Contains(got, "1 note match. use read to see full details:") {
+	if !strings.Contains(got, "Relevant memory selected for this message (1):") {
 		t.Fatalf("unexpected note-only header: %q", got)
 	}
 	if !strings.Contains(got, "- note /workspace/ceraa/notes/streamleap.md 2026-11-29: Run bun install inside workers/api") {
@@ -145,7 +145,7 @@ func TestMemoryBlockCombinesSessionAndNoteMatches(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "cutover test"})
-	if !strings.Contains(got, "3 memories match. use recall for sessions or read for notes:") {
+	if !strings.Contains(got, "Relevant memory selected for this message (3):") {
 		t.Fatalf("unexpected combined header: %q", got)
 	}
 	if strings.Contains(got, "tg-3") {
@@ -166,7 +166,7 @@ func TestMemoryBlockDedupsIdenticalLinesAndNamesTheTopMatch(t *testing.T) {
 	if strings.Count(got, "streamleap cutover") != 1 {
 		t.Fatalf("identical (session, topic) lines were not deduplicated: %q", got)
 	}
-	if !strings.Contains(got, "2 memories match") {
+	if !strings.Contains(got, "Relevant memory selected for this message (2)") {
 		t.Fatalf("deduplicated count not reported: %q", got)
 	}
 	if !strings.Contains(got, "- session:tg-a [entry 0] (2026-11-28): streamleap cutover") {
@@ -296,7 +296,7 @@ func TestMemoryBlockClaimsAndBudget(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "no em dashes", CurrentSession: "sess-1"})
-	if !strings.Contains(got, "1 claim matches") || !strings.Contains(got, "- claim clm_1 (preference): User does not want em dashes used.") {
+	if !strings.Contains(got, "selected for this message (1)") || !strings.Contains(got, "- claim clm_1 (preference): User does not want em dashes used.") {
 		t.Fatalf("claim block wrong: %q", got)
 	}
 	if repeat := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "em dashes again", CurrentSession: "sess-1"}); repeat != "" {
@@ -345,5 +345,27 @@ func TestCrossSessionDecisionSurfacesOnlyOnMatch(t *testing.T) {
 	}
 	if len(got) > relatedMemoryBudgetChars+200 {
 		t.Fatalf("block over aggregate budget: %d chars", len(got))
+	}
+}
+
+func TestMemoryBlockSmallTierCapsInjection(t *testing.T) {
+	m := newMemoryMatcher()
+	m.budgets = config.BudgetsForTier(config.TierSmall)
+	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
+		if q.MaxMatches != 2 {
+			t.Errorf("small tier MaxMatches = %d, want 2", q.MaxMatches)
+		}
+		var out []config.MemoryMatch
+		for i := 0; i < 5; i++ {
+			out = append(out, config.MemoryMatch{Doc: config.MemoryDoc{SessionID: "tg-x", Seq: i, Memory: "m"}, Score: float64(5 - i), Topic: strings.Repeat("relevant topic ", 30)})
+		}
+		return out
+	}
+	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
+	if len(got) > config.BudgetsForTier(config.TierSmall).RelatedChars+200 {
+		t.Fatalf("small tier block over budget: %d chars", len(got))
+	}
+	if strings.Contains(got, "use recall") || strings.Contains(got, "recommend") {
+		t.Fatalf("block must not ask model to evaluate: %q", got)
 	}
 }

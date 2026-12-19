@@ -367,6 +367,14 @@ func (r *Runner) effectiveContextLimit() int {
 	return limit
 }
 
+// tierBudgets sizes the deterministic context snapshot for the
+// current model. Small models get capped bond, delta, and top
+// matches; larger models get the fuller snapshot.
+func (r *Runner) tierBudgets() config.TierBudgets {
+	limit, _ := r.ContextLimit()
+	return config.BudgetsForTier(config.TierForModel(r.cfg.Model.Model, limit))
+}
+
 // recalibrateContextLimit re-resolves the budget for the current model and pushes
 // it into the compactor.
 //
@@ -748,6 +756,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			if r.memory == nil {
 				r.memory = newMemoryMatcher()
 			}
+			r.memory.budgets = r.tierBudgets()
 			r.memory.notesDir = r.notesDir()
 			r.memory.claimsFile = config.ClaimsFile()
 			r.memory.packsDir = contextpack.DefaultDir()
@@ -831,7 +840,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			if len(recentDigests) > 0 {
 				budget := recentCfg.budget
-				if combined := recentCombinedBudget - len(related); combined < budget {
+				if combined := r.tierBudgets().RecentCombinedChars - len(related); combined < budget {
 					budget = combined
 				}
 				if block := renderRecentSessions(recentDigests, time.Now(), budget); block != "" {
@@ -2694,6 +2703,17 @@ func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 		copy(parts[at+1:], parts[at:])
 		parts[at] = user
 		stableCount++
+	}
+	// bond.md standing core, owner scope only, stable prefix so it
+	// caches. Consolidation and layout scaffolding are mtime-gated
+	// and idempotent. Group and unresolved scopes never see it.
+	if r.resolveScope(sess) == config.PrivacyOwner {
+		_ = config.EnsureMemoryLayout(r.notesDir())
+		_ = config.ConsolidateBondIfStale(config.ClaimsFile(), config.BondFile())
+		if bond := config.RenderBond(config.BondFile(), r.tierBudgets().BondChars); bond != "" {
+			parts = append(parts, bond)
+			stableCount++
+		}
 	}
 	if workspace := r.workspaceContext(); workspace != "" {
 		parts = append(parts, workspace)
