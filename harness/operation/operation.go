@@ -451,6 +451,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				break
 			}
 			workDir = operationPath(workDir, workDir)
+			captureRmTargets(cmd, primitives.ShellStateCwd(op.StateKey, workDir), specSessionID(op))
 			r, err := primitives.RunShellStateScoped(ctx, cmd, workDir, SpecTimeout(op.Spec),
 				[]string{envVar + "=" + value}, op.StateKey, op.Scope)
 			// Overwrite the local so it is not left in a long-lived slice while the
@@ -473,6 +474,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 		case "shell":
 			cmd, _ := op.Spec.Args["command"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
+			captureRmTargets(cmd, primitives.ShellStateCwd(op.StateKey, workDir), specSessionID(op))
 			r, err := primitives.RunShellStateScoped(ctx, cmd, workDir, SpecTimeout(op.Spec), nil, op.StateKey, op.Scope)
 			result.Output = r.Content
 			result.OutputPath = r.OutputPath

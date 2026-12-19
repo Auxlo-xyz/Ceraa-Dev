@@ -212,6 +212,33 @@ func ForgetShellState(key string) {
 	}
 }
 
+// ShellStateCwd reports the cwd the next state-scoped shell call under
+// key will actually start in: the persisted cwd when it still exists
+// and sits inside the allowed roots, else workDir. It mirrors the
+// reset logic in runShell so callers resolving relative paths before
+// dispatch (the rm snapshot capture) resolve them where bash will.
+func ShellStateCwd(key, workDir string) string {
+	if key == "" {
+		return workDir
+	}
+	shellStateStore.Lock()
+	state := shellStateStore.m[key]
+	shellStateStore.Unlock()
+	if state == nil {
+		state = loadShellState(key)
+	}
+	if state == nil || state.cwd == "" {
+		return workDir
+	}
+	if _, err := os.Stat(state.cwd); err != nil {
+		return workDir
+	}
+	if !pathguard.WithinRoots(state.cwd, workDir) {
+		return workDir
+	}
+	return state.cwd
+}
+
 // maxDeltaLines caps how much one session's exported-state delta may grow. A
 // command that exports hundreds of variables is not carrying state, it is
 // dumping output; past the cap the newer changes stop accumulating rather than
