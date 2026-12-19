@@ -270,13 +270,13 @@ func TestEveryLayoutCardHandsItsHeadingToASectionHead(t *testing.T) {
 
 	total := strings.Count(markup, `className="hero-band"`)
 	flush := strings.Count(markup, `className="hero-band flush"`) + strings.Count(markup, `className="hero-band flush centered"`)
-	// 13 since the standalone Context card was removed; its usage row
-	// lives in the Status card now.
-	if flush != 13 {
-		t.Errorf("%d bands are flush, want the 13 that hold a whole card", flush)
+	// 12 since Speed moved into the Status card as a centered row and
+	// Dev Mode took its standalone card; no hero band there.
+	if flush != 12 {
+		t.Errorf("%d bands are flush, want the 12 that hold a whole card", flush)
 	}
-	if total+flush != 13 {
-		t.Errorf("found %d bands total (%d plain, %d flush), want 13; a card was added or lost", total+flush, total, flush)
+	if total+flush != 12 {
+		t.Errorf("found %d bands total (%d plain, %d flush), want 12; a card was added or lost", total+flush, total, flush)
 	}
 
 	lines := strings.Split(markup, "\n")
@@ -1179,24 +1179,42 @@ func TestProviderAndSubscriptionSheets(t *testing.T) {
 // The Metrics & rhythm card was removed from the dashboard at the
 // owner's direction: no heading, no orphan box, no UI calls to the
 // metrics or rhythm APIs. The backend APIs stay; only the card goes.
-func TestSpeedCardShowsOnlyTheRate(t *testing.T) {
+func TestSpeedAndDevModeSwapped(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
 		t.Fatalf("read the dashboard: %v", err)
 	}
 	markup := stripComments(string(page))
-	if !strings.Contains(markup, `<h2 className="t-sec">Speed</h2>`) {
-		t.Error("speed card heading is not Speed")
+	// Speed lives in the Status card, centered, where the Dev Mode row
+	// used to be: after the Status heading, before Reasoning Effort.
+	status := strings.Index(markup, `<h2 className="t-sec">Status</h2>`)
+	speed := strings.Index(markup, `className="h-row speed-row"`)
+	reasoning := strings.Index(markup, `<h2 className="t-sec">Reasoning Effort</h2>`)
+	if status < 0 || speed < status || reasoning < speed {
+		t.Error("speed row is not inside the Status card")
 	}
-	if !strings.Contains(markup, "hero-band flush centered") || !strings.Contains(markup, ".hero-band.centered { justify-content: center; text-align: center; }") {
-		t.Error("speed value is not center-aligned in its card")
+	if !strings.Contains(markup, ".speed-row { justify-content: center; }") ||
+		!strings.Contains(markup, ".speed-centered { width: 100%; text-align: center; }") {
+		t.Error("speed value is not center-aligned in the Status card")
 	}
 	if !strings.Contains(markup, "TOKENS/S") {
-		t.Error("speed card lost the big tokens/s number")
+		t.Error("speed row lost the big tokens/s number")
 	}
-	for _, gone := range []string{"Throughput", "Output tokens", "Decode time", "Timed runs"} {
+	// Dev Mode took the standalone card on Activity, between Agent
+	// Split and Top Models, toggle behavior intact.
+	split := strings.Index(markup, `<h2 className="t-sec">Agent Split</h2>`)
+	dev := strings.Index(markup, `<h2 className="t-sec">Dev Mode</h2>`)
+	models := strings.Index(markup, `<h2 className="t-sec">Top Models</h2>`)
+	if split < 0 || dev < split || models < dev {
+		t.Error("dev mode card is not in the old Speed position")
+	}
+	if strings.Count(markup, "onClick={toggleDevMode}") != 1 ||
+		!strings.Contains(markup, "Show raw tool calls and thoughts in Telegram") {
+		t.Error("dev mode toggle behavior changed in the move")
+	}
+	for _, gone := range []string{"Throughput", "Output tokens", "Decode time", "Timed runs", `<h2 className="t-sec">Speed</h2>`} {
 		if strings.Contains(markup, gone) {
-			t.Errorf("speed card still renders %q", gone)
+			t.Errorf("swap still renders %q", gone)
 		}
 	}
 }
