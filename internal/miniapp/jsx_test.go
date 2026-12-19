@@ -1558,9 +1558,10 @@ func TestRunConfigOmitsNumericCapFields(t *testing.T) {
 
 // Provider profile cards stay one line of identity plus actions:
 // no model/API URL subline, Edit is the plain pencil icon, and the
-// Goals tick is the active-provider control: filled blue when active,
-// grey outline and tappable when inactive. No ACTIVE pill or Set active
-// button remains on the card.
+// Goals tick is the active-provider control: filled blue circle when
+// active, plain grey tick with no circle and tappable when inactive.
+// Pencil sits left of the tick. No ACTIVE pill or Set active button
+// remains on the card.
 func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
@@ -1570,11 +1571,16 @@ func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 	if strings.Contains(markup, "{prof.model} · {prof.endpoint}") {
 		t.Error("provider card still renders the model and API URL line")
 	}
+	if strings.Index(markup, `className="icon-btn provider-edit-btn"`) > strings.Index(markup, `className="icon-btn provider-active-tick"`) {
+		t.Error("provider pencil should sit left of the tick")
+	}
 	for _, want := range []string{
 		"aria-label={`Edit ${prof.name}`}",
 		`title="Edit"`,
 		`className="icon-btn provider-active-tick"`,
-		"<GoalMark done={isAct} />",
+		"<GoalMark done={true} />",
+		`className="provider-plain-tick"`,
+		".provider-plain-tick { display: block; color: var(--ink-3); }",
 		"aria-pressed={isAct}",
 		"`Set ${prof.name} as active provider`",
 		"`${prof.name} is the active provider`",
@@ -1593,8 +1599,8 @@ func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
 	}
 }
 
-// Provider cards carry a small plain model text button (SF Pro Display stack,
-// no edges, no external fetch) opening a bottom-sheet model picker in the
+// Provider cards carry a small plain model text button (Fredoka via
+// var(--sf), matching the Status sublines, no edges) opening a bottom-sheet model picker in the
 // stored-secret sheet style, with search/manual entry and a model-only save.
 func TestProviderCardModelTextButtonOpensPickerSheet(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
@@ -1602,12 +1608,15 @@ func TestProviderCardModelTextButtonOpensPickerSheet(t *testing.T) {
 		t.Fatalf("read the dashboard: %v", err)
 	}
 	markup := stripComments(string(page))
+	if strings.Contains(markup, "SF Pro Display") {
+		t.Error("model switcher still uses SF Pro Display instead of the Status subline face")
+	}
 	for _, want := range []string{
 		`className="model-text-btn"`,
 		"Choose model for ${prof.name}",
 		"{prof.model || \"Choose model\"}",
 		`.model-text-btn {`,
-		`font-family: "SF Pro Display", -apple-system`,
+		`font-family: var(--sf);`,
 		"border: none;",
 		"openModelSheet(prof)",
 		`aria-label={"Choose model for " + modelSheet.name}`,
