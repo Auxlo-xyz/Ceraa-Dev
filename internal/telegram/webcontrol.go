@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ceraa/harness/coordinator"
@@ -38,6 +39,7 @@ import (
 	"ceraa/internal/hermesauth"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
+	"ceraa/internal/modelrefresh"
 	"ceraa/internal/opencodeauth"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
@@ -58,6 +60,7 @@ import (
 func webControl(cfg *miniapp.Config, token string, tunnelAddr func() string) {
 	cfg.Meta = webMeta
 	cfg.Providers = webProviders
+	cfg.ProviderModels = webProviderModels
 	cfg.SetActiveProvider = webSetActiveProvider
 	cfg.SaveProvider = webSaveProvider
 	cfg.DeleteProvider = webDeleteProvider
@@ -175,6 +178,64 @@ func webProviders() (string, []miniapp.ProviderEntry, error) {
 		list = append(list, entry)
 	}
 	return active, list, nil
+}
+
+var endpointModelsCache = struct {
+	sync.Mutex
+	entries map[string]struct {
+		models []string
+		at     time.Time
+	}
+}{entries: map[string]struct {
+	models []string
+	at     time.Time
+}{}}
+
+// webProviderModels resolves a picker's list live on open: subscription
+// catalog APIs, or the custom endpoint's own /models with its stored key
+// server-side. Cached 15 minutes; configured model stays the fallback.
+func webProviderModels(ctx context.Context, id string) ([]string, string, error) {
+	profile, ok := providers.profiles()[id]
+	if !ok {
+		return nil, "none", fmt.Errorf("no provider named %s", id)
+	}
+	if profile.Subscription != "" {
+		return modelrefresh.RefreshOne(ctx, profile.Subscription)
+	}
+	endpointModelsCache.Lock()
+	if entry, hit := endpointModelsCache.entries[id]; hit && time.Since(entry.at) < modelrefresh.CacheTTL {
+		models := append([]string(nil), entry.models...)
+		endpointModelsCache.Unlock()
+		return models, "cache", nil
+	}
+	endpointModelsCache.Unlock()
+	models, err := modelrefresh.FetchEndpointModels(ctx, profile.URL, profile.APIKey)
+	if err == nil && len(models) > 0 {
+		seen := map[string]bool{}
+		cleaned := models[:0]
+		for _, m := range models {
+			m = strings.TrimSpace(m)
+			if m == "" || seen[strings.ToLower(m)] {
+				continue
+			}
+			seen[strings.ToLower(m)] = true
+			cleaned = append(cleaned, m)
+		}
+		endpointModelsCache.Lock()
+		endpointModelsCache.entries[id] = struct {
+			models []string
+			at     time.Time
+		}{append([]string(nil), cleaned...), time.Now()}
+		endpointModelsCache.Unlock()
+		return cleaned, "live", nil
+	}
+	endpointModelsCache.Lock()
+	entry, hit := endpointModelsCache.entries[id]
+	endpointModelsCache.Unlock()
+	if hit {
+		return entry.models, "cache", err
+	}
+	return nil, "none", err
 }
 
 func webSetActiveProvider(id string) error {

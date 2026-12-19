@@ -1,10 +1,12 @@
 package miniapp
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Control surface: the dashboard's read and write API.
@@ -256,6 +258,24 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 		list = []ProviderEntry{}
 	}
 	writeJSON(w, map[string]any{"active": active, "providers": list})
+}
+
+func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.ProviderModels == nil {
+		http.Error(w, "provider models are not exposed on this surface", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	models, source, err := s.cfg.ProviderModels(ctx, strings.TrimSpace(r.PathValue("id")))
+	if models == nil {
+		models = []string{}
+	}
+	body := map[string]any{"models": models, "source": source}
+	if err != nil {
+		body["error"] = err.Error()
+	}
+	writeJSON(w, body)
 }
 
 func (s *Server) handleSetActiveProvider(w http.ResponseWriter, r *http.Request) {

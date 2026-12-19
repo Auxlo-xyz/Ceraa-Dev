@@ -4087,7 +4087,17 @@
           for (const p of providerProfiles) { if (p.model) known.push(p.model); }
         }
         const list = Array.from(new Set([prof.model, ...known].filter(Boolean)));
-        setModelSheet({ id: prof.id, name: prof.name, current: prof.model || "", models: list, served: !!(prof.models && prof.models.length > 0) });
+        setModelSheet({ id: prof.id, name: prof.name, current: prof.model || "", models: list, served: !!(prof.models && prof.models.length > 0), loading: true });
+        Api.call("/api/providers/" + encodeURIComponent(prof.id) + "/models").then((body) => {
+          const live = (body && body.models) || [];
+          setModelSheet((sheet) => {
+            if (!sheet || sheet.id !== prof.id) return sheet;
+            const merged = live.length ? Array.from(new Set([sheet.current, ...live].filter(Boolean))) : sheet.models;
+            return { ...sheet, models: merged, served: live.length > 0, loading: false, source: (body && body.source) || "" };
+          });
+        }).catch(() => {
+          setModelSheet((sheet) => (sheet && sheet.id === prof.id ? { ...sheet, loading: false } : sheet));
+        });
       };
       const closeModelSheet = () => closeSheet(setModelSheetClosing, () => setModelSheet(null));
       const pickModel = async (model) => {
@@ -6858,9 +6868,11 @@ contextLimit: p.context_limit || 0,
                           )}
                         </div>
                         <div className="secret-edit-hint">
-                          {modelSheet.served
-                            ? "Models this subscription serves. Typing another id uses it as-is."
-                            : "Known from your profiles. Type any model id to use it."}
+                          {modelSheet.loading
+                            ? "Loading live models..."
+                            : modelSheet.served
+                              ? "Live models from this provider. Typing another id uses it as-is."
+                              : "No live list from this provider. Type any model id to use it."}
                         </div>
                         {modelError && (
                           <div className="secret-edit-hint" style={{ color: "var(--fault)", fontWeight: 600 }}>{modelError}</div>

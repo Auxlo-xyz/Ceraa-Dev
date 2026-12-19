@@ -206,6 +206,7 @@ type Config struct {
 	// without the wiring reports itself instead of an empty account.
 	Meta               func() map[string]any
 	Providers          func() (string, []ProviderEntry, error)
+	ProviderModels     func(ctx context.Context, id string) ([]string, string, error)
 	SetActiveProvider  func(id string) error
 	SaveProvider       func(id string, profile map[string]any) error
 	DeleteProvider     func(id string) error
@@ -437,6 +438,7 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 	mux.HandleFunc("POST /api/catalog/refresh", s.handleRefreshCatalog)
 	mux.HandleFunc("GET /api/providers", s.handleProviders)
+	mux.HandleFunc("GET /api/providers/{id}/models", s.handleProviderModels)
 	mux.HandleFunc("POST /api/providers", s.handleSetActiveProvider)
 	mux.HandleFunc("POST /api/providers/{id}", s.handleSaveProvider)
 	mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)

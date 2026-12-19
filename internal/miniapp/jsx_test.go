@@ -1634,8 +1634,10 @@ func TestProviderCardModelTextButtonOpensPickerSheet(t *testing.T) {
 		"openModelSheet(prof)",
 		`aria-label={"Choose model for " + modelSheet.name}`,
 		"Search or type a model id",
-		"Models this subscription serves.",
-		"Known from your profiles. Type any model id to use it.",
+		"Loading live models...",
+		"Live models from this provider.",
+		`Api.call("/api/providers/" + encodeURIComponent(prof.id) + "/models")`,
+		"No live list from this provider. Type any model id to use it.",
 		`Api.call("/api/providers/" + encodeURIComponent(modelSheet.id), "POST", { model: next })`,
 	} {
 		if !strings.Contains(markup, want) {
