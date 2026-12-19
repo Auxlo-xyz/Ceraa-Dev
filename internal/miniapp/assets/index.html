@@ -3558,36 +3558,8 @@
       // =======================================================================
 
       const [projectRoots, setProjectRoots] = useState([]);
-      const [projectCurrent, setProjectCurrent] = useState("");
       const [worktrees, setWorktrees] = useState([]);
       const [worktreesGit, setWorktreesGit] = useState(false);
-      const [newRootInput, setNewRootInput] = useState("");
-      const [rootError, setRootError] = useState(null);
-      const [addingRoot, setAddingRoot] = useState(false);
-
-      const handleAddProjectRoot = async (e) => {
-        e.preventDefault();
-        const path = newRootInput.trim();
-        if (!path) return;
-        if (!path.startsWith("/")) {
-          setRootError("Project root must be an absolute path.");
-          return;
-        }
-        // The server enforces inside-the-workspace containment, which implies
-        // outside-the-source-tree. A client check here would duplicate a rule
-        // it cannot see, so the refusal text comes from the server.
-        try {
-          await Api.call("/api/projects", "POST", { root: path });
-        } catch (err) {
-          setRootError("Refused: " + (err.message || err));
-          return;
-        }
-        setNewRootInput("");
-        setRootError(null);
-        setAddingRoot(false);
-        await refreshProjects();
-        await refreshWorktrees();
-      };
 
       const [sessions, setSessions] = useState([]);
 
@@ -3828,7 +3800,6 @@
       // selected session changes so a new session starts on page one.
       const goalsPager = usePager(activeSession.todos, 8, activeSession.id);
       const cachePager = usePager(endpointCacheStats, 6);
-      const rootsPager = usePager(projectRoots, 8);
       const worktreesPager = usePager(worktrees, 8);
       const skillsPager = usePager(skills, 6);
       const mcpsPager = usePager(mcps, 8);
@@ -4067,7 +4038,6 @@ contextLimit: p.context_limit || 0,
         if (p.workspace) setEnvWorkspaceRoot(p.workspace);
         const entries = p.entries || [];
         setProjectRoots(entries.map((e) => (p.workspace || "") + "/" + e));
-        setProjectCurrent(p.current || "");
       }
 
       // The worktree list is the page's copy of the chat's worktree menu:
@@ -5809,11 +5779,11 @@ contextLimit: p.context_limit || 0,
           )}
 
           {/* =================================================================
-              TAB 2: "Context" — PROJECT ROOTS, FILE BROWSER (files/), SKILLS
+              TAB 2: "Context" — MOUNTED ROOTS, FILE BROWSER (files/), SKILLS
               ================================================================= */}
           {activeTab === "Context" && (
             <main className="board" key="board-context">
-              {/* COLUMN 1: WORKSPACE ROOT (ENV-PINNED) + PROJECT ROOTS + FILE BROWSER */}
+              {/* COLUMN 1: WORKSPACE ROOT (ENV-PINNED) + FILE BROWSER */}
               <section className="col col-left">
                 <div className="sec-head">
                   <h2 className="t-sec">Mounted Project Roots</h2>
@@ -5836,56 +5806,6 @@ contextLimit: p.context_limit || 0,
                 <div className="path-well">
                   {envWorkspaceRoot}
                 </div>
-
-                {/* Project Roots Picker */}
-                <div className="sec-head">
-                  <h2 className="t-sec">Project Roots</h2>
-                  <button className="action-link" onClick={() => { setAddingRoot(!addingRoot); setRootError(null); }}>
-                    {addingRoot ? "Cancel" : "+ Add project root"}
-                  </button>
-                </div>
-
-                {addingRoot && (
-                  <form className="drawer-form" onSubmit={handleAddProjectRoot}>
-                    <input
-                      type="text"
-                      className="input-clean"
-                      style={{ flex: 1 }}
-                      placeholder="/var/lib/ceraa/workspaces/prod/service-b"
-                      value={newRootInput}
-                      onChange={(e) => setNewRootInput(e.target.value)}
-                      autoFocus
-                    />
-                    <button type="submit" className="btn-solid">Mount</button>
-                  </form>
-                )}
-
-                {rootError && (
-                  <div className="notice-bar">
-                    <div className="t-body" style={{ color: "var(--fault)", fontWeight: 600 }}>{rootError}</div>
-                  </div>
-                )}
-
-                {projectRoots.length > 0 && (
-                <div className="card">
-                <div className="hairline-list">
-                  {rootsPager.items.map((rootPath) => (
-                    <div key={rootPath} className="h-row stack-mobile">
-                      <div className="h-left">
-                        <span className={`dot ${rootPath === projectCurrent ? "" : "done"}`} />
-                        <span className="t-mono" style={{ color: "var(--ink)", wordBreak: "break-all" }}>
-                          {rootPath}
-                          {rootPath === projectCurrent && (
-                            <span style={{ color: "var(--accent)", marginLeft: 8 }}>● CURRENT</span>
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                  <Pager pager={rootsPager} />
-                </div>
-                </div>
-                )}
 
                 {/* Git worktrees of the mounted project: the page's copy of
                     the chat's worktree menu, flagged the way git reports them. */}
