@@ -1519,3 +1519,62 @@ func TestNoAutofocusAnywhereAndTabSwitchBlurs(t *testing.T) {
 		t.Error("dialog close can restore focus into a text field and raise the keyboard")
 	}
 }
+
+// Run Config keeps only the controls the owner uses there. The three
+// numeric caps stay in backend config, untouched by the page: no
+// field, no state, and no save payload key that could rewrite them.
+func TestRunConfigOmitsNumericCapFields(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{
+		"Max Output Tokens",
+		"Max Tool Result Chars",
+		"Max Concurrent Tools",
+		"maxOutputTokens",
+		"maxToolResultChars",
+		"maxConcurrentTools",
+		"max_output_tokens",
+		"max_tool_result_chars",
+		"max_concurrent_tools",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("miniapp still carries removed Run Config piece %q", gone)
+		}
+	}
+	for _, want := range []string{
+		"Reasoning Effort",
+		"Context Limit (Tokens)",
+		"Agent Selector",
+		"Persist Run Parameters",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("Run Config lost %q", want)
+		}
+	}
+}
+
+// Provider profile cards stay one line of identity plus actions:
+// no model/API URL subline, Edit is the plain pencil icon, and
+// Set active remains a labelled button.
+func TestProviderCardPlainPencilNoModelEndpointLine(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	if strings.Contains(markup, "{prof.model} · {prof.endpoint}") {
+		t.Error("provider card still renders the model and API URL line")
+	}
+	for _, want := range []string{
+		"aria-label={`Edit ${prof.name}`}",
+		`title="Edit"`,
+		"Set active",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("provider card lost %q", want)
+		}
+	}
+}

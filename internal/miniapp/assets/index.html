@@ -3409,9 +3409,6 @@
         contextLimitEffective: 0,
         contextLimitSource: "",
         contextLimitAdvertised: 0,
-        maxOutputTokens: 0,
-        maxToolResultChars: 0,
-        maxConcurrentTools: 1,
         promptCacheMode: "",
         promptCacheTTL: "",
         agentRole: ""
@@ -3442,9 +3439,6 @@
         const params = {
           reasoning: runParams.reasoningEffort,
           context_limit: Number(runParams.contextLimit) || 0,
-          max_output_tokens: Number(runParams.maxOutputTokens) || 0,
-          max_tool_result_chars: Number(runParams.maxToolResultChars) || 0,
-          max_concurrent_tools: Number(runParams.maxConcurrentTools) || 1,
           prompt_cache_mode: runParams.promptCacheMode,
           prompt_cache_ttl: runParams.promptCacheTTL,
           agent: runParams.agentRole
@@ -4046,9 +4040,6 @@ contextLimit: p.context_limit || 0,
           contextLimitEffective: p.context_limit_effective || 0,
           contextLimitSource: p.context_limit_source || "",
           contextLimitAdvertised: p.context_limit_advertised || 0,
-          maxOutputTokens: p.max_output_tokens || 0,
-          maxToolResultChars: p.max_tool_result_chars || 0,
-          maxConcurrentTools: p.max_concurrent_tools || 1,
           promptCacheMode: p.prompt_cache_mode || "",
           promptCacheTTL: p.prompt_cache_ttl || "",
           agentRole: p.agent || ""
@@ -6378,7 +6369,6 @@ contextLimit: p.context_limit || 0,
                           <span className="card-title">{prof.name}</span>
                           {isAct ? <span className="card-pill hot">ACTIVE</span> : null}
                         </div>
-                        <div className="card-desc">{prof.model} · {prof.endpoint}</div>
                         <div className="card-actions">
                           {!isAct ? (
                             <button type="button" className="card-btn primary"
@@ -6387,9 +6377,12 @@ contextLimit: p.context_limit || 0,
                             </button>
                           ) : null}
                           {prof.id !== "default" ? (
-                            <button type="button" className="card-btn"
+                            <button type="button" className="icon-btn"
+                              aria-label={`Edit ${prof.name}`} title="Edit"
                               onClick={(e) => { e.stopPropagation(); openProfileSheet(prof); }}>
-                              Edit
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
+                              </svg>
                             </button>
                           ) : null}
                         </div>
@@ -6513,67 +6506,6 @@ contextLimit: p.context_limit || 0,
                         style={{ width: 110, textAlign: "right" }}
                         value={runParams.contextLimit}
                         onChange={(e) => editRunParams({ contextLimit: Number(e.target.value) || 0 })}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Max Output Tokens */}
-                  <div className="h-row">
-                    <div className="h-left">
-                      <div>
-                        <div className="t-row">Max Output Tokens</div>
-                        <div className="t-body">Per-turn completion + thinking token cap</div>
-                      </div>
-                    </div>
-                    <div className="h-right">
-                      <input
-                        type="number"
-                        step="1024"
-                        className="input-clean tnum"
-                        style={{ width: 110, textAlign: "right" }}
-                        value={runParams.maxOutputTokens}
-                        onChange={(e) => editRunParams({ maxOutputTokens: Number(e.target.value) || 0 })}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Max Tool Result Chars */}
-                  <div className="h-row">
-                    <div className="h-left">
-                      <div>
-                        <div className="t-row">Max Tool Result Chars</div>
-                        <div className="t-body">Decides how much tool stdout/file output the model sees per call</div>
-                      </div>
-                    </div>
-                    <div className="h-right">
-                      <input
-                        type="number"
-                        step="2000"
-                        className="input-clean tnum"
-                        style={{ width: 110, textAlign: "right" }}
-                        value={runParams.maxToolResultChars}
-                        onChange={(e) => editRunParams({ maxToolResultChars: Number(e.target.value) || 0 })}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Max Concurrent Tools */}
-                  <div className="h-row">
-                    <div className="h-left">
-                      <div>
-                        <div className="t-row">Max Concurrent Tools</div>
-                        <div className="t-body">Parallel tool execution fan-out limit per turn</div>
-                      </div>
-                    </div>
-                    <div className="h-right">
-                      <input
-                        type="number"
-                        min="1"
-                        max="16"
-                        className="input-clean tnum"
-                        style={{ width: 80, textAlign: "right" }}
-                        value={runParams.maxConcurrentTools}
-                        onChange={(e) => editRunParams({ maxConcurrentTools: Number(e.target.value) || 1 })}
                       />
                     </div>
                   </div>
