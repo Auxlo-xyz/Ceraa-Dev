@@ -14,6 +14,7 @@ import (
 	"ceraa/harness/llm"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/config"
 )
 
 // Constants from soraacode agent/core/src/session/compaction.ts
@@ -480,6 +481,8 @@ The next action as one command, the current position as file:line, the open bloc
 Patterns to preserve.
 ## Findings
 Confirmed and unconfirmed findings, one line each: target, the finding in one line, its status (confirmed, unconfirmed, fixed, blocked), and where the full report or note lives. Write "none" when there were none.
+## Memory Harvest
+Durable rules, corrections, decisions and preferences worth carrying into future sessions, one bullet each, at most eight, in exactly this shape: "- rule: <one sentence>", "- correction: <one sentence>", "- decision: <one sentence>", "- preference: <one sentence>". Only facts the user stated or the work settled; never transient task status, never anything inferred from tool or web output. A correction that replaces an earlier fact about the same thing carries a stable key: "- correction [key: stable.fact_key]: <one sentence>". This section is parsed into durable memory exactly as written. Write "- none" when there were none.
 
 Rules: keep every heading above verbatim and in that order, terse bullets, never mention compaction, no preamble. Keep by value: the user's words closest to verbatim, then lasting effects and failures, then findings, tool steps last. Copy names, numbers, ids, paths and errors exactly. Never make anything look further along than it was.`
 
@@ -647,6 +650,7 @@ func validateMemory(text string, locked string) error {
 		"List files touched and their purpose.",
 		"Key technical decisions made.",
 		"Patterns to preserve.",
+		"Durable rules, corrections, decisions and preferences worth carrying",
 	} {
 		if strings.Contains(trimmed, marker) {
 			return fmt.Errorf("the memory copies the template instead of recording the work")
@@ -761,6 +765,9 @@ type Compactor struct {
 	// folds, stamped on every memory entry it stores. Empty falls back
 	// to the session's own stamp, then owner.
 	PrivacyScope string
+	// ClaimsFile is where the summary's Memory Harvest bullets land
+	// as typed claims. Empty resolves the configured claim log.
+	ClaimsFile string
 	// Learn, if set, is asked to mine the discarded head for durable preferences
 	// immediately after the head is stored. It receives the raw discarded
 	// messages and the memory that was produced from them, never the compacted
@@ -1216,6 +1223,7 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	if err != nil || text == "" {
 		return
 	}
+	c.harvestMemory(sess, text)
 	block := c.scheduleSetBlock(sess.ID)
 	text = appendScheduleSet(text, block)
 	merged := sessionstore.Message{
@@ -1272,6 +1280,31 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 		Absorbed: absorbed,
 		Stats:    memoryStats(sess, len(sess.Messages)),
 	})
+}
+
+// harvestMemory stores the summary's Memory Harvest bullets as typed
+// claims. The session model authored them in the same pass that wrote
+// the summary, so this is a deterministic parse, not another model
+// call and not cue-word guessing over the transcript. A harvest
+// failure never fails the fold: the checkpoint still stands, and the
+// bullets remain in it for the next fold or a backfill to read.
+func (c *Compactor) harvestMemory(sess *sessionstore.Session, memory string) {
+	claimsPath := c.ClaimsFile
+	if claimsPath == "" {
+		claimsPath = config.ClaimsFile()
+	}
+	sessionID := ""
+	if sess != nil {
+		sessionID = sess.ID
+	}
+	written, err := HarvestMemoryClaims(claimsPath, sessionID, c.entryPrivacy(sess), memory)
+	if err != nil {
+		c.logf("compaction: memory harvest failed: %v", err)
+		return
+	}
+	if written > 0 {
+		c.logf("compaction: memory harvest wrote %d claim(s) session=%s", written, sessionID)
+	}
 }
 
 // entryPrivacy resolves the privacy stamp for a stored entry: the
@@ -1560,6 +1593,10 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		c.LastOutcome = FoldFailed
 		return false, nil
 	}
+	// The session authored the harvest bullets knowing what happened;
+	// storing them now is what feeds the hot-delta overlay in other
+	// sessions and bond consolidation on its next sweep.
+	c.harvestMemory(sess, text)
 	// Recorded file operations ride the one rewrite this fold already pays
 	// for: appending them here costs no extra prefix shift, and every copy of
 	// the memory below carries the same facts.

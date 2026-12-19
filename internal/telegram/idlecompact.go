@@ -79,67 +79,7 @@ func sweepIdleSessions(now time.Time) {
 		if _, running := activeRuns.Load(chatID); running {
 			continue
 		}
-		enqueueIdleExtraction(cfg, store, sessionID, now)
 		foldIdleSession(cfg, store, sessionID, now, ttl)
-	}
-}
-
-// idleExtractAfter is how quiet a session must be before background
-// extraction reads its delta. Shorter would extract mid-thought on every
-// sweep; the watermark makes repeats cheap, but the model call is not.
-const idleExtractAfter = 10 * time.Minute
-
-var idleExtractQueue *compaction.ExtractQueue
-
-// enqueueIdleExtraction schedules claim extraction for a quiet bound
-// session. The queue serializes model calls off the sweep path, the
-// watermark and prefilter keep repeats at zero cost, and the budget
-// guardrails pause learning without touching work.
-func enqueueIdleExtraction(cfg *config.Config, store *sessionstore.Store, sessionID string, now time.Time) {
-	settings := compaction.ExtractSettingsFromEnv()
-	if !settings.Enabled {
-		return
-	}
-	lastActive, err := store.LastModified(sessionID)
-	if err != nil || now.Sub(lastActive) < idleExtractAfter {
-		return
-	}
-	if idleExtractQueue == nil {
-		idleExtractQueue = compaction.NewExtractQueue(func(id string) {
-			runIdleExtraction(id)
-		})
-	}
-	idleExtractQueue.Enqueue(sessionID)
-}
-
-func runIdleExtraction(sessionID string) {
-	cfg, err := config.Load()
-	if err != nil {
-		return
-	}
-	store, err := configuredStore()
-	if err != nil {
-		return
-	}
-	sess, err := store.Load(sessionID)
-	if err != nil {
-		return
-	}
-	provider := activeProviderConfig(cfg, cfg.EffectiveProviderID())
-	main := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)
-	extract, ok := internal.MemoryExtractor(main)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	res, err := compaction.ExtractSessionDelta(ctx, cfg.SessionFile, sess, extract, compaction.ExtractSettingsFromEnv())
-	if err != nil {
-		logger.Warn(fmt.Sprintf("idle extraction %s: %s", sessionID, err.Error()))
-		return
-	}
-	if res.ClaimsWritten > 0 {
-		logger.Info(fmt.Sprintf("idle extraction session=%s claims=%d tokens=%d", sessionID, res.ClaimsWritten, res.TokensCharged))
 	}
 }
 

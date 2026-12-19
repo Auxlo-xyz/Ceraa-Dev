@@ -3,44 +3,61 @@ package compaction
 import (
 	"context"
 	"time"
+
+	"ceraa/internal/config"
 )
 
 // Backfill: the one-time, opt-in walk that makes old work matchable.
 // It rebuilds each memory index so discarded extracts use the current
-// 16 KB cap instead of the old 4 KB one, then extracts claims from every
-// session delta the watermark has not covered. Watermarks stamp as it
-// goes, so an interrupted run resumes where it stopped and a second run
-// is a no-op. Dry-run reports the cost estimate and touches nothing.
+// 16 KB cap instead of the old 4 KB one, and harvests the Memory
+// Harvest bullets stored compaction summaries already carry into the
+// claim store. No model runs and no transcript is re-read for facts:
+// the session authored those bullets when it folded, and dedupe makes
+// a second run a no-op. Dry-run reports what it would touch and
+// changes nothing.
 
-// BackfillOptions controls one backfill pass. Extract may be nil, in
-// which case indexes rebuild and deltas are reported but no model calls
-// happen and no watermarks advance past signal-bearing deltas.
+// BackfillOptions controls one backfill pass. ClaimsFile empty
+// resolves the configured claim log.
 type BackfillOptions struct {
-	DryRun   bool
-	Extract  ClaimExtractor
-	Settings ExtractSettings
+	DryRun     bool
+	ClaimsFile string
 }
 
 // BackfillReport is the estimate and the outcome in one shape, so a
 // dry-run prints exactly what a real run would attempt.
 type BackfillReport struct {
-	DryRun           bool
-	Sessions         int
-	MemorySessions   int
-	ExtractsRebuilt  int
-	Deltas           int
-	EstimatedTokens  int
-	ClaimsWritten    int
-	SkippedBudget    int
-	SkippedPrefilter int
+	DryRun          bool
+	Sessions        int
+	MemorySessions  int
+	ExtractsRebuilt int
+	HarvestBullets  int
+	ClaimsWritten   int
 }
 
 func Backfill(ctx context.Context, dir string, opts BackfillOptions) (BackfillReport, error) {
 	report := BackfillReport{DryRun: opts.DryRun}
-	settings := opts.Settings.withDefaults()
+	claimsPath := opts.ClaimsFile
+	if claimsPath == "" {
+		claimsPath = config.ClaimsFile()
+	}
+
+	// Session privacy stamps for legacy entries that carry none.
+	store := storeForDir(dir)
+	scopeOf := func(id string) string {
+		if store == nil {
+			return config.PrivacyOwner
+		}
+		if sess, err := store.Load(id); err == nil && sess.Scope != "" {
+			return sess.Scope
+		}
+		return config.PrivacyOwner
+	}
 
 	if ids, err := memoryDocIDs(dir); err == nil {
 		for _, id := range ids {
+			if err := ctx.Err(); err != nil {
+				return report, err
+			}
 			af, exists, err := ReadMemory(dir, id)
 			if err != nil || !exists || len(af.Entries) == 0 {
 				continue
@@ -62,48 +79,27 @@ func Backfill(ctx context.Context, dir string, opts BackfillOptions) (BackfillRe
 					backfillMemoryIndex(dir, id, af, time.Now())
 				}
 			}
+			for _, entry := range af.Entries {
+				report.HarvestBullets += len(parseMemoryHarvest(entry.Memory))
+				if opts.DryRun {
+					continue
+				}
+				privacy := entry.Privacy
+				if privacy == "" {
+					privacy = scopeOf(id)
+				}
+				written, err := HarvestMemoryClaims(claimsPath, id, privacy, entry.Memory)
+				if err != nil {
+					return report, err
+				}
+				report.ClaimsWritten += written
+			}
 		}
 	}
 
-	store := storeForDir(dir)
-	if store == nil {
-		return report, nil
-	}
-	ids, err := store.ListTopLevel()
-	if err != nil {
-		return report, err
-	}
-	for _, id := range ids {
-		sess, err := store.Load(id)
-		if err != nil || len(sess.Messages) == 0 {
-			continue
-		}
-		report.Sessions++
-		wm := loadExtractWatermark(dir, id)
-		delta := deltaMessages(sess, wm)
-		if len(delta) == 0 {
-			continue
-		}
-		if !deltaHasSignal(delta) {
-			report.SkippedPrefilter++
-			if !opts.DryRun && settings.Enabled {
-				// Stamp quiet sessions so the walk never re-reads them.
-				_, _ = ExtractSessionDelta(ctx, dir, sess, nil, settings)
-			}
-			continue
-		}
-		report.Deltas++
-		report.EstimatedTokens += EstimateExtractTokens(condenseDelta(delta))
-		if opts.DryRun {
-			continue
-		}
-		res, err := ExtractSessionDelta(ctx, dir, sess, opts.Extract, settings)
-		if err != nil {
-			return report, err
-		}
-		report.ClaimsWritten += res.ClaimsWritten
-		if res.Skipped == "budget" {
-			report.SkippedBudget++
+	if store != nil {
+		if ids, err := store.ListTopLevel(); err == nil {
+			report.Sessions = len(ids)
 		}
 	}
 	return report, nil
