@@ -90,9 +90,12 @@ func TestEnsureMemoryLayout(t *testing.T) {
 	if err := EnsureMemoryLayout(dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, sub := range []string{"topics", "people", "groups", "MEMORY.md"} {
+	for _, sub := range []string{"topics", "people", "groups"} {
 		if _, err := os.Stat(filepath.Join(dir, sub)); err != nil {
 			t.Errorf("missing %s: %v", sub, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "MEMORY.md")); !os.IsNotExist(err) {
+		t.Errorf("MEMORY.md must not be scaffolded, stat err %v", err)
 	}
 }

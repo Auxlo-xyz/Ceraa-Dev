@@ -202,9 +202,14 @@ func scanNoteStamps(dir string) (map[string]noteFileStamp, []string) {
 			}
 			return nil
 		}
-		// MEMORY.md is the generated index of the other notes; matching
-		// it would duplicate detail and could surface group page titles
-		// outside their scope.
+		// bond.md is the standing memory file: rendered core plus the
+		// detail index below it. Matching it would duplicate the core
+		// and could surface group page titles from the index outside
+		// their scope. A legacy MEMORY.md awaiting migration is excluded
+		// for the same reason.
+		if strings.EqualFold(name, "bond.md") || samePath(path, BondFile()) {
+			return nil
+		}
 		if name == "MEMORY.md" && filepath.Dir(path) == dir {
 			return nil
 		}

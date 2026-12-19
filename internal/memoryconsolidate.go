@@ -17,8 +17,9 @@ import (
 )
 
 // Background memory consolidation: the Muse-style maintenance pass.
-// It regenerates bond prose, the MEMORY.md detail index, and
-// people/group pages from claims and notes. When a note-learner model
+// It regenerates bond.md (known-facts core plus detail index below the
+// rendered slice) and people/group pages from claims and notes, and
+// folds any legacy MEMORY.md into bond.md. When a note-learner model
 // is configured it may rewrite bond prose; its output is validated
 // (bounded, claim citations must exist, no markers) and any failure
 // falls back to the deterministic projection. Manual text outside
@@ -57,7 +58,20 @@ func ConsolidateMemoryBackground(main llm.ProviderConfig) {
 	sum := sha256.Sum256([]byte(hashInput))
 	hash := hex.EncodeToString(sum[:16])
 	statePath := filepath.Join(notesDir, ".consolidation-state")
+	_, legacyErr := os.Stat(filepath.Join(notesDir, "MEMORY.md"))
+	legacyMemory := legacyErr == nil
 	if raw, err := os.ReadFile(statePath); err == nil && strings.TrimSpace(string(raw)) == hash {
+		if !legacyMemory {
+			return
+		}
+		// Migration-only pass: memory inputs are unchanged, so keep the
+		// existing rendered core byte-stable and just fold the legacy
+		// index/manual text into bond.md. The state hash stays valid
+		// after MEMORY.md is removed, so the next pass gates out.
+		prose := config.ExistingBondProse(bondPath)
+		if err := config.ConsolidateMemory(notesDir, claimsPath, bondPath, prose); err != nil {
+			logger.Warn("memory consolidation: " + err.Error())
+		}
 		return
 	}
 
