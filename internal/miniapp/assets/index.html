@@ -1040,6 +1040,8 @@
        only drops the base band's bottom padding rather than leaving a gap
        under the stat row. */
     .hero-band.centered { justify-content: center; text-align: center; }
+      .speed-row { justify-content: center; }
+      .speed-centered { width: 100%; text-align: center; }
     .hero-band.flush {
       padding-bottom: 4px;
       min-height: 0;
@@ -5335,22 +5337,13 @@ contextLimit: p.context_limit || 0,
                     </div>
                   </div>
 
-                  <div className="h-row">
-                    <div className="h-left">
-                      <svg className={`status-icon ${botStatus.devModeEnabled ? "done" : "idle"}`} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m8 8-4 4 4 4" /><path d="m16 8 4 4-4 4" /></svg>
-                      <div>
-                        <div className="t-row">Dev Mode</div>
-                        <div className="t-body">Show raw tool calls and thoughts in Telegram</div>
+                  <div className="h-row speed-row">
+                    <div className="speed-centered">
+                      <div className="t-row">Speed</div>
+                      <div className="t-hero tnum">
+                        {fmtRate(activityTps.rate)}
+                        <span className="hero-unit">TOKENS/S</span>
                       </div>
-                    </div>
-                    <div className="h-right">
-                      <div
-                        className={`switch ${botStatus.devModeEnabled ? "on" : ""}`}
-                        onClick={toggleDevMode}
-                        role="switch"
-                        aria-checked={botStatus.devModeEnabled}
-                        title="Toggle Dev Mode"
-                      />
                     </div>
                   </div>
                 </div>
@@ -7253,15 +7246,27 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="sec-head">
-                  <h2 className="t-sec">Speed</h2>
+                  <h2 className="t-sec">Dev Mode</h2>
                 </div>
 
                 <div className="card">
-                <div className="hero-band flush centered">
-                  <div>
-                    <div className="t-hero tnum">
-                      {fmtRate(activityTps.rate)}
-                      <span className="hero-unit">TOKENS/S</span>
+                <div className="hairline-list">
+                  <div className="h-row">
+                    <div className="h-left">
+                      <svg className={`status-icon ${botStatus.devModeEnabled ? "done" : "idle"}`} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m8 8-4 4 4 4" /><path d="m16 8 4 4-4 4" /></svg>
+                      <div>
+                        <div className="t-row">Dev Mode</div>
+                        <div className="t-body">Show raw tool calls and thoughts in Telegram</div>
+                      </div>
+                    </div>
+                    <div className="h-right">
+                      <div
+                        className={`switch ${botStatus.devModeEnabled ? "on" : ""}`}
+                        onClick={toggleDevMode}
+                        role="switch"
+                        aria-checked={botStatus.devModeEnabled}
+                        title="Toggle Dev Mode"
+                      />
                     </div>
                   </div>
                 </div>
