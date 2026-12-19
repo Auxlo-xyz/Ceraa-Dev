@@ -1497,3 +1497,25 @@ func TestHeroCardsHaveNoSublineUnderAddCircle(t *testing.T) {
 		}
 	}
 }
+
+// No input anywhere autofocuses, and a tab switch blurs whatever was
+// focused: forms left open (rename, add secret, add schedule) remount
+// when their tab returns, and autofocus there raised the phone
+// keyboard on arrival at Home. The keyboard rises only on an
+// explicit tap into a field.
+func TestNoAutofocusAnywhereAndTabSwitchBlurs(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	if strings.Contains(markup, "autoFocus") {
+		t.Error("miniapp autofocuses an input and pops the keyboard without a tap")
+	}
+	if !strings.Contains(markup, "document.activeElement.blur()") {
+		t.Error("tab switch does not blur the previously focused element")
+	}
+	if !strings.Contains(markup, `target.tagName !== "INPUT"`) {
+		t.Error("dialog close can restore focus into a text field and raise the keyboard")
+	}
+}
