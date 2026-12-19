@@ -1223,6 +1223,15 @@ func TestSpeedAndDevModeSwapped(t *testing.T) {
 			t.Errorf("speed row still carries hero piece %q", gone)
 		}
 	}
+	// Value at a quarter of t-row 15px, unit a quarter of 12px, right aligned.
+	for _, want := range []string{
+		".speed-value { text-align: right; white-space: nowrap; font-size: 3.75px; }",
+		".speed-unit { color: var(--accent); font-size: 3px;",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("speed value size pin lost %q", want)
+		}
+	}
 	if strings.Contains(markup, ".speed-centered") || strings.Contains(markup, ".speed-row { justify-content: center; }") {
 		t.Error("centered speed CSS survived the alignment fix")
 	}

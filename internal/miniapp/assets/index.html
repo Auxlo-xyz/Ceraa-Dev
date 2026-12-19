@@ -1043,8 +1043,9 @@
     /* Speed sits in the Status card as a plain status row, same rhythm
        as context and Version: icon, title, subline, value right where
        the toggles sit. No hero number inside a row list. */
-    .speed-value { text-align: right; white-space: nowrap; }
-    .speed-unit { color: var(--accent); font-size: 12px; font-weight: 700; margin-left: 4px; }
+    /* Quarter of the t-row size (15px) and its unit (12px), by request. */
+    .speed-value { text-align: right; white-space: nowrap; font-size: 3.75px; }
+    .speed-unit { color: var(--accent); font-size: 3px; font-weight: 700; margin-left: 1px; }
     .hero-band.flush {
       padding-bottom: 4px;
       min-height: 0;
