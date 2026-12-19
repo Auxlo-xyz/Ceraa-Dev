@@ -1330,3 +1330,28 @@ func TestMetricsRhythmCardRemoved(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionCardsPlainIconsNoDownload(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{"exportSessionBundle", "Api.download", "Export ${sess.title}"} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("removed session download left %q behind", gone)
+		}
+	}
+	for _, want := range []string{
+		"Rename ${sess.title}",
+		"Delete ${sess.title}",
+		"background: transparent;",
+		"border: none;",
+		"width: 40px;",
+		"height: 40px;",
+	} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("plain session icons lost %q", want)
+		}
+	}
+}
