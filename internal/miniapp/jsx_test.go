@@ -1478,3 +1478,22 @@ func TestAddCircleButtonsReplacePlusText(t *testing.T) {
 		}
 	}
 }
+
+// The Provider Profiles and Secret Store heroes balance like Scheduled
+// Jobs: number and add circle only, no subline under the circle.
+func TestHeroCardsHaveNoSublineUnderAddCircle(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{
+		"Active: {activeProfile.name}",
+		"Names & byte lengths only",
+		"provider-hero-side",
+	} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("miniapp still renders hero subline piece %q", gone)
+		}
+	}
+}
