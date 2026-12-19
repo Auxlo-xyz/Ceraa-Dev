@@ -68,12 +68,12 @@ func TestExtractToolSummarySanitizesAndFallsBack(t *testing.T) {
 	}
 	for _, junk := range []any{"", "bash", "Running tool", 42, nil} {
 		args := map[string]any{"summary": junk, "command": "go test ./harness/coordinator -run TestX -count=1"}
-		if got := extractToolSummary("bash", schema, args); got != "Running go test ./harness/coordinator -run" {
-			t.Errorf("junk %v derived %q, want server-derived label", junk, got)
+		if got := extractToolSummary("bash", schema, args); got != "Testing the change" {
+			t.Errorf("junk %v derived %q, want natural server-derived label", junk, got)
 		}
 	}
-	// Missing summary entirely: derived from the identifying argument.
-	if got := extractToolSummary("read", schema, map[string]any{"path": "harness/coordinator/runner.go"}); got != "Reading harness/coordinator/runner.go" {
+	// Missing summary entirely: derived in plain words, never the path.
+	if got := extractToolSummary("read", schema, map[string]any{"path": "harness/coordinator/runner.go"}); got != "Reading the runner file" {
 		t.Fatalf("missing summary derived %q", got)
 	}
 	long := map[string]any{"summary": strings.Repeat("word ", 40)}
@@ -144,5 +144,65 @@ func TestGoalTailDedupesRepeatedStatus(t *testing.T) {
 	}
 	if rides != 2 {
 		t.Fatalf("unchanged goal rode %d times in 16 refreshes, want 2", rides)
+	}
+}
+
+func TestSummaryNaturalLanguageValidation(t *testing.T) {
+	good := []string{
+		"Checking why the tunnel failed",
+		"Tracing why the tunnel 429s",
+		"Reading the tunnel config",
+		"Searching for relay limits",
+		"Fixing the summary validation",
+	}
+	for _, text := range good {
+		if problem := summaryProblem("bash", text); problem != "" {
+			t.Errorf("good summary %q rejected: %s", text, problem)
+		}
+	}
+	bad := []string{
+		"running export XDG_CONFIG_HOME=/ceraa-data/.config; N=/tmp/node22/bin/node",
+		"running cd /ceraa-data/workspace/nba-elo && TASK=$(printf",
+		"editing /ceraa-data/workspace/nba-elo/src/main.rs",
+		"Running bash",
+		"bash go test ./...",
+		"Checking main.rs",
+		"Updating the runner.go file",
+		"Reading harness/coordinator/runner.go",
+		"Checking the XDG_CONFIG_HOME value",
+		"Testing with -count=1",
+		"Calling fetchModels now",
+	}
+	for _, text := range bad {
+		if problem := summaryProblem("bash", text); problem == "" {
+			t.Errorf("raw summary %q accepted", text)
+		}
+	}
+}
+
+func TestDerivedSummaryNeverRaw(t *testing.T) {
+	cases := []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"bash", map[string]any{"command": "export XDG_CONFIG_HOME=/ceraa-data/.config; N=/tmp/node22/bin/node; L=/tmp/lgr.mjs"}, "Setting up the workspace"},
+		{"bash", map[string]any{"command": "cd /ceraa-data/workspace/nba-elo && TASK=$(printf x)"}, "Setting up the workspace"},
+		{"edit_line", map[string]any{"path": "/ceraa-data/workspace/nba-elo/src/main.rs"}, "Updating the main file"},
+		{"bash", map[string]any{"command": "go test ./harness/coordinator -run TestX"}, "Testing the change"},
+		{"bash", map[string]any{"command": "git status --short"}, "Checking the repository state"},
+		{"read", map[string]any{"path": "/x/README.md"}, "Reading the project guide"},
+		{"unknown_tool", map[string]any{"command": "rm -rf /"}, "Working on the next step"},
+	}
+	for _, tc := range cases {
+		if got := deriveToolSummary(tc.tool, tc.args); got != tc.want {
+			t.Errorf("derive %s %v = %q, want %q", tc.tool, tc.args, got, tc.want)
+		}
+	}
+	// A raw model summary falls back to the natural derived label.
+	schema := map[string]any{"type": "object", "properties": map[string]any{}}
+	args := map[string]any{"summary": "editing /ceraa-data/workspace/nba-elo/src/main.rs", "path": "/ceraa-data/workspace/nba-elo/src/main.rs"}
+	if got := extractToolSummary("edit_line", schema, args); got != "Updating the main file" {
+		t.Errorf("raw model summary rendered %q", got)
 	}
 }
