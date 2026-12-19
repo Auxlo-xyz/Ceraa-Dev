@@ -371,6 +371,15 @@ type Session struct {
 	BondSnapshot      string `json:"bond_snapshot,omitempty"`
 	BondSnapshotEpoch int    `json:"bond_snapshot_epoch,omitempty"`
 	BondSnapshotTier  string `json:"bond_snapshot_tier,omitempty"`
+	// BondSnapshotAt is when the snapshot froze. Rule and correction
+	// claims newer than it ride the hot-delta tail overlay instead of
+	// busting the cached prefix; the next snapshot refresh reconciles
+	// them into the core and clears HotDeltaShown.
+	BondSnapshotAt *time.Time `json:"bond_snapshot_at,omitempty"`
+	// HotDeltaShown lists claim ids already injected via the overlay
+	// in this epoch, so a correction is paid for once, in the message
+	// that first carried it, and replays from history after that.
+	HotDeltaShown []string `json:"hot_delta_shown,omitempty"`
 
 	// ToolWindow is the frozen tool declaration set for the current prefix
 	// epoch. Nil until the first run builds one; rebuilt automatically on the

@@ -752,7 +752,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	}
 	if user != "" {
 		content := user
-		if !strings.HasPrefix(user, memoryNotePrefix) && !strings.HasPrefix(user, "<related-memory>") && !strings.HasPrefix(user, "<recent-sessions>") {
+		if !strings.HasPrefix(user, memoryNotePrefix) && !strings.HasPrefix(user, "<related-memory>") && !strings.HasPrefix(user, "<recent-sessions>") && !strings.HasPrefix(user, "<hot-delta>") {
 			if r.memory == nil {
 				r.memory = newMemoryMatcher()
 			}
@@ -846,6 +846,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if block := renderRecentSessions(recentDigests, time.Now(), budget); block != "" {
 					content = block + "\n\n" + content
 				}
+			}
+			// Hot delta last so it leads the tail: corrections since
+			// the bond snapshot override everything behind them.
+			if hot := r.hotDeltaBlock(sess, scope); hot != "" {
+				content = hot + "\n\n" + content
 			}
 		}
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: content})
@@ -2725,7 +2730,50 @@ func (r *Runner) bondSnapshot(sess *sessionstore.Session) string {
 	sess.BondSnapshot = bond
 	sess.BondSnapshotEpoch = sess.PrefixRewrites
 	sess.BondSnapshotTier = string(tier)
+	// Reconciliation point: the fresh core absorbs every hot-delta
+	// claim up to now, so the overlay watermark moves and its shown
+	// set clears. Cold cache, fold, new session, and tier change all
+	// land here, which is exactly when rebuilding the core is free.
+	now := time.Now().UTC()
+	sess.BondSnapshotAt = &now
+	sess.HotDeltaShown = nil
 	return bond
+}
+
+// hotDeltaBlock renders rule and correction claims that landed after
+// the bond snapshot froze. It rides the user message tail, past the
+// cache seam, never the stable prefix: freshness without prefix
+// churn. Each claim is injected once per epoch and replays from the
+// persisted message after that. Scope-bound like all memory: a group
+// run sees only its own and shared hard claims, never the owner's.
+func (r *Runner) hotDeltaBlock(sess *sessionstore.Session, scope string) string {
+	if sess == nil || scope == "" || sess.IsSubagent() {
+		return ""
+	}
+	if scope == config.PrivacyOwner {
+		// Establish the snapshot baseline before measuring against it.
+		_ = r.bondSnapshot(sess)
+	}
+	if sess.BondSnapshotAt == nil {
+		// First turn or legacy session: baseline is now, so history
+		// does not flood the tail. The core already carries it.
+		now := time.Now().UTC()
+		sess.BondSnapshotAt = &now
+		return ""
+	}
+	limit, _ := r.ContextLimit()
+	tier := config.TierForModel(r.cfg.Model.Model, limit)
+	capChars, maxItems := config.HotDeltaCap(tier)
+	shown := make(map[string]bool, len(sess.HotDeltaShown))
+	for _, id := range sess.HotDeltaShown {
+		shown[id] = true
+	}
+	block, ids := config.HotDeltaBlock(config.ClaimsFile(), scope, *sess.BondSnapshotAt, shown, capChars, maxItems)
+	if block == "" {
+		return ""
+	}
+	sess.HotDeltaShown = append(sess.HotDeltaShown, ids...)
+	return block
 }
 
 // systemCacheSeam is the byte offset in the system prompt where stable text ends
