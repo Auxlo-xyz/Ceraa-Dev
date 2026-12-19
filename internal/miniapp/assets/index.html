@@ -3121,7 +3121,10 @@
           document.body.style.overflow = previous;
           document.removeEventListener("keydown", onKey);
           const target = returnFocusRef.current;
-          if (target && typeof target.focus === "function") target.focus();
+          // Never restore focus into a text field: that would raise the
+          // keyboard without an explicit tap on the input.
+          if (target && typeof target.focus === "function" &&
+              target.tagName !== "INPUT" && target.tagName !== "TEXTAREA") target.focus();
         };
       }, [open, onClose]);
 
@@ -4597,6 +4600,12 @@ contextLimit: p.context_limit || 0,
       // the tab visibly jumps before it settles.
       //
       useEffect(() => {
+        // A tab switch never raises the keyboard: drop focus from any
+        // input left focused on the previous tab (its form may remount
+        // here), so the keyboard rises only on an explicit input tap.
+        if (document.activeElement && typeof document.activeElement.blur === "function") {
+          document.activeElement.blur();
+        }
         window.scrollTo(0, 0);
       }, [activeTab]);
 
@@ -5434,7 +5443,6 @@ contextLimit: p.context_limit || 0,
                                 className="input-clean"
                                 value={renameValue}
                                 onChange={(e) => setRenameValue(e.target.value)}
-                                autoFocus
                                 style={{ flex: 1 }}
                               />
                               <button type="submit" className="mini-btn">Save</button>
@@ -6235,7 +6243,6 @@ contextLimit: p.context_limit || 0,
                       value={newJobTask}
                       onChange={(e) => setNewJobTask(e.target.value)}
                       placeholder="Prompt or maintenance job..."
-                      autoFocus
                     />
                     <button type="submit" className="btn-solid">Add</button>
                   </form>
@@ -6668,7 +6675,6 @@ contextLimit: p.context_limit || 0,
                       autoComplete="off"
                       spellCheck="false"
                       style={{ flex: "1 1 130px" }}
-                      autoFocus
                     />
                     <input
                       type="password"
