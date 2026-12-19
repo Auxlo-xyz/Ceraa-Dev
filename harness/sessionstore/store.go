@@ -362,6 +362,16 @@ type Session struct {
 	// wrote and loads unchanged with schemaVersion 3.
 	PrefixRewrites int `json:"prefix_rewrites,omitempty"`
 
+	// BondSnapshot pins the rendered bond.md block for one prefix epoch
+	// and model tier. Background consolidation may rewrite bond.md at
+	// any time; without pinning, that rewrite would land mid-session
+	// in the stable prefix and invalidate the whole cached history.
+	// The snapshot refreshes only when PrefixRewrites moves (a fold
+	// already rewrites the front) or the tier changes.
+	BondSnapshot      string `json:"bond_snapshot,omitempty"`
+	BondSnapshotEpoch int    `json:"bond_snapshot_epoch,omitempty"`
+	BondSnapshotTier  string `json:"bond_snapshot_tier,omitempty"`
+
 	// ToolWindow is the frozen tool declaration set for the current prefix
 	// epoch. Nil until the first run builds one; rebuilt automatically on the
 	// first turn after a fold, because a fold bumps PrefixRewrites.

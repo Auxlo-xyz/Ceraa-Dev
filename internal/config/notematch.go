@@ -202,6 +202,12 @@ func scanNoteStamps(dir string) (map[string]noteFileStamp, []string) {
 			}
 			return nil
 		}
+		// MEMORY.md is the generated index of the other notes; matching
+		// it would duplicate detail and could surface group page titles
+		// outside their scope.
+		if name == "MEMORY.md" && filepath.Dir(path) == dir {
+			return nil
+		}
 		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".md") {
 			return nil
 		}

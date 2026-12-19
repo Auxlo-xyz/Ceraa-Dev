@@ -71,6 +71,10 @@ func sweepIdleSessions(now time.Time) {
 	modelConfig.PromptCacheTTL = provider.PromptCacheTTL
 	modelConfig.ServiceTier = provider.ServiceTier
 	ttl := llm.PromptCacheTTLFor(modelConfig)
+	// Memory maintenance rides the same idle sweep: bond prose,
+	// MEMORY.md index, people/group pages. Hash-gated inside, so an
+	// unchanged memory costs no model call and writes nothing.
+	internal.ConsolidateMemoryBackground(modelConfig)
 	for chatID, sessionID := range defaultState.activeSessionIDs() {
 		if _, running := activeRuns.Load(chatID); running {
 			continue

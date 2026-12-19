@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -126,11 +125,7 @@ func RenderBond(path string, budgetChars int) string {
 		return ""
 	}
 	if len(body) > room {
-		cut := body[:room]
-		if i := strings.LastIndex(cut, "\n"); i > 0 {
-			cut = cut[:i]
-		}
-		body = strings.TrimSpace(cut)
+		body = capBondBody(body, room)
 	}
 	if body == "" {
 		return ""
@@ -138,11 +133,10 @@ func RenderBond(path string, budgetChars int) string {
 	return head + body + tail
 }
 
-// ConsolidateBondIfStale regenerates the generated section when the
-// claim log is newer than bond.md. Manual text outside the generated
-// markers is preserved verbatim. Deterministic: active owner claims,
-// conflict-resolved, trust then recency order, superseded excluded,
-// each line carrying its claim id as provenance.
+// ConsolidateBondIfStale regenerates bond prose when the claim log is
+// newer than bond.md. It is the deterministic fallback path; the
+// background job (ConsolidateMemory) also refreshes MEMORY.md and
+// people/group pages and may substitute validated model prose.
 func ConsolidateBondIfStale(claimsPath, bondPath string) error {
 	if claimsPath == "" || bondPath == "" {
 		return nil
@@ -158,80 +152,7 @@ func ConsolidateBondIfStale(claimsPath, bondPath string) error {
 	if err != nil {
 		return err
 	}
-	owner := claims[:0]
-	for _, c := range claims {
-		if NormalizePrivacy(c.Privacy) == PrivacyOwner {
-			owner = append(owner, c)
-		}
-	}
-	claims = resolveClaimConflicts(owner)
-	sort.SliceStable(claims, func(i, j int) bool {
-		if ClaimTrust(claims[i]) != ClaimTrust(claims[j]) {
-			return ClaimTrust(claims[i]) > ClaimTrust(claims[j])
-		}
-		return claims[i].UpdatedAt.After(claims[j].UpdatedAt)
-	})
-	sections := []struct {
-		title string
-		types map[ClaimType]bool
-	}{
-		{"User", map[ClaimType]bool{ClaimProfile: true}},
-		{"Preferences", map[ClaimType]bool{ClaimPreference: true}},
-		{"Rules", map[ClaimType]bool{ClaimConstraint: true}},
-		{"People", map[ClaimType]bool{ClaimPerson: true}},
-		{"Goals and decisions", map[ClaimType]bool{ClaimGoal: true, ClaimDecision: true}},
-	}
-	var gen strings.Builder
-	gen.WriteString(bondGeneratedOpen + "\n# bond\n")
-	for _, sec := range sections {
-		var lines []string
-		for _, c := range claims {
-			if !sec.types[c.Type] {
-				continue
-			}
-			line := "- " + c.Text + " [" + c.ID + "]"
-			if c.Undetermined {
-				line = "- UNDETERMINED, conflicting versions, do not treat as settled: " + c.Text + " | also: " + strings.Join(c.Conflicts, " | ") + " [" + c.ID + "]"
-			}
-			lines = append(lines, line)
-		}
-		if len(lines) == 0 {
-			continue
-		}
-		gen.WriteString("\n## " + sec.title + "\n")
-		for _, line := range lines {
-			if gen.Len()+len(line)+1 > bondGeneratedCap {
-				break
-			}
-			gen.WriteString(line + "\n")
-		}
-	}
-	gen.WriteString(bondGeneratedClose + "\n")
-
-	existing := ""
-	if raw, err := os.ReadFile(bondPath); err == nil {
-		existing = string(raw)
-	}
-	var out string
-	if i := strings.Index(existing, bondGeneratedOpen); i >= 0 {
-		if j := strings.Index(existing[i:], bondGeneratedClose); j >= 0 {
-			end := i + j + len(bondGeneratedClose)
-			out = existing[:i] + strings.TrimSpace(gen.String()) + existing[end:]
-		}
-	}
-	if out == "" {
-		out = gen.String()
-		if strings.TrimSpace(existing) != "" {
-			out += "\n" + strings.TrimSpace(existing) + "\n"
-		}
-	}
-	if out == existing {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(bondPath), 0o700); err != nil {
-		return err
-	}
-	return atomicfile.Write(bondPath, []byte(out), 0o600)
+	return writeBondProjection(bondPath, resolveClaimsByPrivacy(claims), LoadNoteDocsFrom(NotesDir()), "")
 }
 
 // EnsureMemoryLayout scaffolds the Muse-style file layout under
@@ -254,4 +175,42 @@ func EnsureMemoryLayout(notesDir string) error {
 		return atomicfile.Write(index, []byte(body), 0o600)
 	}
 	return nil
+}
+
+// capBondBody truncates whole lines while reserving a third of the
+// budget for manual text outside the generated markers. Manual rules
+// are operator-authored and must not be crowded out by generated prose
+// on the small tier.
+func capBondBody(body string, room int) string {
+	capLines := func(text string, limit int) string {
+		text = strings.TrimSpace(text)
+		if len(text) <= limit {
+			return text
+		}
+		cut := text[:limit]
+		if i := strings.LastIndex(cut, "\n"); i > 0 {
+			cut = cut[:i]
+		}
+		return strings.TrimSpace(cut)
+	}
+	i := strings.Index(body, bondGeneratedOpen)
+	j := strings.Index(body, bondGeneratedClose)
+	if i < 0 || j < i {
+		return capLines(body, room)
+	}
+	generated := body[i : j+len(bondGeneratedClose)]
+	manual := strings.TrimSpace(body[:i] + "\n" + body[j+len(bondGeneratedClose):])
+	if manual == "" {
+		return capLines(generated, room)
+	}
+	manualRoom := room / 3
+	if len(manual) < manualRoom {
+		manualRoom = len(manual)
+	}
+	gen := capLines(generated, room-manualRoom-1)
+	man := capLines(manual, manualRoom)
+	if man == "" {
+		return gen
+	}
+	return gen + "\n" + man
 }

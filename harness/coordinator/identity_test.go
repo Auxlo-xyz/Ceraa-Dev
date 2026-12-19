@@ -63,9 +63,10 @@ func TestModelIdentityEmptyWithoutModel(t *testing.T) {
 	}
 }
 
-// The identity must be present in the assembled system prompt, and before the
-// vendored prompt text, or it reads as an afterthought.
-func TestSystemPromptIncludesIdentityFirst(t *testing.T) {
+// The identity must be present in the assembled system prompt, after the
+// static vendored text: leading with identity meant a model switch
+// invalidated the whole cached prefix from byte zero.
+func TestSystemPromptIncludesIdentityAfterStatic(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{
 		SystemPrompt: "You are Ceraa.",
 		Model:        llm.ProviderConfig{Model: "gpt-5.6-luna", BaseURL: "https://example.test"},
@@ -76,8 +77,8 @@ func TestSystemPromptIncludesIdentityFirst(t *testing.T) {
 	if identityAt < 0 || vendoredAt < 0 {
 		t.Fatalf("prompt missing a part: %q", prompt)
 	}
-	if identityAt > vendoredAt {
-		t.Errorf("identity appears after the vendored prompt:\n%s", prompt)
+	if identityAt < vendoredAt {
+		t.Errorf("identity precedes the static prompt, so a model switch re-reads everything:\n%s", prompt)
 	}
 }
 

@@ -1,0 +1,122 @@
+package internal
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"ceraa/harness/llm"
+	"ceraa/internal/atomicfile"
+	"ceraa/internal/config"
+	"ceraa/internal/logger"
+)
+
+// Background memory consolidation: the Muse-style maintenance pass.
+// It regenerates bond prose, the MEMORY.md detail index, and
+// people/group pages from claims and notes. When a note-learner model
+// is configured it may rewrite bond prose; its output is validated
+// (bounded, claim citations must exist, no markers) and any failure
+// falls back to the deterministic projection. Manual text outside
+// generated markers is preserved by the config layer either way.
+//
+// The job is input-hash gated: unchanged claims and notes cost one
+// hash, not a model call, and identical output writes nothing, so the
+// bond file (and therefore new sessions' cache prefix) only moves
+// when memory actually changed.
+
+const bondConsolidatePrompt = `You rewrite a standing-core memory file as concise prose.
+Given typed claims with ids and topic-note summaries about one user, write Markdown with sections: ## User, ## Preferences, ## Rules, ## People, ## Goals and decisions. Omit empty sections.
+Rules: use only facts present in the input. Keep every claim id citation in square brackets after its sentence, exactly as given. Mark UNDETERMINED claims as undetermined with both versions. No preamble, no invented facts, under 4500 characters.`
+
+var claimCitationRe = regexp.MustCompile(`\[clm_[0-9a-f]+\]`)
+
+// ConsolidateMemoryBackground runs one maintenance pass. Safe to call
+// on a timer; hash gating makes unchanged inputs cheap.
+func ConsolidateMemoryBackground(main llm.ProviderConfig) {
+	notesDir := config.NotesDir()
+	claimsPath := config.ClaimsFile()
+	bondPath := config.BondFile()
+
+	input, claimIDs, _ := config.BondProseInput(claimsPath, notesDir)
+	// Hash claims input plus note file stamps so note edits also
+	// refresh the index and pages.
+	// Hash the whole claim log, not just the owner bond input: a
+	// group-only claim change must still refresh its group page.
+	hashInput := input
+	if raw, err := os.ReadFile(claimsPath); err == nil {
+		hashInput += string(raw)
+	}
+	for _, d := range config.LoadNoteDocsFrom(notesDir) {
+		hashInput += d.Slug + d.UpdatedAt.String() + d.About + d.Body
+	}
+	sum := sha256.Sum256([]byte(hashInput))
+	hash := hex.EncodeToString(sum[:16])
+	statePath := filepath.Join(notesDir, ".consolidation-state")
+	if raw, err := os.ReadFile(statePath); err == nil && strings.TrimSpace(string(raw)) == hash {
+		return
+	}
+
+	prose := ""
+	if learnCfg, useLLM := noteLearnConfigFromENV(main); useLLM && strings.TrimSpace(input) != "" {
+		if rewritten, ok := rewriteBondProse(learnCfg, input, claimIDs); ok {
+			prose = rewritten
+		} else {
+			logger.Warn("memory consolidation: model prose rejected, deterministic fallback")
+		}
+	}
+	if err := config.ConsolidateMemory(notesDir, claimsPath, bondPath, prose); err != nil {
+		logger.Warn("memory consolidation: " + err.Error())
+		return
+	}
+	_ = os.MkdirAll(notesDir, 0o700)
+	_ = atomicfile.Write(statePath, []byte(hash+"\n"), 0o600)
+}
+
+func rewriteBondProse(cfg llm.ProviderConfig, input string, claimIDs map[string]bool) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client := llm.New(cfg)
+	var out strings.Builder
+	err := client.Stream(ctx, llm.StreamRequest{
+		Messages: []llm.Item{
+			{Kind: "text", Role: llm.RoleSystem, Text: bondConsolidatePrompt},
+			{Kind: "text", Role: llm.RoleUser, Text: input},
+		},
+		MaxTokens: 1400,
+	}, func(delta llm.ProviderResponse) {
+		out.WriteString(delta.Content)
+	})
+	if err != nil {
+		return "", false
+	}
+	prose := strings.TrimSpace(out.String())
+	if prose == "" || len(prose) > 5000 {
+		return "", false
+	}
+	if strings.Contains(prose, "ceraa:generated") || strings.Contains(prose, "</bond>") {
+		return "", false
+	}
+	// Every citation must name a real input claim, and at least half
+	// the input claims must survive the rewrite. A model that drops
+	// or invents provenance loses to the deterministic projection.
+	cited := map[string]bool{}
+	for _, id := range claimCitationRe.FindAllString(prose, -1) {
+		id = strings.Trim(id, "[]")
+		if !claimIDs[id] {
+			return "", false
+		}
+		cited[id] = true
+	}
+	if len(claimIDs) > 0 && len(cited)*2 < len(claimIDs) {
+		return "", false
+	}
+	if !strings.HasPrefix(prose, "#") {
+		prose = "# bond\n\n" + prose
+	}
+	return prose, true
+}

@@ -2668,64 +2668,64 @@ func (r *Runner) systemPrompt(sess *sessionstore.Session) string {
 // 1, and an index-based rule then caches the date and re-reads the entire prefix
 // every time the day changes.
 func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
+	// Order is by volatility, least volatile first, all of it ahead of
+	// the seam so it caches: static prompt, user profile, workspace,
+	// model identity, bond. Identity used to lead, which meant a
+	// model switch invalidated the entire prefix including the static
+	// prompt; late in the stable region it invalidates only itself
+	// and the bond tail. Bond is last stable because background
+	// consolidation rewrites it: pinned per session epoch below, and
+	// even unpinned it would only cost its own tail.
 	parts := []string{r.cfg.SystemPrompt}
-	// Identity comes before the vendored prompt text: the model has to be able to
-	// answer "which model am I" from its own instructions rather than guessing,
-	// and it cannot know that unless it is told.
-	identityAdded := false
-	if identity := strings.TrimSpace(r.modelIdentity()); identity != "" {
-		parts = append([]string{identity}, parts...)
-		identityAdded = true
-	}
-	// Order is by how rarely a part changes, least volatile first, because the
-	// seam below makes this a hard boundary rather than a gradient.
-	//
-	// It was the other way round, and the ordering reasoning in the comment above
-	// was about the wrong thing: placing a volatile fact late inside the cached
-	// prefix does cost less, but anything past the seam is not cached at all, so
-	// "late" there means "never". The workspace was therefore paying full price
-	// on every request while changing monthly, sitting downstream of a date
-	// that changes daily.
-	//
-	// Moving them ahead of the seam puts them in the cache. The cost is that
-	// switching project invalidates the prefix, which is a rare event against a
-	// saving on every request.
 	stableCount := 1
-	if identityAdded {
-		stableCount = 2
-	}
 	if user := r.userBlock(sess); user != "" {
-		at := 0
-		if identityAdded {
-			at = 1
-		}
-		parts = append(parts, "")
-		copy(parts[at+1:], parts[at:])
-		parts[at] = user
+		parts = append(parts, user)
 		stableCount++
-	}
-	// bond.md standing core, owner scope only, stable prefix so it
-	// caches. Consolidation and layout scaffolding are mtime-gated
-	// and idempotent. Group and unresolved scopes never see it.
-	if r.resolveScope(sess) == config.PrivacyOwner {
-		_ = config.EnsureMemoryLayout(r.notesDir())
-		_ = config.ConsolidateBondIfStale(config.ClaimsFile(), config.BondFile())
-		if bond := config.RenderBond(config.BondFile(), r.tierBudgets().BondChars); bond != "" {
-			parts = append(parts, bond)
-			stableCount++
-		}
 	}
 	if workspace := r.workspaceContext(); workspace != "" {
 		parts = append(parts, workspace)
 		stableCount++
 	}
-	// The date changes daily, so it belongs past the seam, where a change costs
-	// only the part that changed. Memory no longer rides the prompt at all: it
-	// reaches the model through sidekick annotations on tool results instead.
+	if identity := strings.TrimSpace(r.modelIdentity()); identity != "" {
+		parts = append(parts, identity)
+		stableCount++
+	}
+	// bond.md standing core, owner scope only. Render is read-only:
+	// consolidation runs in the background idle sweep, never during
+	// prompt assembly, so assembly cannot mutate the prefix it is
+	// about to cache. Group and unresolved scopes never see bond.
+	if r.resolveScope(sess) == config.PrivacyOwner {
+		if bond := r.bondSnapshot(sess); bond != "" {
+			parts = append(parts, bond)
+			stableCount++
+		}
+	}
+	// The date changes daily, so it belongs past the seam.
 	if date := todayContext(); date != "" {
 		parts = append(parts, date)
 	}
 	return parts, stableCount
+}
+
+// bondSnapshot renders bond once per session prefix epoch and tier,
+// then pins it on the session. A background consolidation rewrite
+// therefore applies to new sessions and after a fold, never
+// mid-epoch where it would invalidate the cached history.
+func (r *Runner) bondSnapshot(sess *sessionstore.Session) string {
+	limit, _ := r.ContextLimit()
+	tier := config.TierForModel(r.cfg.Model.Model, limit)
+	budget := config.BudgetsForTier(tier).BondChars
+	if sess == nil {
+		return config.RenderBond(config.BondFile(), budget)
+	}
+	if sess.BondSnapshot != "" && sess.BondSnapshotEpoch == sess.PrefixRewrites && sess.BondSnapshotTier == string(tier) {
+		return sess.BondSnapshot
+	}
+	bond := config.RenderBond(config.BondFile(), budget)
+	sess.BondSnapshot = bond
+	sess.BondSnapshotEpoch = sess.PrefixRewrites
+	sess.BondSnapshotTier = string(tier)
+	return bond
 }
 
 // systemCacheSeam is the byte offset in the system prompt where stable text ends
