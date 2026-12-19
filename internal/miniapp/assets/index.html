@@ -1039,6 +1039,7 @@
        A band holding the whole card hugs that bottom edge, so the flush variant
        only drops the base band's bottom padding rather than leaving a gap
        under the stat row. */
+    .hero-band.centered { justify-content: center; text-align: center; }
     .hero-band.flush {
       padding-bottom: 4px;
       min-height: 0;
@@ -3771,7 +3772,7 @@
 
       const blankSession = {
         id: "", title: "—", active: false, runs: 0, toolCalls: 0, errors: 0,
-        inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0,
+        inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0, contextUsedTok: 0,
         spend: 0, pricingUsable: true, todos: []
       };
       const activeSession = useMemo(() => {
@@ -3816,24 +3817,6 @@
       const suggestTimer = useRef(null);
       const editorContentRef = useRef("");
       useEffect(() => { editorContentRef.current = editorContent; }, [editorContent]);
-
-      const [lastCompactionStatus, setLastCompactionStatus] = useState("Not compacted from here yet");
-
-      const triggerManualCompaction = async () => {
-        setLastCompactionStatus("Compacting\u2026");
-        try {
-          const res = await Api.call("/api/compaction", "POST", { session_id: selectedSessionId || "" });
-          const c = (res && res.compaction) || {};
-          setLastCompactionStatus(
-            c.compacted
-              ? "Compaction complete just now"
-              : "Nothing to compact: session already fits"
-          );
-        } catch (err) {
-          setLastCompactionStatus("Compaction failed: " + (err.message || err));
-        }
-      };
-
 
       // =======================================================================
       // 7. SCHEDULES
@@ -4145,7 +4128,8 @@ contextLimit: p.context_limit || 0,
           cacheReadTok: x.cache_read_tokens || 0, cacheWriteTok: x.cache_write_tokens || 0,
           spend: x.spend_usd || 0, pricingUsable: !x.has_estimate,
           tps: x.tps || 0, tpsOutput: x.tps_output || 0, tpsSeconds: x.tps_seconds || 0, tpsRuns: x.tps_runs || 0,
-          kind: x.kind || "", parentId: x.parent_id || "", models: x.models || {}
+          kind: x.kind || "", parentId: x.parent_id || "", models: x.models || {},
+          contextUsedTok: x.context_used_tokens || 0
         };
       }
 
@@ -6160,19 +6144,22 @@ contextLimit: p.context_limit || 0,
                   <div className="hero-band flush">
                   <div>
                     <div className="t-hero tnum">
-                      <AnimatedNumber
-                        value={(runParams.contextLimitEffective || runParams.contextLimit) / 1000}
-                        padStart={2}
-                      />
-                      <span className="hero-unit">K TOKENS</span>
+                      {(() => {
+                        const total = runParams.contextLimitEffective || runParams.contextLimit || 0;
+                        const used = activeSession.contextUsedTok || 0;
+                        if (!used || !total) return <span>—</span>;
+                        return <AnimatedNumber value={Math.round((used / total) * 100)} padStart={2} />;
+                      })()}
+                      <span className="hero-unit">% USED</span>
                     </div>
-                  </div>
-
-                  <div>
-                    <button type="button" className="btn-solid" onClick={triggerManualCompaction}>
-                      Compact Now
-                    </button>
-                    <div className="t-body" style={{ marginTop: 6 }}>{lastCompactionStatus}</div>
+                    <div className="t-body" style={{ marginTop: 6 }}>
+                      {(() => {
+                        const total = runParams.contextLimitEffective || runParams.contextLimit || 0;
+                        const used = activeSession.contextUsedTok || 0;
+                        if (!used || !total) return "No context usage reported yet";
+                        return fmtInt(used) + " of " + fmtInt(total) + " tokens";
+                      })()}
+                    </div>
                   </div>
                   </div>
 </div>
@@ -7297,7 +7284,7 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 <div className="card">
-                <div className="hero-band flush">
+                <div className="hero-band flush centered">
                   <div>
                     <div className="t-hero tnum">
                       {fmtRate(activityTps.rate)}

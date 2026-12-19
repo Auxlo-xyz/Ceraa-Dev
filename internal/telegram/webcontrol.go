@@ -1101,6 +1101,21 @@ func webSessionStats(sess *sessionstore.Session, endpoints map[string]*endpointA
 			summary["updated_at"] = stamp.UTC().Format(time.RFC3339)
 		}
 	}
+	// Current context fill is the newest provider-reported request size,
+	// the same figure compaction compares against the window. Zero means
+	// no assistant turn has reported usage yet; the page says so instead
+	// of inventing a percentage.
+	contextUsed := 0
+	for i := len(sess.Messages) - 1; i >= 0; i-- {
+		if sess.Messages[i].Role != llm.RoleAssistant {
+			continue
+		}
+		if n := sess.Messages[i].Usage.ContextTokens(); n > 0 {
+			contextUsed = n
+			break
+		}
+	}
+	summary["context_used_tokens"] = contextUsed
 	tp := measureThroughput(sess.Runs)
 	summary["tps"] = tp.Rate()
 	summary["tps_output"] = tp.Output
