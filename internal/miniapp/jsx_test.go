@@ -1397,6 +1397,22 @@ func TestScheduledJobCardPlainTrashNoTarget(t *testing.T) {
 	}
 }
 
+func TestChatSessionCardNoIDRunsSubline(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	if strings.Contains(markup, "{s.id} · {s.runs} runs") {
+		t.Errorf("chat session card still renders the id/runs subline")
+	}
+	for _, want := range []string{"<h2 className=\"t-sec\">Chat session</h2>", "{s.title}", ">ACTIVE</span>", "\"SWITCH\""} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("chat session card lost %q", want)
+		}
+	}
+}
+
 func TestSessionCardsPlainIconsNoDownload(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {
