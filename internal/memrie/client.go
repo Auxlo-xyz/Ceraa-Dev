@@ -102,6 +102,7 @@ type Hit struct {
 	Score      float64 `json:"score"`
 	Source     string  `json:"source"`
 	Session    string  `json:"session"`
+	AuthorID   string  `json:"author_id,omitempty"`
 	RecordedAt int64   `json:"recorded_at"`
 }
 
@@ -121,8 +122,15 @@ type BondResult struct {
 type HotDeltaResult struct {
 	Text   string `json:"text"`
 	Tokens int    `json:"tokens"`
+	// Claims carry the overlay ids plus, when the engine stamps
+	// them, the kind/status/scope the shadow classifier needs.
+	// Absent stamps stay empty and classify as unknown, never
+	// as a fabricated scope.
 	Claims []struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		Kind   string `json:"kind"`
+		Status string `json:"status"`
+		Scope  string `json:"scope"`
 	} `json:"claims"`
 }
 
@@ -406,11 +414,19 @@ func (c *Client) HotDelta(ctx context.Context, scope, tier string, sinceMs int64
 	return out, err
 }
 
-func (c *Client) Harvest(ctx context.Context, session, scope, summary string) (map[string]any, error) {
-	var out map[string]any
-	err := c.CallLong(ctx, 30*time.Second, "harvest", map[string]any{
+// Harvest mirrors one compaction summary into the engine.
+// authorID is the speaker when the caller knows it ("" when it
+// does not); the engine stamps it on the harvested claims without
+// widening their scope.
+func (c *Client) Harvest(ctx context.Context, session, scope, summary, authorID string) (map[string]any, error) {
+	params := map[string]any{
 		"session": session, "scope": scope, "summary": summary,
-	}, &out)
+	}
+	if authorID != "" {
+		params["author_id"] = authorID
+	}
+	var out map[string]any
+	err := c.CallLong(ctx, 30*time.Second, "harvest", params, &out)
 	return out, err
 }
 
@@ -435,5 +451,18 @@ func (c *Client) Doctor(ctx context.Context) (map[string]any, error) {
 func (c *Client) Stats(ctx context.Context) (map[string]any, error) {
 	var out map[string]any
 	err := c.Call(ctx, "stats", nil, &out)
+	return out, err
+}
+
+// Consolidate runs the engine maintenance pass. Verified against
+// the engine source: it writes only inside its own database
+// (bond_docs generated cores, FTS/vector pruning, exact-duplicate
+// supersession) and never touches bond.md or the notes tree, so
+// shadow mode may run it for comparison while the old store keeps
+// sole ownership of the files. Background work, hence CallLong:
+// vector backfill is bounded but not turn-shaped.
+func (c *Client) Consolidate(ctx context.Context) (map[string]any, error) {
+	var out map[string]any
+	err := c.CallLong(ctx, 2*time.Minute, "consolidate", nil, &out)
 	return out, err
 }

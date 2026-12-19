@@ -4545,7 +4545,15 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 			return chatID, currentSessionID(chatID), nil
 		},
 		SetChatSession: func(sessionID string) error {
-			return defaultState.setSession(defaultState.allowedUserID(), sessionID)
+			chatID := defaultState.allowedUserID()
+			previous := currentSessionID(chatID)
+			if err := defaultState.setSession(chatID, sessionID); err != nil {
+				return err
+			}
+			if previous != sessionID {
+				flushHarvestOnSessionClose(chatID, previous)
+			}
+			return nil
 		},
 	}
 	control, err := telegramControl(store)

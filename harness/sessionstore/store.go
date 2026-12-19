@@ -381,6 +381,22 @@ type Session struct {
 	// that first carried it, and replays from history after that.
 	HotDeltaShown []string `json:"hot_delta_shown,omitempty"`
 
+	// HarvestWatermark is how many leading messages a memory harvest
+	// (a compaction fold or an idle/session-close micro-harvest) has
+	// already covered. Messages at or after it are the dirty window
+	// the next micro-harvest gate counts. It is a message count, not
+	// a time, because the gate counts turns and a fold rewrites the
+	// transcript under any clock. A fold re-anchors it past the new
+	// checkpoint; zero on a record that predates the field means the
+	// gate starts after the latest checkpoint instead. omitempty so
+	// a session that has never harvested writes unchanged bytes.
+	HarvestWatermark int `json:"harvest_watermark,omitempty"`
+	// HarvestRetryAfter bounds micro-harvest retries after a failed
+	// flush: the idle sweep leaves the session alone until it passes,
+	// so a provider outage costs one attempt per window, not one per
+	// sweep. Nil means no failure is being waited out.
+	HarvestRetryAfter *time.Time `json:"harvest_retry_after,omitempty"`
+
 	// ToolWindow is the frozen tool declaration set for the current prefix
 	// epoch. Nil until the first run builds one; rebuilt automatically on the
 	// first turn after a fold, because a fold bumps PrefixRewrites.
@@ -568,6 +584,11 @@ func (s *Session) Clear() error {
 	s.PrefixRewrites = 0
 	s.PrefixSignature = ""
 	s.PrefixSignatureEpoch = 0
+	// The harvest watermark counts messages in the transcript being
+	// cleared; keeping it would mark the next conversation harvested
+	// before it happens.
+	s.HarvestWatermark = 0
+	s.HarvestRetryAfter = nil
 	return nil
 }
 

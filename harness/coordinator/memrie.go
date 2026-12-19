@@ -42,14 +42,25 @@ func kickMemrie(sessionsDir string) {
 	})
 }
 
-var oldClaimIDRe = regexp.MustCompile(`claim (clm_[0-9a-f]+)`)
+// oldClaimLineRe reads the claim lines the old matcher renders
+// ("- claim clm_x (constraint): ...", undetermined variant
+// included): id plus claim type is the metadata the shadow
+// classifier needs, and status is active by construction
+// because MatchClaims only surfaces active claims. The privacy
+// stamp is not in the block and stays unknown; scope verdicts
+// run on the engine hits, which carry their stamp.
+var oldClaimLineRe = regexp.MustCompile(`- claim (clm_[0-9a-f]+) \(([a-z]+)\)( UNDETERMINED)?`)
 
-func oldClaimIDs(block string) []string {
-	var ids []string
-	for _, m := range oldClaimIDRe.FindAllStringSubmatch(block, -1) {
-		ids = append(ids, m[1])
+func oldClaimMeta(block string) []memrie.HitMeta {
+	var meta []memrie.HitMeta
+	for _, m := range oldClaimLineRe.FindAllStringSubmatch(block, -1) {
+		status := "active"
+		if m[3] != "" {
+			status = "undetermined"
+		}
+		meta = append(meta, memrie.HitMeta{ID: m[1], Kind: m[2], Status: status})
 	}
-	return ids
+	return meta
 }
 
 func (r *Runner) memrieTier() string {
@@ -71,8 +82,17 @@ func (r *Runner) memrieRelated(oldBlock, query, scope string, bondAge time.Durat
 	if bin == "" {
 		return oldBlock
 	}
-	return memrie.Consult(context.Background(), bin, query, scope, r.memrieTier(),
-		r.cfg.SessionID, oldBlock, oldClaimIDs(oldBlock), r.tierBudgets().RelatedChars, bondAge)
+	budgets := r.tierBudgets()
+	return memrie.ConsultTurn(context.Background(), memrie.ConsultInput{
+		Bin: bin, Query: query, Scope: scope, Tier: r.memrieTier(),
+		Session: r.cfg.SessionID, OldBlock: oldBlock, Old: oldClaimMeta(oldBlock),
+		BudgetChars: budgets.RelatedChars,
+		// The old block's item ceiling: claims, notes, and
+		// memories each capped, so the engine block replacing
+		// it must fit the same total.
+		ItemCap: budgets.MaxClaims + budgets.MaxNotes + budgets.MaxMemories,
+		BondAge: bondAge,
+	})
 }
 
 func (r *Runner) memrieBond(oldBlock string, budget int) string {
@@ -87,7 +107,7 @@ func (r *Runner) memrieBond(oldBlock string, budget int) string {
 	return memrie.BondBlock(context.Background(), bin, config.PrivacyOwner, r.memrieTier(), oldBlock, budget)
 }
 
-func (r *Runner) memrieHotDelta(oldBlock, scope string, since time.Time, shown map[string]bool) (string, []string) {
+func (r *Runner) memrieHotDelta(oldBlock string, oldIDs []string, scope string, since time.Time, shown map[string]bool) (string, []string) {
 	if memrie.ModeFromEnv() == memrie.ModeOff || scope == "" || scope == config.PrivacyNone {
 		return oldBlock, nil
 	}
@@ -100,5 +120,17 @@ func (r *Runner) memrieHotDelta(oldBlock, scope string, since time.Time, shown m
 	for id := range shown {
 		shownIDs = append(shownIDs, id)
 	}
-	return memrie.HotDeltaBlock(context.Background(), bin, scope, r.memrieTier(), since, shownIDs, oldBlock)
+	// Old overlay items are active constraints by construction
+	// (config.HotDeltaBlock); marking them Hot makes an engine
+	// drop a blocker, not a lexical difference.
+	old := make([]memrie.HitMeta, 0, len(oldIDs))
+	for _, id := range oldIDs {
+		old = append(old, memrie.HitMeta{ID: id, Kind: "constraint", Status: "active", Hot: true})
+	}
+	capChars, maxItems := config.HotDeltaCap(config.ModelTier(r.memrieTier()))
+	return memrie.HotDeltaTurn(context.Background(), memrie.HotDeltaInput{
+		Bin: bin, Scope: scope, Tier: r.memrieTier(), Session: r.cfg.SessionID,
+		Since: since, Shown: shownIDs, OldBlock: oldBlock, Old: old,
+		BudgetChars: capChars, ItemCap: maxItems,
+	})
 }

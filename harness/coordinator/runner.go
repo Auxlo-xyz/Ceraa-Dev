@@ -2776,7 +2776,7 @@ func (r *Runner) hotDeltaBlock(sess *sessionstore.Session, scope string) string 
 		shown[id] = true
 	}
 	block, ids := config.HotDeltaBlock(config.ClaimsFile(), scope, *sess.BondSnapshotAt, shown, capChars, maxItems)
-	if engineBlock, engineIDs := r.memrieHotDelta(block, scope, *sess.BondSnapshotAt, shown); engineIDs != nil {
+	if engineBlock, engineIDs := r.memrieHotDelta(block, ids, scope, *sess.BondSnapshotAt, shown); engineIDs != nil {
 		block, ids = engineBlock, engineIDs
 	}
 	if block == "" {
@@ -3730,6 +3730,10 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			// after Translate like recent_scope, fail-closed when
 			// the surface could not resolve who it serves.
 			spec.Args["memory_scope"] = privacyScopeOrNone(r.resolveScope(sess))
+			// The recall tool sizes its Memrie budget by the same
+			// tier the injected blocks use; stamped here so a
+			// model-supplied value can never widen it.
+			spec.Args["memory_tier"] = r.memrieTier()
 		}
 		if r.cfg.AdjustSpec != nil {
 			r.cfg.AdjustSpec(&spec)

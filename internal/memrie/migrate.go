@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -69,9 +70,49 @@ func confidenceFor(s string) float64 {
 	return 0.7
 }
 
+// trustRank maps ClaimTrust onto the engine's integer trust scale,
+// preserving its order and its equalities: remember-high 8,
+// goal-close-high 7, remember-medium 6, legacy-empty-high 5,
+// compaction-high and goal-close-medium 4, legacy-empty-medium 3,
+// compaction-medium and extractor-high 2, extractor-medium 1. The
+// engine harvest stamps rank 4 (compaction-high), so a harvested
+// correction and a migrated claim compare on one scale. Sending no
+// trust (the old behaviour) left every migrated claim at 0, where
+// key supersession could never retire anything and equal-trust
+// versions piled up active.
+func trustRank(c config.Claim) int {
+	switch t := config.ClaimTrust(c); {
+	case t >= 0.95:
+		return 8
+	case t >= 0.875:
+		return 7
+	case t >= 0.825:
+		return 6
+	case t >= 0.775:
+		return 5
+	case t >= 0.70:
+		return 4
+	case t >= 0.625:
+		return 3
+	case t >= 0.525:
+		return 2
+	default:
+		return 1
+	}
+}
+
 // claimParams translates one stored claim. Scope becomes the
 // privacy scope (who may see it), which is the engine's scope;
 // the topic scope rides in source so nothing is silently dropped.
+//
+// Status, trust, the supersedes link, and the author ride along:
+// the engine inserts a superseded or forgotten claim already
+// retired, so migration cannot resurrect it in any import order
+// or on re-migration, and key supersession sees the same trust
+// ordering the old store resolved conflicts with. valid_from is
+// deliberately not sent: the old store leaves equal-trust
+// versions undetermined, and dating them by creation time would
+// silently settle conflicts the owner never settled.
 func claimParams(c config.Claim) map[string]any {
 	source := c.Source
 	if source == "" {
@@ -80,14 +121,37 @@ func claimParams(c config.Claim) map[string]any {
 	if c.Scope != "" && c.Scope != "global" {
 		source += " topic:" + c.Scope
 	}
+	privacy := config.NormalizePrivacy(c.Privacy)
 	p := map[string]any{
 		"id": c.ID, "kind": kindFor(c.Type), "text": c.Text,
-		"scope": config.NormalizePrivacy(c.Privacy), "source": source,
+		"scope": privacy, "source": source,
 		"session": c.SessionID, "confidence": confidenceFor(c.Confidence),
 		"recorded_at": c.CreatedAt.UnixMilli(),
+		"trust":       trustRank(c),
+	}
+	switch c.Status {
+	case config.ClaimSuperseded, config.ClaimForgotten:
+		p["status"] = string(c.Status)
+	default:
+		p["status"] = string(config.ClaimActive)
 	}
 	if c.Key != "" {
-		p["key"] = c.Key
+		key := c.Key
+		if c.Scope != "" && c.Scope != "global" {
+			// The old conflict group is key + topic scope +
+			// privacy; the engine groups by key + privacy scope.
+			// Namespace the key by topic so same-key claims from
+			// different topics cannot retire or undetermine each
+			// other in the engine.
+			key = c.Scope + "|" + key
+		}
+		p["key"] = key
+	}
+	if c.Supersedes != "" {
+		p["supersedes"] = c.Supersedes
+	}
+	if author := config.ClaimAuthor(privacy, c.AuthorID); author != "" {
+		p["author_id"] = author
 	}
 	return p
 }
@@ -103,6 +167,16 @@ func (c *Client) Migrate(ctx context.Context, layout Layout) (MigrateReport, err
 	if err != nil {
 		return rep, fmt.Errorf("load claims: %w", err)
 	}
+	// Chronological order for a readable import; correctness does
+	// not depend on it. The engine inserts retired claims retired
+	// and reconciles each key group as a whole, so any order, and
+	// any re-run, converges on the same settled set.
+	sort.SliceStable(claims, func(i, j int) bool {
+		if !claims[i].CreatedAt.Equal(claims[j].CreatedAt) {
+			return claims[i].CreatedAt.Before(claims[j].CreatedAt)
+		}
+		return claims[i].ID < claims[j].ID
+	})
 	for _, cl := range claims {
 		var out map[string]any
 		if err := c.CallLong(ctx, 30*time.Second, "claim", claimParams(cl), &out); err != nil {
@@ -110,13 +184,6 @@ func (c *Client) Migrate(ctx context.Context, layout Layout) (MigrateReport, err
 			continue
 		}
 		rep.Claims++
-		if cl.Status == config.ClaimForgotten || cl.Status == config.ClaimSuperseded {
-			// The claim method inserts active; retire it again so
-			// migration cannot resurrect what the owner forgot.
-			if cl.Status == config.ClaimForgotten {
-				_, _ = c.Forget(ctx, config.NormalizePrivacy(cl.Privacy), cl.ID)
-			}
-		}
 	}
 	if manual := bondManual(layout.BondFile); manual != "" {
 		var out map[string]any

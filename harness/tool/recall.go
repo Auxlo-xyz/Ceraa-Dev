@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -9,6 +10,8 @@ import (
 	"ceraa/harness/operation"
 	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
+	"ceraa/internal/memrie"
+	"ceraa/internal/provision"
 	"ceraa/internal/textutil"
 )
 
@@ -190,21 +193,62 @@ func memoryScope(spec operation.Spec) string {
 	return scope
 }
 
+// memoryTier reads the runner-stamped model tier, which sizes
+// the engine recall budget. Direct callers get the standard tier.
+func memoryTier(spec operation.Spec) string {
+	if tier, _ := spec.Args["memory_tier"].(string); strings.TrimSpace(tier) != "" {
+		return strings.TrimSpace(tier)
+	}
+	return "standard"
+}
+
+// recallSearchRoutable reports whether a search spec is one the
+// Memrie recall method can express. The session check reads the
+// raw spec, before Run fills an unspecified session with the
+// caller's: explicit session searches keep their exact archive
+// semantics in every mode.
+func recallSearchRoutable(spec operation.Spec) bool {
+	if session, _ := spec.Args["session"].(string); strings.TrimSpace(session) != "" && strings.TrimSpace(session) != "all" {
+		return false
+	}
+	for _, key := range []string{"entry", "list", "tail", "bare"} {
+		if raw, ok := spec.Args[key]; ok && raw != nil {
+			return false
+		}
+	}
+	for _, key := range []string{"skip", "before_seq", "after_seq"} {
+		if n, ok := spec.Args[key].(int); ok && n > 0 {
+			return false
+		}
+	}
+	if role, _ := spec.Args["role"].(string); strings.TrimSpace(role) != "" {
+		return false
+	}
+	return true
+}
+
 func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	runScope := memoryScope(spec)
 	if claimID, _ := spec.Args["claim"].(string); strings.TrimSpace(claimID) != "" {
-		path, _ := spec.Args["claims_file"].(string)
-		if strings.TrimSpace(path) == "" {
-			path = config.ClaimsFile()
+		claimID = strings.TrimSpace(claimID)
+		old := func() (string, error) {
+			path, _ := spec.Args["claims_file"].(string)
+			if strings.TrimSpace(path) == "" {
+				path = config.ClaimsFile()
+			}
+			c, ok, err := config.GetClaim(path, claimID)
+			if err != nil {
+				return "", err
+			}
+			if !ok || !config.PrivacyVisible(runScope, c.Privacy) {
+				return "", fmt.Errorf("no claim %s", claimID)
+			}
+			return formatClaim(c), nil
 		}
-		c, ok, err := config.GetClaim(path, strings.TrimSpace(claimID))
-		if err != nil {
-			return "", err
-		}
-		if !ok || !config.PrivacyVisible(runScope, c.Privacy) {
-			return "", fmt.Errorf("no claim %s", claimID)
-		}
-		return formatClaim(c), nil
+		// Claim opens follow the engine flag: Memrie serves in
+		// memrie mode, shadow compares and returns the old claim,
+		// off and degradation serve the old store.
+		return memrie.RecallClaim(context.Background(), provision.MemriePath(), claimID, runScope, memoryTier(spec), old)
 	}
 	dir, _ := spec.Args["memory_dir"].(string)
 	if strings.TrimSpace(dir) == "" {
@@ -233,6 +277,36 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	}
 	if strings.TrimSpace(session) == "" {
 		session = "default"
+	}
+	// Search routing under CERAA_MEMORY_ENGINE. A search the
+	// engine can express (no explicit session, or session "all",
+	// and none of the archive-only filters) goes through Memrie:
+	// engine-served and read-only in memrie mode, shadow-compared
+	// with the old result returned unchanged, old-only when off,
+	// old again on degradation. The engine query is hybrid
+	// lexical/semantic over claims, notes and episodes, not a
+	// regex over one archive, so in memrie mode an unspecified
+	// session widens from the caller's archive to all memory in
+	// scope. Searches the engine cannot express (an explicit
+	// session, skip/before_seq/after_seq/role filters) and the
+	// addressing actions below (open entry, list, tail, bare)
+	// stay on the old archive in every mode: the protocol has no
+	// session filter, entry addressing or live-transcript read,
+	// and those reads never write, so they cannot split-brain.
+	if regex, _ := spec.Args["regex"].(string); strings.TrimSpace(regex) != "" && recallSearchRoutable(spec) {
+		old := func() (string, error) {
+			if session == "all" {
+				out, err := compaction.SearchAllMemoriesScoped(dir, regex, runScope)
+				if err != nil {
+					return out, err
+				}
+				return out + searchClaimsSuffix(spec, regex), nil
+			}
+			var opts compaction.RecallOptions
+			opts.PrivacyScope = runScope
+			return compaction.SearchMemory(dir, session, regex, opts)
+		}
+		return memrie.RecallSearch(context.Background(), provision.MemriePath(), regex, runScope, memoryTier(spec), old)
 	}
 	if session == "all" {
 		regex, _ := spec.Args["regex"].(string)
@@ -267,9 +341,12 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 			return "", fmt.Errorf("entry must be a number")
 		}
 		out, err := compaction.OpenMemoryScoped(dir, session, entry, runScope)
-		if err == nil {
+		if err == nil && memrie.ModeFromEnv() != memrie.ModeEngine {
 			// An open is the only feedback the ranking gets: it credits the
-			// entry however many times the block showed it before.
+			// entry however many times the block showed it before. In
+			// memrie mode the old archive is frozen rollback, so recall
+			// stays read-only against it; the engine's own opened
+			// counters carry the feedback there.
 			compaction.RecordMemoryOpened(dir, session, entry)
 		}
 		return out, err

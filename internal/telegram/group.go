@@ -723,8 +723,13 @@ func ensureGroupSession(chatID int64, title string, threadID int, topic string) 
 }
 
 // freshGroupSession starts a new session for a group topic (/new), named
-// like the one it replaces. The old session stays in the store.
+// like the one it replaces. The old session stays in the store, and
+// gets its closing micro-harvest once the new binding stands.
 func freshGroupSession(chatID int64, title string, threadID int, topic string) (string, error) {
+	previous := ""
+	if cfg := defaultState.group(chatID); cfg != nil {
+		previous = cfg.Sessions[topicKey(threadID)]
+	}
 	store, err := configuredStore()
 	if err != nil {
 		return "", err
@@ -743,6 +748,9 @@ func freshGroupSession(chatID int64, title string, threadID int, topic string) (
 	}
 	if threadID == 0 {
 		_ = defaultState.setSession(chatID, id)
+	}
+	if previous != id {
+		flushHarvestOnSessionClose(chatID, previous)
 	}
 	return id, nil
 }
