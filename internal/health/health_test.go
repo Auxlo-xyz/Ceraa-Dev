@@ -97,15 +97,46 @@ func TestCollectHealthyFixture(t *testing.T) {
 }
 
 func TestCollectDegradedAndUnhealthyRollUp(t *testing.T) {
+	// First boot setup state is guidance, not degradation: no backup
+	// yet and an unconfigured provider read as info, the report stays
+	// healthy, nothing fingerprints, and no alert fires. The guidance
+	// itself stays in the report for ceraa health and the Mini App.
 	c := healthyCollector(t)
 	c.Runtime.Provider.Configured = false
 	c.Backups = func(string) ([]backup.Listed, error) { return nil, nil }
 	report := c.Collect(context.Background())
+	if report.Status != StatusHealthy || report.Status.ExitCode() != 0 {
+		t.Fatalf("first boot status = %s exit %d, want healthy/0 (%+v)", report.Status, report.Status.ExitCode(), report.Problems())
+	}
+	if got := checkByID(t, report, "backup"); got.Status != StatusInfo || got.Detail != "make one with ceraa backup create" {
+		t.Errorf("backup = %s %q, want info with create guidance", got.Status, got.Detail)
+	}
+	if got := checkByID(t, report, "provider"); got.Status != StatusInfo {
+		t.Errorf("provider = %s, want info when unconfigured", got.Status)
+	}
+	if len(report.Problems()) != 0 || report.Fingerprint() != "" || report.Counts.Info != 2 {
+		t.Errorf("problems=%+v fingerprint=%q info=%d, want none/empty/2", report.Problems(), report.Fingerprint(), report.Counts.Info)
+	}
+	if _, alert := EvaluateAlert(AlertState{}, report, testNow, time.Hour, true); alert != nil {
+		t.Fatalf("first boot alerted: %+v", alert)
+	}
+
+	// Damaged backups are a fault, not setup state.
+	c = healthyCollector(t)
+	c.Backups = func(string) ([]backup.Listed, error) {
+		return []backup.Listed{{Name: "broken.ceraabak", Error: "bad header"}}, nil
+	}
+	report = c.Collect(context.Background())
+	if got := checkByID(t, report, "backup"); got.Status != StatusDegraded || report.Status != StatusDegraded {
+		t.Errorf("damaged backup = %s report %s, want degraded/degraded", got.Status, report.Status)
+	}
+
+	// A real fault still rolls up degraded.
+	c = healthyCollector(t)
+	c.DiskStat = func(string) (uint64, uint64, bool) { return 100, 5, true }
+	report = c.Collect(context.Background())
 	if report.Status != StatusDegraded || report.Status.ExitCode() != 1 {
 		t.Fatalf("status = %s exit %d, want degraded/1 (%+v)", report.Status, report.Status.ExitCode(), report.Problems())
-	}
-	if got := checkByID(t, report, "backup"); got.Status != StatusDegraded {
-		t.Errorf("backup = %s, want degraded when none exists", got.Status)
 	}
 
 	c = healthyCollector(t)

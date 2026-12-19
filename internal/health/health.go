@@ -41,6 +41,12 @@ const (
 	StatusDegraded  Status = "degraded"
 	StatusUnhealthy Status = "unhealthy"
 	StatusUnknown   Status = "unknown"
+	// StatusInfo is setup-state guidance, not a fault: no backup yet,
+	// provider not configured, a companion not provisioned. It shows in
+	// the report and Mini App so the next step is visible, but it never
+	// rolls the report up, never fingerprints, and never alerts. A
+	// first boot is not degraded for being new.
+	StatusInfo Status = "info"
 )
 
 // severity orders statuses for the roll-up. Unknown sits with degraded:
@@ -54,6 +60,8 @@ func (s Status) severity() int {
 		return 2
 	case StatusHealthy:
 		return 1
+	case StatusInfo:
+		return 0
 	default:
 		return 2
 	}
@@ -104,13 +112,15 @@ type Counts struct {
 	Degraded  int `json:"degraded"`
 	Unhealthy int `json:"unhealthy"`
 	Unknown   int `json:"unknown"`
+	Info      int `json:"info"`
 }
 
-// Problems returns the checks that are not healthy, worst first.
+// Problems returns the fault checks, worst first. Info checks are
+// guidance, not problems, and never appear here or in alert text.
 func (r Report) Problems() []Check {
 	var out []Check
 	for _, check := range r.Checks {
-		if check.Status != StatusHealthy {
+		if check.Status != StatusHealthy && check.Status != StatusInfo {
 			out = append(out, check)
 		}
 	}
@@ -126,7 +136,7 @@ func (r Report) Problems() []Check {
 func (r Report) Fingerprint() string {
 	parts := make([]string, 0, len(r.Checks))
 	for _, check := range r.Checks {
-		if check.Status != StatusHealthy {
+		if check.Status != StatusHealthy && check.Status != StatusInfo {
 			parts = append(parts, check.ID+"="+string(check.Status))
 		}
 	}
@@ -387,6 +397,8 @@ func (c *Collector) Collect(ctx context.Context) Report {
 			report.Counts.Degraded++
 		case StatusUnhealthy:
 			report.Counts.Unhealthy++
+		case StatusInfo:
+			report.Counts.Info++
 		default:
 			report.Counts.Unknown++
 		}
@@ -452,7 +464,7 @@ func (c *Collector) checkProvider(ctx context.Context) Check {
 		"probe_enabled": c.Settings.ProviderProbe,
 	}}
 	if !input.Configured {
-		check.Status = StatusDegraded
+		check.Status = StatusInfo
 		check.Summary = "provider is not configured"
 		check.Detail = "finish onboarding in Telegram, or set CERAA_API_URL, CERAA_MODEL and CERAA_API_KEY"
 		return check
@@ -571,7 +583,7 @@ func (c *Collector) checkTunnel() Check {
 		check.Status = StatusDegraded
 		check.Summary = "tunnel should be up but is " + firstNonEmpty(tunnel.Service, "not connected")
 	case !tunnel.BinaryPresent:
-		check.Status = StatusDegraded
+		check.Status = StatusInfo
 		check.Summary = "opentunnel client is not installed yet"
 		if check.Detail == "" {
 			check.Detail = "it is provisioned on first tunnel start"
@@ -820,8 +832,11 @@ func (c *Collector) checkCompanions() Check {
 		check.Summary = "storage library missing"
 		check.Detail = strings.Join(append(critical, missing...), "; ")
 	case len(missing) > 0:
-		check.Status = StatusDegraded
-		check.Summary = "companion missing"
+		// Companions provision on first use; not installed yet is a
+		// setup state, not a fault. The storage library above stays
+		// unhealthy: nothing works without it.
+		check.Status = StatusInfo
+		check.Summary = "companion not installed yet"
 		check.Detail = strings.Join(missing, "; ")
 	default:
 		check.Status = StatusHealthy
@@ -925,11 +940,12 @@ func (c *Collector) checkBackup(now time.Time) Check {
 	}
 	check.Metrics["damaged"] = damaged
 	if newest == nil {
-		check.Status = StatusDegraded
 		if len(listed) == 0 {
+			check.Status = StatusInfo
 			check.Summary = "no backup yet"
 			check.Detail = "make one with ceraa backup create"
 		} else {
+			check.Status = StatusDegraded
 			check.Summary = "no readable backup"
 			check.Detail = fmt.Sprintf("%d backup file(s) present, none with a readable header", len(listed))
 		}
