@@ -82,32 +82,6 @@ func TunnelIdleTimeout() time.Duration {
 	return time.Duration(minutes) * time.Minute
 }
 
-// SleepTunnelAtBoot disconnects a service a previous process left connected,
-// without provisioning a client or creating state. On-demand means down until
-// the owner shows up, including across a restart that inherited a live route.
-func SleepTunnelAtBoot() {
-	if recordedTunnelOrigin() == "" {
-		return
-	}
-	command := strings.TrimSpace(envs.Get("OPENTUNNEL"))
-	if command == "" {
-		command, _ = provision.LookupOpentunnel()
-	}
-	if command == "" {
-		return
-	}
-	env, err := tunnelEnv(false)
-	if err != nil {
-		return
-	}
-	if tunnelServiceState(command, env) == "stopped" {
-		return
-	}
-	if err := runTunnelCommand(command, env, "down"); err != nil {
-		warn("Mini App tunnel sleep at boot failed: " + err.Error())
-	}
-}
-
 func TunnelEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(envs.Get("MINIAPP_TUNNEL"))) {
 	case "0", "false", "no", "off", "none", "disabled":

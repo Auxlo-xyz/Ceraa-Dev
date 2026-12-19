@@ -452,6 +452,9 @@ func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
 		logger.Warn("Mini App watchdog: " + err.Error())
 		return
 	}
+	if origin != "" {
+		bootTunnelWanted.Store(false)
+	}
 	if origin == "" || origin == miniAppPublishedOrigin() {
 		return
 	}
@@ -642,6 +645,10 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 		bootTunnelWanted.Store(true)
 		return
 	}
+	// Boot provisioning succeeded: the watchdog retry want is spent, so a
+	// later idle sleep is respected and clears the menu button instead of
+	// advertising a sleeping origin forever.
+	bootTunnelWanted.Store(false)
 	logger.Info("Mini App shared at " + address)
 	if err := setChatMenuButton(token, miniAppMenuButtonText, address); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
@@ -1478,7 +1485,7 @@ func Run() error {
 		switch {
 		case err != nil:
 			logger.Warn("Mini App disabled: " + err.Error())
-		case miniapp.TunnelEnabled() && miniapp.TunnelIdleTimeout() <= 0:
+		case miniapp.TunnelEnabled():
 			// The public front is a separate decision from opening the port,
 			// because this one puts the port on the internet. It is opened in
 			// the background: a cold handshake is seconds of wall clock and the
@@ -1497,17 +1504,9 @@ func Run() error {
 			if err := clearChatMenuButton(token, miniAppMenuButtonStartingText); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 			}
+			bootTunnelWanted.Store(true)
+			logger.Info("Mini App tunnel auto-provisioning on boot; sleep after " + miniapp.TunnelIdleTimeout().String() + " idle")
 			go settleBootMiniAppButton(token, srv)
-		case miniapp.TunnelEnabled():
-			// On-demand: sleep until the owner interacts. Prewarm on any
-			// private message or callback wakes it in the background, and
-			// it sleeps again after the keep-warm window. The menu button
-			// is a plain label while asleep, never a dead origin.
-			miniapp.SleepTunnelAtBoot()
-			if err := clearChatMenuButton(token, miniAppMenuButtonText); err != nil {
-				logger.Warn("Mini App menu button not cleared: " + err.Error())
-			}
-			logger.Info("Mini App tunnel on demand: prewarm on interaction, sleep after " + miniapp.TunnelIdleTimeout().String() + " idle")
 		}
 	}
 

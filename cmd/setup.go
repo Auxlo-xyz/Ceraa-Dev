@@ -337,7 +337,7 @@ func checkTunnel() doctorCheck {
 	case "connecting":
 		return doctorCheck{"tunnel", "WARN", detail + "; still connecting"}
 	case "stopped", "not started":
-		return doctorCheck{"tunnel", "WARN", detail + "; starts on demand"}
+		return doctorCheck{"tunnel", "WARN", detail + "; auto-provisions on boot, sleeps when idle"}
 	default:
 		return doctorCheck{"tunnel", "WARN", detail + "; status could not be read"}
 	}

@@ -287,3 +287,31 @@ func (w *stubWatcher) EnsureTunnel() (string, error) {
 	w.ensureCalls++
 	return w.ensureOrigin, w.ensureErr
 }
+
+type okBootTunnel struct{}
+
+func (okBootTunnel) StartTunnel() (string, error) {
+	return "https://miniapp.testid123.opentunnel.xyz", nil
+}
+
+// A successful boot provision spends the watchdog retry want, so the later
+// idle sleep clears the menu button instead of advertising a dead origin.
+func TestSettleBootSuccessClearsBootTunnelWanted(t *testing.T) {
+	withMenuOwner(t, 4242, false)
+	bootTunnelWanted.Store(true)
+	defer bootTunnelWanted.Store(false)
+	defer noteMiniAppPublished("")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"ok":true,"result":true}`)
+	}))
+	defer server.Close()
+	oldBase := telegramAPIBase
+	telegramAPIBase = server.URL + "/bot"
+	defer func() { telegramAPIBase = oldBase }()
+	settleBootMiniAppButton("t", okBootTunnel{})
+	if bootTunnelWanted.Load() {
+		t.Fatal("bootTunnelWanted still set after successful boot provision")
+	}
+}
