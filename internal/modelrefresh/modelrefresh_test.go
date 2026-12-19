@@ -142,3 +142,51 @@ func TestDefaultFetchersIncludeHermes(t *testing.T) {
 		t.Fatal("hermes fetcher missing from DefaultFetchers")
 	}
 }
+
+func TestModelsURLDerivation(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://api.example.com/v1":                  "https://api.example.com/v1/models",
+		"https://api.example.com/v1/chat/completions": "https://api.example.com/v1/models",
+		"https://api.example.com/v1/models":           "https://api.example.com/v1/models",
+		"https://chatgpt.com/backend-api/codex":       "https://chatgpt.com/backend-api/codex/models",
+	} {
+		if got := ModelsURL(in); got != want {
+			t.Errorf("ModelsURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCodexModelsShapeAndRefreshOneCache(t *testing.T) {
+	llm.ClearRefreshedModels()
+	defer llm.ClearRefreshedModels()
+	llm.SetRefreshedModels(llm.CodexSubscription, []string{"gpt-live"}, time.Now())
+	models, source, err := RefreshOne(context.Background(), llm.CodexSubscription)
+	if err != nil || source != "cache" || len(models) != 1 {
+		t.Fatalf("RefreshOne cache = %v %q %v", models, source, err)
+	}
+	found := false
+	for _, f := range DefaultFetchers(http.DefaultClient) {
+		if f.Subscription == llm.CodexSubscription {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("codex fetcher missing")
+	}
+}
+
+func TestFetchEndpointModelsUsesStoredKey(t *testing.T) {
+	var auth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"m-1"},{"id":"m-2"}]}`))
+	}))
+	defer server.Close()
+	models, err := FetchEndpointModels(context.Background(), server.URL+"/v1/chat/completions", "stored-key")
+	if err != nil || len(models) != 2 || auth != "Bearer stored-key" {
+		t.Fatalf("models=%v auth=%q err=%v", models, auth, err)
+	}
+}

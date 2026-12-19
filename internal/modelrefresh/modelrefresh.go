@@ -33,6 +33,7 @@ import (
 	"ceraa/internal/build"
 	"ceraa/internal/claudeauth"
 	"ceraa/internal/clineauth"
+	"ceraa/internal/codexauth"
 	"ceraa/internal/deepseekauth"
 	"ceraa/internal/httppool"
 	"ceraa/internal/minimaxauth"
@@ -66,6 +67,7 @@ type Result struct {
 // same way every time.
 func DefaultFetchers(client *http.Client) []Fetcher {
 	return []Fetcher{
+		codexFetcher(client),
 		claudeFetcher(client),
 		deepSeekFetcher(client),
 		xaiFetcher(client),
@@ -73,6 +75,23 @@ func DefaultFetchers(client *http.Client) []Fetcher {
 		clineFetcher(client),
 		openCodeFetcher(client),
 		hermesFetcher(client),
+	}
+}
+
+func codexFetcher(client *http.Client) Fetcher {
+	return Fetcher{
+		Subscription: llm.CodexSubscription,
+		Label:        "codex",
+		SignedIn:     codexauth.Authenticated,
+		Fetch: func(ctx context.Context) ([]string, error) {
+			token, err := codexauth.AccessToken(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("codex token: %w", err)
+			}
+			return openAIModelIDs(ctx, client, llm.CodexBaseURL+"/models", map[string]string{
+				"Authorization": "Bearer " + token,
+			})
+		},
 	}
 }
 
@@ -235,15 +254,23 @@ func openAIModelIDs(ctx context.Context, client *http.Client, url string, header
 	}
 	var payload struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
 		} `json:"data"`
+		Models []struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}
-	ids := make([]string, 0, len(payload.Data))
+	ids := []string{}
 	for _, model := range payload.Data {
-		ids = append(ids, model.ID)
+		ids = append(ids, firstNonEmpty(model.ID, model.Slug))
+	}
+	for _, model := range payload.Models {
+		ids = append(ids, firstNonEmpty(model.Slug, model.ID))
 	}
 	return ids, nil
 }
@@ -280,7 +307,7 @@ func Pass(ctx context.Context, fetchers []Fetcher, client *http.Client) []Result
 	return results
 }
 
-// Start runs the refresh loop until ctx is done. The first pass waits a minute
+// Start runs the refresh loop until ctx is done. The first pass waits seconds
 // after boot so process startup is never delayed by a network read, then the
 // loop ticks every CERAA_MODEL_REFRESH_HOURS hours (default 6, minimum 1).
 func Start(ctx context.Context) {
@@ -301,7 +328,7 @@ func loop(ctx context.Context, interval time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
-	case <-time.After(time.Minute):
+	case <-time.After(5 * time.Second):
 	}
 	logPass(ctx, client)
 	ticker := time.NewTicker(interval)
@@ -327,4 +354,68 @@ func logPass(ctx context.Context, client *http.Client) {
 			fmt.Printf("modelrefresh %s: %d live models\n", result.Label, result.Count)
 		}
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// CacheTTL bounds how old a live list may be before a picker-open fetch.
+const CacheTTL = 15 * time.Minute
+
+// RefreshOne fetches one subscription now when its cached list is stale.
+// Returns models, source ("live", "cache", or "none"), and fetch error.
+func RefreshOne(ctx context.Context, subscription string) ([]string, string, error) {
+	if models, at, ok := llm.RefreshedModels(subscription); ok && time.Since(at) < CacheTTL {
+		return models, "cache", nil
+	}
+	client := httppool.With(15 * time.Second)
+	for _, fetcher := range DefaultFetchers(client) {
+		if fetcher.Subscription != subscription {
+			continue
+		}
+		if fetcher.SignedIn != nil && !fetcher.SignedIn() {
+			break
+		}
+		models, err := fetcher.Fetch(ctx)
+		if err == nil && len(models) > 0 && llm.SetRefreshedModels(subscription, models, time.Now()) > 0 {
+			got, _, _ := llm.RefreshedModels(subscription)
+			return got, "live", nil
+		}
+		if models, _, ok := llm.RefreshedModels(subscription); ok {
+			return models, "cache", err
+		}
+		return nil, "none", err
+	}
+	if models, _, ok := llm.RefreshedModels(subscription); ok {
+		return models, "cache", nil
+	}
+	return nil, "none", nil
+}
+
+// ModelsURL derives the models endpoint from a configured base or chat URL.
+func ModelsURL(endpoint string) string {
+	base := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	for _, suffix := range []string{"/chat/completions", "/responses", "/messages"} {
+		base = strings.TrimSuffix(base, suffix)
+	}
+	if strings.HasSuffix(base, "/models") {
+		return base
+	}
+	return base + "/models"
+}
+
+// FetchEndpointModels reads a custom endpoint's own model list server-side,
+// so the stored key never reaches the page.
+func FetchEndpointModels(ctx context.Context, endpoint, key string) ([]string, error) {
+	headers := map[string]string{"User-Agent": "ceraa/" + build.Version}
+	if strings.TrimSpace(key) != "" {
+		headers["Authorization"] = "Bearer " + key
+	}
+	return openAIModelIDs(ctx, httppool.With(15*time.Second), ModelsURL(endpoint), headers)
 }
