@@ -1379,6 +1379,24 @@ func TestAlwaysAllowListCardRemoved(t *testing.T) {
 	}
 }
 
+func TestScheduledJobCardPlainTrashNoTarget(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %v", err)
+	}
+	markup := stripComments(string(page))
+	for _, gone := range []string{"Target: {job.session}", `className="card-btn danger"`} {
+		if strings.Contains(markup, gone) {
+			t.Errorf("scheduled job card left %q behind", gone)
+		}
+	}
+	for _, want := range []string{"Delete scheduled job ${job.task}", "deleteSchedule(job.id)"} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("scheduled job card lost %q", want)
+		}
+	}
+}
+
 func TestSessionCardsPlainIconsNoDownload(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
 	if err != nil {

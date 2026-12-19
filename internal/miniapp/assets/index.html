@@ -6216,14 +6216,18 @@ contextLimit: p.context_limit || 0,
                         <span className="card-title">{job.task}</span>
                         <span className="card-pill">{job.cron}</span>
                       </div>
-                      {job.session ? <div className="card-meta">Target: {job.session}</div> : null}
-                      <div className="card-actions">
+                      <div className="card-actions" style={{ marginLeft: -12.5 }}>
                         <button
                           type="button"
-                          className="card-btn danger"
+                          className="icon-btn danger"
+                          aria-label={`Delete scheduled job ${job.task}`}
+                          title="Delete"
                           onClick={() => deleteSchedule(job.id)}
                         >
-                          Delete
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="3 6 5 6 21 6" />
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                          </svg>
                         </button>
                       </div>
                     </div>
