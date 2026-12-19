@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -77,10 +78,20 @@ func ConsolidateMemoryBackground(main llm.ProviderConfig) {
 
 	prose := ""
 	if learnCfg, useLLM := noteLearnConfigFromENV(main); useLLM && strings.TrimSpace(input) != "" {
-		if rewritten, ok := rewriteBondProse(learnCfg, input, claimIDs); ok {
-			prose = rewritten
-		} else {
-			logger.Warn("memory consolidation: model prose rejected, deterministic fallback")
+		hardIDs := hardRuleIDs(input)
+		if proseRewriteDue(notesDir, claimIDs, len(input), time.Now()) {
+			if rewritten, ok := rewriteBondProse(learnCfg, input, claimIDs, hardIDs); ok {
+				prose = rewritten
+				recordProseRewrite(notesDir, claimIDs, time.Now())
+			} else {
+				logger.Warn("memory consolidation: model prose rejected, deterministic fallback")
+			}
+		} else if existing := config.ExistingBondProse(bondPath); existing != "" && proseStillValid(existing, claimIDs, hardIDs) {
+			// Not due: keep the last verified rewrite byte-stable.
+			// Rewriting trivial churn would move new sessions' cache
+			// prefix for no freshness gain; the deterministic core
+			// and hot-delta overlay already carry new hard claims.
+			prose = existing
 		}
 	}
 	if err := config.ConsolidateMemory(notesDir, claimsPath, bondPath, prose); err != nil {
@@ -91,7 +102,107 @@ func ConsolidateMemoryBackground(main llm.ProviderConfig) {
 	_ = atomicfile.Write(statePath, []byte(hash+"\n"), 0o600)
 }
 
-func rewriteBondProse(cfg llm.ProviderConfig, input string, claimIDs map[string]bool) (string, bool) {
+// hardRuleIDs extracts constraint claim ids from the prose input.
+// Constraints are the hard rules a rewrite must never drop or soften.
+func hardRuleIDs(input string) map[string]bool {
+	ids := map[string]bool{}
+	for _, line := range strings.Split(input, "\n") {
+		if !strings.Contains(line, "(constraint)") {
+			continue
+		}
+		if id := claimCitationRe.FindString(line); id != "" {
+			ids[strings.Trim(id, "[]")] = true
+		}
+	}
+	return ids
+}
+
+type proseRewriteState struct {
+	ClaimIDs []string  `json:"claim_ids"`
+	At       time.Time `json:"at"`
+}
+
+func proseRewriteStatePath(notesDir string) string {
+	return filepath.Join(notesDir, ".bond-rewrite-state")
+}
+
+// proseRewriteDue gates the optional LLM rewrite: cold interval plus
+// material churn or size. Consolidation itself runs on the idle
+// sweep, so the cache is cold by construction; the interval stops
+// back-to-back sweeps rewriting on every claim trickle, and churn
+// stops trivial additions paying for prose polish. First rewrite is
+// always due.
+func proseRewriteDue(notesDir string, claimIDs map[string]bool, inputChars int, now time.Time) bool {
+	raw, err := os.ReadFile(proseRewriteStatePath(notesDir))
+	if err != nil {
+		return true
+	}
+	var st proseRewriteState
+	if json.Unmarshal(raw, &st) != nil {
+		return true
+	}
+	if now.Sub(st.At) < time.Hour {
+		return false
+	}
+	if inputChars > 4500 {
+		return true
+	}
+	prev := make(map[string]bool, len(st.ClaimIDs))
+	for _, id := range st.ClaimIDs {
+		prev[id] = true
+	}
+	changed := 0
+	for id := range claimIDs {
+		if !prev[id] {
+			changed++
+		}
+	}
+	for id := range prev {
+		if !claimIDs[id] {
+			changed++
+		}
+	}
+	base := len(prev)
+	if base == 0 {
+		return true
+	}
+	return float64(changed)/float64(base) >= 0.2
+}
+
+func recordProseRewrite(notesDir string, claimIDs map[string]bool, now time.Time) {
+	ids := make([]string, 0, len(claimIDs))
+	for id := range claimIDs {
+		ids = append(ids, id)
+	}
+	raw, err := json.Marshal(proseRewriteState{ClaimIDs: ids, At: now.UTC()})
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(notesDir, 0o700)
+	_ = atomicfile.Write(proseRewriteStatePath(notesDir), raw, 0o600)
+}
+
+// proseStillValid reports whether an existing rewrite may be kept:
+// every citation still names a live claim and every hard rule is
+// still cited. A stale rewrite loses to deterministic projection.
+func proseStillValid(prose string, claimIDs, hardIDs map[string]bool) bool {
+	cited := map[string]bool{}
+	for _, id := range claimCitationRe.FindAllString(prose, -1) {
+		id = strings.Trim(id, "[]")
+		if !claimIDs[id] {
+			return false
+		}
+		cited[id] = true
+	}
+	for id := range hardIDs {
+		if !cited[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func rewriteBondProse(cfg llm.ProviderConfig, input string, claimIDs, hardIDs map[string]bool) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	client := llm.New(cfg)
@@ -128,6 +239,13 @@ func rewriteBondProse(cfg llm.ProviderConfig, input string, claimIDs map[string]
 	}
 	if len(claimIDs) > 0 && len(cited)*2 < len(claimIDs) {
 		return "", false
+	}
+	// Hard-rule coverage is absolute, not proportional: a rewrite
+	// that drops one constraint loses even if it kept everything else.
+	for id := range hardIDs {
+		if !cited[id] {
+			return "", false
+		}
 	}
 	if !strings.HasPrefix(prose, "#") {
 		prose = "# bond\n\n" + prose

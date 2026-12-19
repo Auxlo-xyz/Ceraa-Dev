@@ -28,10 +28,26 @@ import (
 // blocking work.
 
 const (
-	defaultExtractDailyTokens   = 100000
-	defaultExtractSessionTokens = 20000
+	// Daily cap is a hard envelope, not a target: 60k estimated
+	// tokens of background learning per day, with the last fifth
+	// reserved for correction batches (see budget gate below).
+	defaultExtractDailyTokens   = 60000
+	defaultExtractSessionTokens = 15000
 	defaultExtractMaxClaims     = 4
 	extractDeltaMaxChars        = 12000
+	// Volume gates, in condensed-delta tokens. Every extraction call
+	// carries fixed prompt overhead, so extracting tiny deltas burns
+	// multiples of the transcript in overhead. A normal batch waits
+	// for significance at volume; an idle flush may run smaller
+	// because the session has settled; a correction fast-batch runs
+	// at half volume because freshness beats amortization there.
+	defaultExtractMinDeltaTokens   = 2000
+	defaultExtractFlushMinTokens   = 600
+	defaultExtractTargetTokens     = 4000
+	defaultExtractCooldownSeconds  = 90
+	extractBudgetReserveFraction   = 0.2
+	extractDegradeRaiseFraction    = 0.7
+	extractCorrectionsOnlyFraction = 0.9
 )
 
 // ExtractSettings is the phase 3 extraction policy. Budgets are estimated
@@ -44,6 +60,18 @@ type ExtractSettings struct {
 	MaxClaimsPerRun int
 	ClaimsFile      string
 	Now             func() time.Time
+	// MinDeltaTokens gates normal batches by condensed volume and
+	// significance. Zero disables volume gating (direct callers and
+	// tests); ExtractSettingsFromEnv sets the production defaults.
+	MinDeltaTokens int
+	// FlushMinTokens is the smaller floor for idle or close flushes.
+	FlushMinTokens int
+	// Cooldown is the minimum spacing between extraction calls for
+	// one session, waived for urgent correction batches.
+	Cooldown time.Duration
+	// Trigger names why extraction is being offered: "idle" and
+	// "close" are flushes, anything else is a normal batch.
+	Trigger string
 }
 
 // ExtractSettingsFromEnv reads the operator controls:
@@ -57,6 +85,13 @@ func ExtractSettingsFromEnv() ExtractSettings {
 		SessionTokens:   defaultExtractSessionTokens,
 		MaxClaimsPerRun: defaultExtractMaxClaims,
 		ClaimsFile:      config.ClaimsFile(),
+		MinDeltaTokens:  defaultExtractMinDeltaTokens,
+		FlushMinTokens:  defaultExtractFlushMinTokens,
+		Cooldown:        defaultExtractCooldownSeconds * time.Second,
+		Trigger:         "idle",
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(envs.Get("MEMORY_EXTRACT_MIN_DELTA_TOKENS"))); err == nil && n >= 0 {
+		s.MinDeltaTokens = n
 	}
 	switch strings.ToLower(strings.TrimSpace(envs.Get("MEMORY_EXTRACT"))) {
 	case "off", "0", "false", "no":
@@ -258,6 +293,38 @@ func condenseDelta(delta []sessionstore.Message) string {
 	}
 	for _, m := range delta {
 		switch m.Role {
+		case llm.RoleTool:
+			// Tool output is the bulkiest, least durable part of a
+			// delta. A stub keeps the noun, outcome, and size, and
+			// drops the payload: file dumps and stack traces never
+			// reach the extractor, only error signatures do.
+			name := m.ToolName
+			if name == "" {
+				name = "tool"
+			}
+			body := m.ToolResult
+			if body == "" {
+				body = m.Content
+			}
+			status := "ok"
+			lower := strings.ToLower(body)
+			if strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "panic") {
+				status = "error"
+			}
+			lines := strings.Count(body, "\n") + 1
+			if body == "" {
+				lines = 0
+			}
+			add("[tool:" + name + " " + status + " lines=" + strconv.Itoa(lines) + "]")
+			if status == "error" {
+				sig := strings.TrimSpace(strings.SplitN(body, "\n", 2)[0])
+				if len(sig) > 160 {
+					sig = sig[:160]
+				}
+				if sig != "" {
+					add("tool-error: " + sig)
+				}
+			}
 		case llm.RoleUser:
 			text := strings.TrimSpace(StripRelatedMemory(m.Content))
 			if text == "" || strings.HasPrefix(text, "[system note]") {
@@ -335,6 +402,48 @@ func saveExtractBudget(dir string, b extractBudget) {
 	}
 }
 
+var extractCorrectionWords = []string{
+	"actually", "correction", "instead", "never", "always", "stop",
+	"don't", "do not", "from now on", "remember", "wrong",
+}
+
+// deltaSignificance scores a delta for the volume gate: volume toward
+// the target batch, plus correction cues, error-then-fix turns, and
+// topic breadth. Corrections also return separately because they get
+// the fast batch and the budget reserve.
+func deltaSignificance(delta []sessionstore.Message, deltaTokens int) (corrections int, score float64) {
+	score = float64(deltaTokens) / float64(defaultExtractTargetTokens)
+	userTurns := 0
+	sawToolError := false
+	errFix := 0
+	for _, m := range delta {
+		if m.Role == llm.RoleUser {
+			userTurns++
+			text := strings.ToLower(StripRelatedMemory(m.Content))
+			for _, w := range extractCorrectionWords {
+				if strings.Contains(text, w) {
+					corrections++
+					break
+				}
+			}
+		}
+		body := strings.ToLower(m.ToolResult + m.Content)
+		if m.Role == llm.RoleTool && (strings.Contains(body, "error") || strings.Contains(body, "failed")) {
+			sawToolError = true
+		}
+		if sawToolError && m.Role == llm.RoleAssistant && strings.TrimSpace(m.Content) != "" {
+			errFix++
+			sawToolError = false
+		}
+	}
+	score += 0.6 * float64(corrections)
+	score += 0.25 * float64(errFix)
+	if userTurns >= 6 {
+		score += 0.2
+	}
+	return corrections, score
+}
+
 // ExtractSessionDelta runs one idle or session-end extraction pass over
 // the delta since the session watermark. The watermark advances only on
 // success or a prefilter skip; a budget pause or extractor failure leaves
@@ -376,15 +485,65 @@ func ExtractSessionDelta(ctx context.Context, dir string, sess *sessionstore.Ses
 	estimate := EstimateExtractTokens(condensed)
 	result.TokensEstimated = estimate
 
+	// Significance and volume gate. Heuristics accelerate extraction,
+	// never drop it: a gated delta keeps its watermark and sweeps up
+	// with the next batch, idle flush, or close.
+	corrections, score := deltaSignificance(delta, len(condensed)/4)
+	urgent := corrections >= 1
 	extractBudgetMu.Lock()
 	budget := loadExtractBudget(dir, settings.Now())
-	if budget.Total+estimate > settings.DailyTokens ||
-		budget.Sessions[sess.ID]+estimate > settings.SessionTokens {
-		extractBudgetMu.Unlock()
+	extractBudgetMu.Unlock()
+	usedFraction := 0.0
+	if settings.DailyTokens > 0 {
+		usedFraction = float64(budget.Total) / float64(settings.DailyTokens)
+	}
+	if settings.MinDeltaTokens > 0 {
+		minTokens := settings.MinDeltaTokens
+		if usedFraction >= extractDegradeRaiseFraction && !urgent {
+			// Degradation tier 1: near the cap, batches get bigger
+			// and rarer instead of stopping outright.
+			minTokens = minTokens * 3 / 2
+		}
+		deltaTokens := len(condensed) / 4
+		flush := settings.Trigger == "idle" || settings.Trigger == "close"
+		fire := score >= 1.0 && deltaTokens >= minTokens
+		if urgent && deltaTokens >= minTokens/2 {
+			fire = true
+		}
+		if flush && settings.FlushMinTokens > 0 && deltaTokens >= settings.FlushMinTokens {
+			fire = true
+		}
+		if deltaTokens >= extractDeltaMaxChars/4 {
+			fire = true // chunk ceiling: never let the backlog grow unbounded
+		}
+		if !fire {
+			result.Skipped = "gate"
+			return result, nil
+		}
+		if settings.Cooldown > 0 && !urgent && !wm.UpdatedAt.IsZero() &&
+			settings.Now().Sub(wm.UpdatedAt) < settings.Cooldown {
+			result.Skipped = "cooldown"
+			return result, nil
+		}
+	}
+
+	// Budget envelope with a correction reserve: ordinary batches may
+	// not spend the last fifth of the day, and past ninety percent
+	// only correction batches run. A heavy morning cannot starve an
+	// afternoon correction.
+	dailyCap := settings.DailyTokens
+	if !urgent {
+		dailyCap = int(float64(settings.DailyTokens) * (1 - extractBudgetReserveFraction))
+	}
+	if usedFraction >= extractCorrectionsOnlyFraction && !urgent {
 		result.Skipped = "budget"
 		return result, nil
 	}
-	extractBudgetMu.Unlock()
+	if budget.Total+estimate > dailyCap ||
+		budget.Sessions[sess.ID]+estimate > settings.SessionTokens {
+		result.Skipped = "budget"
+		return result, nil
+	}
 
 	if extract == nil {
 		result.Skipped = "no-extractor"
