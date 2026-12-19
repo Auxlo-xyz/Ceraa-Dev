@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"ceraa/internal/config"
+	"ceraa/internal/memrie"
 )
 
 // Session-authored memory harvest. The model that lived the session
@@ -173,5 +174,6 @@ func HarvestMemoryClaims(claimsPath, sessionID, privacy, memory string) (int, er
 			existing = append(existing, stored)
 		}
 	}
+	memrie.DualHarvest(sessionID, privacy, memory, written)
 	return written, nil
 }

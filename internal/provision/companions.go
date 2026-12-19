@@ -106,6 +106,14 @@ var companions = []companion{
 		repo:        "EmperorMK/anomis",
 		versionNeed: "anomis v",
 	},
+	// The memory engine sidecar. Absence degrades to the Markdown
+	// and JSONL stores, never to no memory, so provisioning failure
+	// here is a warning, not a dead surface.
+	{
+		name:        "memrie",
+		repo:        "EmperorMK/memrie",
+		versionNeed: "memrie ",
+	},
 	// The faze store lives in a Rust cdylib the binary dlopens at startup
 	// (internal/fazeffi). It is a library, not a CLI: none of the PATH
 	// resolution applies, and it only has to sit next to ceraa, which is
@@ -152,6 +160,7 @@ type companionState struct {
 var companionStates = map[string]*companionState{
 	"ocellus":     {},
 	"anomis":      {},
+	"memrie":      {},
 	"faze-cdylib": {},
 }
 
@@ -174,6 +183,11 @@ func ReportCompanions(w io.Writer) {
 		}
 		if ok {
 			fmt.Fprintf(w, "ceraa: %s ready (%s)\n", c.name, note)
+			continue
+		}
+		if c.name == "memrie" && !ok {
+			fmt.Fprintf(w, "ceraa: memrie NOT available: %s\n"+
+				"        memory degrades to the Markdown and JSONL stores; turns are unaffected.\n", note)
 			continue
 		}
 		if c.library {
@@ -281,6 +295,35 @@ func EnsureOcellus() bool {
 func EnsureAnomis() bool {
 	ok, _ := ensureCompanion(companions[1])
 	return ok
+}
+
+// EnsureMemrie resolves the memory engine sidecar and returns its
+// path. CERAA_MEMRIE_BIN names an explicit binary and wins over
+// provisioning. ok=false is a degrade, not a failure: the caller
+// serves memory from the old stores.
+func EnsureMemrie() (string, bool) {
+	if bin := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_BIN")); bin != "" {
+		if trustedCompanionFile(bin, true) {
+			return bin, true
+		}
+		return bin, false
+	}
+	for _, c := range companions {
+		if c.name == "memrie" {
+			ok, _ := ensureCompanion(c)
+			return companionStates["memrie"].path, ok
+		}
+	}
+	return "", false
+}
+
+// MemriePath is the last resolved memrie path, "" when unresolved.
+// Cheap: no provisioning, for per-turn callers.
+func MemriePath() string {
+	if bin := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_BIN")); bin != "" {
+		return bin
+	}
+	return companionStates["memrie"].path
 }
 
 // ServeReady checks that the anomis companion's machine face answers: it

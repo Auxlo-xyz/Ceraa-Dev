@@ -23,8 +23,10 @@ import (
 	"ceraa/internal/config"
 	"ceraa/internal/deepseekauth"
 	"ceraa/internal/hermesauth"
+	"ceraa/internal/memrie"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/opencodeauth"
+	"ceraa/internal/provision"
 )
 
 type doctorCheck struct {
@@ -82,6 +84,7 @@ func collectDoctorReport(timeout time.Duration) doctorReport {
 	report.Checks = append(report.Checks, checkTelegram(cfg, timeout))
 	report.Checks = append(report.Checks, checkStorage(cfg)...)
 	report.Checks = append(report.Checks, checkTunnel())
+	report.Checks = append(report.Checks, checkMemrie())
 	return report
 }
 
@@ -480,4 +483,25 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// checkMemrie is a warning surface, never a failure: an absent or
+// degraded engine serves memory from the Markdown and JSONL
+// stores, and doctor says so instead of failing the install.
+func checkMemrie() doctorCheck {
+	mode := memrie.ModeFromEnv()
+	if mode == memrie.ModeOff {
+		return doctorCheck{"memory engine", "OK", "off (CERAA_MEMORY_ENGINE=off); Markdown and JSONL stores serve"}
+	}
+	bin, ok := provision.EnsureMemrie()
+	if !ok || bin == "" {
+		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie not available; memory degrades to Markdown and JSONL stores, turns unaffected", mode)}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	doc, err := memrie.Shared(bin).Doctor(ctx)
+	if err != nil {
+		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie degraded (%v); cached bond and old stores serve", mode, err)}
+	}
+	return doctorCheck{"memory engine", "OK", fmt.Sprintf("mode=%s memrie %v protocol %v db=%s", mode, doc["version"], doc["protocol"], memrie.DBPath())}
 }
