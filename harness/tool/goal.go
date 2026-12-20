@@ -91,6 +91,8 @@ func runGoal(spec operation.Spec) (string, error) {
 		}
 	} else if _, ok := spec.Args["reason"]; ok && exists {
 		action = "update"
+	} else if _, ok := spec.Args["todos"]; ok && exists {
+		action = "update"
 	}
 	switch action {
 	case "create":
@@ -193,6 +195,11 @@ func runGoal(spec operation.Spec) (string, error) {
 		}
 		if plan, ok := spec.Args["plan"].(string); ok {
 			current.Plan = plan
+		}
+		if raw, ok := spec.Args["todos"]; ok {
+			if v, err := goal.ParseTodos(raw); err == nil {
+				current.Todos = v
+			}
 		}
 		if raw, ok := spec.Args["invariants"]; ok {
 			if v, err := goal.ParseInvariants(raw); err == nil {

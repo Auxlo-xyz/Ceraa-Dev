@@ -111,7 +111,18 @@ func NeedsPermission(name string, args map[string]any) bool {
 // tool or action is refused, never waved through.
 func PlanModeAllowed(name string, args map[string]any) bool {
 	switch name {
-	case "read", "inspect", "webfetch", "websearch", "recall", "goal", "question":
+	case "read", "inspect", "webfetch", "websearch", "recall", "question", "get_goal":
+		return true
+	case "goal":
+		// Empty goal call reads current state; any objective, plan,
+		// status, reason or legacy structured field mutates it.
+		for _, field := range []string{"objective", "plan", "status", "reason", "todos", "invariants", "decisions"} {
+			if v, ok := args[field]; ok {
+				if text, isText := v.(string); !isText || text != "" {
+					return false
+				}
+			}
+		}
 		return true
 	case "schedule":
 		return argString(args, "action") == "list"
