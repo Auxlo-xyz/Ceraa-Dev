@@ -241,3 +241,69 @@ func TestRunExecutesRunBatchAsOneTurn(t *testing.T) {
 		t.Errorf("the batch line never finished: %q", joined)
 	}
 }
+
+func TestExpandRunBatchScriptValidation(t *testing.T) {
+	units, spec, errMsg := expandRunBatchScript(llm.StreamedToolCall{
+		Name:      runBatchToolName,
+		Arguments: `{"calls":[{"tool":"alpha","arguments":{},"as":"first"},{"tool":"beta","arguments":{}}],"return":"got ${first} and ${2}"}`,
+	})
+	if errMsg != "" || len(units) != 2 || spec.names[0] != "first" {
+		t.Fatalf("units=%v spec=%+v err=%q", units, spec, errMsg)
+	}
+	for _, args := range []string{
+		`{"calls":[{"tool":"alpha","arguments":{},"as":"a b"}]}`,
+		`{"calls":[{"tool":"alpha","arguments":{},"as":"x"},{"tool":"beta","arguments":{},"as":"x"}]}`,
+		`{"calls":[{"tool":"alpha","arguments":{}}],"return":"${nope}"}`,
+		`{"calls":[{"tool":"alpha","arguments":{}}],"return":"${2}"}`,
+	} {
+		if _, _, msg := expandRunBatchScript(llm.StreamedToolCall{Name: runBatchToolName, Arguments: args}); msg == "" {
+			t.Errorf("accepted %s", args)
+		}
+	}
+}
+
+func TestRenderBatchScriptWithholdsIntermediates(t *testing.T) {
+	big := strings.Repeat("intermediate noise ", 500)
+	spec := batchScript{tools: []string{"alpha", "beta", "gamma"}, names: []string{"a", "b", "c"}, ret: "final: ${c}"}
+	out := renderBatchScript(spec, []string{big, big, "answer"})
+	if strings.Contains(out, "intermediate noise") {
+		t.Fatalf("intermediate leaked: %q", out[:200])
+	}
+	if !strings.Contains(out, "final: answer") || !strings.Contains(out, "2 intermediate result(s) withheld") {
+		t.Fatalf("out = %q", out)
+	}
+	full := len(big)*2 + len("answer")
+	t.Logf("script result %d chars vs classic aggregate ~%d chars (%.1f%% saved, ~%d tokens)",
+		len(out), full, 100*(1-float64(len(out))/float64(full)), (full-len(out))/4)
+}
+
+func TestRenderBatchScriptSurfacesErrors(t *testing.T) {
+	spec := batchScript{tools: []string{"alpha", "beta"}, names: []string{"", "b"}, ret: "${b}"}
+	out := renderBatchScript(spec, []string{"Error: permission denied by user", "ok"})
+	if !strings.Contains(out, "alpha failed: Error: permission denied") {
+		t.Fatalf("error hidden: %q", out)
+	}
+	last := renderBatchScript(batchScript{tools: []string{"alpha", "beta"}, names: []string{"", ""}, ret: "last"},
+		[]string{"first", "second"})
+	if !strings.HasPrefix(last, "second") || strings.Contains(last, "first") {
+		t.Fatalf("last = %q", last)
+	}
+}
+
+func TestAggregateBatchesScriptParentCloses(t *testing.T) {
+	sess := &sessionstore.Session{Operations: []sessionstore.Operation{{ID: "call_s", Status: sessionstore.StatusPending}}}
+	r := &Runner{batchScripts: map[string]batchScript{
+		"call_s": {tools: []string{"alpha", "beta"}, names: []string{"a", "b"}, ret: "${b}"},
+	}}
+	results := map[string]string{"call_s#0": "Error: denied", "call_s#1": "done"}
+	r.aggregateBatches(sess, nil, results)
+	if !strings.Contains(results["call_s"], "done") || !strings.Contains(results["call_s"], "alpha failed") {
+		t.Fatalf("aggregate = %q", results["call_s"])
+	}
+	if sess.Operations[0].Status != sessionstore.StatusCompleted {
+		t.Fatalf("parent not closed: %+v", sess.Operations[0])
+	}
+	if len(r.batchScripts) != 0 {
+		t.Fatal("spec not consumed")
+	}
+}
