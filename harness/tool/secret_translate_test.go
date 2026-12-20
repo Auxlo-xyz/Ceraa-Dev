@@ -21,7 +21,7 @@ func TestRunCommandWithSecretTranslatesTheTimeout(t *testing.T) {
 	if timeout["type"] != "integer" {
 		t.Errorf("timeout type = %v, want integer", timeout["type"])
 	}
-	if want := "Timeout in seconds (default 900, max 3600)."; timeout["description"] != want {
+	if want := "Seconds, max 3600."; timeout["description"] != want {
 		t.Errorf("timeout description = %v, want %q", timeout["description"], want)
 	}
 
@@ -51,5 +51,25 @@ func TestRunCommandWithSecretTranslatesTheTimeout(t *testing.T) {
 	}
 	if d := operation.SpecTimeout(spec); d <= 0 {
 		t.Errorf("SpecTimeout = %v, want the shell default", d)
+	}
+}
+
+// env_var is optional: omitted, it defaults from the secret name so a small
+// model fills two slots; given, it wins exactly as before.
+func TestRunCommandWithSecretDefaultsEnvVar(t *testing.T) {
+	tool := &RunCommandWithSecretTool{}
+	spec, err := tool.Translate(map[string]any{"command": "echo hi", "secret": "gh-token"})
+	if err != nil {
+		t.Fatalf("translate: %v", err)
+	}
+	if got := spec.Args["env_var"]; got != "GH_TOKEN" {
+		t.Errorf("env_var = %v, want GH_TOKEN", got)
+	}
+	spec, err = tool.Translate(map[string]any{"command": "echo hi", "secret": "gh-token", "env_var": "TOKEN"})
+	if err != nil {
+		t.Fatalf("translate explicit: %v", err)
+	}
+	if got := spec.Args["env_var"]; got != "TOKEN" {
+		t.Errorf("env_var = %v, want TOKEN", got)
 	}
 }

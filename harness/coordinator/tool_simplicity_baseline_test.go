@@ -39,24 +39,14 @@ import (
 // its entry; the test fails on a stale entry too, so the list only shrinks.
 var toolByteBaseline = map[string]int{
 	"bash": 586, "edit": 755, "forget": 513, "goal": 396,
-	"list_secrets": 670, "mcp_use": 1205, "one": 1431, "question": 642,
-	"read": 598, "recall": 1344, "research": 1048, "run_batch": 893,
-	"run_command_with_secret": 972, "schedule": 1124, "send_media": 1061,
-	"subagent": 1145, "tg_react": 698, "webfetch": 958, "websearch": 749,
+	"list_secrets": 670, "mcp_use": 679, "one": 839, "question": 642,
+	"read": 598, "recall": 755, "research": 638, "run_batch": 893,
+	"run_command_with_secret": 621, "schedule": 706, "send_media": 713,
+	"subagent": 889, "tg_react": 698, "webfetch": 681, "websearch": 749,
 	"write": 595,
 }
 
-var toolViolationBaseline = map[string][]string{
-	"mcp_use":                 {"bytes"},
-	"one":                     {"bytes"},
-	"recall":                  {"bytes"},
-	"research":                {"bytes"},
-	"run_command_with_secret": {"bytes", "required:4"},
-	"schedule":                {"bytes"},
-	"send_media":              {"bytes"},
-	"subagent":                {"bytes", "enums:3"},
-	"webfetch":                {"bytes"},
-}
+var toolViolationBaseline = map[string][]string{}
 
 // turnSavingArrayExceptions names the exact tool fields exempt from the
 // array-of-objects rule because the array saves whole model turns:
@@ -67,7 +57,7 @@ var turnSavingArrayExceptions = map[string]map[string]bool{
 	"run_batch": {"calls": true},
 }
 
-const toolCatalogueByteBaseline = 17383
+const toolCatalogueByteBaseline = 13616
 
 var plainToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,23}$`)
 

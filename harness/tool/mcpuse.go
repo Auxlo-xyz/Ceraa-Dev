@@ -978,9 +978,7 @@ type mcpUseTool struct{}
 func (t *mcpUseTool) Name() string { return mcpName }
 
 func (t *mcpUseTool) Description() string {
-	return "Third-party mcp tools. search lists tools/schemas; call runs mcp+tool+args per schema; " +
-		"install adds from source (https, pypi:<pkg>, npm:<pkg>), remove uninstalls auto-installed; both need the install lane. " +
-		"Search before calling; never guess args."
+	return "MCP tools. search first for schemas, call mcp+tool+args. install source https/pypi:/npm:, remove by name."
 }
 
 func (t *mcpUseTool) Schema() map[string]any {
@@ -988,13 +986,13 @@ func (t *mcpUseTool) Schema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"action":  map[string]any{"type": "string", "enum": []string{"search", "call", "install", "remove"}},
-			"query":   map[string]any{"type": "string", "description": "search: match words."},
-			"mcp":     map[string]any{"type": "string", "description": "search: restrict; call: name."},
-			"tool":    map[string]any{"type": "string", "description": "call: name from search."},
-			"args":    map[string]any{"type": "object", "description": "call: per returned schema."},
-			"source":  map[string]any{"type": "string", "description": "install: https, pypi:<pkg>[==<v>], npm:<pkg>[@<v>]."},
-			"name":    map[string]any{"type": "string", "description": "install: derived if omitted; remove: target."},
-			"version": map[string]any{"type": "string", "description": "install: pin."},
+			"query":   map[string]any{"type": "string"},
+			"mcp":     map[string]any{"type": "string"},
+			"tool":    map[string]any{"type": "string"},
+			"args":    map[string]any{"type": "object"},
+			"source":  map[string]any{"type": "string"},
+			"name":    map[string]any{"type": "string"},
+			"version": map[string]any{"type": "string"},
 		},
 		"required": []string{"action"},
 	}

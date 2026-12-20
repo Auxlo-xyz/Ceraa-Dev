@@ -29,22 +29,19 @@ type RunCommandWithSecretTool struct{}
 
 func (t *RunCommandWithSecretTool) Name() string { return "run_command_with_secret" }
 func (t *RunCommandWithSecretTool) Description() string {
-	return "Run a shell command with a stored secret injected as an environment variable. " +
-		"The value is not placed in the command line and is not returned. " +
-		"Fails for an unknown or reserved secret name; an unknown name returns " +
-		"the closest stored names so the call can be corrected."
+	return "Run command with stored secret as env var, value never returned. env_var defaults to secret name."
 }
 func (t *RunCommandWithSecretTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"command": map[string]any{"type": "string"},
-			"secret":  map[string]any{"type": "string", "description": "Name of the stored secret to inject"},
-			"env_var": map[string]any{"type": "string", "description": "Environment variable name to inject it as"},
-			"workdir": map[string]any{"type": "string", "description": "Directory to run in"},
-			"timeout": map[string]any{"type": "integer", "description": "Timeout in seconds (default 900, max 3600)."},
+			"secret":  map[string]any{"type": "string"},
+			"env_var": map[string]any{"type": "string"},
+			"workdir": map[string]any{"type": "string"},
+			"timeout": map[string]any{"type": "integer", "description": "Seconds, max 3600."},
 		},
-		"required": []string{"command", "secret", "env_var"},
+		"required": []string{"command", "secret"},
 	}
 }
 
@@ -58,6 +55,9 @@ func (t *RunCommandWithSecretTool) Translate(args map[string]any) (operation.Spe
 	}
 	if strings.TrimSpace(name) == "" {
 		return operation.Spec{}, fmt.Errorf("secret is required")
+	}
+	if strings.TrimSpace(envVar) == "" {
+		envVar = defaultEnvVarName(name)
 	}
 	if !validEnvVarName(envVar) {
 		return operation.Spec{}, fmt.Errorf("env_var must be an environment variable name, got %q", envVar)
@@ -73,6 +73,28 @@ func (t *RunCommandWithSecretTool) TranslateResult(op operation.Operation) strin
 func (t *RunCommandWithSecretTool) Sequential() bool                              { return true }
 func (t *RunCommandWithSecretTool) SequentialQueue() string                       { return "shell" }
 func (t *RunCommandWithSecretTool) MutationKey(map[string]any) string             { return "secret-run" }
+
+// defaultEnvVarName derives the injection name from the secret name when the
+// caller omits env_var: uppercased, non-alphanumerics folded to underscores,
+// a leading digit prefixed. The explicit env_var still wins when given.
+func defaultEnvVarName(secret string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(secret) {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r - 'a' + 'A')
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	name := b.String()
+	if name == "" || (name[0] >= '0' && name[0] <= '9') {
+		name = "_" + name
+	}
+	return name
+}
 
 // validEnvVarName keeps the injected name to something a shell can actually use.
 //

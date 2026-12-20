@@ -176,8 +176,7 @@ func (t *TaskTool) Name() string { return "subagent" }
 // what to do with the result all live in the prompt's toolrules section, per
 // TestDescriptionsCarryNoUsageGuidance.
 func (t *TaskTool) Description() string {
-	return "Delegate to a child agent, always background: returns task id at once, report arrives as a message. " +
-		"start needs subagent_type, description, prompt; resume by task_id. Child sees only prompt, cannot delegate. Continue other work; no duplicates."
+	return "Delegate background child agent. start: subagent_type, description, prompt. resume: task_id+prompt. Child sees only prompt. urgency low/normal/high accepted."
 }
 
 func (t *TaskTool) Schema() map[string]any {
@@ -187,12 +186,12 @@ func (t *TaskTool) Schema() map[string]any {
 			"action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"start", "resume"},
-				"description": "Inferred from task_id if omitted.",
+				"description": "Inferred if omitted.",
 			},
 			"subagent_type": map[string]any{
 				"type":        "string",
 				"enum":        SubagentTypes,
-				"description": "start: explore reads, general works, review critiques.",
+				"description": "explore, general, review.",
 			},
 			"description": map[string]any{
 				"type":        "string",
@@ -200,16 +199,11 @@ func (t *TaskTool) Schema() map[string]any {
 			},
 			"prompt": map[string]any{
 				"type":        "string",
-				"description": "Complete brief; child lacks this conversation.",
+				"description": "Complete brief.",
 			},
 			"task_id": map[string]any{
 				"type":        "string",
 				"description": "resume: id from prior result.",
-			},
-			"urgency": map[string]any{
-				"type":        "string",
-				"enum":        []string{"low", "normal", "high"},
-				"description": "high = bigger budget.",
 			},
 		},
 		"required": []string{"prompt"},

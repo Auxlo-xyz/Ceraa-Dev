@@ -22,23 +22,19 @@ type RecallMemoryTool struct{}
 func (t *RecallMemoryTool) Name() string { return "recall" }
 
 func (t *RecallMemoryTool) Description() string {
-	return "Read stored history/claims. search by regex; open entry whole or claim by id; list one session; tail last messages of a live session (recent-sessions ids). Bare call opens related-memory match."
+	return "Stored history/claims. search regex, open entry or claim, list session, tail live session. Bare: related match. skip, before_seq, after_seq, history accepted."
 }
 func (t *RecallMemoryTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action":     map[string]any{"type": "string", "enum": []string{"search", "open", "list", "tail"}},
-			"regex":      map[string]any{"type": "string", "description": "search: case-insensitive."},
-			"entry":      map[string]any{"type": "integer", "minimum": 0, "description": "open: number from search."},
-			"session":    map[string]any{"type": "string", "description": "list/tail: id (list also all); else scope."},
-			"skip":       map[string]any{"type": "integer", "minimum": 0, "description": "search: page offset."},
-			"before_seq": map[string]any{"type": "integer", "minimum": 0, "description": "search: seq below."},
-			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "search: seq above."},
-			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}},
-			"claim":      map[string]any{"type": "string", "description": "open: clm_ id."},
-			"as_of":      map[string]any{"type": "integer", "minimum": 0, "description": "search: ms epoch, what was valid then."},
-			"history":    map[string]any{"type": "boolean", "description": "search with as_of: include forgotten, labelled."},
+			"action":  map[string]any{"type": "string", "enum": []string{"search", "open", "list", "tail"}},
+			"regex":   map[string]any{"type": "string"},
+			"entry":   map[string]any{"type": "integer", "minimum": 0},
+			"session": map[string]any{"type": "string"},
+			"role":    map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}},
+			"claim":   map[string]any{"type": "string"},
+			"as_of":   map[string]any{"type": "integer", "minimum": 0},
 		},
 	}
 }

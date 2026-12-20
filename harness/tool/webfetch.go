@@ -326,7 +326,7 @@ func (w *WebFetchTool) currentScope() string {
 
 func (w *WebFetchTool) Name() string { return "webfetch" }
 func (w *WebFetchTool) Description() string {
-	return "Fetch HTTP(S) URL as markdown (default), text or html; recent fetch returns cached note unless refresh. Keyless: X posts/profiles/search (f=live=Latest) via FxTwitter, reddit via Arctic Shift, HN items via Algolia, App Store via iTunes. Search: api.fxtwitter.com/2/search?q=..&feed=latest|top&count=100, hn.algolia.com/api/v1/search?query=..&tags=story, itunes.apple.com/search?term=..&entity=software."
+	return "Fetch URL as markdown, text or html. Cached unless refresh. Keyless search: api.fxtwitter.com/2/search, hn.algolia.com/api/v1/search, itunes.apple.com/search; reddit via Arctic Shift."
 }
 
 func (w *WebFetchTool) Schema() map[string]any {
@@ -336,7 +336,7 @@ func (w *WebFetchTool) Schema() map[string]any {
 			"url":     map[string]any{"type": "string"},
 			"format":  map[string]any{"type": "string", "enum": []string{"text", "markdown", "html"}},
 			"timeout": map[string]any{"type": "integer", "description": fmt.Sprintf("Seconds, max %d.", maxTimeoutSecs)},
-			"refresh": map[string]any{"type": "boolean", "description": "Bypass session cache."},
+			"refresh": map[string]any{"type": "boolean"},
 		},
 		"required": []string{"url"},
 	}

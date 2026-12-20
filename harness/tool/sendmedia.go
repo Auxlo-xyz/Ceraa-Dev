@@ -57,9 +57,7 @@ type SendMediaTool struct {
 func (s *SendMediaTool) Name() string { return "send_media" }
 
 func (s *SendMediaTool) Description() string {
-	return "Send a file to the user: an image, a document, a video, or audio. " +
-		"Name a local path, or a file_id from recalled media to resend the original. " +
-		"The destination is the chat you are already in, so name only the file."
+	return "Send file to current chat. path or file_id, optional caption and kind."
 }
 
 func (s *SendMediaTool) Schema() map[string]any {
@@ -68,11 +66,11 @@ func (s *SendMediaTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Absolute path of the file to send. Must already exist. Give path or file_id, not both.",
+				"description": "Existing file path.",
 			},
 			"file_id": map[string]any{
 				"type":        "string",
-				"description": "Provider file id of a file already sent, as named by recalled media. Give path or file_id, not both.",
+				"description": "Recalled media id.",
 			},
 			"caption": map[string]any{
 				"type":        "string",
@@ -81,7 +79,7 @@ func (s *SendMediaTool) Schema() map[string]any {
 			"kind": map[string]any{
 				"type":        "string",
 				"enum":        []string{"auto", "photo", "document", "video", "audio", "voice", "animation"},
-				"description": "How to send it. Defaults to auto, which picks from the file extension.",
+				"description": "Default auto.",
 			},
 		},
 	}
