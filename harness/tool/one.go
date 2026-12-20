@@ -68,9 +68,7 @@ type OneTool struct{}
 func (t *OneTool) Name() string { return "one" }
 
 func (t *OneTool) Description() string {
-	return "One connector over the user's connected apps (Gmail, Slack, Notion, HubSpot). " +
-		"Flow: accounts, then search platform+query, then run with returned systemId/method/path; credentials and grant enforced by One. " +
-		"Requires stored ONE_KEY secret. Every run asks the operator first; PUT/PATCH/DELETE also need confirm=true."
+	return "Connected apps via One. accounts, then search platform+query, then run action_id+connection_key+method+path. Needs ONE_KEY. Run asks operator; writes need confirm=true."
 }
 
 func (t *OneTool) Schema() map[string]any {
@@ -78,16 +76,16 @@ func (t *OneTool) Schema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"op":                map[string]any{"type": "string", "enum": []string{"accounts", "search", "run"}},
-			"platform":          map[string]any{"type": "string", "description": "search: app, e.g. gmail."},
-			"query":             map[string]any{"type": "string", "description": "search: plain words."},
-			"include_knowledge": map[string]any{"type": "boolean", "description": "search: include knowledge guides."},
-			"action_id":         map[string]any{"type": "string", "description": "run: systemId from search."},
-			"connection_key":    map[string]any{"type": "string", "description": "run: key from accounts."},
-			"method":            map[string]any{"type": "string", "description": "run: method from search."},
-			"path":              map[string]any{"type": "string", "description": "run: path, placeholders filled."},
-			"query_string":      map[string]any{"type": "string", "description": "run: optional, e.g. limit=10."},
-			"body":              map[string]any{"type": "string", "description": "run: forwarded unchanged (JSON/form)."},
-			"confirm":           map[string]any{"type": "boolean", "description": "Required for PUT/PATCH/DELETE."},
+			"platform":          map[string]any{"type": "string"},
+			"query":             map[string]any{"type": "string"},
+			"include_knowledge": map[string]any{"type": "boolean"},
+			"action_id":         map[string]any{"type": "string"},
+			"connection_key":    map[string]any{"type": "string"},
+			"method":            map[string]any{"type": "string"},
+			"path":              map[string]any{"type": "string"},
+			"query_string":      map[string]any{"type": "string"},
+			"body":              map[string]any{"type": "string"},
+			"confirm":           map[string]any{"type": "boolean"},
 		},
 		"required": []string{"op"},
 	}

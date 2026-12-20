@@ -51,9 +51,7 @@ func (t *ResearchTool) Name() string { return "research" }
 // Description states what the tool is. When to use it and how to phrase the
 // angles live in the prompt's toolrules section.
 func (t *ResearchTool) Description() string {
-	return "Research a question across the web and return a cited report. " +
-		"Each angle runs as a child agent with its own search/read loop; the reports merge in angle order with a deduplicated source list. " +
-		`Example: {"question":"is faze MVCC?","angles":["commit protocol","concurrency model"],"depth":"standard"}.`
+	return "Web research, cited report. question, optional angles list, depth."
 }
 
 func (t *ResearchTool) Schema() map[string]any {
@@ -62,17 +60,17 @@ func (t *ResearchTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"question": map[string]any{
 				"type":        "string",
-				"description": "the question to research, in full.",
+				"description": "Full question.",
 			},
 			"angles": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "sub-questions to pursue in parallel; one child each. Omit to research the question as a single angle.",
+				"description": "Parallel sub-questions.",
 			},
 			"depth": map[string]any{
 				"type":        "string",
 				"enum":        ResearchDepths,
-				"description": "quick | standard | deep; sets each child's request budget (10, 20 or 40 requests).",
+				"description": "Budget 10/20/40.",
 			},
 		},
 		"required": []string{"question"},

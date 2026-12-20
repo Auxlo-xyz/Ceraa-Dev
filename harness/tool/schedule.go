@@ -25,19 +25,19 @@ type ScheduleTool struct {
 func (t *ScheduleTool) Name() string { return "schedule" }
 
 func (t *ScheduleTool) Description() string {
-	return "Set your own follow-up run in this session: create a job that fires later or repeats, list this session's jobs, or cancel one. Use it when a goal needs a next step you cannot take now."
+	return "Follow-up run in this session. create with prompt and every or at, list, cancel by id."
 }
 
 func (t *ScheduleTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"create", "list", "cancel"}, "description": "What to do."},
-			"name":   map[string]any{"type": "string", "description": "Short label shown in /schedule list."},
-			"prompt": map[string]any{"type": "string", "description": "The instruction your future run receives. Make it self-contained: it starts without this conversation."},
-			"every":  map[string]any{"type": "string", "description": "Repeat interval such as 30m or 2h (minimum 1m). Use every or at, not both."},
-			"at":     map[string]any{"type": "string", "description": "One-shot fire time in RFC3339, such as 2026-12-09T08:00:00Z. Use every or at, not both."},
-			"id":     map[string]any{"type": "string", "description": "Job id, for cancel."},
+			"action": map[string]any{"type": "string", "enum": []string{"create", "list", "cancel"}},
+			"name":   map[string]any{"type": "string"},
+			"prompt": map[string]any{"type": "string", "description": "Self-contained instruction."},
+			"every":  map[string]any{"type": "string", "description": "30m, 2h; min 1m."},
+			"at":     map[string]any{"type": "string", "description": "RFC3339 one-shot."},
+			"id":     map[string]any{"type": "string"},
 		},
 		"required": []string{"action"},
 	}
