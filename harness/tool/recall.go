@@ -37,6 +37,8 @@ func (t *RecallMemoryTool) Schema() map[string]any {
 			"after_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "search: seq above."},
 			"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant", "tool"}},
 			"claim":      map[string]any{"type": "string", "description": "open: clm_ id."},
+			"as_of":      map[string]any{"type": "integer", "minimum": 0, "description": "search: ms epoch, what was valid then."},
+			"history":    map[string]any{"type": "boolean", "description": "search with as_of: include forgotten, labelled."},
 		},
 	}
 }
@@ -152,6 +154,14 @@ func (t *RecallMemoryTool) Translate(args map[string]any) (operation.Spec, error
 	}
 	if role, _ := args["role"].(string); strings.TrimSpace(role) != "" {
 		specArgs["role"] = strings.TrimSpace(role)
+	}
+	if n, ok, err := intArg(args, "as_of"); err != nil {
+		return operation.Spec{}, err
+	} else if ok && n > 0 {
+		specArgs["as_of"] = int64(n)
+	}
+	if history, _ := args["history"].(bool); history {
+		specArgs["history"] = true
 	}
 	return operation.Spec{Type: "recall", Args: specArgs}, nil
 }
@@ -294,6 +304,10 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 	// session filter, entry addressing or live-transcript read,
 	// and those reads never write, so they cannot split-brain.
 	if regex, _ := spec.Args["regex"].(string); strings.TrimSpace(regex) != "" && recallSearchRoutable(spec) {
+		if asOf, _ := spec.Args["as_of"].(int64); asOf > 0 {
+			history, _ := spec.Args["history"].(bool)
+			return memrie.RecallSearchAsOf(context.Background(), provision.MemriePath(), regex, runScope, memoryTier(spec), asOf, history)
+		}
 		old := func() (string, error) {
 			if session == "all" {
 				out, err := compaction.SearchAllMemoriesScoped(dir, regex, runScope)
