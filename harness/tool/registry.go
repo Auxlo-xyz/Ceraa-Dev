@@ -303,7 +303,7 @@ func batchEditRecordSchema() map[string]any {
 
 type EditTool struct{}
 
-func (e *EditTool) Name() string { return "edit_line" }
+func (e *EditTool) Name() string { return "edit" }
 
 // Description states the failure modes, because a tool that fails silently is
 // worse than one that is missing: the model believes it edited a file that is
@@ -319,28 +319,50 @@ func (e *EditTool) Name() string { return "edit_line" }
 // is the tool's contract, and a rule about when to prefer it over a sibling is
 // the prompt's job. TestDescriptionsCarryNoUsageGuidance enforces that split.
 func (e *EditTool) Description() string {
-	return "Replace one exact region in a file. The region may span multiple lines. " +
-		"The match must be unique unless occurrence, 1-based, picks a repeat."
+	return "Edit a file. One change: path, old_text, new_text. Many changes: path and edits list. Text must match exactly once."
 }
 func (e *EditTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path":        map[string]any{"type": "string"},
-			"old_text":    map[string]any{"type": "string", "description": "Exact region to replace"},
-			"new_text":    map[string]any{"type": "string", "description": "Replacement text"},
-			"occurrence":  map[string]any{"type": "integer", "description": "1-based match index, optional"},
-			"replace_all": map[string]any{"type": "boolean", "description": "Replace every occurrence"},
+			"path":     map[string]any{"type": "string"},
+			"old_text": map[string]any{"type": "string"},
+			"new_text": map[string]any{"type": "string"},
+			"edits": map[string]any{
+				"type":  "array",
+				"items": batchEditRecordSchema(),
+			},
 		},
-		"required": []string{"path", "old_text", "new_text"},
+		"required": []string{"path"},
 	}
 }
 func (e *EditTool) Translate(args map[string]any) (operation.Spec, error) {
+	if raw, hasEdits := args["edits"]; hasEdits {
+		if single, ok := raw.(map[string]any); ok {
+			args["edits"] = []any{single}
+		}
+		return (&BatchEditFileTool{}).Translate(args)
+	}
+	if _, hasStart := args["start"]; hasStart {
+		record := map[string]any{}
+		for _, k := range []string{"start", "end", "new_text", "occurrence", "replace_all"} {
+			if v, ok := args[k]; ok {
+				record[k] = v
+			}
+		}
+		args["edits"] = []any{record}
+		return (&BatchEditFileTool{}).Translate(args)
+	}
+	if files, hasFiles := args["files"]; hasFiles {
+		if entries, ok := files.([]any); !ok || len(entries) > 0 {
+			return (&BatchEditFileTool{}).Translate(args)
+		}
+	}
 	p, _ := args["path"].(string)
 	oldText, _ := args["old_text"].(string)
 	newText, _ := args["new_text"].(string)
 	if p == "" || oldText == "" {
-		return operation.Spec{}, fmt.Errorf("path and non-empty old_text are required")
+		return operation.Spec{}, fmt.Errorf(`send {"path":"file","old_text":"exact old text","new_text":"replacement"} or {"path":"file","edits":[{"old_text":"...","new_text":"..."}]}`)
 	}
 	spec := map[string]any{"path": p, "old_text": oldText, "new_text": newText}
 	// Carried only when given, so a spec written before this field keeps its
@@ -554,7 +576,6 @@ func DefaultRegistry() *Registry {
 	r.Register(&ReadTool{})
 	r.Register(&WriteTool{})
 	r.Register(&EditTool{})
-	r.Register(&BatchEditFileTool{})
 	r.Register(&RunCommandWithSecretTool{})
 	r.Register(&ListSecretsTool{})
 

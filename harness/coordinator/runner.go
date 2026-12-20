@@ -3175,9 +3175,10 @@ var canonicalToolAliases = map[string]string{
 	"shell":          "bash",
 	"exec":           "bash",
 	"file_write":     "write",
-	"file_edit":      "edit_line",
-	"edit":           "edit_line",
-	"apply_patch":    "batch_edit_file",
+	"file_edit":      "edit",
+	"edit_line":      "edit",
+	"batch_edit_file": "edit",
+	"apply_patch":    "edit",
 	"web_fetch":      "webfetch",
 	// The recon tools that were merged into one. A session recorded before
 	// the merge called the old names, and that history has to stay
@@ -3201,13 +3202,12 @@ var canonicalToolArgumentAliases = map[string]map[string]string{
 	// edit_line calls in one session failed validation on $.old_text
 	// before these aliases existed. editTextAliases mirrors the text
 	// pairs here for batch_edit_file's nested records; keep in sync.
-	"edit_line": map[string]string{
+	"edit": map[string]string{
 		"file": "path", "filename": "path", "file_path": "path",
 		"old_string": "old_text", "new_string": "new_text",
 		"old": "old_text", "new": "new_text",
 		"search": "old_text", "replace": "new_text",
 	},
-	"batch_edit_file": {"file": "path", "filename": "path", "file_path": "path"},
 	"bash":            {"cmd": "command", "script": "command", "shell_command": "command"},
 	"webfetch":        {"uri": "url", "link": "url"},
 }
@@ -3269,6 +3269,13 @@ var editTextAliases = map[string]string{
 }
 
 func repairToolArguments(toolName string, args map[string]any) bool {
+	if toolName == "edit" {
+		if _, hasPath := args["path"]; !hasPath {
+			if _, hasFiles := args["files"]; hasFiles {
+				args["path"] = "."
+			}
+		}
+	}
 	aliases, ok := canonicalToolArgumentAliases[toolName]
 	if !ok {
 		return false
@@ -3280,7 +3287,7 @@ func repairToolArguments(toolName string, args map[string]any) bool {
 	// ValidateArguments rejects it a level deeper than the flat pass
 	// reaches. The file entries themselves carry a path, so they get the
 	// path aliases too.
-	if toolName != "batch_edit_file" {
+	if toolName != "edit" {
 		return changed
 	}
 	if raw, exists := args["edits"]; exists {

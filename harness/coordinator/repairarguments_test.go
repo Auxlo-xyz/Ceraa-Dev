@@ -12,7 +12,7 @@ import "testing"
 
 func TestRepairEditLineTextAliases(t *testing.T) {
 	args := map[string]any{"path": "a.go", "old_string": "x", "new_string": "y"}
-	if !repairToolArguments("edit_line", args) {
+	if !repairToolArguments("edit", args) {
 		t.Fatal("edit_line aliases not repaired")
 	}
 	if args["old_text"] != "x" || args["new_text"] != "y" {
@@ -25,7 +25,7 @@ func TestRepairEditLineTextAliases(t *testing.T) {
 
 func TestRepairEditLineSearchReplaceAliases(t *testing.T) {
 	args := map[string]any{"file": "a.go", "search": "x", "replace": "y"}
-	repairToolArguments("edit_line", args)
+	repairToolArguments("edit", args)
 	if args["path"] != "a.go" || args["old_text"] != "x" || args["new_text"] != "y" {
 		t.Fatalf("search/replace not normalized: %v", args)
 	}
@@ -33,7 +33,7 @@ func TestRepairEditLineSearchReplaceAliases(t *testing.T) {
 
 func TestRepairEditLineCanonicalArgsUntouched(t *testing.T) {
 	args := map[string]any{"path": "a.go", "old_text": "x", "new_text": "y"}
-	if repairToolArguments("edit_line", args) {
+	if repairToolArguments("edit", args) {
 		t.Fatalf("canonical arguments were rewritten: %v", args)
 	}
 }
@@ -52,7 +52,7 @@ func TestRepairBatchEditFileNestedAliases(t *testing.T) {
 			map[string]any{"search": "p", "replace": "q"},
 		},
 	}
-	if !repairToolArguments("batch_edit_file", args) {
+	if !repairToolArguments("edit", args) {
 		t.Fatal("nested aliases not repaired")
 	}
 	files, ok := args["files"].([]any)

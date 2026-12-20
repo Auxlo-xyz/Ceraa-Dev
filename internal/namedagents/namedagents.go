@@ -66,7 +66,7 @@ const (
 
 var profileTools = map[string][]string{
 	ProfileCore: {
-		"read", "write", "edit_line", "batch_edit_file", "bash",
+		"read", "write", "edit", "bash",
 		"webfetch", "websearch", "recall", "forget",
 		"goal", "question",
 		"subagent", "research",
@@ -74,7 +74,7 @@ var profileTools = map[string][]string{
 	// Draft: local reads and draft writes, no shell, no scheduling,
 	// no media or message sends, no secrets, no connected apps.
 	ProfileDraft: {
-		"read", "write", "edit_line", "batch_edit_file",
+		"read", "write", "edit",
 		"webfetch", "websearch", "recall", "goal", "question",
 	},
 	// Read-only deliberately excludes list_secrets: observing is not
