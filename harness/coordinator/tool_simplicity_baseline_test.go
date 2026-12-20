@@ -25,6 +25,16 @@ import (
 //   - required essentials only: at most three required fields
 //   - lean declaration: at most 900 bytes of canonical JSON
 //
+// One exception, by owner decision 2026-12-20: an array of objects that
+// saves whole model turns is not a violation. edit.edits applies many
+// changes in one call instead of one call per change, and run_batch.calls
+// runs many tools in one turn with intermediates withheld. Flattening
+// either would cost more turns than the shape costs the model, so those
+// two fields are exempt from the array-of-objects rule only. Every other
+// rule still applies to both tools, and any other array of objects still
+// violates. The exemption list below is exact: tool and field, nothing
+// broader, so a new turn-saving case is a deliberate addition here.
+//
 // Existing violations are pinned per tool below. Fixing one means deleting
 // its entry; the test fails on a stale entry too, so the list only shrinks.
 var toolByteBaseline = map[string]int{
@@ -37,17 +47,24 @@ var toolByteBaseline = map[string]int{
 }
 
 var toolViolationBaseline = map[string][]string{
-	"edit":                    {"array-of-objects:edits"},
 	"mcp_use":                 {"bytes"},
 	"one":                     {"bytes"},
 	"recall":                  {"bytes"},
 	"research":                {"bytes"},
-	"run_batch":               {"array-of-objects:calls"},
 	"run_command_with_secret": {"bytes", "required:4"},
 	"schedule":                {"bytes"},
 	"send_media":              {"bytes"},
 	"subagent":                {"bytes", "enums:3"},
 	"webfetch":                {"bytes"},
+}
+
+// turnSavingArrayExceptions names the exact tool fields exempt from the
+// array-of-objects rule because the array saves whole model turns:
+// edit.edits is many file changes in one call, run_batch.calls is many
+// tool calls in one turn. See the rationale in the file header.
+var turnSavingArrayExceptions = map[string]map[string]bool{
+	"edit":      {"edits": true},
+	"run_batch": {"calls": true},
 }
 
 const toolCatalogueByteBaseline = 17383
@@ -79,7 +96,7 @@ func simplicityViolations(name string, declBytes int, params map[string]any) []s
 			}
 		case "array":
 			items, _ := spec["items"].(map[string]any)
-			if items != nil && items["type"] == "object" {
+			if items != nil && items["type"] == "object" && !turnSavingArrayExceptions[name][field] {
 				out = append(out, "array-of-objects:"+field)
 			}
 		}
