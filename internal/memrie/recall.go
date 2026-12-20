@@ -72,7 +72,7 @@ func RecallSearch(ctx context.Context, bin, query, scope, tier string, old func(
 		logger.Get().Info(fmt.Sprintf("memrie recall degraded (%v); old memory stores serve", err))
 		return old()
 	}
-	return RenderRecall(res.Hits), nil
+	return RenderRecall(StripMediaForScope(res.Hits, scope)), nil
 }
 
 var recallClaimIDRe = regexp.MustCompile(`clm_[0-9a-f]+`)
@@ -129,6 +129,9 @@ func RecallClaim(ctx context.Context, bin, claimID, scope, tier string, old func
 		return old()
 	}
 	hit, found, err := engineClaim(ctx, bin, claimID, scope, tier)
+	if found {
+		hit = StripMediaForScope([]Hit{hit}, scope)[0]
+	}
 	if err != nil || !found {
 		logger.Get().Info(fmt.Sprintf("memrie recall claim degraded (found=%v err=%v); old memory stores serve", found, err))
 		return old()
@@ -181,6 +184,7 @@ func recallHitLine(h Hit) string {
 	}
 	b.WriteString(": ")
 	b.WriteString(h.Text)
+	b.WriteString(renderMediaRef(h))
 	if h.Status == "undetermined" {
 		b.WriteString(" UNDETERMINED, conflicting versions, do not treat as settled")
 	}
@@ -205,7 +209,7 @@ func recallHitLine(h Hit) string {
 // undetermined claim reads as retired, not as current fact.
 func RenderRecallClaim(h Hit) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "claim %s (%s, %s, scope %s)\n%s\n", h.ID, h.Kind, h.Status, h.Scope, h.Text)
+	fmt.Fprintf(&b, "claim %s (%s, %s, scope %s)\n%s%s\n", h.ID, h.Kind, h.Status, h.Scope, h.Text, renderMediaRef(h))
 	if h.Source != "" || h.Session != "" {
 		day := ""
 		if h.RecordedAt > 0 {

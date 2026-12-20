@@ -125,6 +125,8 @@ type tgMessage struct {
 	Photo             []struct {
 		FileID   string `json:"file_id"`
 		FileSize int64  `json:"file_size"`
+		Width    int64  `json:"width"`
+		Height   int64  `json:"height"`
 	} `json:"photo"`
 	// ForwardOrigin marks a forwarded message. From is the forwarder, the
 	// only authenticated sender; the origin names where the content came
@@ -140,10 +142,13 @@ type tgMessage struct {
 	Document    *struct {
 		FileID   string `json:"file_id"`
 		FileName string `json:"file_name"`
+		MimeType string `json:"mime_type"`
 		FileSize int64  `json:"file_size"`
 	} `json:"document"`
 	Voice *struct {
 		FileID   string `json:"file_id"`
+		MimeType string `json:"mime_type"`
+		Duration int64  `json:"duration"`
 		FileSize int64  `json:"file_size"`
 	} `json:"voice"`
 	// Audio, video and animation each arrive on their own field, never as a
@@ -154,16 +159,26 @@ type tgMessage struct {
 		FileID   string `json:"file_id"`
 		FileName string `json:"file_name"`
 		Title    string `json:"title"`
+		MimeType string `json:"mime_type"`
+		Duration int64  `json:"duration"`
 		FileSize int64  `json:"file_size"`
 	} `json:"audio"`
 	Video *struct {
 		FileID   string `json:"file_id"`
 		FileName string `json:"file_name"`
+		MimeType string `json:"mime_type"`
+		Width    int64  `json:"width"`
+		Height   int64  `json:"height"`
+		Duration int64  `json:"duration"`
 		FileSize int64  `json:"file_size"`
 	} `json:"video"`
 	Animation *struct {
 		FileID   string `json:"file_id"`
 		FileName string `json:"file_name"`
+		MimeType string `json:"mime_type"`
+		Width    int64  `json:"width"`
+		Height   int64  `json:"height"`
+		Duration int64  `json:"duration"`
 		FileSize int64  `json:"file_size"`
 	} `json:"animation"`
 }
@@ -225,9 +240,13 @@ const allowedUpdatesParam = "%5B%22message%22%2C%22callback_query%22%2C%22messag
 type photoAlbum struct {
 	chatID   int64
 	key      uploadKey
+	groupID  string
 	caption  string
 	updateID int
 	fileIDs  []string
+	// dims parallels fileIDs: the largest size Telegram reported
+	// for each photo, carried for media capture.
+	dims [][2]int64
 	// reservations parallels fileIDs in a group: quota was reserved as
 	// each photo arrived, before any download, and flush settles or
 	// releases each one. Nil entries are private-chat photos.
@@ -268,16 +287,26 @@ func queueAlbumPhoto(token, groupID string, chatID, userID int64, updateID int, 
 	queueAlbumPhotoSubmit(token, groupID, uploadKey{chatID: chatID, userID: userID}, updateID, fileID, size, caption, nil, nil)
 }
 
+// queueAlbumPhotoDims is queueAlbumPhotoSubmit with the photo
+// dimensions Telegram reported, for media capture.
+func queueAlbumPhotoDims(token, groupID string, key uploadKey, updateID int, fileID string, size, width, height int64, caption string, reservation *mediaReservation, submit func(string, bool)) {
+	queueAlbumPhotoSubmitDims(token, groupID, key, updateID, fileID, size, width, height, caption, reservation, submit)
+}
+
 // queueAlbumPhotoSubmit queues one album photo. reservation, when set, is
 // the group media quota already charged for this photo; a photo past the
 // album cap releases it rather than holding quota for a file that will
 // never download.
 func queueAlbumPhotoSubmit(token, groupID string, key uploadKey, updateID int, fileID string, size int64, caption string, reservation *mediaReservation, submit func(string, bool)) {
+	queueAlbumPhotoSubmitDims(token, groupID, key, updateID, fileID, size, 0, 0, caption, reservation, submit)
+}
+
+func queueAlbumPhotoSubmitDims(token, groupID string, key uploadKey, updateID int, fileID string, size, width, height int64, caption string, reservation *mediaReservation, submit func(string, bool)) {
 	albumMu.Lock()
 	mapKey := albumKey(key, groupID)
 	ab, ok := albumGroups[mapKey]
 	if !ok {
-		ab = &photoAlbum{chatID: key.chatID, key: key, submit: submit}
+		ab = &photoAlbum{chatID: key.chatID, key: key, groupID: groupID, submit: submit}
 		albumGroups[mapKey] = ab
 		go func() {
 			time.Sleep(albumFlushWindow)
@@ -289,6 +318,7 @@ func queueAlbumPhotoSubmit(token, groupID string, key uploadKey, updateID int, f
 	}
 	if len(ab.fileIDs) < maxAlbumPhotos {
 		ab.fileIDs = append(ab.fileIDs, fileID)
+		ab.dims = append(ab.dims, [2]int64{width, height})
 		ab.reservations = append(ab.reservations, reservation)
 	} else if reservation != nil {
 		reservation.release()
@@ -333,6 +363,15 @@ func flushAlbum(token string, ab *photoAlbum) {
 			}
 		}
 		defaultState.noteUpload(ab.key, "photo", path, "")
+		var width, height int64
+		if i < len(ab.dims) {
+			width, height = ab.dims[i][0], ab.dims[i][1]
+		}
+		captureIncomingMedia(incomingMedia{
+			chatID: ab.chatID, userID: ab.key.userID, threadID: ab.key.threadID,
+			kind: "photo", path: path, fileID: fileID, caption: ab.caption,
+			albumID: ab.groupID, width: width, height: height,
+		})
 		paths = append(paths, path)
 	}
 	if len(paths) == 0 {
@@ -1795,7 +1834,8 @@ func Run() error {
 				// media_group_id. Collect them and hand the run one turn with
 				// every image, instead of one run per photo.
 				if gid := u.Message.MediaGroupID; gid != "" {
-					queueAlbumPhoto(token, gid, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Photo[len(u.Message.Photo)-1].FileID, u.Message.Photo[len(u.Message.Photo)-1].FileSize, u.Message.Caption)
+					largest := u.Message.Photo[len(u.Message.Photo)-1]
+					queueAlbumPhotoDims(token, gid, uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, u.UpdateID, largest.FileID, largest.FileSize, largest.Width, largest.Height, u.Message.Caption, nil, nil)
 					continue
 				}
 				// Download largest photo via getFile -> attach to harness
@@ -1807,6 +1847,12 @@ func Run() error {
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
 				} else {
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
+					largest := u.Message.Photo[len(u.Message.Photo)-1]
+					captureIncomingMedia(incomingMedia{
+						chatID: u.Message.Chat.ID, userID: u.Message.From.ID,
+						kind: "photo", path: path, fileID: fileID, caption: u.Message.Caption,
+						width: largest.Width, height: largest.Height,
+					})
 					// A pending question takes the photo too. The typed-answer
 					// path above only reads u.Message.Text, which a photo message
 					// never carries, so an answer sent as a photo used to fall
@@ -1851,6 +1897,12 @@ func Run() error {
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
 				} else {
 					defaultState.noteUpload(uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, "document", path, u.Message.Document.FileName)
+					captureIncomingMedia(incomingMedia{
+						chatID: u.Message.Chat.ID, userID: u.Message.From.ID,
+						kind: "document", path: path, fileID: u.Message.Document.FileID,
+						caption: u.Message.Caption, filename: u.Message.Document.FileName,
+						mimeType: u.Message.Document.MimeType,
+					})
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
 				}
 				continue
@@ -1865,6 +1917,12 @@ func Run() error {
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
 				} else {
 					defaultState.noteUpload(uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, "voice", path, "")
+					captureIncomingMedia(incomingMedia{
+						chatID: u.Message.Chat.ID, userID: u.Message.From.ID,
+						kind: "voice", path: path, fileID: u.Message.Voice.FileID,
+						caption: u.Message.Caption, mimeType: u.Message.Voice.MimeType,
+						durationMs: u.Message.Voice.Duration * 1000,
+					})
 					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
 				}
 				continue
@@ -1874,17 +1932,17 @@ func Run() error {
 				if name == "" {
 					name = strings.TrimSpace(u.Message.Audio.Title)
 				}
-				saveIncomingMedia(token, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Audio.FileID, u.Message.Audio.FileSize,
+				saveIncomingMedia(token, u.Message, u.UpdateID, u.Message.Audio.FileID, u.Message.Audio.FileSize,
 					"audio", name)
 				continue
 			}
 			if u.Message.Video != nil {
-				saveIncomingMedia(token, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Video.FileID, u.Message.Video.FileSize,
+				saveIncomingMedia(token, u.Message, u.UpdateID, u.Message.Video.FileID, u.Message.Video.FileSize,
 					"video", strings.TrimSpace(u.Message.Video.FileName))
 				continue
 			}
 			if u.Message.Animation != nil {
-				saveIncomingMedia(token, u.Message.Chat.ID, u.Message.From.ID, u.UpdateID, u.Message.Animation.FileID, u.Message.Animation.FileSize,
+				saveIncomingMedia(token, u.Message, u.UpdateID, u.Message.Animation.FileID, u.Message.Animation.FileSize,
 					"animation", strings.TrimSpace(u.Message.Animation.FileName))
 				continue
 			}
@@ -2567,7 +2625,8 @@ func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
 // "download failed": a file over Telegram's cap and a request that timed out
 // are different problems and the sender can only fix the first by sending
 // something smaller.
-func saveIncomingMedia(token string, chatID, userID int64, updateID int, fileID string, size int64, kind, name string) {
+func saveIncomingMedia(token string, msg *tgMessage, updateID int, fileID string, size int64, kind, name string) {
+	chatID, userID := msg.Chat.ID, msg.From.ID
 	GetDefaultInbox().CheckAndRecord(updateID)
 	noticeID := downloadNoticeStart(token, chatID)
 	path, err := downloadTelegramFile(token, fileID, size, name)
@@ -2578,7 +2637,39 @@ func saveIncomingMedia(token string, chatID, userID int64, updateID int, fileID 
 	}
 	path = saveWithSenderName(path, name)
 	defaultState.noteUpload(uploadKey{chatID: chatID, userID: userID}, kind, path, name)
+	captureIncomingMedia(mediaMetaFromMessage(msg, kind, path, fileID, name))
 	downloadNoticeDone(token, chatID, noticeID, true)
+}
+
+// mediaMetaFromMessage reads the capture metadata for one
+// non-photo file off the message that carried it: caption,
+// dimensions, duration, and mime type, whichever fields the
+// kind arrived with.
+func mediaMetaFromMessage(msg *tgMessage, kind, path, fileID, name string) incomingMedia {
+	media := incomingMedia{
+		chatID: msg.Chat.ID, userID: msg.From.ID, kind: kind,
+		path: path, fileID: fileID, caption: msg.Caption, filename: name,
+		albumID: msg.MediaGroupID,
+	}
+	switch {
+	case msg.Document != nil:
+		media.mimeType = msg.Document.MimeType
+	case msg.Voice != nil:
+		media.mimeType = msg.Voice.MimeType
+		media.durationMs = msg.Voice.Duration * 1000
+	case msg.Audio != nil:
+		media.mimeType = msg.Audio.MimeType
+		media.durationMs = msg.Audio.Duration * 1000
+	case msg.Video != nil:
+		media.mimeType = msg.Video.MimeType
+		media.width, media.height = msg.Video.Width, msg.Video.Height
+		media.durationMs = msg.Video.Duration * 1000
+	case msg.Animation != nil:
+		media.mimeType = msg.Animation.MimeType
+		media.width, media.height = msg.Animation.Width, msg.Animation.Height
+		media.durationMs = msg.Animation.Duration * 1000
+	}
+	return media
 }
 
 // senderFileName reduces a sender's filename to something safe to write under

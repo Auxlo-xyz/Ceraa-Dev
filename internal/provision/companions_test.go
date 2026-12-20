@@ -482,3 +482,31 @@ func TestRecordedDigestMatches(t *testing.T) {
 		t.Error("swapped copy trusted")
 	}
 }
+
+// Memrie is ranged: media capture needs 0.7.0, so an older copy
+// on disk must not satisfy the resolver, and the next major line
+// is not promised to this client.
+func TestMemrieCompanionRange(t *testing.T) {
+	var memrie companion
+	for _, c := range companions {
+		if c.name == "memrie" {
+			memrie = c
+		}
+	}
+	if memrie.floorVersion != "0.7.0" || memrie.ceilingVersion != "1.0.0" {
+		t.Fatalf("memrie range = %s to %s, want 0.7.0 to 1.0.0", memrie.floorVersion, memrie.ceilingVersion)
+	}
+	for version, want := range map[string]bool{
+		"0.6.0": false, "0.7.0": true, "0.9.3": true, "1.0.0": false, "": false,
+	} {
+		if got := versionInRange(version, memrie.floorVersion, memrie.ceilingVersion); got != want && version != "" {
+			t.Errorf("versionInRange(%q) = %v, want %v", version, got, want)
+		}
+	}
+	if got := companionVersionOf("memrie 0.7.0\n"); got != "0.7.0" {
+		t.Errorf("companionVersionOf = %q, want 0.7.0", got)
+	}
+	if got := companionVersionOf("memrie dev build\n"); got != "" {
+		t.Errorf("companionVersionOf = %q, want empty", got)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,7 @@ var mediaUploadField = map[string]string{
 	"sendVideo":     "video",
 	"sendAudio":     "audio",
 	"sendAnimation": "animation",
+	"sendVoice":     "voice",
 	"sendDocument":  "document",
 }
 
@@ -137,6 +139,54 @@ func (s *telegramMediaSender) SendMedia(ctx context.Context, path, caption strin
 		return "", fmt.Errorf("Telegram rejected the upload: %s", result.Description)
 	}
 	return fmt.Sprintf("sent %s to the user", filepath.Base(path)), nil
+}
+
+// SendMediaByID resends a file Telegram already holds, named by
+// its file_id: the reattach path for media memory recall. No
+// upload happens; Telegram serves its own copy, so a file whose
+// local copy is gone still resends. The destination is the
+// configured chat, exactly as for an upload send.
+func (s *telegramMediaSender) SendMediaByID(ctx context.Context, fileID, caption string, kind tool.MediaKind) (string, error) {
+	if s.token == "" || s.chatID == 0 {
+		return "", fmt.Errorf("no Telegram destination is configured")
+	}
+	method := tool.MediaEndpointFor("", kind)
+	field, ok := mediaUploadField[method]
+	if !ok {
+		return "", fmt.Errorf("unsupported media method %q", method)
+	}
+	form := url.Values{}
+	form.Set("chat_id", fmt.Sprintf("%d", s.chatID))
+	if s.threadID != 0 {
+		form.Set("message_thread_id", fmt.Sprintf("%d", s.threadID))
+	}
+	if caption != "" {
+		form.Set("caption", truncateForTelegram(caption))
+	}
+	form.Set(field, fileID)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, api(method, s.token), strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := s.client.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("resend to Telegram: %w", err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
+	if response.StatusCode >= 300 {
+		return "", fmt.Errorf("Telegram rejected the resend (%d): %s", response.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	_ = json.Unmarshal(raw, &result)
+	if !result.OK {
+		return "", fmt.Errorf("Telegram rejected the resend: %s", result.Description)
+	}
+	return "resent the original file to the user", nil
 }
 
 // truncateForTelegram keeps a caption inside the bot API limit rather than

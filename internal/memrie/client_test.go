@@ -26,8 +26,16 @@ for line in sys.stdin:
     if m == "hello":
         proto = 99 if mode == "badproto" else 1
         result = {"protocol": proto, "version": "9.9.9", "capabilities": []}
+    elif m == "media_put":
+        marker = os.environ.get("FAKE_MEMRIE_MARKER", "")
+        if marker:
+            open(marker, "a").write(json.dumps(p) + "\n")
+        result = {"claim": {"id": "clm_media"}, "media": {"claim_id": "clm_media", "media_kind": p.get("media_kind",""), "content_hash": p.get("content_hash",""), "descriptor": p.get("descriptor",""), "path": p.get("path"), "file_id": p.get("file_id"), "scope": p.get("scope","")}, "deduped": False}
     elif m == "match":
-        result = {"hits": [{"id": "clm_new", "kind": "fact", "text": "engine fact", "scope": p.get("scope",""), "status": "active", "score": 1.0}], "text": "", "tokens": 3}
+        hits = [{"id": "clm_new", "kind": "fact", "text": "engine fact", "scope": p.get("scope",""), "status": "active", "score": 1.0}]
+        if mode == "media":
+            hits = [{"id": "clm_media", "kind": "media", "text": "harbour photo at dusk", "scope": p.get("scope",""), "status": "active", "score": 1.0, "media": {"claim_id": "clm_media", "media_kind": "photo", "content_hash": "abc", "descriptor": "harbour photo at dusk", "filename": "harbour.jpg", "path": os.environ.get("FAKE_MEDIA_PATH",""), "file_id": "FILE_ID_1", "album_id": "album-1", "scope": os.environ.get("FAKE_MEDIA_SCOPE", p.get("scope",""))}}]
+        result = {"hits": hits, "text": "", "tokens": 3}
     elif m == "bond":
         result = {"text": "engine bond core", "hash": "abc", "tokens": 4, "watermark": 7}
     elif m == "hot_delta":
@@ -40,10 +48,10 @@ for line in sys.stdin:
         marker = os.environ.get("FAKE_MEMRIE_MARKER", "")
         if marker:
             open(marker, "a").write("recall\n")
-        hits = [] if mode == "empty" else [
+        hits = [] if mode == "empty" else ([{"id": "clm_media", "kind": "media", "text": "harbour photo at dusk", "scope": p.get("scope",""), "status": "active", "score": 1.0, "source": "telegram", "session": "s1", "recorded_at": 1766102400000, "media": {"claim_id": "clm_media", "media_kind": "photo", "content_hash": "abc", "descriptor": "harbour photo at dusk", "filename": "harbour.jpg", "path": os.environ.get("FAKE_MEDIA_PATH",""), "file_id": "FILE_ID_1", "scope": os.environ.get("FAKE_MEDIA_SCOPE", p.get("scope",""))}}] if mode == "media" else [
             {"id": "clm_new", "kind": "fact", "text": "engine fact", "scope": p.get("scope",""), "status": "active", "score": 1.0, "source": "harvest", "session": "s1", "recorded_at": 1766102400000},
             {"id": "ep_1", "kind": "episode", "text": "folded summary", "scope": p.get("scope",""), "status": "active", "score": 0.5, "session": "s1", "recorded_at": 1766102400000},
-        ]
+        ])
         result = {"scope": p.get("scope",""), "hits": hits}
     elif m == "consolidate":
         marker = os.environ.get("FAKE_MEMRIE_MARKER", "")

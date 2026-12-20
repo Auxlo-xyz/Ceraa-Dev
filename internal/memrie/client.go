@@ -104,6 +104,9 @@ type Hit struct {
 	Session    string  `json:"session"`
 	AuthorID   string  `json:"author_id,omitempty"`
 	RecordedAt int64   `json:"recorded_at"`
+	// Media rides media descriptor claims only (Memrie 0.7.0);
+	// older engines and ordinary claims leave it nil.
+	Media *MediaRef `json:"media,omitempty"`
 }
 
 type MatchResult struct {
