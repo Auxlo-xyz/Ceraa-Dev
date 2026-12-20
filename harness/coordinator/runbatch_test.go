@@ -307,3 +307,153 @@ func TestAggregateBatchesScriptParentCloses(t *testing.T) {
 		t.Fatal("spec not consumed")
 	}
 }
+
+func TestExpandRunBatchDependencies(t *testing.T) {
+	_, spec, errMsg := expandRunBatchScript(llm.StreamedToolCall{
+		Name:      runBatchToolName,
+		Arguments: `{"calls":[{"tool":"reader","arguments":{"path":"${found}","cmd":"echo ${HOME}"}},{"tool":"finder","arguments":{},"as":"found"}],"return":"last"}`,
+	})
+	if errMsg != "" {
+		t.Fatalf("forward reference rejected: %s", errMsg)
+	}
+	if len(spec.deps[0]) != 1 || spec.deps[0][0] != 1 {
+		t.Fatalf("deps = %v, want call 1 depends on call 2 (unbound ${HOME} literal)", spec.deps)
+	}
+	for _, args := range []string{
+		`{"calls":[{"tool":"a","arguments":{"x":"${b}"},"as":"a"},{"tool":"b","arguments":{"x":"${a}"},"as":"b"}]}`,
+		`{"calls":[{"tool":"a","arguments":{"x":"${a}"},"as":"a"}]}`,
+	} {
+		if _, _, msg := expandRunBatchScript(llm.StreamedToolCall{Name: runBatchToolName, Arguments: args}); !strings.Contains(msg, "cycle") {
+			t.Errorf("cycle accepted or wrong error: %q", msg)
+		}
+	}
+	args := map[string]any{"path": "${found}", "nested": []any{map[string]any{"v": "pre ${found} post ${HOME}"}}, "summary": "Reading ${found}"}
+	substituteBatchArguments(args, map[string]string{"found": "/tmp/x.txt"})
+	if args["path"] != "/tmp/x.txt" {
+		t.Fatalf("path = %v", args["path"])
+	}
+	if got := args["nested"].([]any)[0].(map[string]any)["v"]; got != "pre /tmp/x.txt post ${HOME}" {
+		t.Fatalf("nested = %v", got)
+	}
+	if args["summary"] != "Reading ${found}" {
+		t.Fatalf("summary substituted: %v", args["summary"])
+	}
+}
+
+type echoTestTool struct{ name string }
+
+func (t echoTestTool) Name() string        { return t.name }
+func (t echoTestTool) Description() string { return "echo" }
+func (t echoTestTool) Schema() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}, "required": []string{"command"}}
+}
+func (t echoTestTool) Translate(args map[string]any) (operation.Spec, error) {
+	return operation.Spec{Type: "shell", Args: map[string]any{"command": args["command"]}}, nil
+}
+func (t echoTestTool) TranslateResult(operation.Operation) string { return "" }
+func (t echoTestTool) Run(operation.Spec) (string, error)         { return "", nil }
+
+// Sequential script end to end: the second call's argument is built from
+// the first call's result, intermediates stay out of the returned text,
+// and the whole script still costs one model turn.
+func TestRunExecutesSequentialRunBatch(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		mu.Lock()
+		requests++
+		n := requests
+		mu.Unlock()
+		var payload map[string]any
+		if n == 1 {
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{
+				"tool_calls": []any{map[string]any{
+					"index": 0,
+					"id":    "call_s",
+					"function": map[string]any{
+						"name":      runBatchToolName,
+						"arguments": `{"calls":[{"tool":"finder","arguments":{"command":"printf /tmp/secret-path.txt"},"as":"found"},{"tool":"reader","arguments":{"command":"printf got-${found}"}}],"return":"last"}`,
+					},
+				}},
+			}}}}
+		} else {
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "done"}}}}
+		}
+		encoded, _ := json.Marshal(payload)
+		fmt.Fprintf(w, "data: %s\n\n", encoded)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := tool.NewRegistry()
+	reg.Register(echoTestTool{name: "finder"})
+	reg.Register(echoTestTool{name: "reader"})
+	runner := New(RunnerConfig{
+		SessionID: "seqbatch", SystemPrompt: "STATIC",
+		Model: llm.FromProvider(server.URL, "test", "test"), ModelCatalogURL: "http://127.0.0.1:1",
+		GoalDir: t.TempDir(), MaxRequests: 4,
+	}, store, reg)
+	if _, err := runner.Run(context.Background(), "script please"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := store.Load("seqbatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := requests
+	mu.Unlock()
+	if got != 2 {
+		t.Errorf("model requests = %d, want 2 (one script turn, one answer)", got)
+	}
+	var toolResults []string
+	for _, m := range sess.Messages {
+		if m.Role == llm.RoleTool {
+			toolResults = append(toolResults, m.ToolResult)
+		}
+	}
+	if len(toolResults) != 1 || !strings.Contains(toolResults[0], "got-/tmp/secret-path.txt") {
+		t.Fatalf("tool results = %v", toolResults)
+	}
+	if strings.Contains(toolResults[0], "[1] finder") {
+		t.Fatalf("intermediate leaked into context: %q", toolResults[0])
+	}
+	t.Logf("sequential script result %d chars; classic two-turn flow would also carry the intermediate result and a second tool catalogue", len(toolResults[0]))
+}
+
+func TestPrepareDeferredSkipsFailedDependency(t *testing.T) {
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := tool.NewRegistry()
+	reg.Register(echoTestTool{name: "reader"})
+	r := New(RunnerConfig{SessionID: "skipbatch", GoalDir: t.TempDir()}, store, reg)
+	_, spec, errMsg := expandRunBatchScript(llm.StreamedToolCall{
+		Name:      runBatchToolName,
+		Arguments: `{"calls":[{"tool":"finder","arguments":{"command":"false"},"as":"found"},{"tool":"reader","arguments":{"command":"printf ${found}"}}],"return":"last"}`,
+	})
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	spec.started[0] = true
+	r.batchScripts = map[string]batchScript{"call_f": spec}
+	sess := &sessionstore.Session{ID: "skipbatch", Operations: []sessionstore.Operation{
+		{ID: "call_f#0", Tool: "finder", Status: sessionstore.StatusFailed, Output: "Error: permission denied by user"},
+	}}
+	results := map[string]string{"call_f#0": "Error: permission denied by user"}
+	dispatched, _, err := r.prepareDeferredBatches(context.Background(), sess, "run1", results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dispatched) != 0 {
+		t.Fatalf("dependent dispatched on failed input: %+v", dispatched)
+	}
+	if !strings.Contains(results["call_f#1"], "skipped: dependency [1] finder failed") {
+		t.Fatalf("skip not surfaced: %q", results["call_f#1"])
+	}
+}
