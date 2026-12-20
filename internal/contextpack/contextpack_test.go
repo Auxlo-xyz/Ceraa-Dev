@@ -19,7 +19,7 @@ func seedPack(t *testing.T, s *Service) Pack {
 	pack, err := s.Create(42, Input{
 		ID: "acme", Name: "Acme Studio", Scope: "owner",
 		Sections: []Section{
-			{Kind: KindCompany, Title: "Company", Body: "Acme Studio is a brand agency in Lagos.", Entities: []string{"Acme Studio"}},
+			{Kind: KindCompany, Title: "Company", Body: "Acme Studio is a brand agency in Toronto.", Entities: []string{"Acme Studio"}},
 			{Kind: KindClients, Title: "Clients", Body: "Clients: Northwind Traders, Helios Health. Northwind reports monthly."},
 			{Kind: KindTone, Title: "Tone", Body: "TODO: plain, formal, or your own wording rules"},
 			{Kind: KindProducts, Title: "Products", Body: "Brand identity sprints and monthly reporting retainers."},

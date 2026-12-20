@@ -70,7 +70,7 @@ func TestLiveCodexAgentTurn(t *testing.T) {
 	err := client.Stream(ctx, StreamRequest{
 		Messages: []Item{
 			{Kind: "text", Role: RoleSystem, Text: "You are a weather assistant. Always use the tool for weather questions."},
-			{Kind: "text", Role: RoleUser, Text: "What is the weather in Lagos? Use the tool."},
+			{Kind: "text", Role: RoleUser, Text: "What is the weather in Berlin? Use the tool."},
 		},
 		Tools:  tools,
 		Reason: ReasonLow,
@@ -93,7 +93,7 @@ func TestLiveCodexAgentTurn(t *testing.T) {
 		t.Fatalf("turn 1: tool call = %+v, want get_weather", call)
 	}
 	t.Logf("turn 1: called %s(%s)", call.Name, call.Arguments)
-	if !strings.Contains(call.Arguments, "Lagos") {
+	if !strings.Contains(call.Arguments, "Berlin") {
 		t.Errorf("turn 1: arguments %q do not name the city", call.Arguments)
 	}
 
@@ -102,9 +102,9 @@ func TestLiveCodexAgentTurn(t *testing.T) {
 	err = client.Stream(ctx, StreamRequest{
 		Messages: []Item{
 			{Kind: "text", Role: RoleSystem, Text: "You are a weather assistant. Always use the tool for weather questions."},
-			{Kind: "text", Role: RoleUser, Text: "What is the weather in Lagos? Use the tool."},
+			{Kind: "text", Role: RoleUser, Text: "What is the weather in Berlin? Use the tool."},
 			{Kind: "tool_call", CallID: call.ID, Name: call.Name, Args: call.Arguments},
-			{Kind: "text", Role: RoleTool, CallID: call.ID, Name: call.Name, Output: `{"temp_c":29,"sky":"rain","city":"Lagos"}`},
+			{Kind: "text", Role: RoleTool, CallID: call.ID, Name: call.Name, Output: `{"temp_c":29,"sky":"rain","city":"Berlin"}`},
 		},
 		Tools:  tools,
 		Reason: ReasonLow,

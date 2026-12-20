@@ -380,7 +380,7 @@ func init() {
 	for _, c := range []*cobra.Command{rhythmPreviewCmd, rhythmApplyCmd} {
 		rf := c.Flags()
 		rf.StringVar(&mFlags.enable, "enable", "", "comma-separated kinds to enable: morning,evening,mistake (or none)")
-		rf.StringVar(&mFlags.timezone, "timezone", "", "IANA timezone, e.g. Africa/Lagos")
+		rf.StringVar(&mFlags.timezone, "timezone", "", "IANA timezone, e.g. Africa/Lagos, Europe/Berlin, America/Toronto, Asia/Tokyo, Australia/Sydney")
 		rf.StringVar(&mFlags.morning, "morning", "", "morning plan time HH:MM")
 		rf.StringVar(&mFlags.evening, "evening", "", "evening review time HH:MM")
 		rf.StringVar(&mFlags.mistake, "mistake", "", "mistake review time HH:MM (Sundays)")

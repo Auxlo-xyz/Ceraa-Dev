@@ -100,8 +100,8 @@ func rhythmStatusText(plan metrics.RhythmPlan) string {
 	for _, job := range plan.Jobs {
 		fmt.Fprintf(&b, "\nNext %s: %s", job.ID, job.NextRunAt.Format("2006-01-02 15:04 UTC"))
 	}
-	b.WriteString("\n\nPreview a change: /rhythm preview morning,evening Africa/Lagos")
-	b.WriteString("\nApply it: /rhythm apply morning,evening Africa/Lagos")
+	b.WriteString("\n\nPreview a change: /rhythm preview morning,evening Asia/Tokyo")
+	b.WriteString("\nApply it: /rhythm apply morning,evening Australia/Sydney")
 	b.WriteString("\nTurn off: /rhythm apply none")
 	b.WriteString("\nDraft now: /rhythm draft morning")
 	b.WriteString("\nDrafts cite audit, health, jobs, and sourced metrics, and go to you only.")
@@ -187,7 +187,7 @@ func handleRhythmCommand(token string, chatID int64, text string) {
 		}
 		send(token, chatID, metrics.BuildDraft(inputs))
 	default:
-		send(token, chatID, "Usage: /rhythm, /rhythm preview morning,evening Africa/Lagos, /rhythm apply morning,evening Africa/Lagos, /rhythm apply none, /rhythm draft morning")
+		send(token, chatID, "Usage: /rhythm, /rhythm preview morning,evening <IANA timezone e.g. Africa/Lagos, Europe/Berlin, America/Toronto, Asia/Tokyo, Australia/Sydney>, /rhythm apply morning,evening <timezone>, /rhythm apply none, /rhythm draft morning")
 	}
 }
 

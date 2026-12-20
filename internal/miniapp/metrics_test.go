@@ -44,7 +44,7 @@ func TestMetricsRoutesOwnerOnlyAndSourced(t *testing.T) {
 		t.Fatalf("owner list = %d, body %s", rec.Code, rec.Body.String())
 	}
 
-	preview := `{"config":{"enabled":{"morning":true},"timezone":"Africa/Lagos"}}`
+	preview := `{"config":{"enabled":{"morning":true},"timezone":"America/Toronto"}}`
 	rec = doBody(t, handler, http.MethodPost, "/api/rhythm/preview", owner, strings.NewReader(preview))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "rhythm-morning") {
 		t.Fatalf("preview = %d, body %s", rec.Code, rec.Body.String())
@@ -52,7 +52,7 @@ func TestMetricsRoutesOwnerOnlyAndSourced(t *testing.T) {
 	if rec := doBody(t, handler, http.MethodPost, "/api/rhythm/apply", owner, strings.NewReader(preview)); rec.Code != http.StatusForbidden {
 		t.Errorf("unconfirmed apply = %d, want 403", rec.Code)
 	}
-	apply := `{"config":{"enabled":{"morning":true},"timezone":"Africa/Lagos"},"confirm":true}`
+	apply := `{"config":{"enabled":{"morning":true},"timezone":"America/Toronto"},"confirm":true}`
 	for i := 0; i < 2; i++ {
 		rec = doBody(t, handler, http.MethodPost, "/api/rhythm/apply", owner, strings.NewReader(apply))
 		if rec.Code != http.StatusOK {

@@ -12,15 +12,15 @@ func claimPath(t *testing.T) string {
 
 func TestClaimAddDedupSupersedeForget(t *testing.T) {
 	path := claimPath(t)
-	c, isNew, err := AddClaim(path, Claim{Type: ClaimPreference, Text: "Emperor M.K prefers standard English, not Nigerian Pidgin.", Source: "remember"})
+	c, isNew, err := AddClaim(path, Claim{Type: ClaimPreference, Text: "Alex prefers standard English in formal writing.", Source: "remember"})
 	if err != nil || !isNew {
 		t.Fatalf("add: new=%v err=%v", isNew, err)
 	}
-	dup, isNew, err := AddClaim(path, Claim{Type: ClaimPreference, Text: "emperor m.k prefers standard english, not nigerian pidgin."})
+	dup, isNew, err := AddClaim(path, Claim{Type: ClaimPreference, Text: "alex prefers standard english in formal writing."})
 	if err != nil || isNew || dup.ID != c.ID {
 		t.Fatalf("dedup: new=%v id=%s err=%v", isNew, dup.ID, err)
 	}
-	next, isNew, err := AddClaim(path, Claim{Type: ClaimPreference, Text: "Emperor M.K prefers standard English in all conversation.", Supersedes: c.ID})
+	next, isNew, err := AddClaim(path, Claim{Type: ClaimPreference, Text: "Alex prefers standard English in all conversation.", Supersedes: c.ID})
 	if err != nil || !isNew {
 		t.Fatalf("supersede add: new=%v err=%v", isNew, err)
 	}
@@ -59,7 +59,7 @@ func TestMatchClaimsSurfacesRelevantOnly(t *testing.T) {
 	seed := []Claim{
 		{Type: ClaimPreference, Text: "Emperor M.K does not want em dashes used in any writing.", Triggers: []string{"em dash", "punctuation"}},
 		{Type: ClaimPreference, Text: "Emperor M.K likes a blue theme for interfaces.", Triggers: []string{"blue", "theme", "color"}},
-		{Type: ClaimProfile, Text: "Emperor M.K is based in Nigeria in the Africa Lagos timezone.", Triggers: []string{"Nigeria", "timezone", "Lagos"}},
+		{Type: ClaimProfile, Text: "Teammates are based in Nigeria, Germany, Canada, Japan and Australia, each in their local timezone.", Triggers: []string{"Nigeria", "Germany", "Canada", "Japan", "Australia", "timezone"}},
 		{Type: ClaimConstraint, Text: "For Mercor and Begun only surface roles verified to have no AI interview.", Triggers: []string{"Mercor", "Begun", "interview"}},
 		{Type: ClaimDecision, Text: "Ceraa memory is a matching system, less context more work, no standing memory file.", Triggers: []string{"memory", "matching", "context"}},
 		{Type: ClaimPerson, Text: "Trey called for removing WhatsApp from Ceraa over ban risk.", Scope: "person:Trey", Entities: []string{"Trey"}},

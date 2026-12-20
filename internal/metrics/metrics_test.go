@@ -147,7 +147,7 @@ func TestReportFlagsUnsourcedAndScopeIsolation(t *testing.T) {
 func rhythmConfig() RhythmConfig {
 	cfg := DefaultRhythm()
 	cfg.Enabled = map[string]bool{RhythmMorning: true, RhythmEvening: true}
-	cfg.Timezone = "Africa/Lagos"
+	cfg.Timezone = "Europe/Berlin"
 	return cfg
 }
 
@@ -186,7 +186,7 @@ func TestRhythmPreviewApplyIdempotent(t *testing.T) {
 		t.Fatalf("re-apply planted duplicates: %+v", jobs)
 	}
 	for _, job := range jobs {
-		if job.Timezone != "Africa/Lagos" || job.ChatID != 42 || job.Scope != "owner" {
+		if job.Timezone != "Europe/Berlin" || job.ChatID != 42 || job.Scope != "owner" {
 			t.Fatalf("job wiring wrong: %+v", job)
 		}
 	}
@@ -223,18 +223,18 @@ func TestRhythmValidationQuietAndCap(t *testing.T) {
 	if _, err := s.Apply(42, cfg, true); err != nil {
 		t.Fatal(err)
 	}
-	lagos, _ := time.LoadLocation("Africa/Lagos")
-	morning := time.Date(2026, 12, 18, 8, 0, 0, 0, lagos)
+	loc, _ := time.LoadLocation("Europe/Berlin")
+	morning := time.Date(2026, 12, 18, 8, 0, 0, 0, loc)
 	if d := s.ClaimDelivery(RhythmMorning, morning); !d.Allow {
 		t.Fatalf("first claim refused: %+v", d)
 	}
 	if d := s.ClaimDelivery(RhythmMorning, morning.Add(time.Hour)); d.Allow {
 		t.Fatal("same kind delivered twice in a day")
 	}
-	if d := s.ClaimDelivery(RhythmEvening, time.Date(2026, 12, 18, 20, 0, 0, 0, lagos)); d.Allow {
+	if d := s.ClaimDelivery(RhythmEvening, time.Date(2026, 12, 18, 20, 0, 0, 0, loc)); d.Allow {
 		t.Fatal("daily cap of 1 not enforced")
 	}
-	quiet := time.Date(2026, 12, 19, 23, 0, 0, 0, lagos)
+	quiet := time.Date(2026, 12, 19, 23, 0, 0, 0, loc)
 	if d := s.Decide(RhythmEvening, quiet); d.Allow || !strings.Contains(d.Reason, "quiet") {
 		t.Fatalf("quiet decision = %+v", d)
 	}
