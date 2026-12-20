@@ -15,9 +15,9 @@ func TestRhythmJobDetectionAndParsing(t *testing.T) {
 	if _, ok := isRhythmJob(scheduler.Job{ID: "daily-report"}); ok {
 		t.Fatal("ordinary job read as rhythm")
 	}
-	cfg := parseRhythmArgs([]string{"morning,mistake", "Africa/Lagos"}, metrics.DefaultRhythm(), 42)
+	cfg := parseRhythmArgs([]string{"morning,mistake", "Asia/Tokyo"}, metrics.DefaultRhythm(), 42)
 	if !cfg.Enabled[metrics.RhythmMorning] || !cfg.Enabled[metrics.RhythmMistake] ||
-		cfg.Enabled[metrics.RhythmEvening] || cfg.Timezone != "Africa/Lagos" {
+		cfg.Enabled[metrics.RhythmEvening] || cfg.Timezone != "Asia/Tokyo" {
 		t.Fatalf("parsed rhythm = %+v", cfg)
 	}
 	off := parseRhythmArgs([]string{"none"}, cfg, 42)

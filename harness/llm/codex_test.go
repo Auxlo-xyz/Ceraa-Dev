@@ -280,7 +280,7 @@ func TestCodexEmitsFunctionCall(t *testing.T) {
 	stream := "event: response.output_item.added\n" +
 		"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_7\",\"name\":\"get_weather\"}}\n\n" +
 		"event: response.output_item.done\n" +
-		"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_7\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Lagos\\\"}\"}}\n\n" +
+		"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_7\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Berlin\\\"}\"}}\n\n" +
 		"event: response.completed\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
 	server := &codexServer{replies: []string{stream}}
@@ -303,7 +303,7 @@ func TestCodexEmitsFunctionCall(t *testing.T) {
 	if call.Name != "get_weather" || call.ID != "call_7" {
 		t.Errorf("call = %+v", call)
 	}
-	if call.Arguments != `{"city":"Lagos"}` {
+	if call.Arguments != `{"city":"Berlin"}` {
 		t.Errorf("arguments = %q", call.Arguments)
 	}
 }
@@ -312,7 +312,7 @@ func TestCodexEncodesToolHistoryForResponsesAPI(t *testing.T) {
 	input, instructions := codexInput([]Item{
 		{Kind: "text", Role: RoleSystem, Text: "sys"},
 		{Kind: "text", Role: RoleUser, Text: "weather?"},
-		{Kind: "tool_call", CallID: "call_1", Name: "get_weather", Args: `{"city":"Lagos"}`},
+		{Kind: "tool_call", CallID: "call_1", Name: "get_weather", Args: `{"city":"Tokyo"}`},
 		{Kind: "text", Role: RoleTool, CallID: "call_1", Name: "get_weather", Output: `{"temp_c":29}`},
 		{Kind: "text", Role: RoleAssistant, Text: "It is 29C."},
 	})
@@ -385,7 +385,7 @@ func TestCodexToolResultPreservesTextAndImage(t *testing.T) {
 func TestCodexSuppliesResultForUnansweredToolCall(t *testing.T) {
 	input, _ := codexInput([]Item{
 		{Kind: "text", Role: RoleUser, Text: "weather?"},
-		{Kind: "tool_call", CallID: "call_9", Name: "get_weather", Args: `{"city":"Lagos"}`},
+		{Kind: "tool_call", CallID: "call_9", Name: "get_weather", Args: `{"city":"Sydney"}`},
 	})
 	var hasOutput bool
 	for _, m := range input {
