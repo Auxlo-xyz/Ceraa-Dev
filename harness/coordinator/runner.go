@@ -323,6 +323,10 @@ type Runner struct {
 	// summary resets it. After the cap the natural server-derived label
 	// is the last resort, never a raw command or path.
 	summaryRepairs int
+	// batchScripts holds run_batch envelope specs by parent call id, so
+	// aggregation knows every sub-call (including ones that failed
+	// preparation) and any script return template.
+	batchScripts map[string]batchScript
 
 	// taskSignals is pinged by the default background-delivery wiring
 	// after each report is submitted to the inbox, so a waiting run can
@@ -3408,7 +3412,7 @@ const (
 
 var runBatchDefinition = llm.ToolDef{
 	Name:        runBatchToolName,
-	Description: "Run several tool calls in one turn, same validation/permissions as direct calls; results return together, in order.",
+	Description: "Run several tool calls in one turn, same validation/permissions as direct calls; results return together, in order. Script mode: name a call with as, set return to a template using ${name} or ${1} placeholders, or \"last\"; only the returned text comes back, intermediate results stay out of context. Errors always surface.",
 	Parameters: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -3421,10 +3425,12 @@ var runBatchDefinition = llm.ToolDef{
 					"properties": map[string]any{
 						"tool":      map[string]any{"type": "string"},
 						"arguments": map[string]any{"type": "object"},
+						"as":        map[string]any{"type": "string", "description": "Bind result name for return template."},
 					},
 					"required": []string{"tool", "arguments"},
 				},
 			},
+			"return": map[string]any{"type": "string", "description": "Template with ${name}/${1} placeholders, or \"last\". Withholds unreferenced results."},
 		},
 		"required": []string{"calls"},
 	},
@@ -3455,33 +3461,69 @@ type batchPosition struct {
 	index  int
 }
 
+// batchScript is one run_batch envelope's shape: every sub-call's tool and
+// optional binding name, plus the script return template. Empty ret is the
+// classic batch: all results return together.
+type batchScript struct {
+	tools []string
+	names []string
+	ret   string
+}
+
 // expandRunBatch turns one run_batch call into its sub-calls, or returns the
 // corrective message that replaces the batch.
 func expandRunBatch(call llm.StreamedToolCall) ([]llm.StreamedToolCall, string) {
+	units, _, errMsg := expandRunBatchScript(call)
+	return units, errMsg
+}
+
+// expandRunBatchScript also returns the envelope spec. Script mode is the
+// clean-room analogue of code-execution batching: sub-calls run through the
+// same validation, permission and summary path as direct calls, but only
+// the return template's substituted text enters context. Unreferenced
+// intermediate results are withheld; errors always surface.
+func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, batchScript, string) {
 	var envelope struct {
 		Calls []struct {
 			Tool      string         `json:"tool"`
 			Arguments map[string]any `json:"arguments"`
 			Summary   string         `json:"summary"`
+			As        string         `json:"as"`
 		} `json:"calls"`
+		Return string `json:"return"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &envelope); err != nil {
-		return nil, `Error: run_batch needs {"calls":[{"tool":"...","arguments":{...}}]}: ` + err.Error()
+		return nil, batchScript{}, `Error: run_batch needs {"calls":[{"tool":"...","arguments":{...}}]}: ` + err.Error()
 	}
 	if len(envelope.Calls) == 0 {
-		return nil, "Error: run_batch needs at least one call"
+		return nil, batchScript{}, "Error: run_batch needs at least one call"
 	}
 	if len(envelope.Calls) > maxBatchCalls {
-		return nil, fmt.Sprintf("Error: run_batch accepts at most %d calls, got %d", maxBatchCalls, len(envelope.Calls))
+		return nil, batchScript{}, fmt.Sprintf("Error: run_batch accepts at most %d calls, got %d", maxBatchCalls, len(envelope.Calls))
 	}
+	if len(envelope.Return) > 2000 {
+		return nil, batchScript{}, "Error: run_batch return template exceeds 2000 chars"
+	}
+	spec := batchScript{ret: strings.TrimSpace(envelope.Return)}
+	seen := map[string]bool{}
 	units := make([]llm.StreamedToolCall, 0, len(envelope.Calls))
 	for i, entry := range envelope.Calls {
 		name := strings.TrimSpace(entry.Tool)
 		if name == "" || entry.Arguments == nil {
-			return nil, fmt.Sprintf("Error: run_batch call %d needs tool and arguments", i+1)
+			return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d needs tool and arguments", i+1)
 		}
 		if name == runBatchToolName {
-			return nil, "Error: run_batch cannot call itself"
+			return nil, batchScript{}, "Error: run_batch cannot call itself"
+		}
+		bind := strings.TrimSpace(entry.As)
+		if bind != "" {
+			if !validBatchBinding(bind) {
+				return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d: as %q must be a plain identifier", i+1, bind)
+			}
+			if seen[bind] {
+				return nil, batchScript{}, fmt.Sprintf("Error: run_batch binding %q used twice", bind)
+			}
+			seen[bind] = true
 		}
 		if entry.Summary != "" {
 			if _, exists := entry.Arguments["summary"]; !exists {
@@ -3490,28 +3532,163 @@ func expandRunBatch(call llm.StreamedToolCall) ([]llm.StreamedToolCall, string) 
 		}
 		raw, err := json.Marshal(entry.Arguments)
 		if err != nil {
-			return nil, fmt.Sprintf("Error: run_batch call %d: %v", i+1, err)
+			return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d: %v", i+1, err)
 		}
 		units = append(units, llm.StreamedToolCall{Name: name, Arguments: string(raw)})
+		spec.tools = append(spec.tools, name)
+		spec.names = append(spec.names, bind)
 	}
-	return units, ""
+	if spec.ret != "" && spec.ret != "last" {
+		for _, ref := range batchTemplateRefs(spec.ret) {
+			if !batchRefKnown(ref, spec) {
+				return nil, batchScript{}, fmt.Sprintf("Error: run_batch return references unknown result %q; bind it with as or use ${1}..${%d}", ref, len(spec.tools))
+			}
+		}
+	}
+	return units, spec, ""
+}
+
+func validBatchBinding(name string) bool {
+	for i, r := range name {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return name != ""
+}
+
+// batchTemplateRefs lists ${...} placeholder bodies in order.
+func batchTemplateRefs(template string) []string {
+	var refs []string
+	for {
+		start := strings.Index(template, "${")
+		if start < 0 {
+			return refs
+		}
+		template = template[start+2:]
+		end := strings.Index(template, "}")
+		if end < 0 {
+			return refs
+		}
+		refs = append(refs, template[:end])
+		template = template[end+1:]
+	}
+}
+
+func batchRefIndex(ref string, spec batchScript) int {
+	for i, name := range spec.names {
+		if name != "" && name == ref {
+			return i
+		}
+	}
+	n := 0
+	for _, r := range ref {
+		if r < '0' || r > '9' {
+			return -1
+		}
+		n = n*10 + int(r-'0')
+	}
+	if n >= 1 && n <= len(spec.tools) {
+		return n - 1
+	}
+	return -1
+}
+
+func batchRefKnown(ref string, spec batchScript) bool { return batchRefIndex(ref, spec) >= 0 }
+
+// renderBatchScript substitutes the return template. Referenced results
+// enter context; unreferenced successes are withheld and counted;
+// unreferenced errors surface in short form so a script never hides a
+// failure behind a clean final line.
+func renderBatchScript(spec batchScript, sub []string) string {
+	referenced := make([]bool, len(sub))
+	var out string
+	if spec.ret == "last" {
+		referenced[len(sub)-1] = true
+		out = sub[len(sub)-1]
+	} else {
+		out = spec.ret
+		for _, ref := range batchTemplateRefs(spec.ret) {
+			idx := batchRefIndex(ref, spec)
+			if idx < 0 || idx >= len(sub) {
+				continue
+			}
+			referenced[idx] = true
+			out = strings.ReplaceAll(out, "${"+ref+"}", sub[idx])
+		}
+	}
+	withheld := 0
+	var failures []string
+	for i, result := range sub {
+		if referenced[i] {
+			continue
+		}
+		if strings.HasPrefix(result, "Error:") {
+			line := result
+			if len(line) > 500 {
+				line = line[:500] + "..."
+			}
+			failures = append(failures, fmt.Sprintf("[%d] %s failed: %s", i+1, spec.tools[i], line))
+		} else {
+			withheld++
+		}
+	}
+	if len(failures) > 0 {
+		out += "\n" + strings.Join(failures, "\n")
+	}
+	if withheld > 0 {
+		out += fmt.Sprintf("\n[script: %d intermediate result(s) withheld]", withheld)
+	}
+	return out
 }
 
 // aggregateBatches folds each batch's sub-results into the parent call's one
 // result, in the order the model asked for them, and closes the parent row.
+// Parents come from the recorded envelope specs, so a batch whose sub-calls
+// all failed preparation or permission still closes with its errors instead
+// of vanishing.
 func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []preparedTool, results map[string]string) {
-	byParent := make(map[string][]preparedTool)
+	parents := map[string]batchScript{}
+	for parent, spec := range r.batchScripts {
+		parents[parent] = spec
+	}
 	for _, item := range prepared {
 		if item.batchParent != "" {
-			byParent[item.batchParent] = append(byParent[item.batchParent], item)
+			if _, ok := parents[item.batchParent]; !ok {
+				parents[item.batchParent] = batchScript{}
+			}
 		}
 	}
-	for parent, units := range byParent {
-		parts := make([]string, 0, len(units))
-		for i, unit := range units {
-			parts = append(parts, fmt.Sprintf("[%d] %s\n%s", i+1, unit.tool.Name(), results[unit.call.ID]))
+	for parent, spec := range parents {
+		var aggregate string
+		if len(spec.tools) > 0 {
+			sub := make([]string, len(spec.tools))
+			for i := range spec.tools {
+				sub[i] = results[fmt.Sprintf("%s#%d", parent, i)]
+			}
+			if spec.ret != "" {
+				aggregate = renderBatchScript(spec, sub)
+			} else {
+				parts := make([]string, 0, len(sub))
+				for i, result := range sub {
+					parts = append(parts, fmt.Sprintf("[%d] %s\n%s", i+1, spec.tools[i], result))
+				}
+				aggregate = strings.Join(parts, "\n\n")
+			}
+		} else {
+			var units []preparedTool
+			for _, item := range prepared {
+				if item.batchParent == parent {
+					units = append(units, item)
+				}
+			}
+			parts := make([]string, 0, len(units))
+			for i, unit := range units {
+				parts = append(parts, fmt.Sprintf("[%d] %s\n%s", i+1, unit.tool.Name(), results[unit.call.ID]))
+			}
+			aggregate = strings.Join(parts, "\n\n")
 		}
-		aggregate := strings.Join(parts, "\n\n")
 		results[parent] = aggregate
 		for i := range sess.Operations {
 			if sess.Operations[i].ID != parent {
@@ -3523,6 +3700,7 @@ func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []prepare
 			break
 		}
 		r.notifyToolDone(sess, operation.ResultEvent{OpID: parent, Status: operation.StatusCompleted, Output: aggregate})
+		delete(r.batchScripts, parent)
 	}
 }
 
@@ -3547,7 +3725,13 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		// prepared item (its sub-calls do), so without this line the batch
 		// itself would be invisible in the UI. The failure path below finishes
 		// the line when the envelope is rejected.
-		units, errMsg := expandRunBatch(call)
+		units, spec, errMsg := expandRunBatchScript(call)
+		if errMsg == "" {
+			if r.batchScripts == nil {
+				r.batchScripts = map[string]batchScript{}
+			}
+			r.batchScripts[call.ID] = spec
+		}
 		if r.cb.OnToolStart != nil {
 			parentSummary := ""
 			if len(units) > 0 {
