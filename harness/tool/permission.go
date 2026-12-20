@@ -111,7 +111,7 @@ func NeedsPermission(name string, args map[string]any) bool {
 // tool or action is refused, never waved through.
 func PlanModeAllowed(name string, args map[string]any) bool {
 	switch name {
-	case "read", "inspect", "webfetch", "websearch", "recall", "get_goal", "question":
+	case "read", "inspect", "webfetch", "websearch", "recall", "goal", "question":
 		return true
 	case "schedule":
 		return argString(args, "action") == "list"

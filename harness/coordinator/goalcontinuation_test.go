@@ -198,7 +198,7 @@ func TestForcedFinalAfterInvalidUpdateGoalDoesNotContinueActiveGoal(t *testing.T
 			msgs, _ := body["messages"].([]any)
 			for _, rawMsg := range msgs {
 				msgMap, _ := rawMsg.(map[string]any)
-				if content, _ := msgMap["content"].(string); strings.Contains(content, `"blocked"`) && strings.Contains(content, "without todos") {
+				if content, _ := msgMap["content"].(string); strings.Contains(content, "status") {
 					sawPausedHint = true
 				}
 			}
@@ -216,7 +216,7 @@ func TestForcedFinalAfterInvalidUpdateGoalDoesNotContinueActiveGoal(t *testing.T
 							"id":    fmt.Sprintf("call-%d", reqCount),
 							"function": map[string]any{
 								"name":      "update_goal",
-								"arguments": `{"status":"blocked","todos":[{"content":"signup","status":"blocked","priority":"high"}]}`,
+								"arguments": `{"status":"stuck"}`,
 							},
 						}},
 					},

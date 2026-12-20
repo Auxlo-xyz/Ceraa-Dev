@@ -68,19 +68,19 @@ var profileTools = map[string][]string{
 	ProfileCore: {
 		"read", "write", "edit_line", "batch_edit_file", "bash",
 		"webfetch", "websearch", "recall", "forget",
-		"get_goal", "create_goal", "update_goal", "question",
+		"goal", "question",
 		"subagent", "research",
 	},
 	// Draft: local reads and draft writes, no shell, no scheduling,
 	// no media or message sends, no secrets, no connected apps.
 	ProfileDraft: {
 		"read", "write", "edit_line", "batch_edit_file",
-		"webfetch", "websearch", "recall", "get_goal", "question",
+		"webfetch", "websearch", "recall", "goal", "question",
 	},
 	// Read-only deliberately excludes list_secrets: observing is not
 	// the same as safe for a scoped business role.
 	ProfileReadOnly: {
-		"read", "recall", "webfetch", "websearch", "get_goal", "question",
+		"read", "recall", "webfetch", "websearch", "goal", "question",
 	},
 }
 

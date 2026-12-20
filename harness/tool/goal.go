@@ -13,230 +13,56 @@ import (
 	"ceraa/internal/envs"
 )
 
-type CreateGoalTool struct{}
+// GoalTool is always in context: one tool, objective plus brief plan string.
+type GoalTool struct{}
 
-func (t *CreateGoalTool) Name() string { return "create_goal" }
-func (t *CreateGoalTool) Description() string {
-	return "Create a persistent active goal. reset wipes standing plan/invariants/decisions; todos replace previous plan."
+func (t *GoalTool) Name() string { return "goal" }
+func (t *GoalTool) Description() string {
+	return "Persistent goal and plan. Set objective and brief plan, update plan when it changes, status completed/paused/blocked with reason. Empty call reads current goal."
 }
-
-// goalTodoItems, goalInvariantItems and goalDecisionItems build the plan and
-// lock schemas create_goal and update_goal share, so both tools accept the
-// same shapes and a plan can ride the create call instead of a second turn.
-func goalTodoItems() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"content":         map[string]any{"type": "string"},
-			"status":          map[string]any{"type": "string", "enum": []string{goal.TodoPending, goal.TodoInProgress, goal.TodoCompleted, goal.TodoCancelled}},
-			"priority":        map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
-			"critical_path":   map[string]any{"type": "boolean"},
-			"blocked_by":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"timebox_minutes": map[string]any{"type": "integer", "minimum": 0},
-		},
-		"required": []string{"content", "status", "priority"},
-	}
+func (t *GoalTool) Schema() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"objective": map[string]any{"type": "string"},
+		"plan":      map[string]any{"type": "string"},
+		"status":    map[string]any{"type": "string", "enum": []string{"active", "paused", "completed", "blocked"}},
+		"reason":    map[string]any{"type": "string"},
+	}}
 }
-
-func goalInvariantItems() map[string]any {
-	return map[string]any{"type": "string", "minLength": 1}
-}
-
-func goalDecisionItems() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"choice":   map[string]any{"type": "string", "minLength": 1},
-			"rejected": map[string]any{"type": "string"},
-			"why":      map[string]any{"type": "string"},
-		},
-		"required": []string{"choice"},
-	}
-}
-
-func (t *CreateGoalTool) Schema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"objective": map[string]any{"type": "string", "minLength": 1},
-			"reset":     map[string]any{"type": "boolean"},
-			"todos": map[string]any{
-				"type":  "array",
-				"items": goalTodoItems(),
-			},
-			"invariants": map[string]any{
-				"type":  "array",
-				"items": goalInvariantItems(),
-			},
-			"decisions": map[string]any{
-				"type":  "array",
-				"items": goalDecisionItems(),
-			},
-		},
-		"required": []string{"objective"},
-	}
-}
-func (t *CreateGoalTool) Translate(args map[string]any) (operation.Spec, error) {
-	objective, _ := args["objective"].(string)
-	if strings.TrimSpace(objective) == "" {
-		return operation.Spec{}, fmt.Errorf("objective is required")
-	}
-	specArgs := map[string]any{"objective": objective, "reset": args["reset"]}
-	for _, field := range []string{"todos", "invariants", "decisions"} {
-		if raw, ok := args[field]; ok {
-			specArgs[field] = raw
-		}
-	}
-	return operation.Spec{Type: "create_goal", Args: specArgs}, nil
-}
-func (t *CreateGoalTool) TranslateResult(op operation.Operation) string { return op.Output }
-
-func (t *CreateGoalTool) Run(spec operation.Spec) (string, error) {
-	return runGoal(spec, "create")
-}
-
-type GetGoalTool struct{}
-
-func (t *GetGoalTool) Name() string        { return "get_goal" }
-func (t *GetGoalTool) Description() string { return "Read the current persistent goal state." }
-func (t *GetGoalTool) Schema() map[string]any {
-	return map[string]any{"type": "object"}
-}
-func (t *GetGoalTool) Translate(args map[string]any) (operation.Spec, error) {
-	return operation.Spec{Type: "get_goal", Args: map[string]any{}}, nil
-}
-func (t *GetGoalTool) TranslateResult(op operation.Operation) string { return op.Output }
-func (t *GetGoalTool) Run(spec operation.Spec) (string, error) {
-	return runGoal(spec, "get")
-}
-
-type UpdateGoalTool struct{}
-
-func (t *UpdateGoalTool) Name() string { return "update_goal" }
-func (t *UpdateGoalTool) Description() string {
-	return "Update goal, one action per call. status: completed folds open todos, gate may run first; paused/blocked need status+reason only. " +
-		"plan/architecture/budget replace their fields, never merge. get_goal reads back."
-}
-func (t *UpdateGoalTool) Schema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"status", "plan", "architecture", "budget"}},
-			"status": map[string]any{"type": "string", "enum": []string{"active", "paused", "completed", "blocked"}},
-			"reason": map[string]any{"type": "string"},
-			"todos": map[string]any{
-				"type":        "array",
-				"description": "plan action.",
-				"items":       goalTodoItems(),
-			},
-			"invariants": map[string]any{
-				"type":        "array",
-				"description": "architecture action.",
-				"items":       goalInvariantItems(),
-			},
-			"decisions": map[string]any{
-				"type":        "array",
-				"description": "architecture action.",
-				"items":       goalDecisionItems(),
-			},
-			"deadline":            map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 deadline."},
-			"target_end_at":       map[string]any{"type": "string", "format": "date-time", "description": "budget: RFC3339 stop time."},
-			"run_budget_duration": map[string]any{"type": "string", "description": "budget: duration, e.g. 15m."},
-		},
-	}
-}
-func (t *UpdateGoalTool) Translate(args map[string]any) (operation.Spec, error) {
+func (t *GoalTool) Translate(args map[string]any) (operation.Spec, error) {
 	if args == nil {
 		args = map[string]any{}
 	}
-	action, _ := args["action"].(string)
-	explicit := action != ""
-	status, _ := args["status"].(string)
-	todos, hasTodos := args["todos"]
-	invariants, hasInvariants := args["invariants"]
-	decisions, hasDecisions := args["decisions"]
-	_, hasDeadline := args["deadline"]
-	_, hasTargetEnd := args["target_end_at"]
-	_, hasRunBudget := args["run_budget_duration"]
-	// The flat form predates the action field: recorded history and older
-	// prompts send the fields directly. Infer the action so it keeps working,
-	// and skip the per-action exclusivity that only the explicit form promises.
-	if !explicit {
-		switch {
-		case status != "":
-			action = "status"
-		case hasTodos:
-			action = "plan"
-		case hasInvariants || hasDecisions:
-			action = "architecture"
-		case hasDeadline || hasTargetEnd || hasRunBudget:
-			action = "budget"
+	spec := operation.Spec{Type: "goal", Args: map[string]any{}}
+	if _, ok := args["plan"]; !ok {
+		if todos, ok := args["todos"]; ok {
+			if parsed, err := goal.ParseTodos(todos); err == nil {
+				var lines []string
+				for _, t := range parsed {
+					lines = append(lines, "- ["+t.Status+"] "+t.Content)
+				}
+				args["plan"] = strings.Join(lines, "\n")
+			}
 		}
 	}
-	switch action {
-	case "status":
-		if status == "" {
-			return operation.Spec{}, fmt.Errorf("action=status requires status: active, paused, completed or blocked")
+	for _, f := range []string{"invariants", "decisions"} {
+		if v, ok := args[f]; ok {
+			spec.Args[f] = v
 		}
-		if explicit && (hasTodos || hasInvariants || hasDecisions || hasDeadline || hasTargetEnd || hasRunBudget) {
-			return operation.Spec{}, fmt.Errorf("action=status takes status and reason only; use action=plan, action=architecture or action=budget for the rest")
-		}
-	case "plan":
-		if !hasTodos {
-			return operation.Spec{}, fmt.Errorf("action=plan requires todos")
-		}
-		if explicit && (status != "" || hasInvariants || hasDecisions || hasDeadline || hasTargetEnd || hasRunBudget) {
-			return operation.Spec{}, fmt.Errorf("action=plan takes todos and reason only")
-		}
-	case "architecture":
-		if !hasInvariants && !hasDecisions {
-			return operation.Spec{}, fmt.Errorf("action=architecture requires invariants or decisions")
-		}
-		if explicit && (status != "" || hasTodos || hasDeadline || hasTargetEnd || hasRunBudget) {
-			return operation.Spec{}, fmt.Errorf("action=architecture takes invariants, decisions and reason only")
-		}
-	case "budget":
-		if !hasDeadline && !hasTargetEnd && !hasRunBudget {
-			return operation.Spec{}, fmt.Errorf("action=budget requires deadline, target_end_at or run_budget_duration")
-		}
-		if explicit && (status != "" || hasTodos || hasInvariants || hasDecisions) {
-			return operation.Spec{}, fmt.Errorf("action=budget takes deadline, target_end_at and run_budget_duration only")
-		}
-	case "":
-		return operation.Spec{}, fmt.Errorf("action is required: status, plan, architecture or budget")
-	default:
-		return operation.Spec{}, fmt.Errorf("unknown action %q: use status, plan, architecture or budget", action)
 	}
-	spec := operation.Spec{Type: "update_goal", Args: map[string]any{"status": status, "reason": args["reason"]}}
-	// A completion that must run the verification command is not a wire call:
-	// it can hold a full build. The gate's own cap is verifyTimeout; this
-	// keeps the operation from being reaped at the default wire timeout
-	// underneath it.
-	if status == "completed" && strings.TrimSpace(envs.Get("VERIFY_COMMAND")) != "" {
+	for _, f := range []string{"objective", "plan", "status", "reason"} {
+		if v, ok := args[f].(string); ok {
+			spec.Args[f] = v
+		}
+	}
+	if spec.Args["status"] == "completed" && strings.TrimSpace(envs.Get("VERIFY_COMMAND")) != "" {
 		spec.Args["timeout"] = verifySpecTimeout
-	}
-	if hasTodos {
-		spec.Args["todos"] = todos
-	}
-	if hasInvariants {
-		spec.Args["invariants"] = invariants
-	}
-	if hasDecisions {
-		spec.Args["decisions"] = decisions
-	}
-	for _, field := range []string{"deadline", "target_end_at", "run_budget_duration"} {
-		if raw, ok := args[field].(string); ok {
-			spec.Args[field] = raw
-		}
 	}
 	return spec, nil
 }
-func (t *UpdateGoalTool) TranslateResult(op operation.Operation) string { return op.Output }
-func (t *UpdateGoalTool) Run(spec operation.Spec) (string, error) {
-	return runGoal(spec, "update")
-}
+func (t *GoalTool) TranslateResult(op operation.Operation) string { return op.Output }
+func (t *GoalTool) Run(spec operation.Spec) (string, error)       { return runGoal(spec) }
 
-func runGoal(spec operation.Spec, action string) (string, error) {
+func runGoal(spec operation.Spec) (string, error) {
 	dir, _ := spec.Args["goal_dir"].(string)
 	store, err := goal.New(dir)
 	if err != nil {
@@ -252,10 +78,24 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	action := "get"
+	if obj, _ := spec.Args["objective"].(string); strings.TrimSpace(obj) != "" {
+		action = "create"
+	} else if _, ok := spec.Args["status"]; ok {
+		action = "update"
+	} else if _, ok := spec.Args["plan"]; ok {
+		if exists && strings.TrimSpace(current.Objective) != "" {
+			action = "update"
+		} else {
+			action = "create"
+		}
+	} else if _, ok := spec.Args["reason"]; ok && exists {
+		action = "update"
+	}
 	switch action {
 	case "create":
 		objective, _ := spec.Args["objective"].(string)
-		resetPlan, _ := spec.Args["reset"].(bool)
+		resetPlan := false
 		// The plan belongs to the objective it was written for. Re-declaring
 		// the same objective keeps it, and a plan no objective has claimed yet
 		// belongs to whatever comes next.
@@ -296,27 +136,19 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		// update_goal turn, and what the caller passed outranks what the
 		// previous objective left behind.
 		carriedPlan := false
-		if raw, ok := spec.Args["todos"]; ok {
-			todos, err := goal.ParseTodos(raw)
-			if err != nil {
-				return "", fmt.Errorf("todos: %w", err)
-			}
-			current.Todos = todos
+		if plan, ok := spec.Args["plan"].(string); ok {
+			current.Plan = plan
 			carriedPlan = true
 		}
 		if raw, ok := spec.Args["invariants"]; ok {
-			invariants, err := goal.ParseInvariants(raw)
-			if err != nil {
-				return "", fmt.Errorf("invariants: %w", err)
+			if v, err := goal.ParseInvariants(raw); err == nil {
+				current.Invariants = v
 			}
-			current.Invariants = invariants
 		}
 		if raw, ok := spec.Args["decisions"]; ok {
-			decisions, err := goal.ParseDecisions(raw)
-			if err != nil {
-				return "", fmt.Errorf("decisions: %w", err)
+			if v, err := goal.ParseDecisions(raw); err == nil {
+				current.Decisions = v
 			}
-			current.Decisions = decisions
 		}
 		saved, err := store.Save(key, current)
 		if err != nil {
@@ -325,7 +157,7 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		markGoalBoundary(spec)
 		if changed && wasActive && !resetPlan && !carriedPlan {
 			return encodeGoalWithNote(saved, fmt.Sprintf(
-				"objective changed; the previous objective's plan (%d items), invariants and decisions were kept. Pass reset:true on create_goal to start clean.",
+				"objective changed; the previous objective's plan (%d items), invariants and decisions were kept. Call goal with a new plan to start clean.",
 				len(previousPlan))), nil
 		}
 		return encodeGoal(saved), nil
@@ -338,11 +170,12 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		// with it raw reads as an active goal with an empty objective, which is
 		// not what it is: there is a plan and no goal yet.
 		if strings.TrimSpace(current.Objective) == "" {
-			if len(current.Todos) == 0 {
-				return "No goal has been set yet (call create_goal to set one). No plan yet (todowrite writes one).", nil
+			current.MigratePlan()
+			if strings.TrimSpace(current.Plan) == "" {
+				return "No goal has been set yet. No plan yet.", nil
 			}
-			return fmt.Sprintf("No goal has been set yet (call create_goal to set one).\nCurrent plan (%d items):\n%s",
-				len(current.Todos), goal.Render(current.Todos)), nil
+			current.MigratePlan()
+			return "No goal has been set yet.\nCurrent plan:\n" + current.Plan, nil
 		}
 		return encodeGoal(current), nil
 	case "update":
@@ -358,26 +191,18 @@ func runGoal(spec operation.Spec, action string) (string, error) {
 		} else if reason, ok := spec.Args["reason"].(string); ok && reason != "" {
 			current.Reason = reason
 		}
-		if raw, ok := spec.Args["todos"]; ok {
-			todos, err := goal.ParseTodos(raw)
-			if err != nil {
-				return "", fmt.Errorf("todos: %w", err)
-			}
-			current.Todos = todos
+		if plan, ok := spec.Args["plan"].(string); ok {
+			current.Plan = plan
 		}
 		if raw, ok := spec.Args["invariants"]; ok {
-			invariants, err := goal.ParseInvariants(raw)
-			if err != nil {
-				return "", fmt.Errorf("invariants: %w", err)
+			if v, err := goal.ParseInvariants(raw); err == nil {
+				current.Invariants = v
 			}
-			current.Invariants = invariants
 		}
 		if raw, ok := spec.Args["decisions"]; ok {
-			decisions, err := goal.ParseDecisions(raw)
-			if err != nil {
-				return "", fmt.Errorf("decisions: %w", err)
+			if v, err := goal.ParseDecisions(raw); err == nil {
+				current.Decisions = v
 			}
-			current.Decisions = decisions
 		}
 		// The completion gate reads the merged state, so a call that closes
 		// its own todos and declares the goal done in one breath is judged on

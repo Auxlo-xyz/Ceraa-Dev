@@ -460,7 +460,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 					default:
 						d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule")})
 					}
-				} else if name == "create_goal" && result.Status == operation.StatusCompleted {
+				} else if name == "goal" && result.Status == operation.StatusCompleted {
 					// A goal commits the conversation, not just this run: name
 					// it and say how to pause or cancel it, in the same line.
 					objective := goalObjectiveFromOutput(result.Output)
@@ -976,7 +976,7 @@ var memberRestrictedTools = []string{
 	"schedule", "send_media", "tg_react",
 	"one", "mcp_use",
 	"write", "edit_line", "batch_edit_file",
-	"create_goal", "update_goal", "forget", "question",
+	"goal", "forget", "question",
 }
 
 func restrictRegistryForMember(registry *tool.Registry) {

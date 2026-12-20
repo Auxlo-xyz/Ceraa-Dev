@@ -107,6 +107,7 @@ func ParseInvariants(value any) ([]string, error) {
 
 type Goal struct {
 	Objective         string        `json:"objective"`
+	Plan              string        `json:"plan,omitempty"`
 	Todos             []Todo        `json:"todos,omitempty"`
 	Status            Status        `json:"status"`
 	Iterations        int           `json:"iterations,omitempty"`
@@ -118,6 +119,34 @@ type Goal struct {
 	TargetEndAt       *time.Time    `json:"target_end_at,omitempty"`
 	CreatedAt         time.Time     `json:"created_at"`
 	UpdatedAt         time.Time     `json:"updated_at"`
+}
+
+// MigratePlan folds legacy structured plan fields into the one plan string.
+func (g *Goal) MigratePlan() {
+	if strings.TrimSpace(g.Plan) != "" {
+		return
+	}
+	var lines []string
+	for _, t := range g.Todos {
+		if t.Status == TodoCompleted || t.Status == TodoCancelled {
+			continue
+		}
+		lines = append(lines, "- ["+t.Status+"] "+strings.TrimSpace(t.Content))
+	}
+	for _, inv := range g.Invariants {
+		lines = append(lines, "- Invariant: "+strings.TrimSpace(inv))
+	}
+	for _, d := range g.Decisions {
+		line := "- Decision: " + strings.TrimSpace(d.Choice)
+		if d.Rejected != "" {
+			line += " (rejected: " + d.Rejected + ")"
+		}
+		if d.Why != "" {
+			line += " (why: " + d.Why + ")"
+		}
+		lines = append(lines, line)
+	}
+	g.Plan = strings.Join(lines, "\n")
 }
 
 // Decision is one settled architecture choice the goal locks in: what was
@@ -183,6 +212,7 @@ func (s *Store) load(sessionID string) (Goal, bool, error) {
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return Goal{}, false, fmt.Errorf("decode goal: %w", err)
 	}
+	value.MigratePlan()
 	return value, true, nil
 }
 
@@ -465,31 +495,11 @@ func RenderActive(g Goal) string {
 	if triage := RenderTriageHeader(g); triage != "" {
 		b.WriteString(triage + "\n")
 	}
-	var open []string
-	for _, item := range g.Todos {
-		if item.Status == TodoCompleted || item.Status == TodoCancelled {
-			continue
-		}
-		line := "- [" + item.Status + "] " + strings.TrimSpace(item.Content)
-		if priority := strings.TrimSpace(item.Priority); priority != "" {
-			line += " (" + priority + ")"
-		}
-		open = append(open, line)
-	}
-	switch {
-	case len(open) == 0:
-		b.WriteString("No open plan items\n")
-	case len(open) <= 6:
-		b.WriteString("Open plan:\n")
-		for _, line := range open {
-			b.WriteString(line + "\n")
-		}
-	default:
-		b.WriteString("Open plan:\n")
-		for _, line := range open[:6] {
-			b.WriteString(line + "\n")
-		}
-		b.WriteString(fmt.Sprintf("...and %d more open items; get_goal shows the full plan\n", len(open)-6))
+	g.MigratePlan()
+	if strings.TrimSpace(g.Plan) != "" {
+		b.WriteString("Plan:\n" + strings.TrimSpace(g.Plan) + "\n")
+	} else {
+		b.WriteString("No plan\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

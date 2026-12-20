@@ -22,7 +22,6 @@ var readOnly = map[string]bool{
 	"websearch": true,
 
 	"list_secrets": true,
-	"get_goal":     true,
 	"question":     true,
 }
 

@@ -1842,7 +1842,7 @@ func toolArgsSummary(name string, args map[string]any) string {
 		key = "pattern"
 	case "grep":
 		key = "pattern"
-	case "create_goal":
+	case "goal":
 		key = "objective"
 	case "websearch":
 		key = "query"
@@ -1957,12 +1957,8 @@ func toolDisplayName(name string) string {
 		return "Find files"
 	case "grep":
 		return "Search files"
-	case "create_goal":
-		return "🎯 Set goal"
-	case "get_goal":
-		return "Goal status"
-	case "update_goal":
-		return "⟳ Update goal"
+	case "goal":
+		return "🎯 Goal"
 	case "schedule":
 		return "Setting schedule"
 	case "run_batch":
@@ -2101,11 +2097,7 @@ func cleanToolLabel(name string) string {
 		return "Researching"
 	case "question":
 		return "Asking a question"
-	case "create_goal":
-		return "Setting a goal"
-	case "get_goal":
-		return "Checking the goal"
-	case "update_goal":
+	case "goal":
 		return "Updating the goal"
 	case "schedule":
 		return "Setting a schedule"
@@ -2221,7 +2213,7 @@ func formatToolActivityRaw(tools []toolActivity) string {
 		line := display
 		if boldWordTool(name) || bare {
 			line = "<b>" + display + "</b>"
-			if name == "update_goal" {
+			if name == "goal" {
 				line = "⟳ " + line
 			}
 		} else {
@@ -2302,7 +2294,7 @@ func boldWordTool(name string) bool {
 	// Goals: creation commits the whole conversation, and its read/update
 	// follow-ups render the same way so the set reads as one family. The
 	// update glyph is retained by the formatter, not this list.
-	case "create_goal", "get_goal", "update_goal":
+	case "goal":
 		return true
 	}
 	return false
@@ -2339,10 +2331,8 @@ func toolIcon(name string) string {
 
 	case "websearch":
 		return "🔍"
-	case "create_goal":
+	case "goal":
 		return "🎯"
-	case "update_goal":
-		return "<b>⟳</b>"
 	case "run_command_with_secret":
 		return "🔐"
 	case "list_secrets":

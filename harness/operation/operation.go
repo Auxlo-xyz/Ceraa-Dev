@@ -296,7 +296,7 @@ func SpecTimeout(spec Spec) time.Duration {
 		return TaskTimeout
 	case "question":
 		return questionTimeout
-	case "webfetch", "websearch", "create_goal", "get_goal", "update_goal":
+	case "webfetch", "websearch", "goal":
 		if requested > 0 {
 			return time.Duration(requested) * time.Second
 		}
@@ -946,7 +946,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				result.Output = answer
 				result.Status = StatusCompleted
 			}
-		case "webfetch", "websearch", "create_goal", "get_goal", "update_goal":
+		case "webfetch", "websearch", "goal":
 			if m.runner != nil {
 				// SpecTimeout covers both shapes here: the 30s default when no
 				// timeout argument was sent, and the requested value when one was.
