@@ -75,6 +75,21 @@ func RecallSearch(ctx context.Context, bin, query, scope, tier string, old func(
 	return RenderRecall(StripMediaForScope(res.Hits, scope)), nil
 }
 
+// RecallSearchAsOf is the temporal search: only the engine can
+// answer validity windows, so off mode and degradation say so
+// plainly instead of serving current facts as history.
+func RecallSearchAsOf(ctx context.Context, bin, query, scope, tier string, asOfMs int64, history bool) (string, error) {
+	if ModeFromEnv() == ModeOff || bin == "" {
+		return "As-of recall needs the Memrie engine (CERAA_MEMORY_ENGINE is off or the binary is unresolved); current memory was not substituted.", nil
+	}
+	res, err := Shared(bin).RecallAsOf(ctx, query, scope, tier, asOfMs, history)
+	if err != nil {
+		logger.Get().Info(fmt.Sprintf("memrie as-of recall degraded (%v)", err))
+		return "As-of recall degraded; current memory was not substituted for history.", nil
+	}
+	return RenderRecall(StripMediaForScope(res.Hits, scope)), nil
+}
+
 var recallClaimIDRe = regexp.MustCompile(`clm_[0-9a-f]+`)
 
 // shadowRecallCompare logs the engine answer beside the old one
@@ -187,6 +202,19 @@ func recallHitLine(h Hit) string {
 	b.WriteString(renderMediaRef(h))
 	if h.Status == "undetermined" {
 		b.WriteString(" UNDETERMINED, conflicting versions, do not treat as settled")
+	}
+	if h.Historical {
+		b.WriteString(" HISTORICAL, valid then, not necessarily now")
+	}
+	if h.ValidFrom > 0 || h.ValidTo > 0 {
+		from, to := "?", "present"
+		if h.ValidFrom > 0 {
+			from = time.UnixMilli(h.ValidFrom).UTC().Format("2006-01-02")
+		}
+		if h.ValidTo > 0 {
+			to = time.UnixMilli(h.ValidTo).UTC().Format("2006-01-02")
+		}
+		fmt.Fprintf(&b, " [valid %s to %s]", from, to)
 	}
 	var prov []string
 	if h.Session != "" {

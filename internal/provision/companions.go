@@ -108,8 +108,9 @@ var companions = []companion{
 	},
 	// The memory engine sidecar. Absence degrades to the Markdown
 	// and JSONL stores, never to no memory, so provisioning failure
-	// here is a warning, not a dead surface. The floor is 0.7.0,
-	// the first release speaking media_put: an older copy found
+	// here is a warning, not a dead surface. The floor is 0.8.0,
+	// the first release with temporal as-of recall, context-linker
+	// edges, entity aliases and ranking feedback: an older copy found
 	// on disk does not satisfy the resolver, so latest resolution
 	// replaces it instead of media capture failing per file. The
 	// ceiling is the next major line, whose protocol is not
@@ -118,7 +119,7 @@ var companions = []companion{
 		name:           "memrie",
 		repo:           "EmperorMK/memrie",
 		versionNeed:    "memrie ",
-		floorVersion:   "0.7.0",
+		floorVersion:   "0.8.0",
 		ceilingVersion: "1.0.0",
 	},
 	// The faze store lives in a Rust cdylib the binary dlopens at startup

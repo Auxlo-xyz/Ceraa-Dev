@@ -53,6 +53,13 @@ func ModeFromEnv() Mode {
 	}
 }
 
+func legModeEnv(key string) string {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(key)), "active") {
+		return "active"
+	}
+	return "shadow"
+}
+
 // ProtocolVersion is the sidecar protocol this client speaks. A
 // hello that names anything else degrades to the old stores.
 const ProtocolVersion = 1
@@ -107,12 +114,24 @@ type Hit struct {
 	// Media rides media descriptor claims only (Memrie 0.7.0);
 	// older engines and ordinary claims leave it nil.
 	Media *MediaRef `json:"media,omitempty"`
+	// Temporal validity window (Memrie 0.8.0); Historical marks
+	// as-of hits, Leg names the admitting leg (lexical, semantic,
+	// entity, edge).
+	ValidFrom  int64  `json:"valid_from,omitempty"`
+	ValidTo    int64  `json:"valid_to,omitempty"`
+	Historical bool   `json:"historical,omitempty"`
+	Leg        string `json:"leg,omitempty"`
 }
 
 type MatchResult struct {
 	Hits   []Hit  `json:"hits"`
 	Text   string `json:"text"`
 	Tokens int    `json:"tokens"`
+	// ShadowEdgeHits are context-linker neighbours the engine
+	// would add in active edge mode; reported, never injected,
+	// while the edge leg is in shadow.
+	ShadowEdgeHits []Hit `json:"shadow_edge_hits,omitempty"`
+	Historical     bool  `json:"historical,omitempty"`
 }
 
 type BondResult struct {
@@ -250,6 +269,13 @@ func (c *Client) startLocked(ctx context.Context) error {
 				return nil, nil, nil, err
 			}
 			cmd := exec.Command(c.bin, "engine", "--db", c.db)
+			// Next-four leg gates: shadow unless the operator
+			// activates a leg after its soak gate passes.
+			cmd.Env = append(os.Environ(),
+				"MEMRIE_EDGE_MODE="+legModeEnv("CERAA_MEMRIE_EDGE_MODE"),
+				"MEMRIE_ALIAS_MODE="+legModeEnv("CERAA_MEMRIE_ALIAS_MODE"),
+				"MEMRIE_FEEDBACK_MODE="+legModeEnv("CERAA_MEMRIE_FEEDBACK_MODE"),
+			)
 			cmd.Stderr = os.Stderr
 			stdin, err := cmd.StdinPipe()
 			if err != nil {
@@ -440,9 +466,29 @@ func (c *Client) Forget(ctx context.Context, scope, idOrText string) (map[string
 }
 
 func (c *Client) Recall(ctx context.Context, query, scope, tier string) (MatchResult, error) {
+	return c.RecallAsOf(ctx, query, scope, tier, 0, false)
+}
+
+// RecallAsOf asks what was valid at asOfMs (0 = current). History
+// explicitly includes forgotten claims, labelled forgotten.
+func (c *Client) RecallAsOf(ctx context.Context, query, scope, tier string, asOfMs int64, history bool) (MatchResult, error) {
+	params := map[string]any{"query": query, "scope": scope, "tier": tier}
+	if asOfMs > 0 {
+		params["as_of"] = asOfMs
+		params["history"] = history
+	}
 	var out MatchResult
-	err := c.Call(ctx, "recall", map[string]any{"query": query, "scope": scope, "tier": tier}, &out)
+	err := c.Call(ctx, "recall", params, &out)
 	return out, err
+}
+
+// Feedback records a retrieval outcome (cited, opened, corrected)
+// for ranking feedback. Degrades silently like every call.
+func (c *Client) Feedback(ctx context.Context, scope, memoryID, outcome string) error {
+	var out map[string]any
+	return c.Call(ctx, "feedback", map[string]any{
+		"scope": scope, "memory_id": memoryID, "outcome": outcome,
+	}, &out)
 }
 
 func (c *Client) Doctor(ctx context.Context) (map[string]any, error) {
