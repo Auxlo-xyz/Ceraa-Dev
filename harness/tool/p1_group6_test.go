@@ -10,7 +10,7 @@ import (
 )
 
 func TestPlanModeAllowed(t *testing.T) {
-	for _, name := range []string{"read", "webfetch", "websearch", "recall", "get_goal", "question"} {
+	for _, name := range []string{"read", "webfetch", "websearch", "recall", "get_goal", "goal", "question"} {
 		if !PlanModeAllowed(name, nil) {
 			t.Errorf("%s refused in plan mode", name)
 		}
@@ -22,6 +22,9 @@ func TestPlanModeAllowed(t *testing.T) {
 	}
 	if !PlanModeAllowed("schedule", map[string]any{"action": "list"}) || PlanModeAllowed("schedule", map[string]any{"action": "create"}) {
 		t.Error("schedule list/create gate wrong")
+	}
+	if PlanModeAllowed("goal", map[string]any{"objective": "x"}) || PlanModeAllowed("goal", map[string]any{"plan": "- x"}) || PlanModeAllowed("goal", map[string]any{"status": "completed", "reason": "done"}) {
+		t.Error("goal mutation allowed in plan mode")
 	}
 	if PlanModeAllowed("one", map[string]any{"op": "run"}) || PlanModeAllowed("mcp_use", map[string]any{"action": "call"}) {
 		t.Error("one/mcp_use mutation allowed in plan mode")
