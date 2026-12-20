@@ -199,8 +199,7 @@ func TestTheSchemasOfferOccurrence(t *testing.T) {
 		name   string
 		schema map[string]any
 	}{
-		{"edit_line", (&EditTool{}).Schema()},
-		{"batch_edit_file", (&BatchEditFileTool{}).Schema()},
+		{"edit", (&EditTool{}).Schema()},
 	} {
 		encoded, err := json.Marshal(tool.schema)
 		if err != nil {
@@ -296,5 +295,32 @@ func TestDeleteFileToolRetired(t *testing.T) {
 	}
 	if !NeedsPermission("bash", map[string]any{"command": "rm /tmp/x.txt"}) {
 		t.Fatal("bash rm must keep the approval gate delete_file had")
+	}
+}
+
+func TestEditToolMergedShapes(t *testing.T) {
+	reg := DefaultRegistry()
+	if _, ok := reg.Get("edit"); !ok {
+		t.Fatal("edit not registered")
+	}
+	for _, old := range []string{"edit_line", "batch_edit_file"} {
+		if _, ok := reg.Get(old); ok {
+			t.Fatalf("%s still registered", old)
+		}
+	}
+	single, err := (&EditTool{}).Translate(map[string]any{"path": "f", "old_text": "a", "new_text": "b"})
+	if err != nil || single.Type != "edit_line" {
+		t.Fatalf("single: %v %+v", err, single)
+	}
+	batch, err := (&EditTool{}).Translate(map[string]any{"path": "f", "edits": []any{map[string]any{"old_text": "a", "new_text": "b"}}})
+	if err != nil || batch.Type != "batch_edit_file" {
+		t.Fatalf("batch: %v %+v", err, batch)
+	}
+	forgiving, err := (&EditTool{}).Translate(map[string]any{"path": "f", "edits": map[string]any{"old_text": "a", "new_text": "b"}})
+	if err != nil || forgiving.Type != "batch_edit_file" {
+		t.Fatalf("forgiving single-object edits: %v %+v", err, forgiving)
+	}
+	if _, err := (&EditTool{}).Translate(map[string]any{"path": "f"}); err == nil {
+		t.Fatal("empty edit accepted")
 	}
 }

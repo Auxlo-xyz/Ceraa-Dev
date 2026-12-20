@@ -55,7 +55,7 @@ import (
 // call, while failing open on a shape added later would silently ungate it.
 func NeedsPermission(name string, args map[string]any) bool {
 	switch name {
-	case "write", "edit_line", "batch_edit_file", "send_media":
+	case "write", "edit", "edit_line", "batch_edit_file", "send_media":
 		return true
 	case "read", "inspect":
 		// Reads are ungated inside the roots; credential material always

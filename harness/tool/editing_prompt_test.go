@@ -45,7 +45,7 @@ func TestThePromptStillSteersEditingAwayFromShell(t *testing.T) {
 	if !strings.Contains(prompt, "never use shell redirection or sed") {
 		t.Error("the prompt no longer forbids sed and shell redirection")
 	}
-	for _, tool := range []string{"write", "edit_line", "batch_edit_file"} {
+	for _, tool := range []string{"write", "edit"} {
 		if !strings.Contains(prompt, tool) {
 			t.Errorf("the prompt no longer names %s as an edit tool", tool)
 		}
