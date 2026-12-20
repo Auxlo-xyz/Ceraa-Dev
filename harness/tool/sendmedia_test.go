@@ -212,3 +212,53 @@ func TestSendMediaUnavailableWithoutSender(t *testing.T) {
 		t.Fatal("send_media must not be usable without a destination")
 	}
 }
+
+// Resending recalled media by file_id: exactly one of path or
+// file_id, the id reaches the sender untouched, and a path-shaped
+// id is refused at translate time.
+type recordingIDSender struct {
+	recordingSender
+	fileIDs []string
+}
+
+func (r *recordingIDSender) SendMediaByID(ctx context.Context, fileID, caption string, kind MediaKind) (string, error) {
+	r.fileIDs = append(r.fileIDs, fileID)
+	r.kind = append(r.kind, kind)
+	return "resent", nil
+}
+
+func TestSendMediaByFileID(t *testing.T) {
+	sender := &recordingIDSender{}
+	tool := &SendMediaTool{Sender: sender}
+	spec, err := tool.Translate(map[string]any{"file_id": "AgACAgQAAxkBAAI", "kind": "photo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := tool.RunContext(context.Background(), spec)
+	if err != nil || out != "resent" {
+		t.Fatalf("RunContext = %q, %v", out, err)
+	}
+	if len(sender.fileIDs) != 1 || sender.fileIDs[0] != "AgACAgQAAxkBAAI" || sender.kind[0] != MediaPhoto {
+		t.Fatalf("sender saw ids=%v kinds=%v", sender.fileIDs, sender.kind)
+	}
+	for _, args := range []map[string]any{
+		{"file_id": "AgAC", "path": "/tmp/x.png"},
+		{"file_id": "../../etc/passwd"},
+		{"file_id": "has space"},
+		{},
+	} {
+		if _, err := tool.Translate(args); err == nil {
+			t.Errorf("Translate(%v) should have failed", args)
+		}
+	}
+	// A sender without the by-id half refuses cleanly instead of
+	// uploading the id as a filename.
+	plain := &SendMediaTool{Sender: &recordingSender{}}
+	spec, err = plain.Translate(map[string]any{"file_id": "AgACAgQAAxkBAAI"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.RunContext(context.Background(), spec); err == nil {
+		t.Error("by-id send through a plain sender should fail")
+	}
+}

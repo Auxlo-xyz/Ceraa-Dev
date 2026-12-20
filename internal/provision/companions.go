@@ -108,11 +108,18 @@ var companions = []companion{
 	},
 	// The memory engine sidecar. Absence degrades to the Markdown
 	// and JSONL stores, never to no memory, so provisioning failure
-	// here is a warning, not a dead surface.
+	// here is a warning, not a dead surface. The floor is 0.7.0,
+	// the first release speaking media_put: an older copy found
+	// on disk does not satisfy the resolver, so latest resolution
+	// replaces it instead of media capture failing per file. The
+	// ceiling is the next major line, whose protocol is not
+	// promised to this client.
 	{
-		name:        "memrie",
-		repo:        "EmperorMK/memrie",
-		versionNeed: "memrie ",
+		name:           "memrie",
+		repo:           "EmperorMK/memrie",
+		versionNeed:    "memrie ",
+		floorVersion:   "0.7.0",
+		ceilingVersion: "1.0.0",
 	},
 	// The faze store lives in a Rust cdylib the binary dlopens at startup
 	// (internal/fazeffi). It is a library, not a CLI: none of the PATH
@@ -481,6 +488,11 @@ func ensureCompanion(c companion) (bool, string) {
 			st.ok = haveLocal
 			return
 		}
+		if !versionInRange(version, c.floorVersion, c.ceilingVersion) {
+			st.note = keepOrNote(c, haveLocal, fmt.Sprintf("latest %s %s is outside the compatible range %s to %s", c.name, version, c.floorVersion, c.ceilingVersion))
+			st.ok = haveLocal
+			return
+		}
 		installed := cachedVersion(c.name)
 		recordCheck(c.name, version)
 		if haveLocal && installed != "" && !versionNewer(version, installed) {
@@ -615,7 +627,31 @@ func works(path string, c companion) bool {
 	cmd := exec.CommandContext(ctx, path, "version")
 	cmd.Env = companionProbeEnv()
 	out, err := cmd.CombinedOutput()
-	return err == nil && strings.Contains(string(out), c.versionNeed)
+	if err != nil || !strings.Contains(string(out), c.versionNeed) {
+		return false
+	}
+	if c.floorVersion == "" && c.ceilingVersion == "" {
+		return true
+	}
+	version := companionVersionOf(string(out))
+	return version != "" && versionInRange(version, c.floorVersion, c.ceilingVersion)
+}
+
+// companionVersionOf reads the first plain major.minor.patch
+// version out of a companion's version output, or "" when it
+// names none. A ranged companion whose output carries no
+// parseable version does not pass works: the resolver then
+// provisions a release it can name instead of trusting a binary
+// it cannot place.
+func companionVersionOf(out string) string {
+	for _, field := range strings.FieldsFunc(out, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r == '.')
+	}) {
+		if _, ok := parseVersion(field); ok {
+			return field
+		}
+	}
+	return ""
 }
 
 // ensureLibrary heals the faze cdylib. It is a library, not a CLI: none of

@@ -149,9 +149,9 @@ func RenderRelated(hits []Hit, budgetChars int) string {
 	}
 	lines := make([]string, 0, len(hits))
 	for _, h := range hits {
-		line := "- " + h.Kind + " " + h.ID + ": " + h.Text
+		line := "- " + h.Kind + " " + h.ID + ": " + h.Text + renderMediaRef(h)
 		if h.Status == "undetermined" {
-			line = "- " + h.Kind + " " + h.ID + " UNDETERMINED, conflicting versions, do not treat as settled: " + h.Text
+			line = "- " + h.Kind + " " + h.ID + " UNDETERMINED, conflicting versions, do not treat as settled: " + h.Text + renderMediaRef(h)
 		}
 		lines = append(lines, line)
 	}
@@ -259,7 +259,7 @@ func ConsultTurn(ctx context.Context, in ConsultInput) string {
 		RecordTurn(rec)
 		return in.OldBlock
 	}
-	newBlock := RenderRelated(res.Hits, in.BudgetChars)
+	newBlock := RenderRelated(StripMediaForScope(res.Hits, in.Scope), in.BudgetChars)
 	newMeta := make([]HitMeta, 0, len(res.Hits))
 	for _, h := range res.Hits {
 		newMeta = append(newMeta, HitMeta{ID: h.ID, Kind: h.Kind, Status: h.Status, Scope: h.Scope, ScopeKnown: true})

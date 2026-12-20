@@ -1077,7 +1077,7 @@ func handleGroupMessage(token string, allowID int64, u update) {
 					admitted.enqueue(text, u.UpdateID)
 				}
 			}
-			queueAlbumPhotoSubmit(token, gid, upload, u.UpdateID, photo.FileID, photo.FileSize, caption, reservation, submit)
+			queueAlbumPhotoDims(token, gid, upload, u.UpdateID, photo.FileID, photo.FileSize, photo.Width, photo.Height, prompt, reservation, submit)
 			return
 		}
 		admitted := admitGroupPrompt(token, msg)
@@ -1101,8 +1101,21 @@ func handleGroupMessage(token string, allowID int64, u update) {
 		}
 		settleReservation(reservation, path)
 		defaultState.noteUpload(upload, "photo", path, "")
+		captureIncomingMedia(incomingMedia{
+			chatID: chatID, userID: msg.From.ID, threadID: threadID,
+			kind: "photo", path: path, fileID: photo.FileID, caption: prompt,
+			width: photo.Width, height: photo.Height,
+		})
 		downloadNoticeDone(token, chatID, noticeID, true)
 		admitted.enqueue(caption, u.UpdateID)
+		return
+	}
+	// Documents, voice, audio, video, and animations ride the
+	// same gate as photos. Until now only the caption reached a
+	// run and the file itself was never downloaded, so a group
+	// document was a prompt about a file nobody had.
+	if kind, fileID, size, name, ok := groupMediaOf(msg); ok {
+		saveGroupMedia(token, msg, u.UpdateID, fileID, size, kind, name, prompt)
 		return
 	}
 	if prompt == "" {
@@ -1129,6 +1142,29 @@ func settleReservation(reservation *mediaReservation, path string) {
 		return
 	}
 	reservation.settle(0)
+}
+
+// groupMediaOf names the non-photo file a group message
+// carries, if any, in the upload words the run and media
+// capture use.
+func groupMediaOf(msg *tgMessage) (kind, fileID string, size int64, name string, ok bool) {
+	switch {
+	case msg.Document != nil:
+		return "document", msg.Document.FileID, msg.Document.FileSize, msg.Document.FileName, true
+	case msg.Voice != nil:
+		return "voice", msg.Voice.FileID, msg.Voice.FileSize, "", true
+	case msg.Audio != nil:
+		name = strings.TrimSpace(msg.Audio.FileName)
+		if name == "" {
+			name = strings.TrimSpace(msg.Audio.Title)
+		}
+		return "audio", msg.Audio.FileID, msg.Audio.FileSize, name, true
+	case msg.Video != nil:
+		return "video", msg.Video.FileID, msg.Video.FileSize, strings.TrimSpace(msg.Video.FileName), true
+	case msg.Animation != nil:
+		return "animation", msg.Animation.FileID, msg.Animation.FileSize, strings.TrimSpace(msg.Animation.FileName), true
+	}
+	return "", "", 0, "", false
 }
 
 // saveGroupMedia admits, then downloads, a group file. With a caption the
@@ -1166,6 +1202,10 @@ func saveGroupMedia(token string, msg *tgMessage, updateID int, fileID string, s
 	settleReservation(reservation, path)
 	path = saveWithSenderName(path, name)
 	defaultState.noteUpload(uploadKey{chatID: chatID, userID: msg.From.ID, threadID: threadID}, kind, path, name)
+	media := mediaMetaFromMessage(msg, kind, path, fileID, name)
+	media.threadID = threadID
+	media.caption = caption
+	captureIncomingMedia(media)
 	downloadNoticeDone(token, chatID, noticeID, true)
 	if admitted != nil {
 		admitted.enqueue(caption, updateID)

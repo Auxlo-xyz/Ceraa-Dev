@@ -16,11 +16,13 @@ import (
 type MediaKind string
 
 const (
-	MediaAuto     MediaKind = "auto"
-	MediaPhoto    MediaKind = "photo"
-	MediaDocument MediaKind = "document"
-	MediaVideo    MediaKind = "video"
-	MediaAudio    MediaKind = "audio"
+	MediaAuto      MediaKind = "auto"
+	MediaPhoto     MediaKind = "photo"
+	MediaDocument  MediaKind = "document"
+	MediaVideo     MediaKind = "video"
+	MediaAudio     MediaKind = "audio"
+	MediaVoice     MediaKind = "voice"
+	MediaAnimation MediaKind = "animation"
 )
 
 // maxMediaBytes is Telegram's bot API upload ceiling for ordinary files.
@@ -31,6 +33,16 @@ const maxMediaBytes = 45 * 1024 * 1024
 // can only name a file, never a destination or a token.
 type MediaSender interface {
 	SendMedia(ctx context.Context, path, caption string, kind MediaKind) (string, error)
+}
+
+// MediaIDSender is the optional half of a sender that can resend
+// a file the provider already holds, named by its provider file
+// id. Memory recall surfaces such ids for files the user sent
+// earlier; resending by id needs no local copy to still exist.
+// The destination stays configured, exactly as for a path send:
+// the model names a file, never a chat.
+type MediaIDSender interface {
+	SendMediaByID(ctx context.Context, fileID, caption string, kind MediaKind) (string, error)
 }
 
 // SendMediaTool sends a file the agent produced to the user over Telegram.
@@ -46,6 +58,7 @@ func (s *SendMediaTool) Name() string { return "send_media" }
 
 func (s *SendMediaTool) Description() string {
 	return "Send a file to the user: an image, a document, a video, or audio. " +
+		"Name a local path, or a file_id from recalled media to resend the original. " +
 		"The destination is the chat you are already in, so name only the file."
 }
 
@@ -55,7 +68,11 @@ func (s *SendMediaTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Absolute path of the file to send. Must already exist.",
+				"description": "Absolute path of the file to send. Must already exist. Give path or file_id, not both.",
+			},
+			"file_id": map[string]any{
+				"type":        "string",
+				"description": "Provider file id of a file already sent, as named by recalled media. Give path or file_id, not both.",
 			},
 			"caption": map[string]any{
 				"type":        "string",
@@ -63,11 +80,10 @@ func (s *SendMediaTool) Schema() map[string]any {
 			},
 			"kind": map[string]any{
 				"type":        "string",
-				"enum":        []string{"auto", "photo", "document", "video", "audio"},
+				"enum":        []string{"auto", "photo", "document", "video", "audio", "voice", "animation"},
 				"description": "How to send it. Defaults to auto, which picks from the file extension.",
 			},
 		},
-		"required": []string{"path"},
 	}
 }
 
@@ -87,26 +103,32 @@ func (s *SendMediaTool) Translate(args map[string]any) (operation.Spec, error) {
 			return operation.Spec{}, fmt.Errorf("send_media does not accept %q; the destination is the current chat", key)
 		}
 	}
-	raw, ok := args["path"].(string)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return operation.Spec{}, fmt.Errorf("path is required")
+	raw, _ := args["path"].(string)
+	raw = strings.TrimSpace(raw)
+	fileID := strings.TrimSpace(stringArg(args, "file_id"))
+	if (raw == "") == (fileID == "") {
+		return operation.Spec{}, fmt.Errorf("give exactly one of path or file_id")
 	}
 	// The file is not stat-ed here: a relative path can only be resolved once the
 	// workdir is known, and that arrives with the spec at run time.
 	if len(raw) > 4096 || strings.ContainsRune(raw, 0) {
 		return operation.Spec{}, fmt.Errorf("path is not a usable file path")
 	}
+	if !validMediaFileID(fileID) {
+		return operation.Spec{}, fmt.Errorf("file_id is not a usable provider file id")
+	}
 	kind := MediaAuto
 	if requested, ok := args["kind"].(string); ok && requested != "" {
 		kind = MediaKind(strings.ToLower(requested))
 		switch kind {
-		case MediaAuto, MediaPhoto, MediaDocument, MediaVideo, MediaAudio:
+		case MediaAuto, MediaPhoto, MediaDocument, MediaVideo, MediaAudio, MediaVoice, MediaAnimation:
 		default:
-			return operation.Spec{}, fmt.Errorf("kind must be one of auto, photo, document, video, audio")
+			return operation.Spec{}, fmt.Errorf("kind must be one of auto, photo, document, video, audio, voice, animation")
 		}
 	}
 	spec := operation.Spec{Type: "send_media", Args: map[string]any{
-		"path":    strings.TrimSpace(raw),
+		"path":    raw,
+		"file_id": fileID,
 		"caption": strings.TrimSpace(stringArg(args, "caption")),
 		"kind":    string(kind),
 	}}
@@ -138,6 +160,21 @@ func (s *SendMediaTool) Run(spec operation.Spec) (string, error) {
 func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
 	if s.Sender == nil {
 		return "", fmt.Errorf("send_media is not available in this context")
+	}
+	caption, _ := spec.Args["caption"].(string)
+	kind := MediaKind(stringArg(spec.Args, "kind"))
+	if kind == "" {
+		kind = MediaAuto
+	}
+	if fileID := strings.TrimSpace(stringArg(spec.Args, "file_id")); fileID != "" {
+		if !validMediaFileID(fileID) {
+			return "", fmt.Errorf("send_media: file_id is not a usable provider file id")
+		}
+		byID, ok := s.Sender.(MediaIDSender)
+		if !ok {
+			return "", fmt.Errorf("send_media: resending by file_id is not available in this context")
+		}
+		return byID.SendMediaByID(ctx, fileID, caption, kind)
 	}
 	base, _ := spec.Args["workdir"].(string)
 	raw, _ := spec.Args["path"].(string)
@@ -171,12 +208,24 @@ func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (st
 	if info.Size() > maxMediaBytes {
 		return "", fmt.Errorf("send_media: %s is %d bytes, over the %d byte upload cap", path, info.Size(), maxMediaBytes)
 	}
-	caption, _ := spec.Args["caption"].(string)
-	kind := MediaKind(stringArg(spec.Args, "kind"))
-	if kind == "" {
-		kind = MediaAuto
-	}
 	return s.Sender.SendMedia(ctx, path, caption, kind)
+}
+
+// validMediaFileID bounds a provider file id to the opaque token
+// shape Telegram issues: no whitespace, no control characters, no
+// path separators, so an id can never be read as a local path or
+// smuggled into a form field boundary. Empty is valid here; the
+// caller decides whether an id was required.
+func validMediaFileID(fileID string) bool {
+	if len(fileID) > 512 {
+		return false
+	}
+	for _, r := range fileID {
+		if r <= ' ' || r == 0x7f || r == '/' || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 // displayBase names the directory a relative path was resolved against, for an
@@ -208,6 +257,10 @@ func MediaEndpointFor(path string, kind MediaKind) string {
 			return "sendVideo"
 		case MediaAudio:
 			return "sendAudio"
+		case MediaVoice:
+			return "sendVoice"
+		case MediaAnimation:
+			return "sendAnimation"
 		default:
 			return "sendDocument"
 		}

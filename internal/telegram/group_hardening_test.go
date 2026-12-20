@@ -346,8 +346,9 @@ func TestGroupMediaAdmissionBeforeDownload(t *testing.T) {
 	msg.Document = &struct {
 		FileID   string `json:"file_id"`
 		FileName string `json:"file_name"`
+		MimeType string `json:"mime_type"`
 		FileSize int64  `json:"file_size"`
-	}{FileID: "FILE_ID", FileName: "a.pdf", FileSize: 10}
+	}{FileID: "FILE_ID", FileName: "a.pdf", MimeType: "application/pdf", FileSize: 10}
 	handleGroupMessage("tok", testOwnerID, update{UpdateID: 1, Message: msg})
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("file endpoint calls = %d, want 0: admission must precede download", got)
