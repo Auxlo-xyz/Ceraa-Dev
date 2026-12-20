@@ -1765,7 +1765,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					// result - any tool but create_goal itself - carries the
 					// match, once, as a tail append on the model-facing text.
 					skillNote := ""
-					if toolByCall[result.OpID] == "create_goal" {
+					if toolByCall[result.OpID] == "goal" {
 						if result.Error == "" {
 							if objective := goalObjective(sess, result.OpID); objective != "" {
 								slot := newSkillRecSlot()
@@ -1984,7 +1984,7 @@ func currentToolDeclarations(reg *tool.Registry, summaries bool) []sessionstore.
 // nothing, and question/goal tools keep their bespoke chat lines.
 var summaryExemptTools = map[string]bool{
 	"tg_react": true, "question": true,
-	"create_goal": true, "get_goal": true, "update_goal": true,
+	"goal": true,
 }
 
 const summaryPropertyDescription = "Required first: natural language, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\". No commands, paths, code."
@@ -3190,6 +3190,7 @@ var canonicalToolAliases = map[string]string{
 	"verify":        "finding",
 	"coverage":      "ledger",
 	"history":       "ledger",
+	"create_goal":   "goal", "update_goal": "goal", "get_goal": "goal",
 }
 
 var canonicalToolArgumentAliases = map[string]map[string]string{
@@ -4124,7 +4125,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if err := tool.ValidateArguments(t.Schema(), args); err != nil {
 			corrective = true
 			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; retry the same call once with corrected arguments only, shape " + toolCatalogArguments(t.Schema()) + ". Do not narrate the error or the goal status."
-			if toolName == "update_goal" && strings.Contains(err.Error(), ".todos") && strings.Contains(err.Error(), ".status") {
+			if toolName == "goal" && strings.Contains(err.Error(), ".todos") && strings.Contains(err.Error(), ".status") {
 				message += " (to pause or block a goal, pass only status and reason without todos)"
 			}
 			results[call.ID] = message
@@ -4844,7 +4845,7 @@ func (r *Runner) goalCloseNote(sess *sessionstore.Session, result operation.Resu
 		if op.ID != result.OpID {
 			continue
 		}
-		if op.SpecType != "update_goal" {
+		if op.SpecType != "goal" {
 			return ""
 		}
 		status, _ := op.SpecArgs["status"].(string)
@@ -4872,7 +4873,7 @@ func (r *Runner) recordGoalNotes(sess *sessionstore.Session, result operation.Re
 		if op.ID != result.OpID {
 			continue
 		}
-		if op.SpecType != "update_goal" {
+		if op.SpecType != "goal" {
 			return
 		}
 		status, _ := op.SpecArgs["status"].(string)
@@ -4962,9 +4963,9 @@ const goalSetupAfter = 6
 // then pursue the guess.
 const goalSetupNudge = "<goal_reminder>\n" +
 	"This run has made %d tool calls and has no active goal, so it is a multi-step task. " +
-	"Before the next step, call create_goal once with the objective and the opening todos; invariants and decisions ride that same call, so no separate update_goal turn is needed. " +
+	"Before the next step, call goal once with objective and brief plan. " +
 	"The goal is what survives this run: it is read back on later turns, continued automatically while active, and closed with a reason when done. " +
-	"Later goal updates ride alongside the work: batch update_goal into the same turn as the calls that deliver the work (write, send_media), never as a turn of its own. " +
+	"Later goal updates ride alongside the work: batch goal into the same turn as the calls that deliver the work (write, send_media), never as a turn of its own. " +
 	"If the task is already finished, report that instead of creating a goal.\n" +
 	"</goal_reminder>"
 
@@ -4973,7 +4974,7 @@ const goalSetupNudge = "<goal_reminder>\n" +
 // relatedness call to the model, which knows what the current task is.
 const goalSetupLiveNudge = "<goal_reminder>\n" +
 	"This run has made %d tool calls with no goal for this task, but a %s goal already exists: %s. " +
-	"If it relates to this task, call get_goal and continue it; if not, call create_goal with a one-sentence objective. " +
+	"If it relates to this task, call goal to read and continue it; if not, call goal with a one-sentence objective and brief plan. " +
 	"If the task is already finished, report that instead.\n" +
 	"</goal_reminder>"
 
@@ -4982,7 +4983,7 @@ const goalSetupLiveNudge = "<goal_reminder>\n" +
 // states the goal and one instruction instead of a paragraph of imperatives.
 func goalContinuationPrompt(summary string) string {
 	return "[goal continuation] Active goal: " + summary +
-		". Continue silently: do not restate that the goal is active or repeat a blocker you already reported. Act, verify, then update_goal with status completed, paused or blocked. If blocked, report it once via update_goal and stop."
+		". Continue silently: do not restate that the goal is active or repeat a blocker you already reported. Act, verify, then goal with status completed, paused or blocked. If blocked, report it once via goal and stop."
 }
 
 // liveGoalSummary gives the model just enough of the existing goal to judge
@@ -5027,7 +5028,7 @@ func (r *Runner) goalSetupNote(sess *sessionstore.Session, result operation.Resu
 			continue
 		}
 		switch op.SpecType {
-		case "create_goal", "update_goal", "get_goal":
+		case "goal":
 			return ""
 		}
 		break

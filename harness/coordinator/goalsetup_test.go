@@ -138,7 +138,7 @@ func TestTheSixthToolCallAsksForAGoal(t *testing.T) {
 			continue
 		}
 		carrying++
-		for _, want := range []string{"create_goal", "update_goal", "todos", "survives this run"} {
+		for _, want := range []string{"goal", "plan", "survives this run"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the reminder is missing %q: %q", want, text)
 			}
@@ -264,7 +264,7 @@ func TestTheGoalReminderNamesAPausedOrBlockedGoal(t *testing.T) {
 				}
 				carrying++
 				t.Logf("carrying result (%d chars)", len(text))
-				for _, want := range []string{status, "relates", "get_goal", "create_goal"} {
+				for _, want := range []string{status, "relates", "goal"} {
 					if !strings.Contains(text, want) {
 						t.Errorf("the reminder is missing %q: %q", want, text)
 					}

@@ -575,9 +575,7 @@ func DefaultRegistry() *Registry {
 	r.Register(NewTaskTool())
 	r.Register(NewResearchTool())
 	r.Register(&QuestionTool{})
-	r.Register(&CreateGoalTool{})
-	r.Register(&GetGoalTool{})
-	r.Register(&UpdateGoalTool{})
+	r.Register(&GoalTool{})
 	// Read-only recovery for what compaction summarized away: the archive is
 	// pulled like a fetched page, never injected, so listing it beside the
 	// goals it resembles is honest about what it is.

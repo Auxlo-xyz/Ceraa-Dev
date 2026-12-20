@@ -52,7 +52,7 @@ func TestABatchRendersEachCallToItsOwnLane(t *testing.T) {
 // against everything else on it. That is the conservative behaviour for a tool
 // whose contention is unknown.
 func TestAnUnnamedSequentialToolTakesTheDefaultLane(t *testing.T) {
-	if got := sequentialQueueFor(tool.Tool(&tool.GetGoalTool{})); got != operation.DefaultSequentialQueue {
+	if got := sequentialQueueFor(tool.Tool(&tool.GoalTool{})); got != operation.DefaultSequentialQueue {
 		t.Errorf("a non-sequential tool resolved to %q", got)
 	}
 }

@@ -21,14 +21,14 @@ func gateTestGoal(t *testing.T) (string, func(extra map[string]any) (goal.Goal, 
 		}
 		return base
 	}
-	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: args(map[string]any{"objective": "ship it"})}, "create"); err != nil {
+	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: args(map[string]any{"objective": "ship it"})}); err != nil {
 		t.Fatal(err)
 	}
 	// A completion result may ride the goalCreateResult wrapper when the gate
 	// folded leftover todos, so the helper unwraps whichever shape arrives and
 	// returns the caller-facing note alongside the goal.
 	update := func(extra map[string]any) (goal.Goal, string, error) {
-		reply, err := runGoal(operation.Spec{Type: "update_goal", Args: args(extra)}, "update")
+		reply, err := runGoal(operation.Spec{Type: "update_goal", Args: args(extra)})
 		if err != nil {
 			return goal.Goal{}, "", err
 		}
@@ -150,7 +150,7 @@ func TestCompletionGateSkipsVerifyWithoutCommand(t *testing.T) {
 // the gate is not reaped at the default wire timeout underneath itself.
 func TestCompletionTranslateCarriesTimeout(t *testing.T) {
 	t.Setenv("CERAA_VERIFY_COMMAND", "true")
-	spec, err := (&UpdateGoalTool{}).Translate(map[string]any{"status": "completed"})
+	spec, err := (&GoalTool{}).Translate(map[string]any{"status": "completed"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestCompletionTranslateCarriesTimeout(t *testing.T) {
 		t.Fatalf("translate timeout = %v, want %v", got, verifySpecTimeout)
 	}
 	t.Setenv("CERAA_VERIFY_COMMAND", "")
-	spec, err = (&UpdateGoalTool{}).Translate(map[string]any{"status": "completed"})
+	spec, err = (&GoalTool{}).Translate(map[string]any{"status": "completed"})
 	if err != nil {
 		t.Fatal(err)
 	}
