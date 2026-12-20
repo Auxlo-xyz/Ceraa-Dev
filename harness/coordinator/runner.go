@@ -1703,134 +1703,149 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 			}
 		}
-		pending := make(map[string]struct{}, len(prepared))
-		// The tool name is only known here, while the call is still in hand, and
-		// the result arrives as a bare operation id. Without this the tally could
-		// only count failures, never the denominator they are rates against.
-		toolByCall := make(map[string]string, len(prepared))
-		for _, item := range prepared {
-			pending[item.call.ID] = struct{}{}
-			toolByCall[item.call.ID] = item.tool.Name()
-		}
-		timeout := time.NewTimer(toolTurnWait(prepared))
-	waitResults:
-		for len(pending) > 0 {
-			select {
-			case result := <-r.opMgr.Results():
-				if _, ok := pending[result.OpID]; !ok {
-					continue
-				}
-				delete(pending, result.OpID)
-				// Every tool outcome reaches this point, so it is the one place the
-				// tally can be complete: a call counted whatever happened to it, and
-				// a failure filed under a class that separates a missing target from
-				// a harness bug.
-				if name := toolByCall[result.OpID]; name != "" {
-					recordToolCall(name)
-					// Read-only discovery and a failed call do not advance
-					// the goal reminder; see goalSetupAfter. Everything still
-					// counts for the tally and the thrash detector.
-					if result.Error == "" && !tool.ReadOnly(name) {
-						toolCalls++
+		// Dependency waves: dependents of a run_batch script prepare only
+		// after their bound inputs land, so each wave waits, then the next
+		// ready wave is prepared and dispatched in the same model turn.
+		for {
+			pending := make(map[string]struct{}, len(prepared))
+			// The tool name is only known here, while the call is still in hand, and
+			// the result arrives as a bare operation id. Without this the tally could
+			// only count failures, never the denominator they are rates against.
+			toolByCall := make(map[string]string, len(prepared))
+			for _, item := range prepared {
+				pending[item.call.ID] = struct{}{}
+				toolByCall[item.call.ID] = item.tool.Name()
+			}
+			timeout := time.NewTimer(toolTurnWait(prepared))
+		waitResults:
+			for len(pending) > 0 {
+				select {
+				case result := <-r.opMgr.Results():
+					if _, ok := pending[result.OpID]; !ok {
+						continue
 					}
-					if result.Error != "" {
-						recordToolError(name, result.Error)
-					}
-				}
-				// Annotated only on the model-facing path. persistResult keeps the
-				// bare result in the session file, because that record is what the
-				// tool actually returned and a later reader should not have to know
-				// which memories happened to be in the store at the time, or which
-				// of the project's own rules had fired by then.
-				//
-				// The order of the two note calls is fixed and not cosmetic:
-				// This line runs BEFORE persistResult, on purpose. The note is
-				// rendered from the result that just arrived, not from the session
-				// record, and rendering after the persist would read an operation
-				// row whose Status and Error had already been rewritten from this
-				// same event - two answers to "did this fail" taken a few lines
-				// apart. The goal close rides the same sum for the same reason.
-				//
-				// The goal reminder is keyed to the run's tool-call count rather
-				// than to the result itself: it is the count crossing the line
-				// that makes the task multi-step, and this is the result the
-				// model reads next.
-				// The skill recommendation rides the same sum as the other
-				// notes: create_goal arms the matcher (a fresh slot per goal,
-				// latest wins) and pays no latency for it, and the next tool
-				// result - any tool but create_goal itself - carries the
-				// match, once, as a tail append on the model-facing text.
-				skillNote := ""
-				if toolByCall[result.OpID] == "create_goal" {
-					if result.Error == "" {
-						if objective := goalObjective(sess, result.OpID); objective != "" {
-							slot := newSkillRecSlot()
-							slot.spawn(objective)
-							skillRec = slot
+					delete(pending, result.OpID)
+					// Every tool outcome reaches this point, so it is the one place the
+					// tally can be complete: a call counted whatever happened to it, and
+					// a failure filed under a class that separates a missing target from
+					// a harness bug.
+					if name := toolByCall[result.OpID]; name != "" {
+						recordToolCall(name)
+						// Read-only discovery and a failed call do not advance
+						// the goal reminder; see goalSetupAfter. Everything still
+						// counts for the tally and the thrash detector.
+						if result.Error == "" && !tool.ReadOnly(name) {
+							toolCalls++
+						}
+						if result.Error != "" {
+							recordToolError(name, result.Error)
 						}
 					}
-				} else if skillRec != nil {
-					skillNote = skillRec.take()
-				}
-				// The failure signature the stall detector compares is the
-				// command plus the error: the bare error is "exit status 1",
-				// which collapsed unrelated failures onto one streak.
-				thrashErr := result.Error
-				if thrashErr != "" && strings.EqualFold(toolByCall[result.OpID], "bash") {
-					if cmd := bashCommand(sess, result.OpID); cmd != "" {
-						thrashErr = cmd + "\n" + thrashErr
+					// Annotated only on the model-facing path. persistResult keeps the
+					// bare result in the session file, because that record is what the
+					// tool actually returned and a later reader should not have to know
+					// which memories happened to be in the store at the time, or which
+					// of the project's own rules had fired by then.
+					//
+					// The order of the two note calls is fixed and not cosmetic:
+					// This line runs BEFORE persistResult, on purpose. The note is
+					// rendered from the result that just arrived, not from the session
+					// record, and rendering after the persist would read an operation
+					// row whose Status and Error had already been rewritten from this
+					// same event - two answers to "did this fail" taken a few lines
+					// apart. The goal close rides the same sum for the same reason.
+					//
+					// The goal reminder is keyed to the run's tool-call count rather
+					// than to the result itself: it is the count crossing the line
+					// that makes the task multi-step, and this is the result the
+					// model reads next.
+					// The skill recommendation rides the same sum as the other
+					// notes: create_goal arms the matcher (a fresh slot per goal,
+					// latest wins) and pays no latency for it, and the next tool
+					// result - any tool but create_goal itself - carries the
+					// match, once, as a tail append on the model-facing text.
+					skillNote := ""
+					if toolByCall[result.OpID] == "create_goal" {
+						if result.Error == "" {
+							if objective := goalObjective(sess, result.OpID); objective != "" {
+								slot := newSkillRecSlot()
+								slot.spawn(objective)
+								skillRec = slot
+							}
+						}
+					} else if skillRec != nil {
+						skillNote = skillRec.take()
 					}
-				}
-				observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPaths(sess, result.OpID, result.Status), expensiveTurn(sess))
-				if tripped {
-					observeNote = appendThrashRollback(r.cfg.SessionID, observeNote)
-				}
-				baseResult := r.resultText(sess, runID, result)
-				results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalCloseNote(sess, result, step) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
-				if err := r.persistResult(sess, runID, result, baseResult); err != nil {
-					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
-				}
-				r.recordGoalNotes(sess, result)
-				r.noteFileMutation(sess, result)
-				if result.Error == "" && toolByCall[result.OpID] == "read" {
-					r.recordNoteOpen(sess, result.OpID)
-				}
-				r.notifyToolDone(sess, result)
-			case <-ctx.Done():
-				r.opMgr.CancelAll()
-				for id := range pending {
-					results[id] = "Error: operation canceled before a durable result was recorded"
-					if err := r.persistUnknown(sess, runID, id, ctx.Err()); err != nil {
+					// The failure signature the stall detector compares is the
+					// command plus the error: the bare error is "exit status 1",
+					// which collapsed unrelated failures onto one streak.
+					thrashErr := result.Error
+					if thrashErr != "" && strings.EqualFold(toolByCall[result.OpID], "bash") {
+						if cmd := bashCommand(sess, result.OpID); cmd != "" {
+							thrashErr = cmd + "\n" + thrashErr
+						}
+					}
+					observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPaths(sess, result.OpID, result.Status), expensiveTurn(sess))
+					if tripped {
+						observeNote = appendThrashRollback(r.cfg.SessionID, observeNote)
+					}
+					baseResult := r.resultText(sess, runID, result)
+					results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalCloseNote(sess, result, step) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
+					if err := r.persistResult(sess, runID, result, baseResult); err != nil {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 					}
-				}
-				r.aggregateBatches(sess, prepared, results)
-				r.appendResults(sess, calls, results)
-				if saveErr := r.store.Save(sess); saveErr != nil {
-					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
-				}
-				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunCanceled, ctx.Err())
-			case <-timeout.C:
-				// A timeout is not the end of the run. The calls are marked
-				// unknown, the batch ends, and the results the model reads on
-				// the next request carry the timeout error, so it decides
-				// whether to retry or move on. Ending the run here used to
-				// drop the conversation mid-task instead of notifying it.
-				r.opMgr.CancelAll()
-				for id := range pending {
-					results[id] = "Error: operation outcome is unknown after timeout"
-					if err := r.persistUnknown(sess, runID, id, fmt.Errorf("operation timeout")); err != nil {
-						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+					r.recordGoalNotes(sess, result)
+					r.noteFileMutation(sess, result)
+					if result.Error == "" && toolByCall[result.OpID] == "read" {
+						r.recordNoteOpen(sess, result.OpID)
 					}
+					r.notifyToolDone(sess, result)
+				case <-ctx.Done():
+					r.opMgr.CancelAll()
+					for id := range pending {
+						results[id] = "Error: operation canceled before a durable result was recorded"
+						if err := r.persistUnknown(sess, runID, id, ctx.Err()); err != nil {
+							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+						}
+					}
+					r.aggregateBatches(sess, prepared, results)
+					r.appendResults(sess, calls, results)
+					if saveErr := r.store.Save(sess); saveErr != nil {
+						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
+					}
+					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunCanceled, ctx.Err())
+				case <-timeout.C:
+					// A timeout is not the end of the run. The calls are marked
+					// unknown, the batch ends, and the results the model reads on
+					// the next request carry the timeout error, so it decides
+					// whether to retry or move on. Ending the run here used to
+					// drop the conversation mid-task instead of notifying it.
+					r.opMgr.CancelAll()
+					for id := range pending {
+						results[id] = "Error: operation outcome is unknown after timeout"
+						if err := r.persistUnknown(sess, runID, id, fmt.Errorf("operation timeout")); err != nil {
+							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+						}
+					}
+					break waitResults
 				}
-				break waitResults
 			}
-		}
-		if !timeout.Stop() {
-			select {
-			case <-timeout.C:
-			default:
+			if !timeout.Stop() {
+				select {
+				case <-timeout.C:
+				default:
+				}
 			}
+			next, waveCorrective, err := r.prepareDeferredBatches(ctx, sess, runID, results)
+			if err != nil {
+				r.recoverUnanswered(sess, runID, calls)
+				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+			}
+			corrective = corrective || waveCorrective
+			if len(next) == 0 {
+				break
+			}
+			prepared = next
 		}
 		r.aggregateBatches(sess, prepared, results)
 		r.appendResults(sess, calls, results)
@@ -3412,7 +3427,7 @@ const (
 
 var runBatchDefinition = llm.ToolDef{
 	Name:        runBatchToolName,
-	Description: "Run several tool calls in one turn, same validation/permissions as direct calls; results return together, in order. Script mode: name a call with as, set return to a template using ${name} or ${1} placeholders, or \"last\"; only the returned text comes back, intermediate results stay out of context. Errors always surface.",
+	Description: "Run several tool calls in one turn, same validation/permissions as direct calls; results return together, in order. Script mode: name a call with as; later arguments may use ${name} for that result (dependency-ordered, cycles rejected), and return may be a template using ${name} or ${1}, or \"last\"; only returned text comes back, intermediates stay out of context. Errors always surface.",
 	Parameters: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -3468,6 +3483,14 @@ type batchScript struct {
 	tools []string
 	names []string
 	ret   string
+	// deps[i] lists sub-call indices whose bound results call i's
+	// arguments reference; units holds the unsubstituted sub-calls and
+	// started marks waves already dispatched, so dependents prepare only
+	// after their inputs exist (validation and permissions then see the
+	// real arguments, never a placeholder).
+	deps    [][]int
+	units   []llm.StreamedToolCall
+	started []bool
 }
 
 // expandRunBatch turns one run_batch call into its sub-calls, or returns the
@@ -3506,6 +3529,7 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 	}
 	spec := batchScript{ret: strings.TrimSpace(envelope.Return)}
 	seen := map[string]bool{}
+	var argRefs [][]string
 	units := make([]llm.StreamedToolCall, 0, len(envelope.Calls))
 	for i, entry := range envelope.Calls {
 		name := strings.TrimSpace(entry.Tool)
@@ -3537,7 +3561,35 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 		units = append(units, llm.StreamedToolCall{Name: name, Arguments: string(raw)})
 		spec.tools = append(spec.tools, name)
 		spec.names = append(spec.names, bind)
+		argRefs = append(argRefs, batchArgumentRefs(entry.Arguments))
 	}
+	// Argument references name bindings only: an unbound ${...} stays
+	// literal, so a shell command carrying ${HOME} is untouched. Bound
+	// references become dependencies, ordered topologically at dispatch;
+	// a cycle can never produce its inputs, so it is rejected here.
+	spec.deps = make([][]int, len(units))
+	for i, refs := range argRefs {
+		added := map[int]bool{}
+		for _, ref := range refs {
+			idx := -1
+			for j, bind := range spec.names {
+				if bind != "" && bind == ref {
+					idx = j
+					break
+				}
+			}
+			if idx < 0 || added[idx] {
+				continue
+			}
+			added[idx] = true
+			spec.deps[i] = append(spec.deps[i], idx)
+		}
+	}
+	if cycle := batchDependencyCycle(spec.deps); cycle >= 0 {
+		return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d is part of a dependency cycle through ${...} argument references; break the cycle", cycle+1)
+	}
+	spec.units = units
+	spec.started = make([]bool, len(units))
 	if spec.ret != "" && spec.ret != "last" {
 		for _, ref := range batchTemplateRefs(spec.ret) {
 			if !batchRefKnown(ref, spec) {
@@ -3596,6 +3648,97 @@ func batchRefIndex(ref string, spec batchScript) int {
 }
 
 func batchRefKnown(ref string, spec batchScript) bool { return batchRefIndex(ref, spec) >= 0 }
+
+// batchArgumentRefs lists ${...} placeholders inside argument strings,
+// recursively, skipping the summary field: a summary describes the call
+// for the user and is never substituted.
+func batchArgumentRefs(args map[string]any) []string {
+	var refs []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch value := v.(type) {
+		case string:
+			refs = append(refs, batchTemplateRefs(value)...)
+		case map[string]any:
+			for _, item := range value {
+				walk(item)
+			}
+		case []any:
+			for _, item := range value {
+				walk(item)
+			}
+		}
+	}
+	for key, value := range args {
+		if key != "summary" {
+			walk(value)
+		}
+	}
+	return refs
+}
+
+// batchDependencyCycle returns a call index on a dependency cycle, or -1.
+func batchDependencyCycle(deps [][]int) int {
+	state := make([]int, len(deps)) // 0 unvisited, 1 on stack, 2 done
+	var visit func(i int) int
+	visit = func(i int) int {
+		state[i] = 1
+		for _, dep := range deps[i] {
+			if state[dep] == 1 {
+				return dep
+			}
+			if state[dep] == 0 {
+				if cycle := visit(dep); cycle >= 0 {
+					return cycle
+				}
+			}
+		}
+		state[i] = 2
+		return -1
+	}
+	for i := range deps {
+		if state[i] == 0 {
+			if cycle := visit(i); cycle >= 0 {
+				return cycle
+			}
+		}
+	}
+	return -1
+}
+
+// substituteBatchArguments replaces bound ${name} placeholders in argument
+// strings with the dependency results. Unbound placeholders stay literal.
+func substituteBatchArguments(args map[string]any, values map[string]string) {
+	var walk func(v any) any
+	walk = func(v any) any {
+		switch value := v.(type) {
+		case string:
+			for _, ref := range batchTemplateRefs(value) {
+				if replacement, ok := values[ref]; ok {
+					value = strings.ReplaceAll(value, "${"+ref+"}", replacement)
+				}
+			}
+			return value
+		case map[string]any:
+			for key, item := range value {
+				value[key] = walk(item)
+			}
+			return value
+		case []any:
+			for i, item := range value {
+				value[i] = walk(item)
+			}
+			return value
+		default:
+			return v
+		}
+	}
+	for key, value := range args {
+		if key != "summary" {
+			args[key] = walk(value)
+		}
+	}
+}
 
 // renderBatchScript substitutes the return template. Referenced results
 // enter context; unreferenced successes are withheld and counted;
@@ -3704,6 +3847,117 @@ func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []prepare
 	}
 }
 
+// prepareDeferredBatches dispatches the next dependency wave of every open
+// run_batch envelope: sub-calls whose bound inputs have all landed get
+// their arguments substituted, then go through the ordinary prepare path,
+// so validation, summary and permission decisions see real values. A
+// dependent of a failed call is skipped with a surfaced error instead of
+// running on error text. Returns the dispatched items, or nil when no
+// wave is ready.
+func (r *Runner) prepareDeferredBatches(ctx context.Context, sess *sessionstore.Session, runID string, results map[string]string) ([]preparedTool, bool, error) {
+	corrective := false
+	for {
+		var wave []llm.StreamedToolCall
+		wavePos := map[string]batchPosition{}
+		progress := false
+		for parent, spec := range r.batchScripts {
+			for i := range spec.tools {
+				if spec.started[i] || len(spec.deps[i]) == 0 {
+					continue
+				}
+				ready := true
+				failedDep := -1
+				values := map[string]string{}
+				for _, dep := range spec.deps[i] {
+					out, terminal := batchSubResult(sess, parent, dep)
+					if !terminal {
+						ready = false
+						break
+					}
+					if strings.HasPrefix(out, "Error:") {
+						failedDep = dep
+					}
+					values[spec.names[dep]] = out
+				}
+				if !ready {
+					continue
+				}
+				spec.started[i] = true
+				progress = true
+				id := fmt.Sprintf("%s#%d", parent, i)
+				if failedDep >= 0 {
+					message := fmt.Sprintf("Error: skipped: dependency [%d] %s failed", failedDep+1, spec.tools[failedDep])
+					sess.Operations = append(sess.Operations, sessionstore.Operation{ID: id, Tool: spec.tools[i], Status: sessionstore.StatusPending, RunID: runID, ToolCallID: id})
+					results[id] = message
+					if err := r.persistPreparedFailure(sess, runID, id, message, message); err != nil {
+						return nil, corrective, err
+					}
+					continue
+				}
+				unit := spec.units[i]
+				var args map[string]any
+				if err := json.Unmarshal([]byte(unit.Arguments), &args); err != nil {
+					return nil, corrective, err
+				}
+				substituteBatchArguments(args, values)
+				raw, err := json.Marshal(args)
+				if err != nil {
+					return nil, corrective, err
+				}
+				if len(raw) > 256*1024 {
+					message := "Error: substituted arguments exceed 256KB; return a smaller intermediate result"
+					sess.Operations = append(sess.Operations, sessionstore.Operation{ID: id, Tool: spec.tools[i], Status: sessionstore.StatusPending, RunID: runID, ToolCallID: id})
+					results[id] = message
+					if err := r.persistPreparedFailure(sess, runID, id, message, message); err != nil {
+						return nil, corrective, err
+					}
+					continue
+				}
+				unit.Arguments = string(raw)
+				wave = append(wave, unit)
+				wavePos[id] = batchPosition{parent: parent, index: i}
+			}
+			r.batchScripts[parent] = spec
+		}
+		if len(wave) > 0 {
+			dispatched, waveResults, waveCorrective, err := r.prepareTools(ctx, sess, runID, wave)
+			if err != nil {
+				return nil, corrective, err
+			}
+			corrective = corrective || waveCorrective
+			for id, result := range waveResults {
+				results[id] = result
+			}
+			for i := range dispatched {
+				if pos, ok := wavePos[dispatched[i].call.ID]; ok {
+					dispatched[i].batchParent, dispatched[i].batchIndex = pos.parent, pos.index
+				}
+			}
+			return dispatched, corrective, nil
+		}
+		if !progress {
+			return nil, corrective, nil
+		}
+		// Skipped dependents may unlock further skips; loop until stable.
+	}
+}
+
+// batchSubResult returns a sub-call's recorded output once it is terminal.
+func batchSubResult(sess *sessionstore.Session, parent string, index int) (string, bool) {
+	id := fmt.Sprintf("%s#%d", parent, index)
+	for _, op := range sess.Operations {
+		if op.ID != id {
+			continue
+		}
+		switch op.Status {
+		case sessionstore.StatusCompleted, sessionstore.StatusFailed, sessionstore.StatusCanceled, sessionstore.StatusUnknown:
+			return op.Output, true
+		}
+		return "", false
+	}
+	return "", false
+}
+
 func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, bool, error) {
 	prepared := make([]preparedTool, 0, len(calls))
 	results := make(map[string]string, len(calls))
@@ -3754,9 +4008,15 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		}
 		for i, unit := range units {
 			unit.ID = fmt.Sprintf("%s#%d", call.ID, i)
+			spec.units[i].ID = unit.ID
+			if len(spec.deps[i]) > 0 {
+				continue // deferred until its inputs exist
+			}
+			spec.started[i] = true
 			batchPositions[unit.ID] = batchPosition{parent: call.ID, index: i}
 			expanded = append(expanded, unit)
 		}
+		r.batchScripts[call.ID] = spec
 	}
 	for _, call := range expanded {
 		op := sessionstore.Operation{ID: call.ID, Tool: call.Name, Status: sessionstore.StatusPending, RunID: runID, ToolCallID: call.ID}
