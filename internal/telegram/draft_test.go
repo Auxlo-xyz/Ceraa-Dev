@@ -130,6 +130,12 @@ func TestRichDraftStreamsWithStopButtonAndFinalPersists(t *testing.T) {
 	if !r.draftEnabled {
 		t.Fatal("private chat renderer should stream drafts")
 	}
+	// The draft opens immediately as the empty Thinking placeholder.
+	waitForCalls(t, fake, "sendMessageDraft", 1)
+	placeholder := fake.callsFor("sendMessageDraft")[0]
+	if placeholder.body["text"] != "" || placeholder.body["can_stop"] != true {
+		t.Fatalf("placeholder body = %v, want empty text with stop button", placeholder.body)
+	}
 	r.content("Hello")
 	waitForCalls(t, fake, "sendRichMessageDraft", 1)
 	r.content(" world")
@@ -142,7 +148,10 @@ func TestRichDraftStreamsWithStopButtonAndFinalPersists(t *testing.T) {
 	firstID, _ := drafts[0].body["draft_id"].(float64)
 	secondID, _ := drafts[1].body["draft_id"].(float64)
 	if firstID == 0 || firstID != secondID {
-		t.Fatalf("draft ids %v then %v, want one non-zero id per block", firstID, secondID)
+		t.Fatalf("draft ids %v then %v, want one non-zero id per reply", firstID, secondID)
+	}
+	if placeholder.body["draft_id"] != drafts[0].body["draft_id"] {
+		t.Fatalf("placeholder id %v != prose id %v, want one id per reply", placeholder.body["draft_id"], drafts[0].body["draft_id"])
 	}
 	for _, draft := range drafts {
 		if draft.body["can_stop"] != true || draft.body["keep_on_stop"] != true {
@@ -161,24 +170,41 @@ func TestRichDraftStreamsWithStopButtonAndFinalPersists(t *testing.T) {
 	if rm["markdown"] != "Hello world" {
 		t.Fatalf("final markdown = %v", rm["markdown"])
 	}
+	// The final real send replaces the draft: no refresh may
+	// resurrect the slot below it.
+	if !r.draftDone || r.draftLive {
+		t.Fatalf("draft not retired by final: done=%v live=%v", r.draftDone, r.draftLive)
+	}
+	r.mu.Lock()
+	r.draftLastPush = time.Now().Add(-time.Minute)
+	r.mu.Unlock()
+	if r.draftStale() {
+		t.Fatal("retired draft reported stale; refresh would resurrect it after the final")
+	}
 }
 
 func TestPlainDraftFallbackWhenRichDraftRefused(t *testing.T) {
 	fake := &draftTelegram{failRich: true}
 	r := newDraftRenderer(t, fake, 43)
+	waitForCalls(t, fake, "sendMessageDraft", 1) // placeholder
 	r.content("partial answer")
-	waitForCalls(t, fake, "sendMessageDraft", 1)
-	r.content(" grows")
 	waitForCalls(t, fake, "sendMessageDraft", 2)
+	r.content(" grows")
+	waitForCalls(t, fake, "sendMessageDraft", 3)
 	if got := len(fake.callsFor("sendRichMessageDraft")); got != 1 {
 		t.Fatalf("rich draft attempts = %d, want 1 before latching plain", got)
 	}
 	plain := fake.callsFor("sendMessageDraft")
-	if len(plain) != 2 {
-		t.Fatalf("plain drafts = %d, want 2 (calls %v)", len(plain), fake.methods())
+	if len(plain) != 3 {
+		t.Fatalf("plain drafts = %d, want placeholder plus 2 prose (calls %v)", len(plain), fake.methods())
 	}
-	if plain[0].body["text"] != "partial answer" || plain[0].body["can_stop"] != true {
-		t.Fatalf("plain draft body = %v", plain[0].body)
+	if plain[1].body["text"] != "partial answer" || plain[1].body["can_stop"] != true {
+		t.Fatalf("plain draft body = %v", plain[1].body)
+	}
+	for _, draft := range plain {
+		if draft.body["draft_id"] != plain[0].body["draft_id"] {
+			t.Fatalf("plain draft id changed mid-reply: %v", fake.methods())
+		}
 	}
 }
 
@@ -195,8 +221,17 @@ func TestLegacyEditFallbackWhenDraftsRefused(t *testing.T) {
 	}
 	r.content(" more")
 	waitForCalls(t, fake, "editMessageText", 1)
-	if got := len(fake.callsFor("sendRichMessageDraft")) + len(fake.callsFor("sendMessageDraft")); got != 2 {
-		t.Fatalf("draft attempts after latch = %d, want no retries", got)
+	// One refused placeholder, or rich plus plain if the first
+	// prose beat the placeholder render; either way the latch
+	// means no further draft attempts.
+	attempts := len(fake.callsFor("sendRichMessageDraft")) + len(fake.callsFor("sendMessageDraft"))
+	if attempts < 1 || attempts > 2 {
+		t.Fatalf("draft attempts = %d, want the refused opening only", attempts)
+	}
+	r.content(" still more")
+	time.Sleep(50 * time.Millisecond)
+	if got := len(fake.callsFor("sendRichMessageDraft")) + len(fake.callsFor("sendMessageDraft")); got != attempts {
+		t.Fatalf("draft attempts after latch = %d, want no retries past %d", got, attempts)
 	}
 }
 
@@ -240,17 +275,32 @@ func TestDraftFragmentPublishesAtToolBoundary(t *testing.T) {
 	r.content("interim prose")
 	waitForCalls(t, fake, "sendRichMessageDraft", 1)
 	firstDraft := r.draftID
+	placeholdersBefore := len(fake.callsFor("sendMessageDraft"))
 	r.endAnswerBlock()
 	if got := len(fake.callsFor("sendRichMessage")); got != 1 {
 		t.Fatalf("fragment sends = %d, want 1 (calls %v)", got, fake.methods())
 	}
-	if r.draftID != 0 || r.streamContent != "" {
-		t.Fatalf("block not retired: draftID=%d content=%q", r.draftID, r.streamContent)
+	if r.draftID != firstDraft || r.streamContent != "" {
+		t.Fatalf("draft identity must survive the boundary: draftID=%d content=%q", r.draftID, r.streamContent)
+	}
+	// The fragment send removed the slot; the empty Thinking
+	// placeholder must already be back underneath it, same id,
+	// before any next prose arrives. This is the ghost-space fix.
+	placeholders := fake.callsFor("sendMessageDraft")
+	if len(placeholders) != placeholdersBefore+1 {
+		t.Fatalf("placeholder not restored at boundary, calls %v", fake.methods())
+	}
+	last := placeholders[len(placeholders)-1]
+	if last.body["text"] != "" || last.body["can_stop"] != true {
+		t.Fatalf("restored placeholder = %v, want empty text with stop button", last.body)
+	}
+	if int64(last.body["draft_id"].(float64)) != firstDraft {
+		t.Fatalf("placeholder id = %v, want the reply's one id %d", last.body["draft_id"], firstDraft)
 	}
 	r.content("next block")
 	waitForCalls(t, fake, "sendRichMessageDraft", 2)
-	if r.draftID == 0 || r.draftID == firstDraft {
-		t.Fatalf("next block draft id = %d, want fresh non-zero", r.draftID)
+	if r.draftID != firstDraft {
+		t.Fatalf("next block draft id = %d, want the same id %d", r.draftID, firstDraft)
 	}
 }
 
@@ -346,11 +396,24 @@ func TestDraftSendSerializesAgainstBlockBoundary(t *testing.T) {
 		t.Fatal("block boundary never completed")
 	}
 	methods := fake.methods()
-	if len(methods) != 2 || methods[0] != "sendRichMessageDraft" || methods[1] != "sendRichMessage" {
-		t.Fatalf("calls %v, want draft then fragment publish", methods)
+	// Prose draft, fragment publish, placeholder back underneath
+	// (the opening placeholder may have merged into the prose
+	// draft): the boundary never overtook the in-flight draft,
+	// and the slot was restored rather than retired.
+	if len(methods) > 0 && methods[0] == "sendMessageDraft" {
+		methods = methods[1:]
 	}
-	if r.draftLive {
-		t.Fatal("fragment publish should retire the draft slot")
+	want := []string{"sendRichMessageDraft", "sendRichMessage", "sendMessageDraft"}
+	if len(methods) != len(want) {
+		t.Fatalf("calls %v, want %v", methods, want)
+	}
+	for i := range want {
+		if methods[i] != want[i] {
+			t.Fatalf("calls %v, want %v", methods, want)
+		}
+	}
+	if !r.draftLive || r.draftDone {
+		t.Fatal("fragment publish should restore the placeholder, not retire the draft")
 	}
 }
 
@@ -425,7 +488,7 @@ func TestDraftPreviewHeightCappedByLines(t *testing.T) {
 }
 
 func TestDraftRefreshMarginAndStaleDetection(t *testing.T) {
-	if draftRefreshAfter > 10*time.Second {
+	if draftRefreshAfter > 5*time.Second {
 		t.Fatalf("draftRefreshAfter = %v, want a wide margin under the 30s expiry", draftRefreshAfter)
 	}
 	fake := &draftTelegram{}
@@ -440,6 +503,15 @@ func TestDraftRefreshMarginAndStaleDetection(t *testing.T) {
 	r.mu.Unlock()
 	if !r.draftStale() {
 		t.Fatal("draft past the refresh age not reported stale")
+	}
+	// The placeholder refreshes too: empty content during a long
+	// tool call is exactly when the slot must not expire.
+	r.endAnswerBlock()
+	r.mu.Lock()
+	r.draftLastPush = time.Now().Add(-draftRefreshAfter - time.Second)
+	r.mu.Unlock()
+	if !r.draftStale() {
+		t.Fatal("placeholder past the refresh age not reported stale")
 	}
 }
 
@@ -461,5 +533,54 @@ func TestResolveEmptyDraftShrinksSlot(t *testing.T) {
 	}
 	if r.draftLive {
 		t.Fatal("resolved slot should not stay live")
+	}
+}
+
+// TestPlaceholderUnderToolLineAfterFragment is the screenshot
+// scenario: interim prose, fragment published at the tool boundary,
+// tool summary line sent, then a long tool call. The chat must show
+// the Thinking placeholder below the tool line on the reply's one
+// draft id, never blank space where a retired slot used to be.
+func TestPlaceholderUnderToolLineAfterFragment(t *testing.T) {
+	fake := &draftTelegram{}
+	r := newDraftRenderer(t, fake, 58)
+	r.content("Let me check how lgr handles authentication in this")
+	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	oneID := r.draftID
+	r.endAnswerBlock()
+	r.tool("bash-1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ checking lgr authentication options"})
+	// Placeholder after the fragment, then again below the tool
+	// line whose send removed it: at least two restorations, all
+	// empty text on the one id, the last one after the tool send.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		methods := fake.methods()
+		lastDraft, lastSend := -1, -1
+		for i, method := range methods {
+			if method == "sendMessageDraft" {
+				lastDraft = i
+			}
+			if method == "sendRichMessage" {
+				lastSend = i
+			}
+		}
+		if lastDraft > lastSend && lastSend >= 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("placeholder never restored below the tool line, calls %v", methods)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, draft := range fake.callsFor("sendMessageDraft") {
+		if int64(draft.body["draft_id"].(float64)) != oneID {
+			t.Fatalf("placeholder id changed mid-reply: %v", fake.methods())
+		}
+		if draft.body["text"] != "" {
+			t.Fatalf("placeholder text = %v, want empty Thinking placeholder", draft.body["text"])
+		}
+	}
+	if r.draftID != oneID || r.draftDone {
+		t.Fatalf("draft retired mid-run: id=%d done=%v", r.draftID, r.draftDone)
 	}
 }
