@@ -35,6 +35,8 @@ func Shared(bin string) *Client {
 			sharedClient.Close()
 		}
 		sharedClient = NewClient(bin, DBPath())
+		// A client now exists: mirrors queued before connect flush.
+		go FlushDualWrites()
 	}
 	return sharedClient
 }
@@ -259,7 +261,10 @@ func ConsultTurn(ctx context.Context, in ConsultInput) string {
 		RecordTurn(rec)
 		return in.OldBlock
 	}
-	newBlock := RenderRelated(StripMediaForScope(res.Hits, in.Scope), in.BudgetChars)
+	// Boundary filter before injection: scope and status re-checked
+	// on this side, whatever the engine returned.
+	keptHits, _ := FilterInjectable(res.Hits, in.Scope)
+	newBlock := RenderRelated(StripMediaForScope(keptHits, in.Scope), in.BudgetChars)
 	newMeta := make([]HitMeta, 0, len(res.Hits))
 	for _, h := range res.Hits {
 		newMeta = append(newMeta, HitMeta{ID: h.ID, Kind: h.Kind, Status: h.Status, Scope: h.Scope, ScopeKnown: true})
@@ -273,7 +278,8 @@ func ConsultTurn(ctx context.Context, in ConsultInput) string {
 	})
 	rec.Classification, rec.Blockers, rec.Expected = v.Classification, v.Blockers, v.Expected
 	RecordTurn(rec)
-	if mode == ModeEngine {
+	// A blocker verdict gates, not just logs: the old block serves.
+	if mode == ModeEngine && !gated(v) {
 		return newBlock
 	}
 	return in.OldBlock
@@ -329,7 +335,7 @@ func BondBlock(ctx context.Context, bin, scope, tier, oldBlock string, budgetCha
 		logger.Get().Info(fmt.Sprintf("memrie bond shadow old=%dch new=%dch hash=%s", len(oldBlock), len(newBlock), res.Hash))
 		return oldBlock
 	}
-	if newBlock == "" {
+	if newBlock == "" || gated(v) {
 		return oldBlock
 	}
 	return newBlock
@@ -393,10 +399,51 @@ func HotDeltaTurn(ctx context.Context, in HotDeltaInput) (string, []string) {
 		RecordTurn(rec)
 		return in.OldBlock, nil
 	}
-	newBlock := RenderHotDelta(res.Text)
+	// Boundary filter before injection. The engine text is
+	// pre-rendered, so a dropped claim means re-rendering from the
+	// kept claims; a claim with no text to re-render from gates the
+	// whole overlay to the old block rather than leaking through
+	// the pre-rendered text.
+	keptClaims := make([]struct {
+		ID, Kind, Text, Status, Scope string
+	}, 0, len(res.Claims))
+	droppedClaims := 0
+	unrenderable := false
+	for _, cl := range res.Claims {
+		h := Hit{ID: cl.ID, Kind: cl.Kind, Text: cl.Text, Status: cl.Status, Scope: cl.Scope}
+		if _, dropped := FilterInjectable([]Hit{h}, in.Scope); dropped > 0 {
+			droppedClaims++
+			continue
+		}
+		if cl.Text == "" {
+			unrenderable = true
+		}
+		keptClaims = append(keptClaims, struct {
+			ID, Kind, Text, Status, Scope string
+		}{cl.ID, cl.Kind, cl.Text, cl.Status, cl.Scope})
+	}
+	newText := res.Text
+	if droppedClaims > 0 || unrenderable {
+		lines := make([]string, 0, len(keptClaims))
+		for _, cl := range keptClaims {
+			if cl.Text != "" {
+				lines = append(lines, "- ["+cl.Kind+"] "+cl.Text)
+			}
+		}
+		if len(lines) == 0 {
+			newText = ""
+		} else {
+			newText = "## Recent hard claims\n" + strings.Join(lines, "\n")
+		}
+	}
+	newBlock := RenderHotDelta(newText)
 	newMeta := make([]HitMeta, 0, len(res.Claims))
 	for _, cl := range res.Claims {
 		newMeta = append(newMeta, HitMeta{ID: cl.ID, Kind: cl.Kind, Status: cl.Status, Scope: cl.Scope, ScopeKnown: cl.Scope != "", Hot: true})
+	}
+	keptIDs := make([]string, 0, len(keptClaims))
+	for _, cl := range keptClaims {
+		keptIDs = append(keptIDs, cl.ID)
 	}
 	rec.NewChars, rec.NewHits = len(newBlock), len(res.Claims)
 	rec.OnlyOld, rec.OnlyNew = DiffIDs(metaIDs(in.Old), metaIDs(newMeta))
@@ -416,46 +463,24 @@ func HotDeltaTurn(ctx context.Context, in HotDeltaInput) (string, []string) {
 		logger.Get().Info(fmt.Sprintf("memrie hot-delta shadow old=%dch new=%dch class=%s blockers=%d", len(in.OldBlock), len(newBlock), rec.Classification, len(rec.Blockers)))
 		return in.OldBlock, nil
 	}
-	return newBlock, metaIDs(newMeta)
+	if gated(v) {
+		return in.OldBlock, nil
+	}
+	return newBlock, keptIDs
 }
 
-// DualHarvest mirrors a compaction harvest into the engine in the
-// background and counts the claim writes for instrumentation.
-// Shadow and cutover both dual-write, so the engine never falls
-// behind the old store while it is being measured. No-op when off
-// or when no client has connected yet; migration covers the gap.
+// DualHarvest mirrors a compaction harvest into the engine through
+// the durable outbox (dualwrite.go) and counts the claim writes for
+// instrumentation. Shadow and cutover both dual-write, so the engine
+// never falls behind the old store while it is being measured. The
+// op queues even before a client connects and flushes on connect.
 func DualHarvest(session, scope, summary string, written int, authorID string) {
 	NoteClaimWrites(written)
-	if ModeFromEnv() == ModeOff {
-		return
-	}
-	sharedMu.Lock()
-	client := sharedClient
-	sharedMu.Unlock()
-	if client == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		_, _ = client.Harvest(ctx, session, scope, summary, authorID)
-	}()
+	queueDual(dualOp{Kind: "harvest", Session: session, Scope: scope, Summary: summary, AuthorID: authorID})
 }
 
-// DualForget mirrors a forget into the engine, same contract.
+// DualForget mirrors a forget into the engine, same contract. The
+// queued op is what stops a dropped mirror resurrecting the claim.
 func DualForget(scope, idOrText string) {
-	if ModeFromEnv() == ModeOff {
-		return
-	}
-	sharedMu.Lock()
-	client := sharedClient
-	sharedMu.Unlock()
-	if client == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = client.Forget(ctx, scope, idOrText)
-	}()
+	queueDual(dualOp{Kind: "forget", Scope: scope, IDOrText: idOrText})
 }

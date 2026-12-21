@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ceraa/harness/compaction"
+	"ceraa/harness/goal"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/snapshot"
@@ -237,7 +238,7 @@ func handleTodosCommand(token string, chatID int64) {
 		send(token, chatID, "Todo store error: "+err.Error())
 		return
 	}
-	items, err := store.Load(currentSessionID(chatID))
+	items, err := store.Load(goal.SessionKey(currentSessionID(chatID)))
 	if err != nil {
 		send(token, chatID, "No todos available")
 		return
@@ -291,7 +292,7 @@ func statusReport(chatID int64) (string, error) {
 	// took. Declared here so the report can say it even when the session block
 	// below is the only place it can be measured.
 	tp := throughput{}
-	if sess, err := store.Load(currentSessionID(chatID)); err == nil {
+	if sess, err := store.Load(goal.SessionKey(currentSessionID(chatID))); err == nil {
 		messages = len(sess.Messages)
 		sessionTitle = sess.DisplayTitle()
 		// The used figure is the context in force, not all the text the session
@@ -369,7 +370,7 @@ func statusReport(chatID int64) (string, error) {
 	// Pending decisions are read through the shared control facade so Telegram
 	// status does not maintain a second permission or question registry.
 	pending := 0
-	if sess, err := store.Load(currentSessionID(chatID)); err == nil {
+	if sess, err := store.Load(goal.SessionKey(currentSessionID(chatID))); err == nil {
 		pending = pendingDecisionCount(store, sess.ID)
 	}
 	var b strings.Builder
@@ -678,7 +679,7 @@ func handleCompaction(token string, chatID int64, text string) {
 		store, _ := configuredStore()
 		tokens, compactions := 0, 0
 		if store != nil {
-			if sess, err := store.Load(currentSessionID(chatID)); err == nil {
+			if sess, err := store.Load(goal.SessionKey(currentSessionID(chatID))); err == nil {
 				// The same estimate the trigger uses, so this figure cannot
 				// disagree with whether compaction ran.
 				tokens = sessionContextEstimate(cfg, sess)

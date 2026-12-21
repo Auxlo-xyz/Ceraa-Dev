@@ -3,6 +3,7 @@ package tool
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,9 +23,9 @@ for line in sys.stdin:
     req = json.loads(line)
     m, p = req.get("method"), req.get("params") or {}
     if m == "hello":
-        result = {"protocol": 1, "version": "9.9.9", "capabilities": []}
+        result = {"protocol": 1, "version": "9.9.9", "capabilities": ["hello","match","bond","hot_delta","harvest","forget","recall","feedback","doctor","stats","consolidate","claim","bond_manual","note","episode","export","media_put"]}
     elif m == "recall":
-        open(os.environ["FAKE_MEMRIE_MARKER"], "a").write("recall\n")
+        open(__MARKER__, "a").write("recall\n")
         result = {"scope": p.get("scope", ""), "hits": [
             {"id": "clm_new", "kind": "fact", "text": "engine fact", "scope": p.get("scope", ""), "status": "active", "score": 1.0, "session": "s1", "recorded_at": 1766102400000},
         ]}
@@ -33,6 +34,7 @@ for line in sys.stdin:
         continue
     print(json.dumps({"id": req["id"], "ok": True, "result": result}), flush=True)
 `
+	script = strings.ReplaceAll(script, "__MARKER__", strconv.Quote(marker))
 	bin = filepath.Join(dir, "memrie")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

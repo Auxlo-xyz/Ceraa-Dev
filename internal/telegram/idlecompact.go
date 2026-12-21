@@ -122,6 +122,7 @@ func sweepIdleSession(cfg *config.Config, store *sessionstore.Store, chatID int6
 	// the way a run does, per attempt, so the fold rides the same credential
 	// the chat turns use.
 	compactor.ResolveModel = providerModelResolver(activeProviderConfig(cfg, cfg.EffectiveProviderID()), sessionID)
+	compactor.PrivacyScope = telegramPrivacyScope(chatID)
 	tokens, growth, limit := compactor.ReportedContext(sess), compactor.GrowthSinceCheckpoint(sess), compactor.ContextWindow()
 	decision := compaction.DecideIdleCompact(now, lastActive, ttl, tokens, growth, limit)
 	if !decision.Fold {

@@ -4,18 +4,20 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
 // fakeEngine writes a python sidecar speaking protocol 1, with
-// behaviour switched by FAKE_MEMRIE_MODE in its environment.
+// behaviour baked into the script: the sidecar environment is
+// scrubbed, so fakes cannot read test config from env any more.
 func fakeEngine(t *testing.T, mode string) string {
 	t.Helper()
 	script := `#!/usr/bin/env python3
 import sys, json, os, time
-mode = os.environ.get("FAKE_MEMRIE_MODE", "ok")
+mode = __MODE__
 for line in sys.stdin:
     req = json.loads(line)
     m, p = req.get("method"), req.get("params") or {}
@@ -25,36 +27,36 @@ for line in sys.stdin:
         time.sleep(30)
     if m == "hello":
         proto = 99 if mode == "badproto" else 1
-        result = {"protocol": proto, "version": "9.9.9", "capabilities": []}
+        result = {"protocol": proto, "version": "9.9.9", "capabilities": ["hello","match","bond","hot_delta","harvest","forget","recall","feedback","doctor","stats","consolidate","claim","bond_manual","note","episode","export","media_put"]}
     elif m == "media_put":
-        marker = os.environ.get("FAKE_MEMRIE_MARKER", "")
+        marker = __MARKER__
         if marker:
             open(marker, "a").write(json.dumps(p) + "\n")
         result = {"claim": {"id": "clm_media"}, "media": {"claim_id": "clm_media", "media_kind": p.get("media_kind",""), "content_hash": p.get("content_hash",""), "descriptor": p.get("descriptor",""), "path": p.get("path"), "file_id": p.get("file_id"), "scope": p.get("scope","")}, "deduped": False}
     elif m == "match":
         hits = [{"id": "clm_new", "kind": "fact", "text": "engine fact", "scope": p.get("scope",""), "status": "active", "score": 1.0}]
         if mode == "media":
-            hits = [{"id": "clm_media", "kind": "media", "text": "harbour photo at dusk", "scope": p.get("scope",""), "status": "active", "score": 1.0, "media": {"claim_id": "clm_media", "media_kind": "photo", "content_hash": "abc", "descriptor": "harbour photo at dusk", "filename": "harbour.jpg", "path": os.environ.get("FAKE_MEDIA_PATH",""), "file_id": "FILE_ID_1", "album_id": "album-1", "scope": os.environ.get("FAKE_MEDIA_SCOPE", p.get("scope",""))}}]
+            hits = [{"id": "clm_media", "kind": "media", "text": "harbour photo at dusk", "scope": p.get("scope",""), "status": "active", "score": 1.0, "media": {"claim_id": "clm_media", "media_kind": "photo", "content_hash": "abc", "descriptor": "harbour photo at dusk", "filename": "harbour.jpg", "path": __MEDIA_PATH__, "file_id": "FILE_ID_1", "album_id": "album-1", "scope": (__MEDIA_SCOPE__ or p.get("scope",""))}}]
         result = {"hits": hits, "text": "", "tokens": 3}
     elif m == "bond":
         result = {"text": "engine bond core", "hash": "abc", "tokens": 4, "watermark": 7}
     elif m == "hot_delta":
-        result = {"text": "- [rule] fresh rule", "tokens": 3, "claims": [{"id": "clm_hot"}]}
+        result = {"text": "## Recent hard claims\n- [rule] fresh rule", "tokens": 3, "claims": [{"id": "clm_hot", "kind": "rule", "text": "fresh rule", "status": "active", "scope": p.get("scope","")}]}
     elif m == "claim":
         result = {"claim": {"id": p.get("id","")}, "outcome": {"inserted": True}}
     elif m in ("bond_manual", "note", "episode", "forget"):
         result = {"ok": True, "id": "x"}
     elif m == "recall":
-        marker = os.environ.get("FAKE_MEMRIE_MARKER", "")
+        marker = __MARKER__
         if marker:
             open(marker, "a").write("recall\n")
-        hits = [] if mode == "empty" else ([{"id": "clm_media", "kind": "media", "text": "harbour photo at dusk", "scope": p.get("scope",""), "status": "active", "score": 1.0, "source": "telegram", "session": "s1", "recorded_at": 1766102400000, "media": {"claim_id": "clm_media", "media_kind": "photo", "content_hash": "abc", "descriptor": "harbour photo at dusk", "filename": "harbour.jpg", "path": os.environ.get("FAKE_MEDIA_PATH",""), "file_id": "FILE_ID_1", "scope": os.environ.get("FAKE_MEDIA_SCOPE", p.get("scope",""))}}] if mode == "media" else [
+        hits = [] if mode == "empty" else ([{"id": "clm_media", "kind": "media", "text": "harbour photo at dusk", "scope": p.get("scope",""), "status": "active", "score": 1.0, "source": "telegram", "session": "s1", "recorded_at": 1766102400000, "media": {"claim_id": "clm_media", "media_kind": "photo", "content_hash": "abc", "descriptor": "harbour photo at dusk", "filename": "harbour.jpg", "path": __MEDIA_PATH__, "file_id": "FILE_ID_1", "scope": (__MEDIA_SCOPE__ or p.get("scope",""))}}] if mode == "media" else [
             {"id": "clm_new", "kind": "fact", "text": "engine fact", "scope": p.get("scope",""), "status": "active", "score": 1.0, "source": "harvest", "session": "s1", "recorded_at": 1766102400000},
             {"id": "ep_1", "kind": "episode", "text": "folded summary", "scope": p.get("scope",""), "status": "active", "score": 0.5, "session": "s1", "recorded_at": 1766102400000},
         ])
         result = {"scope": p.get("scope",""), "hits": hits}
     elif m == "consolidate":
-        marker = os.environ.get("FAKE_MEMRIE_MARKER", "")
+        marker = __MARKER__
         if marker:
             open(marker, "a").write("consolidate\n")
         result = {"changed": True, "hash": "h", "deduped": 1, "backfilled": 2, "pruned_vectors": 3}
@@ -70,11 +72,18 @@ for line in sys.stdin:
         continue
     print(json.dumps({"id": req["id"], "ok": True, "result": result}), flush=True)
 `
+	for placeholder, value := range map[string]string{
+		"__MODE__":        mode,
+		"__MARKER__":      os.Getenv("FAKE_MEMRIE_MARKER"),
+		"__MEDIA_PATH__":  os.Getenv("FAKE_MEDIA_PATH"),
+		"__MEDIA_SCOPE__": os.Getenv("FAKE_MEDIA_SCOPE"),
+	} {
+		script = strings.ReplaceAll(script, placeholder, strconv.Quote(value))
+	}
 	path := filepath.Join(t.TempDir(), "memrie")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_MEMRIE_MODE", mode)
 	return path
 }
 

@@ -496,3 +496,25 @@ func TestRefusalCarriesTheBusinessCode(t *testing.T) {
 		t.Fatalf("exchange error = %v, want the refusal number in it", err)
 	}
 }
+
+// A cancelled attempt cannot exchange: the phase guard refuses
+// before the network, and no grant is committed.
+func TestCancelledAttemptCannotExchange(t *testing.T) {
+	isolateSecrets(t)
+	_, srv := newMockPlatform(t)
+	defer srv.Close()
+	m := testManager(t, nil, srv)
+	flow, err := m.Start(context.Background(), srv.URL, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cancel(context.Background(), flow); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Exchange(context.Background(), flow, fixtureCode); ErrorCode(err) != CodeProtocol {
+		t.Fatalf("cancelled exchange = %v, want protocol refusal", err)
+	}
+	if flow.Phase() != PhaseCancelled || SignedIn() {
+		t.Fatalf("phase = %q signedIn=%v, want cancelled and no grant", flow.Phase(), SignedIn())
+	}
+}

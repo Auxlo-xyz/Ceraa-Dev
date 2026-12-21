@@ -72,7 +72,8 @@ func RecallSearch(ctx context.Context, bin, query, scope, tier string, old func(
 		logger.Get().Info(fmt.Sprintf("memrie recall degraded (%v); old memory stores serve", err))
 		return old()
 	}
-	return RenderRecall(StripMediaForScope(res.Hits, scope)), nil
+	kept, _ := FilterRecall(res.Hits, scope, false)
+	return RenderRecall(StripMediaForScope(kept, scope)), nil
 }
 
 // RecallSearchAsOf is the temporal search: only the engine can
@@ -87,7 +88,8 @@ func RecallSearchAsOf(ctx context.Context, bin, query, scope, tier string, asOfM
 		logger.Get().Info(fmt.Sprintf("memrie as-of recall degraded (%v)", err))
 		return "As-of recall degraded; current memory was not substituted for history.", nil
 	}
-	return RenderRecall(StripMediaForScope(res.Hits, scope)), nil
+	kept, _ := FilterRecall(res.Hits, scope, history)
+	return RenderRecall(StripMediaForScope(kept, scope)), nil
 }
 
 var recallClaimIDRe = regexp.MustCompile(`clm_[0-9a-f]+`)
@@ -159,7 +161,8 @@ func engineClaim(ctx context.Context, bin, claimID, scope, tier string) (Hit, bo
 	if err != nil {
 		return Hit{}, false, err
 	}
-	for _, h := range res.Hits {
+	kept, _ := FilterRecall(res.Hits, scope, false)
+	for _, h := range kept {
 		if h.ID == claimID {
 			return h, true, nil
 		}

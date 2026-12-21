@@ -11,6 +11,30 @@ import (
 // A record with no privacy stamp is legacy and reads as owner-private:
 // memory written before scopes existed was the owner's, and guessing
 // otherwise would hand it to the first group that asked.
+// RunScope is the typed privacy scope a surface must state explicitly
+// when it builds a runner. The zero value is deliberately not owner:
+// it means unresolved, and resolution falls to the session stamp or
+// fails closed. A builder that defaulted this to owner once let a
+// Mini App compaction of a group session summarise with the owner bond.
+type RunScope string
+
+const (
+	ScopeUnresolved RunScope = ""
+	ScopeOwner      RunScope = "owner"
+	ScopeShared     RunScope = "shared"
+	ScopeNone       RunScope = "none"
+)
+
+// ScopeForChat names the run scope for a Telegram chat id.
+func ScopeForChat(chatID int64) RunScope {
+	return RunScope(PrivacyScopeForChatID(chatID))
+}
+
+// GroupScope names one group's run scope.
+func GroupScope(chatID int64) RunScope {
+	return RunScope("telegram-group:" + strconv.FormatInt(chatID, 10))
+}
+
 const (
 	PrivacyOwner  = "owner"
 	PrivacyShared = "shared"

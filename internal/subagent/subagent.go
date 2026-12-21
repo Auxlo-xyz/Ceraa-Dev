@@ -177,8 +177,9 @@ func (f *Factory) NewSubagent(kind string) (tool.Subagent, string, error) {
 		Version:  2,
 		// The kind rides on the child's own record, so a restarted process
 		// can rebuild the registry entry from disk without a second store.
-		Kind:     kind,
-		Messages: []sessionstore.Message{},
+		Kind:      kind,
+		TaskOwner: tool.ProcessTaskOwner(),
+		Messages:  []sessionstore.Message{},
 	}); err != nil {
 		f.mu.Lock()
 		delete(f.children, id)
@@ -242,6 +243,14 @@ func (f *Factory) SubagentFor(id string) (tool.Subagent, error) {
 	// session's child and read its transcript through the brief it supplies.
 	if sess.ParentID != f.ParentSession {
 		return nil, fmt.Errorf("that task belongs to a different session")
+	}
+	// A resumed child is running again: clear the delivered state and
+	// stamp this process as owner, so orphan recovery and the next
+	// completion stamp read the new run, not the previous one.
+	sess.TaskState = ""
+	sess.TaskOwner = tool.ProcessTaskOwner()
+	if err := f.Store.Save(sess); err != nil {
+		return nil, fmt.Errorf("mark child running: %w", err)
 	}
 	return &childAgent{factory: f, id: id, kind: child.kind}, nil
 }

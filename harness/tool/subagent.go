@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -67,6 +68,47 @@ type TaskCompletion struct {
 	State    string
 	Requests int
 	Final    string
+}
+
+// Process-wide live-child registry. A TaskTool is rebuilt per run, so
+// liveness cannot live on the tool: a background child outlives the
+// parent run that spawned it, and the next run's orphan recovery must
+// be able to prove the child is still running in this process before
+// it may call anything interrupted. The owner stamp is the boot
+// epoch: a child record stamped by another process instance, with no
+// live entry here, is proof of restart; a child stamped by this
+// process or present in the registry is never an orphan.
+var liveTasks = struct {
+	sync.Mutex
+	m map[string]struct{}
+}{m: map[string]struct{}{}}
+
+var processTaskOwner = fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+
+// ProcessTaskOwner is this process instance's boot-epoch stamp for
+// child records.
+func ProcessTaskOwner() string { return processTaskOwner }
+
+// MarkTaskLive records a child as running in this process.
+func MarkTaskLive(id string) {
+	liveTasks.Lock()
+	defer liveTasks.Unlock()
+	liveTasks.m[id] = struct{}{}
+}
+
+// UnmarkTaskLive clears the live record after delivery.
+func UnmarkTaskLive(id string) {
+	liveTasks.Lock()
+	defer liveTasks.Unlock()
+	delete(liveTasks.m, id)
+}
+
+// IsTaskLive reports whether a child is running in this process.
+func IsTaskLive(id string) bool {
+	liveTasks.Lock()
+	defer liveTasks.Unlock()
+	_, ok := liveTasks.m[id]
+	return ok
 }
 
 // SubagentFactory builds a child, or resumes one by id.
@@ -367,6 +409,7 @@ func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error)
 	// record live: computing it inside the goroutine would race with
 	// siblings finishing and changing the list under it.
 	sessionID, _ := spec.Args["session_id"].(string)
+	MarkTaskLive(id)
 	proactivity.RegisterSubagent(scopeOf(spec), sessionID, id, description)
 	go t.runBackground(id, kind, t.briefWithSiblings(id, brief), budget, child, slot)
 	return fmt.Sprintf("<task id=%q type=%q state=\"running\">\nStarted in the background. Its report will arrive as a message when it finishes. Continue with other work; do not start a duplicate.\n</task>", id, kind), nil
@@ -415,6 +458,9 @@ func (t *TaskTool) runBackground(id, kind, brief string, budget RequestBudget, c
 	if t.Deliver != nil {
 		t.Deliver(done)
 	}
+	// Live until delivery returns: orphan recovery in a concurrent
+	// parent run must not retire a child whose report is in flight.
+	UnmarkTaskLive(id)
 	t.mu.Lock()
 	t.inflight--
 	t.mu.Unlock()

@@ -275,7 +275,7 @@ func (c *Client) migrateNotes(ctx context.Context, notesDir string) (int, int) {
 		name := strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))
 		var out map[string]any
 		if err := c.CallLong(ctx, 30*time.Second, "note", map[string]any{
-			"kind": kind, "name": name, "scope": config.PrivacyOwner, "body": string(raw),
+			"kind": kind, "name": name, "scope": config.NotePrivacy(path), "body": string(raw),
 		}, &out); err != nil {
 			skipped++
 			return nil
@@ -366,8 +366,10 @@ func (c *Client) ExportBack(ctx context.Context, dir, scope string) (map[string]
 func (c *Client) markerPath() string { return c.db + ".migrated" }
 
 // EnsureMigrated runs Migrate once per database. The marker is
-// written only after a clean run, so a crash mid-migration
-// retries on the next start; claim ids make the retry converge.
+// written only after a clean run with nothing skipped, so a crash
+// mid-migration and a partial import both retry on the next start;
+// claim ids make the retry converge. Writing the marker after a
+// run with skipped items once stranded those items forever.
 func (c *Client) EnsureMigrated(ctx context.Context, layout Layout) (MigrateReport, bool, error) {
 	if _, err := os.Stat(c.markerPath()); err == nil {
 		return MigrateReport{}, false, nil
@@ -375,6 +377,9 @@ func (c *Client) EnsureMigrated(ctx context.Context, layout Layout) (MigrateRepo
 	rep, err := c.Migrate(ctx, layout)
 	if err != nil {
 		return rep, true, err
+	}
+	if rep.Skipped > 0 {
+		return rep, true, fmt.Errorf("migration incomplete: %d item(s) skipped; will retry on next start", rep.Skipped)
 	}
 	raw, _ := json.Marshal(rep)
 	if err := os.WriteFile(c.markerPath(), raw, 0o644); err != nil {

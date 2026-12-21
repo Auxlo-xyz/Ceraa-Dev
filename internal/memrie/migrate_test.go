@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,12 +104,12 @@ func recordingEngine(t *testing.T, marker string) string {
 	t.Helper()
 	script := `#!/usr/bin/env python3
 import sys, json, os
-marker = os.environ["FAKE_MEMRIE_MARKER"]
+marker = __MARKER__
 for line in sys.stdin:
     req = json.loads(line)
     m, p = req.get("method"), req.get("params") or {}
     if m == "hello":
-        result = {"protocol": 1, "version": "9.9.9", "capabilities": []}
+        result = {"protocol": 1, "version": "9.9.9", "capabilities": ["hello","match","bond","hot_delta","harvest","forget","recall","feedback","doctor","stats","consolidate","claim","bond_manual","note","episode","export","media_put"]}
     elif m == "claim":
         open(marker, "a").write(json.dumps(p) + "\n")
         result = {"claim": {"id": p.get("id",""), "status": p.get("status","")}, "outcome": {"inserted": True}}
@@ -119,11 +120,11 @@ for line in sys.stdin:
         result = {"ok": True}
     print(json.dumps({"id": req["id"], "ok": True, "result": result}), flush=True)
 `
+	script = strings.ReplaceAll(script, "__MARKER__", strconv.Quote(marker))
 	path := filepath.Join(t.TempDir(), "memrie")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FAKE_MEMRIE_MARKER", marker)
 	return path
 }
 

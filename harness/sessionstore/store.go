@@ -330,6 +330,12 @@ type Session struct {
 	// state is either still running or was lost with the process, which is
 	// how restart recovery tells the two cases apart from disk alone.
 	TaskState string `json:"task_state,omitempty"`
+	// TaskOwner is the boot-epoch stamp of the process instance that
+	// spawned or resumed this child. Orphan recovery may only mark a
+	// child interrupted when the stamp names another process and no
+	// live entry exists here: proof of restart, not a guess at run
+	// start. Empty is a pre-stamp record, treated as another process.
+	TaskOwner string `json:"task_owner,omitempty"`
 
 	// RecordedReads and RecordedWrites carry the file paths RecordedFiles
 	// derived from operations that pruneRunHistory has since dropped, so the

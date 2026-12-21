@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/harness/goal"
 	"ceraa/harness/permission"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/todo"
@@ -734,7 +735,7 @@ func handleCallback(token string, q *callbackQuery) {
 			send(token, chatID, "Session store error: "+err.Error())
 			return
 		}
-		sess, err := store.Load(currentSessionID(chatID))
+		sess, err := store.Load(goal.SessionKey(currentSessionID(chatID)))
 		if err != nil {
 			send(token, chatID, "No messages")
 			return
@@ -1117,7 +1118,7 @@ func handleTodoCallback(token string, chatID int64, messageID int, value string)
 		send(token, chatID, "Todo store error: "+err.Error())
 		return
 	}
-	items, err := store.Load(currentSessionID(chatID))
+	items, err := store.Load(goal.SessionKey(currentSessionID(chatID)))
 	if err != nil || index < 0 || index >= len(items) {
 		send(token, chatID, "Todo item not found")
 		return
@@ -1127,7 +1128,7 @@ func handleTodoCallback(token string, chatID int64, messageID int, value string)
 	} else {
 		items[index].Status = "completed"
 	}
-	if err := store.Save(currentSessionID(chatID), items); err != nil {
+	if err := store.Save(goal.SessionKey(currentSessionID(chatID)), items); err != nil {
 		send(token, chatID, "Todo update failed: "+err.Error())
 		return
 	}

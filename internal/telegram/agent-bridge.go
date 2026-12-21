@@ -315,9 +315,20 @@ func telegramPrivacyScope(chatID int64) string {
 	return config.PrivacyScopeForChatID(chatID)
 }
 
+// telegramRunScope is the typed scope a Telegram run states to the
+// shared builder. No chat known is unresolved, not owner: the
+// coordinator then resolves from the session stamp or fails closed.
+func telegramRunScope(chatID int64) config.RunScope {
+	if chatID == 0 {
+		return config.ScopeUnresolved
+	}
+	return config.ScopeForChat(chatID)
+}
+
 func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 	rc := agent.BuildSessionRunner(agent.SessionRunnerDeps{
 		SessionID:           d.sessionID,
+		Scope:               telegramRunScope(d.chatID),
 		Cfg:                 d.cfg,
 		Provider:            d.providerConfig,
 		Model:               d.modelConfig,
@@ -345,12 +356,10 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 	}
 	if d.chatID != 0 {
 		rc.ChatID = strconv.FormatInt(d.chatID, 10)
-	} else {
-		// No chat known for this session: clear the owner default the
-		// shared builder stamped. A group session whose binding is
-		// lost must resolve to no scope, never to owner.
-		rc.Scope = ""
 	}
+	// No chat known: Scope stays unresolved from telegramRunScope, so
+	// a group session whose binding is lost resolves from its own
+	// stamp or fails closed, never to owner.
 	rc.UserTimezone = defaultState.timezoneForSession(d.sessionID)
 	// Telegram is the user-facing surface that renders summaries.
 	rc.ToolSummaries = true
@@ -572,12 +581,13 @@ func telegramSessionControl(sessionID string, store *sessionstore.Store, launch 
 	return control
 }
 
-// reportOrphanTasks delivers an interrupted note for children of this session
-// that never reported, which can only mean the process died with them live.
-// The child's own record is the ledger: a child with no TaskState is either
-// running right now or was lost, and at the start of a run nothing of this
-// session's can still be running. It also marks them, so the note is not
-// repeated on every later run.
+// reportOrphanTasks delivers an interrupted note for children of this
+// session that never reported and provably cannot still be running:
+// no live entry in this process and a boot-epoch stamp from another
+// process instance (or a pre-stamp record). Background children
+// outlive the parent run by design, so run start alone proves
+// nothing; marking a live child interrupted would also dedupe its
+// real completion away. It marks them, so the note is not repeated.
 func reportOrphanTasks(sessionID string, store *sessionstore.Store, runInbox *inbox.Inbox) {
 	ids, err := store.List()
 	if err != nil {
@@ -586,6 +596,9 @@ func reportOrphanTasks(sessionID string, store *sessionstore.Store, runInbox *in
 	for _, id := range ids {
 		child, loadErr := store.Load(id)
 		if loadErr != nil || child.ParentID != sessionID || child.Kind == "" || child.TaskState != "" {
+			continue
+		}
+		if tool.IsTaskLive(id) || child.TaskOwner == tool.ProcessTaskOwner() {
 			continue
 		}
 		child.TaskState = "interrupted"
@@ -968,14 +981,14 @@ func resolveMediaToken(cfg *config.Config) string {
 // registry outright, not merely gated: secret access, scheduling, media
 // to the owner's chat, connected apps, the mcp face, goal and memory
 // mutation, questions to the owner, and direct file writes. What stays
-// is read-leaning: read, webfetch, websearch, recall, get_goal, bash
+// is read-leaning: read, webfetch, websearch, recall, bash
 // (every command owner-approved), and delegation, whose children inherit
 // this same registry and gate.
 var memberRestrictedTools = []string{
 	"list_secrets", "run_command_with_secret",
 	"schedule", "send_media", "tg_react",
 	"one", "mcp_use",
-	"write", "edit_line", "batch_edit_file",
+	"write", "edit",
 	"goal", "forget", "question",
 }
 
