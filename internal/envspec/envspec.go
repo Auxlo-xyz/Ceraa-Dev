@@ -135,8 +135,11 @@ func Render(opts Options) string {
 	if disk == nil {
 		disk = diskCapacity
 	}
-	if total, free, ok := disk(dataDir); ok && total > 0 {
-		lines = append(lines, fmt.Sprintf("disk: %s free of %s (data dir filesystem)", gib(free), gib(total)))
+	// Total only: free space churns as work runs, and a volatile value
+	// in the stable prefix would invalidate the prompt cache at every
+	// epoch refresh. Total capacity is effectively constant.
+	if total, _, ok := disk(dataDir); ok && total > 0 {
+		lines = append(lines, fmt.Sprintf("disk: %s total (data dir filesystem)", gib(total)))
 	}
 
 	shell := opts.Shell
