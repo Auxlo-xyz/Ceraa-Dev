@@ -153,6 +153,20 @@ func TestRunShellStateCarriesScopedCapability(t *testing.T) {
 	}
 }
 
+func TestRunShellStateCarriesDataLocations(t *testing.T) {
+	home := t.TempDir()
+	sessions := filepath.Join(t.TempDir(), "sessions")
+	t.Setenv("CERAA_HOME", home)
+	t.Setenv("CERAA_SESSION_FILE", sessions)
+	res, err := RunShellStateScoped(context.Background(), `printf '%s|%s' "$CERAA_HOME" "$CERAA_SESSION_FILE"`, t.TempDir(), 5*time.Second, nil, "sess-locations", "owner")
+	if err != nil {
+		t.Fatalf("unexpected error: %v (%s)", err, res.Content)
+	}
+	if want := home + "|" + sessions; res.Content != want {
+		t.Fatalf("shell data locations = %q, want %q", res.Content, want)
+	}
+}
+
 func TestShellStateDoesNotPersistSecretValues(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CERAA_SHELLSTATE_DIR", dir)

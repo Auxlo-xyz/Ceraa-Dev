@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ceraa/internal/agentcap"
@@ -109,6 +110,17 @@ func TestAgentShellCapabilityScopesCLI(t *testing.T) {
 	if err := guardAgentCLI(export, []string{"owner-session"}); err == nil {
 		t.Fatal("member exported the owner's session")
 	}
+	// --current resolves to the shell's own session and is granted the
+	// same as naming it explicitly.
+	if err := export.Flags().Set("current", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := guardAgentCLI(export, nil); err != nil {
+		t.Fatalf("member --current export refused: %v", err)
+	}
+	if err := export.Flags().Set("current", "false"); err != nil {
+		t.Fatal(err)
+	}
 	if err := guardAgentCLI(secretList, nil); err == nil {
 		t.Fatal("member reached secret list")
 	}
@@ -144,8 +156,18 @@ func TestAgentShellCapabilityScopesCLI(t *testing.T) {
 	}
 
 	// Capability stripped, session stamp left: still an agent shell.
+	// Naming its own session then reports the failed capability check,
+	// not the only-own-session refusal.
 	t.Setenv(agentcap.EnvName, "")
-	if err := guardAgentCLI(export, []string{"owner-session"}); err == nil {
+	err := guardAgentCLI(export, []string{"owner-session"})
+	if err == nil {
 		t.Fatal("capability-free agent shell exported")
+	}
+	if got := err.Error(); !strings.Contains(got, "capability check failed") {
+		t.Fatalf("own-session refusal misreported: %q", got)
+	}
+	if err := guardAgentCLI(export, []string{"group-session"}); err == nil ||
+		!strings.Contains(err.Error(), "only their own session") {
+		t.Fatalf("other-session refusal misreported: %v", err)
 	}
 }
