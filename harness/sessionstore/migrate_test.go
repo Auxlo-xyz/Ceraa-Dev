@@ -155,3 +155,30 @@ func TestStructsReadBothKeysAndWriteTheNewOne(t *testing.T) {
 		t.Fatalf("Attempt writes the legacy key: %s", out)
 	}
 }
+
+// The rename owns three storage shapes only. A frozen tool declaration's
+// injected summary property is not one of them: renaming it exposed a
+// "memory" field in the shell schema while the tool gate still required
+// "summary", and the boot pass re-corrupted it after every save.
+func TestRenameSummaryKeyLeavesToolDeclarationsAlone(t *testing.T) {
+	in := []byte(`{"id":"s1","tool_window":{"epoch":1,"declarations":[{"name":"bash","parameters":{"type":"object","properties":{"summary":{"type":"string","description":"Required first"},"command":{"type":"string"}},"required":["summary","command"]}}]},"attempts":[{"summary":"one"},{"summary":"two"}],"entries":[{"summary":"entry","discarded":[{"compaction":{"summary":"nested"}}]}]}`)
+	out, changed := RenameSummaryKey(in)
+	if !changed {
+		t.Fatal("expected the storage keys to rewrite")
+	}
+	for _, want := range []string{
+		`"properties":{"summary":{"type":"string"`,
+		`"required":["summary","command"]`,
+		`"attempts":[{"memory":"one"},{"memory":"two"}]`,
+		`"entries":[{"memory":"entry"`,
+		`"compaction":{"memory":"nested"}`,
+	} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Fatalf("missing %s in %s", want, out)
+		}
+	}
+	// Idempotent on the result: the declaration summary is not legacy.
+	if again, changed := RenameSummaryKey(out); changed {
+		t.Fatalf("second pass rewrote: %s", again)
+	}
+}
