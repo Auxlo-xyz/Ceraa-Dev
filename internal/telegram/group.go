@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"ceraa/harness/goal"
 	"ceraa/harness/sessionstore"
 	"ceraa/harness/todo"
 	"ceraa/internal/auditlog"
@@ -1380,7 +1381,7 @@ func handleGroupTodos(token string, msg *tgMessage, threadID int) {
 		send(token, chatID, "Todo store error: "+err.Error())
 		return
 	}
-	items, err := store.Load(sessionID)
+	items, err := store.Load(goal.SessionKey(sessionID))
 	if err != nil || len(items) == 0 {
 		send(token, chatID, "No todos in this session")
 		return

@@ -16,12 +16,19 @@ import (
 func TestMemberRegistryRestricted(t *testing.T) {
 	cfg := &config.Config{}
 	registry := telegramRegistryForActor(cfg, "prompt", -1001, runActor{userID: 99, restricted: true})
-	for _, name := range memberRestrictedTools {
+	// Assert against the real registry, not the removal list itself:
+	// a renamed tool (edit_line -> edit) must fail here, not pass by
+	// iterating a stale list of names nothing registers.
+	for _, name := range []string{"list_secrets", "run_command_with_secret", "schedule", "send_media", "tg_react", "one", "mcp_use", "write", "edit", "goal", "forget", "question"} {
 		if _, ok := registry.Get(name); ok {
 			t.Fatalf("restricted registry still carries %s", name)
 		}
 	}
-	for _, kept := range []string{"bash", "read", "webfetch", "websearch", "recall", "get_goal", "subagent", "research"} {
+	ownerAll := telegramRegistryForActor(cfg, "prompt", 1, runActor{userID: 1})
+	if _, ok := ownerAll.Get("edit"); !ok {
+		t.Fatal("owner registry lost edit; the member assertion above proves nothing")
+	}
+	for _, kept := range []string{"bash", "read", "webfetch", "websearch", "recall", "subagent", "research"} {
 		if _, ok := registry.Get(kept); !ok {
 			t.Fatalf("restricted registry lost %s", kept)
 		}

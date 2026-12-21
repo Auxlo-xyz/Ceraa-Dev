@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -25,15 +26,16 @@ for line in sys.stdin:
     req = json.loads(line)
     m = req.get("method")
     if m == "hello":
-        result = {"protocol": 1, "version": "9.9.9", "capabilities": []}
+        result = {"protocol": 1, "version": "9.9.9", "capabilities": ["hello","match","bond","hot_delta","harvest","forget","recall","feedback","doctor","stats","consolidate","claim","bond_manual","note","episode","export","media_put"]}
     elif m == "consolidate":
-        open(os.environ["FAKE_MEMRIE_MARKER"], "a").write("consolidate\n")
+        open(__MARKER__, "a").write("consolidate\n")
         result = {"changed": True, "deduped": 0, "backfilled": 0, "pruned_vectors": 0}
     else:
         print(json.dumps({"id": req["id"], "ok": False, "error": "unknown"}), flush=True)
         continue
     print(json.dumps({"id": req["id"], "ok": True, "result": result}), flush=True)
 `
+	script = strings.ReplaceAll(script, "__MARKER__", strconv.Quote(marker))
 	bin := filepath.Join(root, "memrie-fake")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

@@ -180,6 +180,7 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 	// is read from somewhere the commands do not run.
 	return BuildSessionRunner(SessionRunnerDeps{
 		SessionID:           "cli",
+		Scope:               config.ScopeOwner,
 		Cfg:                 d.cfg,
 		Provider:            d.provider,
 		Model:               d.modelConfig,

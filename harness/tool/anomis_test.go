@@ -189,13 +189,17 @@ func TestToolErrorSurfacesTheChildText(t *testing.T) {
 // arguments do, and operator_hosts rides only when the entry opted in.
 func TestMCPToolStripsCoordinatorBookkeeping(t *testing.T) {
 	args := map[string]any{
-		"query":          "golang mcp",
-		"goal_dir":       "/workspace/goal",
-		"workdir":        "/workspace",
-		"session_id":     "sess-9",
-		"request_id":     "call-1",
-		"memory_dir":     "/ceraa-data/archive",
-		"operator_hosts": "example.com",
+		"query":            "golang mcp",
+		"goal_dir":         "/workspace/goal",
+		"workdir":          "/workspace",
+		"session_id":       "sess-9",
+		"request_id":       "call-1",
+		"memory_dir":       "/ceraa-data/archive",
+		"sessionstore_dir": "/ceraa-data/sessions",
+		"recent_scope":     "telegram-group:-1001",
+		"memory_scope":     "telegram-group:-1001",
+		"memory_tier":      "standard",
+		"operator_hosts":   "example.com",
 	}
 	plain := &mcpTool{callName: "search"}
 	got := plain.forwardedArgs(args)
@@ -216,6 +220,9 @@ func TestMCPToolStripsCoordinatorBookkeeping(t *testing.T) {
 		t.Errorf("the opted-in entry lost operator_hosts: %v", got)
 	}
 	for k := range coordinatorKeys {
+		if k == KeyOperatorHosts {
+			continue // the one conditional forward, asserted above
+		}
 		if _, ok := got[k]; ok {
 			t.Errorf("coordinator key %s leaked to the child", k)
 		}

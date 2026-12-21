@@ -4261,38 +4261,38 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if spec.Args == nil {
 			spec.Args = map[string]any{}
 		}
-		spec.Args["goal_dir"] = r.cfg.GoalDir
+		spec.Args[tool.KeyGoalDir] = r.cfg.GoalDir
 		if r.cfg.WorkDir != "" {
-			spec.Args["workdir"] = r.cfg.WorkDir
+			spec.Args[tool.KeyWorkdir] = r.cfg.WorkDir
 		}
-		spec.Args["session_id"] = r.cfg.SessionID
-		spec.Args["request_id"] = call.ID
+		spec.Args[tool.KeySessionID] = r.cfg.SessionID
+		spec.Args[tool.KeyRequestID] = call.ID
 		// The hosts the operator named, derived from the transcript. The recon
 		// layer reads this to tell a target the human asked about from a target
 		// the model invented, so it comes from the human's words rather than
 		// from a form the human has to fill in first.
 		if hosts := operatorHosts(sess); hosts != "" {
-			spec.Args["operator_hosts"] = hosts
+			spec.Args[tool.KeyOperatorHosts] = hosts
 		}
 		// The archive sidecar lives beside the session file, so the recall
 		// tool resolves it from the store's own directory: the same rule the
 		// compactor writes by, stated once here instead of once per tool.
 		if r.store != nil {
-			spec.Args["memory_dir"] = r.store.Dir()
-			spec.Args["sessionstore_dir"] = r.store.Dir()
+			spec.Args[tool.KeyMemoryDir] = r.store.Dir()
+			spec.Args[tool.KeySessionstoreDir] = r.store.Dir()
 			// The recall tail reads a live transcript, so it is
 			// scope-checked like the recent-sessions block. The scope
 			// is stamped here, after Translate, so a model-supplied
 			// argument can never widen it.
-			spec.Args["recent_scope"] = r.resolveScope(sess)
+			spec.Args[tool.KeyRecentScope] = r.resolveScope(sess)
 			// Recall and forget enforce the same scope. Stamped
 			// after Translate like recent_scope, fail-closed when
 			// the surface could not resolve who it serves.
-			spec.Args["memory_scope"] = privacyScopeOrNone(r.resolveScope(sess))
+			spec.Args[tool.KeyMemoryScope] = privacyScopeOrNone(r.resolveScope(sess))
 			// The recall tool sizes its Memrie budget by the same
 			// tier the injected blocks use; stamped here so a
 			// model-supplied value can never widen it.
-			spec.Args["memory_tier"] = r.memrieTier()
+			spec.Args[tool.KeyMemoryTier] = r.memrieTier()
 		}
 		if r.cfg.AdjustSpec != nil {
 			r.cfg.AdjustSpec(&spec)

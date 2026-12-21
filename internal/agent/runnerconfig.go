@@ -21,8 +21,13 @@ import (
 // catalog wiring the run path carried, and each surface's copy of the
 // assembly invited exactly that.
 type SessionRunnerDeps struct {
-	Cfg                 *config.Config
-	SessionID           string
+	Cfg       *config.Config
+	SessionID string
+	// Scope is required and typed: every surface states whose memory
+	// the run may see. There is no owner default here; the zero value
+	// is unresolved and the coordinator resolves it from the session
+	// stamp or fails closed, never to owner.
+	Scope               config.RunScope
 	Provider            config.LLMProvider
 	Model               llm.ProviderConfig
 	ResolveModel        func(context.Context) (llm.ProviderConfig, error)
@@ -53,10 +58,7 @@ type SessionRunnerDeps struct {
 func BuildSessionRunner(d SessionRunnerDeps) coordinator.RunnerConfig {
 	return coordinator.RunnerConfig{
 		SessionID: d.SessionID,
-		// The operator's own surfaces share the owner scope. Telegram
-		// overrides through ChatID, which wins over Scope in the
-		// coordinator, so a group run never inherits this default.
-		Scope: "owner",
+		Scope:     string(d.Scope),
 		// The operator's own surfaces act as the local owner in the audit
 		// log; Telegram overrides with the actual user and role.
 		ActorID:                "local",

@@ -1,6 +1,7 @@
 package menus
 
 import (
+	"ceraa/harness/goal"
 	"ceraa/harness/llm"
 	"ceraa/harness/scheduler"
 	"ceraa/harness/sessionstore"
@@ -1098,7 +1099,7 @@ func todosMenu(sessionID string) map[string]any {
 	if err != nil {
 		return simpleMenu("Todos", err.Error())
 	}
-	items, _ := store.Load(sessionID)
+	items, _ := store.Load(goal.SessionKey(sessionID))
 	rows := [][]map[string]string{}
 	for i, item := range items {
 		if i >= 10 {

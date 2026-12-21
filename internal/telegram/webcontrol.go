@@ -679,6 +679,7 @@ func webSecretLengths() ([]miniapp.SecretEntry, error) {
 // webLiveDeps is what the dashboard's live-request runner config is built from.
 type webLiveDeps struct {
 	sessionID           string
+	scope               config.RunScope
 	cfg                 *config.Config
 	providerConfig      config.LLMProvider
 	modelConfig         llm.ProviderConfig
@@ -697,6 +698,7 @@ func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
 	// button's request hashes the same.
 	return agent.BuildSessionRunner(agent.SessionRunnerDeps{
 		SessionID:           d.sessionID,
+		Scope:               d.scope,
 		Cfg:                 d.cfg,
 		Provider:            d.providerConfig,
 		Model:               d.modelConfig,
@@ -711,6 +713,30 @@ func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
 		// provider-side bucket than the conversation it is about to fold.
 		ResolveModel: providerModelResolver(d.providerConfig, d.sessionID),
 	})
+}
+
+// sessionScope names the privacy scope of the session being compacted,
+// explicitly, from its own stamp. The Mini App button serves whichever
+// session was named, group sessions included, so it must never inherit
+// an owner default: a group compaction summarising with the owner bond
+// in its prompt, then stamping the harvest group, is the leak this
+// closes. An unstamped legacy session resolves only from an
+// unambiguous id shape, else shared-only.
+func sessionScope(sess *sessionstore.Session) config.RunScope {
+	if sess == nil {
+		return config.ScopeNone
+	}
+	if scope := strings.TrimSpace(sess.Scope); scope != "" {
+		return config.RunScope(scope)
+	}
+	switch sess.ID {
+	case "cli", "web":
+		return config.ScopeOwner
+	}
+	if chatID, err := strconv.ParseInt(sess.ID, 10, 64); err == nil && chatID != 0 {
+		return config.ScopeForChat(chatID)
+	}
+	return config.ScopeNone
 }
 
 // webLiveRequest returns the request a run would send for this session, so the
@@ -748,6 +774,7 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 	registry := telegramRegistry(cfg, "", 0, runActor{userID: ownerID()})
 	builder := coordinator.LiveRequestFor(webLiveRunnerConfig(webLiveDeps{
 		sessionID:           sess.ID,
+		scope:               sessionScope(sess),
 		cfg:                 cfg,
 		providerConfig:      providerConfig,
 		modelConfig:         modelConfig,
@@ -786,6 +813,9 @@ func webTriggerCompaction(sessionID string) (map[string]any, error) {
 		tokens += (len(message.Content) + len(message.ToolResult) + len(message.Reasoning)) / 4
 	}
 	compactor := newCompactor(cfg, cfg.EffectiveProviderID(), sessionID)
+	// Harvested claims stamp the session's own scope, stated here
+	// rather than left to a fallback: group in, group stamped.
+	compactor.PrivacyScope = string(sessionScope(sess))
 	// Same credential story as the idle fold: a stored-credential profile has
 	// nothing in the static client for the gateway to accept, so resolve per
 	// attempt like a run does.

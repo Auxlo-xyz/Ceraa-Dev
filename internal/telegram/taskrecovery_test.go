@@ -7,6 +7,7 @@ import (
 
 	"ceraa/harness/inbox"
 	"ceraa/harness/sessionstore"
+	"ceraa/harness/tool"
 )
 
 // A child left without a task state by a crash is reported interrupted once,
@@ -62,6 +63,56 @@ func TestReportOrphanTasks(t *testing.T) {
 	select {
 	case sub := <-ib.Output():
 		t.Fatalf("the interrupted note was delivered twice: %+v", sub)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A live background child survives a new parent run: orphan marking
+// needs proof of restart (another process stamp, no live entry),
+// never run start alone. Its real completion is then delivered once.
+func TestLiveChildSurvivesParentRunAndCompletesOnce(t *testing.T) {
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := &sessionstore.Session{ID: "live-child", ParentID: "parent", Kind: "explore", Version: 2, TaskOwner: tool.ProcessTaskOwner()}
+	if err := store.Save(child); err != nil {
+		t.Fatal(err)
+	}
+	ib, err := inbox.New(context.Background(), nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ib.Stop()
+
+	tool.MarkTaskLive("live-child")
+	defer tool.UnmarkTaskLive("live-child")
+	reportOrphanTasks("parent", store, ib)
+	got, _ := store.Load("live-child")
+	if got.TaskState != "" {
+		t.Fatalf("live child marked %q at parent run start", got.TaskState)
+	}
+	select {
+	case sub := <-ib.Output():
+		t.Fatalf("live child reported interrupted: %+v", sub)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Completion stamps and delivers exactly once; a later orphan
+	// sweep neither relabels nor redelivers.
+	got.TaskState = "completed"
+	if err := store.Save(got); err != nil {
+		t.Fatal(err)
+	}
+	tool.UnmarkTaskLive("live-child")
+	reportOrphanTasks("parent", store, ib)
+	got, _ = store.Load("live-child")
+	if got.TaskState != "completed" {
+		t.Fatalf("completed child relabelled %q", got.TaskState)
+	}
+	select {
+	case sub := <-ib.Output():
+		t.Fatalf("completion delivered twice: %+v", sub)
 	case <-time.After(50 * time.Millisecond):
 	}
 }

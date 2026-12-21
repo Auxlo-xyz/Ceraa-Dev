@@ -287,6 +287,7 @@ type sessionRunnerDeps struct {
 func (s *Session) runnerConfig(d sessionRunnerDeps) coordinator.RunnerConfig {
 	return agent.BuildSessionRunner(agent.SessionRunnerDeps{
 		SessionID:           s.session,
+		Scope:               config.ScopeOwner,
 		Cfg:                 s.cfg,
 		Provider:            d.provider,
 		Model:               d.modelConfig,

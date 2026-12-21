@@ -29,7 +29,7 @@ func New(dir string) (*Store, error) {
 
 // Load returns the plan for the session.
 func (s *Store) Load(sessionID string) ([]Todo, error) {
-	current, exists, err := s.goals.Load(sessionID)
+	current, exists, err := s.goals.Load(goal.SessionKey(sessionID))
 	if err != nil {
 		return nil, err
 	}
@@ -42,12 +42,12 @@ func (s *Store) Load(sessionID string) ([]Todo, error) {
 // Save persists the plan onto the goal record, leaving the objective, status
 // and counters untouched.
 func (s *Store) Save(sessionID string, todos []Todo) error {
-	current, _, err := s.goals.Load(sessionID)
+	current, _, err := s.goals.Load(goal.SessionKey(sessionID))
 	if err != nil {
 		return err
 	}
 	current.Todos = todos
-	_, err = s.goals.Save(sessionID, current)
+	_, err = s.goals.Save(goal.SessionKey(sessionID), current)
 	return err
 }
 

@@ -28,10 +28,28 @@ const (
 // a goal store owns its own record, so a create_goal or todowrite in one
 // session no longer overwrites another session's plan mid-run.
 func SessionKey(sessionID string) string {
-	if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
+	trimmed := strings.TrimSpace(sessionID)
+	if strings.HasPrefix(trimmed, "session:") {
+		return trimmed
+	}
+	if trimmed != "" {
 		return "session:" + trimmed
 	}
 	return "session:default"
+}
+
+// normalizeKey maps every caller shape onto the one record key: a
+// session-scoped key stays, the legacy global key stays, and a raw
+// session id (the shape Telegram readers used while writers used
+// SessionKey, splitting one plan across two records) becomes its
+// SessionKey. The store normalizes so no surface can reopen the split
+// by passing the raw id again.
+func normalizeKey(key string) string {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == GlobalKey {
+		return GlobalKey
+	}
+	return SessionKey(trimmed)
 }
 
 // GlobalKey is the legacy record key from before goals were scoped per
@@ -186,9 +204,23 @@ func (s *Store) docName(sessionID string) string {
 }
 
 func (s *Store) Load(sessionID string) (Goal, bool, error) {
-	value, ok, err := s.load(sessionID)
-	if err != nil || ok || sessionID == GlobalKey {
+	key := normalizeKey(sessionID)
+	value, ok, err := s.load(key)
+	if err != nil || ok || key == GlobalKey {
 		return value, ok, err
+	}
+	// Legacy raw-key record: readers that passed the bare session id
+	// wrote beside the canonical record. Read it and migrate it onto
+	// the canonical key so every surface sees one plan from here on.
+	// Migration is best effort; the value is returned either way, and
+	// a tombstoned session's record is read but never re-recorded.
+	if raw := strings.TrimPrefix(key, "session:"); raw != "" && raw != key {
+		if legacy, found, lerr := s.load(raw); lerr == nil && found {
+			if _, serr := s.Save(key, legacy); serr == nil {
+				_ = s.clearKey(raw)
+			}
+			return legacy, true, nil
+		}
 	}
 	// Upgrade bridge: records written before goals were scoped per session
 	// live under GlobalKey. A session that has not written a goal of its own
@@ -223,9 +255,17 @@ func (s *Store) load(sessionID string) (Goal, bool, error) {
 // session bundle, must carry that session's own goal and plan, not a
 // record every session would adopt.
 func (s *Store) Raw(sessionID string) ([]byte, bool, error) {
+	key := normalizeKey(sessionID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return sessiondb.DocLoad(s.docName(sessionID), s.path(sessionID))
+	raw, ok, err := sessiondb.DocLoad(s.docName(key), s.path(key))
+	if err != nil || ok {
+		return raw, ok, err
+	}
+	if bare := strings.TrimSpace(sessionID); bare != "" && bare != key {
+		return sessiondb.DocLoad(s.docName(bare), s.path(bare))
+	}
+	return raw, ok, err
 }
 
 // PutRaw stores a goal document produced by Raw on another install,
@@ -240,7 +280,7 @@ func (s *Store) PutRaw(sessionID string, raw []byte) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.putRawLocked(sessionID, raw)
+	return s.putRawLocked(normalizeKey(sessionID), raw)
 }
 
 // putRawLocked writes data to the faze doc namespace, falling back to the
@@ -280,13 +320,14 @@ func (s *Store) putRawLocked(sessionID string, data []byte) error {
 // caller that encodes its own copy after Save reports a zeroed created_at,
 // which is what create_goal answered with while the file on disk was right.
 func (s *Store) Save(sessionID string, value Goal) (Goal, error) {
-	if strings.HasPrefix(sessionID, "session:") {
-		id := strings.TrimPrefix(sessionID, "session:")
+	key := normalizeKey(sessionID)
+	if strings.HasPrefix(key, "session:") {
+		id := strings.TrimPrefix(key, "session:")
 		if sessiontombstone.Is(sessiontombstone.Path(filepath.Join(s.dir, ".state")), id) {
 			return Goal{}, fmt.Errorf("session %s was deleted; its goal is not recorded", id)
 		}
 	}
-	saved, err := s.save(sessionID, value)
+	saved, err := s.save(key, value)
 	if err != nil {
 		return Goal{}, err
 	}
@@ -294,8 +335,15 @@ func (s *Store) Save(sessionID string, value Goal) (Goal, error) {
 	// global record: once a session owns a goal of its own, a record left
 	// under GlobalKey is a zombie every fresh session would adopt through
 	// Load's fallback, so the first real write retires it. Best effort.
-	if sessionID != GlobalKey {
-		_ = s.Clear(GlobalKey)
+	if key != GlobalKey {
+		_ = s.clearKey(GlobalKey)
+		// Retire the legacy raw-key twin, if one was written by a
+		// reader passing the bare session id.
+		if bare := strings.TrimSpace(sessionID); bare != "" && bare != key {
+			_ = s.clearKey(bare)
+		} else if id := strings.TrimPrefix(key, "session:"); id != key {
+			_ = s.clearKey(id)
+		}
 	}
 	return saved, nil
 }
@@ -320,11 +368,27 @@ func (s *Store) save(sessionID string, value Goal) (Goal, error) {
 	return value, nil
 }
 
+// Clear removes the session's goal under its canonical key and any
+// legacy raw-key twin, so a cleared plan cannot resurface through the
+// other keying.
 func (s *Store) Clear(sessionID string) error {
+	key := normalizeKey(sessionID)
+	if err := s.clearKey(key); err != nil {
+		return err
+	}
+	if key != GlobalKey {
+		if id := strings.TrimPrefix(key, "session:"); id != key {
+			_ = s.clearKey(id)
+		}
+	}
+	return nil
+}
+
+func (s *Store) clearKey(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	docErr := sessiondb.DocDelete(s.docName(sessionID))
-	err := os.Remove(s.path(sessionID))
+	docErr := sessiondb.DocDelete(s.docName(key))
+	err := os.Remove(s.path(key))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -332,7 +396,7 @@ func (s *Store) Clear(sessionID string) error {
 		return docErr
 	}
 	// The pre-faze import source, parked beside the goal file.
-	_ = os.Remove(s.path(sessionID) + ".pre-faze")
+	_ = os.Remove(s.path(key) + ".pre-faze")
 	return nil
 }
 

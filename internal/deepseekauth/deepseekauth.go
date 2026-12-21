@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"ceraa/internal/authstore"
 	"ceraa/internal/oauthpkce"
+	"ceraa/internal/pastebackauth"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -218,16 +219,17 @@ func (m *Manager) now() time.Time {
 	return time.Now()
 }
 
-// Phases mirror the provider's SignInAttemptView, since a UI will render them.
+// Phases come from the shared pastebackauth machine; waiting-browser
+// is this flow's waiting phase.
 const (
-	PhaseInitializing   = "initializing"
+	PhaseInitializing   = pastebackauth.PhaseInitializing
 	PhaseWaitingBrowser = "waiting-browser"
-	PhaseExchanging     = "exchanging"
-	PhaseCommitting     = "committing"
-	PhaseSucceeded      = "succeeded"
-	PhaseCancelled      = "cancelled"
-	PhaseExpired        = "expired"
-	PhaseFailed         = "failed"
+	PhaseExchanging     = pastebackauth.PhaseExchanging
+	PhaseCommitting     = pastebackauth.PhaseCommitting
+	PhaseSucceeded      = pastebackauth.PhaseSucceeded
+	PhaseCancelled      = pastebackauth.PhaseCancelled
+	PhaseExpired        = pastebackauth.PhaseExpired
+	PhaseFailed         = pastebackauth.PhaseFailed
 )
 
 // Flow is one login attempt. AuthorizeURL is opened by the operator;
@@ -239,12 +241,11 @@ type Flow struct {
 	State        string
 	RedirectURI  string
 	ExpiresAt    time.Time
-	phase        string
-	committed    bool
+	machine      *pastebackauth.Machine
 }
 
 // Phase reports where the attempt stands.
-func (f *Flow) Phase() string { return f.phase }
+func (f *Flow) Phase() string { return f.machine.Phase() }
 
 // newPKCE draws the PKCE pair from the shared oauthpkce primitives, and
 // wraps any failure in the package's own typed error.
@@ -482,10 +483,10 @@ func (m *Manager) Start(ctx context.Context, callbackBase, loginSource string) (
 		State:        state,
 		RedirectURI:  redirectURI,
 		ExpiresAt:    expiresAt,
-		phase:        PhaseWaitingBrowser,
+		machine:      pastebackauth.New(PhaseWaitingBrowser),
 	}
 	if !now.Before(expiresAt) {
-		flow.phase = PhaseExpired
+		flow.machine.Expire()
 	}
 	return flow, nil
 }
@@ -519,18 +520,22 @@ func (m *Manager) Exchange(ctx context.Context, flow *Flow, code string) error {
 	if code == "" {
 		return newError(CodeProtocol, "no authorization code to exchange")
 	}
-	if flow.committed {
+	if flow.machine.Committed() {
 		return newError(CodeProtocol, "this attempt already committed a grant")
 	}
 	if !m.now().Before(flow.ExpiresAt) {
-		flow.phase = PhaseExpired
+		flow.machine.Expire()
 		return newError(CodeExpired, "the authorization window lapsed before exchange")
 	}
 	origin, err := m.endpoints.origin()
 	if err != nil {
 		return err
 	}
-	flow.phase = PhaseExchanging
+	// Phase guard: only a waiting attempt may exchange. A cancelled
+	// or failed attempt reaching here is refused before the network.
+	if !flow.machine.BeginExchange() {
+		return newError(CodeProtocol, "this attempt is %s and cannot be exchanged", flow.Phase())
+	}
 	raw, err := m.postPlatform(ctx, origin, "auth_exchange", map[string]any{
 		"code":          code,
 		"code_verifier": flow.Verifier,
@@ -541,9 +546,9 @@ func (m *Manager) Exchange(ctx context.Context, flow *Flow, code string) error {
 	})
 	if err != nil {
 		if ErrorCode(err) == CodeExpired {
-			flow.phase = PhaseExpired
+			flow.machine.Expire()
 		} else {
-			flow.phase = PhaseFailed
+			flow.machine.Fail()
 		}
 		return err
 	}
@@ -552,43 +557,43 @@ func (m *Manager) Exchange(ctx context.Context, flow *Flow, code string) error {
 		AuthorizedURL string `json:"authorized_url"`
 	}
 	if err := json.Unmarshal(raw, &exchanged); err != nil || !validToken(exchanged.Token) {
-		flow.phase = PhaseFailed
+		flow.machine.Fail()
 		return newError(CodeProtocol, "platform exchange answer carries no usable grant")
 	}
 	if _, err := validateBrowserURL(exchanged.AuthorizedURL, origin, authorizedPath, m.endpoints.RewriteBrowserOrigin); err != nil {
-		flow.phase = PhaseFailed
+		flow.machine.Fail()
 		return err
 	}
-	flow.phase = PhaseCommitting
+	flow.machine.BeginCommit()
 	if err := storeGrant(record{Grant: exchanged.Token, Origin: origin, DeviceID: deviceID()}); err != nil {
-		flow.phase = PhaseFailed
+		flow.machine.Fail()
 		return err
 	}
-	flow.committed = true
-	flow.phase = PhaseSucceeded
+	flow.machine.Succeed()
 	return nil
 }
 
 // Cancel withdraws a waiting attempt. A committed attempt is left alone: the
 // grant already exists and withdrawing the browser side cannot un-commit it.
 func (m *Manager) Cancel(ctx context.Context, flow *Flow) error {
-	if flow.committed {
+	if flow.machine.Committed() {
 		return newError(CodeProtocol, "the attempt already committed and cannot be cancelled")
-	}
-	if flow.Phase() != PhaseWaitingBrowser {
-		return newError(CodeProtocol, "only a waiting attempt can be cancelled")
 	}
 	origin, err := m.endpoints.origin()
 	if err != nil {
 		return err
 	}
-	// Best effort; a failed cancellation leaves the attempt to expire on its
-	// own, which the platform enforces anyway.
+	// Claim the cancellation atomically before the network call, so a
+	// racing exchange cannot also claim the attempt. The upstream
+	// withdrawal is best effort; locally the attempt is cancelled
+	// either way and can never be exchanged after this point.
+	if !flow.machine.Cancel() {
+		return newError(CodeProtocol, "only a waiting attempt can be cancelled")
+	}
 	_, _ = m.postPlatform(ctx, origin, "auth_cancel", map[string]any{
 		"authorize_id":  flow.AuthorizeID,
 		"code_verifier": flow.Verifier,
 	})
-	flow.phase = PhaseCancelled
 	return nil
 }
 

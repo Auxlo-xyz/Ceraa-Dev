@@ -60,6 +60,59 @@ func legModeEnv(key string) string {
 	return "shadow"
 }
 
+// RequiredCapabilities are the protocol methods this client calls.
+// Hello must advertise every one; a sidecar missing any is version
+// skew and degrades to the old stores instead of failing mid-turn
+// on the first call that needs the missing method.
+var RequiredCapabilities = []string{
+	"hello", "match", "bond", "hot_delta", "harvest", "forget",
+	"recall", "feedback", "doctor", "stats", "consolidate",
+	"claim", "bond_manual", "note", "episode", "export", "media_put",
+}
+
+// checkCapabilities returns the first required capability hello did
+// not advertise, or "" when the sidecar covers the client.
+func checkCapabilities(hello Hello) string {
+	have := make(map[string]bool, len(hello.Capabilities))
+	for _, c := range hello.Capabilities {
+		have[c] = true
+	}
+	for _, want := range RequiredCapabilities {
+		if !have[want] {
+			return want
+		}
+	}
+	return ""
+}
+
+// sidecarEnv is the scrubbed environment the engine child receives:
+// a whitelist, never the daemon's full environment. The bot token
+// and every other CERAA secret stay out; only process basics, the
+// leg gates, and the engine's own documented embedder settings ride.
+func sidecarEnv() []string {
+	env := make([]string, 0, 20)
+	for _, key := range []string{
+		"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TERM", "TZ",
+		"SSL_CERT_FILE", "SSL_CERT_DIR",
+		// The engine's own embedder configuration, when the
+		// operator set it for the engine.
+		"MEMRIE_EMBEDDER", "GOOGLE_EMBED_MODEL",
+		"GOOGLE_API_KEY", "OPENAI_API_KEY",
+		"OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_MODEL_EMBED",
+	} {
+		if v, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+v)
+		}
+	}
+	// Next-four leg gates: shadow unless the operator activates a
+	// leg after its soak gate passes.
+	return append(env,
+		"MEMRIE_EDGE_MODE="+legModeEnv("CERAA_MEMRIE_EDGE_MODE"),
+		"MEMRIE_ALIAS_MODE="+legModeEnv("CERAA_MEMRIE_ALIAS_MODE"),
+		"MEMRIE_FEEDBACK_MODE="+legModeEnv("CERAA_MEMRIE_FEEDBACK_MODE"),
+	)
+}
+
 // ProtocolVersion is the sidecar protocol this client speaks. A
 // hello that names anything else degrades to the old stores.
 const ProtocolVersion = 1
@@ -151,6 +204,7 @@ type HotDeltaResult struct {
 	Claims []struct {
 		ID     string `json:"id"`
 		Kind   string `json:"kind"`
+		Text   string `json:"text"`
 		Status string `json:"status"`
 		Scope  string `json:"scope"`
 	} `json:"claims"`
@@ -269,13 +323,7 @@ func (c *Client) startLocked(ctx context.Context) error {
 				return nil, nil, nil, err
 			}
 			cmd := exec.Command(c.bin, "engine", "--db", c.db)
-			// Next-four leg gates: shadow unless the operator
-			// activates a leg after its soak gate passes.
-			cmd.Env = append(os.Environ(),
-				"MEMRIE_EDGE_MODE="+legModeEnv("CERAA_MEMRIE_EDGE_MODE"),
-				"MEMRIE_ALIAS_MODE="+legModeEnv("CERAA_MEMRIE_ALIAS_MODE"),
-				"MEMRIE_FEEDBACK_MODE="+legModeEnv("CERAA_MEMRIE_FEEDBACK_MODE"),
-			)
+			cmd.Env = sidecarEnv()
 			cmd.Stderr = os.Stderr
 			stdin, err := cmd.StdinPipe()
 			if err != nil {
@@ -303,6 +351,9 @@ func (c *Client) startLocked(ctx context.Context) error {
 	}
 	if hello.Protocol != ProtocolVersion {
 		return c.failLocked(fmt.Errorf("protocol mismatch: engine speaks %d, client speaks %d", hello.Protocol, ProtocolVersion))
+	}
+	if missing := checkCapabilities(hello); missing != "" {
+		return c.failLocked(fmt.Errorf("capability mismatch: engine %s does not advertise %q", hello.Version, missing))
 	}
 	c.hello = &hello
 	c.failures = 0

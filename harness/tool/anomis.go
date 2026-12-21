@@ -78,19 +78,12 @@ func (t *mcpTool) TranslateResult(op operation.Operation) string {
 	return fenceUntrusted("mcp "+t.name, out)
 }
 
-// coordinatorKeys are the bookkeeping keys the coordinator injects into every
-// spec.Args after Translate (runner.go). Native tools read them; a child
-// server never declared them, and a strict one answers tools/call with
-// HTTP 400 when they arrive (context7 was the first seen), so they are
-// filtered at this boundary instead of forwarded.
-var coordinatorKeys = map[string]bool{
-	"goal_dir":    true,
-	"workdir":     true,
-	"session_id":  true,
-	"request_id":  true,
-	"memory_dir":  true,
-	"memory_tier": true,
-}
+// coordinatorKeys is the shared bookkeeping list (coordinator_keys.go):
+// the same constants the coordinator injects by, filtered here so a
+// child server never receives them. A strict child answers tools/call
+// with HTTP 400 when undeclared keys arrive (context7 was the first
+// seen), and scope/path keys must not leak to third parties at all.
+var coordinatorKeys = coordinatorKeySet
 
 // forwardedArgs keeps the model's own arguments and strips the coordinator's
 // injected bookkeeping keys. operator_hosts is the one injected key a child
@@ -100,7 +93,7 @@ func (t *mcpTool) forwardedArgs(args map[string]any) map[string]any {
 	out := make(map[string]any, len(args))
 	for k, v := range args {
 		switch {
-		case k == "operator_hosts":
+		case k == KeyOperatorHosts:
 			if t.operatorHosts {
 				out[k] = v
 			}

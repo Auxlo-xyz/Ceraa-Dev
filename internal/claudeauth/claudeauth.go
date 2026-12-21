@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"ceraa/internal/authstore"
 	"ceraa/internal/oauthpkce"
+	"ceraa/internal/pastebackauth"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -202,18 +203,18 @@ func (m *Manager) now() time.Time {
 	return time.Now()
 }
 
-// Phases mirror the deepseekauth lifecycle, since the Telegram UI renders
-// both the same way. waiting-code replaces waiting-browser: no callback
-// server exists for this flow, the operator pastes the code.
+// Phases come from the shared pastebackauth machine; waiting-code is
+// this flow's waiting phase: no callback server exists, the operator
+// pastes the code.
 const (
-	PhaseInitializing = "initializing"
+	PhaseInitializing = pastebackauth.PhaseInitializing
 	PhaseWaitingCode  = "waiting-code"
-	PhaseExchanging   = "exchanging"
-	PhaseCommitting   = "committing"
-	PhaseSucceeded    = "succeeded"
-	PhaseCancelled    = "cancelled"
-	PhaseExpired      = "expired"
-	PhaseFailed       = "failed"
+	PhaseExchanging   = pastebackauth.PhaseExchanging
+	PhaseCommitting   = pastebackauth.PhaseCommitting
+	PhaseSucceeded    = pastebackauth.PhaseSucceeded
+	PhaseCancelled    = pastebackauth.PhaseCancelled
+	PhaseExpired      = pastebackauth.PhaseExpired
+	PhaseFailed       = pastebackauth.PhaseFailed
 )
 
 // Flow is one login attempt. The verifier and state belong to the exchange
@@ -223,12 +224,11 @@ type Flow struct {
 	Verifier     string
 	State        string
 	ExpiresAt    time.Time
-	phase        string
-	committed    bool
+	machine      *pastebackauth.Machine
 }
 
 // Phase reports where the attempt stands.
-func (f *Flow) Phase() string { return f.phase }
+func (f *Flow) Phase() string { return f.machine.Phase() }
 
 // newPKCE draws the PKCE pair from the shared oauthpkce primitives, and
 // wraps any failure in the package's own typed error.
@@ -274,7 +274,7 @@ func (m *Manager) Start() (*Flow, error) {
 		Verifier:     verifier,
 		State:        state,
 		ExpiresAt:    m.now().Add(10 * time.Minute),
-		phase:        PhaseWaitingCode,
+		machine:      pastebackauth.New(PhaseWaitingCode),
 	}, nil
 }
 
@@ -415,14 +415,18 @@ func (m *Manager) Exchange(ctx context.Context, flow *Flow, pasted string) error
 	if got.state != "" && got.state != flow.State {
 		return newError(CodeProtocol, "authorization state mismatch: this code belongs to another attempt")
 	}
-	if flow.committed {
+	if flow.machine.Committed() {
 		return newError(CodeProtocol, "this attempt already committed a grant")
 	}
 	if !m.now().Before(flow.ExpiresAt) {
-		flow.phase = PhaseExpired
+		flow.machine.Expire()
 		return newError(CodeExpired, "the authorization window lapsed before exchange")
 	}
-	flow.phase = PhaseExchanging
+	// Phase guard: only a waiting attempt may exchange. A cancelled
+	// or failed attempt reaching here is refused before the network.
+	if !flow.machine.BeginExchange() {
+		return newError(CodeProtocol, "this attempt is %s and cannot be exchanged", flow.Phase())
+	}
 	encoded, err := json.Marshal(map[string]any{
 		"grant_type":    "authorization_code",
 		"client_id":     OAuthClientID,
@@ -432,21 +436,20 @@ func (m *Manager) Exchange(ctx context.Context, flow *Flow, pasted string) error
 		"code_verifier": flow.Verifier,
 	})
 	if err != nil {
-		flow.phase = PhaseFailed
+		flow.machine.Fail()
 		return newError(CodeProtocol, "could not encode the exchange")
 	}
 	answered, err := m.postToken(ctx, encoded, "application/json", "exchange")
 	if err != nil {
-		flow.phase = PhaseFailed
+		flow.machine.Fail()
 		return err
 	}
-	flow.phase = PhaseCommitting
+	flow.machine.BeginCommit()
 	if err := m.commitGrant(answered, flow); err != nil {
-		flow.phase = PhaseFailed
+		flow.machine.Fail()
 		return err
 	}
-	flow.committed = true
-	flow.phase = PhaseSucceeded
+	flow.machine.Succeed()
 	return nil
 }
 
@@ -455,13 +458,12 @@ func (m *Manager) Exchange(ctx context.Context, flow *Flow, pasted string) error
 // is nothing to withdraw upstream: the provider learns of the login at
 // exchange, so cancellation is purely local.
 func (m *Manager) Cancel(flow *Flow) error {
-	if flow.committed {
+	if flow.machine.Committed() {
 		return newError(CodeProtocol, "the attempt already committed and cannot be cancelled")
 	}
-	if flow.Phase() != PhaseWaitingCode {
+	if !flow.machine.Cancel() {
 		return newError(CodeProtocol, "only a waiting attempt can be cancelled")
 	}
-	flow.phase = PhaseCancelled
 	return nil
 }
 

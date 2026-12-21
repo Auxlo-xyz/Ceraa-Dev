@@ -339,3 +339,22 @@ func TestCancelOnlyWithdrawsWaitingAttempts(t *testing.T) {
 		t.Fatalf("second cancel = %v, want a protocol refusal", err)
 	}
 }
+
+// A cancelled attempt cannot exchange, and a failed attempt cannot
+// be re-exchanged: the phase guard refuses before the network.
+func TestCancelledAttemptCannotExchange(t *testing.T) {
+	m := NewManager(Endpoints{})
+	flow, err := m.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cancel(flow); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Exchange(context.Background(), flow, "code123"); ErrorCode(err) != CodeProtocol {
+		t.Fatalf("cancelled exchange = %v, want protocol refusal", err)
+	}
+	if flow.Phase() != PhaseCancelled {
+		t.Fatalf("phase = %q, want cancelled", flow.Phase())
+	}
+}
