@@ -2004,7 +2004,6 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 	renderer.threadID = threadID
 	renderer.sessionID = sessionID
 	renderer.setCancel(cancelRun)
-	renderer.startPlaceholder()
 	defer renderer.close()
 
 	// Cancelling is by command only: /stop, /cancel or /abort. A companion Stop
