@@ -31,19 +31,3 @@ func ParseUsage(data []byte) (map[string]Usage, error) {
 	}
 	return ledger.Entries, nil
 }
-
-// UsageWeight is the ranking multiplier for a key's history, by the same
-// formula the matcher applies.
-func UsageWeight(u Usage) float64 { return config.MemoryUsageWeight(u) }
-
-// Ignored counts the keys that were injected at least twice and never opened:
-// the block's cost with no return, the number the ranking is trying to shrink.
-func Ignored(usage map[string]Usage) int {
-	n := 0
-	for _, u := range usage {
-		if u.Injected >= 2 && u.Opened == 0 {
-			n++
-		}
-	}
-	return n
-}

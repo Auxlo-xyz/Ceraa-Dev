@@ -54,6 +54,13 @@ type toolActivity struct {
 	// displayed number would change and not before.
 	shownBucket int64
 	elapsed     string
+	// dirty marks a line whose rendered text may have moved since
+	// the API accepted it. version moves with every mutation, so a
+	// render that sent version N only clears dirty when the line is
+	// still at N; a report landing mid-send stays dirty for the
+	// next signal.
+	dirty   bool
+	version int
 }
 
 type runRenderer struct {
@@ -92,6 +99,19 @@ type runRenderer struct {
 	throttleOverride time.Duration
 
 	mu sync.Mutex
+	// createMu serializes answer-message creation and the block
+	// boundaries that retire it. Creation sends outside mu so
+	// producers never stall on the network; boundaries take
+	// createMu first, the same order creation does.
+	createMu sync.Mutex
+	// streamSrc/streamRendered and thoughtSrc/thoughtRendered cache
+	// the last rendered text by its source, so a signal that changed
+	// nothing skips narration stripping and formatting. Source
+	// equality is the invalidation: any edit misses.
+	streamSrc       string
+	streamRendered  string
+	thoughtSrc      string
+	thoughtRendered string
 	// messageID is the streamed answer. It carries the reply keyboard and is
 	// edited down to the final answer when the run completes.
 	messageID int
@@ -168,7 +188,7 @@ func newRunRenderer(token string, chatID int64) *runRenderer {
 		streamDone:    make(chan struct{}),
 	}
 	// No message is created here. The assistant message is created by
-	// ensureMessageLocked the first time there is something to put in it: the first
+	// ensureMessage the first time there is something to put in it: the first
 	// reasoning, the first content, or the final answer.
 	//
 	// It used to be created up front carrying a bare cursor, so that the reply
@@ -182,40 +202,41 @@ func newRunRenderer(token string, chatID int64) *runRenderer {
 	return renderer
 }
 
-// ensureMessageLocked creates the assistant message once.
+// ensureMessage creates the assistant message once.
 //
-// The rich branch is the one production takes: the endpoint works, so the plain
-// fallback is dead in practice.
-//
-// A reply keyboard cannot be attached to an already-sent message:
-// editMessageReplyMarkup accepts only an inline keyboard and answers "inline
-// keyboard expected" to a reply keyboard on every call (verified live against
-// the Bot API). The keyboard therefore travels only on sends. It is persistent
-// client-side, so every plain send in this chat (command replies, plain
-// fallbacks, fresh-send answers) is a carrier, and deleting any one message
-// cannot take it. No markup call is made here.
-//
-// Callers must hold r.mu.
-func (r *runRenderer) ensureMessageLocked() int {
+// The send runs outside r.mu: producers appending deltas or tool
+// reports must not stall behind a network call. createMu serializes
+// creation against itself and against the block boundaries that
+// retire the message, which is the ordering the old under-lock send
+// provided.
+func (r *runRenderer) ensureMessage() int {
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
+	r.mu.Lock()
 	if r.messageID != 0 {
-		return r.messageID
+		id := r.messageID
+		r.mu.Unlock()
+		return id
 	}
 	// Never create a message with nothing in it. The cursor that used to stand in
 	// for absent text is gone, so an empty seed has to be refused here rather than
 	// posted as a bubble containing nothing.
 	seed := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
+	r.mu.Unlock()
 	if seed == "" {
 		return 0
 	}
-	if messageID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, seed); err == nil {
-		r.messageID = messageID
-		return messageID
+	messageID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, seed)
+	if err != nil {
+		// Carry the reply keyboard from creation. Every later step of the run only
+		// edits this message, and an edit that omits reply_markup leaves the existing
+		// one in place, so this one call covers the streamed text and the final answer.
+		messageID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, seed, mainKeyboardFor(r.chatID))
 	}
-	// Carry the reply keyboard from creation. Every later step of the run only
-	// edits this message, and an edit that omits reply_markup leaves the existing
-	// one in place, so this one call covers the streamed text and the final answer.
-	r.messageID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, seed, mainKeyboardFor(r.chatID))
-	return r.messageID
+	r.mu.Lock()
+	r.messageID = messageID
+	r.mu.Unlock()
+	return messageID
 }
 
 func (r *runRenderer) runStream() {
@@ -292,9 +313,17 @@ func (r *runRenderer) renderTools() {
 		text    string
 		message int
 		sent    string
+		version int
 	}
 	work := make([]pending, 0, len(r.tools))
 	for _, tool := range r.tools {
+		// A clean line with a message and accepted text cannot have
+		// moved: skip formatting it. Lines built directly (tests,
+		// restored state) carry no dirty flag but also no sent text,
+		// so they still render.
+		if !tool.dirty && r.toolMessageIDs[tool.id] != 0 && r.toolSent[tool.id] != "" {
+			continue
+		}
 		if r.groupRedacted {
 			// Generic action only: the model-written summary is the
 			// disclosure, so it never reaches a group the owner has
@@ -312,7 +341,7 @@ func (r *runRenderer) renderTools() {
 		if message != 0 && text == sent {
 			continue
 		}
-		work = append(work, pending{callID: tool.id, text: text, message: message, sent: sent})
+		work = append(work, pending{callID: tool.id, text: text, message: message, sent: sent, version: tool.version})
 	}
 	r.mu.Unlock()
 
@@ -333,6 +362,7 @@ func (r *runRenderer) renderTools() {
 			}
 			r.toolMessageIDs[item.callID] = id
 			r.toolSent[item.callID] = item.text
+			r.clearToolDirtyLocked(item.callID, item.version)
 			r.mu.Unlock()
 			continue
 		}
@@ -346,7 +376,21 @@ func (r *runRenderer) renderTools() {
 		// the last known good value in place and the next signal retries it.
 		r.mu.Lock()
 		r.toolSent[item.callID] = item.text
+		r.clearToolDirtyLocked(item.callID, item.version)
 		r.mu.Unlock()
+	}
+}
+
+// clearToolDirtyLocked marks a line clean after the API accepted its
+// text, unless a newer report landed while the send was in flight.
+func (r *runRenderer) clearToolDirtyLocked(callID string, version int) {
+	for i := range r.tools {
+		if r.tools[i].id == callID {
+			if r.tools[i].version == version {
+				r.tools[i].dirty = false
+			}
+			return
+		}
 	}
 }
 
@@ -363,7 +407,9 @@ func (r *runRenderer) renderStream() {
 		r.mu.Unlock()
 		return
 	}
-	messageID := r.ensureMessageLocked()
+	r.mu.Unlock()
+	messageID := r.ensureMessage()
+	r.mu.Lock()
 	text := r.streamTextLocked()
 	if messageID != 0 && r.sentStreamID != messageID {
 		// The message was just created carrying exactly this text, so there is
@@ -561,6 +607,8 @@ func (r *runRenderer) tickToolElapsed() bool {
 		}
 		if bucket != tool.shownBucket {
 			tool.shownBucket = bucket
+			tool.dirty = true
+			tool.version++
 			if bucket == -2 {
 				tool.elapsed = ">" + formatElapsed(max)
 			} else {
@@ -638,11 +686,17 @@ func (r *runRenderer) streamTextLocked() string {
 	// showed up twice, and when the run ended without publishing it was left
 	// standing in the message as a stray "▌" on a line of its own. The reference
 	// sends plain text and relies on the indicator too.
-	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
-	if content == "" {
-		return ""
+	if r.streamContent == r.streamSrc {
+		return r.streamRendered
 	}
-	return truncateStream(content)
+	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
+	rendered := ""
+	if content != "" {
+		rendered = truncateStream(content)
+	}
+	r.streamSrc = r.streamContent
+	r.streamRendered = rendered
+	return rendered
 }
 
 // toolTextLocked is the tool trail, empty while no tool has reported.
@@ -662,10 +716,16 @@ func (r *runRenderer) toolTextLocked() string {
 }
 
 func (r *runRenderer) thoughtTextLocked() string {
-	if strings.TrimSpace(r.thought) == "" {
-		return ""
+	if r.thought == r.thoughtSrc {
+		return r.thoughtRendered
 	}
-	return formatThought(r.thought, true)
+	rendered := ""
+	if strings.TrimSpace(r.thought) != "" {
+		rendered = formatThought(r.thought, true)
+	}
+	r.thoughtSrc = r.thought
+	r.thoughtRendered = rendered
+	return rendered
 }
 
 // thoughtHeader is the line above the blockquote, and a header is what tells
@@ -784,6 +844,8 @@ func (r *runRenderer) endThoughtBlock() {
 // the last, so the run ended showing only its final fragment and the chat held no
 // record of what it said along the way.
 func (r *runRenderer) endAnswerBlock() {
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
 	if r.groupRedacted {
 		r.mu.Lock()
 		r.streamContent = ""
@@ -831,6 +893,8 @@ func (r *runRenderer) endAnswerBlock() {
 // the cursor of an answer that is no longer coming.
 func (r *runRenderer) streamRestart() {
 	r.endThoughtBlock()
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {
@@ -945,9 +1009,13 @@ func (r *runRenderer) tool(callID string, line toolLine) {
 	case index < 0:
 		activity.startedAt = now
 		activity.shownBucket = -1
+		activity.dirty = true
+		activity.version = 1
 		r.tools = append(r.tools, activity)
 	default:
 		entry := &r.tools[index]
+		entry.dirty = true
+		entry.version++
 		entry.status = activity.status
 		if activity.name != "" {
 			entry.name = activity.name
@@ -1037,6 +1105,8 @@ func (r *runRenderer) content(delta string) {
 // arguments, not the assistant's prose, so there the unopened preview is
 // published as a message of its own instead of folded.
 func (r *runRenderer) markReasoningOnly() {
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
 	r.mu.Lock()
 	content := r.streamContent
 	messageID := r.messageID
@@ -1271,6 +1341,8 @@ func (r *runRenderer) fail() {
 // the message is deleted when there is not, because an empty bubble is worse than
 // no bubble.
 func (r *runRenderer) resolvePreview() {
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
 	r.mu.Lock()
 	messageID := r.messageID
 	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))

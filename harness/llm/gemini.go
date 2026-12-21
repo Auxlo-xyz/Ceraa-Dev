@@ -650,16 +650,16 @@ func (c *StreamingClient) readGeminiStream(r io.Reader, onDelta func(ProviderRes
 							args = string(encoded)
 						}
 					}
-					if existing.Arguments == "" {
-						existing.Arguments = args
-					} else if args != "" && existing.Arguments != args {
-						existing.Arguments = mergeStreamedArguments(existing.Arguments, args)
+					if existing.args.Len() == 0 {
+						existing.args.merge(args)
+					} else if args != "" && existing.args.String() != args {
+						existing.args.merge(args)
 					}
 					delta.ToolCalls = append(delta.ToolCalls, StreamedToolCall{
 						Index:            index,
 						ID:               existing.ID,
 						Name:             existing.Name,
-						Arguments:        existing.Arguments,
+						Arguments:        existing.args.String(),
 						ThoughtSignature: existing.ThoughtSignature,
 					})
 				case part.FunctionResponse != nil:

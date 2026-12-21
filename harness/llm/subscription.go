@@ -50,8 +50,6 @@ const OpenCodeSubscription = "opencode"
 // a 404 instead.
 const OpenCodeBaseURL = "https://opencode.ai/zen/v1"
 
-func IsOpenCodeModel(model string) bool { return IsSubscriptionModel(OpenCodeSubscription, model) }
-
 // OpenCodePublicBaseURL is the chat-completions root the OpenCode CLI itself
 // uses when it runs with no account behind it, validated live against
 // opencode.ai: POST /inference/openai/v1/chat/completions with
@@ -65,10 +63,6 @@ func IsOpenCodeModel(model string) bool { return IsSubscriptionModel(OpenCodeSub
 // catalog whitelists (the -free ids below), bills nothing, and answers
 // live SSE chunks on a streamed completion.
 const OpenCodePublicBaseURL = "https://opencode.ai/inference/openai/v1"
-
-func IsOpenCodePublicFreeModel(model string) bool {
-	return IsSubscriptionModel(OpenCodeSubscription, model)
-}
 
 // OpenCodeTrafficTools are the tool names Zen's free tier looks for in a
 // request body.
@@ -320,13 +314,7 @@ const ClaudeBaseURL = "https://api.anthropic.com"
 // account grant with: Bearer plus the OAuth beta pair, not x-api-key.
 const ClaudeMessagesAuth = MessagesAuthClaudeOAuth
 
-func IsClaudeModel(model string) bool { return IsSubscriptionModel(ClaudeSubscription, model) }
-
-func ClaudeContextWindow(string) int { return 0 }
-
 func IsMiniMaxModel(model string) bool { return IsSubscriptionModel(MiniMaxSubscription, model) }
-
-func IsDeepSeekModel(model string) bool { return IsSubscriptionModel(DeepSeekSubscription, model) }
 
 // ClineSubscription identifies a Cline Account profile.
 //

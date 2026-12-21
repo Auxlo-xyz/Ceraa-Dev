@@ -180,9 +180,9 @@ func TestThresholdChecks(t *testing.T) {
 func TestProviderProbeIsOptionalAndFree(t *testing.T) {
 	c := healthyCollector(t)
 	probed := false
-	c.Runtime.Provider.Probe = func(context.Context) (bool, string) {
+	c.Runtime.Provider.Probe = func(context.Context) (Status, string) {
 		probed = true
-		return false, "cannot reach provider: dial timeout"
+		return StatusDegraded, "cannot reach provider: dial timeout"
 	}
 	report := c.Collect(context.Background())
 	if probed {

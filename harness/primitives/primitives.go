@@ -816,26 +816,6 @@ func ReadFile(path string) (PrimitiveResult, error) {
 	return PrimitiveResult{Content: string(b)}, nil
 }
 
-// GlobFiles lists directory entries via glob.
-func GlobFiles(pattern string) (PrimitiveResult, error) {
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		return PrimitiveResult{Error: err.Error()}, err
-	}
-	return PrimitiveResult{Content: joinPaths(matches)}, nil
-}
-
-func joinPaths(paths []string) string {
-	if len(paths) == 0 {
-		return ""
-	}
-	result := paths[0]
-	for _, p := range paths[1:] {
-		result += "\n" + p
-	}
-	return result
-}
-
 // explainMissingBinary names the substitute when a command is not installed.
 //
 // A real session ran `rg` twice and got "command not found" both times before

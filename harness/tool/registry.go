@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -635,18 +634,6 @@ func DefaultRegistryForUser(user string) *Registry {
 	return DefaultRegistry()
 }
 
-// ResolvePath returns the absolute path, following symlinks.
-func ResolvePath(p string) (string, error) {
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p), nil
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(cwd, p), nil
-}
-
 // ResolvePathFrom resolves a path against an explicit base directory, falling
 // back to the process working directory.
 //
@@ -674,20 +661,4 @@ func ResolvePathFrom(base, p string) (string, error) {
 // envs helper.
 func sanitizedEnv() []string {
 	return envs.Sanitized()
-}
-
-// RunBash executes a command for fallback cases.
-func RunBash(command, workDir string, timeoutSec int) (string, error) {
-	if timeoutSec <= 0 {
-		timeoutSec = 60
-	}
-	// Script on stdin, not argv: the process list is world-readable.
-	cmd := exec.Command("bash", "-s")
-	cmd.Stdin = strings.NewReader("{\n" + command + "\n} </dev/null\n")
-	cmd.Env = sanitizedEnv()
-	if workDir != "" {
-		cmd.Dir = workDir
-	}
-	out, err := cmd.CombinedOutput()
-	return string(out), err
 }

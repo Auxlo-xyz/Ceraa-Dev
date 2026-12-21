@@ -74,7 +74,11 @@ func (s *Session) AppendRunEvent(event RunEvent) {
 	if s == nil {
 		return
 	}
-	event.Seq = nextRunEventSeq(s.RunEvents)
+	if s.runEventSeq == 0 {
+		s.runEventSeq = nextRunEventSeq(s.RunEvents) - 1
+	}
+	s.runEventSeq++
+	event.Seq = s.runEventSeq
 	s.RunEvents = append(s.RunEvents, event)
 }
 

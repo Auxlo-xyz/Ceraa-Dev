@@ -360,8 +360,10 @@ func (m *memoryMatcher) packBlockFor(q config.MemoryQuery) string {
 		if _, ok := m.seen[key]; !ok {
 			fresh = true
 		}
-		m.seen[key] = m.turn
-		m.dirty = true
+		if prev, ok := m.seen[key]; !ok || prev != m.turn {
+			m.seen[key] = m.turn
+			m.dirty = true
+		}
 	}
 	m.persistSeen()
 	if !fresh {
@@ -430,6 +432,7 @@ func (m *memoryMatcher) loadSeen() {
 		if err != nil {
 			return
 		}
+		m.dirty = true
 	}
 	var state memorySeenFile
 	if err := json.Unmarshal(data, &state); err != nil {
@@ -451,11 +454,13 @@ func (m *memoryMatcher) loadSeen() {
 	}
 }
 
-// persistSeen mirrors the shown set. Within an epoch nothing is pruned:
-// suppression is the epoch's whole lifetime, and the set is reset when the
-// epoch advances. Best effort: losing it costs at most one repeated block.
+// persistSeen mirrors the shown set when it changed. Within an epoch
+// nothing is pruned: suppression is the epoch's whole lifetime, and
+// the set is reset when the epoch advances. Best effort: losing it
+// costs at most one repeated block. It used to mark the set dirty
+// unconditionally, which rewrote the sidecar on every message even
+// when nothing matched; mutation sites set dirty themselves.
 func (m *memoryMatcher) persistSeen() {
-	m.dirty = true
 	m.saveSeen()
 }
 

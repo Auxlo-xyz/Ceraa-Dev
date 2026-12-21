@@ -1749,6 +1749,7 @@ func pruneRunHistory(sess *sessionstore.Session) {
 		sess.FoldRuns(sess.Runs[:cut])
 		sess.Runs = append([]sessionstore.Run(nil), sess.Runs[cut:]...)
 	}
+	pruneRunEventsAndAttempts(sess)
 	if len(sess.Operations) > opKeep {
 		// The dropped head leaves with its recorded file paths merged into
 		// the session's persisted sets first, so the grounding a fold appends
@@ -1757,6 +1758,67 @@ func pruneRunHistory(sess *sessionstore.Session) {
 		mergeRecordedInto(sess, sess.Operations[:cut])
 		sess.FoldOps(sess.Operations[:cut])
 		sess.Operations = append([]sessionstore.Operation(nil), sess.Operations[cut:]...)
+	}
+}
+
+// attemptKeep bounds terminal attempts kept at a fold, matching the
+// operation window. Pending and blocked attempts are never pruned:
+// they are open lineage, not history.
+const attemptKeep = 50
+
+// pruneRunEventsAndAttempts drops the lifecycle records of runs the
+// fold is about to prune, and terminal attempts past the keep window.
+// RunEvents and Attempts used to grow without bound, inflating every
+// header marshal, gzip and load for the life of the session. Events
+// for kept runs survive whole, so restart projection for any run
+// still in the window is unchanged; the newest run is always kept,
+// so the live run's events and its pending attempt survive a fold
+// that lands mid-run.
+func pruneRunEventsAndAttempts(sess *sessionstore.Session) {
+	keptRuns := make(map[string]bool, len(sess.Runs))
+	start := 0
+	if len(sess.Runs) > runKeep {
+		start = len(sess.Runs) - runKeep
+	}
+	for _, run := range sess.Runs[start:] {
+		keptRuns[run.ID] = true
+	}
+	if len(sess.RunEvents) > 0 {
+		events := sess.RunEvents[:0]
+		for _, event := range sess.RunEvents {
+			if keptRuns[event.RunID] {
+				events = append(events, event)
+			}
+		}
+		// Zero the tail so dropped events do not pin their strings.
+		for i := len(events); i < len(sess.RunEvents); i++ {
+			sess.RunEvents[i] = sessionstore.RunEvent{}
+		}
+		sess.RunEvents = events
+	}
+	if len(sess.Attempts) > attemptKeep {
+		terminal := 0
+		for _, attempt := range sess.Attempts {
+			if attempt.Outcome != sessionstore.OutcomePending && attempt.Outcome != sessionstore.OutcomeBlocked {
+				terminal++
+			}
+		}
+		drop := terminal - attemptKeep
+		if drop > 0 {
+			attempts := sess.Attempts[:0]
+			for _, attempt := range sess.Attempts {
+				open := attempt.Outcome == sessionstore.OutcomePending || attempt.Outcome == sessionstore.OutcomeBlocked
+				if !open && drop > 0 && !keptRuns[attempt.RunID] {
+					drop--
+					continue
+				}
+				attempts = append(attempts, attempt)
+			}
+			for i := len(attempts); i < len(sess.Attempts); i++ {
+				sess.Attempts[i] = sessionstore.Attempt{}
+			}
+			sess.Attempts = attempts
+		}
 	}
 }
 

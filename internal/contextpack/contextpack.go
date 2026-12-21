@@ -279,7 +279,11 @@ func (s *Service) save(pack Pack) error {
 	if err := os.MkdirAll(s.dir(), 0o700); err != nil {
 		return err
 	}
-	return atomicfile.WriteJSON(s.path(pack.ID), pack, 0o600)
+	if err := atomicfile.WriteJSON(s.path(pack.ID), pack, 0o600); err != nil {
+		return err
+	}
+	invalidatePackCache(s.dir())
+	return nil
 }
 
 func (s *Service) audit(actorID int64, action string, pack Pack) {
@@ -316,28 +320,11 @@ func (s *Service) List(actorID int64) ([]Pack, error) {
 }
 
 func (s *Service) listLocked() ([]Pack, error) {
-	entries, err := os.ReadDir(s.dir())
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	entry, err := s.cachedPacks()
 	if err != nil {
 		return nil, err
 	}
-	var out []Pack
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		id := strings.TrimSuffix(name, ".json")
-		pack, err := s.load(id)
-		if err != nil {
-			continue // one torn pack must not hide the rest
-		}
-		out = append(out, pack)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
+	return clonePacks(entry.packs), nil
 }
 
 // Get returns one pack, owner-only.
@@ -480,7 +467,11 @@ func (s *Service) Delete(actorID int64, id string) error {
 		return err
 	}
 	s.audit(actorID, "deleted", pack)
-	return os.Remove(s.path(id))
+	if err := os.Remove(s.path(id)); err != nil {
+		return err
+	}
+	invalidatePackCache(s.dir())
+	return nil
 }
 
 // Placeholder reports whether a body line is unfilled seed content.
@@ -550,31 +541,6 @@ func matchTokens(text string) map[string]bool {
 	return out
 }
 
-// sectionScore is deterministic lexical evidence: title, kind, and
-// keyword hits weigh most, body hits least, and a declared entity or
-// the section title named verbatim in the query is decisive.
-func sectionScore(query string, qTokens map[string]bool, sec Section, body string) float64 {
-	score := 0.0
-	lowQuery := " " + strings.Join(strings.Fields(strings.ToLower(query)), " ") + " "
-	for _, e := range append([]string{sec.Title}, sec.Entities...) {
-		e = strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(e))), " ")
-		if len(e) >= 3 && strings.Contains(lowQuery, " "+e+" ") {
-			score += 3
-		}
-	}
-	for tok := range matchTokens(sec.Title + " " + sec.Kind + " " + strings.Join(sec.Keywords, " ")) {
-		if qTokens[tok] {
-			score += 2
-		}
-	}
-	for tok := range matchTokens(body) {
-		if qTokens[tok] {
-			score += 0.5
-		}
-	}
-	return score
-}
-
 // Match loads only the sections relevant to query, visible from
 // runScope, under capChars. It is a read path, not owner-gated: scope
 // visibility is the gate, exactly like memory matching. An unresolved
@@ -584,25 +550,27 @@ func (s *Service) Match(query, runScope string, capChars int) MatchResult {
 		capChars = DefaultMatchCap
 	}
 	s.mu.Lock()
-	packs, err := s.listLocked()
+	entry, err := s.cachedPacks()
 	s.mu.Unlock()
-	if err != nil || len(packs) == 0 {
+	if err != nil || len(entry.packs) == 0 {
 		return MatchResult{}
 	}
 	qTokens := matchTokens(query)
+	lowQuery := " " + strings.Join(strings.Fields(strings.ToLower(query)), " ") + " "
 	var matched []MatchedSection
 	var missing []string
-	for _, pack := range packs {
+	for pi, pack := range entry.packs {
 		if !config.PrivacyVisible(runScope, pack.Scope) {
 			continue
 		}
-		missing = append(missing, pack.Missing()...)
-		for _, sec := range pack.Sections {
-			body := CleanBody(sec.Body)
+		missing = append(missing, entry.prepared[pi].missing...)
+		for si, sec := range pack.Sections {
+			prepared := entry.prepared[pi].sections[si]
+			body := prepared.body
 			if body == "" {
 				continue
 			}
-			score := sectionScore(query, qTokens, sec, body)
+			score := scorePrepared(lowQuery, qTokens, prepared)
 			// Evidence gate: one shared body word is coincidence,
 			// not relevance. A title, kind, keyword, or entity hit,
 			// or two body words, is the minimum to spend context.

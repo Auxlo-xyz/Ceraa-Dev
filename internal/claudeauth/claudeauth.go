@@ -27,6 +27,7 @@ import (
 	"ceraa/internal/pastebackauth"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -678,27 +679,13 @@ func rejectToken(token string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	if subtleCompare(rec.AccessToken, token) != 1 {
+	if subtle.ConstantTimeCompare([]byte(rec.AccessToken), []byte(token)) != 1 {
 		return false, nil
 	}
 	if err := secret.Delete(secretKey); err != nil {
 		return false, newError(CodeStorage, "could not remove the rejected grant: %v", err)
 	}
 	return true, nil
-}
-
-func subtleCompare(a, b string) int {
-	if len(a) != len(b) {
-		return 0
-	}
-	diff := 0
-	for i := 0; i < len(a); i++ {
-		diff |= int(a[i]) ^ int(b[i])
-	}
-	if diff == 0 {
-		return 1
-	}
-	return 0
 }
 
 // NewTokenSource returns the transport's credential source: a manager

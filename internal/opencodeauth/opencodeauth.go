@@ -60,6 +60,7 @@ import (
 	"time"
 
 	"ceraa/harness/llm"
+	"ceraa/internal/authstore"
 	"ceraa/internal/secret"
 )
 
@@ -471,9 +472,9 @@ func ApplyCredential(model llm.ProviderConfig, credential Credential, sessionID 
 			model.MaxRetries = OpenCodeFreeRetries
 		}
 	} else {
-		model.BaseURL = firstNonEmpty(model.BaseURL, llm.OpenCodeBaseURL)
+		model.BaseURL = authstore.FirstNonEmptyTrimmed(model.BaseURL, llm.OpenCodeBaseURL)
 	}
-	project := firstNonEmpty(credential.ProjectID, llm.OpenCodeProjectID())
+	project := authstore.FirstNonEmptyTrimmed(credential.ProjectID, llm.OpenCodeProjectID())
 	if !HasOpenCodeHeaders(model.ExtraHeaders) {
 		model.ExtraHeaders = RequestHeaders(sessionID, project)
 	}
@@ -485,15 +486,6 @@ func ApplyCredential(model llm.ProviderConfig, credential Credential, sessionID 
 	// the other is refused on both counts.
 	model.OpenCodeGateway = true
 	return model
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 // PublicAPIKey is the literal after "Bearer" the public tier authenticates

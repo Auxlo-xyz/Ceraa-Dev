@@ -160,7 +160,6 @@ var commandExamples = map[string]string{
 	"ceraa config-init":     "ceraa config-init",
 	"ceraa update":          "ceraa update --check\nceraa update",
 	"ceraa version":         "ceraa version",
-	"ceraa memigrate":       "ceraa memigrate",
 	"ceraa sessions":        "ceraa sessions\nceraa sessions <session-id>\nceraa sessions --json",
 	"ceraa sessions export": "ceraa sessions export <session-id> --out backup.tar.gz\nceraa sessions export --current --json",
 	"ceraa sessions import": "ceraa sessions import backup.tar.gz --dry-run\nceraa sessions import backup.tar.gz --force --yes",

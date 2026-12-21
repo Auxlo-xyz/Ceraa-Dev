@@ -11,6 +11,7 @@ package authstore
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"ceraa/internal/secret"
@@ -64,6 +65,20 @@ func FirstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if value != "" {
 			return value
+		}
+	}
+	return ""
+}
+
+// FirstNonEmptyTrimmed returns the first value that is not blank, with
+// surrounding whitespace removed. This is the form the provider auth
+// packages each held as a private copy: token types and endpoints read
+// from a stored credential or a token response are trimmed before use,
+// and a whitespace-only value counts as absent.
+func FirstNonEmptyTrimmed(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
 		}
 	}
 	return ""

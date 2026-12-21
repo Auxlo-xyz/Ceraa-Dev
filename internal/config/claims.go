@@ -126,6 +126,45 @@ func ClaimsFile() string {
 
 var claimsMu sync.Mutex
 
+// claimsFileCache is the folded log per path, keyed by the file's
+// mtime and size, the same stamp the note cache trusts. Claims are
+// read at least twice per message (matching and the hot-delta
+// overlay); without this each read re-parsed, re-folded and re-sorted
+// the whole log. Guarded by claimsMu, which every load and write
+// already holds. Writes through this package invalidate their entry,
+// so an append is visible on the next load even inside one mtime tick.
+type claimsFileEntry struct {
+	modTime time.Time
+	size    int64
+	claims  []Claim
+}
+
+var claimsFileCache = map[string]claimsFileEntry{}
+
+// claimsStamp is the cache identity of the log at path.
+func claimsStamp(path string) (time.Time, int64, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, 0, false
+	}
+	return info.ModTime(), info.Size(), true
+}
+
+func cloneClaims(claims []Claim) []Claim {
+	if claims == nil {
+		return nil
+	}
+	out := make([]Claim, len(claims))
+	for i, c := range claims {
+		c.SessionIDs = append([]string(nil), c.SessionIDs...)
+		c.Triggers = append([]string(nil), c.Triggers...)
+		c.Entities = append([]string(nil), c.Entities...)
+		c.Conflicts = append([]string(nil), c.Conflicts...)
+		out[i] = c
+	}
+	return out
+}
+
 // claimID derives a stable id from type, scope, and normalized text, so a
 // duplicate write lands on the same record instead of a second copy.
 func claimID(c Claim) string {
@@ -341,9 +380,16 @@ func LoadClaims(path string) ([]Claim, error) {
 }
 
 func loadClaimsLocked(path string) ([]Claim, error) {
+	modTime, size, stamped := claimsStamp(path)
+	if stamped {
+		if entry, ok := claimsFileCache[path]; ok && entry.size == size && entry.modTime.Equal(modTime) {
+			return cloneClaims(entry.claims), nil
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			delete(claimsFileCache, path)
 			return nil, nil
 		}
 		return nil, err
@@ -375,6 +421,12 @@ func loadClaimsLocked(path string) ([]Claim, error) {
 		out = append(out, byID[id])
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	if stamped {
+		// The stamp was taken before the read; a write landing
+		// mid-read moves the stamp, so the next load re-reads
+		// instead of trusting this snapshot under a stale key.
+		claimsFileCache[path] = claimsFileEntry{modTime: modTime, size: size, claims: cloneClaims(out)}
+	}
 	return out, nil
 }
 
@@ -393,7 +445,11 @@ func appendClaimsLocked(path string, claims []Claim) error {
 			return err
 		}
 	}
-	return f.Sync()
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	delete(claimsFileCache, path)
+	return nil
 }
 
 // AddClaim validates and appends one claim. It returns the stored claim
@@ -595,6 +651,68 @@ func ActiveClaims(path, scopePrefix string) ([]Claim, error) {
 	return out, nil
 }
 
+// Resolved-claims and index caches. Matching and the hot-delta overlay
+// both need the conflict-resolved visible set, and matching also
+// builds a BM25 index over it; both ran from scratch per message.
+// Entries key on the log stamp plus scope (and workspace for the
+// index, since project claims filter on it), so a claim write, which
+// moves the stamp, is the only invalidation. The maps are small and
+// cleared whole when they grow past a handful of scopes.
+var (
+	claimsDerivedMu sync.Mutex
+	claimsResolved  = map[string][]Claim{}
+	claimsIndexes   = map[string]*claimsIndexEntry{}
+)
+
+type claimsIndexEntry struct {
+	index *MemoryIndex
+	byID  map[string]Claim
+}
+
+func claimsDerivedKey(path, scope, workDir string) (string, bool) {
+	modTime, size, ok := claimsStamp(path)
+	if !ok {
+		return "", false
+	}
+	return path + "\x00" + scope + "\x00" + workDir + "\x00" +
+		modTime.Format(time.RFC3339Nano) + "\x00" + fmt.Sprint(size), true
+}
+
+// resolvedVisibleClaims returns active claims visible from scope with
+// conflicts resolved over that visible set only, so a group claim can
+// never suppress or unsettle an owner claim it cannot see.
+func resolvedVisibleClaims(path, scope string) ([]Claim, error) {
+	key, cacheable := claimsDerivedKey(path, scope, "")
+	if cacheable {
+		claimsDerivedMu.Lock()
+		cached, ok := claimsResolved[key]
+		claimsDerivedMu.Unlock()
+		if ok {
+			return cloneClaims(cached), nil
+		}
+	}
+	claims, err := ActiveClaims(path, "")
+	if err != nil {
+		return nil, err
+	}
+	visible := claims[:0]
+	for _, c := range claims {
+		if PrivacyVisible(scope, c.Privacy) {
+			visible = append(visible, c)
+		}
+	}
+	resolved := resolveClaimConflicts(visible)
+	if cacheable {
+		claimsDerivedMu.Lock()
+		if len(claimsResolved) > 8 {
+			claimsResolved = map[string][]Claim{}
+		}
+		claimsResolved[key] = cloneClaims(resolved)
+		claimsDerivedMu.Unlock()
+	}
+	return resolved, nil
+}
+
 // ClaimMatch is one scored claim for the related-memory block.
 type ClaimMatch struct {
 	Claim Claim
@@ -618,19 +736,19 @@ const maxClaimMatches = 2
 // are inherited, not reimplemented. Project-scoped claims only surface in
 // their workspace; person and global claims surface anywhere they match.
 func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
-	claims, err := ActiveClaims(path, "")
+	indexKey, cacheable := claimsDerivedKey(path, q.PrivacyScope, q.WorkDir)
+	if cacheable {
+		claimsDerivedMu.Lock()
+		entry, ok := claimsIndexes[indexKey]
+		claimsDerivedMu.Unlock()
+		if ok {
+			return matchClaimIndex(entry, q)
+		}
+	}
+	claims, err := resolvedVisibleClaims(path, q.PrivacyScope)
 	if err != nil || len(claims) == 0 {
 		return nil
 	}
-	// Conflict resolution runs over the visible set only, so a group
-	// claim can never suppress or unsettle an owner claim it cannot see.
-	visible := claims[:0]
-	for _, c := range claims {
-		if PrivacyVisible(q.PrivacyScope, c.Privacy) {
-			visible = append(visible, c)
-		}
-	}
-	claims = resolveClaimConflicts(visible)
 	byID := map[string]Claim{}
 	docs := make([]MemoryDoc, 0, len(claims))
 	for _, c := range claims {
@@ -665,7 +783,21 @@ func MatchClaims(path string, q MemoryQuery) []ClaimMatch {
 	if len(docs) == 0 {
 		return nil
 	}
-	matches := BuildMemoryIndex(docs).Match(q)
+	entry := &claimsIndexEntry{index: BuildMemoryIndex(docs), byID: byID}
+	if cacheable {
+		claimsDerivedMu.Lock()
+		if len(claimsIndexes) > 8 {
+			claimsIndexes = map[string]*claimsIndexEntry{}
+		}
+		claimsIndexes[indexKey] = entry
+		claimsDerivedMu.Unlock()
+	}
+	return matchClaimIndex(entry, q)
+}
+
+func matchClaimIndex(entry *claimsIndexEntry, q MemoryQuery) []ClaimMatch {
+	byID := entry.byID
+	matches := entry.index.Match(q)
 	out := make([]ClaimMatch, 0, len(matches))
 	for _, m := range matches {
 		c, ok := byID[strings.TrimPrefix(m.Doc.SessionID, "claim:")]
@@ -870,5 +1002,6 @@ func ScrubClaimsForSessions(path string, sessionIDs []string) (int, error) {
 	if err := atomicfile.Write(path, []byte(body), 0o600); err != nil {
 		return 0, err
 	}
+	delete(claimsFileCache, path)
 	return removed, nil
 }

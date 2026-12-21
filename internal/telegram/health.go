@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"ceraa/harness/llm"
 	"ceraa/internal/auditlog"
 	"ceraa/internal/config"
 	"ceraa/internal/health"
@@ -123,10 +122,10 @@ func collectDaemonHealth(ctx context.Context, surface *miniapp.Server) (health.R
 		Model:      provider.Model,
 		Configured: providerConfigured(cfg),
 	}
-	if providerInput.Configured && !llm.IsSubscription(provider.Subscription) && provider.URL != "" {
-		url, key := provider.URL, provider.APIKey
-		providerInput.Probe = func(ctx context.Context) (bool, string) {
-			return health.ProbeModels(ctx, url, key)
+	if providerInput.Configured {
+		key := health.ProviderAPIKey(provider, providerID)
+		providerInput.Probe = func(ctx context.Context) (health.Status, string) {
+			return health.ProbeProvider(ctx, provider, key)
 		}
 	}
 

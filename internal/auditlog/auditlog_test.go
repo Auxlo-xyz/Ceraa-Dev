@@ -233,3 +233,33 @@ func TestDisabledRecordsNothing(t *testing.T) {
 		t.Fatalf("disabled audit wrote %s", path)
 	}
 }
+
+// The append handle stays open between records; an external rename must
+// not strand later records in the unlinked inode.
+func TestRecordAfterExternalRenameLandsAtPath(t *testing.T) {
+	path := useTempLog(t)
+	if err := Record(Event{Type: "run.started"}); err != nil {
+		t.Fatal(err)
+	}
+	moved := path + ".moved"
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(Event{Type: "run.finished"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("no audit file recreated at path: %v", err)
+	}
+	if !strings.Contains(string(raw), "run.finished") {
+		t.Fatalf("second record did not land at path: %s", raw)
+	}
+	movedRaw, err := os.ReadFile(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(movedRaw), "run.finished") {
+		t.Fatal("second record landed in the renamed file")
+	}
+}

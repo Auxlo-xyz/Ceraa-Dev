@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"os"
 	"syscall"
 	"unsafe"
 )
@@ -26,7 +25,3 @@ func terminalSize(fd uintptr) (int, int, error) {
 	}
 	return int(ws.cols), int(ws.rows), nil
 }
-
-// StdinIsTerminal reports whether input is a terminal, which decides whether
-// prompts and the interactive loop are offered at all.
-func StdinIsTerminal() bool { return term.isTerminal(os.Stdin.Fd()) }

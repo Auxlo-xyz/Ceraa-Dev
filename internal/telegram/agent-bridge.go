@@ -1072,7 +1072,6 @@ func telegramProviderUsesGeminiThoughtSignatures(_ string, provider config.LLMPr
 }
 
 func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvider {
-	cfg.MigrateLegacyProvider()
 	profile, ok := cfg.ProviderProfile(providerID)
 	if custom, exists := defaultState.providerProfiles()[providerID]; exists {
 		profile = custom
@@ -1141,7 +1140,6 @@ func newCompactor(cfg *config.Config, providerID, sessionID string) *compaction.
 	compactor.MemoryDir = cfg.SessionFile
 	// Stored memories still using the old "summary" JSON key converge on
 	// "memory" here; best effort, and the decode side accepts the old key.
-	compaction.MigrateMemoryKeysAtBoot(cfg.SessionFile)
 	compactor.GoalDir = cfg.SessionFile
 	// The schedule tool writes this store from the same surface, so a
 	// fold here can carry the session's set jobs across the checkpoint.

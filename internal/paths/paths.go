@@ -4,9 +4,9 @@
 // store, sessions, memory, and the log; $HOME/ceraa/workspace as the
 // default workspace root. CERAA_HOME overrides the data directory.
 //
-// XDG_CONFIG_HOME is a config read candidate only, never a write target. It is
-// routinely set to unrelated directories, so honouring it for writes would
-// silently relocate a live install's data.
+// XDG_CONFIG_HOME is never consulted: it is routinely set to unrelated
+// directories, so honouring it would silently relocate a live install's
+// data. The data directory is the whole truth.
 package paths
 
 import (
@@ -111,41 +111,3 @@ func FilesDir() string {
 // and a shell run read whatever sat next to it. Nothing warned, because reading a
 // file that does not exist is not an error.
 func ConfigFile() string { return filepath.Join(DataDir(), "config.json") }
-
-// LegacyConfigCandidates are the pre-consolidation read locations, in the order
-// they used to win.
-//
-// They are consulted **only when CERAA_HOME is unset**. Once it is set, the data
-// directory is the whole truth: that is what the variable means, and honouring
-// the fallbacks anyway made CERAA_HOME a partial override rather than a switch.
-// The concrete failure: with CERAA_HOME pointing at a scratch directory,
-// $HOME/.config/ceraa/config.json still resolved and won, so a process meant to be
-// isolated read the live install's providers anyway. A test hit it, and so would
-// anyone running a second install beside their first.
-//
-// Kept for an install that has not been moved. XDG_CONFIG_HOME is here for the
-// same reason: it is routinely set to unrelated directories, so honouring it for
-// writes would silently relocate a live install's data.
-func LegacyConfigCandidates() []string {
-	if envs.Raw("CERAA_HOME") != "" {
-		return nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "."
-	}
-	candidates := make([]string, 0, 3)
-	if base := envs.Raw("XDG_CONFIG_HOME"); base != "" {
-		candidates = append(candidates, filepath.Join(base, DirName, "config.json"))
-	}
-	return append(candidates, filepath.Join(home, ".config", DirName, "config.json"), "./"+DirName+".json")
-}
-
-// ConfigCandidates returns every location config.json may be read from, canonical
-// path first.
-//
-// Prefer ConfigFile for anything that writes or reports a location. This exists
-// so loadFile can migrate a file written before the path was fixed.
-func ConfigCandidates() []string {
-	return append([]string{ConfigFile()}, LegacyConfigCandidates()...)
-}

@@ -501,6 +501,24 @@ type Session struct {
 	// log inside one transaction, so a load can trust it as the expected
 	// record count.
 	MsgSeq int `json:"msg_seq,omitempty"`
+
+	// redactMark is the incremental-redaction watermark: what the last
+	// save in this process already scrubbed, under which literal
+	// generation. Never persisted; a loaded session starts unmarked and
+	// its first save redacts in full. See redact_watermark.go.
+	redactMark *redactWatermark `json:"-"`
+	// opIndex caches operation positions by id for the hot lookups.
+	// Validated against slice length, backing array and the id at the
+	// cached position, so appends, folds and in-place id edits rebuild
+	// it instead of reading a stale position. Never persisted.
+	opIndex     map[string]int `json:"-"`
+	opIndexLen  int            `json:"-"`
+	opIndexBase *Operation     `json:"-"`
+	// runEventSeq is the last sequence AppendRunEvent assigned in this
+	// process, so appending does not rescan every event for the max.
+	// Zero means unseeded; the first append seeds it from the record.
+	// Pruning events never lowers it, so sequence stays monotonic.
+	runEventSeq int `json:"-"`
 }
 
 func (s *Session) DisplayTitle() string {
@@ -648,6 +666,10 @@ func (s *Session) Clear() error {
 	// before it happens.
 	s.HarvestWatermark = 0
 	s.HarvestRetryAfter = nil
+	s.redactMark = nil
+	s.opIndex = nil
+	s.opIndexLen = 0
+	s.opIndexBase = nil
 	return nil
 }
 
@@ -655,35 +677,18 @@ type Store struct {
 	mu       sync.Mutex
 	dir      string
 	fileLock *flock.Lock
+	// stateDirReady records that .state exists, so lock does not pay
+	// MkdirAll on every load and save. Guarded by mu, which every
+	// lock caller already holds.
+	stateDirReady bool
 	// st is where session records live. Production stores carry records in
 	// faze, the shared session database; the file layout survives as the
 	// import source on first open and as the tests' backend.
 	st storage
 }
 
-// migrateSnapshots moves the pre-unification .snapshots tree under
-// .state/ on first open of the new layout. When the new location already
-// holds snapshots the legacy tree is left untouched.
-func migrateSnapshots(dir string) error {
-	legacy := filepath.Join(dir, ".snapshots")
-	now := filepath.Join(dir, ".state", "snapshots")
-	if fi, err := os.Stat(now); err == nil && fi.IsDir() {
-		return nil
-	}
-	if fi, err := os.Stat(legacy); err != nil || !fi.IsDir() {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(now), 0o700); err != nil {
-		return err
-	}
-	return os.Rename(legacy, now)
-}
-
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := migrateSnapshots(dir); err != nil {
 		return nil, err
 	}
 	// The process that holds the faze database uses it directly. The daemon
@@ -699,36 +704,6 @@ func New(dir string) (*Store, error) {
 			if ss, ok := dialSessionSocket(sock); ok {
 				st = ss
 			}
-		}
-	}
-	// Only the process holding the faze database converts the cold legacy
-	// records; a socket client reaches the daemon's already-migrated store.
-	if fs, direct := st.(*fazeStorage); direct {
-		// The format one level down runs first: records written before
-		// the gzip switch are rewritten in place, so the record-format
-		// passes below never see a legacy zstd frame (the read path
-		// refuses one). Cheap to repeat.
-		if n, rerr := fs.RecompressZstdRecords(); rerr != nil {
-			logger.Get().Warn(fmt.Sprintf("sessionstore: zstd recompression pass failed: %v", rerr))
-		} else if n > 0 {
-			logger.Get().Info(fmt.Sprintf("sessionstore: recompressed %d legacy zstd record(s) as gzip", n))
-		}
-		// One pass at open converts the records that never re-save (cold
-		// sessions) to the message-log form; records already in that form are
-		// left alone, so this is cheap to repeat on every boot.
-		if n, merr := fs.MigrateSessionLogs(); merr != nil {
-			logger.Get().Warn(fmt.Sprintf("sessionstore: legacy record migration failed: %v", merr))
-		} else if n > 0 {
-			logger.Get().Info(fmt.Sprintf("sessionstore: migrated %d legacy session record(s) to the message log", n))
-		}
-		// The same shape, one namespace over: records still carrying the
-		// legacy "summary" key converge on "memory" at open, so the old
-		// spelling stops living on disk. Cheap to repeat; the decode side
-		// accepts the old key regardless, so a failure here loses nothing.
-		if n, kerr := fs.migrateMemoryKeys(); kerr != nil {
-			logger.Get().Warn(fmt.Sprintf("sessionstore: memory-key migration failed: %v", kerr))
-		} else if n > 0 {
-			logger.Get().Info(fmt.Sprintf("sessionstore: migrated %d stored record(s) from the summary key to memory", n))
 		}
 	}
 	return &Store{dir: dir, st: st}, nil
@@ -815,16 +790,6 @@ func (s *Store) Load(id string) (*Session, error) {
 type directStore interface {
 	loadSessionDirect(id string) (*Session, error)
 	saveSessionDirect(sess *Session, memory []byte) error
-}
-
-// MigrateSessionLogs converts legacy whole-transcript records to the message
-// log form. Backends without a message log have nothing to convert and
-// report zero.
-func (s *Store) MigrateSessionLogs() (int, error) {
-	if m, ok := s.st.(interface{ MigrateSessionLogs() (int, error) }); ok {
-		return m.MigrateSessionLogs()
-	}
-	return 0, nil
 }
 
 // applyDefaults fills the nil slices and stamps the schema version a fresh
@@ -944,64 +909,6 @@ func (s *Store) saveUnlocked(sess *Session) error {
 	return s.st.Save(sess.ID, b)
 }
 
-// redactForPersistence scrubs credential-shaped and registered secret
-// values out of everything the record retains: message text, tool-call
-// arguments, operation args and spec args (the translated command, file
-// content and request body ride there), tool summaries inside those
-// args, outputs, errors, compaction memories, attempt summaries and
-// external-action results. Execution already ran on the raw values;
-// the stored copy is history, and history must not become the place a
-// credential outlives its store. Structured args are copied, never
-// mutated in place, because the live spec shares the map. The secret
-// and env_var reference keys keep their values: they name a stored
-// secret, they are not one.
-func redactForPersistence(sess *Session) {
-	if sess == nil {
-		return
-	}
-	sess.Title = redact.SecretsInText(sess.Title)
-	for i := range sess.Messages {
-		m := &sess.Messages[i]
-		m.Content = redact.SecretsInText(m.Content)
-		m.ToolResult = redact.SecretsInText(m.ToolResult)
-		m.Reasoning = redact.SecretsInText(m.Reasoning)
-		if m.ToolCall != nil {
-			m.ToolCall.Args = redactArgsJSON(m.ToolCall.Args)
-		}
-		for j := range m.ToolCalls {
-			m.ToolCalls[j].Args = redactArgsJSON(m.ToolCalls[j].Args)
-		}
-		if m.Compaction != nil {
-			m.Compaction.Memory = redact.SecretsInText(m.Compaction.Memory)
-			m.Compaction.Recent = redact.SecretsInText(m.Compaction.Recent)
-		}
-	}
-	for i := range sess.Operations {
-		op := &sess.Operations[i]
-		op.Args = redactArgsMap(op.Args)
-		op.SpecArgs = redactArgsMap(op.SpecArgs)
-		op.Output = redact.SecretsInText(op.Output)
-		op.Error = redact.SecretsInText(op.Error)
-	}
-	for i := range sess.Runs {
-		sess.Runs[i].User = redact.SecretsInText(sess.Runs[i].User)
-		sess.Runs[i].Error = redact.SecretsInText(sess.Runs[i].Error)
-	}
-	for i := range sess.RunEvents {
-		sess.RunEvents[i].Error = redact.SecretsInText(sess.RunEvents[i].Error)
-	}
-	for i := range sess.Attempts {
-		sess.Attempts[i].Summary = redact.SecretsInText(sess.Attempts[i].Summary)
-		for j := range sess.Attempts[i].Evidence {
-			sess.Attempts[i].Evidence[j].URI = redact.SecretsInText(sess.Attempts[i].Evidence[j].URI)
-		}
-	}
-	for i := range sess.ExternalActions {
-		sess.ExternalActions[i].Result = redactArgsMap(sess.ExternalActions[i].Result)
-		sess.ExternalActions[i].Error = redact.SecretsInText(sess.ExternalActions[i].Error)
-	}
-}
-
 func redactArgsMap(args map[string]any) map[string]any {
 	if args == nil {
 		return nil
@@ -1072,8 +979,11 @@ func (s *Store) Memories() ([]SessionMetaRecord, error) {
 
 func (s *Store) lock() error {
 	stateDir := filepath.Join(s.dir, ".state")
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return fmt.Errorf("lock session store: %w", err)
+	if !s.stateDirReady {
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			return fmt.Errorf("lock session store: %w", err)
+		}
+		s.stateDirReady = true
 	}
 	lockPath := filepath.Join(stateDir, ".lock")
 	lock, err := flock.Acquire(lockPath)

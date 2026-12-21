@@ -19,9 +19,6 @@ package minimaxauth
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,8 +29,10 @@ import (
 	"time"
 
 	"ceraa/harness/llm"
+	"ceraa/internal/authstore"
 	"ceraa/internal/httppool"
 	"ceraa/internal/oauthdevice"
+	"ceraa/internal/oauthpkce"
 	"ceraa/internal/secret"
 )
 
@@ -274,7 +273,7 @@ func Save(credential Credential) error {
 	encoded, err := json.Marshal(record{
 		AccessToken:  credential.AccessToken,
 		RefreshToken: credential.RefreshToken,
-		TokenType:    firstNonEmpty(credential.TokenType, "Bearer"),
+		TokenType:    authstore.FirstNonEmptyTrimmed(credential.TokenType, "Bearer"),
 		BaseURL:      endpointsFor(region).Base,
 		Region:       string(region),
 		ExpiresAt:    credential.ExpiresAt.UTC().Format(time.RFC3339),
@@ -286,26 +285,6 @@ func Save(credential Credential) error {
 		return err
 	}
 	return secret.Set(secretName(region), string(encoded))
-}
-
-// pkcePair is a verifier and its S256 challenge.
-//
-// Required on the device-code request. RFC 8628 has no such field, which is why it
-// has to be generated here and passed through the dialect: without it MiniMax
-// rejects the code request.
-type pkcePair struct {
-	Verifier  string
-	Challenge string
-}
-
-func newPKCE() (pkcePair, error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return pkcePair{}, err
-	}
-	verifier := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(verifier))
-	return pkcePair{Verifier: verifier, Challenge: base64.RawURLEncoding.EncodeToString(sum[:])}, nil
 }
 
 // DeviceEndpoints returns the verified device-flow endpoints for a region.
@@ -342,7 +321,7 @@ func InferenceBaseURL(region Region) string { return endpointsFor(region).Base }
 // three nanoseconds. So the flags below are a property of the grant, not of
 // MiniMax, and changing OAuthClientID without changing them produces a login
 // that cannot work.
-func Dialect(pair pkcePair) oauthdevice.Dialect {
+func Dialect(pair oauthpkce.Pair) oauthdevice.Dialect {
 	return oauthdevice.Dialect{
 		// The agent grant returns a device_code, and the token endpoint insists on
 		// that one specifically: polling the user code instead is answered with
@@ -381,7 +360,7 @@ func Dialect(pair pkcePair) oauthdevice.Dialect {
 }
 
 // ManagerConfig is the device-login configuration for a region.
-func ManagerConfig(region Region, pair pkcePair, client *http.Client) oauthdevice.Config {
+func ManagerConfig(region Region, pair oauthpkce.Pair, client *http.Client) oauthdevice.Config {
 	return oauthdevice.Config{
 		ProviderID: ProviderID,
 		ClientID:   OAuthClientID,
@@ -410,9 +389,9 @@ func NewLoginWithEndpoints(region Region, client *http.Client, endpoints oauthde
 	if region == "" {
 		region = RegionGlobal
 	}
-	pair, err := newPKCE()
+	pair, err := oauthpkce.NewPair()
 	if err != nil {
-		pair = pkcePair{}
+		pair = oauthpkce.Pair{}
 	}
 	config := ManagerConfig(region, pair, client)
 	config.Endpoints = endpoints
@@ -435,11 +414,11 @@ func NewLogin(region Region, client *http.Client) *Login {
 	if region == "" {
 		region = RegionGlobal
 	}
-	pair, err := newPKCE()
+	pair, err := oauthpkce.NewPair()
 	if err != nil {
 		// A login that cannot generate a challenge cannot be started, and the
 		// caller sees this from Start rather than from a rejected request.
-		pair = pkcePair{}
+		pair = oauthpkce.Pair{}
 	}
 	login := &Login{
 		manager: oauthdevice.NewManager(ManagerConfig(region, pair, client)),
@@ -508,7 +487,7 @@ func refresh(ctx context.Context, credential Credential, store *Store) (Credenti
 	}
 	// The refresh uses a fresh challenge: the verifier from the original login was
 	// never retained, and a token refresh with a stale verifier is rejected.
-	pair, err := newPKCE()
+	pair, err := oauthpkce.NewPair()
 	if err != nil {
 		return Credential{}, err
 	}
@@ -525,8 +504,8 @@ func refresh(ctx context.Context, credential Credential, store *Store) (Credenti
 		AccessToken: token.AccessToken,
 		// A refresh response often omits refresh_token, meaning "keep the one you
 		// have". Dropping it signs the user out at the next expiry.
-		RefreshToken: firstNonEmpty(token.RefreshToken, credential.RefreshToken),
-		TokenType:    firstNonEmpty(token.TokenType, credential.TokenType),
+		RefreshToken: authstore.FirstNonEmptyTrimmed(token.RefreshToken, credential.RefreshToken),
+		TokenType:    authstore.FirstNonEmptyTrimmed(token.TokenType, credential.TokenType),
 		BaseURL:      endpointsFor(region).Base,
 		Region:       region,
 		ExpiresAt:    token.ExpiresAt,
@@ -535,15 +514,6 @@ func refresh(ctx context.Context, credential Credential, store *Store) (Credenti
 		return Credential{}, errors.New("minimax refresh returned no access token")
 	}
 	return refreshed, nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 // TokenSource adapts the stored credential to the transport's credential

@@ -6,74 +6,26 @@ import (
 	"testing"
 )
 
-// With CERAA_HOME set, the config lives there and nowhere else.
-//
-// This is a production bug caught by a test: the pre-consolidation candidate list
-// still ended in $HOME/.config/ceraa/config.json, so a process pointed at a
-// scratch CERAA_HOME read the live install's config anyway. A second install
-// beside the first would have been silently mixed with it.
-func TestConfigFileIsTheOnlyCandidateWhenHomeIsPinned(t *testing.T) {
+// Config lives in the data directory and nowhere else: CERAA_HOME pins
+// it, XDG_CONFIG_HOME and the working directory are never consulted.
+// The pre-consolidation candidate list read $HOME/.config/ceraa even
+// under a pinned CERAA_HOME, so a second install beside the first was
+// silently mixed with it.
+func TestConfigFileIsTheOnlyLocation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CERAA_HOME", dir)
-
-	candidates := ConfigCandidates()
-	if len(candidates) != 1 {
-		t.Fatalf("candidates = %v, want only the pinned data dir", candidates)
-	}
-	if candidates[0] != filepath.Join(dir, "config.json") {
-		t.Errorf("candidate = %q", candidates[0])
-	}
-	if ConfigFile() != candidates[0] {
-		t.Errorf("ConfigFile = %q, want the canonical candidate %q", ConfigFile(), candidates[0])
-	}
-}
-
-// Without CERAA_HOME the old locations are still read, so an install that was
-// never moved keeps working.
-func TestUnpinnedHomeFallsBackToTheLegacyLocations(t *testing.T) {
-	t.Setenv("CERAA_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "/xdg")
-
-	candidates := ConfigCandidates()
-	if len(candidates) < 2 {
-		t.Fatalf("candidates = %v, want the legacy fallbacks", candidates)
+	if got := ConfigFile(); got != filepath.Join(dir, "config.json") {
+		t.Errorf("ConfigFile = %q, want the pinned data dir", got)
 	}
-	// Canonical path first, always.
-	if candidates[0] != ConfigFile() {
-		t.Errorf("first candidate = %q, want %q", candidates[0], ConfigFile())
-	}
-	var sawXDG bool
-	for _, candidate := range candidates {
-		if candidate == filepath.Join("/xdg", DirName, "config.json") {
-			sawXDG = true
-		}
-	}
-	if !sawXDG {
-		t.Errorf("the XDG read fallback was dropped: %v", candidates)
-	}
-}
-
-// The working-directory candidate is the one that made the same binary read a
-// different file depending on where it was launched from, so it must never
-// outrank the data directory.
-func TestWorkingDirectoryIsNeverTheOnlyOption(t *testing.T) {
 	t.Setenv("CERAA_HOME", "")
-	t.Setenv("XDG_CONFIG_HOME", "")
-	cwd, err := os.Getwd()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, candidate := range ConfigCandidates() {
-		if candidate == "./"+DirName+".json" {
-			home, _ := os.UserHomeDir()
-			canonical := filepath.Join(DataDir(), "config.json")
-			_ = home
-			if canonical == "./"+DirName+".json" {
-				t.Fatalf("the data directory resolved to the working directory, so the two are indistinguishable")
-			}
-		}
+	if got, want := ConfigFile(), filepath.Join(home, ".config", DirName, "config.json"); got != want {
+		t.Errorf("ConfigFile = %q, want %q (XDG must not relocate it)", got, want)
 	}
-	_ = cwd
 }
 
 // Uploads must not land in /tmp: it is wiped on reboot, which silently deleted

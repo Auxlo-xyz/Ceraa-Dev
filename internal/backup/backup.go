@@ -40,12 +40,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"ceraa/internal/archivesafety"
 	"ceraa/internal/build"
 	"ceraa/internal/config"
 	"ceraa/internal/paths"
@@ -102,10 +102,10 @@ type Root struct {
 func DefaultRoots() []Root {
 	data := paths.DataDir()
 	roots := []Root{{Name: "data", Path: data}}
-	if sessions := paths.SessionDir(); !within(data, sessions) {
+	if sessions := paths.SessionDir(); !archivesafety.Within(data, sessions) {
 		roots = append(roots, Root{Name: "sessions", Path: sessions})
 	}
-	if skills := config.SkillsDir(); !within(data, skills) {
+	if skills := config.SkillsDir(); !archivesafety.Within(data, skills) {
 		if _, err := os.Stat(skills); err == nil {
 			roots = append(roots, Root{Name: "skills", Path: skills})
 		}
@@ -121,11 +121,6 @@ func BackupDir() string { return filepath.Join(paths.DataDir(), "backups") }
 // choose one: dated, so a folder of them sorts itself.
 func DefaultName(now time.Time) string {
 	return "ceraa-backup-" + now.Format("20060102-150405") + Extension
-}
-
-func within(parent, child string) bool {
-	parent, child = filepath.Clean(parent), filepath.Clean(child)
-	return child == parent || strings.HasPrefix(child, parent+string(filepath.Separator))
 }
 
 // FileEntry is one file in the manifest.
@@ -744,23 +739,6 @@ func openPayload(filePath, passphrase string) (*tar.Reader, io.Closer, error) {
 	return tar.NewReader(gz), f, nil
 }
 
-// validRel refuses anything that could escape a root: absolute paths,
-// parent references, backslashes, empty or unclean segments.
-func validRel(rel string) bool {
-	if rel == "" || rel == "." || strings.Contains(rel, "\\") || strings.ContainsRune(rel, 0) {
-		return false
-	}
-	if path.IsAbs(rel) || path.Clean(rel) != rel {
-		return false
-	}
-	for _, part := range strings.Split(rel, "/") {
-		if part == "" || part == "." || part == ".." {
-			return false
-		}
-	}
-	return true
-}
-
 // scan decrypts and fully validates a backup without writing anything:
 // every entry is a regular file under a known root, sizes and hashes
 // match the manifest exactly, and the manifest matches the entries.
@@ -824,7 +802,7 @@ func scan(filePath, passphrase string, maxBytes int64, onFile func(entry FileEnt
 			continue
 		}
 		root, rel, ok := strings.Cut(hdr.Name, "/")
-		if !ok || root == "" || !validRel(rel) {
+		if !ok || root == "" || !archivesafety.ValidRel(rel) {
 			return nil, fmt.Errorf("this backup holds an unsafe path (%s); refusing it", hdr.Name)
 		}
 		if excluded(root, rel) {
@@ -860,7 +838,7 @@ func scan(filePath, passphrase string, maxBytes int64, onFile func(entry FileEnt
 		return nil, fmt.Errorf("this backup is damaged: manifest lists %d files, archive holds %d", len(manifest.Files), len(seen))
 	}
 	for _, want := range manifest.Files {
-		if !validRel(want.Rel) || want.Root == "" {
+		if !archivesafety.ValidRel(want.Rel) || want.Root == "" {
 			return nil, fmt.Errorf("this backup manifest holds an unsafe path (%s/%s); refusing it", want.Root, want.Rel)
 		}
 		got, ok := seen[want.Root+"/"+want.Rel]
@@ -919,7 +897,15 @@ func planFor(manifest *Manifest, roots []Root, mode Mode) (*Plan, error) {
 		}
 		key := entry.Root + "/" + entry.Rel
 		inBackup[key] = true
-		target := filepath.Join(root.Path, filepath.FromSlash(entry.Rel))
+		// The target is resolved with symlinks evaluated, so a
+		// symlinked directory inside the root cannot carry the
+		// restore outside it; such an entry is blocked in the plan,
+		// before anything writes.
+		target, err := archivesafety.ResolveTarget(root.Path, entry.Rel)
+		if err != nil {
+			plan.Blocked = append(plan.Blocked, key+" (a link in its path escapes the root)")
+			continue
+		}
 		info, err := os.Lstat(target)
 		switch {
 		case os.IsNotExist(err):
@@ -1066,7 +1052,14 @@ func Restore(filePath string, opts RestoreOptions) (*RestoreResult, error) {
 		if snapshotDir == "" {
 			snapshotDir = BackupDir()
 		}
-		snapshotPath := filepath.Join(snapshotDir, "pre-restore-"+time.Now().UTC().Format("20060102-150405")+Extension)
+		stamp := "pre-restore-" + time.Now().UTC().Format("20060102-150405")
+		snapshotPath := filepath.Join(snapshotDir, stamp+Extension)
+		for n := 2; ; n++ {
+			if _, err := os.Stat(snapshotPath); os.IsNotExist(err) {
+				break
+			}
+			snapshotPath = filepath.Join(snapshotDir, fmt.Sprintf("%s-%d%s", stamp, n, Extension))
+		}
 		if _, err := Create(snapshotPath, CreateOptions{Roots: roots, Passphrase: opts.Passphrase}); err != nil {
 			return nil, fmt.Errorf("could not snapshot the current install first, so nothing was restored: %w", err)
 		}
@@ -1108,7 +1101,10 @@ func Restore(filePath string, opts RestoreOptions) (*RestoreResult, error) {
 			_, err := io.Copy(io.Discard, body)
 			return err
 		}
-		dest := filepath.Join(staging[entry.Root], filepath.FromSlash(entry.Rel))
+		dest, err := archivesafety.ResolveTarget(staging[entry.Root], entry.Rel)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 			return err
 		}
@@ -1157,12 +1153,22 @@ func Restore(filePath string, opts RestoreOptions) (*RestoreResult, error) {
 			}
 		}
 		root := byName[rootName]
-		target := filepath.Join(root.Path, filepath.FromSlash(rel))
-		// Record directories the commit creates, for rollback.
-		for dir := filepath.Dir(target); dir != root.Path && strings.HasPrefix(dir, root.Path); dir = filepath.Dir(dir) {
+		// Resolved with symlinks evaluated at commit time as well as
+		// plan time: the tree may have changed since the plan, and
+		// the commit is what writes.
+		target, err := archivesafety.ResolveTarget(root.Path, rel)
+		if err != nil {
+			return err
+		}
+		// Record directories the commit creates, for rollback. The
+		// root itself exists by now, so the walk stops at or below it.
+		for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
 			if _, err := os.Stat(dir); os.IsNotExist(err) {
 				createdDirs = append(createdDirs, dir)
 			} else {
+				break
+			}
+			if filepath.Dir(dir) == dir {
 				break
 			}
 		}

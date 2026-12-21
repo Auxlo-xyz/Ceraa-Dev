@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"math"
-	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -326,18 +325,6 @@ func BuildMemoryIndex(docs []MemoryDoc) *MemoryIndex {
 	return &MemoryIndex{docs: docs, mem: newBM25Index(mem), disc: newBM25Index(disc), entities: buildEntityIndex(texts)}
 }
 
-type memoryCandidate struct {
-	doc            uint32
-	primaryScore   float64
-	secondaryScore float64
-	primaryMask    uint64
-	primaryExtra   []int
-	primaryBigram  bool
-	entity         bool
-	secondaryMask  uint64
-	secondaryExtra []int
-}
-
 type scoredMemory struct {
 	docIdx int
 	score  float64
@@ -354,83 +341,17 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 	if ix == nil || len(ix.docs) == 0 {
 		return nil
 	}
-	primary := tokenizeText(q.Primary)
-	secondary := tokenizeText(q.Secondary)
-	if len(primary) == 0 && len(secondary) == 0 {
+	mq, ok := prepareMatchQuery(q)
+	if !ok {
 		return nil
 	}
-	primaryWeights := queryWeights(primary, memorySynonymSiblings)
-	primaryQuery := newBM25Query(primaryWeights, bigramsOf(primary))
-
-	var secondaryWeights map[string]float64
-	var secondaryQuery bm25Query
-	if len(secondary) > 0 {
-		secondaryWeights = queryWeights(secondary, memorySynonymSiblings)
-		secondaryQuery = newBM25Query(secondaryWeights, nil)
-	}
-
-	pos := make([]int32, len(ix.docs))
-	var candidates []memoryCandidate
-	candFor := func(doc uint32) *memoryCandidate {
-		idx := pos[doc] - 1
-		if idx < 0 {
-			idx = int32(len(candidates))
-			pos[doc] = idx + 1
-			candidates = append(candidates, memoryCandidate{doc: doc})
-		}
-		return &candidates[idx]
-	}
-
-	for _, h := range ix.mem.scoreQuery(primaryQuery) {
-		c := candFor(h.doc)
-		c.primaryScore += memoryFieldWeightMemory * h.score
-		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
-		if h.bigram {
-			c.primaryBigram = true
-		}
-	}
-	for _, h := range ix.disc.scoreQuery(primaryQuery) {
-		c := candFor(h.doc)
-		c.primaryScore += memoryFieldWeightDiscarded * h.score
-		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
-		if h.bigram {
-			c.primaryBigram = true
-		}
-	}
-	if len(secondary) > 0 {
-		for _, h := range ix.mem.scoreQuery(secondaryQuery) {
-			c := candFor(h.doc)
-			c.secondaryScore += memoryFieldWeightMemory * memoryContextWeight * h.score
-			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
-		}
-		for _, h := range ix.disc.scoreQuery(secondaryQuery) {
-			c := candFor(h.doc)
-			c.secondaryScore += memoryFieldWeightDiscarded * memoryContextWeight * h.score
-			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
-		}
-	}
-	// A query carrying a document's rare name surfaces it through the
-	// entity index even when the single shared token cannot clear the
-	// evidence gate below on a small corpus.
-	for _, key := range queryEntityKeys(q.Primary) {
-		for _, docIdx := range ix.entities[key] {
-			c := candFor(uint32(docIdx))
-			if !c.entity {
-				c.primaryScore += entityHitScore
-			}
-			c.entity = true
-		}
-	}
+	candidates := collectCandidates(len(ix.docs), ix.mem, ix.disc, memoryFieldWeightMemory, memoryFieldWeightDiscarded, mq, ix.entities, q.Primary)
 	if len(candidates) == 0 {
 		return nil
 	}
 
-	primaryTopicWeights := idfScaledWeights(primaryWeights, ix.mem, ix.disc)
-	var secondaryTopicWeights map[string]float64
-	if len(secondaryWeights) > 0 {
-		secondaryTopicWeights = idfScaledWeights(secondaryWeights, ix.mem, ix.disc)
-	}
-	primaryGrams := newQueryTrigrams(primary)
+	primaryTopicWeights, secondaryTopicWeights := mq.topicWeights(ix.mem, ix.disc)
+	primaryGrams := newQueryTrigrams(mq.primary)
 	now := q.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -442,14 +363,7 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 		if rawScore <= 0 || rawScore+textTrigramWeight < textMinMatchScore {
 			continue
 		}
-		primaryOK := c.entity || c.primaryBigram ||
-			evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
-			singleRareTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms) ||
-			singleStrongTermMasked(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms, c.primaryScore)
-		secondaryCarry := len(secondary) > 0 &&
-			(evidenceTermCount(c.secondaryMask, c.secondaryExtra) >= 2 ||
-				singleRareTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms) ||
-				singleStrongTermMasked(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms, c.secondaryScore))
+		primaryOK, secondaryCarry := c.gates(mq, ix.mem, ix.disc, false)
 		docIdx := int(c.doc)
 		doc := ix.docs[docIdx]
 		if !PrivacyVisible(q.PrivacyScope, doc.Privacy) {
@@ -536,7 +450,7 @@ func (ix *MemoryIndex) Match(q MemoryQuery) []MemoryMatch {
 			Doc:     doc,
 			Score:   s.score,
 			Topic:   topic,
-			Terms:   matchTerms(doc.Memory+" "+doc.Discarded, primaryWeights, memoryTermsMax),
+			Terms:   matchTerms(doc.Memory+" "+doc.Discarded, mq.primaryWeights, memoryTermsMax),
 			Snippet: memorySnippet(doc, topic),
 		})
 		if len(kept) == capMatches {
@@ -607,54 +521,6 @@ func memorySnippet(doc MemoryDoc, topic string) string {
 		text = string(r[:memorySnippetMax]) + "…"
 	}
 	return text
-}
-
-// singleStrongTermMasked is the gate's middle escape: one full-weight term
-// that is not rare enough for the identifier bar still names the memory when
-// its own field score is decisive and the term is uncommon rather than
-// boilerplate. The tiny-corpus case stays silent because a word shared by a
-// handful of documents never clears textStrongTermIDF there.
-func singleStrongTermMasked(ix *MemoryIndex, mask uint64, extra []int, terms []queryTerm, score float64) bool {
-	if evidenceTermCount(mask, extra) != 1 || score < 2*textMinMatchScore {
-		return false
-	}
-	idx := firstEvidenceTermIndex(mask, extra)
-	if idx < 0 || idx >= len(terms) {
-		return false
-	}
-	qt := terms[idx]
-	if qt.weight < 1.0 {
-		return false
-	}
-	idf := ix.mem.idf(qt.term)
-	if disc := ix.disc.idf(qt.term); disc > idf {
-		idf = disc
-	}
-	return idf >= textStrongTermIDF
-}
-
-// singleRareTermMasked is the evidence gate's escape hatch: with exactly one
-// matched term, the match passes only when that term is rare across the
-// corpus (a lone identifier or filename, not a shared word) and entered the
-// query at full weight, not as a synonym's softer sibling.
-func singleRareTermMasked(ix *MemoryIndex, mask uint64, extra []int, terms []queryTerm) bool {
-	if evidenceTermCount(mask, extra) != 1 {
-		return false
-	}
-	var idx int
-	if mask != 0 {
-		idx = bits.TrailingZeros64(mask)
-	} else {
-		idx = extra[0]
-	}
-	if idx < 0 || idx >= len(terms) {
-		return false
-	}
-	qt := terms[idx]
-	if qt.weight < 1.0 {
-		return false
-	}
-	return ix.mem.idf(qt.term) >= textRareTermIDF || ix.disc.idf(qt.term) >= textRareTermIDF
 }
 
 // memoryTopic condenses a memory to the line that carries the match: the

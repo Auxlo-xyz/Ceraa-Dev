@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"ceraa/internal/authstore"
 	"ceraa/internal/httppool"
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/secret"
@@ -138,7 +139,7 @@ func Save(credential Credential) error {
 	encoded, err := json.Marshal(record{
 		AccessToken:  credential.AccessToken,
 		RefreshToken: credential.RefreshToken,
-		TokenType:    firstNonEmpty(credential.TokenType, "Bearer"),
+		TokenType:    authstore.FirstNonEmptyTrimmed(credential.TokenType, "Bearer"),
 		Scope:        credential.Scope,
 		BaseURL:      InferenceBaseURL,
 		ExpiresAt:    credential.ExpiresAt.UTC().Format(time.RFC3339),
@@ -261,15 +262,6 @@ func ManagerConfig() oauthdevice.Config {
 	}
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
-}
-
 // Login is a thin wrapper that persists the token on success, so a caller cannot
 // accidentally leave a completed login with nowhere to put it.
 type Login struct {
@@ -362,9 +354,9 @@ func refresh(ctx context.Context, credential Credential, store *Store) (Credenti
 		AccessToken: token.AccessToken,
 		// A refresh response often omits refresh_token, meaning "keep using the
 		// one you have". Dropping it would sign the user out at the next expiry.
-		RefreshToken: firstNonEmpty(token.RefreshToken, credential.RefreshToken),
-		TokenType:    firstNonEmpty(token.TokenType, credential.TokenType),
-		Scope:        firstNonEmpty(token.Scope, credential.Scope),
+		RefreshToken: authstore.FirstNonEmptyTrimmed(token.RefreshToken, credential.RefreshToken),
+		TokenType:    authstore.FirstNonEmptyTrimmed(token.TokenType, credential.TokenType),
+		Scope:        authstore.FirstNonEmptyTrimmed(token.Scope, credential.Scope),
 		BaseURL:      InferenceBaseURL,
 		ExpiresAt:    token.ExpiresAt,
 	}

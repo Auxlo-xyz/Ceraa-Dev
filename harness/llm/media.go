@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Media encoding for providers that accept images or video inline.
@@ -110,6 +112,87 @@ func (e *MediaTooLargeError) Error() string {
 	return fmt.Sprintf("%s is %d bytes, over the %d byte inline limit", e.Name, e.Size, e.Limit)
 }
 
+// Prepared-media cache, keyed by frozen path. A frozen file is
+// content-addressed and immutable (FreezeImage), yet every request step
+// re-read, re-decoded, resized and re-encoded it. Only frozen-form names
+// (a sha256 hex stem) are cached, and an entry is served only while the
+// file's size and mtime still match what was prepared, so a replaced or
+// deleted file is never served stale. The returned attachment is shared:
+// callers must treat it as read-only. Total cached bytes are capped and
+// the oldest entries evict first, so a long session's screenshots cannot
+// grow the cache without bound.
+const maxCachedMediaBytes = 16 << 20
+
+type cachedMedia struct {
+	size       int64
+	modTime    time.Time
+	attachment *MediaAttachment
+}
+
+var mediaCache = struct {
+	sync.Mutex
+	byPath map[string]cachedMedia
+	order  []string
+	bytes  int
+}{byPath: map[string]cachedMedia{}}
+
+// isFrozenMediaPath reports whether a path carries the content-addressed
+// name FreezeImage writes: a 64-digit hex stem and an image extension.
+func isFrozenMediaPath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".jpg", ".png", ".webp", ".gif":
+	default:
+		return false
+	}
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if len(stem) != 64 {
+		return false
+	}
+	for _, c := range stem {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func cachedMediaFor(path string, info os.FileInfo) *MediaAttachment {
+	if !isFrozenMediaPath(path) {
+		return nil
+	}
+	mediaCache.Lock()
+	defer mediaCache.Unlock()
+	entry, ok := mediaCache.byPath[path]
+	if !ok || entry.size != info.Size() || !entry.modTime.Equal(info.ModTime()) {
+		return nil
+	}
+	return entry.attachment
+}
+
+func storeCachedMedia(path string, info os.FileInfo, attachment *MediaAttachment) {
+	if !isFrozenMediaPath(path) || len(attachment.Data) > maxCachedMediaBytes {
+		return
+	}
+	mediaCache.Lock()
+	defer mediaCache.Unlock()
+	if old, ok := mediaCache.byPath[path]; ok {
+		mediaCache.bytes -= len(old.attachment.Data)
+	} else {
+		mediaCache.order = append(mediaCache.order, path)
+	}
+	mediaCache.byPath[path] = cachedMedia{size: info.Size(), modTime: info.ModTime(), attachment: attachment}
+	mediaCache.bytes += len(attachment.Data)
+	for mediaCache.bytes > maxCachedMediaBytes && len(mediaCache.order) > 0 {
+		oldest := mediaCache.order[0]
+		mediaCache.order = mediaCache.order[1:]
+		if entry, ok := mediaCache.byPath[oldest]; ok {
+			mediaCache.bytes -= len(entry.attachment.Data)
+			delete(mediaCache.byPath, oldest)
+		}
+	}
+}
+
 // LoadMediaAttachment reads a file and prepares it for an inline request.
 //
 // Images are downscaled and re-encoded as JPEG unless they are already small,
@@ -122,6 +205,9 @@ func LoadMediaAttachment(path string) (*MediaAttachment, error) {
 	}
 	if info.IsDir() {
 		return nil, fmt.Errorf("%s is a directory; name a file", filepath.Base(path))
+	}
+	if cached := cachedMediaFor(path, info); cached != nil {
+		return cached, nil
 	}
 	mime, kind, ok := MimeTypeForFile(path)
 	if !ok {
@@ -155,6 +241,7 @@ func LoadMediaAttachment(path string) (*MediaAttachment, error) {
 	if len(attachment.Data) > MaxMediaBytes {
 		return nil, &MediaTooLargeError{Name: attachment.OriginalName, Size: len(attachment.Data), Limit: MaxMediaBytes}
 	}
+	storeCachedMedia(path, info, attachment)
 	return attachment, nil
 }
 
@@ -307,6 +394,16 @@ func FreezeImage(path, mediaDir string) (string, error) {
 		if err := os.WriteFile(frozen, attachment.Data, 0o600); err != nil {
 			return "", err
 		}
+	}
+	// The prepared bytes are already in hand; seed the cache under the
+	// frozen path so the first request load does not redo the work.
+	// OriginalName must name the frozen file, as a load of it would.
+	if info, err := os.Stat(frozen); err == nil {
+		seeded := *attachment
+		seeded.OriginalName = filepath.Base(frozen)
+		seeded.OriginalBytes = int(info.Size())
+		seeded.Resized = false
+		storeCachedMedia(frozen, info, &seeded)
 	}
 	return frozen, nil
 }

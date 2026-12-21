@@ -2,15 +2,12 @@ package llm
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"ceraa/internal/paths"
-	"ceraa/internal/textutil"
 )
 
 // Multimodal support is discovered, not assumed.
@@ -125,19 +122,6 @@ func ForgetMediaRefusals() int {
 	return count
 }
 
-// LearnedMediaRefusals returns what has been learned, for display and for the
-// documentation the user asked to be kept.
-func LearnedMediaRefusals() map[string]string {
-	mediaSupportMu.Lock()
-	defer mediaSupportMu.Unlock()
-	loadMediaSupportLocked()
-	copied := make(map[string]string, len(mediaSupportRefusals))
-	for key, reason := range mediaSupportRefusals {
-		copied[key] = reason
-	}
-	return copied
-}
-
 // mediaRefusalMarkers identify a provider declining media, as opposed to any
 // other failure. Only these are remembered, so a timeout never permanently
 // disables a model's vision.
@@ -158,40 +142,4 @@ func IsMediaRefusal(message string) bool {
 		}
 	}
 	return false
-}
-
-// MediaRefusalMessage is what the model is told when it cannot see, phrased so it
-// stops trying rather than retrying the same call.
-func MediaRefusalMessage(model, reason string) string {
-	return fmt.Sprintf("This model (%s) cannot view images: %s. That is recorded, so it will not be "+
-		"asked again. Use send_media to hand a file to the user, or describe what needs inspecting.",
-		model, reason)
-}
-
-// RefusalReason extracts the provider's own explanation, so a recorded refusal
-// says what the provider objected to rather than only that it objected.
-func RefusalReason(err error) string {
-	if err == nil {
-		return ""
-	}
-	message := strings.TrimSpace(err.Error())
-	var providerErr *ProviderError
-	if errors.As(err, &providerErr) {
-		// The body is a JSON envelope; the message inside it is the useful part.
-		var envelope struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(providerErr.Body), &envelope) == nil && envelope.Error.Message != "" {
-			return truncateMediaReason(envelope.Error.Message)
-		}
-	}
-	return truncateMediaReason(message)
-}
-
-func truncateMediaReason(reason string) string {
-	reason = strings.Join(strings.Fields(reason), " ")
-	const limit = 240
-	return textutil.TruncateBytes(reason, limit, "…")
 }

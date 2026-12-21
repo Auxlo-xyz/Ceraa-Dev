@@ -380,11 +380,9 @@ func defaultBaseURL(providerID string) string {
 	return ""
 }
 
+// firstNonEmpty is the shared trimmed picker plus Hermes' one extra
+// rule: a trailing slash never survives, because half its values are
+// base URLs other code joins paths onto.
 func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimRight(strings.TrimSpace(value), "/")
-		}
-	}
-	return ""
+	return strings.TrimRight(authstore.FirstNonEmptyTrimmed(values...), "/")
 }

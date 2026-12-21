@@ -546,7 +546,6 @@ func webSetRunParams(update map[string]any) error {
 	// a comment claiming the lock discipline, racing menu writes in the
 	// same process and persisting env overrides Load had applied.
 	return config.NewStore().Update(func(cfg *config.Config) error {
-		cfg.MigrateLegacyProvider()
 		activeID := strings.TrimSpace(cfg.ActiveProvider)
 		profile, hasProfile := cfg.ProviderProfiles[activeID]
 		needsProfile := false

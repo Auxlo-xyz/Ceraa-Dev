@@ -246,16 +246,6 @@ func boundSubscriptionBase(name, raw, fallback string, hosts ...string) (string,
 	return "", fmt.Errorf("%s subscription endpoint host %q is not the issuer (%s); refusing to send the subscription token there", name, parsed.Hostname(), strings.Join(hosts, ", "))
 }
 
-// firstNonEmpty returns the first non-blank value.
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
 // debugTag renders a credential as a log-safe tag: its rune length and the
 // first four sha256 bytes, so a log line can never carry the value. The
 // telegram bridge carries the same shape; the consolidation lands with the

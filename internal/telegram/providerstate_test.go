@@ -153,13 +153,13 @@ func TestModelReasoningAndAgentShareOneDocument(t *testing.T) {
 	}
 }
 
-// A legacy bridge-state.json is folded into config rather than stranded, and only
-// when it really carries the old layout.
-func TestLegacySelectionIsAdoptedOnLoad(t *testing.T) {
+// Provider selection keys in a pre-consolidation bridge-state.json are
+// ignored: config.json is the one source and the adoption pass is
+// retired. The bot's own state in the same file still reads.
+func TestLegacySelectionKeysAreIgnoredOnLoad(t *testing.T) {
 	dir := t.TempDir()
 	legacyPath := filepath.Join(dir, "bridge-state.json")
 	legacy := `{"provider":"minimax","model":"MiniMax-M3","agent":"build","reasoning":"high",
-		"auto_compaction":true,"auto_compaction_set":true,
 		"provider_profiles":{"minimax":{"url":"https://api.minimax.io/anthropic","model":"MiniMax-M3","subscription":"minimax"}},
 		"active_sessions":{"1":"s1"}}`
 	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
@@ -174,16 +174,12 @@ func TestLegacySelectionIsAdoptedOnLoad(t *testing.T) {
 	if state.loadErr != nil {
 		t.Fatalf("load reported %v", state.loadErr)
 	}
-	if got := providers.active(); got != "minimax" {
-		t.Errorf("migrated active provider = %q, want minimax", got)
+	if got := providers.active(); got != "" {
+		t.Errorf("active provider = %q, want none adopted from bridge state", got)
 	}
-	if !providers.hasProfile("minimax") {
-		t.Error("the legacy provider profile was not migrated")
+	if providers.hasProfile("minimax") {
+		t.Error("the legacy provider profile was adopted")
 	}
-	if got := providers.reasoning(); got != "high" {
-		t.Errorf("migrated reasoning = %q", got)
-	}
-	// The bot's own state is still read from the file it belongs in.
 	if state.ActiveSessions["1"] != "s1" {
 		t.Error("active_sessions was not read from bridge state")
 	}
@@ -215,43 +211,6 @@ func TestBridgeStateWithoutRetiredKeysDoesNotOverwriteConfig(t *testing.T) {
 
 	if got := providers.active(); got != "xai" {
 		t.Errorf("active provider = %q; a bot-only file was treated as the old layout", got)
-	}
-}
-
-// A real install only writes the fields the user actually set, so a legacy file
-// carrying a subset of the retired keys is the normal case, not a partial one.
-// Requiring all of them dropped the selection and left the bot on the default
-// provider with no error anywhere.
-func TestPartialLegacyLayoutStillMigrates(t *testing.T) {
-	dir := t.TempDir()
-	legacyPath := filepath.Join(dir, "bridge-state.json")
-	legacy := `{"provider":"minimax","agent":"build","active_sessions":{"1":"s1"},
-		"always_allow":{"bash":true},
-		"provider_profiles":{"minimax":{"url":"https://api.minimax.io/anthropic","model":"MiniMax-M3","subscription":"minimax"}}}`
-	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store := config.NewStoreAt(filepath.Join(dir, "config.json"))
-	previous := providers
-	providers = newProviderState(store)
-	t.Cleanup(func() { providers = previous })
-
-	state := loadBridgeStateFromFile(legacyPath)
-	if state.loadErr != nil {
-		t.Fatalf("load reported %v", state.loadErr)
-	}
-	if got := providers.active(); got != "minimax" {
-		t.Errorf("migrated active provider = %q, want minimax", got)
-	}
-	if !providers.hasProfile("minimax") {
-		t.Error("the legacy provider profile was not migrated")
-	}
-	if _, agent := providers.modelAndAgent(); agent != "build" {
-		t.Errorf("migrated agent = %q, want build", agent)
-	}
-	// The bot's own state still comes from the file it belongs in.
-	if state.ActiveSessions["1"] != "s1" || !state.AlwaysAllow["bash"] {
-		t.Error("bot runtime state was not read from bridge state")
 	}
 }
 

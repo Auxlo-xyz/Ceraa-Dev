@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -289,153 +288,47 @@ func resolveWorkspaceRoot(configured string) string {
 	return defaultWorkspaceRoot()
 }
 
-// mergeProfile overlays a profile onto a base provider: every non-zero
-// field of the profile wins, unset fields keep the base value. The
-// runtime state and config.json are written by different code and do
-// not populate the same fields.
-//
-// The overlay walks the struct rather than naming fields, so a field
-// added to LLMProvider overlays automatically instead of being dropped
-// by the one copy nobody updated (the reasoning vocabulary was lost
-// exactly that way). A profile alone needs no conversion at all: it is
-// the same type, so a named profile resolves only from what it names
-// and an empty URL fails closed as unconfigured.
-func mergeProfile(base LLMProvider, profile ProviderProfile) LLMProvider {
-	baseValue := reflect.ValueOf(&base).Elem()
-	profileValue := reflect.ValueOf(profile)
-	for i := 0; i < profileValue.NumField(); i++ {
-		field := profileValue.Field(i)
-		if !field.IsZero() {
-			baseValue.Field(i).Set(field)
-		}
-	}
-	return base
-}
+// baseProviderID names the provider defined by the base llm block (the
+// file's llm section, or the CERAA_* environment overlay on it) when no
+// named profile is selected. It is a resolution label, not a stored
+// profile: nothing is written under this name unless the user saves a
+// profile with it, and a stored profile of this name is an ordinary
+// named profile that serves only when selected.
+const baseProviderID = "config"
 
-// MigrateLegacyProvider turns the old synthetic "default" provider into a
-// named profile when, and only when, the user actually configured it. An
-// empty base block produces no profile and no active provider. A configured
-// base block is preserved as "config" (or the next free config-N name), and
-// an active selection of "default"/empty follows it. Existing named profiles
-// are never overwritten.
-func (c *Config) MigrateLegacyProvider() {
-	if c.ProviderProfiles == nil {
-		c.ProviderProfiles = map[string]ProviderProfile{}
-	}
-	unique := func() string {
-		if _, ok := c.ProviderProfiles["config"]; !ok {
-			return "config"
-		}
-		for i := 2; ; i++ {
-			id := fmt.Sprintf("config-%d", i)
-			if _, ok := c.ProviderProfiles[id]; !ok {
-				return id
-			}
-		}
-	}
-	if profile, ok := c.ProviderProfiles["default"]; ok {
-		delete(c.ProviderProfiles, "default")
-		id := unique()
-		c.ProviderProfiles[id] = profile
-		if strings.TrimSpace(c.ActiveProvider) == "default" {
-			c.ActiveProvider = id
-		}
-	}
+// baseProviderConfigured reports whether the base llm block defines a
+// provider at all. A block carrying only tuning defaults (the compiled
+// MaxOutputTokens) defines nothing.
+func (c *Config) baseProviderConfigured() bool {
 	base := c.LLM
-	configured := strings.TrimSpace(base.URL) != "" || strings.TrimSpace(base.Model) != "" ||
+	return strings.TrimSpace(base.URL) != "" || strings.TrimSpace(base.Model) != "" ||
 		strings.TrimSpace(base.APIKey) != "" || strings.TrimSpace(base.Subscription) != "" ||
 		strings.TrimSpace(base.HermesProvider) != ""
-	if configured {
-		profile := base
-		id := ""
-		for name, existing := range c.ProviderProfiles {
-			if existing.URL == profile.URL && existing.Model == profile.Model && existing.APIKey == profile.APIKey && existing.Subscription == profile.Subscription {
-				id = name
-				break
-			}
-		}
-		if id == "" {
-			id = unique()
-			c.ProviderProfiles[id] = profile
-		}
-		if active := strings.TrimSpace(c.ActiveProvider); active == "" || active == "default" {
-			c.ActiveProvider = id
-		}
-		c.LLM = LLMProvider{}
-	} else if strings.TrimSpace(c.ActiveProvider) == "default" {
-		c.ActiveProvider = ""
-	}
 }
 
-// migrateRuntimeDefaultProfile folds a legacy bridge-state profile literally
-// named "default" into the named profile set. It runs only on load paths, not
-// from MigrateLegacyProvider, so constructing a Config in memory never reads
-// bridge-state.json as a side effect. Existing profiles are never overwritten;
-// a collision lands in config-N. An empty/default active selection follows it.
-func (c *Config) migrateRuntimeDefaultProfile() {
-	state, err := LoadRuntimeState()
-	if err != nil {
-		return
-	}
-	profile, ok := state.ProviderProfiles["default"]
-	if !ok {
-		return
-	}
-	if c.ProviderProfiles == nil {
-		c.ProviderProfiles = map[string]ProviderProfile{}
-	}
-	id := ""
-	for name, existing := range c.ProviderProfiles {
-		if existing.URL == profile.URL && existing.Model == profile.Model && existing.APIKey == profile.APIKey && existing.Subscription == profile.Subscription {
-			id = name
-			break
-		}
-	}
-	if id == "" {
-		if _, exists := c.ProviderProfiles["config"]; !exists {
-			id = "config"
-		} else {
-			for i := 2; ; i++ {
-				candidate := fmt.Sprintf("config-%d", i)
-				if _, exists := c.ProviderProfiles[candidate]; !exists {
-					id = candidate
-					break
-				}
-			}
-		}
-		c.ProviderProfiles[id] = profile
-	}
-	if active := strings.TrimSpace(c.ActiveProvider); active == "" || active == "default" {
-		if strings.TrimSpace(state.Provider) == "" || strings.TrimSpace(state.Provider) == "default" {
-			c.ActiveProvider = id
-		}
-	}
-}
-
-// EffectiveProviderID names the provider that will actually serve, whether it came
-// from config.json or from the runtime selection.
-//
-// ActiveProvider is empty when the active profile was chosen from the Telegram
-// menu, so reporting it directly printed "provider=" with nothing after it on a
-// perfectly working install.
+// EffectiveProviderID names the provider that will actually serve: the
+// selected named profile, or the base-block provider when nothing is
+// selected. Reporting ActiveProvider directly printed "provider=" with
+// nothing after it on an install serving from the base block.
 func (c *Config) EffectiveProviderID() string {
-	c.MigrateLegacyProvider()
-	if id := strings.TrimSpace(c.ActiveProvider); id != "" {
-		return id
-	}
-	if state, _, ok := activeRuntimeSelection(); ok {
-		if name := strings.TrimSpace(state.Provider); name != "" && name != "default" {
-			return name
+	id := strings.TrimSpace(c.ActiveProvider)
+	if id != "" {
+		if _, ok := c.ProviderProfiles[id]; ok || id != "default" {
+			return id
 		}
+		// A selection of "default" with no such profile is the retired
+		// synthetic name; it selects nothing, so the base block decides.
+	}
+	if c.baseProviderConfigured() {
+		return baseProviderID
 	}
 	return ""
 }
 
-// RemoveProviderProfile deletes a stored profile from config.json.
-//
-// Needed because the menus read both config.json and bridge-state.json. Removal
-// that only cleared the runtime store left a config.json copy in place, so the
-// provider was still listed immediately after being removed.
+// RemoveProviderProfile deletes a stored profile from config.json. The
+// base-block provider is not a stored profile, so it cannot be removed
+// here: it is defined by the llm block or the environment, and removing
+// it means editing those.
 func (c *Config) RemoveProviderProfile(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -467,12 +360,12 @@ func (c *Config) RemoveProviderProfile(id string) error {
 
 // ActiveLLM resolves the provider to serve with.
 //
-// Precedence is deliberate. A provider written in config.json wins, because it is
-// something the user typed and can see. Only when config.json names no endpoint
-// does the runtime selection apply, so a provider activated from the Telegram menu
-// is honoured by every entry point rather than only the one that wrote it. That
-// ordering also means adding a config.json provider later takes effect immediately,
-// without having to remember to clear the runtime selection.
+// A selected named profile serves exactly as stored: a name with no
+// profile fails closed as unconfigured rather than inheriting the base
+// block, which sent one provider's runs to another's endpoint with no
+// error anywhere. With nothing selected, the base llm block serves;
+// that is where the CERAA_* environment provider lands, and applyEnv
+// clears the selection when an env endpoint is meant to win.
 func (c *Config) ActiveLLM() LLMProvider {
 	provider := c.activeLLM()
 	// The resolved key is the only plaintext that ever leaves this package:
@@ -483,66 +376,40 @@ func (c *Config) ActiveLLM() LLMProvider {
 }
 
 func (c *Config) activeLLM() LLMProvider {
-	c.MigrateLegacyProvider()
 	id := strings.TrimSpace(c.ActiveProvider)
 	if id == "" {
-		return c.withRuntimeSelection(LLMProvider{})
+		if c.baseProviderConfigured() {
+			return c.LLM
+		}
+		return LLMProvider{}
 	}
-	profile, ok := c.ProviderProfile(id)
-	if !ok {
-		profile = ProviderProfile{}
+	if profile, ok := c.ProviderProfiles[id]; ok {
+		return profile
 	}
-	return c.withRuntimeSelectionFor(id, profile)
-}
-
-// withRuntimeSelectionFor adopts the runtime-selected provider, but only when
-// it names this id. Adopting any runtime selection regardless of id sent one
-// provider's runs to another's endpoint whenever the two disagreed, with no
-// error anywhere.
-func (c *Config) withRuntimeSelectionFor(id string, base LLMProvider) LLMProvider {
-	if strings.TrimSpace(base.URL) != "" {
-		return base
+	if id == "default" && c.baseProviderConfigured() {
+		return c.LLM
 	}
-	state, profile, found := activeRuntimeSelection()
-	if !found || state.Provider != id || strings.TrimSpace(profile.URL) == "" {
-		return base
-	}
-	merged := mergeProfile(base, profile)
-	// Reasoning lives beside the profile in the runtime state rather than inside
-	// it, and is a session setting the menu maintains, so it has to be picked up
-	// separately or the CLI silently runs at the provider default while the daemon
-	// runs at the level the user chose.
-	if strings.TrimSpace(merged.Reasoning) == "" {
-		merged.Reasoning = state.Reasoning
-	}
-	return merged
-}
-
-// withRuntimeSelection adopts the provider the running service selected, but only
-// when nothing else named an endpoint.
-//
-// The trigger is an unresolved endpoint: only a named profile with an endpoint
-// counts as configured, otherwise the legacy runtime selection may still serve.
-func (c *Config) withRuntimeSelection(base LLMProvider) LLMProvider {
-	if strings.TrimSpace(base.URL) != "" {
-		return base
-	}
-	state, profile, found := activeRuntimeSelection()
-	if !found || strings.TrimSpace(profile.URL) == "" {
-		return base
-	}
-	merged := mergeProfile(base, profile)
-	// Reasoning lives beside the profile in the runtime state rather than inside
-	// it, and is a session setting the menu maintains, so it has to be picked up
-	// separately or the CLI silently runs at the provider default while the daemon
-	// runs at the level the user chose.
-	if strings.TrimSpace(merged.Reasoning) == "" {
-		merged.Reasoning = state.Reasoning
-	}
-	return merged
+	return LLMProvider{}
 }
 
 func (c *Config) ProviderProfile(id string) (ProviderProfile, bool) {
+	// The base-block provider answers to its label while it is the one
+	// serving (nothing selected, or only the retired synthetic
+	// "default" selection), so a caller resolving the effective
+	// provider finds the env/file definition even when a stored profile
+	// happens to share the name. A selected profile of that name is
+	// reached through the stored map below.
+	selected := strings.TrimSpace(c.ActiveProvider)
+	if selected == "default" {
+		if _, ok := c.ProviderProfiles[selected]; !ok {
+			selected = ""
+		}
+	}
+	if id == baseProviderID && selected == "" && c.baseProviderConfigured() {
+		profile := c.LLM
+		profile.APIKey = Secret(profile.APIKey)
+		return profile, true
+	}
 	if profile, ok := c.ProviderProfiles[id]; ok {
 		// A stored "$faze:<name>" reference resolves here, at the read
 		// boundary: the struct the file holds keeps the reference, so a Save
@@ -554,10 +421,14 @@ func (c *Config) ProviderProfile(id string) (ProviderProfile, bool) {
 }
 
 func (c *Config) ProviderIDs() []string {
-	c.MigrateLegacyProvider()
-	ids := make([]string, 0, len(c.ProviderProfiles))
+	ids := make([]string, 0, len(c.ProviderProfiles)+1)
 	for id := range c.ProviderProfiles {
 		ids = append(ids, id)
+	}
+	if c.baseProviderConfigured() {
+		if _, ok := c.ProviderProfiles[baseProviderID]; !ok {
+			ids = append(ids, baseProviderID)
+		}
 	}
 	sort.Strings(ids)
 	return ids
@@ -576,8 +447,6 @@ func LoadPersisted() (*Config, error) {
 	if err := loadFile(cfg); err != nil {
 		return nil, fmt.Errorf("config file: %w", err)
 	}
-	cfg.MigrateLegacyProvider()
-	cfg.migrateRuntimeDefaultProfile()
 	armCredentialRedaction(cfg)
 	return cfg, nil
 }
@@ -589,8 +458,6 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config file: %w", err)
 	}
 	applyEnv(cfg)
-	cfg.MigrateLegacyProvider()
-	cfg.migrateRuntimeDefaultProfile()
 	armCredentialRedaction(cfg)
 	return cfg, nil
 }
@@ -662,11 +529,11 @@ func applyEnv(cfg *Config) {
 		cfg.LLM.HermesProvider = v
 	}
 	// Env provider precedence, decided here and nowhere else. An env
-	// endpoint (CERAA_API_URL) is a provider definition: it wins over a
-	// named profile selected in the file, by clearing the selection so
-	// migration activates the env-seeded profile. It used to fold into
-	// an unselected profile while runs kept using the file profile, with
-	// no warning. An explicit CERAA_PROVIDER pin is the one thing that
+	// endpoint (CERAA_API_URL) is a provider definition in the base
+	// block: it wins over a named profile selected in the file, by
+	// clearing the selection so the base block serves. It used to land
+	// in an unselected profile while runs kept using the file profile,
+	// with no warning. An explicit CERAA_PROVIDER pin is the one thing that
 	// outranks it, and a lone CERAA_MODEL or CERAA_API_KEY does not
 	// redefine the provider: both ignored cases warn once instead of
 	// failing silently.
@@ -779,17 +646,11 @@ func applyHealthEnv(h *HealthConfig) {
 	intEnv("HEALTH_SCHEDULER_OVERDUE_SECONDS", &h.SchedulerOverdueSeconds)
 }
 
-// loadedFrom records which file the last loadFile actually read, or empty when it
-// read none. A config assembled from a legacy location is working, and the only way
-// to know that is to be told, so the path is surfaced rather than inferred.
+// loadedFrom records which file the last loadFile actually read, or empty
+// when it read none.
 var loadedFrom string
 
 // Selection is the model-facing choice, read as one value.
-//
-// It exists so a reader cannot pick the model from one file and the provider from
-// another. The menus used to do exactly that: provider and profiles came from
-// bridge-state.json while the CLI read config.json, so a screen could describe a
-// provider the run path was not using.
 type Selection struct {
 	ActiveProvider string                     `json:"active_provider,omitempty"`
 	Model          string                     `json:"model,omitempty"`
@@ -813,31 +674,27 @@ func LoadSelection() (Selection, error) {
 	}, nil
 }
 
-// LoadedFrom is the path the most recent Load read, empty if it read no file.
-func LoadedFrom() string { return loadedFrom }
-
-// loadFile reads the canonical config.json, falling back to the pre-consolidation
-// locations so an existing install is not orphaned by the path change.
-//
-// The canonical path is tried first and alone decides the result when it exists:
-// consulting the fallbacks first would let a stray ./ceraa.json in a working
-// directory keep shadowing the real one indefinitely.
+// loadFile reads the canonical config.json, the one location config is
+// read from and written to. The pre-consolidation fallback locations
+// (XDG, ./ceraa.json) are retired: an install still holding its config
+// there must move it to the data directory.
 func loadFile(cfg *Config) error {
 	loadedFrom = ""
-	for _, path := range paths.ConfigCandidates() {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return err
+	path := paths.ConfigFile()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
 		}
-		if err := json.Unmarshal(data, cfg); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
-		loadedFrom = path
-		return nil
+		return err
 	}
+	if err := json.Unmarshal(data, cfg); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if cfg.ProviderProfiles == nil {
+		cfg.ProviderProfiles = map[string]ProviderProfile{}
+	}
+	loadedFrom = path
 	return nil
 }
 
@@ -892,76 +749,4 @@ func changedTopLevelKeys(previous, next []byte) []string {
 	}
 	sort.Strings(changed)
 	return changed
-}
-
-// candidatePaths lists config.json locations in precedence order. The legacy
-// locations are appended so an install that has not been moved still finds its
-// config, and a Ceraa config always takes precedence over a pre-rename one.
-func candidatePaths() []string {
-	return paths.ConfigCandidates()
-}
-
-// RuntimeState is the provider selection the running service persists.
-//
-// DEPRECATED: the provider selection moved into Config itself, so that config has
-// exactly one source of truth. This type and the reader below exist only to fold
-// an old bridge-state.json into the consolidated config, and are removed once no
-// install still needs the migration.
-//
-// It used to live in bridge-state.json beside chat, project and permission state,
-// which is what let the menu and the run path disagree about which provider was
-// active: they read the same fact through two different files with two different
-// precedence rules. A provider activated from Telegram was therefore invisible to
-// the CLI, which reported no endpoint configured for a provider that was working a
-// moment earlier.
-type RuntimeState struct {
-	Provider         string                     `json:"provider,omitempty"`
-	Model            string                     `json:"model,omitempty"`
-	Reasoning        string                     `json:"reasoning,omitempty"`
-	ProviderProfiles map[string]ProviderProfile `json:"provider_profiles,omitempty"`
-}
-
-// runtimeStateFile is the on-disk name of the runtime selection.
-const runtimeStateFile = "bridge-state.json"
-
-// LoadRuntimeState reads the provider selection the service persisted.
-//
-// A missing or unreadable file is not an error: a fresh install has no service
-// state yet, and that is a normal condition rather than a failure.
-func LoadRuntimeState() (RuntimeState, error) {
-	var state RuntimeState
-	raw, err := os.ReadFile(filepath.Join(paths.DataDir(), runtimeStateFile))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return state, nil
-		}
-		return state, err
-	}
-	if err := json.Unmarshal(raw, &state); err != nil {
-		return RuntimeState{}, fmt.Errorf("parse %s: %w", runtimeStateFile, err)
-	}
-	return state, nil
-}
-
-// activeRuntimeSelection returns the provider the service is currently serving,
-// along with the state it came from.
-func activeRuntimeSelection() (RuntimeState, ProviderProfile, bool) {
-	state, err := LoadRuntimeState()
-	if err != nil || len(state.ProviderProfiles) == 0 {
-		return RuntimeState{}, ProviderProfile{}, false
-	}
-	id := state.Provider
-	if id == "" || id == "default" {
-		profile, ok := state.ProviderProfiles["default"]
-		if !ok {
-			return RuntimeState{}, ProviderProfile{}, false
-		}
-		state.Provider = "config"
-		return state, profile, true
-	}
-	profile, ok := state.ProviderProfiles[id]
-	if !ok {
-		return RuntimeState{}, ProviderProfile{}, false
-	}
-	return state, profile, true
 }

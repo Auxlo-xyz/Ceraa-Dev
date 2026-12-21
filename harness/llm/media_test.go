@@ -268,3 +268,52 @@ func TestImageLoadersRenderTheMissingMarker(t *testing.T) {
 		t.Fatalf("gemini loader = %+v, want one text part", gemini)
 	}
 }
+
+// A frozen path is prepared once and then served from cache; a replaced
+// file (size or mtime moved) and a plain mutable path are never served
+// from it.
+func TestFrozenMediaIsCachedByPath(t *testing.T) {
+	source := writePNG(t, t.TempDir(), "shot.png", 40, 40)
+	frozen, err := FreezeImage(source, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := LoadMediaAttachment(frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := LoadMediaAttachment(frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatal("frozen media was prepared again instead of served from cache")
+	}
+	plain1, err := LoadMediaAttachment(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain2, err := LoadMediaAttachment(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain1 == plain2 {
+		t.Fatal("a mutable path was served from the frozen-media cache")
+	}
+	// Replace the frozen file: the stale entry must not be served.
+	replacement := writePNG(t, t.TempDir(), "new.png", 90, 90)
+	raw, err := os.ReadFile(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(frozen, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third, err := LoadMediaAttachment(frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third == first || len(third.Data) != len(raw) {
+		t.Fatal("a replaced frozen file was served stale from cache")
+	}
+}
