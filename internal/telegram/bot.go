@@ -221,23 +221,12 @@ type update struct {
 		OldChatMember tgChatMember `json:"old_chat_member"`
 		NewChatMember tgChatMember `json:"new_chat_member"`
 	} `json:"my_chat_member"`
-	// StoppedMessageGeneration reports the user pressing the native stop
-	// button on a streamed draft (Bot API 10.3). It names the chat, the
-	// thread when there is one, and the draft that was stopped, which is
-	// how the press is matched to the run still generating into it.
-	StoppedMessageGeneration *struct {
-		Chat            tgChat `json:"chat"`
-		MessageThreadID int    `json:"message_thread_id"`
-		DraftID         int64  `json:"draft_id"`
-	} `json:"stopped_message_generation"`
 }
 
 // allowedUpdatesParam is the getUpdates subscription, URL-encoded. Group
 // support needs my_chat_member: without it the bot learns about a group only
 // when a message arrives, and by then the join moment has passed.
-// stopped_message_generation is the draft stop button: Telegram delivers it
-// only when it is named here.
-const allowedUpdatesParam = "%5B%22message%22%2C%22callback_query%22%2C%22message_reaction%22%2C%22my_chat_member%22%2C%22stopped_message_generation%22%5D"
+const allowedUpdatesParam = "%5B%22message%22%2C%22callback_query%22%2C%22message_reaction%22%2C%22my_chat_member%22%5D"
 
 var telegramAPIBase = "https://api.telegram.org/bot"
 var telegramFileBase = "https://api.telegram.org/file/bot"
@@ -1563,18 +1552,6 @@ func Run() error {
 				continue
 			}
 
-			if u.StoppedMessageGeneration != nil {
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				stopped := u.StoppedMessageGeneration
-				// Drafts exist only in the owner's private chat, where the
-				// chat id is the user id. The draft_id must still match the
-				// live block inside handleStoppedGeneration, so a stale
-				// press cannot cancel a newer run.
-				if authorized(allowID, stopped.Chat.ID, stopped.Chat.ID) {
-					handleStoppedGeneration(stopped.Chat.ID, stopped.MessageThreadID, stopped.DraftID)
-				}
-				continue
-			}
 			if u.CallbackQuery != nil {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				chatID := int64(0)
@@ -2027,6 +2004,7 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 	renderer.threadID = threadID
 	renderer.sessionID = sessionID
 	renderer.setCancel(cancelRun)
+	renderer.startPlaceholder()
 	defer renderer.close()
 
 	// Cancelling is by command only: /stop, /cancel or /abort. A companion Stop
