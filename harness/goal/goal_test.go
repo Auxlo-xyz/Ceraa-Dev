@@ -43,7 +43,7 @@ func TestGoalCarriesAPlan(t *testing.T) {
 		Todos: []Todo{
 			{Content: "measure baseline", Status: TodoCompleted, Priority: "high"},
 			{Content: "ship the cache fix", Status: TodoInProgress, Priority: "medium"},
-			{Content: "drop the flaky probe", Status: TodoCancelled, Priority: "low"},
+			{Content: "drop the flaky probe", Status: TodoCanceled, Priority: "low"},
 		},
 	}
 	if _, err := store.Save("session", value); err != nil {
@@ -61,7 +61,7 @@ func TestGoalCarriesAPlan(t *testing.T) {
 	}
 	want := ">> [in_progress] ship the cache fix (medium)\n" +
 		"OK [completed] measure baseline (high)\n" +
-		"-- [cancelled] drop the flaky probe (low)"
+		"-- [canceled] drop the flaky probe (low)"
 	if got := Render(loaded.Todos); got != want {
 		t.Fatalf("render:\ngot  %q\nwant %q", got, want)
 	}

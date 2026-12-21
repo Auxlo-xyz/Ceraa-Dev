@@ -207,14 +207,14 @@ func (m *Manager) now() time.Time {
 // this flow's waiting phase: no callback server exists, the operator
 // pastes the code.
 const (
-	PhaseInitializing = pastebackauth.PhaseInitializing
-	PhaseWaitingCode  = "waiting-code"
-	PhaseExchanging   = pastebackauth.PhaseExchanging
-	PhaseCommitting   = pastebackauth.PhaseCommitting
-	PhaseSucceeded    = pastebackauth.PhaseSucceeded
-	PhaseCancelled    = pastebackauth.PhaseCancelled
-	PhaseExpired      = pastebackauth.PhaseExpired
-	PhaseFailed       = pastebackauth.PhaseFailed
+	PhaseInitializing                     = pastebackauth.PhaseInitializing
+	PhaseWaitingCode  pastebackauth.Phase = "waiting-code"
+	PhaseExchanging                       = pastebackauth.PhaseExchanging
+	PhaseCommitting                       = pastebackauth.PhaseCommitting
+	PhaseSucceeded                        = pastebackauth.PhaseSucceeded
+	PhaseCancelled                        = pastebackauth.PhaseCancelled
+	PhaseExpired                          = pastebackauth.PhaseExpired
+	PhaseFailed                           = pastebackauth.PhaseFailed
 )
 
 // Flow is one login attempt. The verifier and state belong to the exchange
@@ -228,7 +228,7 @@ type Flow struct {
 }
 
 // Phase reports where the attempt stands.
-func (f *Flow) Phase() string { return f.machine.Phase() }
+func (f *Flow) Phase() pastebackauth.Phase { return f.machine.Phase() }
 
 // newPKCE draws the PKCE pair from the shared oauthpkce primitives, and
 // wraps any failure in the package's own typed error.

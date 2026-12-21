@@ -1105,7 +1105,7 @@ func todosMenu(sessionID string) map[string]any {
 		if i >= 10 {
 			break
 		}
-		label := item.Status + " · " + item.Content
+		label := string(item.Status) + " · " + item.Content
 		rows = append(rows, []map[string]string{{"text": label, "callback_data": fmt.Sprintf("todo:%d:%s", i, item.Status)}})
 	}
 	if len(rows) == 0 {

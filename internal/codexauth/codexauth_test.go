@@ -559,7 +559,7 @@ func TestResultMessageNeverClaimsSuccessWhileWaiting(t *testing.T) {
 	}
 }
 
-func waitForStatus(t *testing.T, flow *Flow, want string) State {
+func waitForStatus(t *testing.T, flow *Flow, want Status) State {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	var last State

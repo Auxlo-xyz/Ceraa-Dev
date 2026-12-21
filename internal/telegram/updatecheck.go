@@ -1,9 +1,9 @@
 package telegram
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"time"
 
@@ -35,7 +35,7 @@ func lastUpdateResult() (selfupdate.Status, bool) {
 // updateCheckActive is what the dashboard shows: machine policy first, then
 // the persisted preference. Either one off means off.
 func updateCheckActive() bool {
-	return os.Getenv("CERAA_DISABLE_UPDATE_CHECK") == "" && defaultState.updateCheckEnabled()
+	return envs.Raw("CERAA_DISABLE_UPDATE_CHECK") == "" && defaultState.updateCheckEnabled()
 }
 
 // noteNewRelease logs when a newer release exists.
@@ -53,7 +53,7 @@ func updateCheckActive() bool {
 // CERAA_DISABLE_UPDATE_CHECK turns it off for a machine that must not make the
 // outbound call at all.
 func noteNewRelease() {
-	if os.Getenv("CERAA_DISABLE_UPDATE_CHECK") != "" || !defaultState.updateCheckEnabled() {
+	if envs.Raw("CERAA_DISABLE_UPDATE_CHECK") != "" || !defaultState.updateCheckEnabled() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), updateCheckBudget)

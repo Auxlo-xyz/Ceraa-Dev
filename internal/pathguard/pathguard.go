@@ -5,6 +5,7 @@
 package pathguard
 
 import (
+	"ceraa/internal/envs"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,9 +29,9 @@ func AllowedRoots(workDir string) []string {
 		}
 	}
 	add(workDir)
-	add(os.Getenv("CERAA_WORKSPACE_ROOT"))
-	add(os.Getenv("CERAA_FILES_DIR"))
-	for _, p := range filepath.SplitList(os.Getenv("CERAA_ALLOWED_ROOTS")) {
+	add(envs.Raw("CERAA_WORKSPACE_ROOT"))
+	add(envs.Raw("CERAA_FILES_DIR"))
+	for _, p := range filepath.SplitList(envs.Raw("CERAA_ALLOWED_ROOTS")) {
 		add(p)
 	}
 	add(os.TempDir())
@@ -119,7 +120,7 @@ func Resolve(path, workDir string) (string, error) {
 	if Sensitive(abs) {
 		return "", fmt.Errorf("path %s is credential material and is not accessible to file tools", abs)
 	}
-	if os.Getenv("CERAA_ALLOW_OUTSIDE_ROOTS") == "1" {
+	if envs.Raw("CERAA_ALLOW_OUTSIDE_ROOTS") == "1" {
 		return abs, nil
 	}
 	for _, root := range AllowedRoots(workDir) {
@@ -143,7 +144,7 @@ func WithinRoots(dir, workDir string) bool {
 	if Sensitive(abs) {
 		return false
 	}
-	if os.Getenv("CERAA_ALLOW_OUTSIDE_ROOTS") == "1" {
+	if envs.Raw("CERAA_ALLOW_OUTSIDE_ROOTS") == "1" {
 		return true
 	}
 	for _, root := range AllowedRoots(workDir) {

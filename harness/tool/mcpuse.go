@@ -26,6 +26,7 @@ package tool
 // for recorded sessions.
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -279,7 +280,7 @@ func mcpApprovalDigest(e mcpEntry, resolvedPath, binaryDigest string) (string, e
 			// the daemon happens to sit.
 			candidates := []string{arg}
 			if !filepath.IsAbs(arg) {
-				if root := strings.TrimSpace(os.Getenv("CERAA_WORKSPACE_ROOT")); root != "" {
+				if root := strings.TrimSpace(envs.Raw("CERAA_WORKSPACE_ROOT")); root != "" {
 					candidates = append(candidates, filepath.Join(root, arg))
 				}
 				candidates = append(candidates, filepath.Join(mcpAutoDir(e.Name), arg))
@@ -414,7 +415,7 @@ func mcpSpawn(dir string, e mcpEntry) func() (*mcp.Client, error) {
 			return nil, err
 		}
 		client.Dir = dir
-		if root := strings.TrimSpace(os.Getenv("CERAA_WORKSPACE_ROOT")); root != "" {
+		if root := strings.TrimSpace(envs.Raw("CERAA_WORKSPACE_ROOT")); root != "" {
 			if st, err := os.Stat(root); err == nil && st.IsDir() {
 				client.Dir = root
 			}
@@ -450,7 +451,7 @@ func endpointHeaders(e mcpEntry) (http.Header, error) {
 }
 
 func resolveMcpCommand(command string) (string, error) {
-	expanded := os.ExpandEnv(command)
+	expanded := envs.Expand(command)
 	if strings.ContainsRune(expanded, os.PathSeparator) {
 		abs, err := filepath.Abs(expanded)
 		if err != nil {

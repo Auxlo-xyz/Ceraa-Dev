@@ -8,6 +8,7 @@ package cmd
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -237,7 +238,7 @@ func modeOrDefault(mode backup.Mode) backup.Mode {
 // asks on the terminal without echo. It is never a flag: flags land in
 // shell history and process listings.
 func backupPassphrase(cmd *cobra.Command, confirm bool) (string, error) {
-	if passphrase := os.Getenv("CERAA_BACKUP_PASSPHRASE"); passphrase != "" {
+	if passphrase := envs.Raw("CERAA_BACKUP_PASSPHRASE"); passphrase != "" {
 		return passphrase, nil
 	}
 	if !isatty.IsTerminal(os.Stdin.Fd()) {

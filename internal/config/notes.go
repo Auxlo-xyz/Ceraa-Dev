@@ -1,6 +1,7 @@
 package config
 
 import (
+	"ceraa/internal/envs"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,7 +26,7 @@ const DefaultNotesDir = "/workspace/ceraa/notes"
 // NotesDir returns the directory operational notes are read from and persisted
 // to. CERAA_NOTES_DIR overrides it for isolated tests or custom layouts.
 func NotesDir() string {
-	if dir := strings.TrimSpace(os.Getenv("CERAA_NOTES_DIR")); dir != "" {
+	if dir := strings.TrimSpace(envs.Raw("CERAA_NOTES_DIR")); dir != "" {
 		return dir
 	}
 	modern := filepath.Join(paths.DataDir(), "notes")

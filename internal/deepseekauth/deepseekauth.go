@@ -30,6 +30,7 @@ package deepseekauth
 import (
 	"bytes"
 	"ceraa/internal/authstore"
+	"ceraa/internal/envs"
 	"ceraa/internal/oauthpkce"
 	"ceraa/internal/pastebackauth"
 	"context"
@@ -40,7 +41,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -134,7 +134,7 @@ type ClientMeta struct {
 
 // DefaultClientMeta reports this build, English UI locale, and the local zone.
 func DefaultClientMeta() ClientMeta {
-	locale := os.Getenv("LANG")
+	locale := envs.Raw("LANG")
 	if locale == "" {
 		locale = "en_US"
 	}
@@ -222,14 +222,14 @@ func (m *Manager) now() time.Time {
 // Phases come from the shared pastebackauth machine; waiting-browser
 // is this flow's waiting phase.
 const (
-	PhaseInitializing   = pastebackauth.PhaseInitializing
-	PhaseWaitingBrowser = "waiting-browser"
-	PhaseExchanging     = pastebackauth.PhaseExchanging
-	PhaseCommitting     = pastebackauth.PhaseCommitting
-	PhaseSucceeded      = pastebackauth.PhaseSucceeded
-	PhaseCancelled      = pastebackauth.PhaseCancelled
-	PhaseExpired        = pastebackauth.PhaseExpired
-	PhaseFailed         = pastebackauth.PhaseFailed
+	PhaseInitializing                       = pastebackauth.PhaseInitializing
+	PhaseWaitingBrowser pastebackauth.Phase = "waiting-browser"
+	PhaseExchanging                         = pastebackauth.PhaseExchanging
+	PhaseCommitting                         = pastebackauth.PhaseCommitting
+	PhaseSucceeded                          = pastebackauth.PhaseSucceeded
+	PhaseCancelled                          = pastebackauth.PhaseCancelled
+	PhaseExpired                            = pastebackauth.PhaseExpired
+	PhaseFailed                             = pastebackauth.PhaseFailed
 )
 
 // Flow is one login attempt. AuthorizeURL is opened by the operator;
@@ -245,7 +245,7 @@ type Flow struct {
 }
 
 // Phase reports where the attempt stands.
-func (f *Flow) Phase() string { return f.machine.Phase() }
+func (f *Flow) Phase() pastebackauth.Phase { return f.machine.Phase() }
 
 // newPKCE draws the PKCE pair from the shared oauthpkce primitives, and
 // wraps any failure in the package's own typed error.

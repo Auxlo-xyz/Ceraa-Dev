@@ -52,7 +52,7 @@ func telegramActor(chatID int64) sessioncontrol.ControlContext {
 // user (the owner, for a member prompt routed to the owner's DM), so
 // the approval receipt names who actually decided, not just the chat
 // the prompt sat in.
-func answerTelegramPermission(store *sessionstore.Store, sessionID, requestID, decision string, chatID, deciderID int64) bool {
+func answerTelegramPermission(store *sessionstore.Store, sessionID, requestID string, decision permission.Decision, chatID, deciderID int64) bool {
 	control, err := telegramControl(store)
 	if err != nil {
 		return false

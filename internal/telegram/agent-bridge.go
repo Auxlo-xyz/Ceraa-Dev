@@ -1,11 +1,11 @@
 package telegram
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -247,6 +247,13 @@ func memberBashScope(scope, permKey string) bool {
 	return owner <= 0 || !strings.HasPrefix(scope, fmt.Sprintf("u%d:", owner))
 }
 
+// recordGrantAllowed is the one predicate for whether an allow-always
+// tap may be recorded as a standing grant. Bridge and callback used to
+// state it differently, which is exactly where a scope leak enters.
+func recordGrantAllowed(scope, permKey string) bool {
+	return permKey != "" && !memberBashScope(scope, permKey)
+}
+
 // memberForcedCall reports whether this actor's call must be approved
 // individually every time, with allow-always never recorded.
 func memberForcedCall(actor runActor, name string) bool {
@@ -294,11 +301,11 @@ func authorizeToolFor(sessionID string, chatID int64, actor runActor, token stri
 		if err != nil {
 			return false, err
 		}
-		if decision == "allowAlways" && !memberForcedCall(actor, name) {
+		if decision == permission.DecisionAllowAlways && recordGrantAllowed(scope, permKey) {
 			permission.Default.AllowAlwaysScoped(scope, permKey)
 			_ = defaultState.setAlwaysAllowScoped(scope, permKey, true)
 		}
-		return decision == "allowOnce" || decision == "allowAlways", nil
+		return decision.Allowed(), nil
 	}
 }
 
@@ -397,8 +404,8 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 				d.onStreamRestart()
 			}
 		},
-		OnTaskResult: func(id, kind, state string) {
-			event.Default.Publish(event.Event{Type: event.TypeSubagent, SessionID: d.sessionID, Data: map[string]any{"task_id": id, "kind": kind, "state": state}})
+		OnTaskResult: func(id, kind string, state sessionstore.TaskState) {
+			event.Default.Publish(event.Event{Type: event.TypeSubagent, SessionID: d.sessionID, Data: map[string]any{"task_id": id, "kind": kind, "state": string(state)}})
 			if d.onTool != nil {
 				d.onTool("task:"+id, toolLine{text: "\U0001F916 " + taskResultLabel(kind, state)})
 			}
@@ -601,14 +608,14 @@ func reportOrphanTasks(sessionID string, store *sessionstore.Store, runInbox *in
 		if tool.IsTaskLive(id) || child.TaskOwner == tool.ProcessTaskOwner() {
 			continue
 		}
-		child.TaskState = "interrupted"
+		child.TaskState = sessionstore.TaskInterrupted
 		if saveErr := store.Save(child); saveErr != nil {
 			continue
 		}
 		payload, err := json.Marshal(map[string]any{
 			"task_id": id,
 			"kind":    child.Kind,
-			"state":   "interrupted",
+			"state":   string(sessionstore.TaskInterrupted),
 			"final":   "The background task was lost when the process restarted. Re-run it if its result is still needed.",
 		})
 		if err != nil {
@@ -625,17 +632,17 @@ func reportOrphanTasks(sessionID string, store *sessionstore.Store, runInbox *in
 
 // taskResultLabel is the one-line summary of a background child's outcome.
 // The full report is in the transcript; the chat line only says what happened.
-func taskResultLabel(kind, state string) string {
+func taskResultLabel(kind string, state sessionstore.TaskState) string {
 	if kind == "" {
 		kind = "task"
 	}
 	verb := "finished"
 	switch state {
-	case "failed":
+	case sessionstore.TaskFailed:
 		verb = "failed"
-	case "stopped":
+	case sessionstore.TaskStopped:
 		verb = "stopped early"
-	case "interrupted":
+	case sessionstore.TaskInterrupted:
 		verb = "was interrupted"
 	}
 	return fmt.Sprintf("Background %s %s", kind, verb)
@@ -971,35 +978,24 @@ func mediaTokenOrEmpty(cfg *config.Config) string {
 }
 
 func resolveMediaToken(cfg *config.Config) string {
-	if token := os.Getenv("TELEGRAM_BOT_TOKEN"); token != "" {
-		return token
-	}
-	return config.Secret(cfg.Telegram.BotToken)
+	return config.ResolveTelegramBotToken(cfg)
 }
 
-// memberRestrictedTools are removed from a restricted group member's
-// registry outright, not merely gated: secret access, scheduling, media
-// to the owner's chat, connected apps, the mcp face, goal and memory
-// mutation, questions to the owner, and direct file writes. What stays
-// is read-leaning: read, webfetch, websearch, recall, bash
-// (every command owner-approved), and delegation, whose children inherit
-// this same registry and gate.
-var memberRestrictedTools = []string{
-	"list_secrets", "run_command_with_secret",
-	"schedule", "send_media", "tg_react",
-	"one", "mcp_use",
-	"write", "edit",
-	"goal", "forget", "question",
-}
-
+// restrictRegistryForMember removes every tool that is not member-safe
+// from a restricted group member's registry outright, not merely gated:
+// secret access, scheduling, media to the owner's chat, connected apps,
+// the mcp face, goal and memory mutation, questions to the owner, and
+// direct file writes. What stays is read-leaning: read, webfetch,
+// websearch, recall, bash (every command owner-approved), and
+// delegation, whose children inherit this same registry and gate.
+// Member safety is declared once in the tool classification table; this
+// list used to be kept by hand here and a tool rename (edit_line to
+// edit) silently left members the file-write tool. Direct config-mcp
+// tools (name.tool) classify as never member-safe, and an unclassified
+// tool is removed too.
 func restrictRegistryForMember(registry *tool.Registry) {
-	for _, name := range memberRestrictedTools {
-		registry.Remove(name)
-	}
-	// Direct config-mcp tools are namespaced name.tool; none of them are
-	// member-safe by default, mutating or not.
 	for _, t := range registry.All() {
-		if strings.Contains(t.Name(), ".") {
+		if !tool.MemberSafe(t.Name()) {
 			registry.Remove(t.Name())
 		}
 	}
@@ -1025,7 +1021,7 @@ func telegramRegistry(cfg *config.Config, user string, chatID int64, actor runAc
 		owner = defaultState.allowedUserID()
 	}
 	if owner == 0 {
-		if parsed, err := strconv.ParseInt(os.Getenv("TELEGRAM_ALLOWED_USER_ID"), 10, 64); err == nil {
+		if parsed, err := strconv.ParseInt(envs.Raw("TELEGRAM_ALLOWED_USER_ID"), 10, 64); err == nil {
 			owner = parsed
 		}
 	}
@@ -1077,58 +1073,31 @@ func telegramProviderUsesGeminiThoughtSignatures(_ string, provider config.LLMPr
 
 func activeProviderConfig(cfg *config.Config, providerID string) config.LLMProvider {
 	cfg.MigrateLegacyProvider()
-	result := config.LLMProvider{}
 	profile, ok := cfg.ProviderProfile(providerID)
 	if custom, exists := defaultState.providerProfiles()[providerID]; exists {
 		profile = custom
 		ok = true
 	}
 	if !ok {
-		return result
+		return config.LLMProvider{}
 	}
-	if profile.URL != "" {
-		result.URL = profile.URL
-	}
-	if profile.APIKey != "" {
-		result.APIKey = profile.APIKey
-	} else if providerID == "opencode" {
-		// OpenCode credentials have their own encrypted namespace. Do not inherit
-		// the generic base-provider key, which CredentialFor would prefer.
-		result.APIKey = ""
-	} else {
+	// The profile is the provider: one struct, no field-by-field copy.
+	// The copy this replaces dropped the reasoning vocabulary entirely
+	// and nested ServiceTier inside the PromptCacheTTL block, so a tier
+	// without a cache TTL was silently lost on Telegram while the CLI
+	// kept it. Only credential resolution is surface-specific.
+	result := profile
+	if result.APIKey == "" && providerID != "opencode" {
 		// A key held in the secret store for this provider wins over the
 		// inherited base key. Without this a provider onboarded with a
 		// store-held key sends the base provider's key on every run while
 		// verification, which uses the pasted key, passes: a valid key and
 		// a 401 on every real call. That was the custom-provider incident.
+		// OpenCode credentials have their own encrypted namespace and do
+		// not inherit the generic base-provider key here.
 		if key, err := secret.ProviderAPIKey(providerID); err == nil {
 			result.APIKey = key
 		}
-	}
-	if profile.Model != "" {
-		result.Model = profile.Model
-	}
-	if profile.Reasoning != "" {
-		result.Reasoning = profile.Reasoning
-	}
-	if profile.ContextLimit > 0 {
-		result.ContextLimit = profile.ContextLimit
-	}
-	if profile.MaxOutputTokens > 0 {
-		result.MaxOutputTokens = profile.MaxOutputTokens
-	}
-	if profile.PromptCacheMode != "" {
-		result.PromptCacheMode = profile.PromptCacheMode
-	}
-	if profile.PromptCacheTTL != "" {
-		result.PromptCacheTTL = profile.PromptCacheTTL
-		result.ServiceTier = profile.ServiceTier
-	}
-	if profile.Subscription != "" {
-		result.Subscription = profile.Subscription
-	}
-	if profile.HermesProvider != "" {
-		result.HermesProvider = profile.HermesProvider
 	}
 	if result.APIKey == "" && providerID != "" {
 		if key, err := secret.ProviderAPIKey(providerID); err == nil {

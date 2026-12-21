@@ -9,6 +9,7 @@
 package tui
 
 import (
+	"ceraa/internal/envs"
 	"os"
 	"strings"
 
@@ -48,7 +49,7 @@ type Palette struct{ color bool }
 // a terminal, and escape codes in a log file are noise. NO_COLOR is honoured
 // because that is the cross-tool convention and a user who set it is asking.
 func NewPalette(force bool) Palette {
-	if os.Getenv("NO_COLOR") != "" {
+	if envs.Raw("NO_COLOR") != "" {
 		return Palette{}
 	}
 	if !force {

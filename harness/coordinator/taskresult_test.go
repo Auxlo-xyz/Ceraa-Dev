@@ -24,11 +24,12 @@ func TestHandleInboxAppendsBackgroundReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ib.Stop()
-	var seenID, seenKind, seenState string
+	var seenID, seenKind string
+	var seenState sessionstore.TaskState
 	r := &Runner{
 		cfg:   RunnerConfig{Inbox: ib},
 		store: store,
-		cb:    Callbacks{OnTaskResult: func(id, kind, state string) { seenID, seenKind, seenState = id, kind, state }},
+		cb:    Callbacks{OnTaskResult: func(id, kind string, state sessionstore.TaskState) { seenID, seenKind, seenState = id, kind, state }},
 	}
 	sess := &sessionstore.Session{ID: "parent", Version: 2}
 	payload, _ := json.Marshal(map[string]any{
@@ -52,7 +53,7 @@ func TestHandleInboxAppendsBackgroundReport(t *testing.T) {
 	if !instruction.IsSyntheticUserTurn(content) {
 		t.Errorf("the report turn would be treated as the operator's own words:\n%s", content)
 	}
-	if seenID != "task-a" || seenKind != "explore" || seenState != "completed" {
+	if seenID != "task-a" || seenKind != "explore" || seenState != sessionstore.TaskCompleted {
 		t.Errorf("surface callback = %q %q %q", seenID, seenKind, seenState)
 	}
 	saved, err := store.Load("parent")

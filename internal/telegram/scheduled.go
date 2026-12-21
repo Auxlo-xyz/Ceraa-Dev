@@ -29,6 +29,10 @@ func runScheduledJob(store *scheduler.Store, job scheduler.Job, run func() error
 		logger.Warn("Scheduled job " + job.Name + " failed: " + runErr.Error())
 	}
 	if isOneShotJob(job) {
+		// Record the final status (and its audit event) before removal:
+		// removing first made the scheduler loop's completion fail with
+		// job-not-found and discarded the outcome.
+		_ = store.FinishAttempt(job.ID, job.AttemptID, runErr)
 		if removed, rerr := store.Remove(job.ID); rerr == nil && removed {
 			logger.Info("Scheduled job " + job.Name + " was one-shot; removed after firing")
 		}

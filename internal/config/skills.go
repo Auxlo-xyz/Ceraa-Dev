@@ -1,6 +1,7 @@
 package config
 
 import (
+	"ceraa/internal/envs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,7 +17,7 @@ const DefaultSkillsDir = "/workspace/ceraa/skills"
 // SkillsDir is the directory skills are read from. CERAA_SKILLS_DIR moves it
 // for a workspace that lives elsewhere.
 func SkillsDir() string {
-	if dir := os.Getenv("CERAA_SKILLS_DIR"); dir != "" {
+	if dir := envs.Raw("CERAA_SKILLS_DIR"); dir != "" {
 		return dir
 	}
 	return DefaultSkillsDir

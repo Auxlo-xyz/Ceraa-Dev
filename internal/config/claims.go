@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -117,7 +118,7 @@ const (
 // ClaimsFile is the claim log location: CERAA_CLAIMS_FILE overrides, else
 // claims.jsonl beside the notes directory so one data root holds both.
 func ClaimsFile() string {
-	if f := strings.TrimSpace(os.Getenv("CERAA_CLAIMS_FILE")); f != "" {
+	if f := strings.TrimSpace(envs.Raw("CERAA_CLAIMS_FILE")); f != "" {
 		return f
 	}
 	return filepath.Join(filepath.Dir(NotesDir()), "claims.jsonl")
@@ -142,10 +143,9 @@ func claimID(c Claim) string {
 
 // ClaimRetired reports whether the claim this record would write
 // already exists in the log in a non-active state: forgotten by the
-// owner or superseded by a correction. Harvest paths check it before
-// AddClaim, because AddClaim dedupes only against active records and
-// would otherwise resurrect a retired fact when a later summary
-// carries its bullet forward.
+// owner or superseded by a correction. AddClaim enforces the guard
+// itself; this remains for callers that want to skip the write (and
+// its counting) entirely.
 func ClaimRetired(path string, c Claim) bool {
 	if c.Scope == "" {
 		c.Scope = "global"
@@ -455,6 +455,14 @@ func AddClaim(path string, c Claim) (Claim, bool, error) {
 	byID := map[string]Claim{}
 	for _, e := range existing {
 		byID[e.ID] = e
+		if e.ID == c.ID && e.Status != ClaimActive {
+			// Resurrection guard, in the store rather than the caller:
+			// a forgotten or superseded claim re-added by a later
+			// harvest summary stays retired. Harvest paths used to
+			// check ClaimRetired first, and any caller that forgot
+			// resurrected the fact the owner had deleted.
+			return e, false, nil
+		}
 		if e.ID == c.ID && e.Status == ClaimActive {
 			// A duplicate from another session adds provenance, so
 			// deleting the first session cannot erase a fact the

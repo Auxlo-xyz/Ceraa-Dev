@@ -2,6 +2,7 @@ package logger
 
 import (
 	"ceraa/harness/redact"
+	"ceraa/internal/envs"
 	"ceraa/internal/paths"
 	"fmt"
 	"os"
@@ -38,7 +39,7 @@ const DefaultMaxBytes = 10 << 20
 const rotatedFiles = 3
 
 func maxLogBytes() int64 {
-	if raw := os.Getenv("CERAA_LOG_MAX_BYTES"); raw != "" {
+	if raw := envs.Raw("CERAA_LOG_MAX_BYTES"); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
 			return n
 		}
@@ -61,7 +62,7 @@ func maxLogBytes() int64 {
 // business on a shared box.
 func Initialize(path string) (*Logger, error) {
 	if path == "" {
-		path = os.Getenv("CERAA_LOG_FILE")
+		path = envs.Raw("CERAA_LOG_FILE")
 	}
 	if path == "" {
 		path = filepath.Join(paths.DataDir(), "logs", "ceraa.log")

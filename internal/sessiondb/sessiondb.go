@@ -15,6 +15,7 @@
 package sessiondb
 
 import (
+	"ceraa/internal/envs"
 	"errors"
 	"fmt"
 	"os"
@@ -30,7 +31,7 @@ import (
 // else <session dir>/faze, so the database lives inside the one session
 // root every other store path derives from.
 func Dir() string {
-	if dir := os.Getenv("CERAA_FAZE_DIR"); dir != "" {
+	if dir := envs.Raw("CERAA_FAZE_DIR"); dir != "" {
 		return dir
 	}
 	return filepath.Join(paths.SessionDir(), "faze")
@@ -43,7 +44,7 @@ func Dir() string {
 // new home already holds a database the legacy tree is left untouched
 // for manual recovery rather than overwritten.
 func migrateLegacyDir() error {
-	if dir := strings.TrimSpace(os.Getenv("CERAA_FAZE_DIR")); dir != "" {
+	if dir := strings.TrimSpace(envs.Raw("CERAA_FAZE_DIR")); dir != "" {
 		return nil
 	}
 	legacy := filepath.Join(paths.DataDir(), "faze")
@@ -161,7 +162,7 @@ func tightenTree(dir string) {
 }
 
 func encryptionConfig() (*faze.EncryptionConfig, error) {
-	key := os.Getenv("CERAA_FAZE_KEY")
+	key := envs.Raw("CERAA_FAZE_KEY")
 	if key == "" {
 		return nil, nil
 	}

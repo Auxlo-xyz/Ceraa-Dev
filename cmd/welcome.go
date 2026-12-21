@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"ceraa/internal/config"
 	"ceraa/internal/paths"
@@ -77,9 +76,9 @@ var quickstartCmd = &cobra.Command{
 // the environment or the persisted config. Setup only needs to run when none
 // is: asking again for something already configured is noise.
 func hasBotToken() bool {
-	if strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")) != "" {
-		return true
-	}
 	cfg, err := config.LoadPersisted()
-	return err == nil && strings.TrimSpace(cfg.Telegram.BotToken) != ""
+	if err != nil {
+		return config.ResolveTelegramBotToken(nil) != ""
+	}
+	return config.ResolveTelegramBotToken(cfg) != ""
 }

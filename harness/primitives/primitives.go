@@ -95,7 +95,7 @@ var shellStateStore = struct {
 // the shell fresh, silently dropping the cwd and exported variables a
 // long-running session had built up.
 func shellStateDir() string {
-	return strings.TrimSpace(os.Getenv("CERAA_SHELLSTATE_DIR"))
+	return strings.TrimSpace(envs.Raw("CERAA_SHELLSTATE_DIR"))
 }
 
 // shellStatePath maps a state key to its file. State keys are session ids in
@@ -945,7 +945,7 @@ func pathFromEnv(env []string) string {
 			return strings.TrimPrefix(entry, "PATH=")
 		}
 	}
-	return os.Getenv("PATH")
+	return envs.Raw("PATH")
 }
 
 // stateDeltaPath pulls a PATH value out of the exported-state delta the

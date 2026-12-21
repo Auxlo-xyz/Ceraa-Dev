@@ -1,7 +1,7 @@
 package coordinator
 
 import (
-	"os"
+	"ceraa/internal/envs"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -55,14 +55,14 @@ type recentSessionsConfig struct {
 
 func loadRecentSessionsConfig() recentSessionsConfig {
 	cfg := recentSessionsConfig{enabled: true, budget: recentSessionsBudget, window: recentSessionsWindow}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_RECENT_SESSIONS"))) {
+	switch strings.ToLower(strings.TrimSpace(envs.Raw("CERAA_RECENT_SESSIONS"))) {
 	case "0", "off", "false", "no":
 		cfg.enabled = false
 	}
-	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("CERAA_RECENT_SESSIONS_BUDGET"))); err == nil && n > 0 {
+	if n, err := strconv.Atoi(strings.TrimSpace(envs.Raw("CERAA_RECENT_SESSIONS_BUDGET"))); err == nil && n > 0 {
 		cfg.budget = n
 	}
-	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("CERAA_RECENT_SESSIONS_WINDOW_HOURS"))); err == nil && n > 0 {
+	if n, err := strconv.Atoi(strings.TrimSpace(envs.Raw("CERAA_RECENT_SESSIONS_WINDOW_HOURS"))); err == nil && n > 0 {
 		cfg.window = time.Duration(n) * time.Hour
 	}
 	return cfg

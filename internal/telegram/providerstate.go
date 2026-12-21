@@ -106,6 +106,9 @@ func (p *providerState) setActive(provider string) error {
 	if pinned := strings.TrimSpace(envs.Get("PROVIDER")); pinned != "" {
 		return fmt.Errorf("provider switch to %q did not persist: CERAA_PROVIDER pins %q in this process environment", provider, pinned)
 	}
+	if strings.TrimSpace(envs.Get("API_URL")) != "" {
+		return fmt.Errorf("provider switch to %q did not take effect: CERAA_API_URL defines the provider in this process environment", provider)
+	}
 	return fmt.Errorf("provider switch to %q did not persist: another writer reverted config.json", provider)
 }
 

@@ -2,6 +2,7 @@ package hermesauth
 
 import (
 	"ceraa/internal/authstore"
+	"ceraa/internal/envs"
 	"ceraa/internal/httppool"
 
 	"context"
@@ -135,7 +136,7 @@ type rawState struct {
 }
 
 func NewStore() *Store {
-	home := strings.TrimSpace(os.Getenv("HERMES_HOME"))
+	home := strings.TrimSpace(envs.Raw("HERMES_HOME"))
 	if home == "" {
 		userHome, err := os.UserHomeDir()
 		if err == nil {

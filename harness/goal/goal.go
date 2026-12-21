@@ -2,6 +2,7 @@ package goal
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,27 @@ const (
 	StatusCompleted Status = "completed"
 	StatusBlocked   Status = "blocked"
 )
+
+// ValidateStatus reports whether a goal status is in the vocabulary.
+// Empty is valid: a plan-only record carries no goal status, and
+// stamping it active is what made readers re-derive "really active" as
+// status plus non-empty objective.
+func ValidateStatus(status Status) error {
+	switch status {
+	case "", StatusActive, StatusPaused, StatusCompleted, StatusBlocked:
+		return nil
+	}
+	return fmt.Errorf("unknown goal status %q", status)
+}
+
+// IsTerminal reports whether the goal has reached its end state.
+// Terminal is not immutable here: an explicit status call may reopen
+// a completed goal to active, paused or blocked, and the store cannot
+// tell that deliberate call from a carried record. What the store does
+// guard is the vocabulary: unknown statuses are refused on save, and
+// the tool layer gives an explicit terminal status precedence over a
+// redeclared objective and plan.
+func (s Status) IsTerminal() bool { return s == StatusCompleted }
 
 // SessionKey is the record key for one session's goal. Every session sharing
 // a goal store owns its own record, so a create_goal or todowrite in one
@@ -61,9 +83,9 @@ const GlobalKey = "global"
 // committed to: a list that is only ever written is indistinguishable from a list
 // nobody keeps.
 type Todo struct {
-	Content  string `json:"content"`
-	Status   string `json:"status"`
-	Priority string `json:"priority"`
+	Content  string     `json:"content"`
+	Status   TodoStatus `json:"status"`
+	Priority string     `json:"priority"`
 	// CriticalPath marks the items a run should clear first: the ones the rest
 	// of the plan waits on even when no item names them in BlockedBy.
 	CriticalPath   bool     `json:"critical_path,omitempty"`
@@ -71,12 +93,27 @@ type Todo struct {
 	TimeboxMinutes int      `json:"timebox_minutes,omitempty"`
 }
 
+// TodoStatus is the plan-item vocabulary. One spelling of canceled,
+// matching every other lifecycle in the tree; the double-l form older
+// records carry is normalised on load and save.
+type TodoStatus string
+
 const (
-	TodoPending    = "pending"
-	TodoInProgress = "in_progress"
-	TodoCompleted  = "completed"
-	TodoCancelled  = "cancelled"
+	TodoPending    TodoStatus = "pending"
+	TodoInProgress TodoStatus = "in_progress"
+	TodoCompleted  TodoStatus = "completed"
+	TodoCanceled   TodoStatus = "canceled"
 )
+
+// NormalizeTodoStatus maps legacy spellings onto the vocabulary. An
+// unknown status passes through: the model writes these, and refusing
+// the whole plan over one invented word loses more than it protects.
+func NormalizeTodoStatus(status TodoStatus) TodoStatus {
+	if status == "cancelled" {
+		return TodoCanceled
+	}
+	return status
+}
 
 // ParseTodos decodes the plan argument a tool carries, whatever JSON shape it
 // arrived in. One decoder for both writers keeps the legacy todowrite path and
@@ -146,10 +183,10 @@ func (g *Goal) MigratePlan() {
 	}
 	var lines []string
 	for _, t := range g.Todos {
-		if t.Status == TodoCompleted || t.Status == TodoCancelled {
+		if t.Status == TodoCompleted || t.Status == TodoCanceled {
 			continue
 		}
-		lines = append(lines, "- ["+t.Status+"] "+strings.TrimSpace(t.Content))
+		lines = append(lines, "- ["+string(t.Status)+"] "+strings.TrimSpace(t.Content))
 	}
 	for _, inv := range g.Invariants {
 		lines = append(lines, "- Invariant: "+strings.TrimSpace(inv))
@@ -233,6 +270,10 @@ func (s *Store) Load(sessionID string) (Goal, bool, error) {
 func (s *Store) load(sessionID string) (Goal, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadLocked(sessionID)
+}
+
+func (s *Store) loadLocked(sessionID string) (Goal, bool, error) {
 	raw, ok, err := sessiondb.DocLoad(s.docName(sessionID), s.path(sessionID))
 	if err != nil {
 		return Goal{}, false, err
@@ -243,6 +284,9 @@ func (s *Store) load(sessionID string) (Goal, bool, error) {
 	var value Goal
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return Goal{}, false, fmt.Errorf("decode goal: %w", err)
+	}
+	for i := range value.Todos {
+		value.Todos[i].Status = NormalizeTodoStatus(value.Todos[i].Status)
 	}
 	value.MigratePlan()
 	return value, true, nil
@@ -277,6 +321,9 @@ func (s *Store) PutRaw(sessionID string, raw []byte) error {
 	var value Goal
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return fmt.Errorf("decode goal: %w", err)
+	}
+	if err := ValidateStatus(value.Status); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,10 +396,16 @@ func (s *Store) Save(sessionID string, value Goal) (Goal, error) {
 }
 
 func (s *Store) save(sessionID string, value Goal) (Goal, error) {
+	if err := ValidateStatus(value.Status); err != nil {
+		return Goal{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if value.Status == "" {
+	if value.Status == "" && strings.TrimSpace(value.Objective) != "" {
 		value.Status = StatusActive
+	}
+	for i := range value.Todos {
+		value.Todos[i].Status = NormalizeTodoStatus(value.Todos[i].Status)
 	}
 	if value.CreatedAt.IsZero() {
 		value.CreatedAt = time.Now()
@@ -392,7 +445,11 @@ func (s *Store) clearKey(key string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if docErr != nil {
+	// A disabled document store is the file-backed posture putRawLocked
+	// already falls back to, not a clear failure: the file removal above
+	// is the whole delete in that mode. The fuzz target found Clear
+	// reporting failure after succeeding in exactly that posture.
+	if docErr != nil && !errors.Is(docErr, sessiondb.ErrDocsDisabled) {
 		return docErr
 	}
 	// The pre-faze import source, parked beside the goal file.
@@ -402,7 +459,7 @@ func (s *Store) clearKey(key string) error {
 
 // statusRank orders a plan the way a run should work it: what is in flight
 // leads, then what is queued, then what is finished.
-func statusRank(status string) int {
+func statusRank(status TodoStatus) int {
 	switch status {
 	case TodoInProgress:
 		return 0
@@ -410,8 +467,10 @@ func statusRank(status string) int {
 		return 1
 	case TodoCompleted:
 		return 2
-	default:
+	case TodoCanceled:
 		return 3
+	default:
+		return 4
 	}
 }
 
@@ -488,7 +547,7 @@ func Render(todos []Todo) string {
 			mark = ">>"
 		case TodoCompleted:
 			mark = "OK"
-		case TodoCancelled:
+		case TodoCanceled:
 			mark = "--"
 		}
 		line := fmt.Sprintf("%s [%s] %s (%s)", mark, t.Status, t.Content, t.Priority)
@@ -631,10 +690,10 @@ func (g Goal) RenderPin() string {
 		lines = append(lines, "Reason: "+reason)
 	}
 	for _, item := range g.Todos {
-		if item.Status == TodoCompleted || item.Status == TodoCancelled {
+		if item.Status == TodoCompleted || item.Status == TodoCanceled {
 			continue
 		}
-		line := "- Todo [" + item.Status + "]: " + strings.TrimSpace(item.Content)
+		line := "- Todo [" + string(item.Status) + "]: " + strings.TrimSpace(item.Content)
 		if priority := strings.TrimSpace(item.Priority); priority != "" {
 			line += " (priority: " + priority + ")"
 		}

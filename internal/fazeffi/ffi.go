@@ -8,6 +8,7 @@
 package fazeffi
 
 import (
+	"ceraa/internal/envs"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -102,7 +103,7 @@ func Load() error {
 	if loaded {
 		return loadErr
 	}
-	path := os.Getenv("CERAA_FAZE_SO")
+	path := envs.Raw("CERAA_FAZE_SO")
 	if path == "" {
 		if exe, err := os.Executable(); err == nil {
 			cand := filepath.Join(filepath.Dir(exe), "libfaze_cdylib.so")

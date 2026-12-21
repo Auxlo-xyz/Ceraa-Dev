@@ -1,0 +1,276 @@
+Ceraa invariants
+================
+
+Status: current as of the P0 abstraction-audit fixes (0eb55c98). This is
+the one current spec for the rules below. Prompt text, docs, and code
+comments are checked against it; when they disagree, this file and the
+code win and the drift is a bug. Items marked KNOWN GAP are audit
+findings still open (P1/P2 work in flight), recorded here so nobody
+mistakes current behaviour for the intended rule.
+
+IMPLEMENTATION.md and REQUIREMENT.md at the repo root are historical.
+IMPLEMENTATION.md describes 6 tools and an OpenAI-only provider and is
+not a spec for anything current; retiring it is pending a decision on
+deleting a Markdown file. docs/miniapp.md is also stale where it says
+there is no web chat composer: POST /prompt exists in
+internal/miniapp/server.go.
+
+1. Privacy scope
+----------------
+- A run's scope names whose memory it may see: "owner",
+  "telegram-group:<chat id>", "shared", or "none" (fail closed, sees
+  shared records only). Source: internal/config/privacy.go.
+- Scope is a typed, required value (config.RunScope). The zero value
+  means unresolved, never owner. A surface that cannot resolve who it
+  serves passes "none"; it must not default to owner. Resolution falls
+  to the session stamp before failing closed.
+- Visibility: shared is visible everywhere; owner records only in
+  owner runs; a group record only in that group, including when the
+  owner speaks there, because the answer lands in front of members.
+  An unstamped (legacy) record reads as owner-private.
+- Writes: a run writes its own scope; an owner run may also write
+  shared. Nobody writes another group's scope, and a group run cannot
+  promote a record to shared or owner. A model-supplied privacy value
+  can never widen where a record lands (WritePrivacy).
+- The bond is owner scope only. It must never enter a group session's
+  prompt or compaction summary, on any surface, including Mini App
+  compaction, which passes the session scope explicitly.
+- Restricted group members get a reduced registry, not just a gate:
+  list_secrets, run_command_with_secret, schedule, send_media,
+  tg_react, one, mcp_use, write, edit, goal, forget, and question are
+  removed outright, as are all direct name.tool config-mcp tools.
+  What stays is read-leaning plus bash with every command
+  owner-approved; delegation children inherit the restricted registry.
+  Allow-always is never recorded for a restricted member's forced
+  calls, so one owner approval cannot ungate member calls permanently.
+- Coordinator bookkeeping keys (session store dir, recent scope,
+  memory scope, and the rest of harness/tool/coordinator_keys.go) are
+  injected and filtered from one shared constant list. They never
+  reach an mcp child on either face (direct name.tool or mcp_use
+  call). operator_hosts is the one exception, and only for an entry
+  that opted in via mcps.yaml.
+
+2. Permission defaults
+----------------------
+- One gate decides approval: tool.NeedsPermission in
+  harness/tool/permission.go. Surfaces do not keep their own lists.
+  The gate only bites where a surface injected an approver; the CLI
+  injects none, so CLI runs are ungated by design today.
+- Rule: mutating calls ask, reads do not.
+  - write, edit (and its aliases), and send_media always ask.
+  - read asks only for credential-shaped paths; the operation layer
+    refuses credential material outright regardless.
+  - bash and run_command_with_secret ask for destructive-looking or
+    network-reaching commands (substring scan, crude and deliberate).
+  - one asks for every op=run, GET included; accounts and search do
+    not. The tool's own confirm flag is model-set and is not a user
+    gate: confirm=true is required by Translate only for PUT, PATCH,
+    and DELETE. GET and POST run without confirm, but permission
+    still asks on every run.
+  - mcp_use asks for install and remove, and for call when the called
+    tool looks mutating, destructive, executing, or network-active.
+    Direct name.tool calls get the same classification. A server's
+    own readOnlyHint is never consulted.
+  - schedule asks for create and cancel; list is a read.
+  - An unrecognised action or op inside one, mcp_use, or schedule
+    asks (fail closed).
+- KNOWN GAP (P1): the top-level default for an unlisted tool is still
+  allow, so a new mutating tool is ungated until the table learns it.
+  The intended rule is ask. PlanModeAllowed already fails closed:
+  read-shaped calls only, everything else refused before Translate.
+- Remembered allow-always decisions bind to PermissionKey, finer than
+  the tool name (each mcp_use target and each One action+connection
+  pair is its own grant). Legacy bare-name grants for one and mcp_use
+  stop matching and prompt again: fail closed, never a silent widening.
+- Decision vocabulary at surfaces is allow / allowAlways / deny.
+  KNOWN GAP (P1): it is untyped and re-declared per surface.
+
+3. Tool classification
+----------------------
+- The registry (harness/tool/registry.go, DefaultRegistry) is the
+  catalogue truth. Registered names include bash, read, write, edit,
+  run_command_with_secret, list_secrets, webfetch, websearch, one,
+  subagent, research, question, goal, recall, forget, and the mcp
+  faces. schedule, send_media, tg_react, and run_batch are registered
+  per surface or by the coordinator, so a board built from
+  DefaultRegistry alone does not match daemon state.
+- edit_line and batch_edit_file are aliases accepted in argument
+  shapes, not registry names. get_goal, todowrite, and inspect are
+  not tools. Prompt text must not name retired tools as if live.
+- Anomis is not provisioned and nothing auto-registers it. Its tools
+  reach Ceraa only as an opt-in mcps.yaml entry (anomis serve)
+  through the config-mcp loader, deferred behind mcp_use or as
+  name.tool. Its scope gate, rate budget, and receipts stay inside
+  the child.
+- An mcp child is not filesystem-confined. It gets a scrubbed
+  environment (no ceraa secrets or tokens; explicit entry env is the
+  only addition and CERAA_ stamps are stripped even there), HOME and
+  TMPDIR inside $CERAA_HOME/mcps/<name>/, and resource caps on Linux.
+  Config-lane cwd is the workspace root when CERAA_WORKSPACE_ROOT is
+  set, else the mcp's own directory.
+- Summary field: every tool call carries summary first except
+  tg_react, question, and goal, which never carry it. A tool whose
+  own schema declares summary keeps its real argument. Enforcement
+  (repair retries, then a server-derived label) runs only on
+  user-facing Telegram runs (ToolSummaries); other surfaces do not
+  require it.
+- KNOWN GAP (P1): classification (mutating, read-only, member-safe,
+  plan-safe, summary-required, file-mutating) is still separate string
+  lists per concern, and the copies have disagreed before. The
+  intended shape is one classification declared on the registry that
+  permission, plan mode, member restriction, summary exemption, and
+  the Mini App board all derive from, with a test failing when a
+  registered tool lacks classification.
+
+4. State vocabularies
+---------------------
+One lifecycle, one spelling, guarded in the store that owns it. The
+current vocabularies, as they stand:
+- Goal: active, paused, completed, blocked (harness/goal). One record
+  per session under goal.SessionKey ("session:<id>"); the store
+  normalizes raw ids onto that key and the legacy "global" record is
+  read-only fallback, retired on first session-scoped save. Terminal
+  status (completed/paused/blocked) wins over objective and plan;
+  empty reads as no goal. Plan items: pending, in_progress,
+  completed, cancelled (double-l, the one spelling outlier).
+- Operation: pending, running, completed, failed, canceled
+  (harness/operation). Session store operation status adds unknown,
+  cancel_requested, and canceled_unknown; the last two are never
+  written today. Run status: running, completed, failed, canceled,
+  interrupted.
+- Scheduler job: idle, running, success, error.
+- Memory claim: active, superseded, forgotten; undetermined is a
+  rendering of unresolved equal-trust versions, not a stored status.
+- Follow-through item: watching, preparing, ready, blocked,
+  decision_pending, resumed, done, held, expired. Decision: pending,
+  answered, expired, superseded (harness/followthrough).
+- Auth: device flows share one machine (internal/oauthdevice);
+  paste-back flows share internal/pastebackauth and Exchange is
+  phase-guarded, so a cancelled or failed attempt cannot commit.
+- Subagent task state is still bare strings across producer, store,
+  inbox, and renderer, with interrupted invented in Telegram.
+  Orphan marking happens only on proof of restart, never at run
+  start: background children outlive the parent run by design.
+- KNOWN GAPS (P1): no shared IsTerminal helper, so terminal sets are
+  re-enumerated; goal and scheduler transition guards live partly in
+  callers; todo cancelled vs canceled elsewhere. New state machines
+  get typed states and store-side guards from day one.
+
+5. Memrie boundary contract
+---------------------------
+- Mode is CERAA_MEMORY_ENGINE: off (old stores only, rollback),
+  shadow (default; dual-run, inject old blocks, log diffs), memrie
+  (inject engine blocks, old stores as fallback). The flip either
+  way is the one env var.
+- The sidecar is trusted code but not a trusted oracle: version skew
+  or an engine bug must not become cross-scope disclosure. Every hit
+  is re-checked on the Ceraa side by scope and status before
+  injection or rendering (internal/memrie/boundary.go).
+  - Injection admits active and undetermined only. Forgotten,
+    superseded, empty, and unrecognised statuses never inject.
+  - Explicit recall drops out-of-scope and forgotten hits;
+    superseded hits stay, marked retired. History answers may keep
+    labelled forgotten claims, still scope-filtered.
+  - An unstamped scope reads as owner-private, so a group run drops
+    it and an owner run keeps it.
+- A blocker classification gates the engine block out entirely in
+  favour of the old store, in cutover mode too. Classification is
+  not instrumentation only.
+- Hello capabilities are checked against RequiredCapabilities; a
+  missing capability fails the connection loudly.
+- Dual-write goes through a durable outbox beside the engine
+  database with bounded retry; an op leaves the outbox only after
+  delivery. A dropped forget mirror must not resurrect a claim.
+  Migration retries skipped items (no done marker on partial import)
+  and preserves note privacy instead of stamping everything owner.
+- The sidecar spawns with a scrubbed environment, like mcp and shell
+  children: no bot token, no provider keys.
+- The bond channel is owner scope only, in every mode.
+
+6. Env precedence
+-----------------
+- One prefix: CERAA_ is the only supported name for Ceraa settings
+  (internal/envs). Reads are uncached; changing a variable takes
+  effect without restart. A few settings also accept a third-party
+  name (for example GEMINI_API_KEY) via envs.GetWith, CERAA_ first.
+- Config file first, env overlay second: applyEnv overlays CERAA_*
+  onto the loaded config on both the process Load path and the Store
+  Update path, with exactly the same rules. CERAA_PROVIDER pins the
+  active provider; a switch that cannot persist under the pin errors
+  visibly instead of pretending.
+- KNOWN GAP (P1): CERAA_API_URL / CERAA_MODEL / CERAA_API_KEY overlay
+  the legacy block, which folds into a profile that only activates
+  when the active selection is empty or default. With a named profile
+  active, the env provider is silently unselected. Intended rule: env
+  wins visibly or warns, decided in one place.
+- KNOWN GAP (P1): many call sites still read os.Getenv directly
+  instead of internal/envs, and bot-token resolution is reimplemented
+  per surface (env first, config secret second is the intended
+  order). New code reads through internal/envs.
+- Child processes get allowlisted environments (envs.Sanitized for
+  shell, sandboxEnv for mcp, scrubbed spawn for Memrie). Explicit
+  per-command secret injection is appended after sanitizing and is
+  unaffected. Secrets are referred to by name, never by value, in
+  chat, logs, and commits.
+- Config writes go through the flock-serialised Store.Update.
+  KNOWN GAP (P1): a few callers still load-then-save unlocked.
+
+7. Follow-through and proactivity
+---------------------------------
+- The registry lives in harness/followthrough; internal/proactivity
+  is the wiring seam that resolves its path and the off switch.
+  CERAA_PROACTIVITY=off disables the whole loop: no registration, no
+  digest lines, no session injection. CERAA_FOLLOWTHROUGH_FILE
+  overrides the registry path (default <data dir>/followthrough.json).
+- Scope rules apply unchanged: digest lines are owner scope only,
+  group commitments never enter the owner rhythm, and none/shared
+  scopes register and see nothing.
+- Proactive work only prepares. It never publishes, spends, deletes,
+  or messages others without the owner's explicit go-ahead. Rhythm
+  drafts are owner-opt-in and draft-only; sourced metrics live behind
+  ceraa metrics and the Mini App card, and numbers in a report cite
+  their source beside the number.
+- Notifications dedupe by evidence fingerprint: an item already
+  notified about its current evidence is not re-notified. Delivery
+  dedupe lives in one place, not per surface.
+- A blocked goal is marked blocked with the reason; follow-through
+  watches and prepares the next step. The prompt does not narrate
+  goal status or repeat a blocker.
+- Background subagents are registered as watched commitments:
+  completion closes the item, failure or restart loss surfaces
+  through the watcher instead of vanishing.
+
+8. Prompt and docs discipline
+-----------------------------
+- prompt/system.txt is the model-facing spec and stays under 9000
+  bytes; prompt/system.txt.gz is regenerated in the same change and
+  a test pins embedded bytes to source text.
+- Checkable prompt claims are pinned by test
+  (harness/tool/prompt_claims_test.go): no retired tool names, the
+  one confirm exemption, mcp confinement truth, summary exemptions,
+  and Anomis opt-in truth. A prompt line that contradicts code is a
+  defect in whichever is wrong; fix both in one pass.
+- No Markdown files are added in commits; durable docs are .txt.
+
+9. God-file split plan (item 18, remainder deferred)
+----------------------------------------------------
+Done in this pass: the photo-album collection block moved verbatim
+from internal/telegram/bot.go to internal/telegram/album.go, same
+package, zero behaviour change.
+Deferred, in order, each a verbatim same-package move with targeted
+tests green before and after:
+  a. bot.go mini-app button and tunnel-watch block (watchMiniAppButton
+     through publishMiniAppAddress) into minibutton.go. Wait for the
+     P1 tunnel single-owner change so the move does not freeze the
+     split desired-state shape into a new file.
+  b. bot.go send/payload helpers into send.go, once P1/P2 surface
+     work settles; several source-text tests slice these handlers.
+  c. harness/coordinator/runner.go summary injection block into
+     summary.go, after P1 moves summary exemption into registry
+     classification; splitting first would copy the list.
+  d. runner.go run-batch definition and execution into runbatch.go.
+  e. Telegram wiring beside shared builders (runner config, provider
+     profile conversion) only after P1 single-sources those builders;
+     moving wiring before that copies the duplication.
+Rule for every step: mechanical move only, no renames, no logic
+edits riding along, build and targeted tests green on both sides.

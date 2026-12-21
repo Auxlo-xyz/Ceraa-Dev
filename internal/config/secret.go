@@ -7,6 +7,8 @@ package config
 
 import (
 	"strings"
+
+	"ceraa/internal/envs"
 )
 
 // SecretPrefix marks a secret reference in a config field.
@@ -73,4 +75,19 @@ func (c *Config) CredentialValues() []string {
 		add(sub.APIKey)
 	}
 	return out
+}
+
+// ResolveTelegramBotToken is the one bot-token resolution: environment
+// first, then the config value with any secret reference resolved. Five
+// surfaces used to reimplement this with different reference handling,
+// so a stale config value could shadow a working environment one on
+// one surface and not another.
+func ResolveTelegramBotToken(cfg *Config) string {
+	if token := strings.TrimSpace(envs.Raw("TELEGRAM_BOT_TOKEN")); token != "" {
+		return token
+	}
+	if cfg == nil {
+		return ""
+	}
+	return Secret(cfg.Telegram.BotToken)
 }

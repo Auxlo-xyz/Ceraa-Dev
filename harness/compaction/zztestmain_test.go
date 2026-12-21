@@ -1,13 +1,13 @@
 package compaction
 
 import (
-	"os"
 	"testing"
 
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/testsupport"
 )
 
 func TestMain(m *testing.M) {
 	sessiondb.DisableDocs()
-	os.Exit(m.Run())
+	testsupport.Main(m)
 }

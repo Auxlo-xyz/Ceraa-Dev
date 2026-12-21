@@ -10,6 +10,7 @@
 package paths
 
 import (
+	"ceraa/internal/envs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,7 @@ const DirName = "ceraa"
 // CERAA_HOME, when set, is the data directory itself (the final directory),
 // not a home root to join .config/ceraa onto.
 func DataDir() string {
-	if override := os.Getenv("CERAA_HOME"); override != "" {
+	if override := envs.Raw("CERAA_HOME"); override != "" {
 		return override
 	}
 	home, err := os.UserHomeDir()
@@ -41,7 +42,7 @@ func DataDir() string {
 // shares (config default, session database, dev tools), so the store has
 // exactly one home.
 func SessionDir() string {
-	if dir := strings.TrimSpace(os.Getenv("CERAA_SESSION_FILE")); dir != "" {
+	if dir := strings.TrimSpace(envs.Raw("CERAA_SESSION_FILE")); dir != "" {
 		return dir
 	}
 	return filepath.Join(DataDir(), "sessions")
@@ -86,7 +87,7 @@ func DefaultWorkspaceRoot() string {
 // tests use to stay hermetic. The exe-anchored fallback below is for shell
 // and dev use only, and must never become the live bot's location again.
 func FilesDir() string {
-	if override := os.Getenv("CERAA_FILES_DIR"); override != "" {
+	if override := envs.Raw("CERAA_FILES_DIR"); override != "" {
 		return override
 	}
 	if exe, err := os.Executable(); err == nil {
@@ -126,7 +127,7 @@ func ConfigFile() string { return filepath.Join(DataDir(), "config.json") }
 // same reason: it is routinely set to unrelated directories, so honouring it for
 // writes would silently relocate a live install's data.
 func LegacyConfigCandidates() []string {
-	if os.Getenv("CERAA_HOME") != "" {
+	if envs.Raw("CERAA_HOME") != "" {
 		return nil
 	}
 	home, err := os.UserHomeDir()
@@ -134,7 +135,7 @@ func LegacyConfigCandidates() []string {
 		home = "."
 	}
 	candidates := make([]string, 0, 3)
-	if base := os.Getenv("XDG_CONFIG_HOME"); base != "" {
+	if base := envs.Raw("XDG_CONFIG_HOME"); base != "" {
 		candidates = append(candidates, filepath.Join(base, DirName, "config.json"))
 	}
 	return append(candidates, filepath.Join(home, ".config", DirName, "config.json"), "./"+DirName+".json")

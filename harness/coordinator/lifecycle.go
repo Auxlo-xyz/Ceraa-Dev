@@ -2,30 +2,32 @@ package coordinator
 
 import "ceraa/harness/sessionstore"
 
-// RunOutcome describes what a completed coordinator run established.
-type RunOutcome string
+// RunOutcome and RunAction are the sessionstore attempt vocabulary, not
+// copies of it. The coordinator used to re-declare both enums with
+// identical values and a ClassifyRun mapping that disagreed with the
+// live finish path (canceled and interrupted mapped differently) and
+// had no production caller: a dead divergent copy waiting for a future
+// caller to trust it.
+type RunOutcome = sessionstore.AttemptOutcome
 
 const (
-	RunOutcomePending      RunOutcome = "pending"
-	RunOutcomeSucceeded    RunOutcome = "succeeded"
-	RunOutcomeFailed       RunOutcome = "failed"
-	RunOutcomeInconclusive RunOutcome = "inconclusive"
-	RunOutcomeBlocked      RunOutcome = "blocked"
+	RunOutcomePending      = sessionstore.OutcomePending
+	RunOutcomeSucceeded    = sessionstore.OutcomeSucceeded
+	RunOutcomeFailed       = sessionstore.OutcomeFailed
+	RunOutcomeInconclusive = sessionstore.OutcomeInconclusive
+	RunOutcomeBlocked      = sessionstore.OutcomeBlocked
 )
 
-// RunAction identifies the next action implied by a terminal run outcome.
-type RunAction string
+type RunAction = sessionstore.ActionRequired
 
 const (
-	RunActionNone   RunAction = "none"
-	RunActionRetry  RunAction = "retry"
-	RunActionUser   RunAction = "user"
-	RunActionReview RunAction = "review"
+	RunActionNone   = sessionstore.ActionNone
+	RunActionRetry  = sessionstore.ActionRetry
+	RunActionUser   = sessionstore.ActionUser
+	RunActionReview = sessionstore.ActionReview
 )
 
 // RunLifecycle is the typed terminal projection of a coordinator run.
-// It is intentionally separate from durable session events: callers can decide
-// how to present or persist it without changing the event sequence.
 type RunLifecycle struct {
 	Status         sessionstore.RunStatus
 	Outcome        RunOutcome
@@ -33,27 +35,25 @@ type RunLifecycle struct {
 	Err            error
 }
 
-// ClassifyRun maps the coordinator's status vocabulary to an explicit outcome
-// and next action. The mapping keeps cancellation and interruption distinct from
-// provider or tool failure, so callers do not have to infer intent from errors.
+// ClassifyRun maps a run status to its attempt outcome and next action.
+// This is the live mapping finish stamps onto attempts: cancellation is
+// inconclusive with no action (the user stopped it; nothing to retry
+// or review), interruption is inconclusive and retryable.
 func ClassifyRun(status sessionstore.RunStatus, runErr error) RunLifecycle {
-	lifecycle := RunLifecycle{Status: status, Err: runErr}
+	lifecycle := RunLifecycle{Status: status, Err: runErr, ActionRequired: RunActionNone}
 	switch status {
 	case sessionstore.RunCompleted:
 		lifecycle.Outcome = RunOutcomeSucceeded
-		lifecycle.ActionRequired = RunActionNone
-	case sessionstore.RunCanceled:
-		lifecycle.Outcome = RunOutcomeBlocked
-		lifecycle.ActionRequired = RunActionUser
-	case sessionstore.RunInterrupted:
-		lifecycle.Outcome = RunOutcomeInconclusive
-		lifecycle.ActionRequired = RunActionReview
 	case sessionstore.RunFailed:
 		lifecycle.Outcome = RunOutcomeFailed
 		lifecycle.ActionRequired = RunActionRetry
+	case sessionstore.RunInterrupted:
+		lifecycle.Outcome = RunOutcomeInconclusive
+		lifecycle.ActionRequired = RunActionRetry
+	case sessionstore.RunCanceled:
+		lifecycle.Outcome = RunOutcomeInconclusive
 	default:
 		lifecycle.Outcome = RunOutcomePending
-		lifecycle.ActionRequired = RunActionNone
 	}
 	return lifecycle
 }

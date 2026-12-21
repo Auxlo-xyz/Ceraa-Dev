@@ -10,12 +10,12 @@ package sessiondb
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"time"
 
 	"ceraa/internal/agentcap"
@@ -47,7 +47,7 @@ func docViaSocket(op, name, legacyPath string, payload []byte) ([]byte, bool, er
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
-	hdr, err := json.Marshal(sockDocReq{Op: op, Name: name, Path: legacyPath, Cap: os.Getenv(agentcap.EnvName), DLen: len(payload)})
+	hdr, err := json.Marshal(sockDocReq{Op: op, Name: name, Path: legacyPath, Cap: envs.Raw(agentcap.EnvName), DLen: len(payload)})
 	if err != nil {
 		return nil, false, err
 	}

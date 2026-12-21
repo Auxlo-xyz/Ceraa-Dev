@@ -92,7 +92,7 @@ const (
 
 // deviceOutcome maps an auth package's status string to the shared outcome.
 // oauthdevice, hermesauth and codexauth use the same three values.
-func deviceOutcome(status string) flowOutcome {
+func deviceOutcome(status oauthdevice.Status) flowOutcome {
 	switch status {
 	case oauthdevice.StatusSucceeded:
 		return flowSucceeded

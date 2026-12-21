@@ -31,6 +31,37 @@ func GetWith(names ...string) string {
 	return ""
 }
 
+// Raw returns a variable by its full name, for settings that live
+// outside the CERAA_ prefix (TELEGRAM_BOT_TOKEN, HOME, a third-party
+// API key). Every environment read in the tree goes through this
+// package, Raw included, so precedence folklore has one address and a
+// grep for os.Getenv outside here is a finding, not a style choice.
+func Raw(name string) string {
+	return os.Getenv(name)
+}
+
+// Lookup is Raw with presence, for callers where set-but-empty differs
+// from unset.
+func Lookup(name string) (string, bool) {
+	return os.LookupEnv(name)
+}
+
+// SetRaw writes a variable by its full name.
+func SetRaw(name, value string) error {
+	return os.Setenv(name, value)
+}
+
+// Expand expands $VAR references in s from the environment.
+func Expand(s string) string {
+	return os.ExpandEnv(s)
+}
+
+// Environ returns the whole environment, for child-process construction
+// that filters it before use.
+func Environ() []string {
+	return os.Environ()
+}
+
 // Set writes a Ceraa setting.
 func Set(name, value string) error {
 	return os.Setenv(Prefix+name, value)

@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"ceraa/internal/envs"
 	"context"
 	"errors"
 	"fmt"
@@ -540,56 +541,54 @@ func webSetRunParams(update map[string]any) error {
 	if len(numeric) == 0 && len(stringsSet) == 0 {
 		return nil
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	cfg.MigrateLegacyProvider()
-	activeID := strings.TrimSpace(cfg.ActiveProvider)
-	profile, hasProfile := cfg.ProviderProfiles[activeID]
-	needsProfile := false
-	for _, key := range []string{"context_limit", "max_output_tokens"} {
-		if _, ok := numeric[key]; ok {
+	// Through Store.Update, genuinely under the store lock against the
+	// stored document. This used to load, mutate and Save unlocked under
+	// a comment claiming the lock discipline, racing menu writes in the
+	// same process and persisting env overrides Load had applied.
+	return config.NewStore().Update(func(cfg *config.Config) error {
+		cfg.MigrateLegacyProvider()
+		activeID := strings.TrimSpace(cfg.ActiveProvider)
+		profile, hasProfile := cfg.ProviderProfiles[activeID]
+		needsProfile := false
+		for _, key := range []string{"context_limit", "max_output_tokens"} {
+			if _, ok := numeric[key]; ok {
+				needsProfile = true
+			}
+		}
+		if len(stringsSet) > 0 {
 			needsProfile = true
 		}
-	}
-	if len(stringsSet) > 0 {
-		needsProfile = true
-	}
-	if needsProfile && !hasProfile {
-		return fmt.Errorf("no active provider profile to update")
-	}
-	for key, raw := range numeric {
-		switch key {
-		case "context_limit":
-			profile.ContextLimit = raw.(int)
-		case "max_output_tokens":
-			profile.MaxOutputTokens = raw.(int)
-		case "max_tool_result_chars":
-			cfg.MaxToolResultChars = raw.(int)
-		case "max_concurrent_tools":
-			if raw.(int) == 0 {
-				return fmt.Errorf("max concurrent tools must be at least 1")
+		if needsProfile && !hasProfile {
+			return fmt.Errorf("no active provider profile to update")
+		}
+		for key, raw := range numeric {
+			switch key {
+			case "context_limit":
+				profile.ContextLimit = raw.(int)
+			case "max_output_tokens":
+				profile.MaxOutputTokens = raw.(int)
+			case "max_tool_result_chars":
+				cfg.MaxToolResultChars = raw.(int)
+			case "max_concurrent_tools":
+				if raw.(int) == 0 {
+					return fmt.Errorf("max concurrent tools must be at least 1")
+				}
+				cfg.MaxConcurrentTools = raw.(int)
 			}
-			cfg.MaxConcurrentTools = raw.(int)
 		}
-	}
-	for key, raw := range stringsSet {
-		switch key {
-		case "prompt_cache_mode":
-			profile.PromptCacheMode = raw
-		case "prompt_cache_ttl":
-			profile.PromptCacheTTL = raw
+		for key, raw := range stringsSet {
+			switch key {
+			case "prompt_cache_mode":
+				profile.PromptCacheMode = raw
+			case "prompt_cache_ttl":
+				profile.PromptCacheTTL = raw
+			}
 		}
-	}
-	if hasProfile {
-		cfg.ProviderProfiles[activeID] = profile
-	}
-	// Load, mutate, save under the store's own lock discipline. The menu
-	// setters persist the same way through the provider state; the numeric
-	// tunables have no menu setter, so this is their only write path and it
-	// must not invent a second one.
-	return config.Save(cfg)
+		if hasProfile {
+			cfg.ProviderProfiles[activeID] = profile
+		}
+		return nil
+	})
 }
 
 func webSkills() ([]miniapp.SkillEntry, error) {
@@ -604,13 +603,38 @@ func webSkills() ([]miniapp.SkillEntry, error) {
 	return entries, nil
 }
 
-func webTools() ([]string, []miniapp.ToolEntry, error) {
+// boardTools is the Mini App tool board inventory: the tools the model
+// is actually offered (hidden deferred mcp tools excluded), plus the
+// telegram-registered tools the default registry does not carry.
+// Building the board from DefaultRegistry().All() listed hidden tools
+// the model never sees and refused toggles for schedule, send_media and
+// tg_react as unknown, so the board disagreed with daemon state.
+func boardTools() []miniapp.ToolEntry {
 	registry := tool.DefaultRegistry()
-	known := make(map[string]bool)
 	inventory := []miniapp.ToolEntry{}
-	for _, t := range registry.All() {
-		known[t.Name()] = true
+	seen := map[string]bool{}
+	add := func(t tool.Tool) {
+		if seen[t.Name()] {
+			return
+		}
+		seen[t.Name()] = true
 		inventory = append(inventory, miniapp.ToolEntry{Name: t.Name(), Description: t.Description()})
+	}
+	for _, t := range registry.Offered() {
+		add(t)
+	}
+	add(&tool.ScheduleTool{})
+	add(&tool.SendMediaTool{})
+	add(&tool.TgReactTool{})
+	sort.Slice(inventory, func(i, j int) bool { return inventory[i].Name < inventory[j].Name })
+	return inventory
+}
+
+func webTools() ([]string, []miniapp.ToolEntry, error) {
+	inventory := boardTools()
+	known := make(map[string]bool, len(inventory))
+	for _, entry := range inventory {
+		known[entry.Name] = true
 	}
 	defaultState.mu.RLock()
 	allowed := make([]string, 0, len(defaultState.AlwaysAllow))
@@ -627,7 +651,10 @@ func webTools() ([]string, []miniapp.ToolEntry, error) {
 		// because webSetToolAllowed refuses unknown names, so it would sit on
 		// the page forever. Filtering here is what stops the next tool removal
 		// from leaving the same four rows behind.
-		if known[name] {
+		// Only grants a call can actually match are listed: a bare-name
+		// grant for one or mcp_use never matches their finer
+		// PermissionKeys, and a never-ask tool has nothing to grant.
+		if known[name] && tool.Grantable(name) {
 			allowed = append(allowed, name)
 		}
 	}
@@ -641,9 +668,22 @@ func webSetToolAllowed(name string, allowed bool) error {
 	if name == "" {
 		return fmt.Errorf("tool name is empty")
 	}
-	registry := tool.DefaultRegistry()
-	if _, ok := registry.Get(name); !ok {
+	known := false
+	for _, entry := range boardTools() {
+		if entry.Name == name {
+			known = true
+			break
+		}
+	}
+	if !known {
 		return fmt.Errorf("no tool named %q", name)
+	}
+	if allowed && !tool.Grantable(name) {
+		// Recording this grant would report success and change nothing:
+		// one and mcp_use bind remembered decisions to a finer
+		// PermissionKey than the bare name, and never-ask tools have no
+		// prompt to pre-approve. Clearing a stale grant stays allowed.
+		return fmt.Errorf("tool %q does not take a standing grant; approve it per call", name)
 	}
 	// The running manager is seeded from state once, at startup (bot.go). A
 	// toggle that only persisted would report success and change nothing until
@@ -1539,7 +1579,7 @@ func webTodos(sessionID string) ([]miniapp.TodoEntry, error) {
 		out = append(out, miniapp.TodoEntry{
 			ID:   fmt.Sprintf("td-%d", i+1),
 			Text: item.Content,
-			Done: strings.EqualFold(strings.TrimSpace(item.Status), "completed"),
+			Done: item.Status == goal.TodoCompleted,
 		})
 	}
 	return out, nil
@@ -1893,7 +1933,7 @@ func webStatus(tunnelAddr func() string) func() (map[string]any, error) {
 			"version":          build.Version,
 			"update_check":     updateCheckActive(),
 			"dev_mode":         defaultState.devModeEnabled(),
-			"update_check_pin": os.Getenv("CERAA_DISABLE_UPDATE_CHECK") != "",
+			"update_check_pin": envs.Raw("CERAA_DISABLE_UPDATE_CHECK") != "",
 			"update_available": updateChecked && update.Available,
 			"update_latest":    update.Latest,
 			"tunnel":           tunnelAddr(),
@@ -1917,7 +1957,7 @@ func webSetTodo(sessionID, content, status string) error {
 	}
 	// Same plan as the reads above: a status change from the Mini App lands on
 	// the record the opened session's runs continue from.
-	return store.Update(goal.SessionKey(sessionID), content, status)
+	return store.Update(goal.SessionKey(sessionID), content, goal.NormalizeTodoStatus(goal.TodoStatus(status)))
 }
 
 // webProjects lists the workspace's project directories with the current one,

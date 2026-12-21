@@ -16,6 +16,7 @@
 package geminiauth
 
 import (
+	"ceraa/internal/envs"
 	"ceraa/internal/oauthpkce"
 	"context"
 	"crypto/rand"
@@ -25,7 +26,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,14 +111,14 @@ func RedirectURI() string {
 // are the public client, and an operator with their own OAuth registration
 // overrides both together, never one alone.
 func ClientID() string {
-	if v := strings.TrimSpace(os.Getenv("GEMINI_CLIENT_ID")); v != "" {
+	if v := strings.TrimSpace(envs.Raw("GEMINI_CLIENT_ID")); v != "" {
 		return v
 	}
 	return DefaultClientID
 }
 
 func ClientSecret() string {
-	if v := strings.TrimSpace(os.Getenv("GEMINI_CLIENT_SECRET")); v != "" {
+	if v := strings.TrimSpace(envs.Raw("GEMINI_CLIENT_SECRET")); v != "" {
 		return v
 	}
 	return DefaultClientSecret

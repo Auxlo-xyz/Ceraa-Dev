@@ -10,12 +10,12 @@ import (
 )
 
 func TestPlanModeAllowed(t *testing.T) {
-	for _, name := range []string{"read", "webfetch", "websearch", "recall", "get_goal", "goal", "question"} {
+	for _, name := range []string{"read", "webfetch", "websearch", "recall", "goal", "question"} {
 		if !PlanModeAllowed(name, nil) {
 			t.Errorf("%s refused in plan mode", name)
 		}
 	}
-	for _, name := range []string{"bash", "write", "edit_line", "send_media", "subagent", "research", "forget", "create_goal", "update_goal", "run_command_with_secret", "tg_react", "unknown_tool", "mcp.tool"} {
+	for _, name := range []string{"bash", "write", "edit_line", "send_media", "subagent", "research", "forget", "get_goal", "create_goal", "update_goal", "run_command_with_secret", "tg_react", "unknown_tool", "mcp.tool"} {
 		if PlanModeAllowed(name, nil) {
 			t.Errorf("%s allowed in plan mode", name)
 		}

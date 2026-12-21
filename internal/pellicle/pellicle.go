@@ -13,7 +13,7 @@
 package pellicle
 
 import (
-	"os"
+	"ceraa/internal/envs"
 	"strconv"
 	"strings"
 )
@@ -30,10 +30,10 @@ type Config struct {
 // FromEnv reads the operator's pellicle settings.
 func FromEnv() Config {
 	cfg := Config{
-		Bin:        strings.TrimSpace(os.Getenv("PELLICLE_BIN")),
-		ProxyURL:   strings.TrimSpace(os.Getenv("PELLICLE_PROXY_URL")),
-		CAFile:     strings.TrimSpace(os.Getenv("PELLICLE_CA_FILE")),
-		LeaseToken: strings.TrimSpace(os.Getenv("PELLICLE_LEASE_TOKEN")),
+		Bin:        strings.TrimSpace(envs.Raw("PELLICLE_BIN")),
+		ProxyURL:   strings.TrimSpace(envs.Raw("PELLICLE_PROXY_URL")),
+		CAFile:     strings.TrimSpace(envs.Raw("PELLICLE_CA_FILE")),
+		LeaseToken: strings.TrimSpace(envs.Raw("PELLICLE_LEASE_TOKEN")),
 	}
 	if cfg.Bin == "" {
 		cfg.Bin = "pellicle"
@@ -43,7 +43,7 @@ func FromEnv() Config {
 }
 
 func envBool(key string) bool {
-	v, ok := os.LookupEnv(key)
+	v, ok := envs.Lookup(key)
 	if !ok {
 		return false
 	}
@@ -81,7 +81,7 @@ func (c Config) Env() []string {
 			"HTTP_PROXY="+c.ProxyURL,
 			"ALL_PROXY="+c.ProxyURL,
 		)
-		if _, ok := os.LookupEnv("NO_PROXY"); !ok {
+		if _, ok := envs.Lookup("NO_PROXY"); !ok {
 			env = append(env, "NO_PROXY=localhost,127.0.0.1,::1")
 		}
 	}

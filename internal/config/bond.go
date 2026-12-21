@@ -1,6 +1,7 @@
 package config
 
 import (
+	"ceraa/internal/envs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,7 +32,7 @@ const (
 // BondFile is the standing memory location: CERAA_BOND_FILE overrides,
 // else bond.md beside the notes directory.
 func BondFile() string {
-	if f := strings.TrimSpace(os.Getenv("CERAA_BOND_FILE")); f != "" {
+	if f := strings.TrimSpace(envs.Raw("CERAA_BOND_FILE")); f != "" {
 		return f
 	}
 	return filepath.Join(filepath.Dir(NotesDir()), "bond.md")
@@ -78,9 +79,9 @@ var modelParamsRe = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d+(?:\.\d+)?)\s*b(?:[^
 // guess, because starving a capable model costs more than the cap
 // saves.
 func TierForModel(model string, contextLimit int) ModelTier {
-	switch ModelTier(strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_MODEL_TIER")))) {
+	switch ModelTier(strings.ToLower(strings.TrimSpace(envs.Raw("CERAA_MODEL_TIER")))) {
 	case TierSmall, TierStandard, TierLarge:
-		return ModelTier(strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_MODEL_TIER"))))
+		return ModelTier(strings.ToLower(strings.TrimSpace(envs.Raw("CERAA_MODEL_TIER"))))
 	}
 	if m := modelParamsRe.FindStringSubmatch(model); m != nil {
 		if n, err := strconv.ParseFloat(m[1], 64); err == nil {

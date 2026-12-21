@@ -11,15 +11,26 @@ import "sync"
 // Phase names shared by every paste-back flow. The waiting phase is
 // provider-specific (waiting-code, waiting-browser) and is named at
 // construction; every other phase is common vocabulary.
+type Phase string
+
 const (
-	PhaseInitializing = "initializing"
-	PhaseExchanging   = "exchanging"
-	PhaseCommitting   = "committing"
-	PhaseSucceeded    = "succeeded"
-	PhaseCancelled    = "cancelled"
-	PhaseExpired      = "expired"
-	PhaseFailed       = "failed"
+	PhaseInitializing Phase = "initializing"
+	PhaseExchanging   Phase = "exchanging"
+	PhaseCommitting   Phase = "committing"
+	PhaseSucceeded    Phase = "succeeded"
+	PhaseCancelled    Phase = "cancelled"
+	PhaseExpired      Phase = "expired"
+	PhaseFailed       Phase = "failed"
 )
+
+// IsTerminal reports whether the attempt has reached an end phase.
+func (p Phase) IsTerminal() bool {
+	switch p {
+	case PhaseSucceeded, PhaseCancelled, PhaseExpired, PhaseFailed:
+		return true
+	}
+	return false
+}
 
 // Machine is one login attempt's phase state. All transitions are
 // guarded and atomic: Exchange may begin only from waiting, Cancel
@@ -28,18 +39,18 @@ const (
 // exchange therefore wins or loses whole, never both.
 type Machine struct {
 	mu        sync.Mutex
-	waiting   string
-	phase     string
+	waiting   Phase
+	phase     Phase
 	committed bool
 }
 
 // New starts an attempt in its provider's waiting phase.
-func New(waiting string) *Machine {
+func New(waiting Phase) *Machine {
 	return &Machine{waiting: waiting, phase: waiting}
 }
 
 // Phase reports where the attempt stands.
-func (m *Machine) Phase() string {
+func (m *Machine) Phase() Phase {
 	if m == nil {
 		return ""
 	}

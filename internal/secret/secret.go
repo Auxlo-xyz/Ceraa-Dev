@@ -20,6 +20,7 @@ package secret
 import (
 	"bufio"
 	"bytes"
+	"ceraa/internal/envs"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -165,7 +166,7 @@ func Init(keyFile, secretFile string) error {
 // holds outside the store arm here too, for the same reason.
 func armRedactionLocked() {
 	for _, name := range []string{"TELEGRAM_BOT_TOKEN", "EXA_API_KEY", "OPENAI_API_KEY", "GEMINI_CLIENT_SECRET"} {
-		redact.RegisterLiteral(os.Getenv(name))
+		redact.RegisterLiteral(envs.Raw(name))
 	}
 	if defaultStore == nil {
 		return

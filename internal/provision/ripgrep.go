@@ -3,6 +3,7 @@
 package provision
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"fmt"
 	"io"
@@ -134,7 +135,7 @@ func binDir() string {
 }
 
 func dataDir() string {
-	if override := os.Getenv("CERAA_HOME"); override != "" {
+	if override := envs.Raw("CERAA_HOME"); override != "" {
 		return override
 	}
 	home, err := os.UserHomeDir()
@@ -163,9 +164,9 @@ func isRipgrep(path string) bool {
 // tool runs `bash -c` and inherits it, and doing it once at startup is cheaper
 // and less surprising than threading it through every call site.
 func addToPath(dir string) {
-	current := os.Getenv("PATH")
+	current := envs.Raw("PATH")
 	if current == "" {
-		_ = os.Setenv("PATH", dir)
+		_ = envs.SetRaw("PATH", dir)
 		return
 	}
 	for _, entry := range filepath.SplitList(current) {
@@ -173,7 +174,7 @@ func addToPath(dir string) {
 			return
 		}
 	}
-	_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+current)
+	_ = envs.SetRaw("PATH", dir+string(os.PathListSeparator)+current)
 }
 
 // ripgrepAssets pins every published asset this build may fetch, with the

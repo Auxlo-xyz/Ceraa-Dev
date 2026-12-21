@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/testsupport"
 )
 
 func TestMain(m *testing.M) {
@@ -13,7 +14,7 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	sessiondb.DisableDocs()
-	os.Exit(m.Run())
+	testsupport.Main(m)
 }
 
 // mcpStoreTest points one test at an isolated data dir with the document

@@ -543,6 +543,36 @@ func (c *Collector) checkPoll(now time.Time) Check {
 	return check
 }
 
+// TunnelVerdict is the one tunnel health derivation, shared by the
+// daemon collector, doctor and the Mini App health surface. The three
+// used to derive it separately and disagreed on the same input: daemon
+// health reported a dead desired tunnel as healthy (a recorded origin
+// counted as connected) while doctor warned, so the alert machine
+// never saw the fault. A recorded address alone is not connected; the
+// service state decides, and desired-but-down outranks everything
+// except disabled and deliberate sleep.
+func TunnelVerdict(tunnel TunnelInput) (Status, string) {
+	switch {
+	case !tunnel.Enabled:
+		return StatusHealthy, "tunnel disabled"
+	case tunnel.Desired != nil && !*tunnel.Desired:
+		// On-demand sleep is the design, not a fault.
+		return StatusHealthy, "tunnel sleeping until the owner interacts"
+	case tunnel.Service == "connected":
+		if tunnel.Address != "" {
+			return StatusHealthy, "tunnel connected at " + tunnel.Address
+		}
+		return StatusHealthy, "tunnel connected"
+	case tunnel.Desired != nil && *tunnel.Desired:
+		return StatusDegraded, "tunnel should be up but is " + firstNonEmpty(tunnel.Service, "not connected")
+	case !tunnel.BinaryPresent:
+		return StatusInfo, "opentunnel client is not installed yet"
+	default:
+		// CLI view of a stopped service: idle sleep after boot provisioning.
+		return StatusHealthy, "tunnel auto-provisions on boot, sleeps when idle"
+	}
+}
+
 func (c *Collector) checkTunnel() Check {
 	tunnel := c.Runtime.Tunnel
 	check := Check{ID: "tunnel", Name: "Mini App tunnel"}
@@ -562,36 +592,12 @@ func (c *Collector) checkTunnel() Check {
 		check.Metrics["address"] = tunnel.Address
 	}
 	check.Detail = tunnel.Detail
-	switch {
-	case !tunnel.Enabled:
-		check.Status = StatusHealthy
-		check.Summary = "tunnel disabled"
-		if check.Detail == "" {
-			check.Detail = tunnel.DisabledReason
-		}
-	case tunnel.Desired != nil && !*tunnel.Desired:
-		// On-demand sleep is the design, not a fault.
-		check.Status = StatusHealthy
-		check.Summary = "tunnel sleeping until the owner interacts"
-	case tunnel.Service == "connected" || tunnel.Address != "":
-		check.Status = StatusHealthy
-		check.Summary = "tunnel connected"
-		if tunnel.Address != "" {
-			check.Summary = "tunnel connected at " + tunnel.Address
-		}
-	case tunnel.Desired != nil && *tunnel.Desired:
-		check.Status = StatusDegraded
-		check.Summary = "tunnel should be up but is " + firstNonEmpty(tunnel.Service, "not connected")
-	case !tunnel.BinaryPresent:
-		check.Status = StatusInfo
-		check.Summary = "opentunnel client is not installed yet"
-		if check.Detail == "" {
-			check.Detail = "it is provisioned on first tunnel start"
-		}
-	default:
-		// CLI view of a stopped service: idle sleep after boot provisioning.
-		check.Status = StatusHealthy
-		check.Summary = "tunnel auto-provisions on boot, sleeps when idle"
+	check.Status, check.Summary = TunnelVerdict(*tunnel)
+	if check.Detail == "" && !tunnel.Enabled {
+		check.Detail = tunnel.DisabledReason
+	}
+	if check.Detail == "" && check.Status == StatusInfo {
+		check.Detail = "it is provisioned on first tunnel start"
 	}
 	return check
 }

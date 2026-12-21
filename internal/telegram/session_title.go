@@ -151,12 +151,12 @@ func saveTitleModel(model string) error {
 	if model == "" {
 		return fmt.Errorf("model cannot be empty")
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	cfg.TitleModel = model
-	return config.Save(cfg)
+	// Through the Store: the old load-then-save raced menu writes and
+	// persisted whatever env overrides Load had applied.
+	return config.NewStore().Update(func(cfg *config.Config) error {
+		cfg.TitleModel = model
+		return nil
+	})
 }
 
 func saveTitleKey(value string) error {

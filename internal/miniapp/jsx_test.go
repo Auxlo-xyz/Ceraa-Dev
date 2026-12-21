@@ -1,6 +1,7 @@
 package miniapp
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,10 +10,18 @@ import (
 	"testing"
 )
 
-// The dashboard is JSX in an HTML file, compiled in the browser by Babel. Every
-// Go test in this package reads that file as text, so none of them can tell a
+// The dashboard is JSX in an HTML file, compiled in the browser by Babel. Most
+// Go tests in this package read that file as text, so none of them can tell a
 // syntax error from a valid file: a duplicate const declaration, a stray brace
 // from a bad splice, a component used before its declaration. Those all ship.
+//
+// Test categories in this file, so a reader knows what each pin can prove:
+// pure helpers are executed (runDashboardHelpers), structural nesting is
+// asserted whitespace-collapsed, CSS rules are read through cssRule/cssValue
+// as rendered-style facts, and exact colour or copy pins are design pins,
+// labelled where they appear. A raw substring over markup is the weakest
+// form and is kept only for absence checks (removed copy, dead state), where
+// the text itself is the subject.
 //
 // esbuild parses JSX, and one is vendored on this host. When it is not present
 // the test reports that it skipped rather than failing, because a release
@@ -580,23 +589,123 @@ func TestTokenCountsScaleToMillionsAndBillions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the dashboard: %s", err)
 	}
-	markup := stripComments(string(page))
+	// Behaviour, not source text: the shipped helpers are extracted and
+	// executed, so a correct refactor passes and a broken threshold fails
+	// even if the old text survives somewhere in the file.
+	got := runDashboardHelpers(t, string(page),
+		[]string{"scaleTokens", "formatScaled", "fmtK"},
+		`[0, 999, 1000, 1500, 25637000, 1000000, 1000000000, 2500000000, -1500].map((n) => fmtK(n))`)
+	want := []string{"0", "999", "1k", "1.5k", "25.6M", "1M", "1B", "2.5B", "1.5k"}
+	if len(got) != len(want) {
+		t.Fatalf("fmtK outputs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("fmtK output %d = %q, want %q (all: %v)", i, got[i], want[i], got)
+		}
+	}
+}
 
-	for _, want := range []string{"function scaleTokens(", "function formatScaled("} {
-		if !strings.Contains(markup, want) {
-			t.Fatalf("the token scaling helper %q is gone", want)
+// Byte counts get the same executed treatment: the readout beside a file
+// size is behaviour a source substring cannot verify.
+func TestByteCountsScaleByExecution(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read the dashboard: %s", err)
+	}
+	got := runDashboardHelpers(t, string(page),
+		[]string{"fmtBytes"},
+		`[0, 512, 1024, 1536, 1048576, 2621440].map((n) => fmtBytes(n))`)
+	want := []string{"0 B", "512 B", "1.0 KB", "1.5 KB", "1.0 MB", "2.5 MB"}
+	if len(got) != len(want) {
+		t.Fatalf("fmtBytes outputs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("fmtBytes output %d = %q, want %q (all: %v)", i, got[i], want[i], got)
 		}
 	}
-	// Thresholds, in raw tokens: a billion is B, a million is M, a thousand is k.
-	for _, want := range []string{"v >= 1e9", "v >= 1e6", "v >= 1e3"} {
-		if !strings.Contains(markup, want) {
-			t.Errorf("scaleTokens has no %q branch, so a large count still renders with a k suffix", want)
+}
+
+// runDashboardHelpers extracts named pure function declarations from the
+// dashboard and executes them plus one expression under a JS runtime,
+// returning the expression's JSON array of strings. A missing helper is a
+// failure, never a skip: the subject being gone is the regression. Only a
+// missing runtime skips, loudly, matching the esbuild compile check.
+func runDashboardHelpers(t *testing.T, page string, names []string, expr string) []string {
+	t.Helper()
+	var script strings.Builder
+	for _, name := range names {
+		fn := extractJSFunction(page, name)
+		if fn == "" {
+			t.Fatalf("dashboard helper %s is gone, so its behaviour went unchecked", name)
+		}
+		script.WriteString(fn)
+		script.WriteString("\n")
+	}
+	script.WriteString("console.log(JSON.stringify(" + expr + "));\n")
+	runtime := ""
+	for _, candidate := range []string{"node", "nodejs", "bun"} {
+		if path, err := exec.LookPath(candidate); err == nil {
+			runtime = path
+			break
 		}
 	}
-	// fmtK takes raw tokens and must not divide by a thousand itself any more.
-	if strings.Contains(markup, `(n / 1000).toFixed`) {
-		t.Error("fmtK still formats in thousands by hand, so it can disagree with scaleTokens")
+	if runtime == "" {
+		t.Skip("no JS runtime (node/bun) on PATH; skipping dashboard helper execution")
 	}
+	cmd := exec.Command(runtime, "-e", script.String())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("dashboard helpers failed under %s: %v\n%s", runtime, err, out)
+	}
+	var got []string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &got); err != nil {
+		t.Fatalf("helper output %q is not a JSON string array: %v", out, err)
+	}
+	return got
+}
+
+// extractJSFunction returns the source of one top-level-style function
+// declaration, brace-matched with string literals skipped. It is only used
+// for the dashboard's pure formatting helpers, which carry no regex or
+// template literals.
+func extractJSFunction(page, name string) string {
+	start := strings.Index(page, "function "+name+"(")
+	if start < 0 {
+		return ""
+	}
+	depth := 0
+	var quote byte
+	for i := start; i < len(page); i++ {
+		c := page[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return page[start : i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// collapseWS folds every whitespace run to one space, so a structural JSX
+// assertion survives reindentation. Exact indentation is not behaviour.
+func collapseWS(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func TestStatusCopyIsLean(t *testing.T) {
@@ -644,15 +753,12 @@ func TestStatusCopyIsLean(t *testing.T) {
 		t.Errorf("dark .brand-sans color = %q, want var(--ink)", got)
 	}
 	// The endpoint dials sit inside their own layout card instead of
-	// floating on the aurora.
-	for _, want := range []string{
-		`<div className="card" style={{ marginTop: 12 }}>
-                <div className="hairline-list">
-                  {cachePager.items.map((ep) => {`,
-	} {
-		if !strings.Contains(markup, want) {
-			t.Errorf("a section lost its layout card: %q", want[:60])
-		}
+	// floating on the aurora. Structural, whitespace-collapsed: the nesting
+	// is the behaviour, the indentation is not.
+	if !strings.Contains(collapseWS(markup), collapseWS(`<div className="card" style={{ marginTop: 12 }}>
+		<div className="hairline-list">
+		{cachePager.items.map((ep) => {`)) {
+		t.Error("the endpoint dials lost their layout card")
 	}
 	// The inspector tab labels ride the Sessions heading font, sizing kept.
 	item := cssRule(t, markup, "filter-item")
@@ -671,11 +777,7 @@ func TestStatusCopyIsLean(t *testing.T) {
 	if strings.Contains(markup, "hasEstimate") {
 		t.Error("the dead hasEstimate state survived")
 	}
-	if !strings.Contains(markup, `suffix="% CACHE HIT" />
-                    </div>
-                  </div>
-                </div>
-                </div>`) {
+	if !strings.Contains(collapseWS(markup), `suffix="% CACHE HIT" /> </div> </div> </div> </div>`) {
 		t.Error("the spend band lost its shape")
 	}
 	if !strings.Contains(markup, `<div className="hero-band flush" style={{ justifyContent: "center" }}>`) {

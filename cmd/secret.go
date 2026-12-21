@@ -159,15 +159,15 @@ var secretMigrateCmd = &cobra.Command{
 		type pending struct {
 			name  string
 			value string
-			apply func(ref string)
+			apply func(cfg *config.Config, ref string)
 		}
 		var moved []pending
-		add := func(name, value string, apply func(ref string)) {
+		add := func(name, value string, apply func(cfg *config.Config, ref string)) {
 			if v := strings.TrimSpace(value); v != "" && !config.IsSecretRef(v) {
 				moved = append(moved, pending{name, value, apply})
 			}
 		}
-		add("llm.api_key", cfg.LLM.APIKey, func(ref string) { cfg.LLM.APIKey = ref })
+		add("llm.api_key", cfg.LLM.APIKey, func(cfg *config.Config, ref string) { cfg.LLM.APIKey = ref })
 		ids := make([]string, 0, len(cfg.ProviderProfiles))
 		for id := range cfg.ProviderProfiles {
 			ids = append(ids, id)
@@ -175,13 +175,13 @@ var secretMigrateCmd = &cobra.Command{
 		sort.Strings(ids)
 		for _, id := range ids {
 			id := id
-			add(fmt.Sprintf("profile.%s.api_key", id), cfg.ProviderProfiles[id].APIKey, func(ref string) {
+			add(fmt.Sprintf("profile.%s.api_key", id), cfg.ProviderProfiles[id].APIKey, func(cfg *config.Config, ref string) {
 				profile := cfg.ProviderProfiles[id]
 				profile.APIKey = ref
 				cfg.ProviderProfiles[id] = profile
 			})
 		}
-		add("telegram.bot_token", cfg.Telegram.BotToken, func(ref string) { cfg.Telegram.BotToken = ref })
+		add("telegram.bot_token", cfg.Telegram.BotToken, func(cfg *config.Config, ref string) { cfg.Telegram.BotToken = ref })
 
 		if len(moved) == 0 {
 			// A pre-secrets backup from an older build is stale
@@ -220,12 +220,15 @@ var secretMigrateCmd = &cobra.Command{
 
 		// The stored secrets are durable first; only then do the file's fields
 		// flip to references, so a failed store never leaves a reference that
-		// resolves to nothing.
-		for _, item := range moved {
-			item.apply(config.SecretRef(item.name))
-		}
-
-		if err := config.Save(cfg); err != nil {
+		// resolves to nothing. The flip runs through Store.Update against
+		// the stored document, so a concurrent daemon edit is not
+		// overwritten by this process's earlier load.
+		if err := config.NewStore().Update(func(stored *config.Config) error {
+			for _, item := range moved {
+				item.apply(stored, config.SecretRef(item.name))
+			}
+			return nil
+		}); err != nil {
 			return fmt.Errorf("save config: %w", err)
 		}
 		// Scrub the plaintext copies: the undo snapshot holds the old

@@ -10,21 +10,64 @@ import (
 
 // The prompt and the edit tools drifted apart once: edit_line had grown an
 // occurrence argument and named its match lines, while the prompt still said
-// "unique" and "matches twice". The model reads the prompt, so a stale line
-// there is a real defect, not a documentation nit.
-//
-// Asserted as intent rather than as one phrasing, the way the fts_search guard
-// does: what matters is that occurrence is offered and that the failure modes
-// are described, not the exact wording.
+// "unique" and "matches twice". The model reads the prompt, the tool
+// description, and the schema, so the three are checked against each other
+// here: every shape the prompt tells the model to send must be a shape the
+// registered edit tool accepts, and the exact-once rule the prompt states
+// must be the rule the description states. The phrasing pins are exact
+// because the model literally reads this text; they are labelled as such.
 func TestThePromptDescribesTheEditToolsAsTheyBehave(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "prompt", "system.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = string(raw)
+	prompt := string(raw)
 
-	// The compact prompt intentionally leaves these implementation details out.
-	// The tool behavior is covered by the schemas and Go tests.
+	edit, ok := DefaultRegistry().Get("edit")
+	if !ok {
+		t.Fatal("edit is not registered, so the prompt describes a tool the model cannot call")
+	}
+	// Exact-phrasing pins (model-read text): the two call shapes and the
+	// exact-once rule.
+	for _, want := range []string{
+		"One change: path+old_text+new_text",
+		"many in one file: path+edits list",
+		"Text must match exactly once",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the prompt no longer tells the model %q", want)
+		}
+	}
+	if !strings.Contains(edit.Description(), "match exactly once") {
+		t.Errorf("edit description %q dropped the exact-once rule the prompt states", edit.Description())
+	}
+	// Behaviour: both shapes the prompt advertises must translate, and a
+	// shape with neither must be refused rather than silently accepted.
+	if _, err := edit.Translate(map[string]any{"path": "f.txt", "old_text": "a", "new_text": "b"}); err != nil {
+		t.Errorf("the single-change shape the prompt advertises does not translate: %v", err)
+	}
+	if _, err := edit.Translate(map[string]any{"path": "f.txt", "edits": []any{
+		map[string]any{"old_text": "a", "new_text": "b"},
+	}}); err != nil {
+		t.Errorf("the edits-list shape the prompt advertises does not translate: %v", err)
+	}
+	if _, err := edit.Translate(map[string]any{"path": "f.txt"}); err == nil {
+		t.Error("edit accepted a call with no old_text and no edits; the exact-once rule has nothing to bind to")
+	}
+	// The schema the model reads must declare the fields the prompt names,
+	// including occurrence inside an edits record.
+	props, _ := edit.Schema()["properties"].(map[string]any)
+	for _, field := range []string{"path", "old_text", "new_text", "edits"} {
+		if _, present := props[field]; !present {
+			t.Errorf("edit schema does not declare %q, which the prompt tells the model to send", field)
+		}
+	}
+	edits, _ := props["edits"].(map[string]any)
+	items, _ := edits["items"].(map[string]any)
+	record, _ := items["properties"].(map[string]any)
+	if _, present := record["occurrence"]; !present {
+		t.Error("edit schema edits record does not declare occurrence")
+	}
 }
 
 // The steering away from shell editing is the reason the edit tools exist, and
@@ -68,21 +111,21 @@ func TestThePromptRoutesLargeFileLookupsToGrep(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "<toolrules>") {
-		t.Error("the compact prompt removed the tool rules")
+	// Exact-phrasing pins (model-read text): grep routing is a prompt
+	// behaviour, so the routing instruction itself is the subject. Deleting
+	// the rg line or the output cap must fail here, not pass on the section
+	// header surviving.
+	for _, want := range []string{
+		"Search with rg -n in bash",
+		"cap with | head -80",
+		"rg respects .gitignore",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the prompt no longer routes large-file lookups to grep: missing %q", want)
+		}
 	}
-}
-
-// The cap is load-bearing: it kept 293,217 bytes of file content out of the
-// context across ten results in a real session. It should not be raised casually,
-// and this records what it is currently protecting.
-func TestTheToolResultCapIsStillInPlace(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "prompt", "system.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), "<toolrules>") {
-		t.Error("the tool rules block is gone, so the cap and the edit guidance went with it")
+	if strings.Contains(text, "Search with grep") {
+		t.Error("the prompt routes search to plain grep again instead of rg")
 	}
 }
 

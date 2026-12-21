@@ -1,7 +1,7 @@
 package telegram
 
 import (
-	"os"
+	"ceraa/internal/envs"
 
 	"ceraa/harness/redact"
 	"ceraa/internal/config"
@@ -19,7 +19,7 @@ func armSecretRedaction(cfg *config.Config) {
 	// The bot token and provider keys are credentials the process holds
 	// outside the secret store, and the bot token rides in every Bot API
 	// URL an error can quote. Register them with the same scrubber.
-	redact.RegisterLiteral(os.Getenv("TELEGRAM_BOT_TOKEN"))
+	redact.RegisterLiteral(envs.Raw("TELEGRAM_BOT_TOKEN"))
 	for _, value := range cfg.CredentialValues() {
 		redact.RegisterLiteral(value)
 	}

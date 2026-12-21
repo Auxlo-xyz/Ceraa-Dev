@@ -61,5 +61,5 @@ func clineStatusKeyboard(signedIn bool) map[string]any {
 }
 
 func deliverClineTerminal(token string, snapshot oauthdevice.Snapshot) {
-	clineWatcher.deliverTerminal(token, snapshot.ID, snapshot.Status, deviceOutcome(snapshot.Status), snapshot.Message)
+	clineWatcher.deliverTerminal(token, snapshot.ID, string(snapshot.Status), deviceOutcome(snapshot.Status), snapshot.Message)
 }

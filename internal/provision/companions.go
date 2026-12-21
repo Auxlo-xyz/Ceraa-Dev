@@ -15,6 +15,7 @@ package provision
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -310,7 +311,7 @@ func EnsureAnomis() bool {
 // provisioning. ok=false is a degrade, not a failure: the caller
 // serves memory from the old stores.
 func EnsureMemrie() (string, bool) {
-	if bin := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_BIN")); bin != "" {
+	if bin := strings.TrimSpace(envs.Raw("CERAA_MEMRIE_BIN")); bin != "" {
 		if trustedCompanionFile(bin, true) {
 			return bin, true
 		}
@@ -328,7 +329,7 @@ func EnsureMemrie() (string, bool) {
 // MemriePath is the last resolved memrie path, "" when unresolved.
 // Cheap: no provisioning, for per-turn callers.
 func MemriePath() string {
-	if bin := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_BIN")); bin != "" {
+	if bin := strings.TrimSpace(envs.Raw("CERAA_MEMRIE_BIN")); bin != "" {
 		return bin
 	}
 	return companionStates["memrie"].path
@@ -581,7 +582,7 @@ func ownedBySelfOrRoot(info os.FileInfo) bool {
 func companionProbeEnv() []string {
 	env := []string{}
 	for _, key := range []string{"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ"} {
-		if v, ok := os.LookupEnv(key); ok {
+		if v, ok := envs.Lookup(key); ok {
 			env = append(env, key+"="+v)
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ceraa/harness/llm"
+	"ceraa/harness/sessionstore"
 )
 
 type RequestID string
@@ -68,11 +69,11 @@ type Submission struct {
 // the producer, the runner and the dispatcher so the note they render cannot
 // drift between them.
 type TaskReport struct {
-	TaskID   string `json:"task_id"`
-	Kind     string `json:"kind"`
-	State    string `json:"state"`
-	Requests int    `json:"requests"`
-	Final    string `json:"final"`
+	TaskID   string                 `json:"task_id"`
+	Kind     string                 `json:"kind"`
+	State    sessionstore.TaskState `json:"state"`
+	Requests int                    `json:"requests"`
+	Final    string                 `json:"final"`
 }
 
 // Note is the synthetic turn the parent reads. It names the child, its kind and

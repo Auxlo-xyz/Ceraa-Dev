@@ -322,7 +322,7 @@ func TestCancelIsNotReportedAsAFailure(t *testing.T) {
 // Every terminal state needs a way forward. The keyboard used to be emptied on
 // failure and on cancel, leaving a dead message.
 func TestEveryTerminalStateOffersAWayForward(t *testing.T) {
-	for _, status := range []string{codexauth.StatusSucceeded, codexauth.StatusFailed, codexauth.StatusCanceled} {
+	for _, status := range []codexauth.Status{codexauth.StatusSucceeded, codexauth.StatusFailed, codexauth.StatusCanceled} {
 		raw, err := codexauth.KeyboardJSONForState(codexauth.State{
 			FlowID: "f1", Status: status, AuthURL: "https://example.invalid/approve",
 		})

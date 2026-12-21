@@ -30,8 +30,7 @@ func TestABatchRendersEachCallToItsOwnLane(t *testing.T) {
 	// Three of these contend for the filesystem and must not be allowed to
 	// interleave; webfetch and the secret command are their own concerns.
 	for _, pair := range [][2]string{
-		{"write", "edit_line"},
-		{"edit_line", "batch_edit_file"},
+		{"write", "edit"},
 	} {
 		reg, _ := runner.reg.Get(pair[0])
 		reg2, _ := runner.reg.Get(pair[1])

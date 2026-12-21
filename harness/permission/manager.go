@@ -27,6 +27,32 @@ import (
 // (auditlog.ListReceipts). Denied, expired and cancelled requests get
 // receipts too; a standing allow-always grant that short-circuits the
 // prompt is recorded as a decision by that grant, never as silence.
+// Decision is the permission vocabulary, stated once. Surfaces used to
+// re-declare the three words each (one copy explicitly "stated here
+// rather than imported"), so a typo on one surface parked a request
+// that could only time out.
+type Decision string
+
+const (
+	DecisionAllowOnce   Decision = "allowOnce"
+	DecisionAllowAlways Decision = "allowAlways"
+	DecisionDeny        Decision = "deny"
+)
+
+// ParseDecision validates a decision word from a surface boundary.
+func ParseDecision(raw string) (Decision, bool) {
+	switch Decision(raw) {
+	case DecisionAllowOnce, DecisionAllowAlways, DecisionDeny:
+		return Decision(raw), true
+	}
+	return "", false
+}
+
+// Allowed reports whether the decision lets the call run.
+func (d Decision) Allowed() bool {
+	return d == DecisionAllowOnce || d == DecisionAllowAlways
+}
+
 type Manager struct {
 	waiter.Manager
 	alwaysMu sync.Mutex
@@ -208,7 +234,7 @@ func (r Request) baseEvent(receiptID string) auditlog.Event {
 // will settle. The returned decision keeps the legacy vocabulary
 // (allowOnce, allowAlways, deny); a timeout or cancellation returns the
 // wait error with an expired or cancelled receipt already recorded.
-func (m *Manager) CreateReceipt(parent context.Context, req Request, ready func(receiptID string)) (string, string, error) {
+func (m *Manager) CreateReceipt(parent context.Context, req Request, ready func(receiptID string)) (Decision, string, error) {
 	req.normalize()
 	receiptID := mintReceiptID()
 	registerReceipt(req.SessionID, req.RequestID, receiptID)
@@ -225,9 +251,9 @@ func (m *Manager) CreateReceipt(parent context.Context, req Request, ready func(
 		// No prompt is shown, but the decision still gets its receipt:
 		// a standing grant approving silently is exactly what an admin
 		// later needs to be able to see.
-		m.recordDecision(req, receiptID, "allowAlways", expiresAt,
+		m.recordDecision(req, receiptID, DecisionAllowAlways, expiresAt,
 			auditlog.Actor{ID: "standing-grant", Role: "owner", Source: "permission"}, nil)
-		return "allowAlways", receiptID, nil
+		return DecisionAllowAlways, receiptID, nil
 	}
 
 	pending := &pendingReceipt{request: req, id: receiptID}
@@ -236,7 +262,7 @@ func (m *Manager) CreateReceipt(parent context.Context, req Request, ready func(
 	m.pending[key] = pending
 	m.pendingMu.Unlock()
 
-	decision, err := m.Manager.Wait(parent, req.SessionID, req.RequestID, req.Timeout, defaultTimeout, "permission", func() {
+	rawDecision, err := m.Manager.Wait(parent, req.SessionID, req.RequestID, req.Timeout, defaultTimeout, "permission", func() {
 		if ready != nil {
 			ready(receiptID)
 		}
@@ -249,15 +275,16 @@ func (m *Manager) CreateReceipt(parent context.Context, req Request, ready func(
 	if decider.ID == "" {
 		decider = auditlog.Actor{ID: "unknown", Role: "owner", Source: req.Requester.Source}
 	}
+	decision, _ := ParseDecision(rawDecision)
 	m.recordDecision(req, receiptID, decision, expiresAt, decider, err)
 	return decision, receiptID, err
 }
 
 // recordDecision appends the approval.decided half of a receipt.
-func (m *Manager) recordDecision(req Request, receiptID, decision string, expiresAt time.Time, decider auditlog.Actor, waitErr error) {
+func (m *Manager) recordDecision(req Request, receiptID string, decision Decision, expiresAt time.Time, decider auditlog.Actor, waitErr error) {
 	ev := req.baseEvent(receiptID)
 	ev.Type = "approval.decided"
-	ev.Detail["decision"] = decision
+	ev.Detail["decision"] = string(decision)
 	ev.Detail["expires_at"] = expiresAt.Format(time.RFC3339)
 	ev.Detail["requester_id"] = req.Requester.ID
 	ev.Detail["requester_role"] = req.Requester.Role
@@ -276,15 +303,15 @@ func (m *Manager) recordDecision(req Request, receiptID, decision string, expire
 		ev.Outcome = "cancelled"
 		ev.Detail["grant_scope"] = req.grantScope("none")
 		ev.Detail["error"] = auditlog.Preview(waitErr.Error(), 200)
-	case decision == "allowOnce":
+	case decision == DecisionAllowOnce:
 		ev.Outcome = "approved_once"
 		ev.Detail["grant_scope"] = req.grantScope("once")
-	case decision == "allowAlways" && req.Forced:
+	case decision == DecisionAllowAlways && req.Forced:
 		// The tap said always, but a forced call records no standing
 		// grant; the receipt grants this call only and says so.
 		ev.Outcome = "approved_always"
 		ev.Detail["grant_scope"] = req.grantScope("once")
-	case decision == "allowAlways":
+	case decision == DecisionAllowAlways:
 		ev.Outcome = "approved_always"
 		ev.Detail["grant_scope"] = req.grantScope("always")
 	default:
@@ -297,7 +324,7 @@ func (m *Manager) recordDecision(req Request, receiptID, decision string, expire
 // AnswerBy delivers a decision and names who made it on the receipt.
 // It reports false when no waiter is parked under the session and
 // request, or when the waiter already resolved.
-func (m *Manager) AnswerBy(sessionID, requestID, decision string, decider auditlog.Actor) bool {
+func (m *Manager) AnswerBy(sessionID, requestID string, decision Decision, decider auditlog.Actor) bool {
 	key := waiter.Key(sessionID, requestID)
 	// The decider is stamped under the same lock CreateReceipt reads it
 	// with after Wait returns, and held across the answer itself:
@@ -313,7 +340,7 @@ func (m *Manager) AnswerBy(sessionID, requestID, decision string, decider auditl
 		pending.answered = true
 		pending.decider = decider
 	}
-	if !m.Manager.Answer(sessionID, requestID, decision) {
+	if _, ok := ParseDecision(string(decision)); !ok || !m.Manager.Answer(sessionID, requestID, string(decision)) {
 		if pending != nil {
 			pending.answered = false
 			pending.decider = auditlog.Actor{}
@@ -326,19 +353,19 @@ func (m *Manager) AnswerBy(sessionID, requestID, decision string, decider auditl
 // Answer is AnswerBy with an unattributed decider, for surfaces that do
 // not know who tapped. Prefer AnswerBy: a receipt that cannot name its
 // approver is half a receipt.
-func (m *Manager) Answer(sessionID, requestID, decision string) bool {
+func (m *Manager) Answer(sessionID, requestID string, decision Decision) bool {
 	return m.AnswerBy(sessionID, requestID, decision, auditlog.Actor{})
 }
 
 // Create parks the request and waits for a decision, honoring allow-always
 // in the unscoped (local owner) scope.
-func (m *Manager) Create(parent context.Context, sessionID, requestID, toolName string, timeout time.Duration, ready func()) (string, error) {
+func (m *Manager) Create(parent context.Context, sessionID, requestID, toolName string, timeout time.Duration, ready func()) (Decision, error) {
 	return m.CreateScoped(parent, sessionID, requestID, toolName, "", timeout, ready)
 }
 
 // CreateScoped is Create with an actor+chat scope: only a grant recorded
 // for this exact scope short-circuits the prompt.
-func (m *Manager) CreateScoped(parent context.Context, sessionID, requestID, toolName, scope string, timeout time.Duration, ready func()) (string, error) {
+func (m *Manager) CreateScoped(parent context.Context, sessionID, requestID, toolName, scope string, timeout time.Duration, ready func()) (Decision, error) {
 	decision, _, err := m.CreateReceipt(parent, Request{
 		SessionID: sessionID, RequestID: requestID, PermKey: toolName,
 		Scope: scope, Timeout: timeout,
@@ -352,7 +379,7 @@ func (m *Manager) CreateScoped(parent context.Context, sessionID, requestID, too
 
 // CreateForced parks the request even when a grant exists. Member bash
 // uses it: every command is owner-approved, allow-always never applies.
-func (m *Manager) CreateForced(parent context.Context, sessionID, requestID string, timeout time.Duration, ready func()) (string, error) {
+func (m *Manager) CreateForced(parent context.Context, sessionID, requestID string, timeout time.Duration, ready func()) (Decision, error) {
 	decision, _, err := m.CreateReceipt(parent, Request{
 		SessionID: sessionID, RequestID: requestID, Forced: true, Timeout: timeout,
 	}, func(string) {

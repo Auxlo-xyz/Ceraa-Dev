@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"ceraa/internal/envs"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,7 +49,7 @@ const DefaultMaxAge = 24 * time.Hour
 // 24h by default. A zero or negative value disables pruning; an unparsable one
 // falls back to the default rather than keeping everything forever.
 func MaxAgeFromEnv() time.Duration {
-	raw := os.Getenv("CERAA_SNAPSHOT_MAX_AGE")
+	raw := envs.Raw("CERAA_SNAPSHOT_MAX_AGE")
 	if raw == "" {
 		return DefaultMaxAge
 	}

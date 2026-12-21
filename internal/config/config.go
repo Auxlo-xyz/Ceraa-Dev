@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"ceraa/internal/auditlog"
+	"ceraa/internal/logger"
 	"ceraa/internal/paths"
 )
 
@@ -115,25 +118,13 @@ type LLMProvider struct {
 	HermesProvider     string `json:"hermes_provider,omitempty"`
 }
 
-type ProviderProfile struct {
-	URL       string `json:"url"`
-	APIKey    string `json:"api_key,omitempty"`
-	Model     string `json:"model"`
-	Reasoning string `json:"reasoning,omitempty"`
-	// ReasoningEfforts, ReasoningDefault and ReasoningMandatory are the model's
-	// thinking parameters as the catalog declared them when the profile was
-	// saved. See LLMProvider for what an empty vocabulary means.
-	ReasoningEfforts   []string `json:"reasoning_efforts,omitempty"`
-	ReasoningDefault   string   `json:"reasoning_default,omitempty"`
-	ReasoningMandatory bool     `json:"reasoning_mandatory,omitempty"`
-	ContextLimit       int      `json:"context_limit,omitempty"`
-	MaxOutputTokens    int      `json:"max_output_tokens,omitempty"`
-	PromptCacheMode    string   `json:"prompt_cache_mode,omitempty"`
-	PromptCacheTTL     string   `json:"prompt_cache_ttl,omitempty"`
-	ServiceTier        string   `json:"service_tier,omitempty"`
-	Subscription       string   `json:"subscription,omitempty"`
-	HermesProvider     string   `json:"hermes_provider,omitempty"`
-}
+// ProviderProfile is a named provider selection. It is an alias, not a
+// copy: the profile and the resolved provider carry exactly the same
+// fields, and keeping two near-duplicate structs converted by hand per
+// surface is how reasoning vocabulary and service tier were dropped on
+// one surface and kept on another. One struct means every field
+// round-trips by construction, including fields added later.
+type ProviderProfile = LLMProvider
 
 // Subscriptions holds provider subscription settings.
 type Subscriptions struct {
@@ -289,7 +280,7 @@ func (c *Config) WorkspaceRootPath() string {
 // resolveWorkspaceRoot applies the override, kept separate so the precedence is
 // stated once and testable without touching the filesystem.
 func resolveWorkspaceRoot(configured string) string {
-	if override := strings.TrimSpace(os.Getenv(WorkspaceRootEnv)); override != "" {
+	if override := strings.TrimSpace(envs.Raw(WorkspaceRootEnv)); override != "" {
 		return override
 	}
 	if configured != "" {
@@ -298,71 +289,27 @@ func resolveWorkspaceRoot(configured string) string {
 	return defaultWorkspaceRoot()
 }
 
-// mergeProfile overlays a profile onto a base provider, field by field.
+// mergeProfile overlays a profile onto a base provider: every non-zero
+// field of the profile wins, unset fields keep the base value. The
+// runtime state and config.json are written by different code and do
+// not populate the same fields.
 //
-// Field-by-field rather than wholesale so an unset field in the profile keeps the
-// base value. The runtime state and config.json are written by different code and
-// do not populate the same fields.
+// The overlay walks the struct rather than naming fields, so a field
+// added to LLMProvider overlays automatically instead of being dropped
+// by the one copy nobody updated (the reasoning vocabulary was lost
+// exactly that way). A profile alone needs no conversion at all: it is
+// the same type, so a named profile resolves only from what it names
+// and an empty URL fails closed as unconfigured.
 func mergeProfile(base LLMProvider, profile ProviderProfile) LLMProvider {
-	if profile.URL != "" {
-		base.URL = profile.URL
-	}
-	if profile.APIKey != "" {
-		base.APIKey = profile.APIKey
-	}
-	if profile.Model != "" {
-		base.Model = profile.Model
-	}
-	if profile.Reasoning != "" {
-		base.Reasoning = profile.Reasoning
-	}
-	if profile.ContextLimit > 0 {
-		base.ContextLimit = profile.ContextLimit
-	}
-	if profile.MaxOutputTokens > 0 {
-		base.MaxOutputTokens = profile.MaxOutputTokens
-	}
-	if profile.PromptCacheMode != "" {
-		base.PromptCacheMode = profile.PromptCacheMode
-	}
-	if profile.PromptCacheTTL != "" {
-		base.PromptCacheTTL = profile.PromptCacheTTL
-	}
-	if profile.ServiceTier != "" {
-		base.ServiceTier = profile.ServiceTier
-	}
-	if profile.Subscription != "" {
-		base.Subscription = profile.Subscription
-	}
-	if profile.HermesProvider != "" {
-		base.HermesProvider = profile.HermesProvider
+	baseValue := reflect.ValueOf(&base).Elem()
+	profileValue := reflect.ValueOf(profile)
+	for i := 0; i < profileValue.NumField(); i++ {
+		field := profileValue.Field(i)
+		if !field.IsZero() {
+			baseValue.Field(i).Set(field)
+		}
 	}
 	return base
-}
-
-// standaloneProfile builds a provider from a profile alone, with no base
-// block underneath. A named profile resolves only from what it names: an
-// empty URL stays empty and fails closed as unconfigured instead of silently
-// running on another provider's endpoint and key. Optional tunables
-// (reasoning, limits, caching) keep their zero values, which all mean
-// "provider default" downstream.
-func standaloneProfile(profile ProviderProfile) LLMProvider {
-	return LLMProvider{
-		URL:                profile.URL,
-		Model:              profile.Model,
-		Reasoning:          profile.Reasoning,
-		ReasoningEfforts:   profile.ReasoningEfforts,
-		ReasoningDefault:   profile.ReasoningDefault,
-		ReasoningMandatory: profile.ReasoningMandatory,
-		APIKey:             profile.APIKey,
-		ContextLimit:       profile.ContextLimit,
-		MaxOutputTokens:    profile.MaxOutputTokens,
-		PromptCacheMode:    profile.PromptCacheMode,
-		PromptCacheTTL:     profile.PromptCacheTTL,
-		ServiceTier:        profile.ServiceTier,
-		Subscription:       profile.Subscription,
-		HermesProvider:     profile.HermesProvider,
-	}
 }
 
 // MigrateLegacyProvider turns the old synthetic "default" provider into a
@@ -399,7 +346,7 @@ func (c *Config) MigrateLegacyProvider() {
 		strings.TrimSpace(base.APIKey) != "" || strings.TrimSpace(base.Subscription) != "" ||
 		strings.TrimSpace(base.HermesProvider) != ""
 	if configured {
-		profile := ProviderProfile{URL: base.URL, APIKey: base.APIKey, Model: base.Model, Reasoning: base.Reasoning, ReasoningEfforts: base.ReasoningEfforts, ReasoningDefault: base.ReasoningDefault, ReasoningMandatory: base.ReasoningMandatory, ContextLimit: base.ContextLimit, MaxOutputTokens: base.MaxOutputTokens, PromptCacheMode: base.PromptCacheMode, PromptCacheTTL: base.PromptCacheTTL, ServiceTier: base.ServiceTier, Subscription: base.Subscription, HermesProvider: base.HermesProvider}
+		profile := base
 		id := ""
 		for name, existing := range c.ProviderProfiles {
 			if existing.URL == profile.URL && existing.Model == profile.Model && existing.APIKey == profile.APIKey && existing.Subscription == profile.Subscription {
@@ -497,11 +444,25 @@ func (c *Config) RemoveProviderProfile(id string) error {
 	if _, ok := c.ProviderProfiles[id]; !ok {
 		return fmt.Errorf("no provider named %s", id)
 	}
+	// Delete under the Store lock against the stored document, not this
+	// possibly stale copy, then mirror the result on the receiver.
+	if err := NewStore().Update(func(stored *Config) error {
+		if _, ok := stored.ProviderProfiles[id]; !ok {
+			return fmt.Errorf("no provider named %s", id)
+		}
+		delete(stored.ProviderProfiles, id)
+		if strings.TrimSpace(stored.ActiveProvider) == id {
+			stored.ActiveProvider = ""
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	delete(c.ProviderProfiles, id)
 	if strings.TrimSpace(c.ActiveProvider) == id {
 		c.ActiveProvider = ""
 	}
-	return Save(c)
+	return nil
 }
 
 // ActiveLLM resolves the provider to serve with.
@@ -531,7 +492,7 @@ func (c *Config) activeLLM() LLMProvider {
 	if !ok {
 		profile = ProviderProfile{}
 	}
-	return c.withRuntimeSelectionFor(id, standaloneProfile(profile))
+	return c.withRuntimeSelectionFor(id, profile)
 }
 
 // withRuntimeSelectionFor adopts the runtime-selected provider, but only when
@@ -644,6 +605,12 @@ func armCredentialRedaction(cfg *Config) {
 	}
 }
 
+var envProviderWarned sync.Once
+
+func warnEnvProviderOnce(message string) {
+	envProviderWarned.Do(func() { logger.Warn(message) })
+}
+
 // applyEnv overlays CERAA_* onto a loaded config.
 //
 // Split out of Load so the process-wide Load and the Store's Update apply
@@ -693,6 +660,25 @@ func applyEnv(cfg *Config) {
 	}
 	if v := env("HERMES_PROVIDER"); v != "" {
 		cfg.LLM.HermesProvider = v
+	}
+	// Env provider precedence, decided here and nowhere else. An env
+	// endpoint (CERAA_API_URL) is a provider definition: it wins over a
+	// named profile selected in the file, by clearing the selection so
+	// migration activates the env-seeded profile. It used to fold into
+	// an unselected profile while runs kept using the file profile, with
+	// no warning. An explicit CERAA_PROVIDER pin is the one thing that
+	// outranks it, and a lone CERAA_MODEL or CERAA_API_KEY does not
+	// redefine the provider: both ignored cases warn once instead of
+	// failing silently.
+	switch {
+	case env("API_URL") != "" && env("PROVIDER") == "":
+		cfg.ActiveProvider = ""
+	case env("API_URL") != "" && env("PROVIDER") != "":
+		warnEnvProviderOnce("CERAA_API_URL is set but CERAA_PROVIDER pins a named profile; the env endpoint is ignored")
+	case (env("MODEL") != "" || env("API_KEY") != "") &&
+		strings.TrimSpace(cfg.ActiveProvider) != "" &&
+		strings.TrimSpace(cfg.ActiveProvider) != "default":
+		warnEnvProviderOnce("CERAA_MODEL/CERAA_API_KEY are set without CERAA_API_URL while a named provider profile is active; they do not override the profile")
 	}
 	if v := env("SESSION_FILE"); v != "" {
 		cfg.SessionFile = v
@@ -855,56 +841,13 @@ func loadFile(cfg *Config) error {
 	return nil
 }
 
+// Save replaces the whole config document through the Store, under its
+// lock. Production edits use Store.Update, which re-reads under the
+// lock; Save remains for callers holding a complete document. It used
+// to write directly with no lock, racing menu writes through
+// Store.Update in the same process.
 func Save(cfg *Config) error {
-	if cfg == nil {
-		return fmt.Errorf("config is nil")
-	}
-	// A config change can introduce a new credential; arm the redactor
-	// with the new values before anything can log them.
-	for _, value := range cfg.CredentialValues() {
-		redact.RegisterLiteral(value)
-	}
-	path := filepath.Join(paths.DataDir(), "config.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode config: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create config temp file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	remove := true
-	defer func() {
-		if remove {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("set config permissions: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write config: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync config: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close config: %w", err)
-	}
-	previous, _ := os.ReadFile(path)
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("replace config: %w", err)
-	}
-	remove = false
-	auditConfigChange(previous, data, cfg)
-	return nil
+	return NewStore().Replace(cfg)
 }
 
 // auditConfigChange records which top-level config keys changed, never

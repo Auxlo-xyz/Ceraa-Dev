@@ -24,6 +24,7 @@ package selfupdate
 
 import (
 	"bytes"
+	"ceraa/internal/envs"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -883,7 +884,7 @@ func parseVersion(value string) ([]int, string, bool) {
 func probeEnv() []string {
 	env := []string{}
 	for _, key := range []string{"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TZ", "TMPDIR"} {
-		if v, ok := os.LookupEnv(key); ok {
+		if v, ok := envs.Lookup(key); ok {
 			env = append(env, key+"="+v)
 		}
 	}

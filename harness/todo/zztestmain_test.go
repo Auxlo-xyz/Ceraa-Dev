@@ -1,10 +1,10 @@
 package todo
 
 import (
-	"os"
 	"testing"
 
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/testsupport"
 )
 
 func TestMain(m *testing.M) {
@@ -12,5 +12,5 @@ func TestMain(m *testing.M) {
 	// file-backed under tests: no test here may touch the shared database
 	// the live daemon holds.
 	sessiondb.DisableDocs()
-	os.Exit(m.Run())
+	testsupport.Main(m)
 }
