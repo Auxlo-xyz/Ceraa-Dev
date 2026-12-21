@@ -18,15 +18,14 @@ import (
 type draftTelegram struct {
 	mu           sync.Mutex
 	calls        []draftCall
-	failRich     bool
 	failPlain    bool
 	failSendRich bool
 	nextID       int
-	// delayRich, when set, blocks rich draft responses until it is
+	// delayRich, when set, blocks prose draft responses until it is
 	// closed, so a test can hold a draft send in flight across a
 	// block boundary.
 	delayRich chan struct{}
-	// richStarted is closed when the first rich draft arrives.
+	// richStarted is closed when the first prose draft arrives.
 	richStarted chan struct{}
 }
 
@@ -44,22 +43,21 @@ func (d *draftTelegram) server(t *testing.T) *httptest.Server {
 		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		d.mu.Lock()
 		d.calls = append(d.calls, draftCall{method: method, body: body})
-		fail := (method == "sendRichMessageDraft" && d.failRich) ||
-			(method == "sendMessageDraft" && d.failPlain) ||
+		fail := (method == "sendMessageDraft" && d.failPlain) ||
 			((method == "sendRichMessage" || method == "sendMessage") && d.failSendRich)
 		d.nextID++
 		id := 900 + d.nextID
 		delay := d.delayRich
 		started := d.richStarted
 		d.mu.Unlock()
-		if method == "sendRichMessageDraft" && started != nil {
+		if method == "sendMessageDraft" && body["text"] != "" && started != nil {
 			select {
 			case <-started:
 			default:
 				close(started)
 			}
 		}
-		if method == "sendRichMessageDraft" && delay != nil {
+		if method == "sendMessageDraft" && body["text"] != "" && delay != nil {
 			<-delay
 		}
 		if fail {
@@ -110,6 +108,30 @@ func waitForCalls(t *testing.T, fake *draftTelegram, method string, want int) {
 	t.Fatalf("calls %v never reached %d x %s", fake.methods(), want, method)
 }
 
+// proseDrafts returns draft calls carrying prose, excluding the
+// empty-text Thinking placeholder on the same plain method.
+func (d *draftTelegram) proseDrafts() []draftCall {
+	var out []draftCall
+	for _, call := range d.callsFor("sendMessageDraft") {
+		if call.body["text"] != "" {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
+func waitForProseDrafts(t *testing.T, fake *draftTelegram, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(fake.proseDrafts()) >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("calls %v never reached %d prose drafts", fake.methods(), want)
+}
+
 func newDraftRenderer(t *testing.T, fake *draftTelegram, chatID int64) *runRenderer {
 	t.Helper()
 	t.Setenv("CERAA_DRAFT_STREAMING", "on")
@@ -124,7 +146,7 @@ func newDraftRenderer(t *testing.T, fake *draftTelegram, chatID int64) *runRende
 	return r
 }
 
-func TestRichDraftStreamsWithStopButtonAndFinalPersists(t *testing.T) {
+func TestPlainDraftStreamsWithStopButtonAndFinalPersists(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 42)
 	if !r.draftEnabled {
@@ -137,13 +159,21 @@ func TestRichDraftStreamsWithStopButtonAndFinalPersists(t *testing.T) {
 		t.Fatalf("placeholder body = %v, want empty text with stop button", placeholder.body)
 	}
 	r.content("Hello")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForCalls(t, fake, "sendMessageDraft", 2)
 	r.content(" world")
-	waitForCalls(t, fake, "sendRichMessageDraft", 2)
+	waitForCalls(t, fake, "sendMessageDraft", 3)
 
-	drafts := fake.callsFor("sendRichMessageDraft")
-	if len(drafts) != 2 {
-		t.Fatalf("rich drafts = %d, want 2 (calls %v)", len(drafts), fake.methods())
+	// Placeholder and prose share the one plain method and id:
+	// no rich draft call may appear, its slot reserves the height
+	// that left blank space below the placeholder.
+	for _, method := range fake.methods() {
+		if method == "sendRichMessageDraft" {
+			t.Fatalf("rich draft used, calls %v", fake.methods())
+		}
+	}
+	drafts := fake.callsFor("sendMessageDraft")
+	if len(drafts) != 3 {
+		t.Fatalf("plain drafts = %d, want placeholder plus 2 prose (calls %v)", len(drafts), fake.methods())
 	}
 	firstID, _ := drafts[0].body["draft_id"].(float64)
 	secondID, _ := drafts[1].body["draft_id"].(float64)
@@ -183,54 +213,28 @@ func TestRichDraftStreamsWithStopButtonAndFinalPersists(t *testing.T) {
 	}
 }
 
-func TestPlainDraftFallbackWhenRichDraftRefused(t *testing.T) {
-	fake := &draftTelegram{failRich: true}
-	r := newDraftRenderer(t, fake, 43)
-	waitForCalls(t, fake, "sendMessageDraft", 1) // placeholder
-	r.content("partial answer")
-	waitForCalls(t, fake, "sendMessageDraft", 2)
-	r.content(" grows")
-	waitForCalls(t, fake, "sendMessageDraft", 3)
-	if got := len(fake.callsFor("sendRichMessageDraft")); got != 1 {
-		t.Fatalf("rich draft attempts = %d, want 1 before latching plain", got)
-	}
-	plain := fake.callsFor("sendMessageDraft")
-	if len(plain) != 3 {
-		t.Fatalf("plain drafts = %d, want placeholder plus 2 prose (calls %v)", len(plain), fake.methods())
-	}
-	if plain[1].body["text"] != "partial answer" || plain[1].body["can_stop"] != true {
-		t.Fatalf("plain draft body = %v", plain[1].body)
-	}
-	for _, draft := range plain {
-		if draft.body["draft_id"] != plain[0].body["draft_id"] {
-			t.Fatalf("plain draft id changed mid-reply: %v", fake.methods())
-		}
-	}
-}
-
 func TestLegacyEditFallbackWhenDraftsRefused(t *testing.T) {
-	fake := &draftTelegram{failRich: true, failPlain: true}
+	fake := &draftTelegram{failPlain: true}
 	r := newDraftRenderer(t, fake, 44)
 	r.content("fallback answer")
 	waitForCalls(t, fake, "sendRichMessage", 1)
 	if !r.draftUnavailable {
-		t.Fatal("both draft endpoints refused should latch draftUnavailable")
+		t.Fatal("draft endpoint refused should latch draftUnavailable")
 	}
 	if got := len(fake.callsFor("sendRichMessage")); got != 1 {
 		t.Fatalf("legacy preview sends = %d, want 1 (calls %v)", got, fake.methods())
 	}
 	r.content(" more")
 	waitForCalls(t, fake, "editMessageText", 1)
-	// One refused placeholder, or rich plus plain if the first
-	// prose beat the placeholder render; either way the latch
-	// means no further draft attempts.
-	attempts := len(fake.callsFor("sendRichMessageDraft")) + len(fake.callsFor("sendMessageDraft"))
-	if attempts < 1 || attempts > 2 {
+	// One refused opening draft; the latch means no further
+	// draft attempts.
+	attempts := len(fake.callsFor("sendMessageDraft"))
+	if attempts != 1 {
 		t.Fatalf("draft attempts = %d, want the refused opening only", attempts)
 	}
 	r.content(" still more")
 	time.Sleep(50 * time.Millisecond)
-	if got := len(fake.callsFor("sendRichMessageDraft")) + len(fake.callsFor("sendMessageDraft")); got != attempts {
+	if got := len(fake.callsFor("sendMessageDraft")); got != attempts {
 		t.Fatalf("draft attempts after latch = %d, want no retries past %d", got, attempts)
 	}
 }
@@ -241,7 +245,7 @@ func TestStoppedGenerationCancelsMatchingRunOnly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.setCancel(cancel)
 	r.content("generating")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	r.mu.Lock()
 	draftID := r.draftID
 	r.mu.Unlock()
@@ -273,7 +277,7 @@ func TestDraftFragmentPublishesAtToolBoundary(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 46)
 	r.content("interim prose")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	firstDraft := r.draftID
 	placeholdersBefore := len(fake.callsFor("sendMessageDraft"))
 	r.endAnswerBlock()
@@ -298,7 +302,7 @@ func TestDraftFragmentPublishesAtToolBoundary(t *testing.T) {
 		t.Fatalf("placeholder id = %v, want the reply's one id %d", last.body["draft_id"], firstDraft)
 	}
 	r.content("next block")
-	waitForCalls(t, fake, "sendRichMessageDraft", 2)
+	waitForProseDrafts(t, fake, 2)
 	if r.draftID != firstDraft {
 		t.Fatalf("next block draft id = %d, want the same id %d", r.draftID, firstDraft)
 	}
@@ -308,7 +312,7 @@ func TestStoppedDraftPartialIsPreserved(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 47)
 	r.content("half an answer")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	r.resolvePreview()
 	sends := fake.callsFor("sendRichMessage")
 	if len(sends) != 1 {
@@ -342,14 +346,14 @@ func TestDraftResendsAfterToolMessageRemovesSlot(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 51)
 	r.content("interim prose")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	// A running tool line is a real send, which removes the draft
 	// slot. The unchanged interim text must be re-sent below it
 	// instead of skipped, or the chat sits scrolled to blank space
 	// for the whole tool call.
 	r.tool("bash-1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · install it"})
-	waitForCalls(t, fake, "sendRichMessageDraft", 2)
-	drafts := fake.callsFor("sendRichMessageDraft")
+	waitForProseDrafts(t, fake, 2)
+	drafts := fake.proseDrafts()
 	if drafts[0].body["draft_id"] != drafts[1].body["draft_id"] {
 		t.Fatalf("resent draft id changed: %v then %v", drafts[0].body["draft_id"], drafts[1].body["draft_id"])
 	}
@@ -359,7 +363,7 @@ func TestDraftResendsAfterToolMessageRemovesSlot(t *testing.T) {
 		if method == "sendRichMessage" && toolAt < 0 {
 			toolAt = i
 		}
-		if method == "sendRichMessageDraft" && i > 0 {
+		if method == "sendMessageDraft" && i > 0 {
 			resentAt = i
 		}
 	}
@@ -400,10 +404,11 @@ func TestDraftSendSerializesAgainstBlockBoundary(t *testing.T) {
 	// (the opening placeholder may have merged into the prose
 	// draft): the boundary never overtook the in-flight draft,
 	// and the slot was restored rather than retired.
-	if len(methods) > 0 && methods[0] == "sendMessageDraft" {
+	if drafts := fake.callsFor("sendMessageDraft"); len(methods) > 0 && methods[0] == "sendMessageDraft" &&
+		len(drafts) > 0 && drafts[0].body["text"] == "" {
 		methods = methods[1:]
 	}
-	want := []string{"sendRichMessageDraft", "sendRichMessage", "sendMessageDraft"}
+	want := []string{"sendMessageDraft", "sendRichMessage", "sendMessageDraft"}
 	if len(methods) != len(want) {
 		t.Fatalf("calls %v, want %v", methods, want)
 	}
@@ -421,13 +426,13 @@ func TestFinalAnswerSendsInsteadOfEditingWhenDraftLive(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 53)
 	r.content("first block")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	r.endAnswerBlock()
 	if got := len(fake.callsFor("sendRichMessage")); got != 1 {
 		t.Fatalf("fragment sends = %d, want 1 (calls %v)", got, fake.methods())
 	}
 	r.content(" grows")
-	waitForCalls(t, fake, "sendRichMessageDraft", 2)
+	waitForProseDrafts(t, fake, 2)
 	// The final supersedes the fragment, but a live draft slot is
 	// retired by a send, not by completing the fragment in place.
 	r.finish("first block grows")
@@ -446,7 +451,7 @@ func TestFragmentPublishFailureKeepsDraftSlot(t *testing.T) {
 	fake := &draftTelegram{failSendRich: true}
 	r := newDraftRenderer(t, fake, 54)
 	r.content("interim prose")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	firstID := r.draftID
 	r.endAnswerBlock()
 	if r.draftID != firstID || !r.draftLive {
@@ -456,8 +461,8 @@ func TestFragmentPublishFailureKeepsDraftSlot(t *testing.T) {
 	fake.failSendRich = false
 	fake.mu.Unlock()
 	r.content("next block")
-	waitForCalls(t, fake, "sendRichMessageDraft", 2)
-	drafts := fake.callsFor("sendRichMessageDraft")
+	waitForProseDrafts(t, fake, 2)
+	drafts := fake.proseDrafts()
 	if drafts[0].body["draft_id"] != drafts[1].body["draft_id"] {
 		t.Fatalf("next block stacked a new slot: %v then %v", drafts[0].body["draft_id"], drafts[1].body["draft_id"])
 	}
@@ -478,10 +483,9 @@ func TestDraftPreviewHeightCappedByLines(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 55)
 	r.content(b.String())
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
-	draft := fake.callsFor("sendRichMessageDraft")[0]
-	rm, _ := draft.body["rich_message"].(map[string]any)
-	markdown, _ := rm["markdown"].(string)
+	waitForProseDrafts(t, fake, 1)
+	draft := fake.proseDrafts()[0]
+	markdown, _ := draft.body["text"].(string)
 	if lines := strings.Count(markdown, "\n") + 1; lines > draftPreviewMaxLines+1 {
 		t.Fatalf("sent draft has %d lines, want at most %d", lines, draftPreviewMaxLines+1)
 	}
@@ -494,7 +498,7 @@ func TestDraftRefreshMarginAndStaleDetection(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 56)
 	r.content("waiting on a tool")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	if r.draftStale() {
 		t.Fatal("fresh draft reported stale")
 	}
@@ -519,17 +523,15 @@ func TestResolveEmptyDraftShrinksSlot(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 57)
 	r.content("shown then cleared")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	r.mu.Lock()
 	r.streamContent = ""
 	r.mu.Unlock()
 	r.resolvePreview()
 	plain := fake.callsFor("sendMessageDraft")
-	if len(plain) != 1 {
-		t.Fatalf("shrink drafts = %d, want 1 (calls %v)", len(plain), fake.methods())
-	}
-	if plain[0].body["text"] != "" || plain[0].body["can_stop"] != false {
-		t.Fatalf("shrink payload = %v, want empty text and no stop button", plain[0].body)
+	last := plain[len(plain)-1]
+	if last.body["text"] != "" || last.body["can_stop"] != false {
+		t.Fatalf("shrink payload = %v, want empty text and no stop button", last.body)
 	}
 	if r.draftLive {
 		t.Fatal("resolved slot should not stay live")
@@ -545,7 +547,7 @@ func TestPlaceholderUnderToolLineAfterFragment(t *testing.T) {
 	fake := &draftTelegram{}
 	r := newDraftRenderer(t, fake, 58)
 	r.content("Let me check how lgr handles authentication in this")
-	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	waitForProseDrafts(t, fake, 1)
 	oneID := r.draftID
 	r.endAnswerBlock()
 	r.tool("bash-1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ checking lgr authentication options"})
@@ -574,10 +576,12 @@ func TestPlaceholderUnderToolLineAfterFragment(t *testing.T) {
 	}
 	for _, draft := range fake.callsFor("sendMessageDraft") {
 		if int64(draft.body["draft_id"].(float64)) != oneID {
-			t.Fatalf("placeholder id changed mid-reply: %v", fake.methods())
+			t.Fatalf("draft id changed mid-reply: %v", fake.methods())
 		}
-		if draft.body["text"] != "" {
-			t.Fatalf("placeholder text = %v, want empty Thinking placeholder", draft.body["text"])
+	}
+	for _, method := range fake.methods() {
+		if method == "sendRichMessageDraft" {
+			t.Fatalf("rich draft used, calls %v", fake.methods())
 		}
 	}
 	if r.draftID != oneID || r.draftDone {
