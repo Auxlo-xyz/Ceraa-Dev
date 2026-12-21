@@ -44,13 +44,6 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("CERAA_LOG_FILE", filepath.Join(dir, "ceraa.log")); err != nil {
 		panic(err)
 	}
-	// The thinking placeholder defaults on in private chats. The legacy
-	// renderer suite asserts the created-message edit path without an
-	// extra bubble, so the package default is off and the placeholder
-	// tests opt in per test.
-	if err := os.Setenv("CERAA_THINKING_PLACEHOLDER", "off"); err != nil {
-		panic(err)
-	}
 	providers = newProviderState(config.NewStoreAt(filepath.Join(dir, "config.json")))
 	// defaultState is a package-level var, so it was loaded before TestMain ran
 	// and before CERAA_HOME pointed anywhere. Without rebinding it here it stays

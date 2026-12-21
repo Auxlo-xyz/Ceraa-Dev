@@ -14,7 +14,6 @@ import (
 
 	"ceraa/harness/operation"
 	"ceraa/harness/redact"
-	"ceraa/internal/envs"
 	"ceraa/internal/logger"
 	"ceraa/internal/textutil"
 )
@@ -167,66 +166,6 @@ type runRenderer struct {
 	// the remaining ticks take the plain path without paying for a round trip
 	// that is known to come back 400.
 	richEditUnavailable bool
-	// placeholderID is the real "..." message shown in a private chat
-	// until the run first produces something of its own: a thought
-	// block, a tool line, streamed prose, or the final answer. It is a
-	// plain message, deleted the moment that first real send lands.
-	// The native draft placeholder was tried and reverted: Telegram's
-	// client kept a viewport of blank space below the draft slot, rich
-	// and plain alike. A real message occupies exactly its own height,
-	// so the bubble survives without the ghost gap. Zero means none on
-	// screen: groups never get one, and CERAA_THINKING_PLACEHOLDER=off
-	// disables it.
-	placeholderID int
-}
-
-// thinkingPlaceholderEnabled reports whether the private-chat "..."
-// placeholder message is on. It defaults on; the env switch exists so
-// an install that dislikes the extra message can turn it off without
-// a rebuild.
-func thinkingPlaceholderEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(envs.Get("THINKING_PLACEHOLDER"))) {
-	case "off", "0", "false", "no":
-		return false
-	}
-	return true
-}
-
-// startPlaceholder posts the "..." bubble. The caller stamps threadID
-// first, so the placeholder lands in the topic the run renders into.
-// Synchronous on purpose: the bubble must exist before any producer
-// can land a real message above where it would have been, and one
-// send at run start is cheaper than the ordering machinery an async
-// post would need. A refusal is not fatal: the run simply starts
-// without a placeholder, exactly as it did before drafts.
-func (r *runRenderer) startPlaceholder() {
-	if r.chatID <= 0 || !thinkingPlaceholderEnabled() {
-		return
-	}
-	id := sendPlainMessageThread(r.token, r.chatID, r.threadID, "...")
-	if id == 0 {
-		logger.Warn("Telegram thinking placeholder could not be posted")
-		return
-	}
-	r.mu.Lock()
-	r.placeholderID = id
-	r.mu.Unlock()
-}
-
-// retirePlaceholder deletes the placeholder bubble once a real message
-// owns the bottom of the chat. Idempotent: only the first call after
-// startPlaceholder spends a delete.
-func (r *runRenderer) retirePlaceholder() {
-	r.mu.Lock()
-	id := r.placeholderID
-	r.placeholderID = 0
-	r.mu.Unlock()
-	if id == 0 {
-		return
-	}
-	if err := deleteTelegramMessage(r.token, r.chatID, id); err != nil {
-		logger.Warn("Telegram thinking placeholder cleanup failed: " + err.Error())
-	}
 }
 
 // truncateStatus shortens a status line to fit a button label.
@@ -297,9 +236,6 @@ func (r *runRenderer) ensureMessage() int {
 	r.mu.Lock()
 	r.messageID = messageID
 	r.mu.Unlock()
-	if messageID != 0 {
-		r.retirePlaceholder()
-	}
 	return messageID
 }
 
@@ -428,7 +364,6 @@ func (r *runRenderer) renderTools() {
 			r.toolSent[item.callID] = item.text
 			r.clearToolDirtyLocked(item.callID, item.version)
 			r.mu.Unlock()
-			r.retirePlaceholder()
 			continue
 		}
 		if err := r.editRichOrUnavailable(item.message, item.text); err != nil {
@@ -468,8 +403,7 @@ func (r *runRenderer) renderStream() {
 	r.mu.Lock()
 	if strings.TrimSpace(r.streamContent) == "" && r.sentStream == "" {
 		// Nothing to draw yet means nothing to create. An empty
-		// message is not worth posting; the placeholder bubble
-		// already says the run is working.
+		// message is not worth posting.
 		r.mu.Unlock()
 		return
 	}
@@ -955,7 +889,6 @@ func (r *runRenderer) endAnswerBlock() {
 		}
 		if publishedID != 0 {
 			r.logAnswerPreview(truncateStream(content))
-			r.retirePlaceholder()
 			r.mu.Lock()
 			r.streamContent = ""
 			r.sentStream = truncateStream(content)
@@ -1068,7 +1001,6 @@ func (r *runRenderer) reasoning(value string) {
 		r.sentThought = formatThought(r.thought, true)
 		r.lastThoughtPush = now
 		r.mu.Unlock()
-		r.retirePlaceholder()
 		r.signalStreamForce()
 		return
 	}
@@ -1318,7 +1250,6 @@ func (r *runRenderer) publishPreviewBlock(text string) {
 			return
 		}
 	}
-	r.retirePlaceholder()
 	r.logAnswerPreview(text)
 }
 
@@ -1368,7 +1299,6 @@ func (r *runRenderer) finish(answer string) {
 // only exercised message creation passed while this path silently stopped
 // attaching anything.
 func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
-	defer r.retirePlaceholder()
 	if answer != "" {
 		if len(answer) <= telegramRichMessageLimit {
 			if !r.publishRichMessage(answer, messageID) {
@@ -1457,7 +1387,6 @@ func (r *runRenderer) fail() {
 func (r *runRenderer) resolvePreview() {
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
-	defer r.retirePlaceholder()
 	r.mu.Lock()
 	messageID := r.messageID
 	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
