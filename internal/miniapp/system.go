@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"ceraa/internal/cgroup"
 	"ceraa/internal/paths"
 )
 
@@ -116,7 +117,7 @@ func (s *systemSampler) storageSource() string {
 		if sep < 5 || len(fields) < sep+4 {
 			continue
 		}
-		mountpoint := unescapeMountPath(fields[4])
+		mountpoint := cgroup.UnescapeMountPath(fields[4])
 		prefix := mountpoint
 		if prefix != "/" {
 			prefix += "/"

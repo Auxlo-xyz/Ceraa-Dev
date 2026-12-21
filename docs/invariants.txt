@@ -35,6 +35,13 @@ internal/miniapp/server.go.
 - The bond is owner scope only. It must never enter a group session's
   prompt or compaction summary, on any surface, including Mini App
   compaction, which passes the session scope explicitly.
+- The environment block (machine specs, effective cgroup limits,
+  disk, shell, runtimes, data dir, companions) is owner scope only,
+  rides the stable prefix ahead of the cache seam, and is pinned per
+  prefix epoch like the bond: detection refreshes at a fold or a new
+  session, never mid-epoch. CPU and RAM name effective cgroup limits
+  before host totals whenever a finite cap binds; internal/cgroup is
+  the one reader of those limits for every surface.
 - Restricted group members get a reduced registry, not just a gate:
   list_secrets, run_command_with_secret, schedule, send_media,
   tg_react, one, mcp_use, write, edit, goal, forget, and question are

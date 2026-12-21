@@ -422,6 +422,14 @@ type Session struct {
 	BondSnapshot      string `json:"bond_snapshot,omitempty"`
 	BondSnapshotEpoch int    `json:"bond_snapshot_epoch,omitempty"`
 	BondSnapshotTier  string `json:"bond_snapshot_tier,omitempty"`
+	// EnvSnapshot pins the rendered <environment> block (machine
+	// specs, effective cgroup limits, companions) for one prefix
+	// epoch, the same contract as BondSnapshot: detection refreshes
+	// only when PrefixRewrites moves or a new session starts, never
+	// mid-epoch where a changed disk-free figure would invalidate
+	// the cached prefix.
+	EnvSnapshot      string `json:"env_snapshot,omitempty"`
+	EnvSnapshotEpoch int    `json:"env_snapshot_epoch,omitempty"`
 	// BondSnapshotAt is when the snapshot froze. Rule and correction
 	// claims newer than it ride the hot-delta tail overlay instead of
 	// busting the cached prefix; the next snapshot refresh reconciles
