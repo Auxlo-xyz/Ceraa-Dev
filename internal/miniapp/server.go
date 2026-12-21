@@ -1356,7 +1356,13 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string)
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store, must-revalidate")
+	// Fonts are content-stable subsets shipped with the binary, so the
+	// WebView may keep them; the page itself stays no-store above.
+	if strings.HasSuffix(name, ".woff2") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-store, must-revalidate")
+	}
 	w.Header().Set("Content-Type", contentType)
 	w.Write(data)
 }

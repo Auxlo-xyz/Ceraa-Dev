@@ -25,6 +25,24 @@ import (
 //go:embed assets/index.html.gz assets/mascot.svg.gz
 var embeddedGz embed.FS
 
+// Self-hosted subset fonts, so first paint makes no external fetch.
+// The allow-list below is the whole surface: a request can only ever
+// name one of these files, never a path on disk.
+//
+//go:embed assets/fonts/*.woff2
+var embeddedFonts embed.FS
+
+var fontAssets = []string{
+	"fonts/fredoka-latin.woff2",
+	"fonts/fredoka-latin-ext.woff2",
+	"fonts/jetbrainsmono-latin.woff2",
+	"fonts/jetbrainsmono-latin-ext.woff2",
+	"fonts/newsreader-latin.woff2",
+	"fonts/newsreader-latin-ext.woff2",
+	"fonts/newsreader-italic-latin.woff2",
+	"fonts/newsreader-italic-latin-ext.woff2",
+}
+
 // assets is the shipped page, decompressed on first use. Decompressing at
 // init() charged every start of the binary for a page the operator may never
 // open; the sync.Once moves that cost to the first web UI request.
@@ -39,13 +57,20 @@ func assets() map[string][]byte {
 }
 
 func mustAssets() map[string][]byte {
-	m := make(map[string][]byte, 2)
+	m := make(map[string][]byte, 2+len(fontAssets))
 	for _, name := range []string{"index.html", "mascot.svg"} {
 		gz, err := embeddedGz.ReadFile("assets/" + name + ".gz")
 		if err != nil {
 			panic("miniapp: missing embedded asset " + name + ": " + err.Error())
 		}
 		m[name] = gzembed.Decompress(gz)
+	}
+	for _, name := range fontAssets {
+		data, err := embeddedFonts.ReadFile("assets/" + name)
+		if err != nil {
+			panic("miniapp: missing embedded asset " + name + ": " + err.Error())
+		}
+		m[name] = data
 	}
 	return m
 }
@@ -55,7 +80,16 @@ func embeddedAsset(name string) ([]byte, string, bool) {
 	switch name {
 	case "index.html", "mascot.svg":
 	default:
-		return nil, "", false
+		known := false
+		for _, font := range fontAssets {
+			if name == font {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, "", false
+		}
 	}
 	data, ok := assets()[name]
 	if !ok {
@@ -67,6 +101,8 @@ func embeddedAsset(name string) ([]byte, string, bool) {
 		return data, "text/html; charset=utf-8", true
 	case ".svg":
 		return data, "image/svg+xml", true
+	case ".woff2":
+		return data, "font/woff2", true
 	}
 	return data, http.DetectContentType(data), true
 }
