@@ -50,6 +50,13 @@ func guardAgentCLI(cmd *cobra.Command, args []string) error {
 		if agentcap.CheckViaSocket(os.Getenv(agentcap.EnvName), agentcap.OpExportOwn, target) {
 			return nil
 		}
+		if target != "" && target == os.Getenv("CERAA_SESSION_ID") {
+			// Own session named, grant still refused: the capability
+			// check itself failed (daemon unreachable at the resolved
+			// socket, or the capability expired), which is a different
+			// fault from naming someone else's session.
+			return fmt.Errorf("agent shell capability check failed for own session export (daemon unreachable or capability expired)")
+		}
 		return fmt.Errorf("agent shells may export only their own session")
 	case "ceraa sessions import":
 		op := agentcap.OpImport

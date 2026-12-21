@@ -376,6 +376,12 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 		// never need the model to know or invent its own id. Stamped
 		// last so a stale inherited value cannot shadow it.
 		cmd.Env = append(cmd.Env, "CERAA_SESSION_ID="+stateKey)
+		// The CLI resolves config, store and daemon socket from the data
+		// dir; stamp the daemon's own so an agent shell invoking
+		// "$CERAA_BIN" sessions export reaches this install, not a
+		// HOME-derived guess. CERAA_SESSION_FILE rides the allowlist
+		// when the daemon was given one explicitly.
+		cmd.Env = append(cmd.Env, "CERAA_HOME="+paths.DataDir())
 		// The binary may not be on PATH (a flat sandbox binary), so the
 		// shell also carries its own path: "$CERAA_BIN" sessions export.
 		if self, err := os.Executable(); err == nil {

@@ -64,6 +64,10 @@ var childEnvAllow = map[string]bool{
 	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 	"CERAA_WORKSPACE_ROOT": true, "CERAA_FILES_DIR": true,
 	"CERAA_ALLOWED_ROOTS": true,
+	// Data locations, not secrets: without these the CLI an agent shell
+	// invokes resolves a different data dir, dials a socket that is not
+	// the daemon's, and its capability check fails for its own session.
+	"CERAA_HOME": true, "CERAA_SESSION_FILE": true,
 }
 
 func Sanitized() []string {

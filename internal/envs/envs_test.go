@@ -51,7 +51,17 @@ func TestSanitizedDropsSecretsKeepsShell(t *testing.T) {
 	t.Setenv("TELEGRAM_BOT_TOKEN", "x")
 	t.Setenv("OPENAI_API_KEY", "x")
 	t.Setenv("PATH", "/usr/bin")
+	t.Setenv("CERAA_HOME", "/data/ceraa")
+	t.Setenv("CERAA_SESSION_FILE", "/data/sessions")
 	joined := strings.Join(Sanitized(), "\n")
+	// Data locations survive: the CLI an agent shell invokes must resolve
+	// the daemon's own config, store and socket, or its capability check
+	// dials the wrong socket and own-session export is refused.
+	for _, want := range []string{"CERAA_HOME=/data/ceraa", "CERAA_SESSION_FILE=/data/sessions"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("data location %s dropped from child env", want)
+		}
+	}
 	for _, bad := range []string{"CERAA_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY"} {
 		if strings.Contains(joined, bad+"=") {
 			t.Fatalf("secret %s leaked into child env", bad)
