@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"ceraa/harness/followthrough"
 	"ceraa/harness/goal"
 	"ceraa/harness/operation"
 	"ceraa/internal/envs"
+	"ceraa/internal/proactivity"
 )
 
 // GoalTool is always in context: one tool, objective plus brief plan string.
@@ -163,6 +167,7 @@ func runGoal(spec operation.Spec) (string, error) {
 			return "", err
 		}
 		markGoalBoundary(spec)
+		followThroughGoal(spec, key, saved)
 		if changed && wasActive && !resetPlan && !carriedPlan {
 			return encodeGoalWithNote(saved, fmt.Sprintf(
 				"objective changed; the previous objective's plan (%d items), invariants and decisions were kept. Call goal with a new plan to start clean.",
@@ -270,6 +275,7 @@ func runGoal(spec operation.Spec) (string, error) {
 			return "", err
 		}
 		markGoalBoundary(spec)
+		followThroughGoal(spec, key, saved)
 		if foldNote != "" {
 			return encodeGoalWithNote(saved, foldNote), nil
 		}
@@ -388,4 +394,166 @@ type goalCreateResult struct {
 func encodeGoalWithNote(value goal.Goal, note string) string {
 	data, _ := json.Marshal(goalCreateResult{Goal: value, Note: note})
 	return string(data)
+}
+
+// followThroughGoal mirrors a saved goal into the follow-through
+// registry. A blocked goal registers (or refreshes) one watching item
+// so the commitment is watched and prepared instead of parked in the
+// transcript; a completed goal closes its item, and an active or
+// paused goal holds it. Every error is dropped: the goal save already
+// succeeded, and the registry must never fail the tool call that
+// recorded the work.
+//
+// Scope comes from the runner-stamped memory_scope and is fail-closed:
+// an empty, none, or shared scope registers nothing, because a
+// commitment whose owner cannot be named must not be planted in
+// someone else's registry. The runner always stamps a resolved scope,
+// so empty only happens off the runner path.
+func followThroughGoal(spec operation.Spec, key string, saved goal.Goal) {
+	if !proactivity.Enabled() {
+		return
+	}
+	scope, _ := spec.Args["memory_scope"].(string)
+	scope = strings.TrimSpace(scope)
+	if scope == "" || scope == followthrough.ScopeNone || scope == followthrough.ScopeShared {
+		return
+	}
+	sessionID, _ := spec.Args["session_id"].(string)
+	store := proactivity.Store()
+	switch saved.Status {
+	case goal.StatusBlocked:
+		kind, target := inferGoalWatch(saved.Reason)
+		blockerKind := followthrough.BlockerUnknown
+		if target != "" {
+			blockerKind = followthrough.BlockerMissingInput
+		}
+		role := followthrough.RoleOwner
+		if scope != followthrough.ScopeOwner {
+			// Least privilege: a group goal never becomes owner work,
+			// and its creator is not assumed to be the owner.
+			role = followthrough.RoleMember
+		}
+		item, created, err := store.UpsertBySource(followthrough.Item{
+			OwnerScope:     scope,
+			SessionID:      sessionID,
+			Title:          goalFollowThroughTitle(saved.Objective),
+			Objective:      saved.Objective,
+			SourceKind:     followthrough.SourceGoal,
+			SourceID:       key,
+			State:          followthrough.StateWatching,
+			CreatorRole:    role,
+			BlockerKind:    blockerKind,
+			BlockerSummary: saved.Reason,
+			WatchKind:      kind,
+			WatchTarget:    target,
+			AuthorityLevel: followthrough.AuthorityPrepare,
+			PrepareHint:    "draft next-step pack for when the blocker clears",
+		})
+		if err != nil || created {
+			return
+		}
+		// An item left held by an earlier pause, or watching with a
+		// stale blocker, is refreshed in place: re-blocking the goal
+		// is the same commitment with new evidence, not a second one.
+		_, _ = store.UpdateItem(item.ID, "goal", func(cur *followthrough.Item) error {
+			cur.Title = goalFollowThroughTitle(saved.Objective)
+			cur.Objective = saved.Objective
+			cur.SessionID = sessionID
+			cur.BlockerKind = blockerKind
+			cur.BlockerSummary = saved.Reason
+			cur.WatchKind = kind
+			cur.WatchTarget = target
+			cur.WatchTargetRedacted = followthrough.RedactTarget(target)
+			cur.PrepareHint = "draft next-step pack for when the blocker clears"
+			cur.State = followthrough.StateWatching
+			return nil
+		})
+	case goal.StatusCompleted:
+		transitionGoalFollowThrough(store, scope, key, followthrough.StateDone, "goal completed")
+	case goal.StatusActive, goal.StatusPaused:
+		transitionGoalFollowThrough(store, scope, key, followthrough.StateHeld, "goal "+string(saved.Status))
+	}
+}
+
+// transitionGoalFollowThrough moves the open item registered for one
+// goal, if there is one. Lookup is scope-bound through ListItems, so a
+// goal in one scope can never close another scope's commitment.
+func transitionGoalFollowThrough(store *followthrough.Store, scope, key string, to followthrough.State, reason string) {
+	items, err := store.ListItems(scope)
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		if item.Open() && item.SourceKind == followthrough.SourceGoal && item.SourceID == key {
+			_, _ = store.Transition(item.ID, to, "goal", reason)
+			return
+		}
+	}
+}
+
+func goalFollowThroughTitle(objective string) string {
+	title := strings.Join(strings.Fields(objective), " ")
+	if title == "" {
+		return "Blocked goal"
+	}
+	const max = 120
+	if len(title) <= max {
+		return title
+	}
+	cut := title[:max-3]
+	for !utf8.ValidString(cut) && len(cut) > 0 {
+		cut = cut[:len(cut)-1]
+	}
+	return strings.TrimSpace(cut) + "..."
+}
+
+var (
+	goalWatchQuotedRe  = regexp.MustCompile("`([A-Za-z0-9][A-Za-z0-9_./-]*)`")
+	goalWatchNamedRe   = regexp.MustCompile(`(?i)\b(?:command|runner|binary|tool)\s+["']?([A-Za-z0-9][A-Za-z0-9_./-]*)["']?\s+(?:is\s+)?(?:missing|not found|unavailable)\b`)
+	goalWatchMissingRe = regexp.MustCompile(`(?i)\b(?:missing|no such)\s+(?:command[:\s]+|runner[:\s]+|binary[:\s]+)?["']?([A-Za-z0-9][A-Za-z0-9_./-]*)`)
+	goalWatchSubjectRe = regexp.MustCompile(`(?i)\b([A-Za-z0-9][A-Za-z0-9_./-]*)\s+(?:command\s+)?(?:is\s+)?(?:missing|not found|unavailable)\b`)
+	goalWatchWordRe    = regexp.MustCompile(`(?i)\b(lgr|runner)\b`)
+)
+
+// inferGoalWatch reads a blocker reason for a missing command or
+// runner. The watch stays manual: a command watch needs an allowlisted
+// template the goal tool cannot invent, so the extracted name rides as
+// the manual target for the watcher and the digest to name. No
+// extractable name means a plain manual watch with no target.
+func inferGoalWatch(reason string) (followthrough.WatchKind, string) {
+	lower := strings.ToLower(reason)
+	mentions := strings.Contains(lower, "runner") || strings.Contains(lower, "lgr") ||
+		(strings.Contains(lower, "command") &&
+			(strings.Contains(lower, "missing") || strings.Contains(lower, "not found") ||
+				strings.Contains(lower, "unavailable") || strings.Contains(lower, "no such")))
+	if !mentions {
+		return followthrough.WatchManual, ""
+	}
+	for _, re := range []*regexp.Regexp{goalWatchNamedRe, goalWatchMissingRe, goalWatchQuotedRe, goalWatchSubjectRe} {
+		if m := re.FindStringSubmatch(reason); m != nil {
+			if target := cleanGoalWatchTarget(m[1]); target != "" {
+				return followthrough.WatchManual, target
+			}
+		}
+	}
+	if m := goalWatchWordRe.FindStringSubmatch(reason); m != nil {
+		return followthrough.WatchManual, strings.ToLower(m[1])
+	}
+	return followthrough.WatchManual, ""
+}
+
+func cleanGoalWatchTarget(target string) string {
+	target = strings.Trim(strings.TrimSpace(target), ".,;:!?()[]{}\"'")
+	// Words the patterns can capture that are never a command name.
+	switch strings.ToLower(target) {
+	case "", "the", "a", "an", "command", "runner", "binary", "tool", "is", "missing":
+		if strings.EqualFold(target, "runner") {
+			return "runner"
+		}
+		return ""
+	}
+	if len(target) > 80 {
+		return ""
+	}
+	return target
 }

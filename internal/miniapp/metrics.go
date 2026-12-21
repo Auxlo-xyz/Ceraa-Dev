@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"ceraa/internal/metrics"
+	"ceraa/internal/proactivity"
 )
 
 // Metrics and rhythm surface. Owner-only with the same re-check as
@@ -180,5 +182,6 @@ func (s *Server) handleRhythmDraft(w http.ResponseWriter, r *http.Request) {
 			inputs.Health = &report
 		}
 	}
+	inputs.FollowThrough = proactivity.DigestLines(body.Kind, time.Now())
 	writeJSON(w, map[string]any{"draft": metrics.BuildDraft(inputs)})
 }

@@ -17,6 +17,7 @@ import (
 
 	"ceraa/internal/config"
 	"ceraa/internal/metrics"
+	"ceraa/internal/proactivity"
 )
 
 func metricsService() (*metrics.Service, int64, error) {
@@ -352,6 +353,7 @@ var rhythmDraftCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		inputs.FollowThrough = proactivity.DigestLines(args[0], time.Now())
 		fmt.Fprintln(cmd.OutOrStdout(), metrics.BuildDraft(inputs))
 		return nil
 	},

@@ -42,6 +42,7 @@ import (
 	"ceraa/internal/envs"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
+	"ceraa/internal/proactivity"
 )
 
 type RunnerConfig struct {
@@ -319,6 +320,12 @@ type Runner struct {
 	// unchanged state re-rides every eighth refresh as a drift guard.
 	goalTailSent  string
 	goalTailSkips int
+	// followTail is the open follow-through block, deduped on the same
+	// terms as the goal block: changed state rides immediately,
+	// unchanged state re-rides every eighth refresh.
+	followTail      []llm.Item
+	followTailSent  string
+	followTailSkips int
 	// summaryRepairs bounds summary repair retries per run; a valid
 	// summary resets it. After the cap the natural server-derived label
 	// is the last resort, never a raw command or path.
@@ -1252,6 +1259,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// are refreshed before assembly. Their size is not estimated
 		// locally; assembly budgets from provider-reported usage only.
 		r.refreshGoalTail()
+		r.refreshFollowThroughTail(sess)
 		promptTail := r.promptTailItems()
 		baseMessages := r.messages(sess, toolDefs)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
@@ -3267,18 +3275,18 @@ func toolTurnWait(prepared []preparedTool) time.Duration {
 }
 
 var canonicalToolAliases = map[string]string{
-	"cat":            "read",
-	"read_file":      "read",
-	"fs_read":        "read",
-	"workspace_read": "read",
-	"shell":          "bash",
-	"exec":           "bash",
-	"file_write":     "write",
-	"file_edit":      "edit",
-	"edit_line":      "edit",
+	"cat":             "read",
+	"read_file":       "read",
+	"fs_read":         "read",
+	"workspace_read":  "read",
+	"shell":           "bash",
+	"exec":            "bash",
+	"file_write":      "write",
+	"file_edit":       "edit",
+	"edit_line":       "edit",
 	"batch_edit_file": "edit",
-	"apply_patch":    "edit",
-	"web_fetch":      "webfetch",
+	"apply_patch":     "edit",
+	"web_fetch":       "webfetch",
 	// The recon tools that were merged into one. A session recorded before
 	// the merge called the old names, and that history has to stay
 	// executable: the merge changed the name, not the capability.
@@ -3307,8 +3315,8 @@ var canonicalToolArgumentAliases = map[string]map[string]string{
 		"old": "old_text", "new": "new_text",
 		"search": "old_text", "replace": "new_text",
 	},
-	"bash":            {"cmd": "command", "script": "command", "shell_command": "command"},
-	"webfetch":        {"uri": "url", "link": "url"},
+	"bash":     {"cmd": "command", "script": "command", "shell_command": "command"},
+	"webfetch": {"uri": "url", "link": "url"},
 }
 
 // Sanitize the name every tool call carries before the registry lookup, here
@@ -5728,8 +5736,9 @@ func (r *Runner) setPromptTail(items ...llm.Item) {
 func (r *Runner) promptTailItems() []llm.Item {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
-	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.promptTail))
+	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.followTail)+len(r.promptTail))
 	merged = append(merged, r.goalTail...)
+	merged = append(merged, r.followTail...)
 	merged = append(merged, r.promptTail...)
 	return merged
 }
@@ -5783,6 +5792,54 @@ func (r *Runner) refreshGoalTail() {
 	r.setGoalTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: rendered})
 }
 
+// setFollowTail sets the open follow-through block riding the request
+// tail. It is separate from the goal block because the commitments
+// that matter most here belong to goals that are blocked, paused, or
+// gone: no active goal must not clear them.
+func (r *Runner) setFollowTail(items ...llm.Item) {
+	r.promptMu.Lock()
+	defer r.promptMu.Unlock()
+	r.followTail = items
+}
+
+// refreshFollowThroughTail re-reads the follow-through registry and
+// rides the capped open-commitments block for this session on the
+// request tail, past the cache seam with the goal block: freshness
+// without prefix churn. Scope is fail-closed through
+// privacyScopeOrNone, so an unresolved run sees nothing and owner
+// commitments never enter a group run. Subagent runs skip it: their
+// brief is the work, and the parent session owns the commitments.
+func (r *Runner) refreshFollowThroughTail(sess *sessionstore.Session) {
+	if sess != nil && sess.IsSubagent() {
+		r.setFollowTail()
+		return
+	}
+	rendered := proactivity.SessionContext(privacyScopeOrNone(r.resolveScope(sess)), r.cfg.SessionID)
+	if rendered == "" {
+		r.promptMu.Lock()
+		r.followTailSent = ""
+		r.followTailSkips = 0
+		r.promptMu.Unlock()
+		r.setFollowTail()
+		return
+	}
+	r.promptMu.Lock()
+	unchanged := rendered == r.followTailSent
+	if unchanged {
+		r.followTailSkips++
+	} else {
+		r.followTailSent = rendered
+		r.followTailSkips = 0
+	}
+	skip := unchanged && r.followTailSkips%8 != 0
+	r.promptMu.Unlock()
+	if skip {
+		r.setFollowTail()
+		return
+	}
+	r.setFollowTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: rendered})
+}
+
 // clearPromptTail drops the run-scoped prompts, called when a run starts and
 // when it ends so one run's nudges cannot leak into the next. The goal block
 // goes with them: the next run re-reads the goal itself.
@@ -5793,6 +5850,9 @@ func (r *Runner) clearPromptTail() {
 	r.goalTail = nil
 	r.goalTailSent = ""
 	r.goalTailSkips = 0
+	r.followTail = nil
+	r.followTailSent = ""
+	r.followTailSkips = 0
 	r.summaryRepairs = 0
 }
 

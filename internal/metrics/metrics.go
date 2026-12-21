@@ -792,6 +792,19 @@ func cronFor(kind, clock string) string {
 	return fmt.Sprintf("%d %d * * *", m, h)
 }
 
+// followThroughHeading names the follow-through block for one rhythm
+// kind: what needs the owner today, what moved or still waits, and
+// what the loop itself got wrong.
+func followThroughHeading(kind string) string {
+	switch kind {
+	case RhythmEvening:
+		return "Follow-through today:"
+	case RhythmMistake:
+		return "Follow-through mistakes:"
+	}
+	return "Follow-through for today:"
+}
+
 func rhythmLabel(kind string) string {
 	switch kind {
 	case RhythmMorning:
@@ -1064,6 +1077,11 @@ type DraftInputs struct {
 	Audit   []auditlog.Event
 	Health  *health.Report
 	Jobs    []scheduler.Job
+	// FollowThrough is the pre-rendered follow-through digest block,
+	// section titles included, computed by the caller from the
+	// registry. Lines, not registry types: this package must not
+	// import the follow-through store. Empty renders nothing.
+	FollowThrough []string
 }
 
 // BuildDraft renders one rhythm draft. Every number cites its
@@ -1149,6 +1167,16 @@ func BuildDraft(in DraftInputs) string {
 	for _, job := range failedJobs {
 		fmt.Fprintf(&b, "\nJob needing attention: %s last failed (%s) [source: scheduler job %s]\n",
 			job.Name, clip(job.LastError, 160), job.ID)
+	}
+
+	// Follow-through: open commitments the loop is watching, ready, or
+	// holding for a decision. The caller computed and deduped the
+	// lines; an empty block is silence, not a heading over nothing.
+	if len(in.FollowThrough) > 0 {
+		b.WriteString("\n" + followThroughHeading(kind) + "\n")
+		for _, line := range in.FollowThrough {
+			b.WriteString(line + "\n")
+		}
 	}
 
 	// Improvement suggestions, each tied to evidence above.

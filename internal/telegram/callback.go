@@ -835,6 +835,16 @@ func handleCallback(token string, q *callbackQuery) {
 		editCallback(token, chatID, q.Message.MessageID, "✍️ Reply with your answer.", nil)
 		return
 	}
+	if strings.HasPrefix(data, "ft:") {
+		// ft:<decisionID>:<index>. A follow-through decision button,
+		// delivered to the owner's private chat only. The handler checks
+		// the tapper is the owner in that chat, answers durably, strips
+		// the buttons, and wakes the session bounded to the chosen
+		// option. A stale tap edits the message to that fact and runs
+		// nothing.
+		handleFollowThroughCallback(token, q)
+		return
+	}
 	if strings.HasPrefix(data, "qans:") {
 		// qans:<token>. The answer text is behind the token: it used to be inlined
 		// and a single sentence overran the 64 byte limit, so questions with real

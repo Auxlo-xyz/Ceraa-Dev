@@ -9,6 +9,7 @@ import (
 	"ceraa/harness/scheduler"
 	"ceraa/internal/config"
 	"ceraa/internal/metrics"
+	"ceraa/internal/proactivity"
 )
 
 // Metrics and rhythm wiring. The records and guardrails live in
@@ -65,6 +66,7 @@ func runRhythmJob(token string, job scheduler.Job) error {
 	if report, err := collectDaemonHealth(context.Background(), nil); err == nil {
 		inputs.Health = &report
 	}
+	inputs.FollowThrough = proactivity.DigestLines(kind, time.Now())
 	draft := metrics.BuildDraft(inputs)
 	chatID := job.ChatID
 	if chatID == 0 {
@@ -185,6 +187,7 @@ func handleRhythmCommand(token string, chatID int64, text string) {
 		if report, err := collectDaemonHealth(context.Background(), nil); err == nil {
 			inputs.Health = &report
 		}
+		inputs.FollowThrough = proactivity.DigestLines(kind, time.Now())
 		send(token, chatID, metrics.BuildDraft(inputs))
 	default:
 		send(token, chatID, "Usage: /rhythm, /rhythm preview morning,evening <IANA timezone e.g. Africa/Lagos, Europe/Berlin, America/Toronto, Asia/Tokyo, Australia/Sydney>, /rhythm apply morning,evening <timezone>, /rhythm apply none, /rhythm draft morning")

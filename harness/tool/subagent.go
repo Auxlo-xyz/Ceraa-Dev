@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ceraa/harness/operation"
+	"ceraa/internal/proactivity"
 )
 
 // The subagent tool delegates work to a child agent.
@@ -150,6 +151,7 @@ type taskRecord struct {
 	description string
 	brief       string
 	budget      int
+	scope       string
 }
 
 // ensure lazily creates the maps under the tool's lock: run is entered from one
@@ -287,6 +289,8 @@ func validSubagentType(kind string) bool {
 // It is a tool.Runner rather than an operation, like get_goal and list_secrets: a
 // subagent is a nested agent loop, not a queued unit of work, and putting it on
 // the operation pool would occupy a concurrency slot for the whole of its run.
+func scopeOf(spec operation.Spec) string { s, _ := spec.Args["memory_scope"].(string); return s }
+
 func (t *TaskTool) Run(spec operation.Spec) (string, error) {
 	return t.RunContext(context.Background(), spec)
 }
@@ -355,13 +359,15 @@ func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error)
 		}
 	}
 	t.mu.Lock()
-	t.records[id] = taskRecord{kind: kind, description: strings.TrimSpace(description), brief: brief, budget: budget.Soft}
+	t.records[id] = taskRecord{kind: kind, description: strings.TrimSpace(description), brief: brief, budget: budget.Soft, scope: scopeOf(spec)}
 	t.inflight++
 	t.mu.Unlock()
 
 	// The brief is built now, while this child is the only one with its
 	// record live: computing it inside the goroutine would race with
 	// siblings finishing and changing the list under it.
+	sessionID, _ := spec.Args["session_id"].(string)
+	proactivity.RegisterSubagent(scopeOf(spec), sessionID, id, description)
 	go t.runBackground(id, kind, t.briefWithSiblings(id, brief), budget, child, slot)
 	return fmt.Sprintf("<task id=%q type=%q state=\"running\">\nStarted in the background. Its report will arrive as a message when it finishes. Continue with other work; do not start a duplicate.\n</task>", id, kind), nil
 }
@@ -384,6 +390,9 @@ func (t *TaskTool) runBackground(id, kind, brief string, budget RequestBudget, c
 		defer cancel()
 	}
 	result, runErr := child.Run(ctx, brief, budget)
+	t.mu.Lock()
+	scope := t.records[id].scope
+	t.mu.Unlock()
 	t.clearRecord(id)
 	t.release(slot)
 	done := TaskCompletion{ID: id, Kind: kind, Requests: result.Requests, Final: result.Final}
@@ -402,6 +411,7 @@ func (t *TaskTool) runBackground(id, kind, brief string, budget RequestBudget, c
 	default:
 		done.State = "completed"
 	}
+	proactivity.CompleteSubagent(scope, id, done.State)
 	if t.Deliver != nil {
 		t.Deliver(done)
 	}
