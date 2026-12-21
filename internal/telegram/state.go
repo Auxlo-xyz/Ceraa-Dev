@@ -73,10 +73,14 @@ type bridgeState struct {
 	// file from before group support simply has no key, and private chat
 	// state is untouched by its presence.
 	Groups map[string]*groupConfig `json:"groups,omitempty"`
-	// KeyboardRemoved marks the one-time ReplyKeyboardRemove migration:
-	// older builds attached a persistent reply keyboard, and Telegram
-	// keeps showing it until a message explicitly removes it.
+	// KeyboardRemoved is the retired v1 migration marker. It was claimed
+	// before the removal was sent and the carrier was deleted at once, so
+	// installs carrying it can still show the keyboard. Kept only so old
+	// state files load; v2 tracking below supersedes it.
 	KeyboardRemoved bool `json:"keyboard_removed,omitempty"`
+	// KeyboardRemovedChats records, per private chat, the removal
+	// migration version that was successfully delivered there.
+	KeyboardRemovedChats map[string]int `json:"keyboard_removed_chats,omitempty"`
 }
 
 var defaultState = loadBridgeState()
@@ -790,17 +794,29 @@ func (s *bridgeState) takeUploads(key uploadKey) []uploadNote {
 	return notes
 }
 
-// claimKeyboardRemoval reports true exactly once per install: the first
-// authorised private message after the keyboard was retired sends the
-// removal, and the persisted marker keeps it from repeating.
-func (s *bridgeState) claimKeyboardRemoval() bool {
+// keyboardRemovalVersion is bumped whenever the removal delivery changes
+// in a way that must reach chats an earlier version already claimed. V1
+// claimed before sending and deleted its carrier immediately, which let
+// clients restore the keyboard, so v2 must re-send even where v1 ran.
+const keyboardRemovalVersion = 2
+
+// needsKeyboardRemoval reports whether this chat still owes a removal at
+// the current version. It claims nothing: the marker is written only
+// after Telegram accepts the removal, so a failed send retries on the
+// next authorised private message instead of being spent silently.
+func (s *bridgeState) needsKeyboardRemoval(chatID int64) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.KeyboardRemovedChats[strconv.FormatInt(chatID, 10)] < keyboardRemovalVersion
+}
+
+// markKeyboardRemoval records a delivered removal for one chat.
+func (s *bridgeState) markKeyboardRemoval(chatID int64) {
 	s.mu.Lock()
-	if s.KeyboardRemoved {
-		s.mu.Unlock()
-		return false
+	if s.KeyboardRemovedChats == nil {
+		s.KeyboardRemovedChats = make(map[string]int)
 	}
-	s.KeyboardRemoved = true
+	s.KeyboardRemovedChats[strconv.FormatInt(chatID, 10)] = keyboardRemovalVersion
 	s.mu.Unlock()
 	_ = s.save()
-	return true
 }

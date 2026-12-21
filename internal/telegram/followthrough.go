@@ -472,7 +472,7 @@ func deliverFollowThroughNotification(token string, allowID int64, store *follow
 		return
 	}
 	text, keyboard := followThroughNotificationMessage(store, notification)
-	if sendWithKeyboard(token, allowID, text, keyboard) == 0 {
+	if sendWithMarkup(token, allowID, text, keyboard) == 0 {
 		if err := store.FailNotification(notification.ItemID, notification.Fingerprint, notification.Summary, now); err != nil {
 			logger.Warn("follow-through fail notification: " + err.Error())
 		}

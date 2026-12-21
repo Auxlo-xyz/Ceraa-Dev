@@ -19,7 +19,7 @@ import (
 // missing from this list, which is how a <b> survived in a removal confirmation.
 var plainSendHelpers = map[string]bool{
 	"send":                  true,
-	"sendWithKeyboard":      true,
+	"sendWithMarkup":        true,
 	"sendMessageWithMarkup": true,
 	"sendPlainMessage":      true,
 	"editCallback":          true,

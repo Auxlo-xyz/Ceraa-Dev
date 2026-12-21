@@ -228,10 +228,8 @@ func (r *runRenderer) ensureMessage() int {
 	}
 	messageID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, seed)
 	if err != nil {
-		// Carry the reply keyboard from creation. Every later step of the run only
-		// edits this message, and an edit that omits reply_markup leaves the existing
-		// one in place, so this one call covers the streamed text and the final answer.
-		messageID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, seed, mainKeyboardFor(r.chatID))
+		// Plain fallback; the send choke attaches ReplyKeyboardRemove.
+		messageID = sendWithMarkupThread(r.token, r.chatID, r.threadID, seed, nil)
 	}
 	r.mu.Lock()
 	r.messageID = messageID
@@ -349,7 +347,7 @@ func (r *runRenderer) renderTools() {
 		if item.message == 0 {
 			id, err := sendRichMessageThread(r.token, r.chatID, r.threadID, item.text)
 			if err != nil {
-				id = sendWithKeyboardThread(r.token, r.chatID, r.threadID, item.text, nil)
+				id = sendWithMarkupThread(r.token, r.chatID, r.threadID, item.text, nil)
 			}
 			if id == 0 {
 				logger.Warn("Telegram tool message could not be created")
@@ -885,7 +883,7 @@ func (r *runRenderer) endAnswerBlock() {
 		// final answer supersedes it.
 		publishedID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content))
 		if err != nil {
-			publishedID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, truncateStream(content), mainKeyboardFor(r.chatID))
+			publishedID = sendWithMarkupThread(r.token, r.chatID, r.threadID, truncateStream(content), nil)
 		}
 		if publishedID != 0 {
 			r.logAnswerPreview(truncateStream(content))
@@ -1245,7 +1243,7 @@ func (r *runRenderer) publishPreviewBlock(text string) {
 		return
 	}
 	if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, text); err != nil {
-		if sendWithKeyboardThread(r.token, r.chatID, r.threadID, text, mainKeyboardFor(r.chatID)) == 0 {
+		if sendWithMarkupThread(r.token, r.chatID, r.threadID, text, nil) == 0 {
 			logger.Warn("Telegram answer preview publication failed")
 			return
 		}
@@ -1794,9 +1792,8 @@ func postTelegramEditMessage(token string, payload map[string]any) error {
 // sendRichMessage creates the assistant message through the rich endpoint.
 //
 // The payload is exactly chat_id plus rich_message and nothing else. Adding a
-// reply_markup key here, to attach the reply keyboard, broke the endpoint's own
-// rendering of tool calls and thoughts, so the keyboard is attached afterwards by
-// a separate markup-only call instead. The endpoint is private and undocumented;
+// reply_markup key here broke the endpoint's own rendering of tool calls
+// and thoughts. The endpoint is private and undocumented;
 // treat its payload as fixed.
 func sendRichMessage(token string, chatID int64, markdown string) (int, error) {
 	return sendRichMessageThread(token, chatID, -1, markdown)

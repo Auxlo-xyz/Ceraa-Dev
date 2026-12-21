@@ -713,16 +713,8 @@ func discardTelegramResponse(resp *http.Response) {
 	_ = resp.Body.Close()
 }
 
-// mainKeyboardFor returns no reply keyboard. The persistent Mode/Status/
-// Hub/Reasoning keyboard is retired: configuration lives in the Mini App
-// sheets, and /hub remains as the chat fallback. Existing chats get one
-// ReplyKeyboardRemove migration message; see claimKeyboardRemoval.
-func mainKeyboardFor(chatID int64) map[string]any {
-	return nil
-}
-
 func send(token string, chatID int64, text string) int {
-	return sendWithKeyboard(token, chatID, text, mainKeyboardFor(chatID))
+	return sendWithMarkup(token, chatID, text, nil)
 }
 func sendHub(token string, chatID int64) {
 	// Named, so Back into the hub re-renders it. Replaying a snapshot left every
@@ -750,6 +742,14 @@ func sendMessagePayloadThread(token string, chatID int64, threadID int, text str
 	}
 	if parseMode != "" {
 		payload["parse_mode"] = parseMode
+	}
+	if kb == nil && chatID > 0 {
+		// Force purge: the retired reply keyboard has no server-side
+		// readback, so there is no confirmation to wait for. Every plain
+		// private message carries ReplyKeyboardRemove, so any message a
+		// client receives takes the keyboard down, forever. Inline
+		// markup is mutually exclusive and passes through untouched.
+		kb = removeKeyboardMarkup()
 	}
 	if kb != nil {
 		payload["reply_markup"] = kb
@@ -794,23 +794,23 @@ func isTelegramParseError(err error) bool {
 	return strings.Contains(message, "parse entities") || strings.Contains(message, "can't parse")
 }
 
-// sendChunksForKeyboard returns the pieces sendWithKeyboard sends one at a
+// sendChunks returns the pieces sendWithMarkup sends one at a
 // time. Each piece fits sendMessage's 4096 UTF-16 code unit cap, so an emoji
 // (two units) cannot push a chunk over the limit; a text that already fits is
 // returned as a single piece.
-func sendChunksForKeyboard(text string) []string {
+func sendChunks(text string) []string {
 	return chunkTelegramPlain(text, 4000)
 }
 
-func sendWithKeyboard(token string, chatID int64, text string, kb map[string]any) int {
-	return sendWithKeyboardThread(token, chatID, -1, text, kb)
+func sendWithMarkup(token string, chatID int64, text string, kb map[string]any) int {
+	return sendWithMarkupThread(token, chatID, -1, text, kb)
 }
 
-func sendWithKeyboardThread(token string, chatID int64, threadID int, text string, kb map[string]any) int {
-	chunks := sendChunksForKeyboard(text)
+func sendWithMarkupThread(token string, chatID int64, threadID int, text string, kb map[string]any) int {
+	chunks := sendChunks(text)
 	if len(chunks) > 1 {
 		for _, chunk := range chunks[:len(chunks)-1] {
-			if sendWithKeyboardThread(token, chatID, threadID, chunk, nil) == 0 {
+			if sendWithMarkupThread(token, chatID, threadID, chunk, nil) == 0 {
 				return 0
 			}
 		}
@@ -865,19 +865,14 @@ func sendHTML(token string, chatID int64, text string, kb map[string]any) int {
 	return 0
 }
 
-// sendPlainMessage sends without inline markup.
-//
-// send() was the only sender that attached it, so the answer to an actual prompt
-// went out with no keyboard at all, while /help and other command replies looked
-// fine. Every bot message that carries the keyboard is another carrier, and the
-// keyboard only disappears once all of them are gone, which is what makes it
-// survive the deletion of any single command message.
+// sendPlainMessage sends without inline markup. The send choke still
+// attaches ReplyKeyboardRemove in private chats.
 func sendPlainMessage(token string, chatID int64, text string) int {
 	return sendPlainMessageThread(token, chatID, -1, text)
 }
 
 func sendPlainMessageThread(token string, chatID int64, threadID int, text string) int {
-	messageID, err := sendMessagePayloadThread(token, chatID, threadID, text, "", mainKeyboardFor(chatID))
+	messageID, err := sendMessagePayloadThread(token, chatID, threadID, text, "", nil)
 	if err != nil {
 		logger.Warn("Telegram sendMessage failed: " + err.Error())
 		return 0
@@ -1621,8 +1616,10 @@ func Run() error {
 			// One-time migration: take the retired reply keyboard down in
 			// the owner's private chat. Telegram keeps showing the last
 			// keyboard until a message removes it explicitly.
-			if u.Message.Chat.ID > 0 && u.Message.Chat.ID == allowID && defaultState.claimKeyboardRemoval() {
-				sendKeyboardRemoval(token, u.Message.Chat.ID)
+			if u.Message.Chat.ID > 0 && defaultState.needsKeyboardRemoval(u.Message.Chat.ID) {
+				if sendKeyboardRemoval(token, u.Message.Chat.ID) != 0 {
+					defaultState.markKeyboardRemoval(u.Message.Chat.ID)
+				}
 			}
 			// The newest authorised user message is what tg_react's reply
 			// target resolves to.
@@ -2073,7 +2070,7 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 						// Telegram rejects the entire message rather than the button.
 						// The prompt therefore never appeared, and the tool sat on its
 						// five minute timeout with nothing on screen to answer.
-						sendWithKeyboard(token, promptChatID,
+						sendWithMarkup(token, promptChatID,
 							permissionPromptText(promptPrefix, tool, e.Data["args"], receiptID, requester),
 							permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scopeOfEvent(e.Data), ReceiptID: receiptID}))
 					case event.TypeQuestion:

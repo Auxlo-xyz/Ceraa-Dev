@@ -13,7 +13,7 @@ func Commands() []CommandSpec {
 		{"rhythm", "Morning plan, evening and mistake review drafts"},
 		{"metrics", "Sourced metrics report"},
 		{"help", "Show available commands"},
-		{"keyboard", "Force the reply keyboard to reappear"},
+		{"keyboard", "Remove the retired reply keyboard"},
 		{"apilog", "Toggle Telegram API call tracing"},
 		{"hub", "Open the control hub"},
 		{"purge", "Restart the web tunnel and republish its address"},
