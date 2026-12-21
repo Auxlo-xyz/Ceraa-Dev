@@ -62,7 +62,7 @@ func TestRenderEffectiveCgroupLimits(t *testing.T) {
 		"container: yes (docker)",
 		"effective cpu: 1.5 cores (host 8)",
 		"effective ram: 6 GiB (host 8 GiB)",
-		"disk: 141 GiB free of 200 GiB",
+		"disk: 200 GiB total (data dir filesystem)",
 		"shell: bash; runtimes: git 2.43.0, python3 3.12.3",
 		"data dir: /home/user/.config/ceraa",
 		"companions present: ocellus, anomis, faze-cdylib; missing: memrie",
@@ -78,12 +78,17 @@ func TestRenderEffectiveCgroupLimits(t *testing.T) {
 	again := Render(Options{
 		Root: root, DataDir: "/home/user/.config/ceraa", Shell: "bash",
 		HostCPUs: 8, GOOS: "linux", GOARCH: "amd64",
-		Disk:       func(string) (uint64, uint64, bool) { return 200 << 30, 141 << 30, true },
+		// Free space differs wildly: it is volatile, must not appear,
+		// and must not change a single byte of the cached prefix.
+		Disk: func(string) (uint64, uint64, bool) { return 200 << 30, 3 << 30, true },
 		Runtimes:   [][2]string{{"git", "2.43.0"}, {"python3", "3.12.3"}},
 		Companions: []provision.CompanionStatus{{Name: "ocellus", OK: true}, {Name: "anomis", OK: true}, {Name: "memrie"}, {Name: "faze-cdylib", OK: true, Library: true}},
 	})
 	if again != block {
 		t.Errorf("render not deterministic:\n%s\n---\n%s", block, again)
+	}
+	if strings.Contains(block, "free") {
+		t.Errorf("volatile free space leaked into stable prefix:\n%s", block)
 	}
 }
 
