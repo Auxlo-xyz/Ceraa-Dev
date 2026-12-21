@@ -10,10 +10,12 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ceraa/harness/operation"
 	"ceraa/harness/redact"
+	"ceraa/internal/envs"
 	"ceraa/internal/logger"
 	"ceraa/internal/textutil"
 )
@@ -166,6 +168,78 @@ type runRenderer struct {
 	// the remaining ticks take the plain path without paying for a round trip
 	// that is known to come back 400.
 	richEditUnavailable bool
+	// draftEnabled streams the answer preview as a native Telegram draft
+	// (sendRichMessageDraft, Bot API 10.1) instead of a created message
+	// edited in place. Drafts are private-chat only, ephemeral, and carry
+	// the native stop button (can_stop, Bot API 10.3): pressing it delivers
+	// a stopped_message_generation update that cancels the run. The final
+	// answer is still persisted with sendRichMessage, exactly as a preview
+	// message would have been completed. CERAA_DRAFT_STREAMING=off restores
+	// the legacy edit path; groups always use it.
+	draftEnabled bool
+	// draftID identifies the current answer block's draft. Updates carrying
+	// the same id animate; a new block takes a new id. Zero means no draft
+	// is on screen for the current block.
+	draftID int64
+	// draftSent is the text the API last accepted on the draft, and
+	// draftLastPush when. A draft expires after about 30 seconds, so an
+	// unchanged text is re-sent once it goes stale rather than skipped.
+	draftSent     string
+	draftLastPush time.Time
+	// draftPlainOnly latches when the rich draft endpoint refuses, so later
+	// ticks go straight to sendMessageDraft. draftUnavailable latches when
+	// both draft endpoints refuse, and the run falls back to the legacy
+	// created-message edit path for its remainder.
+	draftPlainOnly   bool
+	draftUnavailable bool
+}
+
+// draftStreamingEnabled reports whether native draft streaming is on.
+// It defaults on for private chats; the env switch exists so a broken
+// draft endpoint on a given install can be turned off without a rebuild.
+func draftStreamingEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(envs.Get("DRAFT_STREAMING"))) {
+	case "off", "0", "false", "no":
+		return false
+	}
+	return true
+}
+
+// draftRenderers maps a private chat to the renderer currently streaming
+// into it, so a stopped_message_generation update can find the run its
+// draft belongs to. The draft_id in the update must still match the
+// renderer's current block before anything is cancelled, so a stale stop
+// press can never kill a newer run in the same chat.
+var draftRenderers sync.Map // chatID int64 -> *runRenderer
+
+var draftSeq atomic.Int64
+
+// nextDraftID mints a non-zero draft identifier. The time component keeps
+// ids distinct across restarts, the sequence within one millisecond.
+func nextDraftID() int64 {
+	return time.Now().UnixMilli()*1000 + draftSeq.Add(1)%1000
+}
+
+// handleStoppedGeneration cancels the run whose draft the user stopped.
+// It reports whether a matching live draft was found.
+func handleStoppedGeneration(chatID int64, threadID int, draftID int64) bool {
+	value, ok := draftRenderers.Load(chatID)
+	if !ok {
+		return false
+	}
+	r, ok := value.(*runRenderer)
+	if !ok || r == nil {
+		return false
+	}
+	r.mu.Lock()
+	match := r.draftID != 0 && r.draftID == draftID && r.threadID == threadID && !r.stopped
+	r.mu.Unlock()
+	if !match {
+		return false
+	}
+	logger.Info(fmt.Sprintf("Telegram draft generation stopped by user chat=%d draft=%d", chatID, draftID))
+	r.stop()
+	return true
 }
 
 // truncateStatus shortens a status line to fit a button label.
@@ -183,9 +257,13 @@ func newRunRenderer(token string, chatID int64) *runRenderer {
 		chatID:        chatID,
 		groupRedacted: chatID < 0 && !groupDetailedActivity(chatID),
 		devMode:       chatID >= 0 && defaultState.devModeEnabled(),
+		draftEnabled:  chatID > 0 && draftStreamingEnabled(),
 		started:       time.Now(),
 		streamSignal:  make(chan struct{}, 1),
 		streamDone:    make(chan struct{}),
+	}
+	if renderer.draftEnabled {
+		draftRenderers.Store(chatID, renderer)
 	}
 	// No message is created here. The assistant message is created by
 	// ensureMessage the first time there is something to put in it: the first
@@ -407,7 +485,11 @@ func (r *runRenderer) renderStream() {
 		r.mu.Unlock()
 		return
 	}
+	draft := r.draftEnabled && !r.draftUnavailable && r.messageID == 0
 	r.mu.Unlock()
+	if draft && r.renderDraft() {
+		return
+	}
 	messageID := r.ensureMessage()
 	r.mu.Lock()
 	text := r.streamTextLocked()
@@ -442,6 +524,148 @@ func (r *runRenderer) renderStream() {
 	r.sentStream = text
 	r.sentStreamID = messageID
 	r.mu.Unlock()
+}
+
+// draftRefreshAfter is how old an accepted draft may get before the same
+// text is re-sent to keep it alive. Telegram expires a draft after about
+// 30 seconds; refreshing at 20 keeps a long tool call from letting the
+// interim prose vanish off the screen.
+const draftRefreshAfter = 20 * time.Second
+
+// renderDraft pushes the current preview as a native draft. It reports
+// whether the draft path handled the render; false means both draft
+// endpoints refused and the caller should take the legacy edit path,
+// which also latches for the rest of the run.
+func (r *runRenderer) renderDraft() bool {
+	r.mu.Lock()
+	text := r.streamTextLocked()
+	if text == "" {
+		r.mu.Unlock()
+		return true
+	}
+	if r.draftID == 0 {
+		r.draftID = nextDraftID()
+	}
+	draftID := r.draftID
+	plainOnly := r.draftPlainOnly
+	skip := text == r.draftSent && time.Since(r.draftLastPush) < draftRefreshAfter
+	r.mu.Unlock()
+	if skip {
+		return true
+	}
+	if !plainOnly {
+		err := sendRichMessageDraft(r.token, r.chatID, r.threadID, draftID, text)
+		if err == nil {
+			r.recordDraftSent(draftID, text)
+			return true
+		}
+		logger.Warn("Telegram rich draft refused, falling back to plain draft: " + err.Error())
+		r.mu.Lock()
+		r.draftPlainOnly = true
+		r.mu.Unlock()
+	}
+	if err := sendMessageDraft(r.token, r.chatID, r.threadID, draftID, text); err != nil {
+		logger.Warn("Telegram draft streaming unavailable, falling back to message edits: " + err.Error())
+		r.mu.Lock()
+		r.draftUnavailable = true
+		r.draftID = 0
+		r.draftSent = ""
+		r.mu.Unlock()
+		return false
+	}
+	r.recordDraftSent(draftID, text)
+	return true
+}
+
+func (r *runRenderer) recordDraftSent(draftID int64, text string) {
+	r.mu.Lock()
+	if r.draftID == draftID {
+		r.draftSent = text
+		r.draftLastPush = time.Now()
+	}
+	r.mu.Unlock()
+}
+
+// draftStale reports whether a live draft is close enough to its expiry
+// that the ticker should signal a refresh render.
+func (r *runRenderer) draftStale() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.draftEnabled && r.draftID != 0 && !r.stopped &&
+		strings.TrimSpace(r.streamContent) != "" &&
+		time.Since(r.draftLastPush) >= draftRefreshAfter
+}
+
+// clearDraftLocked retires the current block's draft identity. The draft
+// itself disappears when the bot next sends a message, which every caller
+// of this is about to do with the published text.
+func (r *runRenderer) clearDraftLocked() {
+	r.draftID = 0
+	r.draftSent = ""
+	r.draftLastPush = time.Time{}
+}
+
+// sendRichMessageDraft streams a partial rich message. can_stop shows the
+// native stop button and keep_on_stop keeps the partial visible briefly
+// after it is pressed; resolvePreview then persists the partial as a real
+// message, which is what the API docs recommend for full preservation.
+func sendRichMessageDraft(token string, chatID int64, threadID int, draftID int64, markdown string) error {
+	payload := map[string]any{
+		"chat_id":      chatID,
+		"draft_id":     draftID,
+		"can_stop":     true,
+		"keep_on_stop": true,
+		"rich_message": map[string]any{
+			"markdown": fixTables(markdown),
+		},
+	}
+	if threadID != 0 {
+		payload["message_thread_id"] = threadID
+	}
+	return postTelegramDraft(token, "sendRichMessageDraft", payload)
+}
+
+// sendMessageDraft is the plain-text draft, the fallback when the rich
+// draft endpoint refuses. The text is already capped by truncateStream.
+func sendMessageDraft(token string, chatID int64, threadID int, draftID int64, text string) error {
+	payload := map[string]any{
+		"chat_id":      chatID,
+		"draft_id":     draftID,
+		"can_stop":     true,
+		"keep_on_stop": true,
+		"text":         text,
+	}
+	if threadID != 0 {
+		payload["message_thread_id"] = threadID
+	}
+	return postTelegramDraft(token, "sendMessageDraft", payload)
+}
+
+func postTelegramDraft(token, method string, payload map[string]any) error {
+	body, _ := json.Marshal(payload)
+	resp, err := doTelegramPost(api(method, token), body)
+	if err != nil {
+		return err
+	}
+	if resp == nil {
+		return fmt.Errorf("%s: empty response", method)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("%s: HTTP %d: %s", method, resp.StatusCode, raw)
+	}
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return fmt.Errorf("%s response: %w", method, err)
+	}
+	if !result.OK {
+		return &telegramAPIError{method: method, description: result.Description}
+	}
+	return nil
 }
 
 // streamMinInterval is the floor between two outbound stream edits in the first
@@ -571,7 +795,7 @@ func (r *runRenderer) runToolTicker() {
 			timer.Stop()
 			return
 		case <-timer.C:
-			if r.tickToolElapsed() {
+			if r.tickToolElapsed() || r.draftStale() {
 				r.signalStream()
 			}
 		}
@@ -795,6 +1019,14 @@ func (r *runRenderer) setCancel(cancel context.CancelFunc) {
 }
 
 func (r *runRenderer) close() {
+	if r.draftEnabled {
+		// Only unregister ourselves: a newer run in the same chat may
+		// already have taken the slot, and its stop button must keep
+		// working after this renderer closes.
+		if value, ok := draftRenderers.Load(r.chatID); ok && value == any(r) {
+			draftRenderers.Delete(r.chatID)
+		}
+	}
 	if r.streamSignal == nil {
 		return
 	}
@@ -855,11 +1087,41 @@ func (r *runRenderer) endAnswerBlock() {
 	r.mu.Lock()
 	messageID := r.messageID
 	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
-	if messageID == 0 || content == "" {
+	draftID := r.draftID
+	if content == "" {
+		r.clearDraftLocked()
+		r.mu.Unlock()
+		return
+	}
+	if messageID == 0 && draftID == 0 {
 		r.mu.Unlock()
 		return
 	}
 	r.mu.Unlock()
+	if messageID == 0 {
+		// The fragment lived only as a draft, which expires and is
+		// replaced by the next block. Persist it as a real message, and
+		// record it as the sent fragment so finish can complete it in
+		// place when the final answer supersedes it.
+		publishedID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content))
+		if err != nil {
+			publishedID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, truncateStream(content), mainKeyboardFor(r.chatID))
+		}
+		if publishedID != 0 {
+			r.logAnswerPreview(truncateStream(content))
+		} else {
+			logger.Warn("Telegram draft fragment publication failed")
+		}
+		r.mu.Lock()
+		r.streamContent = ""
+		r.clearDraftLocked()
+		if publishedID != 0 {
+			r.sentStream = truncateStream(content)
+			r.sentStreamID = publishedID
+		}
+		r.mu.Unlock()
+		return
+	}
 	published := true
 	if err := r.editRichOrUnavailable(messageID, truncateStream(content)); err != nil {
 		if err := editTelegramMessage(r.token, r.chatID, messageID, truncateStream(content)); err != nil {
@@ -901,6 +1163,12 @@ func (r *runRenderer) streamRestart() {
 		return
 	}
 	r.streamContent = ""
+	// The draft keeps its id across a resend, so the replacement animates
+	// over the fragment instead of cutting to a new bubble. Only the
+	// accepted-text record resets, or an identical opening would read as
+	// already delivered.
+	r.draftSent = ""
+	r.draftLastPush = time.Time{}
 	if r.messageID != 0 {
 		// Recorded as this message's text with nothing current on it, so the
 		// first delta of the resend is pushed as an edit. Leaving the previous
@@ -1124,6 +1392,10 @@ func (r *runRenderer) markReasoningOnly() {
 	r.streamContent = ""
 	r.sentStream = ""
 	r.sentStreamID = 0
+	// A draft showing this text is retired with the block: the publish or
+	// fold below sends a real message, which replaces the draft on screen,
+	// and the next prose block must take a fresh draft id.
+	r.clearDraftLocked()
 	r.mu.Unlock()
 	content = textutil.StripGoalNarration(content)
 	if strings.TrimSpace(content) == "" {
@@ -1346,12 +1618,29 @@ func (r *runRenderer) resolvePreview() {
 	r.mu.Lock()
 	messageID := r.messageID
 	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
+	draftID := r.draftID
 	if content == "" {
 		r.messageID = 0
 		r.sentStream = ""
 		r.sentStreamID = 0
+		r.clearDraftLocked()
 	}
 	r.mu.Unlock()
+	if messageID == 0 && draftID != 0 && content != "" {
+		// The partial answer lived only as a draft. keep_on_stop holds it
+		// on screen briefly, but a draft still expires: persist the
+		// partial as a real message so stopping a run keeps what it had
+		// written, the same record the legacy preview message left.
+		if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content)); err != nil {
+			if sendPlainFallbackThread(r.token, r.chatID, r.threadID, truncateStream(content)) == 0 {
+				logger.Warn("Telegram stopped draft could not be preserved")
+			}
+		}
+		r.mu.Lock()
+		r.clearDraftLocked()
+		r.mu.Unlock()
+		return
+	}
 	if messageID == 0 {
 		return
 	}
