@@ -1597,6 +1597,10 @@ func Run() error {
 	// transitions only. Started here, after the scheduler and Mini App
 	// exist, so its first collection sees the whole install.
 	startHealthMonitor(shutdown, token, allowID)
+	// The follow-through watcher rides the same lifetime: boot reconcile
+	// for preparation lost to the restart, then a one-minute tick that
+	// delivers owner-private notifications and decision buttons.
+	startFollowThroughWatcher(shutdown, token, allowID)
 	notePollStarted()
 	fmt.Printf("telegram polling start offset=%d\n", offset)
 	// The boot wave of native allocations (faze engine, migration decode
@@ -4680,6 +4684,11 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 		svc.OwnerID = cfg.AllowID
 		cfg.Metrics = svc
 	}
+	// Follow-through registry beside metrics: the shared store, so
+	// the card and the watcher read one registry. Nil when
+	// proactivity is off, which the routes answer 503 and the card
+	// hides.
+	cfg.FollowThrough = FollowThroughStore()
 	seedNamedAgentsIfFresh()
 	if svc, err := namedAgentsService(); err == nil {
 		svc.OwnerID = cfg.AllowID

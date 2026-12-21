@@ -2002,6 +2002,13 @@
     .setup-skip { margin-left: auto; background: none; border: 0; color: var(--ink-3);
       font-size: 12.5px; cursor: pointer; padding: 6px 2px; }
     .setup-err { font-size: 12.5px; color: var(--fault); margin-top: 10px; }
+    /* Follow-through: decisions first, then watching and held rows.
+       Option buttons reuse the setup option shape. */
+    .ft-decision { padding: 4px 0 12px; }
+    .ft-decision + .ft-decision { border-top: 1px solid var(--rule); padding-top: 14px; }
+    .ft-decision .setup-opt:disabled { opacity: 0.55; cursor: default; }
+    .ft-rec { margin-left: 8px; vertical-align: 1px; }
+    .ft-refs { margin: 4px 0 10px; }
   /* ---- native dark (stops android force-dark from inverting) ---- */
     @media (prefers-color-scheme: dark) {
       :root {
@@ -3346,6 +3353,186 @@
 </button>
           </div>
         </div>
+      );
+    }
+
+    // Follow-through: open commitments the watcher is carrying.
+    // Self-fetching like Setup, and gone entirely when nothing is
+    // open: no heading, no orphan card. Decisions come first because
+    // they are the only rows that need the owner; tapping an option
+    // posts the answer and refetches, so an answered or superseded
+    // decision (409) is replaced by the live state, never retried.
+    // Watching rows show the next check, held rows say why they wait,
+    // and prepared work is named by its reference.
+    function ftUntil(iso) {
+      if (!iso) return "";
+      const t = new Date(iso).getTime();
+      if (isNaN(t)) return "";
+      const mins = Math.round((t - Date.now()) / 60000);
+      if (mins <= 0) return "due now";
+      if (mins < 60) return "in " + mins + "m";
+      const hours = Math.round(mins / 60);
+      if (hours < 48) return "in " + hours + "h";
+      return "in " + Math.round(hours / 24) + "d";
+    }
+    function ftStateLabel(state) {
+      return String(state || "").replace(/_/g, " ");
+    }
+    function FollowThroughSection() {
+      const [data, setData] = useState(null);
+      const [busy, setBusy] = useState("");
+      const [err, setErr] = useState("");
+
+      async function load() {
+        try {
+          const body = await Api.call("/api/followthrough");
+          setData(body && typeof body === "object" ? body : { items: [], decisions: [] });
+        } catch (e) {
+          /* unavailable or empty registry: the section stays hidden */
+          setData(null);
+        }
+      }
+      useEffect(() => { load(); }, []);
+
+      const items = data && Array.isArray(data.items) ? data.items : [];
+      const decisions = data && Array.isArray(data.decisions) ? data.decisions : [];
+      const itemById = {};
+      items.forEach((it) => { itemById[it.id] = it; });
+      const decidedIds = {};
+      decisions.forEach((d) => { decidedIds[d.follow_through_id] = true; });
+      // An item with a pending decision renders inside its decision
+      // block, not again as a row. Watching and its neighbours sort
+      // by next check; held rows follow.
+      const rows = items
+        .filter((it) => !decidedIds[it.id])
+        .slice()
+        .sort((a, b) => {
+          const ah = a.state === "held" ? 1 : 0;
+          const bh = b.state === "held" ? 1 : 0;
+          if (ah !== bh) return ah - bh;
+          const at = a.next_check_at ? new Date(a.next_check_at).getTime() : Infinity;
+          const bt = b.next_check_at ? new Date(b.next_check_at).getTime() : Infinity;
+          return at - bt;
+        });
+      const rowsPager = usePager(rows, 8);
+
+      if (!data || (decisions.length === 0 && rows.length === 0)) return null;
+
+      async function answer(decision, option) {
+        const key = decision.id + ":" + option.id;
+        if (busy) return;
+        setBusy(key); setErr("");
+        try {
+          await Api.call(
+            "/api/followthrough/decisions/" + encodeURIComponent(decision.id),
+            "POST",
+            { option_id: option.id }
+          );
+        } catch (e) {
+          setErr(e && e.status === 409
+            ? "That decision was already settled. Showing the current state."
+            : String((e && e.message) || e));
+        } finally {
+          setBusy("");
+          load();
+        }
+      }
+
+      function preparedRefs(refs) {
+        if (!Array.isArray(refs) || refs.length === 0) return null;
+        return (
+          <div className="ft-refs">
+            {refs.map((ref) => (
+              <div className="setup-opt-sum t-url" key={ref}>Prepared: {ref}</div>
+            ))}
+          </div>
+        );
+      }
+
+      return (
+        <React.Fragment>
+          <div className="sec-head">
+            <h2 className="t-sec">Follow-through</h2>
+            <span className="t-mono tnum">
+              {decisions.length > 0
+                ? decisions.length + " to decide"
+                : rows.length + " open"}
+            </span>
+          </div>
+          <div className="card">
+            {decisions.map((d) => {
+              const item = itemById[d.follow_through_id];
+              const refs = []
+                .concat(Array.isArray(d.prepared_artifact_refs) ? d.prepared_artifact_refs : [])
+                .concat(item && Array.isArray(item.prepared_artifact_refs) ? item.prepared_artifact_refs : [])
+                .filter((ref, i, all) => all.indexOf(ref) === i);
+              return (
+                <div className="ft-decision" key={d.id}>
+                  {item && <div className="setup-opt-sum">{item.title}</div>}
+                  <div className="setup-q">{d.question}</div>
+                  {d.context_summary && <div className="setup-sub">{d.context_summary}</div>}
+                  {d.recommendation_reason && (
+                    <div className="setup-sub">Recommended: {d.recommendation_reason}</div>
+                  )}
+                  {preparedRefs(refs)}
+                  {(d.options || []).map((option) => {
+                    const meta = [option.action, option.cost, option.risk,
+                      option.reversible ? "reversible" : ""]
+                      .filter(Boolean).join(" · ");
+                    const key = d.id + ":" + option.id;
+                    return (
+                      <button key={option.id} type="button" className="setup-opt"
+                        disabled={!!busy}
+                        onClick={() => answer(d, option)}>
+                        <div className="setup-opt-name">
+                          {busy === key ? "Saving..." : option.label}
+                          {d.recommended_option_id === option.id && (
+                            <span className="card-pill ft-rec">recommended</span>
+                          )}
+                        </div>
+                        {meta && <div className="setup-opt-sum">{meta}</div>}
+                      </button>
+                    );
+                  })}
+                  {d.expires_at && (
+                    <div className="setup-opt-sum">Expires {ftUntil(d.expires_at)}</div>
+                  )}
+                </div>
+              );
+            })}
+            {rows.length > 0 && (
+              <div className="hairline-list">
+                {rowsPager.items.map((it) => {
+                  const sub = it.state === "held"
+                    ? (it.blocker_summary || "Held")
+                    : [
+                        it.blocker_summary || it.last_probe_summary || "",
+                        it.watch_target_redacted || "",
+                        it.next_check_at ? "next check " + ftUntil(it.next_check_at) : "",
+                        it.last_checked_at ? "checked " + Api.relTime(it.last_checked_at) : "",
+                      ].filter(Boolean).join(" · ");
+                  return (
+                    <div className="h-row" key={it.id}>
+                      <div className="h-left">
+                        <span className={it.state === "held" ? "dot idle" : "dot"} />
+                        <div>
+                          <div className="t-row">{it.title}</div>
+                          {sub && <div className="t-body t-url">{sub}</div>}
+                          {preparedRefs(it.prepared_artifact_refs)}
+                        </div>
+                      </div>
+                      <div className="h-right">
+                        <span className="card-pill">{ftStateLabel(it.state)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+                <Pager pager={rowsPager} />
+              </div>
+            )}
+            {err && <div className="setup-err">{err}</div>}
+          </div>
+        </React.Fragment>
       );
     }
 
@@ -5361,6 +5548,7 @@ contextLimit: p.context_limit || 0,
               {/* COLUMN 1: 9. STATUS AND CONTROL + QUICK RUN LEVERS */}
               <section className="col col-left">
                 <SetupSection />
+                <FollowThroughSection />
                 <div className="sec-head">
                   <h2 className="t-sec">Live Runs</h2>
                 </div>

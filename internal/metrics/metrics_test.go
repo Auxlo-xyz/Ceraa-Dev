@@ -279,3 +279,23 @@ func TestBuildDraftCitesSources(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildDraftFollowThroughBlockPerKind(t *testing.T) {
+	lines := []string{"Decisions pending:", "- Ship it: retry or hold?"}
+	headings := map[string]string{
+		RhythmMorning: "Follow-through for today:",
+		RhythmEvening: "Follow-through today:",
+		RhythmMistake: "Follow-through mistakes:",
+	}
+	for kind, heading := range headings {
+		draft := BuildDraft(DraftInputs{Kind: kind, Now: testNow, FollowThrough: lines})
+		if !strings.Contains(draft, heading+"\nDecisions pending:\n- Ship it: retry or hold?") {
+			t.Fatalf("%s draft missing follow-through block:\n%s", kind, draft)
+		}
+	}
+	// Empty lines render nothing: no heading over an empty block.
+	draft := BuildDraft(DraftInputs{Kind: RhythmMorning, Now: testNow})
+	if strings.Contains(draft, "Follow-through") {
+		t.Fatalf("empty follow-through rendered a block:\n%s", draft)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ceraa/harness/event"
+	"ceraa/harness/followthrough"
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionbundle"
 	"ceraa/harness/sessioncontrol"
@@ -302,6 +303,10 @@ type Config struct {
 	// Metrics is the sourced-metrics and rhythm service. Nil answers
 	// 503 like the other injected concerns; routes are owner-only.
 	Metrics *metrics.Service
+	// FollowThrough is the durable follow-through registry. Nil
+	// answers 503 like the other injected concerns; routes are
+	// owner-only and reads narrow to the owner scope in the store.
+	FollowThrough *followthrough.Store
 }
 
 // Server is the loopbound HTTP surface. One per process, started once and shut
@@ -501,6 +506,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/rhythm/preview", s.handleRhythmPreview)
 	mux.HandleFunc("POST /api/rhythm/apply", s.handleRhythmApply)
 	mux.HandleFunc("POST /api/rhythm/draft", s.handleRhythmDraft)
+	mux.HandleFunc("GET /api/followthrough", s.handleFollowThrough)
+	mux.HandleFunc("POST /api/followthrough/decisions/{id}", s.handleFollowThroughAnswer)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
 	mux.HandleFunc("POST /api/snapshots/revert", s.handleRevertSnapshot)
