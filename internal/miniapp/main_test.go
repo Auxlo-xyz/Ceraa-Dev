@@ -16,6 +16,9 @@ import (
 // The Mini App server warns on every refused request and notes every provisioned
 // asset, so its tests produced real lines in the running bot's ceraa.log.
 func TestMain(m *testing.M) {
+	// Wake splash is on by default; tests must not dial public relays.
+	// Wake tests opt back in per-test with t.Setenv.
+	os.Setenv("CERAA_WAKE", "off")
 	testsupport.Main(m)
 }
 

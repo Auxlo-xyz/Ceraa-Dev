@@ -40,15 +40,25 @@ import (
 // nothing more.
 //
 // Configuration:
-//   CERAA_WAKE_SPLASH_URL  static splash page; the official one is
-//                          https://auxlo-xyz.github.io/ceraa-wake-splash/
-//                          Unset means the relay is off and behavior is
-//                          exactly as before.
+//   CERAA_WAKE_SPLASH_URL  static splash page; unset uses the hosted
+//                          default below so the splash shows out of the
+//                          box. An invalid value disables the relay
+//                          rather than silently falling back.
 //   CERAA_WAKE_RELAYS      optional comma-separated wss:// relay list,
 //                          replacing the defaults.
-//   CERAA_WAKE=off         hard disable, even with a splash configured.
+//   CERAA_WAKE=off         hard disable: menu button points straight
+//                          at the tunnel origin, no splash, no relay.
 
 const wakeEventKind = 24134 // ephemeral range 20000-29999: forwarded, not stored
+
+// defaultWakeSplash is the hosted splash used when none is configured.
+// The Auxlo-xyz Pages copy is blocked at account level (404), so the
+// live EmperorMK Pages copy is the default until that clears; both
+// serve the same wake-splash folder. Wake is not access, so pointing
+// every install at one static page leaks nothing: the per-install tag
+// in the menu URL is the only credential and it never leaves the
+// owner's chat.
+const defaultWakeSplash = "https://emperormk.github.io/ceraa-wake-splash"
 
 var defaultWakeRelays = []string{
 	"wss://relay.damus.io",
@@ -135,7 +145,11 @@ func loadWakeConfig() (wakeConfig, bool) {
 	if strings.EqualFold(strings.TrimSpace(envs.Get("WAKE")), "off") {
 		return wakeConfig{}, false
 	}
-	splash, ok := validWakeSplash(envs.Get("WAKE_SPLASH_URL"))
+	rawSplash := strings.TrimSpace(envs.Get("WAKE_SPLASH_URL"))
+	if rawSplash == "" {
+		rawSplash = defaultWakeSplash
+	}
+	splash, ok := validWakeSplash(rawSplash)
 	if !ok {
 		return wakeConfig{}, false
 	}

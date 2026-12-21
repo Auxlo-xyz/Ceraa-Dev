@@ -44,6 +44,11 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("CERAA_LOG_FILE", filepath.Join(dir, "ceraa.log")); err != nil {
 		panic(err)
 	}
+	// Wake splash is on by default; menu tests here assert the plain
+	// origin form. Default-splash behaviour is pinned in miniapp tests.
+	if err := os.Setenv("CERAA_WAKE", "off"); err != nil {
+		panic(err)
+	}
 	providers = newProviderState(config.NewStoreAt(filepath.Join(dir, "config.json")))
 	// defaultState is a package-level var, so it was loaded before TestMain ran
 	// and before CERAA_HOME pointed anywhere. Without rebinding it here it stays
