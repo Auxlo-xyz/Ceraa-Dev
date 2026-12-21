@@ -10,8 +10,10 @@ func TestProfileMergeCarriesTheServiceTier(t *testing.T) {
 	if merged.ServiceTier != "priority" {
 		t.Fatalf("merged ServiceTier = %q, want priority", merged.ServiceTier)
 	}
-	standalone := standaloneProfile(ProviderProfile{URL: "https://api.example", Model: "m", ServiceTier: "flex"})
-	if standalone.ServiceTier != "flex" {
+	// A profile alone is the provider (one struct, no conversion), so a
+	// tier with no cache TTL beside it survives on every surface.
+	standalone := ProviderProfile{URL: "https://api.example", Model: "m", ServiceTier: "flex"}
+	if LLMProvider(standalone).ServiceTier != "flex" {
 		t.Fatalf("standalone ServiceTier = %q, want flex", standalone.ServiceTier)
 	}
 	kept := mergeProfile(LLMProvider{URL: "https://api.example", Model: "m", ServiceTier: "flex"}, ProviderProfile{URL: "https://api.example", Model: "m"})

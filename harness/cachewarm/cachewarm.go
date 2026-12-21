@@ -210,6 +210,11 @@ func Decide(now, lastUsed time.Time, ttl time.Duration, tokens int, economics Ec
 // request for the same bytes.
 type Refresh func(ctx context.Context, signature string) error
 
+// timerHandle is the part of time.Timer the Warmer uses. The seam exists
+// so tests can drive firing by hand: a sleep-based "it did not fire"
+// assertion passes on a slow machine for the wrong reason.
+type timerHandle interface{ Stop() bool }
+
 // Warmer owns the timer and nothing else.
 //
 // One per session rather than one per run, because the thing being kept warm
@@ -218,12 +223,15 @@ type Refresh func(ctx context.Context, signature string) error
 // timers. Arm replaces any pending refresh, so a conversation that keeps
 // being used never queues more than one.
 type Warmer struct {
-	mu      sync.Mutex
-	timer   *time.Timer
-	armed   bool
-	sig     string
-	refresh Refresh
-	logf    func(format string, args ...any)
+	mu    sync.Mutex
+	timer timerHandle
+	// afterFunc and now are the clock seams; nil means the real clock.
+	afterFunc func(time.Duration, func()) timerHandle
+	now       func() time.Time
+	armed     bool
+	sig       string
+	refresh   Refresh
+	logf      func(format string, args ...any)
 	// The recurring schedule: ttl is the entry lifetime the re-arm spaces
 	// by, horizon the moment the session is officially parked and the
 	// chain stops. Both zero for a one-shot Arm.
@@ -240,6 +248,20 @@ type Warmer struct {
 // New builds a Warmer. A nil logf is allowed and silences the package.
 func New(refresh Refresh, logf func(format string, args ...any)) *Warmer {
 	return &Warmer{refresh: refresh, logf: logf}
+}
+
+func (w *Warmer) schedule(delay time.Duration, fn func()) timerHandle {
+	if w.afterFunc != nil {
+		return w.afterFunc(delay, fn)
+	}
+	return time.AfterFunc(delay, fn)
+}
+
+func (w *Warmer) clock() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
 }
 
 func (w *Warmer) log(format string, args ...any) {
@@ -289,11 +311,11 @@ func (w *Warmer) arm(signature string, delay, ttl time.Duration, lastTurn time.T
 	} else {
 		w.horizon = time.Time{}
 	}
-	w.lastArm = time.Now()
+	w.lastArm = w.clock()
 	if delay < 0 {
 		delay = 0
 	}
-	w.timer = time.AfterFunc(delay, func() { w.fire(signature) })
+	w.timer = w.schedule(delay, func() { w.fire(signature) })
 	w.log("cachewarm armed signature=%s delay=%s recurring=%v", signature, delay, ttl > 0)
 }
 
@@ -358,15 +380,15 @@ func (w *Warmer) fire(signature string) {
 	// never land in front of.
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.gen != gen || ttl <= 0 || horizon.IsZero() || !time.Now().Before(horizon) {
+	if w.gen != gen || ttl <= 0 || horizon.IsZero() || !w.clock().Before(horizon) {
 		w.log("cachewarm refreshed signature=%s", signature)
 		return
 	}
 	delay := time.Duration(float64(ttl) * RefreshFraction)
 	w.armed = true
 	w.sig = signature
-	w.lastArm = time.Now()
-	w.timer = time.AfterFunc(delay, func() { w.fire(signature) })
+	w.lastArm = w.clock()
+	w.timer = w.schedule(delay, func() { w.fire(signature) })
 	w.log("cachewarm re-armed signature=%s delay=%s", signature, delay)
 }
 
@@ -378,7 +400,7 @@ func (w *Warmer) expired() bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return !w.armed && time.Since(w.lastArm) > MaxWarmAge
+	return !w.armed && w.clock().Sub(w.lastArm) > MaxWarmAge
 }
 
 // Registry owns one Warmer per session.

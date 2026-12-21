@@ -69,5 +69,5 @@ func xaiStatusKeyboard(signedIn bool) map[string]any {
 }
 
 func deliverXaiTerminal(token string, snapshot oauthdevice.Snapshot) {
-	xaiWatcher.deliverTerminal(token, snapshot.ID, snapshot.Status, deviceOutcome(snapshot.Status), snapshot.Message)
+	xaiWatcher.deliverTerminal(token, snapshot.ID, string(snapshot.Status), deviceOutcome(snapshot.Status), snapshot.Message)
 }

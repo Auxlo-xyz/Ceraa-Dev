@@ -168,7 +168,7 @@ func tunnelEnv(create bool) ([]string, error) {
 	// zone, temp and CA locations, and the proxy settings an operator may
 	// have configured for exactly this kind of egress.
 	env := make([]string, 0, len(dirs)+16)
-	for _, kv := range os.Environ() {
+	for _, kv := range envs.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		if _, replaced := dirs[name]; replaced {
 			continue

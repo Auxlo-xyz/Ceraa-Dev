@@ -15,13 +15,13 @@ func TestManagerWaitsForDecision(t *testing.T) {
 			result <- "error"
 			return
 		}
-		result <- decision
+		result <- string(decision)
 	}()
 	deadline := time.Now().Add(time.Second)
 	for !manager.IsPending("session", "request") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if !manager.Answer("session", "request", "allowOnce") {
+	if !manager.Answer("session", "request", DecisionAllowOnce) {
 		t.Fatal("expected pending permission to resolve")
 	}
 	select {
@@ -77,13 +77,13 @@ func TestManagerForcedIgnoresGrant(t *testing.T) {
 			result <- "error"
 			return
 		}
-		result <- decision
+		result <- string(decision)
 	}()
 	deadline := time.Now().Add(time.Second)
 	for !manager.IsPending("s", "r") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if !manager.Answer("s", "r", "allowOnce") {
+	if !manager.Answer("s", "r", DecisionAllowOnce) {
 		t.Fatal("forced request did not park despite grant")
 	}
 	if decision := <-result; decision != "allowOnce" {

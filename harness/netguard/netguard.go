@@ -40,13 +40,13 @@
 package netguard
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -154,7 +154,7 @@ func authorizedOnce() {
 // the escape hatch is in use. An egress exception that nobody logged is the
 // same thing as no guard at all, so callers announce it.
 func Overrides() ([]string, bool) {
-	raw := strings.TrimSpace(os.Getenv(AllowPrivateEnv))
+	raw := strings.TrimSpace(envs.Raw(AllowPrivateEnv))
 	if raw == "" {
 		return nil, false
 	}

@@ -7,6 +7,7 @@ package waiter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -24,6 +25,10 @@ func New() *Manager {
 
 func Key(sessionID, requestID string) string { return sessionID + ":" + requestID }
 
+// ErrDuplicateWaiter reports a second wait registered under a key that
+// already has a waiter parked.
+var ErrDuplicateWaiter = errors.New("a waiter is already parked for this request")
+
 // Wait registers a waiter under sessionID:requestID, calls ready once it is
 // registered, and blocks until an answer, parent cancellation, or the
 // timeout. A timeout at or below zero falls back to defaultTimeout. kind
@@ -33,6 +38,14 @@ func (m *Manager) Wait(parent context.Context, sessionID, requestID string, time
 	ch := make(chan string, 1)
 	k := Key(sessionID, requestID)
 	m.mu.Lock()
+	if _, exists := m.pending[k]; exists {
+		// A second wait on the same key used to overwrite the first
+		// registration, and the first waiter's deferred delete then
+		// removed the second's: one answer delivered to the wrong
+		// waiter, the other parked until timeout. Reject instead.
+		m.mu.Unlock()
+		return "", ErrDuplicateWaiter
+	}
 	m.pending[k] = ch
 	m.mu.Unlock()
 	if ready != nil {
@@ -40,7 +53,9 @@ func (m *Manager) Wait(parent context.Context, sessionID, requestID string, time
 	}
 	defer func() {
 		m.mu.Lock()
-		delete(m.pending, k)
+		if m.pending[k] == ch {
+			delete(m.pending, k)
+		}
 		m.mu.Unlock()
 	}()
 	if timeout <= 0 {

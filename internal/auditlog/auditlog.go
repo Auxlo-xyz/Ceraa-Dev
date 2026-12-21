@@ -30,6 +30,7 @@ package auditlog
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
@@ -128,7 +129,7 @@ const (
 // <data dir>/audit/audit.jsonl. Resolved per call, never cached, so a
 // changed CERAA_HOME takes effect immediately.
 func Path() string {
-	if override := strings.TrimSpace(os.Getenv("CERAA_AUDIT_FILE")); override != "" {
+	if override := strings.TrimSpace(envs.Raw("CERAA_AUDIT_FILE")); override != "" {
 		return override
 	}
 	return filepath.Join(paths.DataDir(), "audit", "audit.jsonl")
@@ -136,7 +137,7 @@ func Path() string {
 
 // Disabled reports whether recording is switched off.
 func Disabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_AUDIT_DISABLED"))) {
+	switch strings.ToLower(strings.TrimSpace(envs.Raw("CERAA_AUDIT_DISABLED"))) {
 	case "1", "true", "yes", "on":
 		return true
 	}
@@ -144,7 +145,7 @@ func Disabled() bool {
 }
 
 func maxBytes() int64 {
-	if raw := strings.TrimSpace(os.Getenv("CERAA_AUDIT_MAX_BYTES")); raw != "" {
+	if raw := strings.TrimSpace(envs.Raw("CERAA_AUDIT_MAX_BYTES")); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
 			return n
 		}
@@ -153,7 +154,7 @@ func maxBytes() int64 {
 }
 
 func retentionDays() int {
-	if raw := strings.TrimSpace(os.Getenv("CERAA_AUDIT_RETENTION_DAYS")); raw != "" {
+	if raw := strings.TrimSpace(envs.Raw("CERAA_AUDIT_RETENTION_DAYS")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
 			return n
 		}

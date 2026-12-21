@@ -55,9 +55,7 @@ import (
 // call, while failing open on a shape added later would silently ungate it.
 func NeedsPermission(name string, args map[string]any) bool {
 	switch name {
-	case "write", "edit", "edit_line", "batch_edit_file", "send_media":
-		return true
-	case "read", "inspect":
+	case "read":
 		// Reads are ungated inside the roots; credential material always
 		// asks, and the operation layer refuses it outright regardless.
 		return pathguard.Sensitive(argString(args, "path"))
@@ -98,7 +96,15 @@ func NeedsPermission(name string, args map[string]any) bool {
 	if i := strings.Index(name, "."); i > 0 && i < len(name)-1 {
 		return mcpCallRisky(name[i+1:], args)
 	}
-	return false
+	// Everything else derives from the classification table: ask tools
+	// ask, never tools do not, and an unclassified tool asks. The old
+	// default returned false, so a new mutating tool ran ungated on
+	// every surface until someone remembered this table.
+	c, ok := Classify(name)
+	if !ok {
+		return true
+	}
+	return c.Permission != PermissionNever
 }
 
 // PlanModeAllowed reports whether a tool call may run in plan mode.
@@ -111,8 +117,6 @@ func NeedsPermission(name string, args map[string]any) bool {
 // tool or action is refused, never waved through.
 func PlanModeAllowed(name string, args map[string]any) bool {
 	switch name {
-	case "read", "inspect", "webfetch", "websearch", "recall", "question", "get_goal":
-		return true
 	case "goal":
 		// Empty goal call reads current state; any objective, plan,
 		// status, reason or legacy structured field mutates it.
@@ -132,7 +136,10 @@ func PlanModeAllowed(name string, args map[string]any) bool {
 	case "mcp_use":
 		return argString(args, "action") == "search"
 	}
-	return false
+	// Tools that are plan-safe in every shape declare it in the
+	// classification table; unclassified tools are refused.
+	c, ok := Classify(name)
+	return ok && c.PlanSafe
 }
 
 // PermissionKey is the identity a remembered allow-always decision binds

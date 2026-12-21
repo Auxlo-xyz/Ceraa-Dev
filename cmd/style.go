@@ -8,6 +8,7 @@ package cmd
 // --color=always|never, or NO_COLOR - applied through paint.
 
 import (
+	"ceraa/internal/envs"
 	"fmt"
 	"io"
 	"os"
@@ -29,7 +30,7 @@ const (
 
 // useColor reports whether w may receive ANSI colour.
 func useColor(w io.Writer) bool {
-	if noColorFlag || colorFlag == "never" || os.Getenv("NO_COLOR") != "" {
+	if noColorFlag || colorFlag == "never" || envs.Raw("NO_COLOR") != "" {
 		return false
 	}
 	if colorFlag == "always" {

@@ -41,11 +41,16 @@ func (s *Server) TunnelSnapshot() health.TunnelInput {
 	s.tunnelMu.Lock()
 	desired := s.tunnelDesired
 	address := ""
-	if s.tunnel != nil {
+	if s.tunnel != nil && !s.tunnel.Gone() {
 		address = s.tunnel.Origin()
 	}
 	s.tunnelMu.Unlock()
-	input := health.TunnelInput{
+	// A recorded origin is not a connected tunnel: forcing Service to
+	// connected whenever an address existed made daemon health report a
+	// dead desired tunnel as healthy while doctor warned. The service
+	// state stands as read, and the shared verdict in internal/health
+	// derives the conclusion for daemon, doctor and Mini App alike.
+	return health.TunnelInput{
 		Enabled:        status.Enabled,
 		DisabledReason: status.DisabledReason,
 		Desired:        &desired,
@@ -53,8 +58,4 @@ func (s *Server) TunnelSnapshot() health.TunnelInput {
 		Service:        status.Service,
 		BinaryPresent:  status.Binary != "",
 	}
-	if address != "" {
-		input.Service = "connected"
-	}
-	return input
 }

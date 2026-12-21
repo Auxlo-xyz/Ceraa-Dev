@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"ceraa/harness/flock"
+	"ceraa/harness/redact"
 	"ceraa/internal/paths"
 )
 
@@ -73,6 +74,9 @@ func (s *Store) loadPersistedLocked() (*Config, error) {
 func (s *Store) Update(fn func(*Config) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
 	// The in-memory mutex covers goroutines, not a second address space. The CLI
 	// edits this file while the daemon runs, and a second daemon started by hand
 	// holds the same token and the same file, so two read-modify-write cycles
@@ -96,6 +100,28 @@ func (s *Store) Update(fn func(*Config) error) error {
 	return writeConfigAt(cfg, s.path)
 }
 
+// Replace writes a whole config document under the same lock Update
+// holds. It exists for the few callers that legitimately hold a complete
+// document (tests seeding an install); production edits go through
+// Update so they re-read under the lock instead of overwriting a
+// concurrent writer with a stale copy.
+func (s *Store) Replace(cfg *Config) error {
+	if cfg == nil {
+		return fmt.Errorf("config is nil")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	lock, err := flock.Acquire(s.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	return writeConfigAt(cfg, s.path)
+}
+
 // loadFileAt reads one specific path, leaving loadedFrom alone: a Store reports
 // its own path, and the global is only meaningful for the process-wide Load.
 func loadFileAt(cfg *Config, path string) error {
@@ -112,13 +138,19 @@ func loadFileAt(cfg *Config, path string) error {
 	return nil
 }
 
-// writeConfigAt writes config.json atomically: a temp file in the same directory,
-// then a rename. A crash mid-write leaves the previous config intact rather than
-// a truncated file, which would otherwise read as an empty config and silently
-// unconfigure the install.
+// writeConfigAt is the one config write path, shared by Store.Update,
+// Store.Replace and Save: atomic temp-plus-rename, 0600, fsynced, with
+// the redactor armed and the change audited by key name. Store.Update
+// used to write through a plainer copy that skipped all three, so a
+// menu edit landed with weaker guarantees than a CLI save.
 func writeConfigAt(cfg *Config, path string) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
+	}
+	// A config change can introduce a new credential; arm the redactor
+	// with the new values before anything can log them.
+	for _, value := range cfg.CredentialValues() {
+		redact.RegisterLiteral(value)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
@@ -129,16 +161,35 @@ func writeConfigAt(cfg *Config, path string) error {
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
 	if err != nil {
-		return err
+		return fmt.Errorf("create config temp file: %w", err)
 	}
-	name := tmp.Name()
-	defer os.Remove(name)
+	tmpPath := tmp.Name()
+	remove := true
+	defer func() {
+		if remove {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("set config permissions: %w", err)
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return err
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync config: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return fmt.Errorf("close config: %w", err)
 	}
-	return os.Rename(name, path)
+	previous, _ := os.ReadFile(path)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("replace config: %w", err)
+	}
+	remove = false
+	auditConfigChange(previous, data, cfg)
+	return nil
 }

@@ -42,26 +42,26 @@ type LoginFlow struct {
 // The shared manager's pending state maps back to the "waiting" the Telegram
 // handlers have always seen, and a cancelled flow reads as failed with the
 // cancel message, which is what the bespoke loop reported.
-func (f *LoginFlow) StatusSnapshot() (string, string, string) {
+func (f *LoginFlow) StatusSnapshot() (Status, string, string) {
 	snap := f.of.Snapshot()
 	switch snap.Status {
 	case oauthdevice.StatusPending:
-		return "waiting", firstNonEmpty(snap.Message, "Waiting for browser approval"), snap.UserCode
+		return StatusWaiting, firstNonEmpty(snap.Message, "Waiting for browser approval"), snap.UserCode
 	case oauthdevice.StatusCanceled:
-		return "failed", "Login cancelled", snap.UserCode
+		return StatusFailed, "Login cancelled", snap.UserCode
 	case oauthdevice.StatusSucceeded:
-		return "succeeded", firstNonEmpty(snap.Message, "Login successful"), snap.UserCode
+		return StatusSucceeded, firstNonEmpty(snap.Message, "Login successful"), snap.UserCode
 	default:
-		return "failed", snap.Message, snap.UserCode
+		return StatusFailed, snap.Message, snap.UserCode
 	}
 }
 
 func (f *LoginFlow) ResultMessage() string {
 	status, message, userCode := f.StatusSnapshot()
 	switch status {
-	case "succeeded":
+	case StatusSucceeded:
 		return "✅ Hermes/Nous login successful. The Ceraa Hermes provider is ready."
-	case "failed":
+	case StatusFailed:
 		return "❌ Hermes login failed: " + message
 	default:
 		return fmt.Sprintf("🔐 Hermes Device Login\n\n1. Open: %s\n2. Enter code: <code>%s</code>\n3. Approve in the browser, then tap Check Login Status", f.VerificationURL, userCode)
@@ -85,15 +85,20 @@ func (f *LoginFlow) InlineKeyboardJSON() ([]byte, error) {
 type TerminalState struct {
 	FlowID   string
 	Provider string
-	Status   string
+	Status   Status
 	Message  string
 }
 
+// Status is the shared device-login vocabulary, aliased not copied.
+// Waiting is Hermes's presentation word for pending.
+type Status = oauthdevice.Status
+
 const (
-	StatusPending   = "pending"
-	StatusSucceeded = "succeeded"
-	StatusFailed    = "failed"
-	StatusCanceled  = "canceled"
+	StatusWaiting   Status = "waiting"
+	StatusPending          = oauthdevice.StatusPending
+	StatusSucceeded        = oauthdevice.StatusSucceeded
+	StatusFailed           = oauthdevice.StatusFailed
+	StatusCanceled         = oauthdevice.StatusCanceled
 )
 
 type LoginManager struct {

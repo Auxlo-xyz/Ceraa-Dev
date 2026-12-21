@@ -6,6 +6,7 @@ import (
 	"ceraa/internal/buddyauth"
 	"ceraa/internal/codexauth"
 	"ceraa/internal/envs"
+	"ceraa/internal/health"
 	"ceraa/internal/httppool"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
@@ -278,14 +279,11 @@ func codexExpirySuffix() string {
 }
 
 func checkTelegram(cfg *config.Config, timeout time.Duration) doctorCheck {
-	token := os.Getenv("TELEGRAM_BOT_TOKEN")
-	if token == "" {
-		token = config.Secret(cfg.Telegram.BotToken)
-	}
+	token := config.ResolveTelegramBotToken(cfg)
 	if token == "" {
 		return doctorCheck{"telegram", "FAIL", "TELEGRAM_BOT_TOKEN is missing"}
 	}
-	allow := os.Getenv("TELEGRAM_ALLOWED_USER_ID")
+	allow := envs.Raw("TELEGRAM_ALLOWED_USER_ID")
 	if allow != "" {
 		if _, err := strconv.ParseInt(allow, 10, 64); err != nil {
 			return doctorCheck{"telegram", "FAIL", "TELEGRAM_ALLOWED_USER_ID is not a valid integer"}
@@ -334,16 +332,21 @@ func checkTunnel() doctorCheck {
 	}
 	detail := fmt.Sprintf("binary %s (%s); %s; %s; service %s",
 		status.Binary, status.BinaryNote, origin, state, status.Service)
-	switch status.Service {
-	case "connected":
-		return doctorCheck{"tunnel", "OK", detail}
-	case "connecting":
-		return doctorCheck{"tunnel", "WARN", detail + "; still connecting"}
-	case "stopped", "not started":
-		return doctorCheck{"tunnel", "WARN", detail + "; auto-provisions on boot, sleeps when idle"}
-	default:
-		return doctorCheck{"tunnel", "WARN", detail + "; status could not be read"}
+	// The shared verdict, not a doctor-local derivation: doctor used to
+	// warn on a stopped tunnel the daemon read as healthy idle sleep.
+	// Desired is nil here; the CLI cannot know it.
+	address := ""
+	if status.Service == "connected" {
+		address = status.Origin
 	}
+	verdict, summary := health.TunnelVerdict(health.TunnelInput{
+		Enabled: status.Enabled, DisabledReason: status.DisabledReason,
+		Address: address, Service: status.Service, BinaryPresent: status.Binary != "",
+	})
+	if verdict == health.StatusHealthy {
+		return doctorCheck{"tunnel", "OK", detail + "; " + summary}
+	}
+	return doctorCheck{"tunnel", "WARN", detail + "; " + summary}
 }
 
 func checkStorage(cfg *config.Config) []doctorCheck {
@@ -414,19 +417,25 @@ func runSetup(reader io.Reader, writer io.Writer) error {
 	fmt.Fprintln(writer, "To get one: open Telegram, message @BotFather, send /newbot and follow its questions.")
 	fmt.Fprintln(writer, "It will hand you a token that looks like 123456:ABC-...")
 	fmt.Fprintln(writer)
-	current := firstNonEmpty(os.Getenv("TELEGRAM_BOT_TOKEN"), cfg.Telegram.BotToken)
+	current := config.ResolveTelegramBotToken(cfg)
 	telegramToken := askSetup(input, writer, "Bot token", current, tokenHint(current), func(value string) error {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("I need a token to continue - paste the one BotFather gave you")
 		}
 		return nil
 	})
-	envTelegramToken := os.Getenv("TELEGRAM_BOT_TOKEN")
+	envTelegramToken := envs.Raw("TELEGRAM_BOT_TOKEN")
 	if envTelegramToken != "" && telegramToken == envTelegramToken {
 		telegramToken = ""
 	}
 	cfg.Telegram.BotToken = telegramToken
-	if err := config.Save(cfg); err != nil {
+	// Only the token is written, under the Store lock against the
+	// stored document: saving the whole loaded copy would overwrite a
+	// concurrent daemon edit with this process's stale view.
+	if err := config.NewStore().Update(func(stored *config.Config) error {
+		stored.Telegram.BotToken = telegramToken
+		return nil
+	}); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
 	fmt.Fprintln(writer, "Saved. Next: run `ceraa start`, then finish onboarding in Telegram.")

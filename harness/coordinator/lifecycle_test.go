@@ -16,8 +16,8 @@ func TestClassifyRunMapsStatusToOutcomeAndAction(t *testing.T) {
 	}{
 		{"completed", sessionstore.RunCompleted, RunOutcomeSucceeded, RunActionNone},
 		{"failed", sessionstore.RunFailed, RunOutcomeFailed, RunActionRetry},
-		{"canceled", sessionstore.RunCanceled, RunOutcomeBlocked, RunActionUser},
-		{"interrupted", sessionstore.RunInterrupted, RunOutcomeInconclusive, RunActionReview},
+		{"canceled", sessionstore.RunCanceled, RunOutcomeInconclusive, RunActionNone},
+		{"interrupted", sessionstore.RunInterrupted, RunOutcomeInconclusive, RunActionRetry},
 		{"running", sessionstore.RunRunning, RunOutcomePending, RunActionNone},
 	}
 	for _, test := range tests {

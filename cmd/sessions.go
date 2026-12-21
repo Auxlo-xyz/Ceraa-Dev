@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"fmt"
 	"io"
@@ -236,7 +237,7 @@ var sessionsExportCmd = &cobra.Command{
 			// The agent shell carries its session id in the environment
 			// the harness stamps, so a run can back itself up without
 			// knowing or inventing its own id.
-			id = os.Getenv("CERAA_SESSION_ID")
+			id = envs.Raw("CERAA_SESSION_ID")
 			if id == "" {
 				return fmt.Errorf("--current needs CERAA_SESSION_ID set (the harness stamps it in agent shells)")
 			}

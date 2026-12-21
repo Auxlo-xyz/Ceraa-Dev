@@ -39,7 +39,7 @@ func TestReceiptApproveLifecycle(t *testing.T) {
 			result <- "error: " + err.Error()
 			return
 		}
-		result <- decision + " " + receiptID
+		result <- string(decision) + " " + receiptID
 	}()
 	receiptID := <-ready
 	if !strings.HasPrefix(receiptID, "apr_") || len(receiptID) != 36 {
@@ -49,7 +49,7 @@ func TestReceiptApproveLifecycle(t *testing.T) {
 		t.Fatalf("ReceiptFor = %q, want %q", got, receiptID)
 	}
 	owner := auditlog.Actor{ID: "42", Role: "owner", Source: "telegram"}
-	if !manager.AnswerBy("sess-group", "call-1", "allowAlways", owner) {
+	if !manager.AnswerBy("sess-group", "call-1", DecisionAllowAlways, owner) {
 		t.Fatal("answer refused")
 	}
 	if got := <-result; got != "allowAlways "+receiptID {
@@ -93,10 +93,10 @@ func TestReceiptDenyAndExpire(t *testing.T) {
 			done <- "error"
 			return
 		}
-		done <- decision
+		done <- string(decision)
 	}()
 	denyID := <-ready
-	if !manager.AnswerBy("sess-group", "call-deny", "deny", auditlog.Actor{ID: "42", Role: "owner", Source: "telegram"}) {
+	if !manager.AnswerBy("sess-group", "call-deny", DecisionDeny, auditlog.Actor{ID: "42", Role: "owner", Source: "telegram"}) {
 		t.Fatal("deny refused")
 	}
 	if got := <-done; got != "deny" {

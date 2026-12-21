@@ -258,10 +258,25 @@ type accountData struct {
 }
 
 // State is a consistent copy of a flow, taken under the lock.
+// Status is the buddy login outcome vocabulary.
+type Status string
+
+const (
+	StatusPending   Status = "pending"
+	StatusCompleted Status = "completed"
+	StatusFailed    Status = "failed"
+	StatusExpired   Status = "expired"
+)
+
+// IsTerminal reports whether the login has reached an end state.
+func (s Status) IsTerminal() bool {
+	return s == StatusCompleted || s == StatusFailed || s == StatusExpired
+}
+
 type State struct {
 	FlowID     string
 	AuthURL    string
-	Status     string
+	Status     Status
 	Message    string
 	Hint       string
 	LoginState string
@@ -273,7 +288,7 @@ type Flow struct {
 
 	flowID     string
 	authURL    string
-	status     string
+	status     Status
 	message    string
 	hint       string
 	loginState string
@@ -296,9 +311,14 @@ func (f *Flow) Snapshot() State {
 	}
 }
 
-func (f *Flow) setStatus(status, message string) {
+func (f *Flow) setStatus(status Status, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// Terminal states are immutable: a late poll must not overwrite a
+	// completed or expired outcome, and nothing moves after finish.
+	if f.finished || f.status.IsTerminal() {
+		return
+	}
 	f.status, f.message = status, message
 }
 
@@ -453,10 +473,10 @@ func (m *Manager) Poll(ctx context.Context, flow *Flow) error {
 		return err
 	}
 	if err := m.storeCredential(token, account); err != nil {
-		flow.setStatus("failed", err.Error())
+		flow.setStatus(StatusFailed, err.Error())
 		return err
 	}
-	flow.setStatus("completed", "signed in")
+	flow.setStatus(StatusCompleted, "signed in")
 	flow.finish()
 	if m.onComplete != nil {
 		m.onComplete(flow.Snapshot())
@@ -590,7 +610,7 @@ func (m *Manager) loopGetToken(ctx context.Context, state string, flow *Flow) (t
 			return tokenData{}, newError("request_failed", "the login was cancelled")
 		}
 		if !m.now().Before(deadline) {
-			flow.setStatus("expired", "the login was not approved in time")
+			flow.setStatus(StatusExpired, "the login was not approved in time")
 			return tokenData{}, newError("expired", "the login was not approved in time; start a new one")
 		}
 		if err := m.sleep(ctx, m.pollInterval); err != nil {
@@ -605,16 +625,16 @@ func (m *Manager) loopGetToken(ctx context.Context, state string, flow *Flow) (t
 		if status == http.StatusOK && len(env.Data) != 0 {
 			token, err := parseTokenData(env.Data, m.now())
 			if err != nil {
-				flow.setStatus("failed", err.Error())
+				flow.setStatus(StatusFailed, err.Error())
 				return tokenData{}, err
 			}
 			return token, nil
 		}
 		if int(env.Code) == codeTokenNotReady {
-			flow.setStatus("pending", "waiting for approval in the browser")
+			flow.setStatus(StatusPending, "waiting for approval in the browser")
 			continue
 		}
-		flow.setStatus("failed", fmt.Sprintf("the login request failed with status %d", status))
+		flow.setStatus(StatusFailed, fmt.Sprintf("the login request failed with status %d", status))
 		return tokenData{}, newError("request_failed", "auth/token HTTP %d code=%d: %s", status, int(env.Code), envelopeMessage(env))
 	}
 }
@@ -641,7 +661,7 @@ func (m *Manager) loopGetAccount(ctx context.Context, state string, token tokenD
 			return accountData{}, newError("request_failed", "the login was cancelled")
 		}
 		if !m.now().Before(deadline) {
-			flow.setStatus("expired", "the account was not approved in time")
+			flow.setStatus(StatusExpired, "the account was not approved in time")
 			return accountData{}, newError("expired", "the account was not approved in time; start a new one")
 		}
 		if err := m.sleep(ctx, m.pollInterval); err != nil {
@@ -656,10 +676,10 @@ func (m *Manager) loopGetAccount(ctx context.Context, state string, token tokenD
 			return parseAccountData(env.Data), nil
 		}
 		if int(env.Code) == codeAccountNotReady {
-			flow.setStatus("pending", "waiting for the account approval")
+			flow.setStatus(StatusPending, "waiting for the account approval")
 			continue
 		}
-		flow.setStatus("failed", fmt.Sprintf("the account request failed with status %d", status))
+		flow.setStatus(StatusFailed, fmt.Sprintf("the account request failed with status %d", status))
 		return accountData{}, newError("request_failed", "login/account HTTP %d code=%d: %s", status, int(env.Code), envelopeMessage(env))
 	}
 }

@@ -13,7 +13,9 @@ package tool
 // and a hidden tool is still executable, so a run that knows a tool by name
 // can still reach it.
 
-import "os"
+import (
+	"ceraa/internal/envs"
+)
 
 // ToolsetEnv names the environment variable that selects the toolset.
 const ToolsetEnv = "CERAA_TOOLSET"
@@ -41,7 +43,7 @@ const (
 // the full set, so a typo in a configuration file does not quietly narrow
 // what a session can reach.
 func Toolset() ToolsetName {
-	switch ToolsetName(os.Getenv(ToolsetEnv)) {
+	switch ToolsetName(envs.Raw(ToolsetEnv)) {
 	case ToolsetCore:
 		return ToolsetCore
 	default:

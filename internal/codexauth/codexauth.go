@@ -68,13 +68,16 @@ const (
 	refreshMargin = 5 * time.Minute
 )
 
-// Flow status values.
+// Status is the Codex flow outcome vocabulary. Terminal values alias
+// the shared device-login words; waiting is Codex's own. There is no
+// approved state: nothing ever assigned it.
+type Status string
+
 const (
-	StatusWaiting   = "waiting"
-	StatusApproved  = "approved"
-	StatusSucceeded = "succeeded"
-	StatusFailed    = "failed"
-	StatusCanceled  = "canceled"
+	StatusWaiting   Status = "waiting"
+	StatusSucceeded Status = Status(oauthdevice.StatusSucceeded)
+	StatusFailed    Status = Status(oauthdevice.StatusFailed)
+	StatusCanceled  Status = Status(oauthdevice.StatusCanceled)
 )
 
 // Credential keys in the encrypted store.
@@ -147,7 +150,7 @@ type State struct {
 	FlowID   string
 	UserCode string
 	AuthURL  string
-	Status   string
+	Status   Status
 	Message  string
 	// Hint carries the one thing the user most needs to know, such as the
 	// account setting that has to be enabled before this can ever succeed.

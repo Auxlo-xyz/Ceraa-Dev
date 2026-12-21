@@ -588,7 +588,16 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		current := activeProviderConfig(cfg, defaultState.provider())
-		profile := config.ProviderProfile{URL: current.URL, Model: metadata.ID, ContextLimit: current.ContextLimit, MaxOutputTokens: current.MaxOutputTokens, PromptCacheMode: current.PromptCacheMode, PromptCacheTTL: current.PromptCacheTTL, Subscription: current.Subscription, HermesProvider: current.HermesProvider}
+		// Carry the whole profile across a model switch (service tier
+		// included; the field list this replaces dropped it), clearing
+		// only what must not travel: the resolved plaintext key, which
+		// is never persisted, and the old model's reasoning vocabulary.
+		profile := current
+		profile.Model = metadata.ID
+		profile.APIKey = ""
+		profile.ReasoningEfforts = nil
+		profile.ReasoningDefault = ""
+		profile.ReasoningMandatory = false
 		if err := defaultState.setProviderProfile(defaultState.provider(), profile); err != nil {
 			send(token, chatID, "Model save failed: "+err.Error())
 			return
@@ -783,14 +792,14 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		ref, code := parts[1], parts[2]
-		decision := ""
+		var decision permission.Decision
 		switch code {
 		case "a":
-			decision = "allowOnce"
+			decision = permission.DecisionAllowOnce
 		case "s":
-			decision = "allowAlways"
+			decision = permission.DecisionAllowAlways
 		case "d":
-			decision = "deny"
+			decision = permission.DecisionDeny
 		default:
 			send(token, chatID, "Invalid permission response")
 			return
@@ -809,14 +818,14 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		dropCallbackToken(ref)
-		if decision == "allowAlways" && pending.Tool != "" && !memberBashScope(pending.Scope, pending.Tool) {
+		if decision == permission.DecisionAllowAlways && recordGrantAllowed(pending.Scope, pending.Tool) {
 			// Scoped to the requesting actor and chat. Member bash is
 			// excluded in authorizeToolFor, which never records it; this
 			// path mirrors the same scope for the prompt's own grant.
 			permission.Default.AllowAlwaysScoped(pending.Scope, pending.Tool)
 			_ = defaultState.setAlwaysAllowScoped(pending.Scope, pending.Tool, true)
 		}
-		editCallback(token, chatID, q.Message.MessageID, permissionDecisionText(decision, pending.ReceiptID), nil)
+		editCallback(token, chatID, q.Message.MessageID, permissionDecisionText(string(decision), pending.ReceiptID), nil)
 		return
 	}
 	if strings.HasPrefix(data, "qtype:") {
@@ -1124,9 +1133,9 @@ func handleTodoCallback(token string, chatID int64, messageID int, value string)
 		return
 	}
 	if items[index].Status == "completed" {
-		items[index].Status = "pending"
+		items[index].Status = goal.TodoPending
 	} else {
-		items[index].Status = "completed"
+		items[index].Status = goal.TodoCompleted
 	}
 	if err := store.Save(goal.SessionKey(currentSessionID(chatID)), items); err != nil {
 		send(token, chatID, "Todo update failed: "+err.Error())

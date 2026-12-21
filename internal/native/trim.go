@@ -14,7 +14,7 @@ package native
 import "C"
 
 import (
-	"os"
+	"ceraa/internal/envs"
 	"strconv"
 	"time"
 )
@@ -30,7 +30,7 @@ func trimOnce() int64 {
 // overrides the interval; 0 disables the loop entirely.
 func TrimLoop(bootSettle time.Duration) {
 	interval := 10 * time.Minute
-	if v := os.Getenv("CERAA_MALLOC_TRIM_SECS"); v != "" {
+	if v := envs.Raw("CERAA_MALLOC_TRIM_SECS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			if n <= 0 {
 				return

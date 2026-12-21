@@ -42,7 +42,7 @@ func (t *GoalTool) Translate(args map[string]any) (operation.Spec, error) {
 			if parsed, err := goal.ParseTodos(todos); err == nil {
 				var lines []string
 				for _, t := range parsed {
-					lines = append(lines, "- ["+t.Status+"] "+t.Content)
+					lines = append(lines, "- ["+string(t.Status)+"] "+t.Content)
 				}
 				args["plan"] = strings.Join(lines, "\n")
 			}

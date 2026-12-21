@@ -759,11 +759,13 @@ func TestEditToolDefinitionsStaySmall(t *testing.T) {
 		// next description that grows, and never fires on its own.
 		"edit": 1100, // merged single+batch, was 820+650 across two tools
 	}
+	seen := map[string]bool{}
 	for _, def := range runner.toolDefs(nil) {
 		budget, watched := budgets[def.Name]
 		if !watched {
 			continue
 		}
+		seen[def.Name] = true
 		size, err := json.Marshal(def)
 		if err != nil {
 			t.Fatal(err)
@@ -772,6 +774,38 @@ func TestEditToolDefinitionsStaySmall(t *testing.T) {
 			t.Errorf("%s definition is %d bytes, over the %d budget; trim the description or drop a property",
 				def.Name, len(size), budget)
 		}
+	}
+	// A watched tool that is no longer offered is a failure, not a pass:
+	// continuing past it is how a rename silently retired this budget.
+	for name := range budgets {
+		if !seen[name] {
+			t.Errorf("watched tool %q is not offered, so its size budget checked nothing", name)
+		}
+	}
+}
+
+// The tool result cap is load-bearing: it kept 293,217 bytes of file content
+// out of the context across ten results in a real session. This is the
+// behaviour test for it, replacing a prompt-text check that passed with the
+// cap deleted: a runner built with no explicit cap must still bound what
+// reaches the model, and the full result must be spooled, not dropped.
+func TestTheToolResultCapIsStillInPlace(t *testing.T) {
+	dir := t.TempDir()
+	runner := New(RunnerConfig{ToolOutputDir: dir, GoalDir: dir}, nil, tool.DefaultRegistry())
+	if runner.cfg.MaxToolResultChars <= 0 {
+		t.Fatal("a runner with no explicit cap has no default cap, so results reach the model unbounded")
+	}
+	output := strings.Repeat("large output line\n", 4000) // 72,000 bytes
+	result := runner.formatOutput("run1", "call1", "other", output, true)
+	if len(result) >= len(output)/2 {
+		t.Fatalf("capped result is %d bytes against a %d byte original, which is no cap", len(result), len(output))
+	}
+	stored, err := os.ReadFile(filepath.Join(dir, sessiontombstone.Key(""), "run1", "call1.txt"))
+	if err != nil {
+		t.Fatalf("the full result was not spooled: %v", err)
+	}
+	if string(stored) != output {
+		t.Fatal("spooled output does not match the original result")
 	}
 }
 

@@ -15,6 +15,7 @@
 package contextpack
 
 import (
+	"ceraa/internal/envs"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +124,7 @@ type Input struct {
 // DefaultDir is where packs live: CERAA_CONTEXT_PACKS_DIR overrides,
 // else <data dir>/context-packs, the directory onboarding seeds into.
 func DefaultDir() string {
-	if dir := strings.TrimSpace(os.Getenv("CERAA_CONTEXT_PACKS_DIR")); dir != "" {
+	if dir := strings.TrimSpace(envs.Raw("CERAA_CONTEXT_PACKS_DIR")); dir != "" {
 		return dir
 	}
 	return filepath.Join(paths.DataDir(), "context-packs")

@@ -9,6 +9,7 @@ package memrie
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,7 +44,7 @@ const (
 )
 
 func ModeFromEnv() Mode {
-	switch Mode(strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_MEMORY_ENGINE")))) {
+	switch Mode(strings.ToLower(strings.TrimSpace(envs.Raw("CERAA_MEMORY_ENGINE")))) {
 	case ModeOff, "legacy", "none":
 		return ModeOff
 	case ModeEngine, "on", "cutover":
@@ -54,7 +55,7 @@ func ModeFromEnv() Mode {
 }
 
 func legModeEnv(key string) string {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(key)), "active") {
+	if strings.EqualFold(strings.TrimSpace(envs.Raw(key)), "active") {
 		return "active"
 	}
 	return "shadow"
@@ -100,7 +101,7 @@ func sidecarEnv() []string {
 		"GOOGLE_API_KEY", "OPENAI_API_KEY",
 		"OPENAI_BASE_URL", "OPENAI_MODEL", "OPENAI_MODEL_EMBED",
 	} {
-		if v, ok := os.LookupEnv(key); ok {
+		if v, ok := envs.Lookup(key); ok {
 			env = append(env, key+"="+v)
 		}
 	}
@@ -127,7 +128,7 @@ const (
 // DBPath is the engine database: CERAA_MEMRIE_DB overrides, else
 // memrie.db beside claims.jsonl so one data root holds both.
 func DBPath() string {
-	if f := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_DB")); f != "" {
+	if f := strings.TrimSpace(envs.Raw("CERAA_MEMRIE_DB")); f != "" {
 		return f
 	}
 	return filepath.Join(filepath.Dir(config.ClaimsFile()), "memrie.db")
@@ -137,14 +138,14 @@ func DBPath() string {
 // kick normally warms the engine first; an explicit timeout env
 // wins so operators can tighten it.
 func helloDeadline() time.Duration {
-	if strings.TrimSpace(os.Getenv("CERAA_MEMRIE_TIMEOUT_MS")) != "" {
+	if strings.TrimSpace(envs.Raw("CERAA_MEMRIE_TIMEOUT_MS")) != "" {
 		return callTimeout()
 	}
 	return 2 * time.Second
 }
 
 func callTimeout() time.Duration {
-	if v := strings.TrimSpace(os.Getenv("CERAA_MEMRIE_TIMEOUT_MS")); v != "" {
+	if v := strings.TrimSpace(envs.Raw("CERAA_MEMRIE_TIMEOUT_MS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return time.Duration(n) * time.Millisecond
 		}

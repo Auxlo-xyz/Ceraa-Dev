@@ -32,13 +32,21 @@ import (
 // GrantTypeDeviceCode is the RFC 8628 device authorization grant.
 const GrantTypeDeviceCode = "urn:ietf:params:oauth:grant-type:device_code"
 
-// Terminal login states.
+// Status is the device-login outcome vocabulary, stated once: every
+// provider package aliases these instead of re-declaring the words.
+type Status string
+
 const (
-	StatusPending   = "pending"
-	StatusSucceeded = "succeeded"
-	StatusFailed    = "failed"
-	StatusCanceled  = "canceled"
+	StatusPending   Status = "pending"
+	StatusSucceeded Status = "succeeded"
+	StatusFailed    Status = "failed"
+	StatusCanceled  Status = "canceled"
 )
+
+// IsTerminal reports whether the login has reached an end state.
+func (s Status) IsTerminal() bool {
+	return s == StatusSucceeded || s == StatusFailed || s == StatusCanceled
+}
 
 // Defaults for the poll cadence, used when the server does not say.
 const (
@@ -173,7 +181,7 @@ type Flow struct {
 	ProviderID      string
 	UserCode        string
 	VerificationURL string
-	Status          string
+	Status          Status
 	Message         string
 	ExpiresAt       time.Time
 	deviceCode      string
@@ -187,7 +195,7 @@ type Flow struct {
 // setStatus records a transition. Once a flow has reached a terminal state it is
 // immutable: a cancel landing while a poll is mid-flight must not let the
 // arriving token overwrite "cancelled" with "successful".
-func (f *Flow) setStatus(status, message string) {
+func (f *Flow) setStatus(status Status, message string) {
 	f.mu.Lock()
 	if f.finished {
 		f.mu.Unlock()
@@ -204,7 +212,7 @@ type Snapshot struct {
 	ProviderID      string
 	UserCode        string
 	VerificationURL string
-	Status          string
+	Status          Status
 	Message         string
 	ExpiresAt       time.Time
 }
@@ -403,7 +411,7 @@ func (m *Manager) Cancel(flowID string) error {
 	return nil
 }
 
-func (m *Manager) finish(flow *Flow, status, message string) {
+func (m *Manager) finish(flow *Flow, status Status, message string) {
 	flow.mu.Lock()
 	if flow.finished {
 		flow.mu.Unlock()

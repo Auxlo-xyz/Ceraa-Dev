@@ -17,12 +17,12 @@ package tool
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 
 	"ceraa/harness/sessionstore"
@@ -67,7 +67,7 @@ func docViaSocket(op, name, legacyPath string, payload []byte) ([]byte, bool, er
 		return nil, false, err
 	}
 	defer conn.Close()
-	hdr, err := json.Marshal(sockDocReq{Op: op, Name: name, Path: legacyPath, Cap: os.Getenv(agentcap.EnvName), DLen: len(payload)})
+	hdr, err := json.Marshal(sockDocReq{Op: op, Name: name, Path: legacyPath, Cap: envs.Raw(agentcap.EnvName), DLen: len(payload)})
 	if err != nil {
 		return nil, false, err
 	}

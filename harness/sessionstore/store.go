@@ -34,14 +34,47 @@ const schemaVersion = 4
 type OperationStatus string
 
 const (
-	StatusPending         OperationStatus = "pending"
-	StatusRunning         OperationStatus = "running"
-	StatusCompleted       OperationStatus = "completed"
-	StatusFailed          OperationStatus = "failed"
-	StatusCanceled        OperationStatus = "canceled"
-	StatusUnknown         OperationStatus = "unknown"
-	StatusCancelRequested OperationStatus = "cancel_requested"
-	StatusCanceledUnknown OperationStatus = "canceled_unknown"
+	StatusPending   OperationStatus = "pending"
+	StatusRunning   OperationStatus = "running"
+	StatusCompleted OperationStatus = "completed"
+	StatusFailed    OperationStatus = "failed"
+	StatusCanceled  OperationStatus = "canceled"
+	StatusUnknown   OperationStatus = "unknown"
+)
+
+// IsTerminal reports whether the operation has reached an end state.
+// The legacy "canceled_unknown" value older records may carry is
+// terminal too; nothing writes it or "cancel_requested" anymore, and
+// recovery still reads the latter as an interrupted operation.
+func (s OperationStatus) IsTerminal() bool {
+	switch s {
+	case StatusCompleted, StatusFailed, StatusCanceled, StatusUnknown, "canceled_unknown":
+		return true
+	}
+	return false
+}
+
+// IsTerminal reports whether a run has reached an end state.
+func (s RunStatus) IsTerminal() bool {
+	switch s {
+	case RunCompleted, RunFailed, RunCanceled, RunInterrupted:
+		return true
+	}
+	return false
+}
+
+// TaskState is a background child's outcome vocabulary, stated once:
+// producer (tool), durable record (here), transport (inbox) and
+// renderer (telegram) used to each carry bare strings, with
+// "interrupted" invented only in telegram.
+type TaskState string
+
+const (
+	TaskRunning     TaskState = "running"
+	TaskCompleted   TaskState = "completed"
+	TaskFailed      TaskState = "failed"
+	TaskStopped     TaskState = "stopped"
+	TaskInterrupted TaskState = "interrupted"
 )
 
 type RunStatus string
@@ -70,6 +103,18 @@ type Operation struct {
 	SpecType      string         `json:"spec_type,omitempty"`
 	SpecArgs      map[string]any `json:"spec_args,omitempty"`
 	ResultPresent bool           `json:"result_present,omitempty"`
+}
+
+// TransitionTo moves the operation to next unless it is already
+// terminal. A late duplicate result used to flip completed to failed
+// because persistence overwrote terminal states unconditionally; the
+// first terminal outcome is the record.
+func (o *Operation) TransitionTo(next OperationStatus) bool {
+	if o.Status.IsTerminal() {
+		return false
+	}
+	o.Status = next
+	return true
 }
 
 type Message struct {
@@ -329,7 +374,7 @@ type Session struct {
 	// the parent: completed, stopped, failed or interrupted. A child with no
 	// state is either still running or was lost with the process, which is
 	// how restart recovery tells the two cases apart from disk alone.
-	TaskState string `json:"task_state,omitempty"`
+	TaskState TaskState `json:"task_state,omitempty"`
 	// TaskOwner is the boot-epoch stamp of the process instance that
 	// spawned or resumed this child. Orphan recovery may only mark a
 	// child interrupted when the stamp names another process and no
@@ -1089,12 +1134,12 @@ func Recover(sess *Session) bool {
 		if key != "" {
 			operations[key] = op
 		}
-		if op.Status == StatusPending || op.Status == StatusRunning || op.Status == StatusCancelRequested {
+		if op.Status == StatusPending || op.Status == StatusRunning || op.Status == "cancel_requested" {
 			op.Status = StatusUnknown
 			op.Error = "operation outcome is unknown after restart"
 			changed = true
 		}
-		if (op.Status == StatusCompleted || op.Status == StatusFailed || op.Status == StatusCanceled || op.Status == StatusUnknown) && !op.ResultPresent {
+		if op.Status.IsTerminal() && !op.ResultPresent {
 			op.ResultPresent = true
 			changed = true
 		}

@@ -1,6 +1,7 @@
 package featuredocs
 
 import (
+	"ceraa/internal/envs"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -58,7 +59,7 @@ func Files() ([]string, error) {
 
 // DefaultDir returns the feature-guide directory beside an installed runtime.
 func DefaultDir() string {
-	if override := os.Getenv("CERAA_FEATURE_DOCS_DIR"); override != "" {
+	if override := envs.Raw("CERAA_FEATURE_DOCS_DIR"); override != "" {
 		return override
 	}
 	if exe, err := os.Executable(); err == nil {

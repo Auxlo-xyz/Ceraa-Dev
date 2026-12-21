@@ -239,7 +239,7 @@ type Callbacks struct {
 	OnSteerPrompt func(string)
 	// OnTaskResult fires when a background child's report has been appended to
 	// the conversation. Surfaces render a summary line of their own shape.
-	OnTaskResult func(id, kind, state string)
+	OnTaskResult func(id, kind string, state sessionstore.TaskState)
 }
 
 type Result struct {
@@ -995,17 +995,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					if attempt.RunID != runID || attempt.Outcome != sessionstore.OutcomePending {
 						continue
 					}
-					switch status {
-					case sessionstore.RunCompleted:
-						attempt.Outcome = sessionstore.OutcomeSucceeded
-					case sessionstore.RunFailed:
-						attempt.Outcome = sessionstore.OutcomeFailed
-						attempt.ActionRequired = sessionstore.ActionRetry
-					case sessionstore.RunInterrupted:
-						attempt.Outcome = sessionstore.OutcomeInconclusive
-						attempt.ActionRequired = sessionstore.ActionRetry
-					default:
-						attempt.Outcome = sessionstore.OutcomeInconclusive
+					lifecycle := ClassifyRun(status, runErr)
+					attempt.Outcome = lifecycle.Outcome
+					if lifecycle.ActionRequired != sessionstore.ActionNone {
+						attempt.ActionRequired = lifecycle.ActionRequired
 					}
 					attempt.Evidence = append(attempt.Evidence, sessionstore.NewEvidenceRef(
 						"run:"+runID, "transcript", "session://"+sess.ID+"/runs/"+runID, "", time.Now()))
@@ -1889,12 +1882,7 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) (i
 				return reports, nil
 			}
 			if sub.Kind == inbox.KindTaskResult {
-				var payload struct {
-					TaskID string `json:"task_id"`
-					Kind   string `json:"kind"`
-					State  string `json:"state"`
-					Final  string `json:"final"`
-				}
+				var payload inbox.TaskReport
 				_ = json.Unmarshal(sub.Payload, &payload)
 				report := strings.TrimSpace(payload.Final)
 				if report == "" {
@@ -1989,12 +1977,9 @@ func currentToolDeclarations(reg *tool.Registry, summaries bool) []sessionstore.
 	return declarations
 }
 
-// summaryExemptTools never carry the summary field: silent tools render
-// nothing, and question/goal tools keep their bespoke chat lines.
-var summaryExemptTools = map[string]bool{
-	"tg_react": true, "question": true,
-	"goal": true,
-}
+// Summary exemption is declared per tool in the classification table
+// (tool.SummaryRequired): silent tools render nothing, and question/goal
+// keep their bespoke chat lines.
 
 const summaryPropertyDescription = "Required first: natural language, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\". No commands, paths, code."
 
@@ -2099,7 +2084,7 @@ func deepCopySchema(schema map[string]any) map[string]any {
 // the schema. No maxLength: Gemini rejects unsupported keywords, so the
 // 90-rune cap is enforced harness-side at extraction.
 func injectSummaryProperty(name string, schema map[string]any) map[string]any {
-	if summaryExemptTools[name] || schemaDeclaresSummary(schema) {
+	if !tool.SummaryRequired(name) || schemaDeclaresSummary(schema) {
 		return schema
 	}
 	out := deepCopySchema(schema)
@@ -2267,7 +2252,7 @@ func extractToolSummary(toolName string, schema map[string]any, args map[string]
 	}
 	text := normalizeToolSummary(raw)
 	if !present || summaryProblem(toolName, text) != "" {
-		if !summaryExemptTools[toolName] {
+		if tool.SummaryRequired(toolName) {
 			n := summaryOmissions.Add(1)
 			logger.Info(fmt.Sprintf("tool summary omitted or not natural language for %s after repair retries, server-derived label used (total %d)", toolName, n))
 			return deriveToolSummary(toolName, args)
@@ -3952,7 +3937,9 @@ func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []prepare
 			if sess.Operations[i].ID != parent {
 				continue
 			}
-			sess.Operations[i].Status = sessionstore.StatusCompleted
+			if !sess.Operations[i].TransitionTo(sessionstore.StatusCompleted) {
+				break
+			}
 			sess.Operations[i].Output = aggregate
 			sess.Operations[i].ResultPresent = true
 			break
@@ -4064,8 +4051,7 @@ func batchSubResult(sess *sessionstore.Session, parent string, index int) (strin
 		if op.ID != id {
 			continue
 		}
-		switch op.Status {
-		case sessionstore.StatusCompleted, sessionstore.StatusFailed, sessionstore.StatusCanceled, sessionstore.StatusUnknown:
+		if op.Status.IsTerminal() {
 			return op.Output, true
 		}
 		return "", false
@@ -4212,7 +4198,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			}
 			continue
 		}
-		if r.cfg.ToolSummaries && !summaryExemptTools[toolName] && !schemaDeclaresSummary(t.Schema()) {
+		if r.cfg.ToolSummaries && tool.SummaryRequired(toolName) && !schemaDeclaresSummary(t.Schema()) {
 			if problem := toolSummaryProblem(toolName, t.Schema(), args); problem == "" {
 				r.summaryRepairs = 0
 			} else if r.summaryRepairs < 5 {
@@ -4323,7 +4309,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		}
 		for i := range sess.Operations {
 			if sess.Operations[i].ID == item.call.ID {
-				sess.Operations[i].Status = sessionstore.StatusRunning
+				sess.Operations[i].TransitionTo(sessionstore.StatusRunning)
 				break
 			}
 		}
@@ -4442,14 +4428,9 @@ func sequentialQueueFor(t tool.Tool) string {
 	return operation.DefaultSequentialQueue
 }
 
-// fileMutatingSpecs are the operations whose whole purpose is to change a file.
-// The index is refreshed for these and nothing else.
-var fileMutatingSpecs = map[string]bool{
-	"write":           true,
-	"edit_line":       true,
-	"edit":            true,
-	"batch_edit_file": true,
-}
+// File-mutating operations are declared in the classification table
+// (tool.FileMutating), spec type names included. The index is refreshed
+// for these and nothing else.
 
 // noteFileMutation reports a completed file write so a search index can follow it.
 //
@@ -4507,7 +4488,7 @@ func (r *Runner) editedPaths(sess *sessionstore.Session, opID string, status ope
 		return nil
 	}
 	for _, op := range sess.Operations {
-		if op.ID != opID || !fileMutatingSpecs[op.SpecType] {
+		if op.ID != opID || !tool.FileMutating(op.SpecType) {
 			continue
 		}
 		var paths []string
@@ -4582,9 +4563,11 @@ func (r *Runner) auditTool(sess *sessionstore.Session, runID string, op sessions
 func (r *Runner) persistPreparedFailure(sess *sessionstore.Session, runID, id, output, errorText string) error {
 	for i := range sess.Operations {
 		if sess.Operations[i].ID == id {
+			if !sess.Operations[i].TransitionTo(sessionstore.StatusFailed) {
+				return nil
+			}
 			recordToolCall(sess.Operations[i].Tool)
 			recordToolError(sess.Operations[i].Tool, errorText)
-			sess.Operations[i].Status = sessionstore.StatusFailed
 			sess.Operations[i].Output = output
 			sess.Operations[i].Error = errorText
 			sess.Operations[i].ResultPresent = true
@@ -4604,22 +4587,26 @@ func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result 
 		if sess.Operations[i].ID != result.OpID {
 			continue
 		}
+		outcome := "failed"
+		next := sessionstore.StatusFailed
+		switch result.Status {
+		case operation.StatusCompleted:
+			next = sessionstore.StatusCompleted
+			outcome = "completed"
+		case operation.StatusCanceled:
+			next = sessionstore.StatusCanceled
+			outcome = "canceled"
+		}
+		if !sess.Operations[i].TransitionTo(next) {
+			// Already terminal: a late duplicate result does not
+			// overwrite the recorded outcome.
+			return nil
+		}
 		sess.Operations[i].Output = output
 		sess.Operations[i].Error = result.Error
 		sess.Operations[i].ResultPresent = true
 		if len(result.Images) > 0 && r.store != nil {
 			sess.Operations[i].Images = freezeImages(result.Images, r.mediaDir())
-		}
-		outcome := "failed"
-		switch result.Status {
-		case operation.StatusCompleted:
-			sess.Operations[i].Status = sessionstore.StatusCompleted
-			outcome = "completed"
-		case operation.StatusCanceled:
-			sess.Operations[i].Status = sessionstore.StatusCanceled
-			outcome = "canceled"
-		default:
-			sess.Operations[i].Status = sessionstore.StatusFailed
 		}
 		if err := r.store.Save(sess); err != nil {
 			return err
@@ -4635,7 +4622,9 @@ func (r *Runner) persistUnknown(sess *sessionstore.Session, runID, id string, ca
 		if sess.Operations[i].ID != id {
 			continue
 		}
-		sess.Operations[i].Status = sessionstore.StatusUnknown
+		if !sess.Operations[i].TransitionTo(sessionstore.StatusUnknown) {
+			return nil
+		}
 		sess.Operations[i].Error = cause.Error()
 		sess.Operations[i].Output = "Error: operation outcome is unknown after interruption"
 		sess.Operations[i].ResultPresent = true
@@ -4857,7 +4846,7 @@ func (r *Runner) notesDir() string {
 	if strings.TrimSpace(r.cfg.NotesDir) != "" {
 		return strings.TrimSpace(r.cfg.NotesDir)
 	}
-	if dir := strings.TrimSpace(os.Getenv("CERAA_NOTES_DIR")); dir != "" {
+	if dir := strings.TrimSpace(envs.Raw("CERAA_NOTES_DIR")); dir != "" {
 		return dir
 	}
 	// The configured default: entry points already wire it into cfg, and

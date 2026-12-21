@@ -1,10 +1,10 @@
 package sessionbundle
 
 import (
-	"os"
 	"testing"
 
 	"ceraa/internal/sessiondb"
+	"ceraa/internal/testsupport"
 )
 
 func TestMain(m *testing.M) {
@@ -13,5 +13,5 @@ func TestMain(m *testing.M) {
 	// unless a test deliberately enables them against a temp database:
 	// no test here may touch the shared database the live daemon holds.
 	sessiondb.DisableDocs()
-	os.Exit(m.Run())
+	testsupport.Main(m)
 }

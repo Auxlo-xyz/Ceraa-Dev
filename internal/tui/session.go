@@ -394,7 +394,7 @@ func (s *Session) authorizeTool(ctx context.Context, callID, name string, args m
 	if err != nil {
 		return false, err
 	}
-	return decision == "allowOnce" || decision == "allowAlways", nil
+	return decision.Allowed(), nil
 }
 
 // askPermission prints the prompt and answers the manager for one call.
@@ -408,14 +408,14 @@ func (s *Session) askPermission(callID, name, permKey, summary, receiptID string
 	r.line(r.pal.Reverse(" permission ") + " " + r.pal.Bold(ToolLabel(name)) + " " + r.pal.Dim(summary) + " " + r.pal.Dim("receipt "+auditlog.ShortCodeFor(receiptID)))
 	r.write(r.pal.Dim("  allow once [y]  always [a]  deny [n] "))
 	answer, err := s.readLineFn()("")
-	decision := "deny"
+	decision := permission.DecisionDeny
 	if err == nil {
 		switch a := strings.ToLower(strings.TrimSpace(answer)); {
 		case strings.HasPrefix(a, "a"):
 			s.perms.AllowAlways(permKey)
-			decision = "allowAlways"
+			decision = permission.DecisionAllowAlways
 		case strings.HasPrefix(a, "y"):
-			decision = "allowOnce"
+			decision = permission.DecisionAllowOnce
 		}
 	}
 	s.perms.AnswerBy(s.session, callID, decision, auditlog.Actor{ID: "local", Role: "owner", Source: "tui"})

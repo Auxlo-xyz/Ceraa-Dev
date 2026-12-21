@@ -52,14 +52,14 @@ func (s *Store) Save(sessionID string, todos []Todo) error {
 }
 
 // Update sets a single item status, matched by content.
-func (s *Store) Update(sessionID, content, status string) error {
+func (s *Store) Update(sessionID, content string, status goal.TodoStatus) error {
 	todos, err := s.Load(sessionID)
 	if err != nil {
 		return err
 	}
 	for i := range todos {
 		if todos[i].Content == content {
-			todos[i].Status = status
+			todos[i].Status = goal.NormalizeTodoStatus(status)
 			return s.Save(sessionID, todos)
 		}
 	}

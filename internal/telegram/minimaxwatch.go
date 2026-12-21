@@ -64,5 +64,5 @@ func minimaxStatusKeyboard(signedIn bool) map[string]any {
 }
 
 func deliverMinimaxTerminal(token string, snapshot oauthdevice.Snapshot) {
-	minimaxWatcher.deliverTerminal(token, snapshot.ID, snapshot.Status, deviceOutcome(snapshot.Status), snapshot.Message)
+	minimaxWatcher.deliverTerminal(token, snapshot.ID, string(snapshot.Status), deviceOutcome(snapshot.Status), snapshot.Message)
 }

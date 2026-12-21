@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"ceraa/internal/envs"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -134,7 +135,7 @@ func groupSettingsMarkerPath() string {
 // Telegram privacy mode off, CERAA_GROUP_PRIVACY=off. Anything else,
 // including unset, keeps privacy mode as the owner left it in BotFather.
 func groupPrivacyOffRequested() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("CERAA_GROUP_PRIVACY")), "off")
+	return strings.EqualFold(strings.TrimSpace(envs.Raw("CERAA_GROUP_PRIVACY")), "off")
 }
 
 // ensureBotGroupSettings allows group joins once per token and privacy

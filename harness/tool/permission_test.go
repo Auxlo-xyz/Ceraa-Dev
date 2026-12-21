@@ -24,13 +24,13 @@ func TestNeedsPermissionGatesMutationsAndLeavesReadsAlone(t *testing.T) {
 		{"websearch does not ask", "websearch", map[string]any{"query": "x"}, false},
 		{"recall does not ask", "recall", map[string]any{"query": "x"}, false},
 		{"list_secrets does not ask", "list_secrets", nil, false},
-		{"get_goal does not ask", "get_goal", nil, false},
+		{"unclassified get_goal asks", "get_goal", nil, true},
 
 		// Dead names from the old lists must not come back: no such tools
 		// exist, so gating them only hid a missing mutating-tool entry.
-		{"dead delete does not ask", "delete", map[string]any{"path": "x"}, false},
-		{"dead move does not ask", "move", map[string]any{"path": "x"}, false},
-		{"dead copy does not ask", "copy", map[string]any{"path": "x"}, false},
+		{"unclassified delete asks", "delete", map[string]any{"path": "x"}, true},
+		{"unclassified move asks", "move", map[string]any{"path": "x"}, true},
+		{"unclassified copy asks", "copy", map[string]any{"path": "x"}, true},
 
 		{"bash read does not ask", "bash", map[string]any{"command": "cat /etc/hosts"}, false},
 		{"bash ordinary command does not ask", "bash", map[string]any{"command": "go test ./..."}, false},

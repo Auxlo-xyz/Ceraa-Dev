@@ -15,8 +15,8 @@ package cmd
 // and real confinement needs a separate uid, still open.
 
 import (
+	"ceraa/internal/envs"
 	"fmt"
-	"os"
 	"strings"
 
 	"ceraa/internal/agentcap"
@@ -26,7 +26,7 @@ import (
 
 // agentShell reports whether this process was spawned by an agent shell.
 func agentShell() bool {
-	return os.Getenv(agentcap.EnvName) != "" || os.Getenv("CERAA_SESSION_ID") != ""
+	return envs.Raw(agentcap.EnvName) != "" || envs.Raw("CERAA_SESSION_ID") != ""
 }
 
 // guardAgentCLI runs before every subcommand. It returns nil for the
@@ -45,12 +45,12 @@ func guardAgentCLI(cmd *cobra.Command, args []string) error {
 			target = args[0]
 		}
 		if current, _ := cmd.Flags().GetBool("current"); current || target == "" {
-			target = os.Getenv("CERAA_SESSION_ID")
+			target = envs.Raw("CERAA_SESSION_ID")
 		}
-		if agentcap.CheckViaSocket(os.Getenv(agentcap.EnvName), agentcap.OpExportOwn, target) {
+		if agentcap.CheckViaSocket(envs.Raw(agentcap.EnvName), agentcap.OpExportOwn, target) {
 			return nil
 		}
-		if target != "" && target == os.Getenv("CERAA_SESSION_ID") {
+		if target != "" && target == envs.Raw("CERAA_SESSION_ID") {
 			// Own session named, grant still refused: the capability
 			// check itself failed (daemon unreachable at the resolved
 			// socket, or the capability expired), which is a different
@@ -63,7 +63,7 @@ func guardAgentCLI(cmd *cobra.Command, args []string) error {
 		if sessionsImportMutation.dryRun {
 			op = agentcap.OpImportDryRun
 		}
-		if agentcap.CheckViaSocket(os.Getenv(agentcap.EnvName), op, "") {
+		if agentcap.CheckViaSocket(envs.Raw(agentcap.EnvName), op, "") {
 			return nil
 		}
 		if op == agentcap.OpImportDryRun {

@@ -131,7 +131,7 @@ type AnswerPermissionRequest struct {
 	SessionID SessionID
 	RunID     RunID
 	RequestID string
-	Decision  string
+	Decision  permission.Decision
 	Context   ControlContext
 }
 
@@ -357,7 +357,7 @@ func (s *service) AnswerPermission(_ context.Context, req AnswerPermissionReques
 		Role:   "owner",
 		Source: req.Context.Actor.Source,
 	}
-	return s.answer(req.SessionID, req.RunID, req.RequestID, req.Decision, "permission", func() bool {
+	return s.answer(req.SessionID, req.RunID, req.RequestID, string(req.Decision), "permission", func() bool {
 		return s.deps.Permission.AnswerBy(string(req.SessionID), req.RequestID, req.Decision, decider)
 	})
 }

@@ -66,12 +66,12 @@ func subscriptionFlowState(id string) miniapp.SubscriptionFlow {
 	case "codex":
 		if f := codexFlowForChat(owner); f != nil {
 			snap := f.Snapshot()
-			flow.Status, flow.UserCode, flow.VerificationURL = snap.Status, snap.UserCode, snap.AuthURL
+			flow.Status, flow.UserCode, flow.VerificationURL = string(snap.Status), snap.UserCode, snap.AuthURL
 		}
 	case "hermes":
 		if f := hermesFlowForChat(owner); f != nil {
 			status, message, code := f.StatusSnapshot()
-			flow.Status, flow.Message, flow.UserCode, flow.VerificationURL = status, message, code, f.VerificationURL
+			flow.Status, flow.Message, flow.UserCode, flow.VerificationURL = string(status), message, code, f.VerificationURL
 		}
 	case "xai", "minimax", "cline":
 		for _, snap := range deviceFlowSnapshots(id) {
@@ -107,17 +107,17 @@ func deviceFlowSnapshots(id string) []oauthFlowSnapshot {
 	case "xai":
 		for _, f := range xaiLogin().Manager().ListFlows() {
 			s := f.Snapshot()
-			collect(s.Status, s.UserCode, s.VerificationURL, s.Message)
+			collect(string(s.Status), s.UserCode, s.VerificationURL, s.Message)
 		}
 	case "minimax":
 		for _, f := range minimaxLogin.Manager().ListFlows() {
 			s := f.Snapshot()
-			collect(s.Status, s.UserCode, s.VerificationURL, s.Message)
+			collect(string(s.Status), s.UserCode, s.VerificationURL, s.Message)
 		}
 	case "cline":
 		for _, f := range clineLogin.Manager().ListFlows() {
 			s := f.Snapshot()
-			collect(s.Status, s.UserCode, s.VerificationURL, s.Message)
+			collect(string(s.Status), s.UserCode, s.VerificationURL, s.Message)
 		}
 	}
 	return out

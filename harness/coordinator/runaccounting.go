@@ -1,9 +1,9 @@
 package coordinator
 
 import (
+	"ceraa/internal/envs"
 	"encoding/json"
 	"fmt"
-	"os"
 
 	"ceraa/harness/llm"
 	"ceraa/internal/logger"
@@ -38,7 +38,7 @@ type runAccounting struct {
 // traceCache is on by default because the question it answers - why the cache is
 // not being hit - cannot be answered from a run total, and costs one line per
 // request. Turn it off with CERAA_TRACE_CACHE=0.
-var traceCache = os.Getenv("CERAA_TRACE_CACHE") != "0"
+var traceCache = envs.Raw("CERAA_TRACE_CACHE") != "0"
 
 func ratio(cached, input int) float64 {
 	if input <= 0 {

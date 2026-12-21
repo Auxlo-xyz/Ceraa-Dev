@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"ceraa/internal/envs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -196,8 +197,8 @@ func ExecSelf() error {
 // CERAA_PPROF_ADDR already in the environment wins, so an explicit value is
 // never overridden.
 func execEnv() []string {
-	env := os.Environ()
-	if os.Getenv("CERAA_PPROF_ADDR") != "" {
+	env := envs.Environ()
+	if envs.Raw("CERAA_PPROF_ADDR") != "" {
 		return env
 	}
 	raw, err := os.ReadFile(debugAddrPath())

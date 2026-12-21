@@ -24,11 +24,11 @@
 package relay
 
 import (
+	"ceraa/internal/envs"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"strings"
 )
 
@@ -47,7 +47,7 @@ const deferredNote = "relay hostname and infrastructure are deferred owner decis
 
 // FromEnv reads CERAA_RELAY_API and CERAA_RELAY_HOSTNAME.
 func FromEnv() (Config, error) {
-	return Validate(os.Getenv("CERAA_RELAY_API"), os.Getenv("CERAA_RELAY_HOSTNAME"))
+	return Validate(envs.Raw("CERAA_RELAY_API"), envs.Raw("CERAA_RELAY_HOSTNAME"))
 }
 
 // Validate checks one pair. Both empty disables the relay cleanly.

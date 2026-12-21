@@ -1,7 +1,7 @@
 package telegram
 
 import (
-	"os"
+	"ceraa/internal/envs"
 	"strconv"
 )
 
@@ -28,10 +28,10 @@ var (
 // server side (API_ID_PUBLISHED_FLOOD) and flags traffic against them.
 func mtprotoCredentials() (int, string, bool) {
 	id, hash := bakedAPIID, bakedAPIHash
-	if v := os.Getenv("CERAA_TG_API_ID"); v != "" {
+	if v := envs.Raw("CERAA_TG_API_ID"); v != "" {
 		id = v
 	}
-	if v := os.Getenv("CERAA_TG_API_HASH"); v != "" {
+	if v := envs.Raw("CERAA_TG_API_HASH"); v != "" {
 		hash = v
 	}
 	n, err := strconv.Atoi(id)

@@ -88,15 +88,79 @@ func TestEconomicsNoSeparateReadIsFree(t *testing.T) {
 	}
 }
 
+// manualTimer is a timer the test fires by hand. Negative assertions ("the
+// disarmed refresh did not fire") are then deterministic: the callback is
+// invoked directly and must be refused, instead of sleeping and hoping a
+// slow machine would have fired it by then.
+type manualTimer struct {
+	delay   time.Duration
+	fn      func()
+	stopped bool
+}
+
+func (m *manualTimer) Stop() bool {
+	was := !m.stopped
+	m.stopped = true
+	return was
+}
+
+// manualClock hands a Warmer timers the test controls, in arm order.
+type manualClock struct {
+	mu     sync.Mutex
+	timers []*manualTimer
+	now    time.Time
+}
+
+func (c *manualClock) afterFunc(delay time.Duration, fn func()) timerHandle {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	timer := &manualTimer{delay: delay, fn: fn}
+	c.timers = append(c.timers, timer)
+	return timer
+}
+
+func (c *manualClock) clock() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *manualClock) setNow(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = now
+}
+
+func (c *manualClock) timer(t *testing.T, index int) *manualTimer {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if index >= len(c.timers) {
+		t.Fatalf("only %d timers were scheduled, want timer %d", len(c.timers), index)
+	}
+	return c.timers[index]
+}
+
+func (c *manualClock) scheduled() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.timers)
+}
+
+func manualWarmer(refresh Refresh) (*Warmer, *manualClock) {
+	clock := &manualClock{now: time.Unix(1700000000, 0)}
+	w := New(refresh, nil)
+	w.afterFunc = clock.afterFunc
+	w.now = clock.clock
+	return w, clock
+}
+
 func TestWarmerArmDisarm(t *testing.T) {
-	var mu sync.Mutex
-	var calls int
-	w := New(func(ctx context.Context, signature string) error {
-		mu.Lock()
+	calls := 0
+	w, clock := manualWarmer(func(ctx context.Context, signature string) error {
 		calls++
-		mu.Unlock()
 		return nil
-	}, nil)
+	})
 	if w.Armed() {
 		t.Fatal("a fresh warmer reports armed")
 	}
@@ -108,35 +172,39 @@ func TestWarmerArmDisarm(t *testing.T) {
 	if w.Armed() {
 		t.Fatal("Disarm left a pending refresh")
 	}
-	// Give a cancelled timer every chance to have fired anyway.
-	time.Sleep(20 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
+	timer := clock.timer(t, 0)
+	if !timer.stopped {
+		t.Fatal("Disarm did not stop the pending timer")
+	}
+	// Fire the cancelled callback directly: even if it runs, it must be
+	// refused. This is the deterministic form of the old sleep.
+	timer.fn()
 	if calls != 0 {
 		t.Fatalf("a disarmed refresh fired %d times", calls)
 	}
 }
 
 func TestWarmerArmReplacesPending(t *testing.T) {
-	fired := make(chan string, 4)
-	w := New(func(ctx context.Context, signature string) error {
-		fired <- signature
+	var fired []string
+	w, clock := manualWarmer(func(ctx context.Context, signature string) error {
+		fired = append(fired, signature)
 		return nil
-	}, nil)
+	})
 	w.Arm("first", 30*time.Millisecond)
 	w.Arm("second", 30*time.Millisecond)
-	select {
-	case sig := <-fired:
-		if sig != "second" {
-			t.Fatalf("fired %q, want the replacement", sig)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("no refresh fired")
+	first, second := clock.timer(t, 0), clock.timer(t, 1)
+	if !first.stopped {
+		t.Fatal("re-arming did not stop the replaced timer")
 	}
-	select {
-	case sig := <-fired:
-		t.Fatalf("the replaced refresh fired as %q", sig)
-	case <-time.After(80 * time.Millisecond):
+	// The replaced callback, fired by hand, must be refused; only the
+	// replacement may refresh.
+	first.fn()
+	if len(fired) != 0 {
+		t.Fatalf("the replaced refresh fired as %v", fired)
+	}
+	second.fn()
+	if len(fired) != 1 || fired[0] != "second" {
+		t.Fatalf("fired %v, want exactly [second]", fired)
 	}
 }
 
@@ -168,61 +236,60 @@ func TestWarmerRefreshErrorIsLoggedNotPanicked(t *testing.T) {
 // because the single armed refresh went quiet after one fire. The re-arm
 // runs on the same signature until the session has been idle an hour, and
 // stops the moment it has not.
+
 func TestWarmerRearmsUntilTheHorizon(t *testing.T) {
-	fired := make(chan struct{}, 16)
-	w := New(func(ctx context.Context, signature string) error {
-		fired <- struct{}{}
+	calls := 0
+	w, clock := manualWarmer(func(ctx context.Context, signature string) error {
+		calls++
 		return nil
-	}, nil)
-	// A session whose hour is almost spent: the chain runs while the horizon
-	// is ahead and stops the moment it is behind.
-	lastTurn := time.Now().Add(-MaxWarmAge + 30*time.Millisecond)
-	w.ArmRecurring("sig", 0, 10*time.Millisecond, lastTurn)
-	count := 0
-	for {
-		select {
-		case <-fired:
-			count++
-			if count > 12 {
-				t.Fatal("the re-arm chain did not stop at the warm horizon")
-			}
-		case <-time.After(300 * time.Millisecond):
-			if count < 2 {
-				t.Fatalf("the re-arm chain fired %d times, want several", count)
-			}
-			// The last refresh may still be in flight when the horizon
-			// passes; it completes, and nothing re-arms behind it.
-			select {
-			case <-fired:
-				t.Fatal("a refresh fired past the warm horizon")
-			case <-time.After(80 * time.Millisecond):
-			}
-			if w.Armed() {
-				t.Fatal("the warmer re-armed past the warm horizon")
-			}
-			return
+	})
+	base := clock.clock()
+	// Horizon one warm-age after the last turn. Firing by hand walks the
+	// chain: each fire re-arms while the injected clock is before the
+	// horizon, and the first fire at or past it refreshes once and stops.
+	w.ArmRecurring("sig", 0, 10*time.Millisecond, base)
+	for i := 0; i < 3; i++ {
+		clock.timer(t, i).fn()
+		if !w.Armed() {
+			t.Fatalf("the chain stopped after %d fires, before the horizon", i+1)
 		}
+	}
+	if calls != 3 {
+		t.Fatalf("chain fired %d times, want 3", calls)
+	}
+	clock.setNow(base.Add(MaxWarmAge + time.Minute))
+	clock.timer(t, 3).fn()
+	if calls != 4 {
+		t.Fatalf("the fire past the horizon refreshed %d times total, want 4", calls)
+	}
+	if w.Armed() {
+		t.Fatal("the warmer re-armed past the warm horizon")
+	}
+	if got := clock.scheduled(); got != 4 {
+		t.Fatalf("%d timers scheduled, want 4: nothing may re-arm past the horizon", got)
 	}
 }
 
 func TestWarmerOneShotFiresOnce(t *testing.T) {
-	var mu sync.Mutex
 	calls := 0
-	w := New(func(ctx context.Context, signature string) error {
-		mu.Lock()
+	w, clock := manualWarmer(func(ctx context.Context, signature string) error {
 		calls++
-		mu.Unlock()
 		return nil
-	}, nil)
+	})
 	w.Arm("sig", time.Millisecond)
-	time.Sleep(120 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
+	timer := clock.timer(t, 0)
+	timer.fn()
+	// A second delivery of the same callback (a timer that raced its own
+	// stop) must not refresh again.
+	timer.fn()
 	if calls != 1 {
 		t.Fatalf("a one-shot refresh fired %d times, want once", calls)
 	}
 	if w.Armed() {
 		t.Fatal("a one-shot warmer re-armed itself")
+	}
+	if got := clock.scheduled(); got != 1 {
+		t.Fatalf("%d timers scheduled, want 1", got)
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ceraa/internal/testsupport"
 )
 
 // TestMain turns this test binary into a tiny MCP server when the helper
@@ -19,7 +21,7 @@ func TestMain(m *testing.M) {
 		runHelper()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	testsupport.Main(m)
 }
 
 func runHelper() {

@@ -343,6 +343,28 @@ func (s *Store) Update(id string, update func(*Job) error) error {
 	return err
 }
 
+// claimJob is the one claim transition, shared by ClaimDue and Claim:
+// due and not already running becomes running under a fresh attempt id.
+// The two entry points used to copy this block, so a fencing fix in one
+// left the other unfenced.
+func (s *Store) claimJob(job *Job, now time.Time) (bool, error) {
+	if !IsDue(*job, now) || job.LastStatus == StatusRunning {
+		return false, nil
+	}
+	next, err := s.nextRun(*job, now)
+	if err != nil {
+		return false, err
+	}
+	job.LastStatus = StatusRunning
+	job.LastError = ""
+	job.LastRunAt = now
+	job.RunCount++
+	job.AttemptID = fmt.Sprintf("%s:%d", job.ID, job.RunCount)
+	job.NextRunAt = next
+	job.UpdatedAt = now
+	return true, nil
+}
+
 func (s *Store) ClaimDue(now time.Time) ([]Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -354,23 +376,14 @@ func (s *Store) ClaimDue(now time.Time) ([]Job, error) {
 		}
 		changed := false
 		for i := range doc.Jobs {
-			job := &doc.Jobs[i]
-			if !IsDue(*job, now) || job.LastStatus == StatusRunning {
-				continue
-			}
-			next, err := s.nextRun(*job, now)
+			ok, err := s.claimJob(&doc.Jobs[i], now)
 			if err != nil {
 				return err
 			}
-			job.LastStatus = StatusRunning
-			job.LastError = ""
-			job.LastRunAt = now
-			job.RunCount++
-			job.AttemptID = fmt.Sprintf("%s:%d", job.ID, job.RunCount)
-			job.NextRunAt = next
-			job.UpdatedAt = now
-			claimed = append(claimed, cloneJob(*job))
-			changed = true
+			if ok {
+				claimed = append(claimed, cloneJob(doc.Jobs[i]))
+				changed = true
+			}
 		}
 		if !changed {
 			return nil
@@ -400,20 +413,10 @@ func (s *Store) Claim(id string, now time.Time) (Job, bool, error) {
 				continue
 			}
 			found = true
-			if !IsDue(*job, now) || job.LastStatus == StatusRunning {
-				return nil
-			}
-			next, err := s.nextRun(*job, now)
-			if err != nil {
+			ok, err := s.claimJob(job, now)
+			if err != nil || !ok {
 				return err
 			}
-			job.LastStatus = StatusRunning
-			job.LastError = ""
-			job.LastRunAt = now
-			job.RunCount++
-			job.AttemptID = fmt.Sprintf("%s:%d", job.ID, job.RunCount)
-			job.NextRunAt = next
-			job.UpdatedAt = now
 			claimed = cloneJob(*job)
 			return s.saveUnlocked(doc)
 		}
@@ -453,10 +456,22 @@ func (s *Store) complete(id, attemptID string, status Status, runError string) e
 			if attemptID != "" && doc.Jobs[i].AttemptID != attemptID {
 				return fmt.Errorf("%w: job %q attempt %q", ErrAttemptConflict, id, attemptID)
 			}
+			// Completion is only valid from running. Without this a late
+			// callback after recovery flipped error back to success, and
+			// a duplicate completion overwrote the recorded outcome.
+			if doc.Jobs[i].LastStatus != StatusRunning {
+				return fmt.Errorf("%w: job %q is %s, not running", ErrAttemptConflict, id, doc.Jobs[i].LastStatus)
+			}
 			doc.Jobs[i].LastStatus = status
 			doc.Jobs[i].LastError = runError
 			doc.Jobs[i].UpdatedAt = s.currentTime()
-			return s.saveUnlocked(doc)
+			if err := s.saveUnlocked(doc); err != nil {
+				return err
+			}
+			// Audited here so a one-shot job removed right after firing
+			// still leaves its final status somewhere durable.
+			auditSchedule("schedule."+string(status), doc.Jobs[i])
+			return nil
 		}
 		return fmt.Errorf("%w: %s", ErrJobNotFound, id)
 	})
@@ -555,7 +570,9 @@ func (s *Store) RunWithInterval(ctx context.Context, interval time.Duration, cal
 					s.mu.Unlock()
 				}()
 				runError := callback(ctx, job)
-				if ferr := s.FinishAttempt(job.ID, job.AttemptID, runError); ferr != nil {
+				if ferr := s.FinishAttempt(job.ID, job.AttemptID, runError); ferr != nil && !errors.Is(ferr, ErrJobNotFound) {
+					// ErrJobNotFound is the one-shot path: the callback
+					// recorded the final status, then removed the job.
 					logger.Warn(fmt.Sprintf("scheduler: record attempt %s/%s: %v", job.ID, job.AttemptID, ferr))
 				}
 			}(job)
@@ -572,7 +589,11 @@ func (s *Store) RunJob(ctx context.Context, job Job, callback Callback) error {
 	if callback == nil {
 		return ErrNoRunner
 	}
-	return s.Finish(job.ID, callback(ctx, job))
+	runErr := callback(ctx, job)
+	if job.AttemptID != "" {
+		return s.FinishAttempt(job.ID, job.AttemptID, runErr)
+	}
+	return s.Finish(job.ID, runErr)
 }
 
 func NextRun(job Job, from time.Time) (time.Time, error) {

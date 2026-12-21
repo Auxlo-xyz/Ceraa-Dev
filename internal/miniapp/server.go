@@ -1,6 +1,7 @@
 package miniapp
 
 import (
+	"ceraa/harness/permission"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -1204,7 +1205,7 @@ func (s *Server) PrewarmTunnel() {
 		return
 	}
 	s.tunnelMu.Lock()
-	already := s.tunnel != nil
+	already := s.tunnel != nil && !s.tunnel.Gone()
 	s.tunnelDesired = true
 	s.tunnelActivity = time.Now()
 	s.tunnelMu.Unlock()
@@ -1965,12 +1966,6 @@ func writeJSON(w http.ResponseWriter, body any) {
 	writeJSONAt(w, http.StatusOK, body)
 }
 
-// decisions are the words a manager will accept. Stated here rather than
-// imported so the vocabulary the user of this API can pick from is visible in
-// one place, and a typo in a request body is a 400 rather than a request id that
-// matches nothing and times out five minutes later.
-var decisions = map[string]bool{"allowOnce": true, "allowAlways": true, "deny": true}
-
 // decisionRequest is the shared body of the two POSTs a run can be waiting on.
 type decisionRequest struct {
 	RequestID string `json:"request_id"`
@@ -2005,7 +2000,7 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !decisions[req.Decision] {
+	if _, ok := permission.ParseDecision(req.Decision); !ok {
 		http.Error(w, "decision must be allowOnce, allowAlways or deny", http.StatusBadRequest)
 		return
 	}

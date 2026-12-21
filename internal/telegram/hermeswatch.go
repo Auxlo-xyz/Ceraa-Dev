@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"ceraa/internal/hermesauth"
+	"ceraa/internal/oauthdevice"
 )
 
 // The Hermes device login has to finish on its own, the same way Codex does.
@@ -101,5 +102,5 @@ func registerHermesCompletion(token string) {
 
 // deliverHermesTerminal reports one terminal login state to the chat that owns it.
 func deliverHermesTerminal(token string, state hermesauth.TerminalState) {
-	hermesWatcher.deliverTerminal(token, state.FlowID, state.Status, deviceOutcome(state.Status), state.Message)
+	hermesWatcher.deliverTerminal(token, state.FlowID, string(state.Status), deviceOutcome(oauthdevice.Status(state.Status)), state.Message)
 }

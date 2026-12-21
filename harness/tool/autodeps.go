@@ -17,6 +17,7 @@ package tool
 
 import (
 	"archive/tar"
+	"ceraa/internal/envs"
 	"compress/gzip"
 	"fmt"
 	"io"
@@ -99,13 +100,13 @@ func runtimeDirs() []string {
 // child's env whitelist passes the process PATH through, so this is what
 // makes the bare uvx or npx resolve inside the sandbox too.
 func prependPath(dir string) {
-	old := os.Getenv("PATH")
+	old := envs.Raw("PATH")
 	for _, part := range filepath.SplitList(old) {
 		if part == dir {
 			return
 		}
 	}
-	_ = os.Setenv("PATH", dir+":"+old)
+	_ = envs.SetRaw("PATH", dir+":"+old)
 }
 
 // realProvisionUv installs uv into the data dir's tools tree. The release

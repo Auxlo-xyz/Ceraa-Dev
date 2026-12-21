@@ -1,12 +1,12 @@
 // Package modelrefresh keeps the subscription model pickers live.
 //
-// Every subscription provider's picker reads a list baked at build time. The
-// lists drift between releases: providers retire ids, rename them, and add new
-// ones, and a picker that only ever read the live list would offer a model the
-// provider no longer serves, or miss one it now does. This package polls each
-// provider's own models endpoint on a timer and hands what it finds to
-// llm.SetRefreshedModels, which SubscriptionModels then reads ahead of the
-// live list. A provider that cannot be read offers configured/manual entry until a live list arrives.
+// There is no baked model list. Providers retire ids, rename them, and add
+// new ones between releases, so a build-time list would offer models the
+// provider no longer serves and miss the ones it now does. This package
+// polls each provider's own models endpoint on a timer and hands what it
+// finds to llm.SetRefreshedModels; llm.SubscriptionModels returns that
+// live list, or nil until the first successful refresh. A provider that
+// cannot be read offers configured/manual entry until a live list arrives.
 //
 // Only the providers with a real models endpoint register a fetcher. Codex,
 // Gemini and WorkBuddy serve no models list on the endpoints their transports
@@ -18,13 +18,13 @@
 package modelrefresh
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -98,7 +98,7 @@ func codexFetcher(client *http.Client) Fetcher {
 const CodexClientVersion = "0.159.3"
 
 func codexClientVersion() string {
-	if v := strings.TrimSpace(os.Getenv("CERAA_CODEX_CLIENT_VERSION")); v != "" {
+	if v := strings.TrimSpace(envs.Raw("CERAA_CODEX_CLIENT_VERSION")); v != "" {
 		return v
 	}
 	return CodexClientVersion
@@ -344,7 +344,7 @@ func Pass(ctx context.Context, fetchers []Fetcher, client *http.Client) []Result
 // loop ticks every CERAA_MODEL_REFRESH_HOURS hours (default 6, minimum 1).
 func Start(ctx context.Context) {
 	interval := 6 * time.Hour
-	if raw := strings.TrimSpace(os.Getenv("CERAA_MODEL_REFRESH_HOURS")); raw != "" {
+	if raw := strings.TrimSpace(envs.Raw("CERAA_MODEL_REFRESH_HOURS")); raw != "" {
 		if hours, err := strconv.ParseFloat(raw, 64); err == nil && hours > 0 {
 			interval = time.Duration(hours * float64(time.Hour))
 		}

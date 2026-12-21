@@ -112,7 +112,7 @@ func deliverCodexTerminal(token string, state codexauth.State) {
 	if !ok {
 		// Started by something other than a chat button, or already reported.
 		// Nothing to say to anyone in particular.
-		logger.Info("Codex login " + state.FlowID + " finished as " + state.Status + " with no owning chat")
+		logger.Info("Codex login " + state.FlowID + " finished as " + string(state.Status) + " with no owning chat")
 		return
 	}
 	clearCodexFlow(state.FlowID)

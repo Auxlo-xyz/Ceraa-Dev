@@ -605,9 +605,9 @@ func DefaultRegistry() *Registry {
 
 	// WebSearch with config from env
 	provider := envs.Get("WEBSEARCH_PROVIDER")
-	apiKey := os.Getenv("EXA_API_KEY")
+	apiKey := envs.Raw("EXA_API_KEY")
 	if apiKey == "" {
-		apiKey = os.Getenv("OPENAI_API_KEY")
+		apiKey = envs.Raw("OPENAI_API_KEY")
 	}
 	r.Register(NewWebSearchTool(apiKey, provider))
 

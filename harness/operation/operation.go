@@ -44,6 +44,15 @@ const (
 	StatusCanceled  Status = "canceled"
 )
 
+// IsTerminal reports whether the operation has reached an end state.
+func (s Status) IsTerminal() bool {
+	switch s {
+	case StatusCompleted, StatusFailed, StatusCanceled:
+		return true
+	}
+	return false
+}
+
 // Operation is the unit of durable work.
 type Operation struct {
 	ID     string `json:"id"`

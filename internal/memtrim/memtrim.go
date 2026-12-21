@@ -8,7 +8,7 @@
 package memtrim
 
 import (
-	"os"
+	"ceraa/internal/envs"
 	"runtime/debug"
 	"strconv"
 	"time"
@@ -37,7 +37,7 @@ func Loop(bootSettle time.Duration) {
 // turns the loop off.
 func interval() (time.Duration, bool) {
 	const def = 10 * time.Minute
-	v := os.Getenv("CERAA_GO_TRIM_SECS")
+	v := envs.Raw("CERAA_GO_TRIM_SECS")
 	if v == "" {
 		return def, true
 	}

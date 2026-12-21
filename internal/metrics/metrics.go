@@ -17,6 +17,7 @@
 package metrics
 
 import (
+	"ceraa/internal/envs"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,7 +131,7 @@ type Input struct {
 // DefaultPath is where records and rhythm state live:
 // CERAA_METRICS_FILE overrides, else <data dir>/metrics.json.
 func DefaultPath() string {
-	if p := strings.TrimSpace(os.Getenv("CERAA_METRICS_FILE")); p != "" {
+	if p := strings.TrimSpace(envs.Raw("CERAA_METRICS_FILE")); p != "" {
 		return p
 	}
 	return filepath.Join(paths.DataDir(), "metrics.json")

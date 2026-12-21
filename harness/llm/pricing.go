@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"encoding/json"
 	"errors"
@@ -349,7 +350,7 @@ type CatalogClient struct {
 }
 
 func DefaultModelCatalogCachePath() string {
-	base := os.Getenv("XDG_CONFIG_HOME")
+	base := envs.Raw("XDG_CONFIG_HOME")
 	if base == "" {
 		home, _ := os.UserHomeDir()
 		base = filepath.Join(home, ".config")

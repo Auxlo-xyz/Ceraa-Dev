@@ -13,6 +13,7 @@ package sessionstore
 
 import (
 	"bufio"
+	"ceraa/internal/envs"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -453,7 +454,7 @@ func (s socketStorage) call(req *sockRequest, data []byte) (sockResponse, []byte
 	}
 	req.DLen = len(data)
 	if req.Cap == "" {
-		req.Cap = os.Getenv(agentcap.EnvName)
+		req.Cap = envs.Raw(agentcap.EnvName)
 	}
 	hj, err := json.Marshal(req)
 	if err != nil {

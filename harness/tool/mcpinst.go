@@ -30,6 +30,7 @@ package tool
 import (
 	"archive/zip"
 	"bytes"
+	"ceraa/internal/envs"
 	"compress/bzip2"
 	"encoding/json"
 	"fmt"
@@ -76,7 +77,7 @@ func mcpAutoDir(name string) string {
 // switch for the whole lane: CERAA_MCP_AUTO=off (0, false, no) turns it
 // off, anything else leaves it on.
 func autoLaneEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CERAA_MCP_AUTO"))) {
+	switch strings.ToLower(strings.TrimSpace(envs.Raw("CERAA_MCP_AUTO"))) {
 	case "off", "0", "false", "no":
 		return false
 	}
@@ -865,7 +866,7 @@ func guardedRemoteClient(timeout time.Duration) *http.Client {
 func sandboxEnv(dir string, extra map[string]string) []string {
 	env := make([]string, 0, 16)
 	for _, key := range []string{"PATH", "LANG", "LC_ALL", "TERM", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
-		if v, ok := os.LookupEnv(key); ok {
+		if v, ok := envs.Lookup(key); ok {
 			env = append(env, key+"="+v)
 		}
 	}

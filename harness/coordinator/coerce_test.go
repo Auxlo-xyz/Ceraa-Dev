@@ -62,7 +62,7 @@ func TestCoercionFixesRightKeysWrongTypes(t *testing.T) {
 // marshalled them again, so an object arrived as a string holding an object.
 func TestCoercionUnwrapsADoubleEncodedObject(t *testing.T) {
 	reg := tool.DefaultRegistry()
-	regTool, _ := reg.Get("batch_edit_file")
+	regTool, _ := reg.Get("edit")
 	args := map[string]any{"path": "/repo/f.go", "edits": `[{"old_text":"a","new_text":"b"}]`}
 	if !coerceToolArguments(regTool, args) {
 		t.Fatal("the stringified array was not coerced")

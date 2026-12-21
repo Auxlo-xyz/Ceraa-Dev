@@ -65,6 +65,43 @@ func (r *laneRunner) peakInFlight() int {
 	return r.peak
 }
 
+func (r *laneRunner) started() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.order)
+}
+
+// waitForState polls a positive state condition until it holds or the
+// deadline passes. It replaces sleep-based negative assertions: instead of
+// waiting a fixed interval and hoping a forbidden start would have happened
+// by then, the test waits until the queue state proves where every
+// operation is (started, queued, or blocked on a full slot channel), and
+// only then asserts the negative.
+func waitForState(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("state never reached: %s", what)
+}
+
+// queuedTotal counts operations still sitting in lane queues. An operation
+// that left its queue but has not started is blocked acquiring a slot or
+// the lane, which is exactly the state the negative assertions need.
+func queuedTotal(mgr *LocalManager) int {
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	total := 0
+	for _, pending := range mgr.queues {
+		total += len(pending)
+	}
+	return total
+}
+
 // Two lanes are independent: an operation in one does not wait for the other.
 func TestDistinctLanesRunConcurrently(t *testing.T) {
 	runner := newLaneRunner()
@@ -97,8 +134,12 @@ func TestOneLaneIsExclusiveAndOrdered(t *testing.T) {
 	for _, name := range []string{"a", "b", "c"} {
 		mgr.AddSequential(Operation{ID: name, Spec: Spec{Type: "browser_click", Args: map[string]any{"name": name}}}, "file")
 	}
-	// Only the first may start while nothing is released.
-	if got := runner.drain(1, 500*time.Millisecond); len(got) != 1 || got[0] != "a" {
+	// Only the first may start while nothing is released. Wait until the
+	// other two are provably still queued behind it, then assert.
+	waitForState(t, "a started with b and c queued", func() bool {
+		return runner.started() == 1 && queuedTotal(mgr) == 2
+	})
+	if got := runner.drain(1, time.Second); len(got) != 1 || got[0] != "a" {
 		t.Fatalf("first to start = %v, want [a]", got)
 	}
 	if peak := runner.peakInFlight(); peak != 1 {
@@ -126,7 +167,10 @@ func TestUnnamedQueueFallsBackToTheDefaultLane(t *testing.T) {
 	mgr.SetConcurrencyLimit(8)
 	mgr.AddSequential(Operation{ID: "a", Spec: Spec{Type: "browser_click", Args: map[string]any{"name": "a"}}}, "")
 	mgr.AddSequential(Operation{ID: "b", Spec: Spec{Type: "browser_click", Args: map[string]any{"name": "b"}}}, "")
-	if got := runner.drain(1, 500*time.Millisecond); len(got) != 1 || got[0] != "a" {
+	waitForState(t, "a started with b queued on the default lane", func() bool {
+		return runner.started() == 1 && queuedTotal(mgr) == 1
+	})
+	if got := runner.drain(1, time.Second); len(got) != 1 || got[0] != "a" {
 		t.Fatalf("first to start = %v, want [a]", got)
 	}
 	if peak := runner.peakInFlight(); peak != 1 {
@@ -155,11 +199,16 @@ func TestLanesRespectTheSharedConcurrencyLimit(t *testing.T) {
 			mgr.AddSequential(Operation{ID: name, Spec: Spec{Type: "browser_click", Args: map[string]any{"name": name}}}, lane)
 		}
 	}
-	// Wait for all three lanes to be occupied, then nothing more may start.
-	runner.drain(2, 3*time.Second)
-	time.Sleep(150 * time.Millisecond)
-	if peak := runner.peakInFlight(); peak > 2 {
-		t.Fatalf("peak concurrency %d, want at most the limit of 2", peak)
+	// Synchronise on the state that proves the limit binds: two started,
+	// the shared slot channel full, and the remaining nine still queued
+	// (the third lane head has left its queue and is blocked on a slot).
+	// At that point a third start is impossible without breaking the
+	// limit, so the peak assertion needs no sleep.
+	waitForState(t, "two running, slots full, nine queued", func() bool {
+		return runner.started() == 2 && len(mgr.slots) == 2 && queuedTotal(mgr) == 9
+	})
+	if peak := runner.peakInFlight(); peak != 2 {
+		t.Fatalf("peak concurrency %d, want exactly the limit of 2", peak)
 	}
 	close(runner.release)
 	for i := 0; i < 12; i++ {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ceraa/harness/operation"
+	"ceraa/harness/sessionstore"
 	"ceraa/internal/proactivity"
 )
 
@@ -65,7 +66,7 @@ type SubagentResult struct {
 type TaskCompletion struct {
 	ID       string
 	Kind     string
-	State    string
+	State    sessionstore.TaskState
 	Requests int
 	Final    string
 }
@@ -441,10 +442,10 @@ func (t *TaskTool) runBackground(id, kind, brief string, budget RequestBudget, c
 	done := TaskCompletion{ID: id, Kind: kind, Requests: result.Requests, Final: result.Final}
 	switch {
 	case runErr != nil:
-		done.State = "failed"
+		done.State = sessionstore.TaskFailed
 		done.Final = fmt.Sprintf("The task failed before reporting: %v", runErr)
 	case result.Yielded:
-		done.State = "stopped"
+		done.State = sessionstore.TaskStopped
 		// A stopped child must not read as a finished one: presenting a
 		// partial report as complete is how a model proceeds on a wrong
 		// belief, so the caveat rides inside the report itself.
@@ -452,9 +453,9 @@ func (t *TaskTool) runBackground(id, kind, brief string, budget RequestBudget, c
 			"so treat this as a partial result. It made %d of %d requests before being stopped.",
 			result.Requests, budget.Soft)
 	default:
-		done.State = "completed"
+		done.State = sessionstore.TaskCompleted
 	}
-	proactivity.CompleteSubagent(scope, id, done.State)
+	proactivity.CompleteSubagent(scope, id, string(done.State))
 	if t.Deliver != nil {
 		t.Deliver(done)
 	}

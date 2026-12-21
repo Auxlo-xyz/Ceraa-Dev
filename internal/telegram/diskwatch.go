@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"ceraa/internal/envs"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -62,7 +63,7 @@ var diskUsageSource = func(dir string) (float64, error) {
 }
 
 func diskWatchEnvDuration(name string, fallback time.Duration) time.Duration {
-	raw := os.Getenv(name)
+	raw := envs.Raw(name)
 	if raw == "" {
 		return fallback
 	}
@@ -74,7 +75,7 @@ func diskWatchEnvDuration(name string, fallback time.Duration) time.Duration {
 }
 
 func diskWatchEnvFloat(name string, fallback float64) float64 {
-	raw := os.Getenv(name)
+	raw := envs.Raw(name)
 	if raw == "" {
 		return fallback
 	}

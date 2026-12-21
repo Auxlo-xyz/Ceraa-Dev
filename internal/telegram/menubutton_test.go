@@ -177,8 +177,6 @@ func (failingBootTunnel) StartTunnel() (string, error) {
 // button to whatever announces, with no /web share needed.
 func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 	withMenuOwner(t, 4242, false)
-	bootTunnelWanted.Store(false)
-	defer bootTunnelWanted.Store(false)
 	noteMiniAppPublished("")
 	defer noteMiniAppPublished("")
 
@@ -198,8 +196,7 @@ func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 	defer func() { telegramAPIBase = oldBase }()
 
 	const origin = "https://miniapp.testid123.opentunnel.xyz"
-	bootTunnelWanted.Store(true)
-	sweepMiniAppTunnel(&stubWatcher{ensureOrigin: origin}, "t")
+	sweepMiniAppTunnel(&stubWatcher{desired: true, ensureOrigin: origin}, "t")
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -241,8 +238,6 @@ func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 // The unasked rule holds. With no published tunnel and no boot-declared want,
 // the sweep opens nothing and touches nothing.
 func TestTheWatchdogStillStartsNoTunnelUnasked(t *testing.T) {
-	bootTunnelWanted.Store(false)
-	defer bootTunnelWanted.Store(false)
 
 	var mu sync.Mutex
 	requests := 0
@@ -294,12 +289,11 @@ func (okBootTunnel) StartTunnel() (string, error) {
 	return "https://miniapp.testid123.opentunnel.xyz", nil
 }
 
-// A successful boot provision spends the watchdog retry want, so the later
-// idle sleep clears the menu button instead of advertising a dead origin.
-func TestSettleBootSuccessClearsBootTunnelWanted(t *testing.T) {
+// A successful boot provision publishes the stable address. Desired
+// state lives on the server alone; there is no second want flag in
+// telegram to clear.
+func TestSettleBootSuccessPublishes(t *testing.T) {
 	withMenuOwner(t, 4242, false)
-	bootTunnelWanted.Store(true)
-	defer bootTunnelWanted.Store(false)
 	defer noteMiniAppPublished("")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -311,7 +305,7 @@ func TestSettleBootSuccessClearsBootTunnelWanted(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = oldBase }()
 	settleBootMiniAppButton("t", okBootTunnel{})
-	if bootTunnelWanted.Load() {
-		t.Fatal("bootTunnelWanted still set after successful boot provision")
+	if miniAppPublishedOrigin() == "" {
+		t.Fatal("successful boot provision did not publish the origin")
 	}
 }

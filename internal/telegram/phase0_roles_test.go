@@ -77,7 +77,7 @@ func TestMemberBashAllowAlwaysNeverRecorded(t *testing.T) {
 	for !permission.Default.IsPending("phase0-session", "phase0-req") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if !permission.Default.Answer("phase0-session", "phase0-req", "allowAlways") {
+	if !permission.Default.Answer("phase0-session", "phase0-req", permission.DecisionAllowAlways) {
 		t.Fatal("member bash did not park despite a recorded grant")
 	}
 	if !<-result {

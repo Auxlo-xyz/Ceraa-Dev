@@ -18,6 +18,7 @@ import (
 	"ceraa/harness/followthrough"
 	"ceraa/harness/netguard"
 	"ceraa/harness/scheduler"
+	"ceraa/harness/sessionstore"
 	"ceraa/internal/config"
 	"ceraa/internal/envs"
 	"ceraa/internal/health"
@@ -345,14 +346,14 @@ func followThroughTaskProbe(taskID string) (followthrough.StateProbe, error) {
 		return followthrough.StateProbe{}, err
 	}
 	switch child.TaskState {
-	case "completed":
+	case sessionstore.TaskCompleted:
 		return followthrough.StateProbe{State: "completed", Done: true, Cleared: true, Summary: "Background task completed."}, nil
-	case "failed", "stopped", "interrupted":
-		return followthrough.StateProbe{State: child.TaskState, Failed: true, Summary: "Background task " + child.TaskState + "."}, nil
+	case sessionstore.TaskFailed, sessionstore.TaskStopped, sessionstore.TaskInterrupted:
+		return followthrough.StateProbe{State: string(child.TaskState), Failed: true, Summary: "Background task " + string(child.TaskState) + "."}, nil
 	case "":
 		return followthrough.StateProbe{State: "unreported", Summary: "Background task has not reported yet."}, nil
 	default:
-		return followthrough.StateProbe{State: child.TaskState, Summary: "Background task state is " + child.TaskState + "."}, nil
+		return followthrough.StateProbe{State: string(child.TaskState), Summary: "Background task state is " + string(child.TaskState) + "."}, nil
 	}
 }
 
