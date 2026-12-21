@@ -1,8 +1,13 @@
 package telegram
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ceraa/internal/telegram/menus"
 )
@@ -356,5 +361,185 @@ func TestKeyboardPurgeIsSilentOnExistingReply(t *testing.T) {
 	markup, _ := sends[0].Body["reply_markup"].(map[string]any)
 	if markup["remove_keyboard"] != true {
 		t.Errorf("existing reply does not carry the silent purge: %#v", sends[0].Body["reply_markup"])
+	}
+}
+
+// A normal clean private run is rich-only: the tool line and the answer
+// are created through the rich endpoint, no thought message opens, and
+// no plain send ever happens for ReplyKeyboardRemove to ride. That is
+// the hole that left the retired keyboard standing after the silent
+// purge shipped. The first message such a run creates must therefore
+// be plain-created carrying the removal with the same text, then
+// rich-edited in place, with no extra carrier message, and the next
+// run in the same chat must create rich directly.
+//
+// The stub here accepts rich edits, unlike the shared capture stub
+// which mirrors the live API rejecting them, so the test can assert
+// the message ends in its intended rich form. The refused-edit case
+// leaves the plain message standing and is covered by the shared stub
+// in the rest of this file.
+func TestCleanRichOnlyRunDeliversSilentKeyboardPurge(t *testing.T) {
+	restore := stubBothState(t)
+	defer restore()
+
+	type call struct {
+		method string
+		body   map[string]any
+	}
+	var mu sync.Mutex
+	var calls []call
+	nextID := 100
+	stubAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		calls = append(calls, call{method: r.URL.Path, body: body})
+		nextID++
+		id := nextID
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, id)
+	})
+	snapshot := func() []call {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]call(nil), calls...)
+	}
+	reset := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = nil
+	}
+	creations := func(all []call) []call {
+		var out []call
+		for _, c := range all {
+			if strings.HasSuffix(c.method, "sendMessage") || strings.HasSuffix(c.method, "sendRichMessage") {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	// One clean run: a tool line and an answer, no thought, no command
+	// reply. Exactly those two messages may be created.
+	cleanRun := func(chatID int64) {
+		renderer := newRunRenderer("test-token", chatID)
+		renderer.devMode = false
+		renderer.throttleOverride = time.Millisecond
+		renderer.tool("call-1", toolLine{
+			text:    "🔄 " + toolNameToken("bash") + ">_ Run command · ls",
+			summary: "Checking the workspace",
+		})
+		renderer.content("the answer")
+		renderer.finish("the answer")
+		renderer.close()
+	}
+
+	const chatID = 987654321
+	cleanRun(chatID)
+	all := snapshot()
+	created := creations(all)
+	if len(created) != 2 {
+		t.Fatalf("clean run created %d messages, want exactly the tool line and the answer, no carrier: %v", len(created), all)
+	}
+	first := created[0]
+	if !strings.HasSuffix(first.method, "sendMessage") || strings.HasSuffix(first.method, "sendRichMessage") {
+		t.Fatalf("first creation was %s, want a plain sendMessage carrying the purge", first.method)
+	}
+	markup, _ := first.body["reply_markup"].(map[string]any)
+	if markup["remove_keyboard"] != true {
+		t.Errorf("first creation does not carry remove_keyboard: %#v", first.body["reply_markup"])
+	}
+	firstText, _ := first.body["text"].(string)
+	if firstText != "checking the workspace" && firstText != "the answer" {
+		t.Errorf("first creation text = %q, want the tool line or the answer unchanged", firstText)
+	}
+	second := created[1]
+	if !strings.HasSuffix(second.method, "sendRichMessage") {
+		t.Errorf("second creation was %s, want rich directly once the purge landed", second.method)
+	}
+	if _, present := second.body["reply_markup"]; present {
+		t.Errorf("rich payload carries reply_markup: %#v", second.body)
+	}
+	// The plain-created message ends rich-edited in place, same text,
+	// and nothing is deleted to clean up after the purge.
+	richEdited := false
+	for _, c := range all {
+		if strings.HasSuffix(c.method, "deleteMessage") {
+			t.Errorf("purge deleted a message: %v", c)
+		}
+		if !strings.HasSuffix(c.method, "editMessageText") {
+			continue
+		}
+		rich, _ := c.body["rich_message"].(map[string]any)
+		if rich == nil {
+			continue
+		}
+		if _, present := c.body["reply_markup"]; present {
+			t.Errorf("rich edit carries reply_markup: %#v", c.body)
+		}
+		if markdown, _ := rich["markdown"].(string); markdown == firstText {
+			richEdited = true
+		}
+	}
+	if !richEdited {
+		t.Errorf("plain-created first message was never rich-edited to %q: %v", firstText, all)
+	}
+	if got := defaultState.keyboardPurgeVersionFor(chatID); got != silentKeyboardPurgeVersion {
+		t.Errorf("purge version for chat = %d, want %d after the accepted plain create", got, silentKeyboardPurgeVersion)
+	}
+	if got := loadBridgeStateFromFile(defaultState.path).keyboardPurgeVersionFor(chatID); got != silentKeyboardPurgeVersion {
+		t.Errorf("persisted purge version = %d, want %d across a reload", got, silentKeyboardPurgeVersion)
+	}
+
+	// Second run in the same chat: rich directly, no plain-create.
+	reset()
+	cleanRun(chatID)
+	created = creations(snapshot())
+	if len(created) != 2 {
+		t.Fatalf("second clean run created %d messages, want 2", len(created))
+	}
+	for _, c := range created {
+		if !strings.HasSuffix(c.method, "sendRichMessage") {
+			t.Errorf("second run created via %s, want sendRichMessage only", c.method)
+		}
+		if _, present := c.body["reply_markup"]; present {
+			t.Errorf("second run rich payload carries reply_markup: %#v", c.body)
+		}
+	}
+
+	// An accepted plain private send satisfies the purge on its own, so
+	// that chat's next rich run also creates rich directly.
+	const plainChatID = 987654322
+	reset()
+	send("test-token", plainChatID, "command reply")
+	if got := defaultState.keyboardPurgeVersionFor(plainChatID); got != silentKeyboardPurgeVersion {
+		t.Fatalf("plain send left purge version = %d, want %d", got, silentKeyboardPurgeVersion)
+	}
+	reset()
+	cleanRun(plainChatID)
+	for _, c := range creations(snapshot()) {
+		if !strings.HasSuffix(c.method, "sendRichMessage") {
+			t.Errorf("run after a plain send created via %s, want sendRichMessage only", c.method)
+		}
+	}
+
+	// Two runs in one chat cannot both plain-create: the claim is held
+	// until its owner releases it or marks the purge delivered.
+	const claimChatID = 987654323
+	token, claimed := defaultState.claimKeyboardPurge(claimChatID)
+	if !claimed {
+		t.Fatal("first purge claim refused for an unpurged private chat")
+	}
+	if _, again := defaultState.claimKeyboardPurge(claimChatID); again {
+		t.Error("second purge claim granted while the first is in flight")
+	}
+	defaultState.releaseKeyboardPurgeClaim(claimChatID, token)
+	if _, again := defaultState.claimKeyboardPurge(claimChatID); !again {
+		t.Error("purge claim not retryable after release without delivery")
+	}
+
+	// Groups are untouched: no claim, no plain-create, no removal.
+	if _, claimed := defaultState.claimKeyboardPurge(-987654324); claimed {
+		t.Error("group chat claimed a keyboard purge")
 	}
 }

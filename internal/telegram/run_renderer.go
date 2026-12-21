@@ -226,7 +226,7 @@ func (r *runRenderer) ensureMessage() int {
 	if seed == "" {
 		return 0
 	}
-	messageID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, seed)
+	messageID, err := r.createRichMessage(seed)
 	if err != nil {
 		// Plain fallback; the send choke attaches ReplyKeyboardRemove.
 		messageID = sendWithMarkupThread(r.token, r.chatID, r.threadID, seed, nil)
@@ -345,7 +345,7 @@ func (r *runRenderer) renderTools() {
 
 	for _, item := range work {
 		if item.message == 0 {
-			id, err := sendRichMessageThread(r.token, r.chatID, r.threadID, item.text)
+			id, err := r.createRichMessage(item.text)
 			if err != nil {
 				id = sendWithMarkupThread(r.token, r.chatID, r.threadID, item.text, nil)
 			}
@@ -881,7 +881,7 @@ func (r *runRenderer) endAnswerBlock() {
 		// window. Persist it as a real message, and record it as the
 		// sent fragment so finish can complete it in place when the
 		// final answer supersedes it.
-		publishedID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content))
+		publishedID, err := r.createRichMessage(truncateStream(content))
 		if err != nil {
 			publishedID = sendWithMarkupThread(r.token, r.chatID, r.threadID, truncateStream(content), nil)
 		}
@@ -1242,7 +1242,7 @@ func (r *runRenderer) publishPreviewBlock(text string) {
 	if stopped || text == "" {
 		return
 	}
-	if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, text); err != nil {
+	if _, err := r.createRichMessage(text); err != nil {
 		if sendWithMarkupThread(r.token, r.chatID, r.threadID, text, nil) == 0 {
 			logger.Warn("Telegram answer preview publication failed")
 			return
@@ -1325,7 +1325,7 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 			chunks := chunkByBytes(answer, telegramRichMessageLimit)
 			if messageID == 0 {
 				for _, chunk := range chunks {
-					if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, chunk); err != nil {
+					if _, err := r.createRichMessage(chunk); err != nil {
 						sendPlainFallbackThread(r.token, r.chatID, r.threadID, chunk)
 					}
 				}
@@ -1347,7 +1347,7 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 					}
 				}
 				for _, chunk := range chunks[1:] {
-					if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, chunk); err != nil {
+					if _, err := r.createRichMessage(chunk); err != nil {
 						sendPlainFallbackThread(r.token, r.chatID, r.threadID, chunk)
 					}
 				}
@@ -1399,7 +1399,7 @@ func (r *runRenderer) resolvePreview() {
 			// The partial never opened a preview bubble. Persist it
 			// as a real message so stopping a run keeps what it had
 			// written, the same record a shown preview leaves.
-			if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content)); err != nil {
+			if _, err := r.createRichMessage(truncateStream(content)); err != nil {
 				if sendPlainFallbackThread(r.token, r.chatID, r.threadID, truncateStream(content)) == 0 {
 					logger.Warn("Telegram stopped preview could not be preserved")
 				}
@@ -1509,7 +1509,7 @@ func (r *runRenderer) publishRichMessage(markdown string, messageID int) bool {
 			logger.Warn(fmt.Sprintf("Telegram rich edit of message %d refused (%s); sending replacement", messageID, err.Error()))
 		}
 	}
-	if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, markdown); err != nil {
+	if _, err := r.createRichMessage(markdown); err != nil {
 		return false
 	}
 	if messageID != 0 {

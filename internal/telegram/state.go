@@ -73,6 +73,23 @@ type bridgeState struct {
 	// file from before group support simply has no key, and private chat
 	// state is untouched by its presence.
 	Groups map[string]*groupConfig `json:"groups,omitempty"`
+	// KeyboardPurgeVersions records, per private chat, the retired reply
+	// keyboard purge version Telegram has already accepted a
+	// ReplyKeyboardRemove for. It is what lets a clean rich-only run
+	// plain-create its first message exactly once (see keyboardfix.go)
+	// and go straight to rich sends ever after. Additive: a state file
+	// from before the purge simply has no key, which reads as version 0
+	// and purges on the next run.
+	KeyboardPurgeVersions map[string]int `json:"keyboard_purge_versions,omitempty"`
+
+	// keyboardPurgeClaims holds the in-flight purge claim per chat, so
+	// two runs in one chat cannot both plain-create their first message.
+	// Runtime only, never persisted: a restart drops claims, and the
+	// persisted version above is what survives. Guarded by
+	// keyboardPurgeMu, which is always taken before mu, never after.
+	keyboardPurgeMu     sync.Mutex
+	keyboardPurgeClaims map[int64]int64
+	keyboardPurgeSeq    int64
 }
 
 var defaultState = loadBridgeState()
@@ -83,7 +100,7 @@ func loadBridgeState() *bridgeState {
 }
 
 func loadBridgeStateFromFile(path string) *bridgeState {
-	state := &bridgeState{path: path, ActiveSessions: make(map[string]string), Projects: make(map[string]string), SessionProjects: make(map[string]string), AlwaysAllow: make(map[string]bool), Timezones: make(map[string]string), Groups: make(map[string]*groupConfig)}
+	state := &bridgeState{path: path, ActiveSessions: make(map[string]string), Projects: make(map[string]string), SessionProjects: make(map[string]string), AlwaysAllow: make(map[string]bool), Timezones: make(map[string]string), Groups: make(map[string]*groupConfig), KeyboardPurgeVersions: make(map[string]int)}
 	data, err := os.ReadFile(path)
 	if err == nil {
 		if unmarshalErr := json.Unmarshal(data, state); unmarshalErr != nil {
@@ -112,6 +129,9 @@ func loadBridgeStateFromFile(path string) *bridgeState {
 	}
 	if state.AlwaysAllow == nil {
 		state.AlwaysAllow = make(map[string]bool)
+	}
+	if state.KeyboardPurgeVersions == nil {
+		state.KeyboardPurgeVersions = make(map[string]int)
 	}
 	// No seeding: a fresh install starts with no always-allow grants, so
 	// gated tools prompt by default. Read tools stay ungated by the

@@ -786,6 +786,14 @@ func sendMessagePayloadThread(token string, chatID int64, threadID int, text str
 	if result.Result.MessageID == 0 {
 		return 0, fmt.Errorf("sendMessage: missing message_id")
 	}
+	if chatID > 0 && kb["remove_keyboard"] == true {
+		// Telegram accepted the removal, so this chat's purge version
+		// is delivered: a later rich-only run creates rich directly
+		// instead of plain-creating its first message for the purge.
+		// Inline markup never reaches here, since it displaces the
+		// removal and delivers no purge.
+		defaultState.notePlainPrivateSend(chatID)
+	}
 	return result.Result.MessageID, nil
 }
 
