@@ -169,8 +169,13 @@ type runRenderer struct {
 	// that is known to come back 400.
 	richEditUnavailable bool
 	// draftEnabled streams the answer preview as a native Telegram draft
-	// (sendRichMessageDraft, Bot API 10.1) instead of a created message
-	// edited in place. Drafts are private-chat only, ephemeral, and carry
+	// (sendMessageDraft, Bot API 9.5) instead of a created message
+	// edited in place. Plain drafts only: the rich draft slot reserves
+	// document height in the client, and mixing a rich prose draft with
+	// the plain empty-text Thinking placeholder left a viewport of
+	// blank space below the placeholder. One plain method for
+	// placeholder and prose keeps the slot a normal bubble; the final
+	// answer still persists as a rich message. Drafts are private-chat only, ephemeral, and carry
 	// the native stop button (can_stop, Bot API 10.3): pressing it delivers
 	// a stopped_message_generation update that cancels the run. The final
 	// answer is still persisted with sendRichMessage, exactly as a preview
@@ -197,9 +202,8 @@ type runRenderer struct {
 	draftLastPush time.Time
 	// draftGen moves only when the draft is retired for good: the
 	// final answer, a failure resolution, or the legacy fallback
-	// latch. A draft send captures it and rechecks before any
-	// fallback send, so a send that started before retirement can
-	// never recreate the slot below the final message.
+	// latch, so a send that started before retirement is known
+	// stale and can never recreate the slot below the final message.
 	draftGen int64
 	// draftDone records that retirement. After it, no refresh or
 	// placeholder may re-send the draft: the real final message
@@ -216,11 +220,9 @@ type runRenderer struct {
 	// prose stays gone for the whole tool call and the chat is left
 	// scrolled to where the draft used to be: a viewport of blank.
 	draftResend bool
-	// draftPlainOnly latches when the rich draft endpoint refuses, so later
-	// ticks go straight to sendMessageDraft. draftUnavailable latches when
-	// both draft endpoints refuse, and the run falls back to the legacy
-	// created-message edit path for its remainder.
-	draftPlainOnly   bool
+	// draftUnavailable latches when the draft endpoint refuses, and
+	// the run falls back to the legacy created-message edit path for
+	// its remainder.
 	draftUnavailable bool
 }
 
@@ -622,9 +624,7 @@ func capDraftPreview(text string) string {
 // The send holds createMu, the same lock every block boundary takes, so
 // a draft send and the fragment or final publish that retires it are
 // serialized: the draft always lands before the real send that removes
-// its slot, never after it. The generation recheck before the plain
-// fallback covers any future caller that clears the draft without
-// createMu.
+// its slot, never after it.
 func (r *runRenderer) renderDraft() bool {
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
@@ -647,47 +647,16 @@ func (r *runRenderer) renderDraftLocked() bool {
 	}
 	draftID := r.draftID
 	gen := r.draftGen
-	plainOnly := r.draftPlainOnly
 	skip := r.draftSentSet && text == r.draftSent && !r.draftResend &&
 		time.Since(r.draftLastPush) < draftRefreshAfter
 	r.mu.Unlock()
 	if skip {
 		return true
 	}
-	if text == "" {
-		// The Thinking placeholder: empty plain draft text. It
-		// carries the stop button like any other draft update,
-		// on the same id, so a tool call reads as the agent
-		// working below the tool line instead of blank space.
-		if err := sendMessageDraft(r.token, r.chatID, r.threadID, draftID, ""); err != nil {
-			logger.Warn("Telegram draft placeholder unavailable, falling back to message edits: " + err.Error())
-			r.mu.Lock()
-			r.draftUnavailable = true
-			r.clearDraftLocked()
-			r.mu.Unlock()
-			return false
-		}
-		r.recordDraftSent(draftID, gen, text)
-		return true
-	}
-	if !plainOnly {
-		err := sendRichMessageDraft(r.token, r.chatID, r.threadID, draftID, text)
-		if err == nil {
-			r.recordDraftSent(draftID, gen, text)
-			return true
-		}
-		logger.Warn("Telegram rich draft refused, falling back to plain draft: " + err.Error())
-		r.mu.Lock()
-		r.draftPlainOnly = true
-		current := r.draftID == draftID && r.draftGen == gen
-		r.mu.Unlock()
-		if !current {
-			// The block was retired while the rich send was in
-			// flight. Sending the plain fallback now would
-			// recreate the slot below the published text.
-			return true
-		}
-	}
+	// Empty text is the native Thinking placeholder; prose is the
+	// same plain draft on the same id. Never mix in the rich draft
+	// endpoint: its slot reserves height the plain placeholder does
+	// not reclaim, which is the blank gap below the placeholder.
 	if err := sendMessageDraft(r.token, r.chatID, r.threadID, draftID, text); err != nil {
 		logger.Warn("Telegram draft streaming unavailable, falling back to message edits: " + err.Error())
 		r.mu.Lock()
@@ -787,28 +756,9 @@ func (r *runRenderer) shrinkDraftSlot(draftID int64) {
 	}
 }
 
-// sendRichMessageDraft streams a partial rich message. can_stop shows the
-// native stop button and keep_on_stop keeps the partial visible briefly
-// after it is pressed; resolvePreview then persists the partial as a real
-// message, which is what the API docs recommend for full preservation.
-func sendRichMessageDraft(token string, chatID int64, threadID int, draftID int64, markdown string) error {
-	payload := map[string]any{
-		"chat_id":      chatID,
-		"draft_id":     draftID,
-		"can_stop":     true,
-		"keep_on_stop": true,
-		"rich_message": map[string]any{
-			"markdown": fixTables(markdown),
-		},
-	}
-	if threadID != 0 {
-		payload["message_thread_id"] = threadID
-	}
-	return postTelegramDraft(token, "sendRichMessageDraft", payload)
-}
-
-// sendMessageDraft is the plain-text draft, the fallback when the rich
-// draft endpoint refuses. The text is already capped by truncateStream.
+// sendMessageDraft is the plain-text draft: empty text shows the
+// Thinking placeholder, prose streams on the same id with the stop
+// button. The text is already capped by truncateStream.
 func sendMessageDraft(token string, chatID int64, threadID int, draftID int64, text string) error {
 	payload := map[string]any{
 		"chat_id":      chatID,
