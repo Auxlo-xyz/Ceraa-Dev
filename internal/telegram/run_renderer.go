@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"ceraa/harness/operation"
@@ -168,110 +167,66 @@ type runRenderer struct {
 	// the remaining ticks take the plain path without paying for a round trip
 	// that is known to come back 400.
 	richEditUnavailable bool
-	// draftEnabled streams the answer preview as a native Telegram draft
-	// (sendMessageDraft, Bot API 9.5) instead of a created message
-	// edited in place. Plain drafts only: the rich draft slot reserves
-	// document height in the client, and mixing a rich prose draft with
-	// the plain empty-text Thinking placeholder left a viewport of
-	// blank space below the placeholder. One plain method for
-	// placeholder and prose keeps the slot a normal bubble; the final
-	// answer still persists as a rich message. Drafts are private-chat only, ephemeral, and carry
-	// the native stop button (can_stop, Bot API 10.3): pressing it delivers
-	// a stopped_message_generation update that cancels the run. The final
-	// answer is still persisted with sendRichMessage, exactly as a preview
-	// message would have been completed. CERAA_DRAFT_STREAMING=off restores
-	// the legacy edit path; groups always use it.
-	draftEnabled bool
-	// draftID identifies this reply's one draft for the whole run.
-	// It is minted once at creation and never changes mid-run:
-	// updates carrying the same id animate in place, while a new id
-	// replaces the slot without animation and a retired id leaves
-	// the client scrolled to where the slot used to be, a viewport
-	// of blank. Block boundaries publish their fragment as a real
-	// message and then re-send this same draft underneath it, as
-	// the empty-text Thinking placeholder while a tool runs or as
-	// the next block's prose. Only the final real send replaces it.
-	draftID int64
-	// draftSent is the text the API last accepted on the draft, and
-	// draftLastPush when. Empty text is the Thinking placeholder, so
-	// draftSentSet distinguishes "placeholder accepted" from "never
-	// sent". A draft expires after about 30 seconds, so an unchanged
-	// text is re-sent once it goes stale rather than skipped.
-	draftSent     string
-	draftSentSet  bool
-	draftLastPush time.Time
-	// draftGen moves only when the draft is retired for good: the
-	// final answer, a failure resolution, or the legacy fallback
-	// latch, so a send that started before retirement is known
-	// stale and can never recreate the slot below the final message.
-	draftGen int64
-	// draftDone records that retirement. After it, no refresh or
-	// placeholder may re-send the draft: the real final message
-	// owns the bottom of the chat.
-	draftDone bool
-	// draftLive records that the draft slot is on screen, or owed a
-	// re-send below a real message that just removed it. Only a
-	// real message send removes the slot, so every mid-run send is
-	// followed by a re-send of this same draft.
-	draftLive bool
-	// draftResend records that a real message send (a tool line, a
-	// thought block) removed the live draft slot from the screen.
-	// The unchanged-text skip must not apply then, or the interim
-	// prose stays gone for the whole tool call and the chat is left
-	// scrolled to where the draft used to be: a viewport of blank.
-	draftResend bool
-	// draftUnavailable latches when the draft endpoint refuses, and
-	// the run falls back to the legacy created-message edit path for
-	// its remainder.
-	draftUnavailable bool
+	// placeholderID is the real "..." message shown in a private chat
+	// until the run first produces something of its own: a thought
+	// block, a tool line, streamed prose, or the final answer. It is a
+	// plain message, deleted the moment that first real send lands.
+	// The native draft placeholder was tried and reverted: Telegram's
+	// client kept a viewport of blank space below the draft slot, rich
+	// and plain alike. A real message occupies exactly its own height,
+	// so the bubble survives without the ghost gap. Zero means none on
+	// screen: groups never get one, and CERAA_THINKING_PLACEHOLDER=off
+	// disables it.
+	placeholderID int
 }
 
-// draftStreamingEnabled reports whether native draft streaming is on.
-// It defaults on for private chats; the env switch exists so a broken
-// draft endpoint on a given install can be turned off without a rebuild.
-func draftStreamingEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(envs.Get("DRAFT_STREAMING"))) {
+// thinkingPlaceholderEnabled reports whether the private-chat "..."
+// placeholder message is on. It defaults on; the env switch exists so
+// an install that dislikes the extra message can turn it off without
+// a rebuild.
+func thinkingPlaceholderEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(envs.Get("THINKING_PLACEHOLDER"))) {
 	case "off", "0", "false", "no":
 		return false
 	}
 	return true
 }
 
-// draftRenderers maps a private chat to the renderer currently streaming
-// into it, so a stopped_message_generation update can find the run its
-// draft belongs to. The draft_id in the update must still match the
-// renderer's current block before anything is cancelled, so a stale stop
-// press can never kill a newer run in the same chat.
-var draftRenderers sync.Map // chatID int64 -> *runRenderer
-
-var draftSeq atomic.Int64
-
-// nextDraftID mints a non-zero draft identifier. The time component keeps
-// ids distinct across restarts, the sequence within one millisecond.
-func nextDraftID() int64 {
-	return time.Now().UnixMilli()*1000 + draftSeq.Add(1)%1000
-}
-
-// handleStoppedGeneration cancels the run whose draft the user stopped.
-// It reports whether a matching live draft was found.
-func handleStoppedGeneration(chatID int64, threadID int, draftID int64) bool {
-	value, ok := draftRenderers.Load(chatID)
-	if !ok {
-		return false
+// startPlaceholder posts the "..." bubble. The caller stamps threadID
+// first, so the placeholder lands in the topic the run renders into.
+// Synchronous on purpose: the bubble must exist before any producer
+// can land a real message above where it would have been, and one
+// send at run start is cheaper than the ordering machinery an async
+// post would need. A refusal is not fatal: the run simply starts
+// without a placeholder, exactly as it did before drafts.
+func (r *runRenderer) startPlaceholder() {
+	if r.chatID <= 0 || !thinkingPlaceholderEnabled() {
+		return
 	}
-	r, ok := value.(*runRenderer)
-	if !ok || r == nil {
-		return false
+	id := sendPlainMessageThread(r.token, r.chatID, r.threadID, "...")
+	if id == 0 {
+		logger.Warn("Telegram thinking placeholder could not be posted")
+		return
 	}
 	r.mu.Lock()
-	match := r.draftID != 0 && r.draftID == draftID && r.threadID == threadID && !r.stopped && !r.draftDone
+	r.placeholderID = id
 	r.mu.Unlock()
-	if !match {
-		return false
+}
+
+// retirePlaceholder deletes the placeholder bubble once a real message
+// owns the bottom of the chat. Idempotent: only the first call after
+// startPlaceholder spends a delete.
+func (r *runRenderer) retirePlaceholder() {
+	r.mu.Lock()
+	id := r.placeholderID
+	r.placeholderID = 0
+	r.mu.Unlock()
+	if id == 0 {
+		return
 	}
-	logger.Info(fmt.Sprintf("Telegram draft generation stopped by user chat=%d draft=%d", chatID, draftID))
-	r.stop()
-	return true
+	if err := deleteTelegramMessage(r.token, r.chatID, id); err != nil {
+		logger.Warn("Telegram thinking placeholder cleanup failed: " + err.Error())
+	}
 }
 
 // truncateStatus shortens a status line to fit a button label.
@@ -289,14 +244,9 @@ func newRunRenderer(token string, chatID int64) *runRenderer {
 		chatID:        chatID,
 		groupRedacted: chatID < 0 && !groupDetailedActivity(chatID),
 		devMode:       chatID >= 0 && defaultState.devModeEnabled(),
-		draftEnabled:  chatID > 0 && draftStreamingEnabled(),
 		started:       time.Now(),
 		streamSignal:  make(chan struct{}, 1),
 		streamDone:    make(chan struct{}),
-	}
-	if renderer.draftEnabled {
-		renderer.draftID = nextDraftID()
-		draftRenderers.Store(chatID, renderer)
 	}
 	// No message is created here. The assistant message is created by
 	// ensureMessage the first time there is something to put in it: the first
@@ -310,13 +260,6 @@ func newRunRenderer(token string, chatID int64) *runRenderer {
 	// nothing gets no bubble at all.
 	go renderer.runStream()
 	go renderer.runToolTicker()
-	if renderer.draftEnabled {
-		go renderer.runDraftTicker()
-		// Open the draft immediately as the empty-text Thinking
-		// placeholder, so the slot exists from the first moment
-		// and the stop button is live before the first token.
-		renderer.signalStreamForce()
-	}
 	return renderer
 }
 
@@ -355,13 +298,7 @@ func (r *runRenderer) ensureMessage() int {
 	r.messageID = messageID
 	r.mu.Unlock()
 	if messageID != 0 {
-		// A created message removes any draft slot left over
-		// from the fallback latch; the legacy message owns the
-		// preview now, so the draft is retired for good.
-		r.mu.Lock()
-		r.clearDraftLocked()
-		r.retireDraftSlotLocked()
-		r.mu.Unlock()
+		r.retirePlaceholder()
 	}
 	return messageID
 }
@@ -491,10 +428,7 @@ func (r *runRenderer) renderTools() {
 			r.toolSent[item.callID] = item.text
 			r.clearToolDirtyLocked(item.callID, item.version)
 			r.mu.Unlock()
-			// The tool message landing removed any live draft
-			// slot; renderStream runs after this in the same
-			// render pass and re-sends the draft below it.
-			r.noteRealSend()
+			r.retirePlaceholder()
 			continue
 		}
 		if err := r.editRichOrUnavailable(item.message, item.text); err != nil {
@@ -532,21 +466,14 @@ func (r *runRenderer) renderStream() {
 		return
 	}
 	r.mu.Lock()
-	draft := r.draftEnabled && !r.draftUnavailable && !r.draftDone && !r.stopped && r.messageID == 0
-	if strings.TrimSpace(r.streamContent) == "" && r.sentStream == "" && !draft {
+	if strings.TrimSpace(r.streamContent) == "" && r.sentStream == "" {
 		// Nothing to draw yet means nothing to create. An empty
-		// message is not worth posting. The draft path is the
-		// exception: empty draft text is Telegram's native
-		// Thinking placeholder, and keeping that slot on screen
-		// through tool calls is what stops the chat sitting
-		// scrolled to blank space where a retired slot was.
+		// message is not worth posting; the placeholder bubble
+		// already says the run is working.
 		r.mu.Unlock()
 		return
 	}
 	r.mu.Unlock()
-	if draft && r.renderDraft() {
-		return
-	}
 	messageID := r.ensureMessage()
 	r.mu.Lock()
 	text := r.streamTextLocked()
@@ -581,223 +508,6 @@ func (r *runRenderer) renderStream() {
 	r.sentStream = text
 	r.sentStreamID = messageID
 	r.mu.Unlock()
-}
-
-// draftRefreshAfter is how old an accepted draft may get before the same
-// text is re-sent to keep it alive. Telegram expires a draft after about
-// 30 seconds, and a real message send from anywhere (a tool line, a
-// thought block, an approval prompt) removes the slot outright. The
-// draft ticker looks every second and forces a render past this age, so
-// the slot is refreshed continuously, far inside the expiry, and a slot
-// removed by a send the renderer did not make is back within seconds
-// instead of leaving the chat scrolled to blank space.
-const draftRefreshAfter = 3 * time.Second
-
-// draftTickerInterval is how often the draft ticker checks staleness.
-const draftTickerInterval = time.Second
-
-// draftPreviewMaxLines caps the height of a draft slot. The preview is
-// tail-truncated by characters already, but 4000 characters of short
-// lines is a slot taller than the viewport, and when it collapses at a
-// boundary the client keeps the scroll offset it had anchored to it.
-// Keeping the last lines bounds how far the chat can jump.
-const draftPreviewMaxLines = 24
-
-// capDraftPreview bounds a draft to its last lines and collapses blank
-// runs, so the slot height stays near one screenful.
-func capDraftPreview(text string) string {
-	for strings.Contains(text, "\n\n\n") {
-		text = strings.ReplaceAll(text, "\n\n\n", "\n\n")
-	}
-	lines := strings.Split(text, "\n")
-	if len(lines) <= draftPreviewMaxLines {
-		return text
-	}
-	return "...\n" + strings.Join(lines[len(lines)-draftPreviewMaxLines:], "\n")
-}
-
-// renderDraft pushes the current preview as a native draft. It reports
-// whether the draft path handled the render; false means both draft
-// endpoints refused and the caller should take the legacy edit path,
-// which also latches for the rest of the run.
-//
-// The send holds createMu, the same lock every block boundary takes, so
-// a draft send and the fragment or final publish that retires it are
-// serialized: the draft always lands before the real send that removes
-// its slot, never after it.
-func (r *runRenderer) renderDraft() bool {
-	r.createMu.Lock()
-	defer r.createMu.Unlock()
-	return r.renderDraftLocked()
-}
-
-// renderDraftLocked is renderDraft for callers already holding
-// createMu: the block boundaries, which publish a fragment as a real
-// send (removing the slot) and must put the placeholder back
-// underneath it before they return, not on some later signal.
-func (r *runRenderer) renderDraftLocked() bool {
-	r.mu.Lock()
-	if !r.draftEnabled || r.draftUnavailable || r.draftDone || r.stopped || r.messageID != 0 {
-		r.mu.Unlock()
-		return true
-	}
-	text := capDraftPreview(r.streamTextLocked())
-	if r.draftID == 0 {
-		r.draftID = nextDraftID()
-	}
-	draftID := r.draftID
-	gen := r.draftGen
-	skip := r.draftSentSet && text == r.draftSent && !r.draftResend &&
-		time.Since(r.draftLastPush) < draftRefreshAfter
-	r.mu.Unlock()
-	if skip {
-		return true
-	}
-	// Empty text is the native Thinking placeholder; prose is the
-	// same plain draft on the same id. Never mix in the rich draft
-	// endpoint: its slot reserves height the plain placeholder does
-	// not reclaim, which is the blank gap below the placeholder.
-	if err := sendMessageDraft(r.token, r.chatID, r.threadID, draftID, text); err != nil {
-		logger.Warn("Telegram draft streaming unavailable, falling back to message edits: " + err.Error())
-		r.mu.Lock()
-		r.draftUnavailable = true
-		r.clearDraftLocked()
-		r.mu.Unlock()
-		return false
-	}
-	r.recordDraftSent(draftID, gen, text)
-	return true
-}
-
-func (r *runRenderer) recordDraftSent(draftID int64, gen int64, text string) {
-	r.mu.Lock()
-	if r.draftID == draftID && r.draftGen == gen && !r.draftDone {
-		r.draftSent = text
-		r.draftSentSet = true
-		r.draftLastPush = time.Now()
-		r.draftLive = true
-		r.draftResend = false
-	}
-	r.mu.Unlock()
-}
-
-// draftStale reports whether a live draft is close enough to its expiry
-// that the ticker should signal a refresh render.
-func (r *runRenderer) draftStale() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.draftEnabled && r.draftID != 0 && !r.stopped &&
-		!r.draftDone && !r.draftUnavailable && r.messageID == 0 &&
-		(r.draftResend || time.Since(r.draftLastPush) >= draftRefreshAfter)
-}
-
-// clearDraftLocked retires the draft for good and moves the
-// generation, so any send still in flight is known stale. It is only
-// for terminal paths: the final answer, a failure resolution, or the
-// legacy fallback latch. Mid-run boundaries must never call it: the
-// one draft_id lives for the whole reply, and retiring it at a tool
-// boundary is what left the chat scrolled to blank space. The id
-// itself is kept so a late stop press can be recognised and refused
-// by draftDone instead of matching nothing.
-func (r *runRenderer) clearDraftLocked() {
-	r.draftDone = true
-	r.draftSent = ""
-	r.draftSentSet = false
-	r.draftLastPush = time.Time{}
-	r.draftGen++
-	r.draftResend = false
-}
-
-// retireDraftSlotLocked records that a real message send removed the
-// draft slot from the screen. Callers pair it with clearDraftLocked
-// once their publish send has landed.
-func (r *runRenderer) retireDraftSlotLocked() {
-	r.draftLive = false
-	r.draftResend = false
-}
-
-// noteRealSend records a real message send elsewhere in the renderer:
-// a tool line or thought block landing in the chat removes the draft
-// slot. The next render must re-send the same draft below the new
-// message instead of skipping on unchanged text, or the chat sits
-// scrolled to where the slot was for the whole tool call.
-func (r *runRenderer) noteRealSend() {
-	r.mu.Lock()
-	if r.draftEnabled && !r.draftDone && !r.draftUnavailable && !r.stopped {
-		// The send removed the slot, or landed before the first
-		// placeholder did. Either way the draft is owed a
-		// re-send below it, placeholder or prose, same id.
-		r.draftResend = true
-	}
-	r.mu.Unlock()
-}
-
-// shrinkDraftSlot collapses a live draft slot that has no publish send
-// coming, by replacing it with the empty-text placeholder. The slot
-// still expires on its own, but at placeholder height instead of the
-// full preview height the chat had scrolled to. Best effort: a refusal
-// leaves the old expiry behaviour, nothing worse.
-func (r *runRenderer) shrinkDraftSlot(draftID int64) {
-	if draftID == 0 {
-		return
-	}
-	payload := map[string]any{
-		"chat_id":      r.chatID,
-		"draft_id":     draftID,
-		"can_stop":     false,
-		"keep_on_stop": false,
-		"text":         "",
-	}
-	if r.threadID != 0 {
-		payload["message_thread_id"] = r.threadID
-	}
-	if err := postTelegramDraft(r.token, "sendMessageDraft", payload); err != nil {
-		logger.Warn("Telegram draft slot shrink failed: " + err.Error())
-	}
-}
-
-// sendMessageDraft is the plain-text draft: empty text shows the
-// Thinking placeholder, prose streams on the same id with the stop
-// button. The text is already capped by truncateStream.
-func sendMessageDraft(token string, chatID int64, threadID int, draftID int64, text string) error {
-	payload := map[string]any{
-		"chat_id":      chatID,
-		"draft_id":     draftID,
-		"can_stop":     true,
-		"keep_on_stop": true,
-		"text":         text,
-	}
-	if threadID != 0 {
-		payload["message_thread_id"] = threadID
-	}
-	return postTelegramDraft(token, "sendMessageDraft", payload)
-}
-
-func postTelegramDraft(token, method string, payload map[string]any) error {
-	body, _ := json.Marshal(payload)
-	resp, err := doTelegramPost(api(method, token), body)
-	if err != nil {
-		return err
-	}
-	if resp == nil {
-		return fmt.Errorf("%s: empty response", method)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s: HTTP %d: %s", method, resp.StatusCode, raw)
-	}
-	var result struct {
-		OK          bool   `json:"ok"`
-		Description string `json:"description"`
-	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return fmt.Errorf("%s response: %w", method, err)
-	}
-	if !result.OK {
-		return &telegramAPIError{method: method, description: result.Description}
-	}
-	return nil
 }
 
 // streamMinInterval is the floor between two outbound stream edits in the first
@@ -915,27 +625,6 @@ func setToolTimings(threshold, tick time.Duration) (oldThreshold, oldTick time.D
 	return oldThreshold, oldTick
 }
 
-// runDraftTicker keeps the one draft slot alive for the whole reply.
-// Drafts expire after about 30 seconds and any real message send
-// removes the slot, including sends this renderer did not make, so
-// staleness is checked every second and a refresh render is forced
-// well inside the expiry. Without it a long tool call outlived the
-// slot and the chat sat scrolled to blank space.
-func (r *runRenderer) runDraftTicker() {
-	ticker := time.NewTicker(draftTickerInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.streamDone:
-			return
-		case <-ticker.C:
-			if r.draftStale() {
-				r.signalStreamForce()
-			}
-		}
-	}
-}
-
 func (r *runRenderer) runToolTicker() {
 	for {
 		_, interval, _ := toolTimings()
@@ -949,13 +638,7 @@ func (r *runRenderer) runToolTicker() {
 			return
 		case <-timer.C:
 			toolTick := r.tickToolElapsed()
-			if r.draftStale() {
-				// A refresh signal must not be dropped by the
-				// stream throttle: on a long run the floor is
-				// 10 seconds, and a dropped refresh is how the
-				// slot reached its 30 second expiry unseen.
-				r.signalStreamForce()
-			} else if toolTick {
+			if toolTick {
 				r.signalStream()
 			}
 		}
@@ -1060,10 +743,9 @@ func (r *runRenderer) signalStream() {
 	}
 }
 
-// signalStreamForce queues a render without the throttle floor. Only
-// the draft refresh uses it: the render itself skips unchanged text,
-// so the cost of an unthrottled signal is one comparison, while the
-// cost of a dropped one is an expired draft slot.
+// signalStreamForce queues a render without the throttle floor. The
+// render itself skips unchanged text, so the cost of an unthrottled
+// signal is one comparison.
 func (r *runRenderer) signalStreamForce() {
 	r.streamMu.Lock()
 	defer r.streamMu.Unlock()
@@ -1196,14 +878,6 @@ func (r *runRenderer) setCancel(cancel context.CancelFunc) {
 }
 
 func (r *runRenderer) close() {
-	if r.draftEnabled {
-		// Only unregister ourselves: a newer run in the same chat may
-		// already have taken the slot, and its stop button must keep
-		// working after this renderer closes.
-		if value, ok := draftRenderers.Load(r.chatID); ok && value == any(r) {
-			draftRenderers.Delete(r.chatID)
-		}
-	}
 	if r.streamSignal == nil {
 		return
 	}
@@ -1264,75 +938,36 @@ func (r *runRenderer) endAnswerBlock() {
 	r.mu.Lock()
 	messageID := r.messageID
 	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
-	draftLive := r.draftLive
 	if content == "" {
 		r.mu.Unlock()
-		// No fragment to publish, but a tool is about to run:
-		// the placeholder goes back under whatever real send
-		// removed the slot, on the same draft id.
-		r.renderDraftLocked()
 		return
 	}
 	r.mu.Unlock()
 	if messageID == 0 {
-		// The fragment lived only as a draft. Persist it as a real
-		// message, and record it as the sent fragment so finish can
-		// complete it in place when the final answer supersedes it.
-		// The publish send removes the draft slot, so the same
-		// draft goes straight back underneath as the Thinking
-		// placeholder for the tool call that follows: retiring
-		// the slot here and waiting for the next prose block is
-		// what left a viewport of blank under the tool line.
+		// The fragment never opened a preview bubble: the stream
+		// throttle dropped its signals and the step ended inside the
+		// window. Persist it as a real message, and record it as the
+		// sent fragment so finish can complete it in place when the
+		// final answer supersedes it.
 		publishedID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content))
 		if err != nil {
 			publishedID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, truncateStream(content), mainKeyboardFor(r.chatID))
 		}
 		if publishedID != 0 {
 			r.logAnswerPreview(truncateStream(content))
+			r.retirePlaceholder()
 			r.mu.Lock()
 			r.streamContent = ""
 			r.sentStream = truncateStream(content)
 			r.sentStreamID = publishedID
-			r.draftResend = true
 			r.mu.Unlock()
 		} else {
-			// Publication failed, so nothing removed the slot.
-			// The draft keeps its identity either way; the
-			// placeholder replaces the fragment text in place
-			// and the refresh keeps it alive meanwhile.
-			logger.Warn("Telegram draft fragment publication failed")
+			logger.Warn("Telegram answer fragment publication failed")
 			r.mu.Lock()
 			r.streamContent = ""
 			r.mu.Unlock()
 		}
-		r.renderDraftLocked()
 		return
-	}
-	if draftLive {
-		// A live draft slot beside a legacy message is removed by
-		// a send, not by the edit below. Publish as a new message,
-		// remove the preview it supersedes, and put the same
-		// draft back underneath as the placeholder.
-		publishedID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content))
-		if err != nil {
-			publishedID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, truncateStream(content), mainKeyboardFor(r.chatID))
-		}
-		if publishedID != 0 {
-			r.logAnswerPreview(truncateStream(content))
-			if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
-				logger.Warn("Telegram preview cleanup failed: " + err.Error())
-			}
-			r.mu.Lock()
-			r.messageID = 0
-			r.streamContent = ""
-			r.sentStream = truncateStream(content)
-			r.sentStreamID = publishedID
-			r.draftResend = true
-			r.mu.Unlock()
-			r.renderDraftLocked()
-			return
-		}
-		logger.Warn("Telegram draft fragment publication failed")
 	}
 	published := true
 	if err := r.editRichOrUnavailable(messageID, truncateStream(content)); err != nil {
@@ -1353,9 +988,6 @@ func (r *runRenderer) endAnswerBlock() {
 	// Clearing them here is what left the fragment orphaned while the final went
 	// out as a brand new message beside it.
 	r.mu.Unlock()
-	// A no-op on the legacy path, where the draft is unavailable or
-	// done; on the draft path it restores the placeholder.
-	r.renderDraftLocked()
 }
 
 // streamRestart drops what a connection that died mid-answer left on screen, so
@@ -1378,13 +1010,6 @@ func (r *runRenderer) streamRestart() {
 		return
 	}
 	r.streamContent = ""
-	// The draft keeps its id across a resend, so the replacement animates
-	// over the fragment instead of cutting to a new bubble. Only the
-	// accepted-text record resets, or an identical opening would read as
-	// already delivered.
-	r.draftSent = ""
-	r.draftSentSet = false
-	r.draftLastPush = time.Time{}
 	if r.messageID != 0 {
 		// Recorded as this message's text with nothing current on it, so the
 		// first delta of the resend is pushed as an edit. Leaving the previous
@@ -1443,10 +1068,7 @@ func (r *runRenderer) reasoning(value string) {
 		r.sentThought = formatThought(r.thought, true)
 		r.lastThoughtPush = now
 		r.mu.Unlock()
-		// The thought message landing removed the draft slot;
-		// force the render that re-sends it underneath instead
-		// of leaving the gap to the stream throttle.
-		r.noteRealSend()
+		r.retirePlaceholder()
 		r.signalStreamForce()
 		return
 	}
@@ -1602,7 +1224,6 @@ func (r *runRenderer) markReasoningOnly() {
 	messageID := r.messageID
 	sent := r.sentStream
 	sentID := r.sentStreamID
-	draftLive := r.draftLive
 	// Cleared under the same lock that read them. Releasing the message matters as
 	// much as keeping the text: holding it meant the next content delta landed on
 	// the message carrying this reasoning and overwrote it. Holding sentStream let
@@ -1615,50 +1236,19 @@ func (r *runRenderer) markReasoningOnly() {
 	r.streamContent = ""
 	r.sentStream = ""
 	r.sentStreamID = 0
-	// The draft is not retired with the block: its one id lives for
-	// the whole reply. The publish or fold below sends a real
-	// message, which removes the slot, and the same draft goes back
-	// underneath as the placeholder for the tool calls that follow.
 	r.mu.Unlock()
 	content = textutil.StripGoalNarration(content)
 	if strings.TrimSpace(content) == "" {
-		r.renderDraftLocked()
 		return
 	}
 	if messageID == 0 {
-		if !r.devMode || draftLive {
-			// A draft the reader was watching is published,
-			// not folded, matching the legacy path where a
-			// shown preview keeps its message.
+		if !r.devMode {
 			r.publishPreviewBlock(truncateStream(strings.TrimSpace(content)))
-			r.renderDraftLocked()
 			return
 		}
 		r.logAnswerPreview(truncateStream(strings.TrimSpace(content)))
 		r.reasoning(content)
-		r.renderDraftLocked()
 		return
-	}
-	if draftLive {
-		// Same rule beside a legacy message: publish by send, then
-		// restore the placeholder underneath.
-		final := truncateStream(strings.TrimSpace(content))
-		publishedID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, final)
-		if err != nil {
-			publishedID = sendWithKeyboardThread(r.token, r.chatID, r.threadID, final, mainKeyboardFor(r.chatID))
-		}
-		if publishedID != 0 {
-			r.logAnswerPreview(final)
-			if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
-				logger.Warn("Telegram preview cleanup failed: " + err.Error())
-			}
-			r.mu.Lock()
-			r.draftResend = true
-			r.mu.Unlock()
-			r.renderDraftLocked()
-			return
-		}
-		logger.Warn("Telegram reasoning preview publication failed")
 	}
 	final := truncateStream(strings.TrimSpace(content))
 	// The creation seed already carries this text when the render goroutine got
@@ -1678,7 +1268,6 @@ func (r *runRenderer) markReasoningOnly() {
 	if published {
 		r.logAnswerPreview(final)
 	}
-	r.renderDraftLocked()
 }
 
 // logAnswerPreview records one published interim preview in ceraa.log, once
@@ -1729,9 +1318,7 @@ func (r *runRenderer) publishPreviewBlock(text string) {
 			return
 		}
 	}
-	// The publish send removed the draft slot; the caller re-sends
-	// the placeholder underneath it.
-	r.noteRealSend()
+	r.retirePlaceholder()
 	r.logAnswerPreview(text)
 }
 
@@ -1781,52 +1368,7 @@ func (r *runRenderer) finish(answer string) {
 // only exercised message creation passed while this path silently stopped
 // attaching anything.
 func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
-	r.mu.Lock()
-	draftLive := r.draftLive
-	draftID := r.draftID
-	partial := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
-	r.mu.Unlock()
-	if answer == "" && draftLive {
-		// No final answer, but a draft slot is on screen. Persist
-		// what it showed as a real message: the send retires the
-		// slot explicitly instead of leaving it to expire as
-		// blank space under the last user message.
-		if partial != "" {
-			if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(partial)); err != nil {
-				sendPlainFallbackThread(r.token, r.chatID, r.threadID, truncateStream(partial))
-			}
-		} else {
-			r.shrinkDraftSlot(draftID)
-		}
-		r.mu.Lock()
-		r.clearDraftLocked()
-		r.retireDraftSlotLocked()
-		r.mu.Unlock()
-		return
-	}
-	if draftLive && answer != "" && len(answer) <= telegramRichMessageLimit {
-		// A live draft slot is retired by a send, never by an
-		// edit, and publishRichMessage below may complete the
-		// fragment in place or find it already shown and send
-		// nothing. Send the final as a new message and remove
-		// the fragment it supersedes, so exactly one copy stays
-		// and the slot is gone with it.
-		if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, answer); err == nil {
-			if messageID != 0 {
-				if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
-					logger.Warn("Telegram preview cleanup failed: " + err.Error())
-				}
-			}
-			r.mu.Lock()
-			r.clearDraftLocked()
-			r.retireDraftSlotLocked()
-			r.mu.Unlock()
-			return
-		}
-		// Rich send refused: fall through to the edit and plain
-		// paths. A plain send still retires the slot; an edit
-		// leaves it to expire at capped height.
-	}
+	defer r.retirePlaceholder()
 	if answer != "" {
 		if len(answer) <= telegramRichMessageLimit {
 			if !r.publishRichMessage(answer, messageID) {
@@ -1884,14 +1426,6 @@ func (r *runRenderer) publishFinalAnswer(answer string, messageID int) {
 			}
 		}
 	}
-	if draftLive {
-		// The chunk sends above retired the slot; record it so
-		// no later path treats the draft as still on screen.
-		r.mu.Lock()
-		r.clearDraftLocked()
-		r.retireDraftSlotLocked()
-		r.mu.Unlock()
-	}
 }
 
 func (r *runRenderer) fail() {
@@ -1923,45 +1457,26 @@ func (r *runRenderer) fail() {
 func (r *runRenderer) resolvePreview() {
 	r.createMu.Lock()
 	defer r.createMu.Unlock()
+	defer r.retirePlaceholder()
 	r.mu.Lock()
 	messageID := r.messageID
 	content := strings.TrimSpace(textutil.StripGoalNarration(r.streamContent))
-	draftID := r.draftID
-	draftLive := r.draftLive
 	if content == "" {
 		r.messageID = 0
 		r.sentStream = ""
 		r.sentStreamID = 0
-		r.clearDraftLocked()
 	}
 	r.mu.Unlock()
-	if messageID == 0 && draftLive && content != "" {
-		// The partial answer lived only as a draft. keep_on_stop holds it
-		// on screen briefly, but a draft still expires: persist the
-		// partial as a real message so stopping a run keeps what it had
-		// written, the same record the legacy preview message left.
-		// The publish send explicitly retires the slot.
-		if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content)); err != nil {
-			if sendPlainFallbackThread(r.token, r.chatID, r.threadID, truncateStream(content)) == 0 {
-				logger.Warn("Telegram stopped draft could not be preserved")
-			}
-		}
-		r.mu.Lock()
-		r.clearDraftLocked()
-		r.retireDraftSlotLocked()
-		r.mu.Unlock()
-		return
-	}
 	if messageID == 0 {
-		if draftLive && content == "" {
-			// Nothing to persist and no send coming: collapse
-			// the slot to placeholder height now instead of
-			// leaving the full preview height as blank space
-			// until expiry.
-			r.shrinkDraftSlot(draftID)
-			r.mu.Lock()
-			r.retireDraftSlotLocked()
-			r.mu.Unlock()
+		if content != "" {
+			// The partial never opened a preview bubble. Persist it
+			// as a real message so stopping a run keeps what it had
+			// written, the same record a shown preview leaves.
+			if _, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content)); err != nil {
+				if sendPlainFallbackThread(r.token, r.chatID, r.threadID, truncateStream(content)) == 0 {
+					logger.Warn("Telegram stopped preview could not be preserved")
+				}
+			}
 		}
 		return
 	}
@@ -1969,32 +1484,7 @@ func (r *runRenderer) resolvePreview() {
 		if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
 			logger.Warn("Telegram empty preview cleanup failed: " + err.Error())
 		}
-		if draftLive {
-			r.shrinkDraftSlot(draftID)
-			r.mu.Lock()
-			r.retireDraftSlotLocked()
-			r.mu.Unlock()
-		}
 		return
-	}
-	if draftLive {
-		// Retire by send, not by the edit below, for the same
-		// reason as the final answer.
-		publishedID, err := sendRichMessageThread(r.token, r.chatID, r.threadID, truncateStream(content))
-		if err != nil {
-			publishedID = sendPlainFallbackThread(r.token, r.chatID, r.threadID, truncateStream(content))
-		}
-		if publishedID != 0 {
-			if err := deleteTelegramMessage(r.token, r.chatID, messageID); err != nil {
-				logger.Warn("Telegram preview cleanup failed: " + err.Error())
-			}
-			r.mu.Lock()
-			r.clearDraftLocked()
-			r.retireDraftSlotLocked()
-			r.mu.Unlock()
-			return
-		}
-		logger.Warn("Telegram abandoned preview could not be finalised")
 	}
 	if err := r.editRichOrUnavailable(messageID, truncateStream(content)); err != nil {
 		if err := editTelegramMessage(r.token, r.chatID, messageID, truncateStream(content)); err != nil {
