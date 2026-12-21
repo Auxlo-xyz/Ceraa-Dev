@@ -16,11 +16,18 @@ import (
 // endpoints, so the fallback ladder is exercised against the same shapes
 // production returns: drafts answer result true, sends answer a message.
 type draftTelegram struct {
-	mu        sync.Mutex
-	calls     []draftCall
-	failRich  bool
-	failPlain bool
-	nextID    int
+	mu           sync.Mutex
+	calls        []draftCall
+	failRich     bool
+	failPlain    bool
+	failSendRich bool
+	nextID       int
+	// delayRich, when set, blocks rich draft responses until it is
+	// closed, so a test can hold a draft send in flight across a
+	// block boundary.
+	delayRich chan struct{}
+	// richStarted is closed when the first rich draft arrives.
+	richStarted chan struct{}
 }
 
 type draftCall struct {
@@ -38,10 +45,23 @@ func (d *draftTelegram) server(t *testing.T) *httptest.Server {
 		d.mu.Lock()
 		d.calls = append(d.calls, draftCall{method: method, body: body})
 		fail := (method == "sendRichMessageDraft" && d.failRich) ||
-			(method == "sendMessageDraft" && d.failPlain)
+			(method == "sendMessageDraft" && d.failPlain) ||
+			((method == "sendRichMessage" || method == "sendMessage") && d.failSendRich)
 		d.nextID++
 		id := 900 + d.nextID
+		delay := d.delayRich
+		started := d.richStarted
 		d.mu.Unlock()
+		if method == "sendRichMessageDraft" && started != nil {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+		}
+		if method == "sendRichMessageDraft" && delay != nil {
+			<-delay
+		}
 		if fail {
 			b, _ := json.Marshal(map[string]any{"ok": false, "error_code": 400, "description": "draft is unavailable"})
 			_, _ = w.Write(b)
@@ -265,5 +285,181 @@ func TestAllowedUpdatesIncludeStoppedGeneration(t *testing.T) {
 	}
 	if !strings.Contains(decoded, `"stopped_message_generation"`) {
 		t.Fatalf("allowed_updates %s missing stopped_message_generation", decoded)
+	}
+}
+
+func TestDraftResendsAfterToolMessageRemovesSlot(t *testing.T) {
+	fake := &draftTelegram{}
+	r := newDraftRenderer(t, fake, 51)
+	r.content("interim prose")
+	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	// A running tool line is a real send, which removes the draft
+	// slot. The unchanged interim text must be re-sent below it
+	// instead of skipped, or the chat sits scrolled to blank space
+	// for the whole tool call.
+	r.tool("bash-1", toolLine{text: "🔄 " + toolNameToken("bash") + ">_ Run command · install it"})
+	waitForCalls(t, fake, "sendRichMessageDraft", 2)
+	drafts := fake.callsFor("sendRichMessageDraft")
+	if drafts[0].body["draft_id"] != drafts[1].body["draft_id"] {
+		t.Fatalf("resent draft id changed: %v then %v", drafts[0].body["draft_id"], drafts[1].body["draft_id"])
+	}
+	methods := fake.methods()
+	toolAt, resentAt := -1, -1
+	for i, method := range methods {
+		if method == "sendRichMessage" && toolAt < 0 {
+			toolAt = i
+		}
+		if method == "sendRichMessageDraft" && i > 0 {
+			resentAt = i
+		}
+	}
+	if toolAt < 0 || resentAt < toolAt {
+		t.Fatalf("draft resend must follow the tool send, calls %v", methods)
+	}
+}
+
+func TestDraftSendSerializesAgainstBlockBoundary(t *testing.T) {
+	fake := &draftTelegram{
+		delayRich:   make(chan struct{}),
+		richStarted: make(chan struct{}),
+	}
+	r := newDraftRenderer(t, fake, 52)
+	r.content("fragment prose")
+	<-fake.richStarted
+	done := make(chan struct{})
+	go func() {
+		r.endAnswerBlock()
+		close(done)
+	}()
+	// The boundary must wait for the in-flight draft send, so the
+	// fragment publish lands after it and retires the slot, never
+	// before it with the draft recreating itself underneath.
+	select {
+	case <-done:
+		t.Fatal("block boundary overtook an in-flight draft send")
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(fake.delayRich)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("block boundary never completed")
+	}
+	methods := fake.methods()
+	if len(methods) != 2 || methods[0] != "sendRichMessageDraft" || methods[1] != "sendRichMessage" {
+		t.Fatalf("calls %v, want draft then fragment publish", methods)
+	}
+	if r.draftLive {
+		t.Fatal("fragment publish should retire the draft slot")
+	}
+}
+
+func TestFinalAnswerSendsInsteadOfEditingWhenDraftLive(t *testing.T) {
+	fake := &draftTelegram{}
+	r := newDraftRenderer(t, fake, 53)
+	r.content("first block")
+	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	r.endAnswerBlock()
+	if got := len(fake.callsFor("sendRichMessage")); got != 1 {
+		t.Fatalf("fragment sends = %d, want 1 (calls %v)", got, fake.methods())
+	}
+	r.content(" grows")
+	waitForCalls(t, fake, "sendRichMessageDraft", 2)
+	// The final supersedes the fragment, but a live draft slot is
+	// retired by a send, not by completing the fragment in place.
+	r.finish("first block grows")
+	if got := len(fake.callsFor("sendRichMessage")); got != 2 {
+		t.Fatalf("final sends = %d, want fragment plus final (calls %v)", got, fake.methods())
+	}
+	if got := len(fake.callsFor("deleteMessage")); got != 1 {
+		t.Fatalf("fragment deletes = %d, want 1 (calls %v)", got, fake.methods())
+	}
+	if r.draftLive {
+		t.Fatal("final send should retire the draft slot")
+	}
+}
+
+func TestFragmentPublishFailureKeepsDraftSlot(t *testing.T) {
+	fake := &draftTelegram{failSendRich: true}
+	r := newDraftRenderer(t, fake, 54)
+	r.content("interim prose")
+	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	firstID := r.draftID
+	r.endAnswerBlock()
+	if r.draftID != firstID || !r.draftLive {
+		t.Fatalf("failed publish must keep the slot: id %d -> %d live %v", firstID, r.draftID, r.draftLive)
+	}
+	fake.mu.Lock()
+	fake.failSendRich = false
+	fake.mu.Unlock()
+	r.content("next block")
+	waitForCalls(t, fake, "sendRichMessageDraft", 2)
+	drafts := fake.callsFor("sendRichMessageDraft")
+	if drafts[0].body["draft_id"] != drafts[1].body["draft_id"] {
+		t.Fatalf("next block stacked a new slot: %v then %v", drafts[0].body["draft_id"], drafts[1].body["draft_id"])
+	}
+}
+
+func TestDraftPreviewHeightCappedByLines(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 40; i++ {
+		b.WriteString("line\n")
+	}
+	capped := capDraftPreview(b.String())
+	if lines := strings.Count(capped, "\n") + 1; lines > draftPreviewMaxLines+1 {
+		t.Fatalf("capped preview has %d lines, want at most %d", lines, draftPreviewMaxLines+1)
+	}
+	if got := capDraftPreview("a\n\n\n\n\nb"); got != "a\n\nb" {
+		t.Fatalf("blank runs not collapsed: %q", got)
+	}
+	fake := &draftTelegram{}
+	r := newDraftRenderer(t, fake, 55)
+	r.content(b.String())
+	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	draft := fake.callsFor("sendRichMessageDraft")[0]
+	rm, _ := draft.body["rich_message"].(map[string]any)
+	markdown, _ := rm["markdown"].(string)
+	if lines := strings.Count(markdown, "\n") + 1; lines > draftPreviewMaxLines+1 {
+		t.Fatalf("sent draft has %d lines, want at most %d", lines, draftPreviewMaxLines+1)
+	}
+}
+
+func TestDraftRefreshMarginAndStaleDetection(t *testing.T) {
+	if draftRefreshAfter > 10*time.Second {
+		t.Fatalf("draftRefreshAfter = %v, want a wide margin under the 30s expiry", draftRefreshAfter)
+	}
+	fake := &draftTelegram{}
+	r := newDraftRenderer(t, fake, 56)
+	r.content("waiting on a tool")
+	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	if r.draftStale() {
+		t.Fatal("fresh draft reported stale")
+	}
+	r.mu.Lock()
+	r.draftLastPush = time.Now().Add(-draftRefreshAfter - time.Second)
+	r.mu.Unlock()
+	if !r.draftStale() {
+		t.Fatal("draft past the refresh age not reported stale")
+	}
+}
+
+func TestResolveEmptyDraftShrinksSlot(t *testing.T) {
+	fake := &draftTelegram{}
+	r := newDraftRenderer(t, fake, 57)
+	r.content("shown then cleared")
+	waitForCalls(t, fake, "sendRichMessageDraft", 1)
+	r.mu.Lock()
+	r.streamContent = ""
+	r.mu.Unlock()
+	r.resolvePreview()
+	plain := fake.callsFor("sendMessageDraft")
+	if len(plain) != 1 {
+		t.Fatalf("shrink drafts = %d, want 1 (calls %v)", len(plain), fake.methods())
+	}
+	if plain[0].body["text"] != "" || plain[0].body["can_stop"] != false {
+		t.Fatalf("shrink payload = %v, want empty text and no stop button", plain[0].body)
+	}
+	if r.draftLive {
+		t.Fatal("resolved slot should not stay live")
 	}
 }
