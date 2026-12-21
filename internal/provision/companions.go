@@ -250,38 +250,68 @@ func CompanionStatuses() []CompanionStatus {
 			out = append(out, status)
 			continue
 		}
-		candidates := []struct {
-			path     string
-			explicit bool
-		}{}
-		if path, err := nextToSelf(c.name); err == nil {
-			candidates = append(candidates, struct {
-				path     string
-				explicit bool
-			}{path, true})
-		}
-		local := filepath.Join(dataDir(), "bin", c.name)
-		if recordedDigestMatches(c.name, local) {
-			candidates = append(candidates, struct {
-				path     string
-				explicit bool
-			}{local, true})
-		}
-		if path, err := userBin(c.name); err == nil {
-			candidates = append(candidates, struct {
-				path     string
-				explicit bool
-			}{path, true})
-		}
-		if path, err := exec.LookPath(c.name); err == nil {
-			candidates = append(candidates, struct {
-				path     string
-				explicit bool
-			}{path, false})
-		}
+		candidates := companionCandidates(c)
 		status.Detail = c.name + " is not installed"
 		for _, candidate := range candidates {
 			if trustedCompanionFile(candidate.path, candidate.explicit) && works(candidate.path, c) {
+				status.OK = true
+				status.Detail = "found at " + candidate.path
+				break
+			}
+		}
+		out = append(out, status)
+	}
+	return out
+}
+
+type companionCandidate struct {
+	path     string
+	explicit bool
+}
+
+// companionCandidates is the one resolution order every companion
+// surface walks: next to the ceraa binary, the data dir's bin, the
+// standalone installers' target, then PATH.
+func companionCandidates(c companion) []companionCandidate {
+	var candidates []companionCandidate
+	if path, err := nextToSelf(c.name); err == nil {
+		candidates = append(candidates, companionCandidate{path, true})
+	}
+	local := filepath.Join(dataDir(), "bin", c.name)
+	if recordedDigestMatches(c.name, local) {
+		candidates = append(candidates, companionCandidate{local, true})
+	}
+	if path, err := userBin(c.name); err == nil {
+		candidates = append(candidates, companionCandidate{path, true})
+	}
+	if path, err := exec.LookPath(c.name); err == nil {
+		candidates = append(candidates, companionCandidate{path, false})
+	}
+	return candidates
+}
+
+// CompanionPresence is the cheap companion check for per-epoch
+// callers such as the prompt environment block: stat and ELF shape
+// only, no version probe exec, so a snapshot never stalls a turn on
+// a hung companion. OK means present, not
+// proven working; CompanionStatuses remains the deep check.
+func CompanionPresence() []CompanionStatus {
+	out := make([]CompanionStatus, 0, len(companions))
+	for _, c := range companions {
+		status := CompanionStatus{Name: c.name, Library: c.library}
+		if c.library {
+			if path, err := nextToSelf(c.onDiskName()); err == nil && isELFFile(path) {
+				status.OK = true
+				status.Detail = "found at " + path
+			} else {
+				status.Detail = c.onDiskName() + " is missing"
+			}
+			out = append(out, status)
+			continue
+		}
+		status.Detail = c.name + " is not installed"
+		for _, candidate := range companionCandidates(c) {
+			if trustedCompanionFile(candidate.path, candidate.explicit) && isELFFile(candidate.path) {
 				status.OK = true
 				status.Detail = "found at " + candidate.path
 				break

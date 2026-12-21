@@ -40,6 +40,7 @@ import (
 	"ceraa/internal/agentnote"
 	"ceraa/internal/auditlog"
 	"ceraa/internal/envs"
+	"ceraa/internal/envspec"
 	"ceraa/internal/logger"
 	"ceraa/internal/paths"
 	"ceraa/internal/proactivity"
@@ -283,6 +284,11 @@ type Runner struct {
 	contextLimit  int
 	contextSource llm.ContextWindowSource
 	contextLogged bool
+
+	// envBlock renders the <environment> machine-specs block for the
+	// stable prefix. Nil means envspec.Block on the real machine;
+	// tests inject a fixed block so prefix assertions stay hermetic.
+	envBlock func() string
 
 	// instructions is the instruction delivery state for this run: the compiled
 	// rules, the run's delivered set, and the scope matcher.
@@ -2793,7 +2799,7 @@ func (r *Runner) systemPrompt(sess *sessionstore.Session) string {
 func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 	// Order is by volatility, least volatile first, all of it ahead of
 	// the seam so it caches: static prompt, user profile, workspace,
-	// model identity, bond. Identity used to lead, which meant a
+	// environment, model identity, bond. Identity used to lead, which meant a
 	// model switch invalidated the entire prefix including the static
 	// prompt; late in the stable region it invalidates only itself
 	// and the bond tail. Bond is last stable because background
@@ -2808,6 +2814,17 @@ func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 	if workspace := r.workspaceContext(); workspace != "" {
 		parts = append(parts, workspace)
 		stableCount++
+	}
+	// Environment specs (machine, effective cgroup limits, disk,
+	// shell, runtimes, data dir, companions), owner scope only: host
+	// details are the operator's, never a group's. Pinned per prefix
+	// epoch like bond, so the model stops spending turns checking
+	// its own machine without the block churning the cache.
+	if r.resolveScope(sess) == config.PrivacyOwner {
+		if env := r.envSnapshot(sess); env != "" {
+			parts = append(parts, env)
+			stableCount++
+		}
 	}
 	if identity := strings.TrimSpace(r.modelIdentity()); identity != "" {
 		parts = append(parts, identity)
@@ -2828,6 +2845,28 @@ func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 		parts = append(parts, date)
 	}
 	return parts, stableCount
+}
+
+// envSnapshot renders the environment block once per session
+// prefix epoch, then pins it on the session. A companion landing, a
+// disk filling, or a cgroup limit changing therefore applies to new
+// sessions and after a fold, never mid-epoch where it would
+// invalidate the cached history. A nil session detects fresh, which
+// only seam checks and other stateless callers do.
+func (r *Runner) envSnapshot(sess *sessionstore.Session) string {
+	if sess != nil && sess.EnvSnapshot != "" && sess.EnvSnapshotEpoch == sess.PrefixRewrites {
+		return sess.EnvSnapshot
+	}
+	render := r.envBlock
+	if render == nil {
+		render = envspec.Block
+	}
+	block := render()
+	if sess != nil {
+		sess.EnvSnapshot = block
+		sess.EnvSnapshotEpoch = sess.PrefixRewrites
+	}
+	return block
 }
 
 // bondSnapshot renders bond once per session prefix epoch and tier,
