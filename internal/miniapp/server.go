@@ -1365,6 +1365,20 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string)
 		w.Header().Set("Cache-Control", "no-store, must-revalidate")
 	}
 	w.Header().Set("Content-Type", contentType)
+	// Content-Length on every asset, and the pre-gzipped bytes when the
+	// client accepts them. Without a length Go streams the 419KB page
+	// chunked through the tunnel, and a tunnel reset mid-stream surfaces
+	// in the WebView as ERR_INCOMPLETE_CHUNKED_ENCODING with no page at
+	// all. Framed and gzipped it is 141KB with an exact end the proxy
+	// and the client can both verify, which is also the opening speed.
+	if gz, ok := embeddedAssetGz(name); ok && acceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+		w.Write(gz)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Write(data)
 }
 
@@ -1552,6 +1566,9 @@ func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", id+".session.tar.gz"))
 	w.Header().Set("X-Ceraa-Bundle-Files", strconv.Itoa(len(manifest.Files)))
+	if info, err := tmp.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
 	if _, err := io.Copy(w, tmp); err != nil {
 		warn("Mini App session export: " + err.Error())
 	}
@@ -2308,6 +2325,8 @@ func writeJSONAt(w http.ResponseWriter, status int, body any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	// Framed, never chunked: same tunnel-reset failure as the page.
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 	w.WriteHeader(status)
 	_, _ = w.Write(payload)
 }
