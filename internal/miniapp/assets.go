@@ -49,6 +49,7 @@ var fontAssets = []string{
 var (
 	assetsOnce sync.Once
 	assetsMap  map[string][]byte
+	assetsGz   map[string][]byte
 )
 
 func assets() map[string][]byte {
@@ -58,11 +59,13 @@ func assets() map[string][]byte {
 
 func mustAssets() map[string][]byte {
 	m := make(map[string][]byte, 2+len(fontAssets))
+	assetsGz = make(map[string][]byte, 2)
 	for _, name := range []string{"index.html", "mascot.svg"} {
 		gz, err := embeddedGz.ReadFile("assets/" + name + ".gz")
 		if err != nil {
 			panic("miniapp: missing embedded asset " + name + ": " + err.Error())
 		}
+		assetsGz[name] = gz
 		m[name] = gzembed.Decompress(gz)
 	}
 	for _, name := range fontAssets {
@@ -105,4 +108,25 @@ func embeddedAsset(name string) ([]byte, string, bool) {
 		return data, "font/woff2", true
 	}
 	return data, http.DetectContentType(data), true
+}
+
+// embeddedAssetGz returns the pre-compressed copy shipped in the binary, so
+// the page crosses the tunnel at its gzipped size instead of being
+// decompressed here and sent raw.
+func embeddedAssetGz(name string) ([]byte, bool) {
+	assets()
+	gz, ok := assetsGz[name]
+	return gz, ok
+}
+
+// acceptsGzip reports whether the client offered gzip without refusing it
+// (gzip;q=0). Telegram's WebView always offers it.
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		part = strings.TrimSpace(part)
+		if part == "gzip" || strings.HasPrefix(part, "gzip;") {
+			return !strings.Contains(part, "q=0")
+		}
+	}
+	return false
 }

@@ -87,6 +87,9 @@ func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	s.backupAudit("backup.downloaded", "ok")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+	if info, err := file.Stat(); err == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
 	if _, err := io.Copy(w, file); err != nil {
 		warn("Mini App backup download: " + err.Error())
 	}
