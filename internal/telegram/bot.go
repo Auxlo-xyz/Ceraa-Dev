@@ -1613,14 +1613,6 @@ func Run() error {
 				send(token, u.Message.Chat.ID, "Unauthorized.")
 				continue
 			}
-			// One-time migration: take the retired reply keyboard down in
-			// the owner's private chat. Telegram keeps showing the last
-			// keyboard until a message removes it explicitly.
-			if u.Message.Chat.ID > 0 && defaultState.needsKeyboardRemoval(u.Message.Chat.ID) {
-				if sendKeyboardRemoval(token, u.Message.Chat.ID) != 0 {
-					defaultState.markKeyboardRemoval(u.Message.Chat.ID)
-				}
-			}
 			// The newest authorised user message is what tg_react's reply
 			// target resolves to.
 			prewarmMiniApp()
@@ -1811,9 +1803,6 @@ func Run() error {
 			case "/apilog":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleAPILog(token, u.Message.Chat.ID, strings.TrimPrefix(txt, "/apilog"))
-			case "/keyboard", "/keyboard_reset":
-				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				handleKeyboard(token, u.Message.Chat.ID)
 			case "/help":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				handleFullHelp(token, u.Message.Chat.ID)

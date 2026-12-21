@@ -130,33 +130,6 @@ func TestAMenuDoesNotSendAThrowawayKeyboardCarrier(t *testing.T) {
 	}
 }
 
-// The reply keyboard is retired: removal is owed per chat at the current
-// version, the spent v1 marker does not suppress it, and nothing is
-// claimed until delivery is marked, so a failed send retries.
-func TestKeyboardRemovalMigrationPerChatVersioned(t *testing.T) {
-	state := &bridgeState{path: t.TempDir() + "/bridge-state.json", KeyboardRemoved: true}
-	if !state.needsKeyboardRemoval(1) {
-		t.Fatal("v1 marker must not suppress the v2 removal")
-	}
-	if !state.needsKeyboardRemoval(1) {
-		t.Fatal("checking must not claim the removal")
-	}
-	state.markKeyboardRemoval(1)
-	if state.needsKeyboardRemoval(1) {
-		t.Fatal("delivered removal must not repeat in the same chat")
-	}
-	if !state.needsKeyboardRemoval(2) {
-		t.Fatal("another chat still owes its own removal")
-	}
-	reloaded := loadBridgeStateFromFile(state.path)
-	if reloaded.needsKeyboardRemoval(1) {
-		t.Fatal("per-chat marker did not persist across reload")
-	}
-	if !reloaded.needsKeyboardRemoval(2) {
-		t.Fatal("reload claimed a chat that never received the removal")
-	}
-}
-
 // The answer to an actual prompt is the message a user reads, and it used to be
 // the one reply sent with no keyboard at all: send() attached it, but the agent
 // answer goes out through the streaming renderer and the plain-text fallback,
@@ -225,33 +198,6 @@ func TestNoUserFacingReplyCarriesTheKeyboard(t *testing.T) {
 		if carriesReplyKeyboard(call.Body) {
 			t.Errorf("a reply keyboard rode %s", call.Method)
 		}
-	}
-}
-
-// /keyboard now only removes: one visible ReplyKeyboardRemove carrier
-// that stays in the transcript. Deleting it was the bug that let the
-// client restore the retired keyboard.
-func TestKeyboardCommandOnlyRemoves(t *testing.T) {
-	cap := beginCapture(t)
-	handleKeyboard("test-token", 1)
-	sawRemoval := false
-	for _, call := range cap.sends() {
-		markup, _ := call.Body["reply_markup"].(map[string]any)
-		if _, removing := markup["remove_keyboard"]; removing {
-			sawRemoval = true
-		}
-		if carriesReplyKeyboard(call.Body) {
-			t.Error("/keyboard reinstated the retired keyboard")
-		}
-	}
-	if !sawRemoval {
-		t.Errorf("no ReplyKeyboardRemove was sent: %v", cap.methods())
-	}
-	if calledMethod(cap.methods(), "deleteMessage") {
-		t.Errorf("the removal carrier was deleted, so the keyboard can return: %v", cap.methods())
-	}
-	if len(cap.sends()) != 1 {
-		t.Errorf("expected exactly one removal message, got %d: %v", len(cap.sends()), cap.methods())
 	}
 }
 
@@ -392,5 +338,23 @@ func TestTheFinalAnswerWithoutAMessageIsAFreshSend(t *testing.T) {
 	}
 	if carriesReplyKeyboard(sends[len(sends)-1].Body) {
 		t.Error("the fresh-send fallback carried a reply keyboard")
+	}
+}
+
+// The purge is silent: ReplyKeyboardRemove rides the existing reply and
+// no dedicated carrier message is sent for it.
+func TestKeyboardPurgeIsSilentOnExistingReply(t *testing.T) {
+	cap := beginCapture(t)
+	send("test-token", 1, "here is your answer")
+	sends := cap.sends()
+	if len(sends) != 1 {
+		t.Fatalf("purge sent %d messages, want exactly the reply: %v", len(sends), cap.methods())
+	}
+	if text, _ := sends[0].Body["text"].(string); text != "here is your answer" {
+		t.Errorf("reply text changed by purge: %q", text)
+	}
+	markup, _ := sends[0].Body["reply_markup"].(map[string]any)
+	if markup["remove_keyboard"] != true {
+		t.Errorf("existing reply does not carry the silent purge: %#v", sends[0].Body["reply_markup"])
 	}
 }
