@@ -1948,6 +1948,7 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 	if sess != nil && sess.ToolWindow != nil && sess.ToolWindow.Epoch == sess.PrefixRewrites &&
 		sess.ToolWindow.Generation == r.cfg.ToolWindowGeneration {
 		declarations = sess.ToolWindow.Declarations
+		healSummaryAliasDeclarations(declarations)
 	}
 	definitions := make([]llm.ToolDef, 0, len(declarations)+1)
 	for _, d := range declarations {
@@ -1996,6 +1997,82 @@ func schemaDeclaresSummary(schema map[string]any) bool {
 	props, _ := schema["properties"].(map[string]any)
 	_, ok := props["summary"]
 	return ok
+}
+
+// schemaDeclaresProperty reports whether a tool's own schema owns a
+// property of this name, so alias handling never eats a real argument.
+func schemaDeclaresProperty(schema map[string]any, name string) bool {
+	props, _ := schema["properties"].(map[string]any)
+	_, ok := props[name]
+	return ok
+}
+
+// healSummaryAliasDeclaration repairs a frozen declaration whose injected
+// summary property was renamed to "memory" by the storage key migration:
+// the exposed schema showed memory while the gate required summary, so a
+// model following the schema could never satisfy it. Only the injected
+// shape is healed (no summary property, a memory property carrying the
+// summary description or a required list still naming summary); a tool
+// that genuinely declares memory keeps it.
+func healSummaryAliasDeclaration(params map[string]any) {
+	props, _ := params["properties"].(map[string]any)
+	if props == nil {
+		return
+	}
+	if _, ok := props["summary"]; ok {
+		return
+	}
+	memory, ok := props["memory"]
+	if !ok {
+		return
+	}
+	injected := false
+	if prop, ok := memory.(map[string]any); ok {
+		if desc, _ := prop["description"].(string); desc == summaryPropertyDescription || strings.HasPrefix(desc, "Required first") {
+			injected = true
+		}
+	}
+	switch required := params["required"].(type) {
+	case []any:
+		for _, r := range required {
+			if r == "summary" {
+				injected = true
+			}
+		}
+	case []string:
+		for _, r := range required {
+			if r == "summary" {
+				injected = true
+			}
+		}
+	}
+	if !injected {
+		return
+	}
+	props["summary"] = memory
+	delete(props, "memory")
+	switch required := params["required"].(type) {
+	case []any:
+		for i, r := range required {
+			if r == "memory" {
+				required[i] = "summary"
+			}
+		}
+	case []string:
+		for i, r := range required {
+			if r == "memory" {
+				required[i] = "summary"
+			}
+		}
+	}
+}
+
+// healSummaryAliasDeclarations heals every declaration in a frozen window
+// in place, so the repaired schema is what gets exposed and persisted.
+func healSummaryAliasDeclarations(declarations []sessionstore.ToolDeclaration) {
+	for _, d := range declarations {
+		healSummaryAliasDeclaration(d.Parameters)
+	}
 }
 
 func deepCopySchema(schema map[string]any) map[string]any {
@@ -2173,8 +2250,13 @@ func extractToolSummary(toolName string, schema map[string]any, args map[string]
 	if schemaDeclaresSummary(schema) {
 		return ""
 	}
-	raw, present := args["summary"]
+	raw, present := summaryArg(schema, args)
 	delete(args, "summary")
+	if !schemaDeclaresProperty(schema, "memory") {
+		// The stale alias a corrupted frozen schema exposed: consumed
+		// here so validation and forwarding never see it.
+		delete(args, "memory")
+	}
 	text := normalizeToolSummary(raw)
 	if !present || summaryProblem(toolName, text) != "" {
 		if !summaryExemptTools[toolName] {
@@ -2190,14 +2272,30 @@ func extractToolSummary(toolName string, schema map[string]any, args map[string]
 	return redact.SecretsInText(text)
 }
 
-// toolSummaryProblem reports why args carry no usable natural-language
-// summary, mirroring extractToolSummary's rules without consuming it.
-func toolSummaryProblem(toolName string, args map[string]any) string {
-	return summaryProblem(toolName, normalizeToolSummary(args["summary"]))
+// summaryArg reads the model-written summary, accepting the stale
+// "memory" alias a corrupted frozen declaration exposed, unless the
+// tool's own schema declares memory as a real argument. The canonical
+// field wins when both arrive.
+func summaryArg(schema map[string]any, args map[string]any) (any, bool) {
+	if raw, present := args["summary"]; present {
+		return raw, true
+	}
+	if schemaDeclaresProperty(schema, "memory") {
+		return nil, false
+	}
+	raw, present := args["memory"]
+	return raw, present
 }
 
-func validToolSummary(toolName string, args map[string]any) bool {
-	return toolSummaryProblem(toolName, args) == ""
+// toolSummaryProblem reports why args carry no usable natural-language
+// summary, mirroring extractToolSummary's rules without consuming it.
+func toolSummaryProblem(toolName string, schema map[string]any, args map[string]any) string {
+	raw, _ := summaryArg(schema, args)
+	return summaryProblem(toolName, normalizeToolSummary(raw))
+}
+
+func validToolSummary(toolName string, schema map[string]any, args map[string]any) bool {
+	return toolSummaryProblem(toolName, schema, args) == ""
 }
 
 // summaryFileWords turns a path into plain words for a derived label:
@@ -2337,6 +2435,7 @@ func (r *Runner) syncToolWindow(sess *sessionstore.Session) string {
 		}
 		return ""
 	}
+	healSummaryAliasDeclarations(sess.ToolWindow.Declarations)
 	notice := toolWindowDeviation(sess.ToolWindow.Declarations, current)
 	if notice == "" {
 		sess.ToolWindow.Notice = ""
@@ -4106,7 +4205,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			continue
 		}
 		if r.cfg.ToolSummaries && !summaryExemptTools[toolName] && !schemaDeclaresSummary(t.Schema()) {
-			if problem := toolSummaryProblem(toolName, args); problem == "" {
+			if problem := toolSummaryProblem(toolName, t.Schema(), args); problem == "" {
 				r.summaryRepairs = 0
 			} else if r.summaryRepairs < 5 {
 				r.summaryRepairs++

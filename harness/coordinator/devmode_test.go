@@ -31,7 +31,7 @@ func TestSummaryInjectionShapeAndExemptions(t *testing.T) {
 	if _, mutated := schema["properties"].(map[string]any)["summary"]; mutated {
 		t.Fatal("injection mutated the tool's own schema")
 	}
-	for _, name := range []string{"tg_react", "question", "create_goal"} {
+	for _, name := range []string{"tg_react", "question", "goal"} {
 		if got := injectSummaryProperty(name, schema); schemaDeclaresSummary(got) {
 			t.Errorf("%s should be exempt from summary injection", name)
 		}
@@ -204,5 +204,64 @@ func TestDerivedSummaryNeverRaw(t *testing.T) {
 	args := map[string]any{"summary": "editing /ceraa-data/workspace/nba-elo/src/main.rs", "path": "/ceraa-data/workspace/nba-elo/src/main.rs"}
 	if got := extractToolSummary("edit_line", schema, args); got != "Updating the main file" {
 		t.Errorf("raw model summary rendered %q", got)
+	}
+}
+
+// Regression: the storage summary-to-memory key migration renamed the
+// injected summary property inside frozen tool declarations, so the
+// exposed shell schema showed "memory" while the gate required
+// "summary". The declaration heals back, and a call that followed the
+// stale schema satisfies the gate through the alias.
+func TestSummaryMemoryAliasHealsAndSatisfiesGate(t *testing.T) {
+	corrupted := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"memory":  map[string]any{"type": "string", "description": summaryPropertyDescription},
+			"command": map[string]any{"type": "string"},
+		},
+		"required": []any{"summary", "command"},
+	}
+	healSummaryAliasDeclaration(corrupted)
+	props := corrupted["properties"].(map[string]any)
+	if _, ok := props["summary"]; !ok {
+		t.Fatalf("healed declaration has no summary property: %v", props)
+	}
+	if _, ok := props["memory"]; ok {
+		t.Fatalf("healed declaration still exposes memory: %v", props)
+	}
+
+	schema := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"command": map[string]any{"type": "string"}},
+		"required":   []string{"command"},
+	}
+	args := map[string]any{"memory": "Checking why the tunnel failed", "command": "ls"}
+	if problem := toolSummaryProblem("bash", schema, args); problem != "" {
+		t.Fatalf("alias summary rejected by gate: %s", problem)
+	}
+	if got := extractToolSummary("bash", schema, args); got != "Checking why the tunnel failed" {
+		t.Fatalf("alias summary extracted %q", got)
+	}
+	if _, left := args["memory"]; left {
+		t.Fatal("memory alias left in args for validation/forwarding")
+	}
+
+	// A tool that genuinely declares memory keeps its real argument:
+	// no heal, no alias consumption.
+	genuine := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"memory": map[string]any{"type": "string"}},
+		"required":   []any{"memory"},
+	}
+	healSummaryAliasDeclaration(genuine)
+	if _, ok := genuine["properties"].(map[string]any)["memory"]; !ok {
+		t.Fatal("genuine memory property was healed away")
+	}
+	realArgs := map[string]any{"memory": "the real argument"}
+	if got := extractToolSummary("bash", genuine, realArgs); got == "the real argument" {
+		t.Fatal("genuine memory argument consumed as summary")
+	}
+	if realArgs["memory"] != "the real argument" {
+		t.Fatal("genuine memory argument deleted")
 	}
 }

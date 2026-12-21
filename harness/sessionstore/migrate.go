@@ -2,6 +2,7 @@ package sessionstore
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 
 	"ceraa/internal/sessiondb"
@@ -20,36 +21,142 @@ const (
 )
 
 // RenameSummaryKey rewrites a stored blob from the legacy "summary" JSON key
-// to the "memory" one, byte-exact: nothing is decoded or re-encoded, so no
-// field the current structs have retired can drop out of the record. Only
-// unescaped occurrences are rewritten. A quote inside a JSON string value is
-// always escaped, so content that merely mentions the word (an agent
-// discussing this very key, say) survives untouched. Returns the blob and
-// whether it changed.
+// to the "memory" one, byte-exact outside the renamed key tokens: nothing is
+// decoded or re-encoded, so no field the current structs have retired can
+// drop out of the record.
+//
+// Only the three storage shapes that owned the rename are rewritten: a
+// compaction checkpoint's summary, an attempt's summary, and a memory
+// entry's summary. Every other "summary" key is somebody else's field and
+// must survive untouched, above all the injected tool-summary property
+// inside a frozen tool_window declaration: renaming that one exposed a
+// "memory" field in the shell schema while the tool gate still required
+// "summary", and because the pass runs at every boot it re-corrupted the
+// declaration after every save. String content is never rewritten either:
+// the scanner tracks JSON structure, so a mention inside a message is a
+// value, not a key. An unparseable blob is returned unchanged; the decode
+// side accepts the legacy key regardless.
 func RenameSummaryKey(raw []byte) ([]byte, bool) {
-	if !bytes.Contains(raw, []byte(summaryKeyLegacy)) {
+	if !bytes.Contains(raw, []byte(`"summary"`)) {
+		return raw, false
+	}
+	spans, ok := legacySummaryKeySpans(raw)
+	if !ok || len(spans) == 0 {
 		return raw, false
 	}
 	out := make([]byte, 0, len(raw))
-	for i := 0; i < len(raw); {
-		j := bytes.Index(raw[i:], []byte(summaryKeyLegacy))
-		if j < 0 {
-			out = append(out, raw[i:]...)
-			break
-		}
-		at := i + j
-		if at > 0 && raw[at-1] == '\\' {
-			// Escaped inside a string value: content, not a key. Keep the
-			// backslash and the quote, resume scanning after the quote.
-			out = append(out, raw[i:at+1]...)
-			i = at + 1
-			continue
-		}
-		out = append(out, raw[i:at]...)
-		out = append(out, summaryKeyCurrent...)
-		i = at + len(summaryKeyLegacy)
+	at := 0
+	for _, span := range spans {
+		out = append(out, raw[at:span[0]]...)
+		out = append(out, `"memory"`...)
+		at = span[1]
 	}
+	out = append(out, raw[at:]...)
 	return out, true
+}
+
+// legacySummaryKeySpans returns the byte spans of the "summary" key tokens
+// that belong to the storage rename, by walking the JSON structure and
+// remembering how each object was reached: through a "compaction" key, or
+// as an element of an "attempts" or "entries" array.
+func legacySummaryKeySpans(raw []byte) ([][2]int, bool) {
+	type frame struct {
+		object     bool
+		viaKey     string // object key whose value this container is
+		parentList string // array key this container is an element of
+		key        string // pending key inside an object frame
+		expectKey  bool
+	}
+	var spans [][2]int
+	var stack []frame
+	// pendingVia is the key the next container value sits under, and
+	// pendingList the array key it is an element of.
+	pendingVia, pendingList := "", ""
+	i := 0
+	for i < len(raw) {
+		switch c := raw[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ':' || c == ',':
+			i++
+		case c == '{' || c == '[':
+			via, list := pendingVia, pendingList
+			if len(stack) > 0 && !stack[len(stack)-1].object {
+				// An element of an array: the list it sits in is the
+				// key the array itself sits under, for every element,
+				// not just the first.
+				via, list = "", stack[len(stack)-1].viaKey
+			}
+			stack = append(stack, frame{object: c == '{', viaKey: via, parentList: list, expectKey: c == '{'})
+			pendingVia, pendingList = "", ""
+			i++
+		case c == '}' || c == ']':
+			if len(stack) == 0 {
+				return nil, false
+			}
+			stack = stack[:len(stack)-1]
+			if len(stack) > 0 && stack[len(stack)-1].object {
+				// The container was a value in the parent object, so
+				// the parent expects its next key.
+				stack[len(stack)-1].expectKey = true
+			}
+			i++
+		case c == '"':
+			end := i + 1
+			for end < len(raw) {
+				if raw[end] == '\\' {
+					end += 2
+					continue
+				}
+				if raw[end] == '"' {
+					break
+				}
+				end++
+			}
+			if end >= len(raw) {
+				return nil, false
+			}
+			end++ // closing quote
+			var text string
+			if err := json.Unmarshal(raw[i:end], &text); err != nil {
+				return nil, false
+			}
+			if len(stack) > 0 && stack[len(stack)-1].object && stack[len(stack)-1].expectKey {
+				top := &stack[len(stack)-1]
+				top.key = text
+				top.expectKey = false
+				if text == "summary" && (top.viaKey == "compaction" || top.parentList == "attempts" || top.parentList == "entries") {
+					spans = append(spans, [2]int{i, end})
+				}
+				pendingVia = text
+				if top.parentList != "" {
+					// A container under this key is not an element of
+					// the list the object itself sits in.
+					pendingList = ""
+				}
+			} else {
+				// A string value: the next container is an array element
+				// only when this value's slot is one, which the bracket
+				// handling below re-derives; clear the pending key.
+				pendingVia, pendingList = "", ""
+				if len(stack) > 0 && stack[len(stack)-1].object {
+					stack[len(stack)-1].expectKey = true
+				}
+			}
+			i = end
+		default:
+			// Number, true, false, null: consume to the next delimiter.
+			for i < len(raw) && !bytes.ContainsRune([]byte(" \t\n\r,}]"), rune(raw[i])) {
+				i++
+			}
+			pendingVia, pendingList = "", ""
+			if len(stack) > 0 && stack[len(stack)-1].object {
+				stack[len(stack)-1].expectKey = true
+			}
+		}
+	}
+	if len(stack) != 0 {
+		return nil, false
+	}
+	return spans, true
 }
 
 // migrateMemoryKeys rewrites the stored records that still carry the legacy
