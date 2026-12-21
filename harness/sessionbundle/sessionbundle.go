@@ -29,6 +29,7 @@ import (
 	"ceraa/harness/goal"
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
+	"ceraa/internal/archivesafety"
 	"ceraa/internal/pathguard"
 )
 
@@ -383,7 +384,7 @@ func unpackBundle(r io.Reader, opts ImportOptions) (tmp string, manifest *Manife
 			return fail(fmt.Errorf("bundle file entry %q/%q is invalid or duplicated", entry.Root, entry.Rel))
 		}
 		seenFiles[key] = true
-		if !safeRel(filepath.Clean(entry.Rel)) {
+		if !archivesafety.ValidRel(entry.Rel) {
 			return fail(fmt.Errorf("bundle file %q escapes its root", entry.Rel))
 		}
 		if entry.Size < 0 || entry.Size > maxBundleFileBytes {
@@ -456,11 +457,10 @@ func Inspect(store Store, r io.Reader, opts ImportOptions) (*Inspection, error) 
 			out.FilesSkip = append(out.FilesSkip, entry.Path)
 			continue
 		}
-		rel := filepath.Clean(entry.Rel)
-		if !safeRel(rel) {
+		if !archivesafety.ValidRel(entry.Rel) {
 			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
 		}
-		target, targetErr := restoreTarget(rootPath, rel)
+		target, targetErr := archivesafety.ResolveTarget(rootPath, entry.Rel)
 		if targetErr != nil {
 			return nil, targetErr
 		}
@@ -508,11 +508,10 @@ func Import(store Store, r io.Reader, opts ImportOptions) (*ImportResult, error)
 			result.FilesSkipped = append(result.FilesSkipped, entry.Path)
 			continue
 		}
-		rel := filepath.Clean(entry.Rel)
-		if !safeRel(rel) {
+		if !archivesafety.ValidRel(entry.Rel) {
 			return nil, fmt.Errorf("bundle file %q escapes its root", entry.Rel)
 		}
-		target, targetErr := restoreTarget(rootPath, rel)
+		target, targetErr := archivesafety.ResolveTarget(rootPath, entry.Rel)
 		if targetErr != nil {
 			return nil, targetErr
 		}
@@ -680,34 +679,18 @@ func classify(candidate string, roots []Root) (rootName, rel, abs string, ok boo
 				continue
 			}
 			relative, err := filepath.Rel(rootReal, real)
-			if err != nil || !safeRel(relative) {
+			// The manifest carries slash form, and only paths the
+			// import side will accept are recorded: a file whose
+			// name cannot travel (a backslash, say) is skipped at
+			// export rather than bundled unrestorably.
+			rel := filepath.ToSlash(relative)
+			if err != nil || !archivesafety.ValidRel(rel) {
 				continue
 			}
-			return root.Name, relative, real, true
+			return root.Name, rel, real, true
 		}
 	}
 	return "", "", "", false
-}
-
-// safeRel reports whether rel stays inside the directory it is relative to.
-func safeRel(rel string) bool {
-	if rel == "" || rel == "." || filepath.IsAbs(rel) {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func within(root, target string) bool {
-	rootReal, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		rootReal = root
-	}
-	targetAbs, err := filepath.Abs(target)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(rootReal, targetAbs)
-	return err == nil && safeRel(rel)
 }
 
 func validSessionID(id string) bool {
@@ -790,8 +773,8 @@ func extract(r io.Reader, dir string, maxBytes int64) error {
 		if hdr.Size < 0 || hdr.Size > maxBundleFileBytes || total+hdr.Size > maxBytes {
 			return fmt.Errorf("bundle entry %q exceeds the import size cap", hdr.Name)
 		}
-		target := filepath.Join(dirReal, filepath.FromSlash(name))
-		if !within(dirReal, target) {
+		target, err := archivesafety.ResolveTarget(dirReal, name)
+		if err != nil {
 			return fmt.Errorf("bundle entry %q escapes the import directory", hdr.Name)
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
@@ -866,38 +849,6 @@ func writeFile(tw *tar.Writer, name, source string) error {
 	}
 	_, err = io.Copy(tw, f)
 	return err
-}
-
-// restoreTarget resolves a manifest file against its root with every
-// existing parent component's symlinks evaluated, so a symlinked
-// directory inside the root cannot carry the restore outside it. The
-// lexical check alone judged the path by its spelling.
-func restoreTarget(rootPath, rel string) (string, error) {
-	rootReal, err := filepath.EvalSymlinks(rootPath)
-	if err != nil {
-		rootReal = rootPath
-	}
-	target := filepath.Join(rootReal, rel)
-	parent := filepath.Dir(target)
-	rest := ""
-	cur := parent
-	for {
-		if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
-			parent = filepath.Join(resolved, rest)
-			break
-		}
-		next := filepath.Dir(cur)
-		if next == cur {
-			break
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = next
-	}
-	target = filepath.Join(parent, filepath.Base(target))
-	if !within(rootReal, target) {
-		return "", fmt.Errorf("bundle file %q escapes its root", rel)
-	}
-	return target, nil
 }
 
 func validSHA256(s string) bool {

@@ -66,3 +66,15 @@ func TestFirstNonEmptySkipsEmpties(t *testing.T) {
 		t.Errorf("got %q, want empty", got)
 	}
 }
+
+func TestFirstNonEmptyTrimmed(t *testing.T) {
+	if got := FirstNonEmptyTrimmed("", "  ", " Bearer ", "other"); got != "Bearer" {
+		t.Errorf("FirstNonEmptyTrimmed = %q, want Bearer", got)
+	}
+	if got := FirstNonEmptyTrimmed("", " "); got != "" {
+		t.Errorf("FirstNonEmptyTrimmed blank = %q, want empty", got)
+	}
+	if got := FirstNonEmpty("", " x "); got != " x " {
+		t.Errorf("FirstNonEmpty = %q, want the raw value", got)
+	}
+}

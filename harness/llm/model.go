@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unsafe"
 )
 
 // ReasonLevel controls how much internal reasoning the model emits.
@@ -497,9 +498,10 @@ func MergeStreamedToolCalls(dst, incoming []StreamedToolCall) []StreamedToolCall
 			current.ThoughtSignature = call.ThoughtSignature
 		}
 		if call.Arguments != "" {
-			if current.Arguments == "" || strings.HasPrefix(call.Arguments, current.Arguments) {
+			switch {
+			case current.Arguments == "" || hasStringPrefix(call.Arguments, current.Arguments):
 				current.Arguments = call.Arguments
-			} else {
+			default:
 				current.Arguments += call.Arguments
 			}
 		}
@@ -507,3 +509,64 @@ func MergeStreamedToolCalls(dst, incoming []StreamedToolCall) []StreamedToolCall
 	}
 	return dst
 }
+
+// hasStringPrefix is strings.HasPrefix with the cumulative-stream
+// fast path: successive cumulative argument strings from one
+// argumentAccumulator share a backing array, so the prefix check is
+// a pointer comparison instead of a scan of everything accumulated
+// so far on every chunk. A shorter incoming string can only carry
+// the current value as a prefix when they are equal, which the
+// length check settles without scanning either.
+func hasStringPrefix(s, prefix string) bool {
+	if len(prefix) > len(s) {
+		return false
+	}
+	if len(prefix) == 0 {
+		return true
+	}
+	if unsafe.StringData(s) == unsafe.StringData(prefix) {
+		return true
+	}
+	return strings.HasPrefix(s, prefix)
+}
+
+// argumentAccumulator builds one tool call's arguments from streamed
+// fragments. Providers disagree on the wire shape: most send deltas,
+// some resend the cumulative string each chunk. merge keeps the old
+// mergeStreamedArguments semantics exactly (a cumulative resend
+// replaces, anything else appends) while making the delta path
+// amortized appends on a builder instead of a fresh copy of the
+// whole argument string per chunk, which made a 100KB write argument
+// in small chunks copy on the order of 100MB.
+type argumentAccumulator struct {
+	buf strings.Builder
+}
+
+// merge folds one fragment in and returns the cumulative arguments.
+// The returned string shares the builder's backing array; a later
+// merge that grows the builder may reallocate, leaving earlier
+// returns intact as shorter prefixes of the same text.
+func (a *argumentAccumulator) merge(incoming string) string {
+	if incoming == "" {
+		return a.buf.String()
+	}
+	current := a.buf.String()
+	switch {
+	case current == "":
+		a.buf.WriteString(incoming)
+	case len(incoming) > len(current) && strings.HasPrefix(incoming, current):
+		// Cumulative resend: the provider already paid to send the
+		// whole string, so verifying the prefix is linear in the
+		// input, not in the accumulation.
+		a.buf.Reset()
+		a.buf.WriteString(incoming)
+	case len(incoming) == len(current) && incoming == current:
+		// A cumulative resend with nothing new.
+	default:
+		a.buf.WriteString(incoming)
+	}
+	return a.buf.String()
+}
+
+func (a *argumentAccumulator) String() string { return a.buf.String() }
+func (a *argumentAccumulator) Len() int       { return a.buf.Len() }

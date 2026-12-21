@@ -1896,29 +1896,16 @@ func Run() error {
 	}
 }
 
+// providerConfigured is the daemon's view of the one configured-provider
+// definition in internal/health, resolved against the live selection.
+// Subscription providers carry no API key in the profile (their
+// credential comes from the encrypted store at request time) and a
+// custom profile keeps its key in the store rather than the profile;
+// the shared definition accounts for both, which is what stops a
+// working install reading as unconfigured and looping onboarding.
 func providerConfigured(cfg *config.Config) bool {
 	id := defaultState.provider()
-	provider := activeProviderConfig(cfg, id)
-	// Subscription providers carry no API key in the profile: their credential
-	// comes from the encrypted native store at request time. Comparing against
-	// "hermes" alone meant a working Codex install read as unconfigured, so /start
-	// answered with the onboarding picker and startup announced that onboarding
-	// was still required.
-	if llm.IsSubscription(provider.Subscription) {
-		return provider.Model != ""
-	}
-	if provider.URL == "" || provider.Model == "" {
-		return false
-	}
-	if provider.APIKey != "" {
-		return true
-	}
-	// A custom profile keeps its key in the secret store rather than the
-	// profile. Named profiles no longer inherit the base key, so without
-	// this lookup a working custom install reads as unconfigured and /start
-	// loops the user back to onboarding forever.
-	_, err := secret.ProviderAPIKey(id)
-	return err == nil
+	return health.ProviderConfigured(activeProviderConfig(cfg, id), id)
 }
 
 func normalizeCommandText(text string) string {

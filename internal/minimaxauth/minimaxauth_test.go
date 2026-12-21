@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ceraa/internal/oauthdevice"
+	"ceraa/internal/oauthpkce"
 	"ceraa/internal/secret"
 )
 
@@ -293,11 +294,11 @@ func TestExpiredWithoutRefreshTokenIsReported(t *testing.T) {
 // The PKCE challenge must be per-login. A fixed one would be a replayable secret
 // sitting in the source.
 func TestPKCEChallengeIsUniquePerLogin(t *testing.T) {
-	first, err := newPKCE()
+	first, err := oauthpkce.NewPair()
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := newPKCE()
+	second, err := oauthpkce.NewPair()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +328,7 @@ func TestPKCEChallengeIsUniquePerLogin(t *testing.T) {
 // The dialect has to name every divergence, or the standard reader misreads the
 // response. These are the values observed from the live service for this grant.
 func TestDialectNamesEveryDivergence(t *testing.T) {
-	d := Dialect(pkcePair{Verifier: "verifier", Challenge: "challenge"})
+	d := Dialect(oauthpkce.Pair{Verifier: "verifier", Challenge: "challenge"})
 	// device_code is what the agent grant returns and what the token endpoint
 	// insists on. user_code is kept as the fallback because the CLI grant returns
 	// no device_code at all, and the two are served from the same paths.
@@ -371,7 +372,7 @@ func TestDialectNamesEveryDivergence(t *testing.T) {
 // parameter whose absence does not fail: the host mints a token for no particular
 // backend instead of refusing.
 func TestAudienceReachesEveryRequest(t *testing.T) {
-	d := Dialect(pkcePair{Verifier: "verifier", Challenge: "challenge"})
+	d := Dialect(oauthpkce.Pair{Verifier: "verifier", Challenge: "challenge"})
 	if got := d.ExtraCodeParams.Get("audience"); got != Audience {
 		t.Errorf("device-code request audience = %q, want %q", got, Audience)
 	}

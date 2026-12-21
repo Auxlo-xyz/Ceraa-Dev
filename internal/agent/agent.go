@@ -77,7 +77,6 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	compactor.MemoryDir = cfg.SessionFile
 	// Stored memories still using the old "summary" JSON key converge on
 	// "memory" here; best effort, and the decode side accepts the old key.
-	compaction.MigrateMemoryKeysAtBoot(cfg.SessionFile)
 	compactor.GoalDir = cfg.SessionFile
 	compactor.SchedulerFile = cfg.SchedulerFile
 	modelConfig := llm.FromProvider(provider.URL, provider.APIKey, provider.Model)

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"ceraa/harness/llm"
 	"ceraa/internal/paths"
 	"ceraa/internal/secret"
 )

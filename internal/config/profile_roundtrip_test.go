@@ -5,12 +5,13 @@ import (
 	"testing"
 )
 
-// Every profile field round-trips through the overlay, including the
-// reasoning vocabulary and service tier the hand copies dropped. The
-// fixture is built by reflection so a field added later is covered
-// without updating this test: if the overlay ever goes back to naming
-// fields, the new field fails here instead of vanishing on one surface.
-func TestProfileOverlayRoundTripsEveryField(t *testing.T) {
+// A profile is the provider, whole: every field survives the
+// conversion, including the reasoning vocabulary and service tier the
+// hand copies dropped, and a selected profile serves exactly as
+// stored, inheriting nothing from the base block. The fixture is
+// built by reflection so a field added later is covered without
+// updating this test.
+func TestProfileServesExactlyAsStored(t *testing.T) {
 	profile := ProviderProfile{}
 	value := reflect.ValueOf(&profile).Elem()
 	for i := 0; i < value.NumField(); i++ {
@@ -28,14 +29,18 @@ func TestProfileOverlayRoundTripsEveryField(t *testing.T) {
 			t.Fatalf("field %s has kind %s; extend the fixture", value.Type().Field(i).Name, field.Kind())
 		}
 	}
-	merged := mergeProfile(LLMProvider{}, profile)
-	if !reflect.DeepEqual(merged, LLMProvider(profile)) {
-		t.Fatalf("overlay dropped fields:\nmerged  %+v\nprofile %+v", merged, profile)
+	cfg := DefaultConfig()
+	cfg.LLM = LLMProvider{URL: "https://base.example", Model: "base/model", ServiceTier: "flex"}
+	cfg.ActiveProvider = "work"
+	cfg.ProviderProfiles = map[string]ProviderProfile{"work": profile}
+	if got := cfg.ActiveLLM(); !reflect.DeepEqual(got, LLMProvider(profile)) {
+		t.Fatalf("selected profile was altered:\ngot     %+v\nprofile %+v", got, profile)
 	}
-	// An unset profile field keeps the base value.
-	kept := mergeProfile(profile, ProviderProfile{Model: "other"})
-	if kept.Model != "other" || kept.ServiceTier != profile.ServiceTier ||
-		len(kept.ReasoningEfforts) != 2 || !kept.ReasoningMandatory {
-		t.Fatalf("overlay clobbered base fields: %+v", kept)
+	// An unset profile field stays unset; the base block does not
+	// fill it in.
+	cfg.ProviderProfiles = map[string]ProviderProfile{"work": {Model: "other"}}
+	kept := cfg.ActiveLLM()
+	if kept.Model != "other" || kept.URL != "" || kept.ServiceTier != "" {
+		t.Fatalf("profile inherited base fields: %+v", kept)
 	}
 }

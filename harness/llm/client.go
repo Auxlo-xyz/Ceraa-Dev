@@ -729,10 +729,6 @@ type StreamRequest struct {
 type StreamingClient struct {
 	cfg  ProviderConfig
 	http *http.Client
-	// prefixMu guards lastPrefixFP: the fingerprint of the previous
-	// OpenAI-compat request prefix, for the byte-stability audit.
-	prefixMu     sync.Mutex
-	lastPrefixFP string
 }
 
 func New(cfg ProviderConfig) *StreamingClient {
@@ -742,13 +738,7 @@ func New(cfg ProviderConfig) *StreamingClient {
 		// long stream was killed while it was still producing tokens. cfg.Timeout
 		// is applied as an idle window on the response body instead, and the header
 		// wait is bounded here since body traffic cannot reset that phase.
-		if IsOpenCodeBase(cfg.BaseURL) {
-			// The Zen gateway fingerprints the TLS handshake; the CLI-shaped
-			// dial layer is what keeps free models servable to this client.
-			httpClient = &http.Client{Transport: PooledTransport(true, cfg.Timeout)}
-		} else {
-			httpClient = &http.Client{Transport: PooledTransport(false, cfg.Timeout)}
-		}
+		httpClient = &http.Client{Transport: PooledTransport(cfg.Timeout)}
 	}
 	// The redirect policy rides every client, caller-supplied included:
 	// a credential header Go does not know must not follow a cross-host
@@ -1406,15 +1396,13 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 		return fmt.Errorf("encode provider request: %w", err)
 	}
 
-	// Prefix-stability audit: consecutive request bodies must share their
-	// first 32KB, or the provider's prefix cache busts. Log-only; a shifted
-	// prefix is a diagnosis, not a failure.
-	c.prefixMu.Lock()
-	if note := CompareFingerprints(c.lastPrefixFP, Fingerprint(encoded)); note != "" && c.lastPrefixFP != "" {
-		diagNote(fmt.Sprintf("prefix-shift model=%s host=%s %s\n", c.cfg.Model, requestHost(c.cfg.BaseURL), note))
-	}
-	c.lastPrefixFP = Fingerprint(encoded)
-	c.prefixMu.Unlock()
+	// No prefix fingerprint here: a client is built per step, so the
+	// previous-request comparison this used to make never had a
+	// previous request to compare against, and it hashed the first
+	// 32KB twice per request to learn that. Prefix attribution lives
+	// in the coordinator's prompt fingerprints, which see the whole
+	// run. Fingerprint and CompareFingerprints stay for callers that
+	// hold a client across requests.
 
 	// The reasoning echo repair is once per request: a model that wants it will
 	// accept the placeholder, and a model that does not is not asked twice.
@@ -1555,7 +1543,7 @@ func (c *StreamingClient) streamOpenAI(ctx context.Context, req StreamRequest, o
 type accumulatedToolCall struct {
 	ID               string
 	Name             string
-	Arguments        string
+	args             argumentAccumulator
 	ThoughtSignature string
 }
 
@@ -1681,7 +1669,7 @@ func (c *StreamingClient) readStreamWithCompatibility(r io.Reader, onDelta func(
 				if toolCall.ExtraContent.Google.ThoughtSignature != "" {
 					existing.ThoughtSignature = toolCall.ExtraContent.Google.ThoughtSignature
 				}
-				existing.Arguments = mergeStreamedArguments(existing.Arguments, toolCall.Function.Arguments)
+				existing.args.merge(toolCall.Function.Arguments)
 				index := len(acc) - 1
 				if toolCall.Index != nil {
 					index = *toolCall.Index
@@ -1690,7 +1678,7 @@ func (c *StreamingClient) readStreamWithCompatibility(r io.Reader, onDelta func(
 					Index:            index,
 					ID:               existing.ID,
 					Name:             existing.Name,
-					Arguments:        existing.Arguments,
+					Arguments:        existing.args.String(),
 					ThoughtSignature: existing.ThoughtSignature,
 				})
 			}
@@ -1921,12 +1909,22 @@ func streamedToolKey(index *int, id string, fallback int) string {
 	return "fallback:" + strconv.Itoa(fallback)
 }
 
+// mergeStreamedArguments folds one fragment into a cumulative string
+// for the transports that only merge at event boundaries. The length
+// checks keep a short delta from scanning the whole accumulation for
+// a prefix it cannot carry.
 func mergeStreamedArguments(current, incoming string) string {
 	if incoming == "" {
 		return current
 	}
-	if current == "" || strings.HasPrefix(incoming, current) {
+	if current == "" {
 		return incoming
+	}
+	if len(incoming) > len(current) && strings.HasPrefix(incoming, current) {
+		return incoming
+	}
+	if len(incoming) == len(current) && incoming == current {
+		return current
 	}
 	return current + incoming
 }

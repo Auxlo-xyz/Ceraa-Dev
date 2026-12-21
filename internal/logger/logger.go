@@ -172,15 +172,3 @@ func Warn(msg string)  { Get().Warn(msg) }
 func Error(msg string) { Get().Error(msg) }
 func Debug(msg string) { Get().Debug(msg) }
 func Flush() error     { return Get().Flush() }
-
-// SafeBackgroundTask runs fn in goroutine and logs panic, maps to soraacode utils/safe-background-task.js
-func SafeBackgroundTask(name string, fn func()) {
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				Error(fmt.Sprintf("background task %s panic: %v", name, r))
-			}
-		}()
-		fn()
-	}()
-}

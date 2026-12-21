@@ -13,8 +13,11 @@
 package proactivity
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"ceraa/harness/followthrough"
@@ -97,6 +100,37 @@ func SessionContext(scope, sessionID string) string {
 	if scope == "" || scope == followthrough.ScopeNone || scope == followthrough.ScopeShared {
 		return ""
 	}
+	// The registry is re-read and re-sorted per step without this.
+	// The render depends only on the registry bytes, scope and
+	// session, so it caches under the file stamp; a registry write
+	// moves the stamp and the next step re-renders.
+	path := RegistryPath()
+	if info, err := os.Stat(path); err == nil {
+		key := fmt.Sprintf("%s|%d|%d|%s|%s", path, info.ModTime().UnixNano(), info.Size(), scope, sessionID)
+		sessionContextMu.Lock()
+		cached, ok := sessionContextCache[key]
+		sessionContextMu.Unlock()
+		if ok {
+			return cached
+		}
+		rendered := renderSessionContext(scope, sessionID)
+		sessionContextMu.Lock()
+		if len(sessionContextCache) > 8 {
+			sessionContextCache = map[string]string{}
+		}
+		sessionContextCache[key] = rendered
+		sessionContextMu.Unlock()
+		return rendered
+	}
+	return renderSessionContext(scope, sessionID)
+}
+
+var (
+	sessionContextMu    sync.Mutex
+	sessionContextCache = map[string]string{}
+)
+
+func renderSessionContext(scope, sessionID string) string {
 	store := Store()
 	items, err := store.ListItems(scope)
 	if err != nil || len(items) == 0 {

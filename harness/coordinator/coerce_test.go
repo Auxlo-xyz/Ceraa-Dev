@@ -45,7 +45,7 @@ func TestCoercionFixesRightKeysWrongTypes(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s is not registered", tc.tool)
 		}
-		if !coerceToolArguments(regTool, tc.args) {
+		if !coerceToolArguments(regTool.Schema(), tc.args) {
 			t.Errorf("%s: nothing was coerced", tc.name)
 			continue
 		}
@@ -64,7 +64,7 @@ func TestCoercionUnwrapsADoubleEncodedObject(t *testing.T) {
 	reg := tool.DefaultRegistry()
 	regTool, _ := reg.Get("edit")
 	args := map[string]any{"path": "/repo/f.go", "edits": `[{"old_text":"a","new_text":"b"}]`}
-	if !coerceToolArguments(regTool, args) {
+	if !coerceToolArguments(regTool.Schema(), args) {
 		t.Fatal("the stringified array was not coerced")
 	}
 	if _, ok := args["edits"].([]any); !ok {
@@ -93,7 +93,7 @@ func TestCoercionLeavesAmbiguousValuesAlone(t *testing.T) {
 			t.Fatalf("%s is not registered", tc.tool)
 		}
 		before := len(tc.args)
-		coerceToolArguments(regTool, tc.args)
+		coerceToolArguments(regTool.Schema(), tc.args)
 		if len(tc.args) != before {
 			t.Errorf("%s: arguments were changed: %+v", tc.name, tc.args)
 		}
@@ -107,7 +107,7 @@ func TestAliasesAndCoercionCompose(t *testing.T) {
 	regTool, _ := reg.Get("read")
 	args := map[string]any{"file": "/repo/go.mod", "limit": "12"}
 	repairToolArguments("read", args)
-	coerceToolArguments(regTool, args)
+	coerceToolArguments(regTool.Schema(), args)
 	if args["path"] != "/repo/go.mod" {
 		t.Errorf("alias was not applied: %+v", args)
 	}

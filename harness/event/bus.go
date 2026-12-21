@@ -108,14 +108,3 @@ func (b *Bus) Unsubscribe(sessionID string, ch <-chan Event) {
 		delete(b.subs, sessionID)
 	}
 }
-
-// SubscribeWithRetry keeps resubscribing with exponential backoff like soraacode events.js
-// Calls handler for each event until ctx done
-func SubscribeWithRetry(bus *Bus, sessionID string, handler func(Event)) {
-	// Simple wrapper: caller loops, we just provide single subscription
-	// Reconnect logic is in bridge's event loop
-	ch := bus.Subscribe(sessionID, 64)
-	for e := range ch {
-		handler(e)
-	}
-}

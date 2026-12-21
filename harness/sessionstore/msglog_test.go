@@ -1,5 +1,3 @@
-//go:build !no_opencode_tls
-
 package sessionstore
 
 import (
@@ -176,7 +174,7 @@ func TestMsgLogDeleteCleans(t *testing.T) {
 }
 
 // TestPayloadRoundTrip: gzip payloads decode to what went in, the legacy
-// zstd form still decodes, and raw payloads pass through untouched.
+// zstd form is refused by name, and raw payloads pass through untouched.
 func TestPayloadRoundTrip(t *testing.T) {
 	raw := []byte(`{"role":"user","content":"hello"}`)
 	got, err := decodePayload(gzipEncode(raw))
@@ -186,7 +184,7 @@ func TestPayloadRoundTrip(t *testing.T) {
 	if string(got) != string(raw) {
 		t.Fatalf("gzip round trip mismatch: %q", got)
 	}
-	if _, err := decodePayload(zstdEncode(raw)); err == nil || !strings.Contains(err.Error(), "legacy zstd payload") {
+	if _, err := decodePayload(append(append([]byte(nil), zstdMagic...), raw...)); err == nil || !strings.Contains(err.Error(), "legacy zstd payload") {
 		t.Fatalf("legacy zstd payload should be refused now, got %v", err)
 	}
 	passthrough, err := decodePayload(raw)

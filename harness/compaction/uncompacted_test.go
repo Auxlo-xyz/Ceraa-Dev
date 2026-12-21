@@ -88,3 +88,54 @@ func TestCrossSessionClaimMatchAndNoMatch(t *testing.T) {
 		t.Fatalf("unrelated message matched a claim: %+v", unmatched)
 	}
 }
+
+// The asking session writes on every message, so its live stamp must not
+// invalidate the index it can never match against; a different session's
+// query still rebuilds and sees the fresh document.
+func TestMatchMemoriesAskingSessionDoesNotInvalidateIndex(t *testing.T) {
+	useFazeDocs(t)
+	dir := t.TempDir()
+	saveTestSession(t, dir, "ses-asker-cache", []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "The harborlight ferry timetable changes in winter"},
+	})
+	saveTestSession(t, dir, "ses-other-cache", []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "The quarry beacon inspection is due in spring"},
+	})
+	MatchMemories(dir, config.MemoryQuery{Primary: "harborlight ferry", CurrentSession: "ses-asker-cache"})
+	// The asking session moves on; force its cached stamp stale so the
+	// test does not depend on timestamp granularity.
+	saveTestSession(t, dir, "ses-asker-cache", []sessionstore.Message{
+		{Role: llm.RoleUser, Content: "The harborlight ferry now docks at the zephyr pier"},
+	})
+	memoryCacheMu.Lock()
+	entry := memoryCache[dir]
+	stale := entry.stamps["live:ses-asker-cache"].Add(-1)
+	entry.stamps["live:ses-asker-cache"] = stale
+	memoryCache[dir] = entry
+	memoryCacheMu.Unlock()
+
+	MatchMemories(dir, config.MemoryQuery{Primary: "quarry beacon", CurrentSession: "ses-asker-cache"})
+	memoryCacheMu.Lock()
+	afterAsker := memoryCache[dir].stamps["live:ses-asker-cache"]
+	memoryCacheMu.Unlock()
+	if !afterAsker.Equal(stale) {
+		t.Fatalf("asking session write rebuilt the index: stamp %v, want cached %v", afterAsker, stale)
+	}
+
+	matches := MatchMemories(dir, config.MemoryQuery{Primary: "zephyr pier harborlight", CurrentSession: "ses-other-cache"})
+	found := false
+	for _, m := range matches {
+		if m.Doc.SessionID == "ses-asker-cache" && m.Doc.Uncompacted {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("other session did not see the fresh asking-session document: %+v", matches)
+	}
+	memoryCacheMu.Lock()
+	afterOther := memoryCache[dir].stamps["live:ses-asker-cache"]
+	memoryCacheMu.Unlock()
+	if afterOther.Equal(stale) {
+		t.Fatal("other session query did not rebuild the index")
+	}
+}

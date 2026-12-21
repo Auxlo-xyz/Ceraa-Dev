@@ -322,15 +322,8 @@ func CompanionPresence() []CompanionStatus {
 	return out
 }
 
-// EnsureOcellus reports whether the ocellus CLI is reachable, provisioning it
-// if needed. Concurrent callers block on the first download rather than racing
-// two of them into the same path.
-func EnsureOcellus() bool {
-	ok, _ := ensureCompanion(companions[0])
-	return ok
-}
-
-// EnsureAnomis is EnsureOcellus for the security set.
+// EnsureAnomis reports whether the anomis CLI is reachable, provisioning it
+// if needed.
 func EnsureAnomis() bool {
 	ok, _ := ensureCompanion(companions[1])
 	return ok

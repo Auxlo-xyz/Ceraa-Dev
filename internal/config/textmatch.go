@@ -602,3 +602,224 @@ func tokenizeText(s string) []string {
 	})
 	return tokens
 }
+
+// The shared matcher core: memory and note matching are one algorithm
+// over two fields (a high field and a low field) with per-corpus field
+// weights, filters, adjustments and caps. Query preparation, candidate
+// accumulation and the evidence gates live here once; each matcher
+// keeps only what genuinely differs.
+
+// matchQuery is a prepared primary/secondary query: tokens, weights
+// and BM25 query forms.
+type matchQuery struct {
+	primary          []string
+	secondary        []string
+	primaryWeights   map[string]float64
+	secondaryWeights map[string]float64
+	primaryQuery     bm25Query
+	secondaryQuery   bm25Query
+}
+
+func prepareMatchQuery(q MemoryQuery) (matchQuery, bool) {
+	mq := matchQuery{
+		primary:   tokenizeText(q.Primary),
+		secondary: tokenizeText(q.Secondary),
+	}
+	if len(mq.primary) == 0 && len(mq.secondary) == 0 {
+		return mq, false
+	}
+	mq.primaryWeights = queryWeights(mq.primary, memorySynonymSiblings)
+	mq.primaryQuery = newBM25Query(mq.primaryWeights, bigramsOf(mq.primary))
+	if len(mq.secondary) > 0 {
+		mq.secondaryWeights = queryWeights(mq.secondary, memorySynonymSiblings)
+		mq.secondaryQuery = newBM25Query(mq.secondaryWeights, nil)
+	}
+	return mq, true
+}
+
+// topicWeights is the IDF-scaled weights topic lines are scored by.
+func (mq matchQuery) topicWeights(high, low *bm25Index) (primary, secondary map[string]float64) {
+	primary = idfScaledWeights(mq.primaryWeights, high, low)
+	if len(mq.secondaryWeights) > 0 {
+		secondary = idfScaledWeights(mq.secondaryWeights, high, low)
+	}
+	return primary, secondary
+}
+
+// matchCandidate accumulates one document's primary and secondary
+// evidence separately, so boilerplate context words cannot combine
+// with a single common primary word to pass the gate, while a rich
+// secondary context still carries short follow-up prompts.
+type matchCandidate struct {
+	doc            uint32
+	primaryScore   float64
+	secondaryScore float64
+	primaryMask    uint64
+	primaryExtra   []int
+	primaryBigram  bool
+	// primaryInHigh records a full-weight primary term matched in the
+	// high field; the note gate counts it, the memory gate does not.
+	primaryInHigh  bool
+	entity         bool
+	secondaryMask  uint64
+	secondaryExtra []int
+}
+
+// collectCandidates accumulates candidates in a fixed order (high
+// primary, low primary, high secondary, low secondary, entity hits):
+// candidate creation order is observable through sort ties, so it is
+// part of the contract, not an implementation detail.
+func collectCandidates(docCount int, high, low *bm25Index, highWeight, lowWeight float64, mq matchQuery, entities entityIndex, primaryText string) []matchCandidate {
+	pos := make([]int32, docCount)
+	var candidates []matchCandidate
+	candFor := func(doc uint32) *matchCandidate {
+		idx := pos[doc] - 1
+		if idx < 0 {
+			idx = int32(len(candidates))
+			pos[doc] = idx + 1
+			candidates = append(candidates, matchCandidate{doc: doc})
+		}
+		return &candidates[idx]
+	}
+	for _, h := range high.scoreQuery(mq.primaryQuery) {
+		c := candFor(h.doc)
+		c.primaryScore += highWeight * h.score
+		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
+		if h.bigram {
+			c.primaryBigram = true
+		}
+		if hasExactPrimaryHit(h.termMask, h.extraTerms, mq.primaryQuery.terms) {
+			c.primaryInHigh = true
+		}
+	}
+	for _, h := range low.scoreQuery(mq.primaryQuery) {
+		c := candFor(h.doc)
+		c.primaryScore += lowWeight * h.score
+		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
+		if h.bigram {
+			c.primaryBigram = true
+		}
+	}
+	if len(mq.secondary) > 0 {
+		for _, h := range high.scoreQuery(mq.secondaryQuery) {
+			c := candFor(h.doc)
+			c.secondaryScore += highWeight * memoryContextWeight * h.score
+			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
+		}
+		for _, h := range low.scoreQuery(mq.secondaryQuery) {
+			c := candFor(h.doc)
+			c.secondaryScore += lowWeight * memoryContextWeight * h.score
+			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
+		}
+	}
+	// A query carrying a document's rare name surfaces it through the
+	// entity index even when the single shared token cannot clear the
+	// evidence gate on a small corpus.
+	for _, key := range queryEntityKeys(primaryText) {
+		for _, docIdx := range entities[key] {
+			c := candFor(uint32(docIdx))
+			if !c.entity {
+				c.primaryScore += entityHitScore
+			}
+			c.entity = true
+		}
+	}
+	return candidates
+}
+
+// gates applies the evidence gate: primary evidence passes on an
+// entity hit, a bigram, two matched terms, or one rare or decisive
+// term; secondary evidence carries a short follow-up the same way,
+// minus the entity and bigram routes. highFieldGate additionally
+// counts a full-weight primary hit in the high field (the note
+// matcher's slug/meta rule).
+func (c *matchCandidate) gates(mq matchQuery, high, low *bm25Index, highFieldGate bool) (primaryOK, secondaryCarry bool) {
+	primaryOK = c.entity || c.primaryBigram ||
+		(highFieldGate && c.primaryInHigh) ||
+		evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
+		singleRareTerm(high, low, c.primaryMask, c.primaryExtra, mq.primaryQuery.terms) ||
+		singleStrongTerm(high, low, c.primaryMask, c.primaryExtra, mq.primaryQuery.terms, c.primaryScore)
+	secondaryCarry = len(mq.secondary) > 0 &&
+		(evidenceTermCount(c.secondaryMask, c.secondaryExtra) >= 2 ||
+			singleRareTerm(high, low, c.secondaryMask, c.secondaryExtra, mq.secondaryQuery.terms) ||
+			singleStrongTerm(high, low, c.secondaryMask, c.secondaryExtra, mq.secondaryQuery.terms, c.secondaryScore))
+	return primaryOK, secondaryCarry
+}
+
+func hasExactPrimaryHit(mask uint64, extra []int, terms []queryTerm) bool {
+	for i, qt := range terms {
+		if qt.weight < 1.0 {
+			continue
+		}
+		if i < 64 {
+			if mask&(uint64(1)<<uint(i)) != 0 {
+				return true
+			}
+			continue
+		}
+		for _, idx := range extra {
+			if idx == i {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func firstEvidenceTermIndex(mask uint64, extra []int) int {
+	if mask != 0 {
+		for i := 0; i < 64; i++ {
+			if mask&(uint64(1)<<uint(i)) != 0 {
+				return i
+			}
+		}
+	}
+	if len(extra) > 0 {
+		return extra[0]
+	}
+	return -1
+}
+
+// singleStrongTerm is the gate's middle escape: one full-weight term
+// that is not rare enough for the identifier bar still names the
+// document when its own field score is decisive and the term is
+// uncommon rather than boilerplate. The tiny-corpus case stays silent
+// because a word shared by a handful of documents never clears
+// textStrongTermIDF there.
+func singleStrongTerm(high, low *bm25Index, mask uint64, extra []int, terms []queryTerm, score float64) bool {
+	if evidenceTermCount(mask, extra) != 1 || score < 2*textMinMatchScore {
+		return false
+	}
+	idx := firstEvidenceTermIndex(mask, extra)
+	if idx < 0 || idx >= len(terms) {
+		return false
+	}
+	qt := terms[idx]
+	if qt.weight < 1.0 {
+		return false
+	}
+	idf := high.idf(qt.term)
+	if other := low.idf(qt.term); other > idf {
+		idf = other
+	}
+	return idf >= textStrongTermIDF
+}
+
+// singleRareTerm is the evidence gate's escape hatch: with exactly one
+// matched term, the match passes only when that term is rare across
+// the corpus (a lone identifier or filename, not a shared word) and
+// entered the query at full weight, not as a synonym's softer sibling.
+func singleRareTerm(high, low *bm25Index, mask uint64, extra []int, terms []queryTerm) bool {
+	if evidenceTermCount(mask, extra) != 1 {
+		return false
+	}
+	idx := firstEvidenceTermIndex(mask, extra)
+	if idx < 0 || idx >= len(terms) {
+		return false
+	}
+	qt := terms[idx]
+	if qt.weight < 1.0 {
+		return false
+	}
+	return high.idf(qt.term) >= textRareTermIDF || low.idf(qt.term) >= textRareTermIDF
+}

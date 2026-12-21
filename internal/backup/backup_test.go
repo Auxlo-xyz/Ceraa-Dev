@@ -417,3 +417,44 @@ func TestCreateRefusesShortPassphraseAndOverwrite(t *testing.T) {
 		t.Fatalf("backup mode = %o, want 600", info.Mode().Perm())
 	}
 }
+
+// A symlinked directory inside a restore root must not carry restored
+// files outside the root: the plan blocks the entry and the restore
+// writes nothing through the link.
+func TestRestoreRefusesSymlinkedParentEscape(t *testing.T) {
+	dest, _, _ := createFixture(t)
+	base := t.TempDir()
+	data := filepath.Join(base, "data")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture carries notes/memory.md under data; plant notes as a
+	// link out of the root.
+	if err := os.Symlink(outside, filepath.Join(data, "notes")); err != nil {
+		t.Fatal(err)
+	}
+	roots := []Root{{Name: "data", Path: data}, {Name: "skills", Path: filepath.Join(base, "skills")}}
+	plan, err := RestorePlan(dest, testPass, roots, ModeReplace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := false
+	for _, entry := range plan.Blocked {
+		if strings.Contains(entry, "data/notes/memory.md") {
+			blocked = true
+		}
+	}
+	if !blocked {
+		t.Fatalf("plan blocked = %v, want data/notes/memory.md blocked", plan.Blocked)
+	}
+	if _, err := Restore(dest, RestoreOptions{Roots: roots, Passphrase: testPass, NoSnapshot: true}); err == nil {
+		t.Fatal("restore through a symlinked parent succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "memory.md")); !os.IsNotExist(err) {
+		t.Fatalf("restore wrote through the link: stat err = %v", err)
+	}
+}

@@ -48,17 +48,10 @@ func HotDeltaBlock(claimsPath, runScope string, since time.Time, shown map[strin
 	if claimsPath == "" || since.IsZero() {
 		return "", nil
 	}
-	claims, err := ActiveClaims(claimsPath, "")
+	claims, err := resolvedVisibleClaims(claimsPath, runScope)
 	if err != nil {
 		return "", nil
 	}
-	visible := claims[:0]
-	for _, c := range claims {
-		if PrivacyVisible(runScope, c.Privacy) {
-			visible = append(visible, c)
-		}
-	}
-	claims = resolveClaimConflicts(visible)
 	var hot []Claim
 	for _, c := range claims {
 		if !isHotClaim(c) || shown[c.ID] {

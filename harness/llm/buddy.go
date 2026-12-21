@@ -19,8 +19,6 @@ const WorkBuddySubscription = "workbuddy"
 // appends /chat/completions, so this stops at the version prefix.
 const WorkBuddyBaseURL = "https://www.workbuddy.ai/v2"
 
-func IsWorkBuddyModel(model string) bool { return IsSubscriptionModel(WorkBuddySubscription, model) }
-
 // NormalizeWorkBuddyURL repairs a stored endpoint that points at the product
 // domain instead of the versioned API root.
 //

@@ -171,11 +171,22 @@ func cliTunnelInput() *health.TunnelInput {
 		BinaryPresent:  status.Binary != "",
 	}
 	var detail []string
-	if status.Origin != "" {
-		detail = append(detail, status.Origin)
+	if status.Binary != "" {
+		detail = append(detail, "binary "+status.Binary)
 	}
-	if status.BinaryNote != "" {
+	if status.Binary != "" && status.BinaryNote != "" {
 		detail = append(detail, status.BinaryNote)
+	}
+	if status.Origin != "" {
+		detail = append(detail, "origin "+status.Origin)
+	}
+	if status.StatePresent {
+		detail = append(detail, "state at "+status.StateDir)
+	} else if status.StateDir != "" {
+		detail = append(detail, "no state yet at "+status.StateDir)
+	}
+	if status.Service != "" {
+		detail = append(detail, "service "+status.Service)
 	}
 	input.Detail = strings.Join(detail, "; ")
 	if status.Service == "connected" {

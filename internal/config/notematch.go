@@ -65,11 +65,6 @@ var (
 	noteCache   = map[string]noteCacheEntry{}
 )
 
-// LoadNoteDocs loads all Markdown notes under NotesDir using an mtime/size cache.
-func LoadNoteDocs() []NoteDoc {
-	return LoadNoteDocsFrom(NotesDir())
-}
-
 // LoadNoteDocsFrom loads all Markdown notes under dir, caching unchanged files
 // by modification time and size so repeated calls touch only stat metadata.
 func LoadNoteDocsFrom(dir string) []NoteDoc {
@@ -323,19 +318,6 @@ func ScoreNotes(q MemoryQuery, docs []NoteDoc) []NoteMatch {
 	return BuildNoteIndex(docs).Match(q)
 }
 
-type noteCandidate struct {
-	doc            uint32
-	primaryScore   float64
-	secondaryScore float64
-	primaryMask    uint64
-	primaryExtra   []int
-	primaryBigram  bool
-	primaryInMeta  bool
-	entity         bool
-	secondaryMask  uint64
-	secondaryExtra []int
-}
-
 type scoredNote struct {
 	docIdx int
 	score  float64
@@ -347,88 +329,17 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 	if ix == nil || len(ix.docs) == 0 {
 		return nil
 	}
-	primary := tokenizeText(q.Primary)
-	secondary := tokenizeText(q.Secondary)
-	if len(primary) == 0 && len(secondary) == 0 {
+	mq, ok := prepareMatchQuery(q)
+	if !ok {
 		return nil
 	}
-	primaryWeights := queryWeights(primary, memorySynonymSiblings)
-	primaryQuery := newBM25Query(primaryWeights, bigramsOf(primary))
-
-	var secondaryWeights map[string]float64
-	var secondaryQuery bm25Query
-	if len(secondary) > 0 {
-		secondaryWeights = queryWeights(secondary, memorySynonymSiblings)
-		secondaryQuery = newBM25Query(secondaryWeights, nil)
-	}
-
-	pos := make([]int32, len(ix.docs))
-	var candidates []noteCandidate
-	candFor := func(doc uint32) *noteCandidate {
-		idx := pos[doc] - 1
-		if idx < 0 {
-			idx = int32(len(candidates))
-			pos[doc] = idx + 1
-			candidates = append(candidates, noteCandidate{doc: doc})
-		}
-		return &candidates[idx]
-	}
-
-	for _, h := range ix.meta.scoreQuery(primaryQuery) {
-		c := candFor(h.doc)
-		c.primaryScore += noteFieldWeightMeta * h.score
-		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
-		if h.bigram {
-			c.primaryBigram = true
-		}
-		if hasExactPrimaryHit(h.termMask, h.extraTerms, primaryQuery.terms) {
-			c.primaryInMeta = true
-		}
-	}
-	for _, h := range ix.body.scoreQuery(primaryQuery) {
-		c := candFor(h.doc)
-		c.primaryScore += noteFieldWeightBody * h.score
-		mergeTermEvidence(&c.primaryMask, &c.primaryExtra, h.termMask, h.extraTerms)
-		if h.bigram {
-			c.primaryBigram = true
-		}
-	}
-
-	if len(secondary) > 0 {
-		for _, h := range ix.meta.scoreQuery(secondaryQuery) {
-			c := candFor(h.doc)
-			c.secondaryScore += noteFieldWeightMeta * memoryContextWeight * h.score
-			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
-		}
-		for _, h := range ix.body.scoreQuery(secondaryQuery) {
-			c := candFor(h.doc)
-			c.secondaryScore += noteFieldWeightBody * memoryContextWeight * h.score
-			mergeTermEvidence(&c.secondaryMask, &c.secondaryExtra, h.termMask, h.extraTerms)
-		}
-	}
-
-	// A query carrying a note's rare name surfaces it through the entity
-	// index even when the single shared token cannot clear the evidence
-	// gate below on a small notes directory.
-	for _, key := range queryEntityKeys(q.Primary) {
-		for _, docIdx := range ix.entities[key] {
-			c := candFor(uint32(docIdx))
-			if !c.entity {
-				c.primaryScore += entityHitScore
-			}
-			c.entity = true
-		}
-	}
+	candidates := collectCandidates(len(ix.docs), ix.meta, ix.body, noteFieldWeightMeta, noteFieldWeightBody, mq, ix.entities, q.Primary)
 	if len(candidates) == 0 {
 		return nil
 	}
 
-	primaryTopicWeights := idfScaledWeights(primaryWeights, ix.meta, ix.body)
-	var secondaryTopicWeights map[string]float64
-	if len(secondaryWeights) > 0 {
-		secondaryTopicWeights = idfScaledWeights(secondaryWeights, ix.meta, ix.body)
-	}
-	primaryGrams := newQueryTrigrams(primary)
+	primaryTopicWeights, secondaryTopicWeights := mq.topicWeights(ix.meta, ix.body)
+	primaryGrams := newQueryTrigrams(mq.primary)
 	now := time.Now()
 	var scored []scoredNote
 	for i := range candidates {
@@ -439,16 +350,9 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 		}
 		// A single full-weight match on slug/workdir/tags/about passes the gate
 		// even when the notes directory only has a few files (too small for
-		// corpus-wide rare-term IDF to reach textRareTermIDF).
-		primaryOK := c.entity || c.primaryBigram ||
-			c.primaryInMeta ||
-			evidenceTermCount(c.primaryMask, c.primaryExtra) >= 2 ||
-			singleRareNoteTerm(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms) ||
-			singleStrongNoteTerm(ix, c.primaryMask, c.primaryExtra, primaryQuery.terms, c.primaryScore)
-		secondaryCarry := len(secondary) > 0 &&
-			(evidenceTermCount(c.secondaryMask, c.secondaryExtra) >= 2 ||
-				singleRareNoteTerm(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms) ||
-				singleStrongNoteTerm(ix, c.secondaryMask, c.secondaryExtra, secondaryQuery.terms, c.secondaryScore))
+		// corpus-wide rare-term IDF to reach textRareTermIDF): that is the
+		// high-field gate.
+		primaryOK, secondaryCarry := c.gates(mq, ix.meta, ix.body, true)
 		if !primaryOK && !secondaryCarry {
 			continue
 		}
@@ -500,84 +404,13 @@ func (ix *NoteIndex) Match(q MemoryQuery) []NoteMatch {
 			Note:  doc,
 			Score: s.score,
 			Topic: topic,
-			Terms: matchTerms(doc.Slug+" "+doc.WorkDir+" "+doc.About+" "+doc.Body, primaryWeights, memoryTermsMax),
+			Terms: matchTerms(doc.Slug+" "+doc.WorkDir+" "+doc.About+" "+doc.Body, mq.primaryWeights, memoryTermsMax),
 		})
 		if len(kept) == capMatches {
 			break
 		}
 	}
 	return kept
-}
-
-func hasExactPrimaryHit(mask uint64, extra []int, terms []queryTerm) bool {
-	for i, qt := range terms {
-		if qt.weight < 1.0 {
-			continue
-		}
-		if i < 64 {
-			if mask&(uint64(1)<<uint(i)) != 0 {
-				return true
-			}
-			continue
-		}
-		for _, idx := range extra {
-			if idx == i {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// singleStrongNoteTerm mirrors singleStrongTermMasked for notes: one
-// full-weight term, uncommon rather than boilerplate, whose own field score
-// is decisive.
-func singleStrongNoteTerm(ix *NoteIndex, mask uint64, extra []int, terms []queryTerm, score float64) bool {
-	if evidenceTermCount(mask, extra) != 1 || score < 2*textMinMatchScore {
-		return false
-	}
-	idx := firstEvidenceTermIndex(mask, extra)
-	if idx < 0 || idx >= len(terms) {
-		return false
-	}
-	qt := terms[idx]
-	if qt.weight < 1.0 {
-		return false
-	}
-	idf := ix.meta.idf(qt.term)
-	if body := ix.body.idf(qt.term); body > idf {
-		idf = body
-	}
-	return idf >= textStrongTermIDF
-}
-
-func singleRareNoteTerm(ix *NoteIndex, mask uint64, extra []int, terms []queryTerm) bool {
-	if evidenceTermCount(mask, extra) != 1 {
-		return false
-	}
-	idx := firstEvidenceTermIndex(mask, extra)
-	if idx < 0 || idx >= len(terms) {
-		return false
-	}
-	qt := terms[idx]
-	if qt.weight < 1.0 {
-		return false
-	}
-	return ix.meta.idf(qt.term) >= textRareTermIDF || ix.body.idf(qt.term) >= textRareTermIDF
-}
-
-func firstEvidenceTermIndex(mask uint64, extra []int) int {
-	if mask != 0 {
-		for i := 0; i < 64; i++ {
-			if mask&(uint64(1)<<uint(i)) != 0 {
-				return i
-			}
-		}
-	}
-	if len(extra) > 0 {
-		return extra[0]
-	}
-	return -1
 }
 
 func noteTopic(doc NoteDoc, primaryWeights, secondaryWeights map[string]float64) string {

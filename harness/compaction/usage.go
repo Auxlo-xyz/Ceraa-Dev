@@ -1,6 +1,7 @@
 package compaction
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"ceraa/harness/memeval"
 )
@@ -37,21 +40,62 @@ func epochPath(dir, sessionID string) string {
 	return filepath.Join(usageStateDir(dir), ".memory-epoch-"+hex.EncodeToString(hash[:8]))
 }
 
+// usageCache is the parsed ledger per path under its mtime and size
+// stamp. The ledger is read per message for ranking and re-read by
+// every record call; the file only moves when a block shows or an
+// entry opens. Callers mutate the returned map, so loads hand out a
+// copy and the cache keeps its own.
+type usageCacheEntry struct {
+	modTime time.Time
+	size    int64
+	raw     []byte
+	usage   map[string]memeval.Usage
+}
+
+var (
+	usageCacheMu sync.Mutex
+	usageCache   = map[string]usageCacheEntry{}
+)
+
+func cloneUsage(usage map[string]memeval.Usage) map[string]memeval.Usage {
+	out := make(map[string]memeval.Usage, len(usage))
+	for k, v := range usage {
+		out[k] = v
+	}
+	return out
+}
+
 // LoadUsage reads the ledger for a store directory. A missing or unreadable
 // ledger is an empty one: every key is unjudged.
 func LoadUsage(dir string) map[string]memeval.Usage {
 	if dir == "" {
 		return map[string]memeval.Usage{}
 	}
-	data, err := os.ReadFile(usagePath(dir))
-	if err != nil {
-		return map[string]memeval.Usage{}
+	path := usagePath(dir)
+	if info, err := os.Stat(path); err == nil {
+		usageCacheMu.Lock()
+		entry, ok := usageCache[path]
+		usageCacheMu.Unlock()
+		if ok && entry.size == info.Size() && entry.modTime.Equal(info.ModTime()) {
+			return cloneUsage(entry.usage)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return map[string]memeval.Usage{}
+		}
+		usage, err := memeval.ParseUsage(data)
+		if err != nil {
+			return map[string]memeval.Usage{}
+		}
+		usageCacheMu.Lock()
+		if len(usageCache) > 8 {
+			usageCache = map[string]usageCacheEntry{}
+		}
+		usageCache[path] = usageCacheEntry{modTime: info.ModTime(), size: info.Size(), raw: data, usage: cloneUsage(usage)}
+		usageCacheMu.Unlock()
+		return usage
 	}
-	usage, err := memeval.ParseUsage(data)
-	if err != nil {
-		return map[string]memeval.Usage{}
-	}
-	return usage
+	return map[string]memeval.Usage{}
 }
 
 // SaveUsage writes the ledger through a temp file and a rename, so a
@@ -66,14 +110,31 @@ func SaveUsage(dir string, usage map[string]memeval.Usage) {
 	if err != nil {
 		return
 	}
+	path := usagePath(dir)
+	// Persist only on change: a record call that lands on the same
+	// ledger bytes (a duplicate open, a re-shown key at the same
+	// turn) must not rewrite the file.
+	usageCacheMu.Lock()
+	entry, cached := usageCache[path]
+	usageCacheMu.Unlock()
+	if cached && bytes.Equal(entry.raw, data) {
+		return
+	}
 	if err := os.MkdirAll(usageStateDir(dir), 0o700); err != nil {
 		return
 	}
-	tmp := usagePath(dir) + ".tmp"
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, usagePath(dir))
+	if err := os.Rename(tmp, path); err != nil {
+		return
+	}
+	if info, err := os.Stat(path); err == nil {
+		usageCacheMu.Lock()
+		usageCache[path] = usageCacheEntry{modTime: info.ModTime(), size: info.Size(), raw: data, usage: cloneUsage(usage)}
+		usageCacheMu.Unlock()
+	}
 }
 
 // RecordMemoryInjected counts the keys a block just showed. The ledger is

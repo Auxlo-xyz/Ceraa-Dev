@@ -15,6 +15,7 @@
 package oauthdevice
 
 import (
+	"ceraa/internal/authstore"
 	"ceraa/internal/httppool"
 
 	"context"
@@ -350,7 +351,7 @@ func (m *Manager) mint(ctx context.Context) (DeviceGrant, error) {
 	grant := DeviceGrant{
 		DeviceCode:      device.DeviceCode,
 		UserCode:        device.UserCode,
-		VerificationURL: firstNonEmptyString(device.VerificationURIComplete, device.VerificationURI),
+		VerificationURL: authstore.FirstNonEmpty(device.VerificationURIComplete, device.VerificationURI),
 		Interval:        time.Duration(device.Interval) * time.Second,
 	}
 	if device.ExpiresAtMS > 0 {
@@ -365,16 +366,6 @@ func (m *Manager) mint(ctx context.Context) (DeviceGrant, error) {
 		grant.ExpiresAt = time.Now()
 	}
 	return grant, nil
-}
-
-// firstNonEmptyString returns the first argument that is not empty.
-func firstNonEmptyString(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 // Check returns a live flow. A flow that has already finished is not live, which

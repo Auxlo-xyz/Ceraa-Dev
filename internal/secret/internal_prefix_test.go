@@ -106,7 +106,7 @@ func TestSetUserRefusesReservedNames(t *testing.T) {
 	}
 }
 
-func TestProviderAPIKeyFallsBackForMigratedDefault(t *testing.T) {
+func TestProviderAPIKeyReadsOnlyItsOwnName(t *testing.T) {
 	dir := t.TempDir()
 	if err := Init(filepath.Join(dir, "key"), filepath.Join(dir, "secrets.json")); err != nil {
 		t.Fatal(err)
@@ -114,19 +114,17 @@ func TestProviderAPIKeyFallsBackForMigratedDefault(t *testing.T) {
 	if err := Set("provider_api_key_default", "legacy-key"); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"config", "config-2"} {
-		got, err := ProviderAPIKey(id)
-		if err != nil || got != "legacy-key" {
-			t.Errorf("ProviderAPIKey(%q) = %q, %v", id, got, err)
+	// The migrated-default fallback is retired: no profile inherits the
+	// legacy default key.
+	for _, id := range []string{"config", "config-2", "other"} {
+		if _, err := ProviderAPIKey(id); err == nil {
+			t.Errorf("ProviderAPIKey(%q) inherited the legacy default key", id)
 		}
-	}
-	if _, err := ProviderAPIKey("other"); err == nil {
-		t.Error("unrelated provider inherited the legacy default key")
 	}
 	if err := Set("provider_api_key_config", "new-key"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := ProviderAPIKey("config"); got != "new-key" {
-		t.Errorf("migrated profile key = %q, want its own key first", got)
+		t.Errorf("ProviderAPIKey(config) = %q, want its own key", got)
 	}
 }

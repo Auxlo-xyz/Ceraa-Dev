@@ -43,10 +43,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
-	"ceraa/harness/flock"
 	"ceraa/harness/redact"
 	"ceraa/internal/paths"
 )
@@ -295,7 +295,91 @@ type tailState struct {
 var (
 	mu    sync.Mutex
 	tails = map[string]tailState{}
+	// openLogCache keeps the active file and its lock file open between
+	// records, so the common append pays neither MkdirAll/Chmod nor two
+	// open/close pairs. One entry only: the path is configuration, and a
+	// changed path closes the previous handles instead of leaking one
+	// pair per path a test or a config flip names. Guarded by mu.
+	openLogCache *openLog
 )
+
+// openLog is the kept-open append handle for one audit path.
+type openLog struct {
+	path string
+	file *os.File // append handle, nil until first write or after rotation
+	lock *os.File // lock file handle; flocked per record, never held between
+}
+
+func (o *openLog) close() {
+	if o.file != nil {
+		_ = o.file.Close()
+		o.file = nil
+	}
+	if o.lock != nil {
+		_ = o.lock.Close()
+		o.lock = nil
+	}
+}
+
+// sameFileAt reports whether an open handle still names the file at
+// path. An externally rotated, deleted or replaced file fails the check
+// and the handle is reopened, so appends never land in an unlinked
+// inode and the flock always covers the lock file other writers open.
+func sameFileAt(f *os.File, path string) bool {
+	if f == nil {
+		return false
+	}
+	handle, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	atPath, err := os.Stat(path)
+	return err == nil && os.SameFile(handle, atPath)
+}
+
+// ensureOpenLog returns the kept-open handles for path, opening them (and
+// creating the directory) only when the path changed or the lock file
+// was replaced underneath us. Caller holds mu.
+func ensureOpenLog(path string) (*openLog, error) {
+	if openLogCache != nil && openLogCache.path == path && sameFileAt(openLogCache.lock, path+".lock") {
+		return openLogCache, nil
+	}
+	if openLogCache != nil {
+		openLogCache.close()
+		openLogCache = nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create audit directory: %w", err)
+	}
+	_ = os.Chmod(dir, 0o700)
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("lock audit log: %w", err)
+	}
+	openLogCache = &openLog{path: path, lock: lock}
+	return openLogCache, nil
+}
+
+// appendFile returns the kept-open append handle, reopening it when the
+// file at path is no longer the one the handle names (external rotation
+// or deletion, or our own rotation just renamed it away).
+func (o *openLog) appendFile() (*os.File, error) {
+	if sameFileAt(o.file, o.path) {
+		return o.file, nil
+	}
+	if o.file != nil {
+		_ = o.file.Close()
+		o.file = nil
+	}
+	f, err := os.OpenFile(o.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open audit log: %w", err)
+	}
+	_ = f.Chmod(0o600)
+	o.file = f
+	return f, nil
+}
 
 // Record appends one event, assigning Seq, Time and the hash chain. It is
 // safe across goroutines and processes (an flock serializes writers, so
@@ -310,25 +394,33 @@ func Record(e Event) error {
 	}
 	sanitize(&e)
 	path := Path()
-	dir := filepath.Dir(path)
 
 	mu.Lock()
 	defer mu.Unlock()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create audit directory: %w", err)
-	}
-	_ = os.Chmod(dir, 0o700)
-	lock, err := flock.Acquire(path + ".lock")
+	open, err := ensureOpenLog(path)
 	if err != nil {
+		return err
+	}
+	// The flock is still taken per record on the kept-open lock file:
+	// cross-process writers serialize exactly as before, and the chain
+	// head is revalidated against the file size under it. Only the
+	// open/close and directory work moved out of the per-record path.
+	if err := syscall.Flock(int(open.lock.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock audit log: %w", err)
 	}
-	defer lock.Release()
+	defer func() { _ = syscall.Flock(int(open.lock.Fd()), syscall.LOCK_UN) }()
 
 	state, err := chainHead(path)
 	if err != nil {
 		return err
 	}
 	if limit := maxBytes(); limit > 0 && state.size >= limit && state.size > 0 {
+		// Close the append handle before the rename, or later appends
+		// would keep landing in the rotated segment.
+		if open.file != nil {
+			_ = open.file.Close()
+			open.file = nil
+		}
 		if err := rotate(path, state.seq); err != nil {
 			return err
 		}
@@ -350,21 +442,26 @@ func Record(e Event) error {
 	}
 	line = append(line, '\n')
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := open.appendFile()
 	if err != nil {
-		return fmt.Errorf("open audit log: %w", err)
+		return err
 	}
-	_ = f.Chmod(0o600)
+	// fsync per record, as before: durability semantics are unchanged,
+	// only the handle stays open. On a write or sync failure the handle
+	// and the cached chain head are dropped, so the next record
+	// reopens and re-reads the tail (truncating any torn line) instead
+	// of extending a chain whose last write may not have landed.
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
+		open.file = nil
+		delete(tails, path)
 		return fmt.Errorf("append audit event: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
+		open.file = nil
+		delete(tails, path)
 		return fmt.Errorf("sync audit log: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close audit log: %w", err)
 	}
 	tails[path] = tailState{size: state.size + int64(len(line)), seq: e.Seq, hash: e.Hash}
 	return nil

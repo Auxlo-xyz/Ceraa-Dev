@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
-
-	"ceraa/harness/tool"
 )
 
 // coerceToolArguments turns arguments that are valid JSON but the wrong shape
@@ -25,8 +23,7 @@ import (
 // is not a number stays a string, a scalar that cannot be an object is not
 // wrapped into one, and an enum is never guessed at. A guess here would run a
 // tool the model did not really ask for, which is worse than a clear error.
-func coerceToolArguments(t tool.Tool, args map[string]any) bool {
-	schema := t.Schema()
+func coerceToolArguments(schema map[string]any, args map[string]any) bool {
 	if len(schema) == 0 {
 		return false
 	}

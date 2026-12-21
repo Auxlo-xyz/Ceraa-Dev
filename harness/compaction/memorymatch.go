@@ -90,7 +90,18 @@ func MatchMemories(dir string, q config.MemoryQuery) []config.MemoryMatch {
 	memoryCacheMu.Lock()
 	cached, ok := memoryCache[dir]
 	memoryCacheMu.Unlock()
-	if ok && sameMemoryStamps(cached.stamps, stamps) {
+	// The asking session's live stamp is excluded from invalidation: its
+	// uncompacted document never matches itself, so its own write since
+	// the last match must not force a rebuild of the whole index on
+	// every message. The cached stamps keep the older value, so the
+	// next query from a different session still sees the change and
+	// rebuilds with the fresh document. Its compacted stamp is not
+	// excluded: folded entries from the asking session do match.
+	ignore := ""
+	if q.CurrentSession != "" {
+		ignore = "live:" + q.CurrentSession
+	}
+	if ok && sameMemoryStampsExcept(cached.stamps, stamps, ignore) {
 		if cached.index == nil {
 			return nil
 		}
@@ -195,12 +206,22 @@ func loadSessionMemoryDocs(dir, id string, stamp time.Time) []config.MemoryDoc {
 	return docs
 }
 
-func sameMemoryStamps(a, b map[string]time.Time) bool {
-	if len(a) != len(b) {
-		return false
-	}
+// sameMemoryStampsExcept compares two stamp sets ignoring one key,
+// present on either side or neither.
+func sameMemoryStampsExcept(a, b map[string]time.Time, ignore string) bool {
 	for id, at := range a {
+		if id == ignore {
+			continue
+		}
 		if ob, ok := b[id]; !ok || !ob.Equal(at) {
+			return false
+		}
+	}
+	for id := range b {
+		if id == ignore {
+			continue
+		}
+		if _, ok := a[id]; !ok {
 			return false
 		}
 	}

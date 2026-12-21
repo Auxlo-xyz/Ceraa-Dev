@@ -44,8 +44,3 @@ func TruncateBytes(text string, max int, suffix string) string {
 	}
 	return text[:keep] + suffix
 }
-
-// TrimTruncateBytes trims surrounding whitespace first, then truncates.
-func TrimTruncateBytes(text string, max int, suffix string) string {
-	return TruncateBytes(strings.TrimSpace(text), max, suffix)
-}

@@ -93,15 +93,9 @@ func loadBridgeStateFromFile(path string) *bridgeState {
 		if unmarshalErr := json.Unmarshal(data, state); unmarshalErr != nil {
 			state.loadErr = fmt.Errorf("parse bridge state: %w", unmarshalErr)
 		}
-		// Fold a pre-consolidation selection into config.json before dropping it.
-		// Migrating on read rather than at upgrade time means an install that was
-		// last written by an older build is not stranded: whichever process starts
-		// first performs the move, and it is idempotent.
-		if legacy, found, migErr := readLegacySelection(data); found && migErr == nil {
-			if err := adoptLegacySelection(legacy); err != nil {
-				state.loadErr = fmt.Errorf("migrate bridge state: %w", err)
-			}
-		}
+		// Provider selection fields a pre-consolidation bridge-state.json
+		// may still carry are ignored: config.json is the one source, and
+		// the adoption pass that folded them across is retired.
 	} else if !os.IsNotExist(err) {
 		state.loadErr = fmt.Errorf("read bridge state: %w", err)
 	}
@@ -218,104 +212,6 @@ func (s *bridgeState) resetSeededAlwaysAllow() {
 	if err := s.save(); err != nil {
 		logger.Warn("always-allow seed reset not persisted: " + err.Error())
 	}
-}
-
-// legacySelection is the provider and model state an older bridge-state.json held.
-type legacySelection struct {
-	Provider         string                            `json:"provider"`
-	Model            string                            `json:"model"`
-	Agent            string                            `json:"agent"`
-	Reasoning        string                            `json:"reasoning"`
-	ProviderProfiles map[string]config.ProviderProfile `json:"provider_profiles"`
-}
-
-// readLegacySelection reports whether an old bridge-state.json carried a selection
-// this build should adopt.
-//
-// The test is the identifying key, not the full retired set. An install only ever
-// wrote the fields the user had actually set, so requiring all seven rejected the
-// exact file this migration exists for: a live bridge-state holding only
-// `provider`, `provider_profiles` and `agent` looked like a new file and the
-// selection was silently dropped, leaving the bot on the default provider.
-func readLegacySelection(data []byte) (legacySelection, bool, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return legacySelection{}, false, err
-	}
-	_, hasProvider := raw["provider"]
-	_, hasProfiles := raw["provider_profiles"]
-	if !hasProvider && !hasProfiles {
-		return legacySelection{}, false, nil
-	}
-	var legacy legacySelection
-	if err := json.Unmarshal(data, &legacy); err != nil {
-		return legacySelection{}, false, err
-	}
-	return legacy, true, nil
-}
-
-// adoptLegacySelection writes a pre-consolidation selection into config.json.
-//
-// It only fills values config does not already have, so re-running it can never
-// clobber a choice the user has since made through the consolidated path.
-func adoptLegacySelection(legacy legacySelection) error {
-	return providers.store.Update(func(cfg *config.Config) error {
-		if cfg.ProviderProfiles == nil {
-			cfg.ProviderProfiles = map[string]config.ProviderProfile{}
-		}
-		// A legacy profile literally named "default" is preserved under a named
-		// id; there is no default profile in the consolidated config.
-		legacyDefaultID := ""
-		if profile, ok := legacy.ProviderProfiles["default"]; ok {
-			for name, existing := range cfg.ProviderProfiles {
-				if existing.URL == profile.URL && existing.Model == profile.Model && existing.APIKey == profile.APIKey && existing.Subscription == profile.Subscription {
-					legacyDefaultID = name
-					break
-				}
-			}
-			if legacyDefaultID == "" {
-				if _, exists := cfg.ProviderProfiles["config"]; !exists {
-					legacyDefaultID = "config"
-				} else {
-					for i := 2; ; i++ {
-						candidate := "config-" + strconv.Itoa(i)
-						if _, exists := cfg.ProviderProfiles[candidate]; !exists {
-							legacyDefaultID = candidate
-							break
-						}
-					}
-				}
-				cfg.ProviderProfiles[legacyDefaultID] = profile
-			}
-		}
-		if strings.TrimSpace(cfg.ActiveProvider) == "" || strings.TrimSpace(cfg.ActiveProvider) == "default" {
-			if strings.TrimSpace(legacy.Provider) == "default" && legacyDefaultID != "" {
-				cfg.ActiveProvider = legacyDefaultID
-			} else if strings.TrimSpace(legacy.Provider) != "" && strings.TrimSpace(legacy.Provider) != "default" {
-				cfg.ActiveProvider = strings.TrimSpace(legacy.Provider)
-			} else if strings.TrimSpace(cfg.ActiveProvider) == "default" {
-				cfg.ActiveProvider = legacyDefaultID
-			}
-		}
-		if strings.TrimSpace(cfg.Model) == "" && strings.TrimSpace(legacy.Model) != "" {
-			cfg.Model = strings.TrimSpace(legacy.Model)
-		}
-		if strings.TrimSpace(cfg.Agent) == "" && strings.TrimSpace(legacy.Agent) != "" {
-			cfg.Agent = strings.TrimSpace(legacy.Agent)
-		}
-		if strings.TrimSpace(cfg.Reasoning) == "" && strings.TrimSpace(legacy.Reasoning) != "" {
-			cfg.Reasoning = strings.TrimSpace(legacy.Reasoning)
-		}
-		for name, profile := range legacy.ProviderProfiles {
-			if name == "default" {
-				continue
-			}
-			if _, exists := cfg.ProviderProfiles[name]; !exists {
-				cfg.ProviderProfiles[name] = profile
-			}
-		}
-		return nil
-	})
 }
 
 func (s *bridgeState) save() error {

@@ -335,7 +335,6 @@ type configRow struct {
 	Model       string `json:"model"`
 	APIKey      string `json:"api_key"`
 	Profile     string `json:"profile,omitempty"`
-	Runtime     string `json:"runtime,omitempty"`
 	Telegram    string `json:"telegram"`
 	UserID      int64  `json:"user_id"`
 	SessionFile string `json:"session_file"`
@@ -358,17 +357,12 @@ var configCmd = &cobra.Command{
 		// provider had been chosen from the Telegram menu, so this command said
 		// "no provider" while a session was demonstrably running on one.
 		active := cfg.ActiveLLM()
-		runtimeProvider := ""
-		if state, err := config.LoadRuntimeState(); err == nil {
-			runtimeProvider = state.Provider
-		}
 		out := cmd.OutOrStdout()
 		row := configRow{
 			ProviderURL: active.URL,
 			Model:       active.Model,
 			APIKey:      maskKey(active.APIKey),
-			Profile:     cfg.ActiveProvider,
-			Runtime:     runtimeProvider,
+			Profile:     cfg.EffectiveProviderID(),
 			Telegram:    maskToken(config.Secret(cfg.Telegram.BotToken)),
 			UserID:      cfg.Telegram.AllowedUserID,
 			SessionFile: cfg.SessionFile,
@@ -383,7 +377,6 @@ var configCmd = &cobra.Command{
 				{"model", row.Model},
 				{"api_key", row.APIKey},
 				{"profile", row.Profile},
-				{"runtime", row.Runtime},
 				{"telegram", row.Telegram},
 				{"user_id", fmt.Sprint(row.UserID)},
 				{"session_file", row.SessionFile},
@@ -403,11 +396,8 @@ var configCmd = &cobra.Command{
 		}
 		fmt.Printf("Model:        %s\n", active.Model)
 		fmt.Printf("API Key:      %s\n", maskKey(active.APIKey))
-		if id := cfg.ActiveProvider; id != "" {
+		if id := cfg.EffectiveProviderID(); id != "" {
 			fmt.Printf("Profile:      %s\n", id)
-		}
-		if runtimeProvider != "" {
-			fmt.Printf("Runtime:      %s (set from the Telegram menu)\n", runtimeProvider)
 		}
 		fmt.Printf("Telegram:     %s\n", maskToken(config.Secret(cfg.Telegram.BotToken)))
 		fmt.Printf("User ID:      %d\n", cfg.Telegram.AllowedUserID)
@@ -519,7 +509,6 @@ func registerSubcommands() {
 	attach(updateCmd)
 	attach(sessionsCmd)
 	attach(mcpCmd)
-	attach(memigrateCmd)
 	attach(memoryCmd)
 	attach(secretCmd)
 	attach(auditCmd)

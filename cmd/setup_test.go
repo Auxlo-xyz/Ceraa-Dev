@@ -19,30 +19,6 @@ func TestDefaultConfigHasNoProviderOrModel(t *testing.T) {
 	}
 }
 
-func TestValidProviderURL(t *testing.T) {
-	for _, value := range []string{"https://api.example.test/v1", "http://localhost:1234/v1"} {
-		if !validProviderURL(value) {
-			t.Errorf("expected valid provider URL %q", value)
-		}
-	}
-	for _, value := range []string{"", "api.example.test", "ftp://api.example.test"} {
-		if validProviderURL(value) {
-			t.Errorf("expected invalid provider URL %q", value)
-		}
-	}
-}
-
-func TestCheckDirectory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sessions")
-	check := checkDirectory("sessions", path)
-	if check.Status != "OK" {
-		t.Fatalf("unexpected storage check: %+v", check)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRunSetupPersistsConfiguration(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

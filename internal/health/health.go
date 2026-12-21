@@ -261,13 +261,14 @@ func ResolveSettings(h config.HealthConfig) Settings {
 
 // ProviderInput is what the caller knows about the active provider. The
 // daemon supplies its live selection; the CLI derives it from config.
-// Probe, when set and enabled, proves reachability without a billed
-// call; it returns a short evidence line either way.
+// Probe, when set and enabled, proves the provider usable without a
+// billed call (a models-route GET, or a subscription credential
+// resolve); it returns the verdict and a short evidence line.
 type ProviderInput struct {
 	ID         string
 	Model      string
 	Configured bool
-	Probe      func(ctx context.Context) (bool, string)
+	Probe      func(ctx context.Context) (Status, string)
 }
 
 // PollInput is the Telegram long-poll's live state. Known is false for a
@@ -425,33 +426,47 @@ func (c *Collector) providerInput() ProviderInput {
 	return providerFromConfig(c.Config)
 }
 
-// providerFromConfig is the CLI's provider verdict, mirroring doctor's
-// checkConfig: a subscription profile needs a model, a plain profile
-// needs URL, model, and a key in the profile, the store, or the env.
+// ProviderAPIKey resolves a provider's key the one way every surface
+// agrees on: the profile's own key, then the secret store under the
+// provider's name, then the environment.
+func ProviderAPIKey(provider config.LLMProvider, providerID string) string {
+	if key := strings.TrimSpace(provider.APIKey); key != "" {
+		return key
+	}
+	if stored, err := secret.ProviderAPIKey(providerID); err == nil && stored != "" {
+		return stored
+	}
+	return envs.GetWith("CERAA_API_KEY", "OPENAI_API_KEY")
+}
+
+// ProviderConfigured is the one definition of a configured provider,
+// shared by doctor, the health collector and the daemon's onboarding
+// gate: a subscription profile needs a model (its credential resolves
+// from the encrypted store at request time), a plain profile needs
+// URL, model, and a key in the profile, the store, or the env.
+func ProviderConfigured(provider config.LLMProvider, providerID string) bool {
+	if llm.IsSubscription(provider.Subscription) {
+		return provider.Model != ""
+	}
+	return provider.URL != "" && provider.Model != "" && ProviderAPIKey(provider, providerID) != ""
+}
+
+// providerFromConfig is the CLI's provider input, derived from the
+// config file's selection.
 func providerFromConfig(cfg *config.Config) ProviderInput {
 	if cfg == nil {
 		return ProviderInput{}
 	}
 	provider := cfg.ActiveLLM()
-	input := ProviderInput{ID: cfg.EffectiveProviderID(), Model: provider.Model}
-	if llm.IsSubscription(provider.Subscription) {
-		input.Configured = provider.Model != ""
-		return input
+	input := ProviderInput{
+		ID:         cfg.EffectiveProviderID(),
+		Model:      provider.Model,
+		Configured: ProviderConfigured(provider, cfg.EffectiveProviderID()),
 	}
-	key := strings.TrimSpace(provider.APIKey)
-	if key == "" {
-		if stored, err := secret.ProviderAPIKey(cfg.EffectiveProviderID()); err == nil {
-			key = stored
-		}
-	}
-	if key == "" {
-		key = envs.GetWith("CERAA_API_KEY", "OPENAI_API_KEY")
-	}
-	input.Configured = provider.URL != "" && provider.Model != "" && key != ""
 	if input.Configured {
-		url, apiKey := provider.URL, key
-		input.Probe = func(ctx context.Context) (bool, string) {
-			return probeProviderModels(ctx, url, apiKey)
+		key := ProviderAPIKey(provider, input.ID)
+		input.Probe = func(ctx context.Context) (Status, string) {
+			return ProbeProvider(ctx, provider, key)
 		}
 	}
 	return input
@@ -479,13 +494,15 @@ func (c *Collector) checkProvider(ctx context.Context) Check {
 		}
 		return check
 	}
-	reachable, evidence := input.Probe(ctx)
-	check.Metrics["reachable"] = reachable
-	if reachable {
-		check.Status = StatusHealthy
+	status, evidence := input.Probe(ctx)
+	check.Status = status
+	check.Metrics["reachable"] = status == StatusHealthy
+	switch status {
+	case StatusHealthy:
 		check.Summary = fmt.Sprintf("%s · %s reachable", input.ID, input.Model)
-	} else {
-		check.Status = StatusDegraded
+	case StatusInfo:
+		check.Summary = fmt.Sprintf("%s · %s configured", input.ID, input.Model)
+	default:
 		check.Summary = fmt.Sprintf("%s · %s unreachable", input.ID, input.Model)
 	}
 	check.Detail = evidence

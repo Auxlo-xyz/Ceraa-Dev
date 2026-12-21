@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -144,7 +143,7 @@ func TestSetupDoesNotPersistEnvironmentOverrides(t *testing.T) {
 	}
 	profile, ok := saved.ProviderProfile("config")
 	if !ok {
-		t.Fatal("legacy base provider was not migrated to the config profile")
+		t.Fatal("the stored base provider does not resolve as the config provider")
 	}
 	if profile.URL == "https://env.example/v1" || profile.Model == "env/model" {
 		t.Errorf("environment overrides were written to config.json: url=%q model=%q", profile.URL, profile.Model)
@@ -155,8 +154,8 @@ func TestSetupDoesNotPersistEnvironmentOverrides(t *testing.T) {
 	if profile.URL != "https://file.example/v1" || profile.Model != "from-file" {
 		t.Errorf("setup discarded the stored provider: url=%q model=%q", profile.URL, profile.Model)
 	}
-	if saved.LLM.URL != "" || saved.LLM.Model != "" {
-		t.Errorf("legacy base block still carries a provider: url=%q model=%q", saved.LLM.URL, saved.LLM.Model)
+	if saved.LLM.URL != "https://file.example/v1" || saved.LLM.Model != "from-file" {
+		t.Errorf("stored base block was rewritten: url=%q model=%q", saved.LLM.URL, saved.LLM.Model)
 	}
 	if saved.Telegram.BotToken == "" {
 		t.Error("setup did not save the token it was given")
@@ -186,7 +185,9 @@ func TestSubscriptionProvidersCountAsConfigured(t *testing.T) {
 	cfg.LLM.APIKey = ""
 	cfg.LLM.Subscription = llm.CodexSubscription
 
-	if got := checkConfig(cfg); got.Status == "WARN" {
+	// Configured, so the check probes the credential instead of warning
+	// about configuration; with no credential stored it fails on that.
+	if got := checkProvider(cfg, 2*time.Second); got.Status == "WARN" {
 		t.Errorf("a configured subscription provider warned: %q", got.Detail)
 	}
 }
@@ -201,7 +202,7 @@ func TestPlainProviderStillNeedsAnAPIKey(t *testing.T) {
 	cfg.LLM.Subscription = ""
 	t.Setenv("CERAA_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "")
-	if got := checkConfig(cfg); got.Status != "WARN" {
+	if got := checkProvider(cfg, 2*time.Second); got.Status != "WARN" {
 		t.Errorf("a provider with no key did not warn: %+v", got)
 	}
 }
@@ -282,26 +283,24 @@ func TestSubscriptionProviderIsCheckedByCredentialNotByURL(t *testing.T) {
 	}
 }
 
-// The provider named in the report must be the one serving, which is the runtime
-// selection when the profile was chosen in Telegram. Reading the config field
-// alone printed "provider=" with nothing after it, so this asserts on what
-// checkConfig reports rather than on the helper it calls.
+// The provider named in the report must be the one serving. Reading the
+// selection field alone printed "provider=" with nothing after it for a
+// base-block install, so this asserts on what the doctor provider check
+// reports rather than on the helper it calls.
 func TestConfigReportNamesTheEffectiveProvider(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CERAA_HOME", dir)
-	state := config.RuntimeState{Provider: "codex", ProviderProfiles: map[string]config.ProviderProfile{
+	cfg := config.DefaultConfig()
+	cfg.ActiveProvider = "codex"
+	cfg.ProviderProfiles = map[string]config.ProviderProfile{
 		"codex": {URL: "https://chatgpt.com/backend-api/codex", Model: "gpt-5.6-luna", Subscription: "codex"},
-	}}
-	raw, _ := json.Marshal(state)
-	if err := os.WriteFile(filepath.Join(dir, "bridge-state.json"), raw, 0o600); err != nil {
-		t.Fatal(err)
 	}
-	got := checkConfig(config.DefaultConfig())
-	if !strings.Contains(got.Detail, "provider=codex") {
-		t.Errorf("config report said %q, want it to name codex", got.Detail)
+	got := checkProvider(cfg, 2*time.Second)
+	if !strings.Contains(got.Detail, "codex") {
+		t.Errorf("provider report said %q, want it to name codex", got.Detail)
 	}
 	if !strings.Contains(got.Detail, "gpt-5.6-luna") {
-		t.Errorf("config report said %q, want the model", got.Detail)
+		t.Errorf("provider report said %q, want the model", got.Detail)
 	}
 }
 

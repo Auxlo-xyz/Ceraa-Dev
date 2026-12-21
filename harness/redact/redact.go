@@ -30,7 +30,28 @@ var (
 	literalsMu    sync.RWMutex
 	literals      = map[string]struct{}{}
 	shortLiterals = map[string]struct{}{}
+	// literalsGen moves whenever the registered set actually changes.
+	// Callers that redact incrementally (the session store watermark)
+	// compare it against the generation they last redacted under: a
+	// new literal can hide in text that was clean a save ago, so a
+	// changed generation forces a full re-redact.
+	literalsGen uint64
+	// sortedLiterals and sortedShorts are the scrub order, rebuilt
+	// only when literalsGen moves instead of on every field scrubbed.
+	sortedLiterals []string
+	sortedShorts   []string
+	sortedGen      uint64
+	sortedValid    bool
 )
+
+// Generation reports the current literal-set generation. It changes
+// only when a registration or reset changes the set, never on a
+// duplicate registration.
+func Generation() uint64 {
+	literalsMu.RLock()
+	defer literalsMu.RUnlock()
+	return literalsGen
+}
 
 // MinLiteralLength is the shortest value worth matching literally.
 //
@@ -49,7 +70,10 @@ func RegisterLiteral(value string) {
 	}
 	literalsMu.Lock()
 	defer literalsMu.Unlock()
-	literals[value] = struct{}{}
+	if _, ok := literals[value]; !ok {
+		literals[value] = struct{}{}
+		literalsGen++
+	}
 }
 
 // MinShortLiteralLength is the shortest user secret matched at all. Below
@@ -74,7 +98,10 @@ func RegisterSecretValue(value string) {
 	}
 	literalsMu.Lock()
 	defer literalsMu.Unlock()
-	shortLiterals[value] = struct{}{}
+	if _, ok := shortLiterals[value]; !ok {
+		shortLiterals[value] = struct{}{}
+		literalsGen++
+	}
 }
 
 // ResetLiterals clears the registered values. For tests, and for a store that
@@ -82,6 +109,9 @@ func RegisterSecretValue(value string) {
 func ResetLiterals() {
 	literalsMu.Lock()
 	defer literalsMu.Unlock()
+	if len(literals) > 0 || len(shortLiterals) > 0 {
+		literalsGen++
+	}
 	literals = map[string]struct{}{}
 	shortLiterals = map[string]struct{}{}
 }
@@ -100,27 +130,48 @@ func RegisteredLiterals() int {
 // it — and replacing the short one first would leave a tail of the long one
 // behind, which is still most of the secret.
 func scrubLiterals(text string) string {
-	literalsMu.RLock()
-	values := make([]string, 0, len(literals))
-	for value := range literals {
-		values = append(values, value)
-	}
-	literalsMu.RUnlock()
-	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	values, shorts := sortedLiteralLists()
 	for _, value := range values {
-		text = strings.ReplaceAll(text, value, Mask(value))
+		if strings.Contains(text, value) {
+			text = strings.ReplaceAll(text, value, Mask(value))
+		}
 	}
-	literalsMu.RLock()
-	shorts := make([]string, 0, len(shortLiterals))
-	for value := range shortLiterals {
-		shorts = append(shorts, value)
-	}
-	literalsMu.RUnlock()
-	sort.Slice(shorts, func(i, j int) bool { return len(shorts[i]) > len(shorts[j]) })
 	for _, value := range shorts {
 		text = scrubShortLiteral(text, value)
 	}
 	return text
+}
+
+// sortedLiteralLists returns the cached longest-first scrub order,
+// rebuilding it only when the literal set changed since the last build.
+// The returned slices are shared and must not be mutated.
+func sortedLiteralLists() (values, shorts []string) {
+	literalsMu.RLock()
+	if sortedValid && sortedGen == literalsGen {
+		values, shorts = sortedLiterals, sortedShorts
+		literalsMu.RUnlock()
+		return values, shorts
+	}
+	literalsMu.RUnlock()
+	literalsMu.Lock()
+	defer literalsMu.Unlock()
+	if sortedValid && sortedGen == literalsGen {
+		return sortedLiterals, sortedShorts
+	}
+	values = make([]string, 0, len(literals))
+	for value := range literals {
+		values = append(values, value)
+	}
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	shorts = make([]string, 0, len(shortLiterals))
+	for value := range shortLiterals {
+		shorts = append(shorts, value)
+	}
+	sort.Slice(shorts, func(i, j int) bool { return len(shorts[i]) > len(shorts[j]) })
+	sortedLiterals, sortedShorts = values, shorts
+	sortedGen = literalsGen
+	sortedValid = true
+	return values, shorts
 }
 
 // scrubShortLiteral masks value only where it stands alone: the bytes
@@ -211,12 +262,6 @@ var defaultPatterns = []Pattern{
 	{Name: "credential in a command flag", RE: regexp.MustCompile(`(--(?:token|password|passwd|api-key|apikey|secret|access-key|auth-token)(?:=|\s+))(["']?)([A-Za-z0-9._~+/=-]+)`), SecretGroup: 3, exemptPlaceholder: true},
 	// URL with password: scheme://user:secret@host
 	{Name: "credential in a url", RE: regexp.MustCompile(`(\b[a-z][a-z0-9+.-]*://[^\s/:@'"]+:)([^\s/@'"«»]+)(@)`), SecretGroup: 2, exemptPlaceholder: true},
-}
-
-// DefaultPatterns returns a shallow copy of the shared credential table, in
-// table order. Treat the copy as read-only.
-func DefaultPatterns() []Pattern {
-	return append(make([]Pattern, 0, len(defaultPatterns)), defaultPatterns...)
 }
 
 // Mask renders the redaction marker form: the marker and the length, never

@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"ceraa/internal/authstore"
 	"ceraa/internal/httppool"
 	"ceraa/internal/oauthdevice"
 	"ceraa/internal/secret"
@@ -174,7 +175,7 @@ func Save(credential Credential) error {
 		Kind:         credential.Kind,
 		AccessToken:  credential.AccessToken,
 		RefreshToken: credential.RefreshToken,
-		TokenType:    firstNonEmpty(credential.TokenType, "Bearer"),
+		TokenType:    authstore.FirstNonEmptyTrimmed(credential.TokenType, "Bearer"),
 		Email:        credential.Email,
 		AccountID:    credential.AccountID,
 		ExpiresAt:    credential.ExpiresAt.UTC().Format(time.RFC3339),
@@ -340,7 +341,7 @@ func accountCredential(payload accountResponse) (Credential, error) {
 		Kind:         CredentialKindAccount,
 		AccessToken:  access,
 		RefreshToken: refresh,
-		TokenType:    firstNonEmpty(payload.Data.TokenType, "Bearer"),
+		TokenType:    authstore.FirstNonEmptyTrimmed(payload.Data.TokenType, "Bearer"),
 		ExpiresAt:    expires,
 	}
 	if payload.Data.UserInfo != nil {
@@ -549,7 +550,7 @@ func upgradeLegacyCredential(ctx context.Context, store *Store, credential Crede
 			return Credential{}, fmt.Errorf("the stored cline sign-in could not be refreshed: %w; sign in again", err)
 		}
 		workosAccess = strings.TrimSpace(refreshed.AccessToken)
-		workosRefresh = firstNonEmpty(refreshed.RefreshToken, workosRefresh)
+		workosRefresh = authstore.FirstNonEmptyTrimmed(refreshed.RefreshToken, workosRefresh)
 		if workosAccess == "" {
 			return Credential{}, errors.New("the stored cline sign-in refreshed without an identity token; sign in again")
 		}
@@ -630,15 +631,6 @@ func storeRefreshEndpoint(store *Store) string {
 		return strings.TrimSpace(store.RefreshEndpoint)
 	}
 	return defaultRefreshEndpoint()
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 // SignOut removes the stored Cline credential.

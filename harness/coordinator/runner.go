@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -340,6 +341,45 @@ type Runner struct {
 	// aggregation knows every sub-call (including ones that failed
 	// preparation) and any script return template.
 	batchScripts map[string]batchScript
+
+	// stepModel is the provider config resolved for the current step.
+	// ResolveModel can read the credential store, and a step used to
+	// resolve it again inside request assembly for the media check
+	// and cache key, on top of the step's own resolution. The step
+	// resolves once and assembly reads this; it is cleared when the
+	// run finishes so a later side channel never keys on a stale
+	// credential.
+	stepModel *llm.ProviderConfig
+	// fingerprinter carries the incremental prompt hash chain across
+	// steps of a run, so fingerprinting an appended turn hashes the
+	// new items instead of re-marshalling the whole history twice.
+	fingerprinter *promptFingerprinter
+	// usedCallIDs is the running set of tool call ids already in the
+	// transcript, extended by the messages appended since the last
+	// check instead of rebuilt over the whole history per step.
+	// usedCallEpoch is the PrefixRewrites value it was built under; a
+	// fold rewrites the transcript and forces a rebuild.
+	usedCallIDs   map[string]struct{}
+	usedCallCount int
+	usedCallEpoch int
+	usedCallSess  string
+	// goalStore is the goal store for cfg.GoalDir, opened once
+	// instead of per refresh (goal.New pays a MkdirAll each time).
+	goalStore    *goal.Store
+	goalStoreDir string
+	// goalRender caches the rendered active-goal block by the goal's
+	// version fields plus the minute bucket its pacing phrases round
+	// to, so an unchanged goal is not re-rendered per step. The goal
+	// itself is still loaded per step: a tool can rewrite it between
+	// steps and the next request must see the new plan.
+	goalRenderKey string
+	goalRender    string
+	// saveBatch coalesces session saves inside prepareTools, where a
+	// batch of declined calls each persisted the whole session before
+	// the batch's own save. Depth-counted; flush points are explicit
+	// where durability matters (before any tool is dispatched).
+	saveBatch   int
+	savePending bool
 
 	// taskSignals is pinged by the default background-delivery wiring
 	// after each report is submitted to the inbox, so a waiting run can
@@ -679,7 +719,8 @@ func (r *Runner) memoryContext(sess *sessionstore.Session) string {
 	if title := strings.TrimSpace(sess.Title); title != "" {
 		parts = append(parts, title)
 	}
-	if goalStore, err := goal.New(r.cfg.GoalDir); err == nil {
+	goalStore, goalErr := r.openGoalStore()
+	if goalErr == nil {
 		if current, exists, loadErr := goalStore.Load(goal.SessionKey(r.cfg.SessionID)); loadErr == nil && exists && current.Status == goal.StatusActive {
 			if objective := strings.TrimSpace(current.Objective); objective != "" {
 				parts = append(parts, objective)
@@ -704,6 +745,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// of it. From here on, a compaction triggered anywhere inside this run
 	// summarises over the same request the turns are sending.
 	r.attachLiveRequest()
+	r.stepModel = nil
 	release, err := r.store.AcquireRun(r.cfg.SessionID)
 	if err != nil {
 		return Result{}, fmt.Errorf("acquire session run: %w", err)
@@ -826,9 +868,12 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			if r.cfg.WorkDir != "" {
 				workDir = filepath.Base(r.cfg.WorkDir)
 			}
+			// One memory context per message: it loads the goal, and
+			// the pack query below shares the same secondary text.
+			memoryCtx := r.memoryContext(sess)
 			related := r.memory.blockFor(r.store.Dir(), config.MemoryQuery{
 				Primary:        user,
-				Secondary:      r.memoryContext(sess),
+				Secondary:      memoryCtx,
 				CurrentSession: r.cfg.SessionID,
 				WorkDir:        workDir,
 				// The run's privacy scope bounds injection: a group
@@ -843,7 +888,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// block rides in the user message for the same cache
 			// reason as related-memory.
 			if packBlock := r.memory.packBlockFor(config.MemoryQuery{
-				Primary: user, Secondary: r.memoryContext(sess),
+				Primary: user, Secondary: memoryCtx,
 				PrivacyScope: privacyScopeOrNone(scope),
 			}); packBlock != "" {
 				if related != "" {
@@ -1077,6 +1122,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		}
 		sess.AppendRunEvent(event)
 		if err := r.store.Save(sess); err != nil {
+			r.stepModel = nil
 			return err
 		}
 		// A completed run leaves a warm prefix that dies with the provider's
@@ -1091,12 +1137,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// The keepalive must see the endpoint the run actually used, not
 			// the static template: runtime flags like AnthropicNative decide
 			// which TTL the entry was written with.
-			warmCfg := r.cfg.Model
-			if r.cfg.ResolveModel != nil {
-				if resolved, resolveErr := r.cfg.ResolveModel(ctx); resolveErr == nil {
-					warmCfg = resolved
-				}
-			}
+			warmCfg := r.resolvedCacheModel()
 			r.armCacheWarm(sess, warmCfg, pricingMetadata, warmTokens)
 		}
 		if runErr != nil && r.cb.OnError != nil {
@@ -1121,6 +1162,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		if r.cb.OnRunFinished != nil {
 			r.cb.OnRunFinished(runID, status)
 		}
+		r.stepModel = nil
 		return runErr
 	}
 
@@ -1242,6 +1284,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			modelConfig = resolved
 		}
+		// One resolution per step: request assembly reads stepModel
+		// for the media check and cache key instead of resolving
+		// again through the credential store.
+		stepResolved := modelConfig
+		r.stepModel = &stepResolved
 		// Applied after resolution, because the provider config is rebuilt per run
 		// and a hook set on the caller's copy would not survive that.
 		if r.cb.OnRetry != nil {
@@ -1297,7 +1344,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// Kept per request rather than only summed into the run total. The sum
 		// sizes the problem; the list says which request created it, which is what
 		// makes an opportunity actionable instead of merely large.
-		historyHash, prefixHash := promptFingerprints(toolDefs, requestMessages, prevMessageCount)
+		if r.fingerprinter == nil {
+			r.fingerprinter = newPromptFingerprinter()
+		}
+		historyHash, prefixHash := r.fingerprinter.fingerprints(toolDefs, requestMessages, prevMessageCount)
 		prevMessageCount = len(requestMessages)
 		runRequests = append(runRequests, llm.RequestTokenBreakdown{Step: step, Breakdown: breakdown, PrefixHash: prefixHash, HistoryHash: historyHash, MessageCount: len(requestMessages)})
 		var content strings.Builder
@@ -1809,10 +1859,23 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					r.notifyToolDone(sess, result)
 				case <-ctx.Done():
 					r.opMgr.CancelAll()
+					var unknownIDs []string
 					for id := range pending {
 						results[id] = "Error: operation canceled before a durable result was recorded"
-						if err := r.persistUnknown(sess, runID, id, ctx.Err()); err != nil {
+						marked, err := r.markUnknown(sess, id, ctx.Err())
+						if err != nil {
 							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+						}
+						if marked {
+							unknownIDs = append(unknownIDs, id)
+						}
+					}
+					if len(unknownIDs) > 0 {
+						if err := r.store.Save(sess); err != nil {
+							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+						}
+						for _, id := range unknownIDs {
+							r.reportUnknown(sess, runID, id, ctx.Err())
 						}
 					}
 					r.aggregateBatches(sess, prepared, results)
@@ -1828,10 +1891,23 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					// whether to retry or move on. Ending the run here used to
 					// drop the conversation mid-task instead of notifying it.
 					r.opMgr.CancelAll()
+					var unknownIDs []string
 					for id := range pending {
 						results[id] = "Error: operation outcome is unknown after timeout"
-						if err := r.persistUnknown(sess, runID, id, fmt.Errorf("operation timeout")); err != nil {
+						marked, err := r.markUnknown(sess, id, fmt.Errorf("operation timeout"))
+						if err != nil {
 							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+						}
+						if marked {
+							unknownIDs = append(unknownIDs, id)
+						}
+					}
+					if len(unknownIDs) > 0 {
+						if err := r.store.Save(sess); err != nil {
+							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+						}
+						for _, id := range unknownIDs {
+							r.reportUnknown(sess, runID, id, fmt.Errorf("operation timeout"))
 						}
 					}
 					break waitResults
@@ -1878,6 +1954,26 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) (i
 	if r.cfg.Inbox == nil {
 		return 0, nil
 	}
+	// A burst drains into one save: task reports and steers append
+	// their messages first, the session persists once, and the
+	// callbacks fire after the save in arrival order, so a callback
+	// never announces a message a crash would lose.
+	var callbacks []func()
+	dirty := false
+	flush := func() error {
+		if !dirty {
+			return nil
+		}
+		dirty = false
+		if err := r.store.Save(sess); err != nil {
+			return err
+		}
+		for _, cb := range callbacks {
+			cb()
+		}
+		callbacks = nil
+		return nil
+	}
 	for {
 		select {
 		case sub, ok := <-r.cfg.Inbox.Output():
@@ -1885,6 +1981,9 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) (i
 				// out is closed (the inbox context is done): nothing more
 				// will ever arrive, and a one-value receive here would spin
 				// on zero submissions forever.
+				if err := flush(); err != nil {
+					return reports, err
+				}
 				return reports, nil
 			}
 			if sub.Kind == inbox.KindTaskResult {
@@ -1899,12 +1998,11 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) (i
 				// user-message handling must not pin it as instructions.
 				note := fmt.Sprintf("[system note] Background task %s (%s) %s:\n<task_result>%s\n</task_result>", payload.TaskID, payload.Kind, payload.State, report)
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
-				if err := r.store.Save(sess); err != nil {
-					return reports, err
-				}
+				dirty = true
 				reports++
 				if r.cb.OnTaskResult != nil {
-					r.cb.OnTaskResult(payload.TaskID, payload.Kind, payload.State)
+					taskID, kind, state := payload.TaskID, payload.Kind, payload.State
+					callbacks = append(callbacks, func() { r.cb.OnTaskResult(taskID, kind, state) })
 				}
 				continue
 			}
@@ -1918,18 +2016,22 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) (i
 					continue
 				}
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: text})
-				if err := r.store.Save(sess); err != nil {
-					return reports, err
-				}
+				dirty = true
 				if r.cb.OnSteerPrompt != nil {
-					r.cb.OnSteerPrompt(text)
+					callbacks = append(callbacks, func() { r.cb.OnSteerPrompt(text) })
 				}
 				continue
 			}
 			if err := handleInboxEvent(sub, nil, nil, &r.cfg, r.cb); err != nil {
+				if flushErr := flush(); flushErr != nil {
+					return reports, flushErr
+				}
 				return reports, err
 			}
 		default:
+			if err := flush(); err != nil {
+				return reports, err
+			}
 			return reports, nil
 		}
 	}
@@ -1946,11 +2048,16 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 	if r.reg == nil {
 		return nil
 	}
-	declarations := currentToolDeclarations(r.reg, r.cfg.ToolSummaries)
+	// Frozen window first: building the live catalogue (registry sort,
+	// fresh schema maps, a deep copy per schema) only to discard it for
+	// the frozen snapshot was per-step work with no reader.
+	var declarations []sessionstore.ToolDeclaration
 	if sess != nil && sess.ToolWindow != nil && sess.ToolWindow.Epoch == sess.PrefixRewrites &&
 		sess.ToolWindow.Generation == r.cfg.ToolWindowGeneration {
 		declarations = sess.ToolWindow.Declarations
 		healSummaryAliasDeclarations(declarations)
+	} else {
+		declarations = currentToolDeclarations(r.reg, r.cfg.ToolSummaries)
 	}
 	definitions := make([]llm.ToolDef, 0, len(declarations)+1)
 	for _, d := range declarations {
@@ -2514,8 +2621,18 @@ func sameDeclaration(a, b sessionstore.ToolDeclaration) bool {
 }
 
 func (r *Runner) uniqueToolCallIDs(calls []llm.StreamedToolCall, sess *sessionstore.Session) []llm.StreamedToolCall {
-	used := make(map[string]struct{})
-	for _, message := range sess.Messages {
+	// Running set: ids from messages already scanned stay known, and
+	// only appended messages are folded in. A fold (PrefixRewrites
+	// moves), a different session, or a transcript that shrank
+	// rebuilds from scratch.
+	if r.usedCallIDs == nil || r.usedCallSess != sess.ID || r.usedCallEpoch != sess.PrefixRewrites || r.usedCallCount > len(sess.Messages) {
+		r.usedCallIDs = make(map[string]struct{})
+		r.usedCallCount = 0
+		r.usedCallEpoch = sess.PrefixRewrites
+		r.usedCallSess = sess.ID
+	}
+	used := r.usedCallIDs
+	for _, message := range sess.Messages[r.usedCallCount:] {
 		for _, call := range message.AllToolCalls() {
 			used[call.ID] = struct{}{}
 		}
@@ -2523,6 +2640,7 @@ func (r *Runner) uniqueToolCallIDs(calls []llm.StreamedToolCall, sess *sessionst
 			used[message.ToolCallID] = struct{}{}
 		}
 	}
+	r.usedCallCount = len(sess.Messages)
 	for i := range calls {
 		base := calls[i].ID
 		if base == "" {
@@ -2965,26 +3083,180 @@ func (r *Runner) systemCacheSeam(sess *sessionstore.Session) int {
 // historyHash with a preserved prefix means the change came after the prefix
 // (an appended turn); a changed prefixHash means the prefix itself was
 // rewritten (a fold or a re-render).
+//
+// The hash is a chain: the catalogue hash seeds it and each message
+// folds in over the previous link, so the prefix hash is simply an
+// earlier link. promptFingerprinter keeps the chain across steps and
+// rehashes only from the first changed message, instead of
+// marshalling tools plus the whole history twice per step for an
+// 8-byte diagnostic. Hash values changed with the chain scheme; they
+// are only ever compared within a run, against the previous request.
 func promptFingerprints(tools []llm.ToolDef, messages []llm.Item, prevCount int) (historyHash, prefixHash string) {
-	fingerprint := func(msgs []llm.Item) string {
-		b, err := json.Marshal(struct {
-			Tools    []llm.ToolDef `json:"tools"`
-			Messages []llm.Item    `json:"messages"`
-		}{tools, msgs})
-		if err != nil {
-			return ""
+	return newPromptFingerprinter().fingerprints(tools, messages, prevCount)
+}
+
+type promptFingerprinter struct {
+	toolsHash  [32]byte
+	toolHashes map[toolHashKey][32]byte
+	items      []llm.Item
+	chain      [][32]byte
+}
+
+type toolHashKey struct {
+	name   string
+	desc   string
+	params uintptr
+}
+
+func newPromptFingerprinter() *promptFingerprinter {
+	return &promptFingerprinter{toolHashes: map[toolHashKey][32]byte{}}
+}
+
+func (f *promptFingerprinter) fingerprints(tools []llm.ToolDef, messages []llm.Item, prevCount int) (historyHash, prefixHash string) {
+	toolsHash := f.hashTools(tools)
+	diff := 0
+	if toolsHash == f.toolsHash {
+		diff = len(messages)
+		if len(f.items) < diff {
+			diff = len(f.items)
 		}
-		sum := sha256.Sum256(b)
-		return hex.EncodeToString(sum[:8])
+		for i := 0; i < diff; i++ {
+			if !promptItemEqual(&f.items[i], &messages[i]) {
+				diff = i
+				break
+			}
+		}
 	}
-	historyHash = fingerprint(messages)
+	f.toolsHash = toolsHash
+	f.chain = f.chain[:diff]
+	prev := toolsHash
+	if diff > 0 {
+		prev = f.chain[diff-1]
+	}
+	for i := diff; i < len(messages); i++ {
+		prev = hashPromptItem(prev, &messages[i])
+		f.chain = append(f.chain, prev)
+	}
+	f.items = append(f.items[:0], messages...)
+	if len(messages) == 0 {
+		historyHash = hex.EncodeToString(toolsHash[:8])
+	} else {
+		historyHash = hex.EncodeToString(f.chain[len(messages)-1][:8])
+	}
 	if prevCount <= 0 {
 		return historyHash, ""
 	}
 	if prevCount > len(messages) {
 		prevCount = len(messages)
 	}
-	return historyHash, fingerprint(messages[:prevCount])
+	if prevCount == 0 {
+		return historyHash, hex.EncodeToString(toolsHash[:8])
+	}
+	return historyHash, hex.EncodeToString(f.chain[prevCount-1][:8])
+}
+
+// hashTools chains the catalogue. A tool's schema map identity keys
+// its cached hash: frozen-window declarations hand the same map to
+// every step, so the schema is marshalled once per window instead of
+// once per step. A rebuilt catalogue carries fresh maps and rehashes.
+func (f *promptFingerprinter) hashTools(tools []llm.ToolDef) [32]byte {
+	if f.toolHashes == nil {
+		f.toolHashes = map[toolHashKey][32]byte{}
+	}
+	h := sha256.New()
+	for _, tool := range tools {
+		key := toolHashKey{name: tool.Name, desc: tool.Description}
+		if tool.Parameters != nil {
+			key.params = reflect.ValueOf(tool.Parameters).Pointer()
+		}
+		sum, ok := f.toolHashes[key]
+		if !ok {
+			th := sha256.New()
+			writeHashField(th, tool.Name)
+			writeHashField(th, tool.Description)
+			if raw, err := json.Marshal(tool.Parameters); err == nil {
+				writeHashBytes(th, raw)
+			}
+			copy(sum[:], th.Sum(nil))
+			if len(f.toolHashes) > 256 {
+				f.toolHashes = map[toolHashKey][32]byte{}
+			}
+			f.toolHashes[key] = sum
+		}
+		h.Write(sum[:])
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+func hashPromptItem(prev [32]byte, item *llm.Item) [32]byte {
+	h := sha256.New()
+	h.Write(prev[:])
+	writeHashField(h, item.Kind)
+	writeHashField(h, string(item.Role))
+	writeHashField(h, item.Text)
+	writeHashField(h, item.CallID)
+	writeHashField(h, item.Name)
+	writeHashField(h, item.Args)
+	writeHashField(h, item.ThoughtSignature)
+	for _, image := range item.Images {
+		writeHashField(h, image)
+	}
+	writeHashField(h, item.Output)
+	writeHashField(h, item.Reason)
+	writeHashBytes(h, item.ReasoningDetails)
+	for _, call := range item.ToolCalls {
+		writeHashField(h, call.ID)
+		writeHashField(h, call.Name)
+		writeHashField(h, call.Args)
+		writeHashField(h, call.ThoughtSignature)
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// writeHashField length-prefixes a field so field boundaries can
+// never be smuggled across: "ab"+"c" and "a"+"bc" hash differently.
+func writeHashField(h interface{ Write([]byte) (int, error) }, value string) {
+	var lenBuf [8]byte
+	n := len(value)
+	for i := 7; i >= 0; i-- {
+		lenBuf[i] = byte(n)
+		n >>= 8
+	}
+	h.Write(lenBuf[:])
+	h.Write([]byte(value))
+}
+
+func writeHashBytes(h interface{ Write([]byte) (int, error) }, value []byte) {
+	var lenBuf [8]byte
+	n := len(value)
+	for i := 7; i >= 0; i-- {
+		lenBuf[i] = byte(n)
+		n >>= 8
+	}
+	h.Write(lenBuf[:])
+	h.Write(value)
+}
+
+func promptItemEqual(a, b *llm.Item) bool {
+	if a.Kind != b.Kind || a.Role != b.Role || a.Text != b.Text ||
+		a.CallID != b.CallID || a.Name != b.Name || a.Args != b.Args ||
+		a.ThoughtSignature != b.ThoughtSignature || a.Output != b.Output ||
+		a.Reason != b.Reason || string(a.ReasoningDetails) != string(b.ReasoningDetails) {
+		return false
+	}
+	if !slices.Equal(a.Images, b.Images) || len(a.ToolCalls) != len(b.ToolCalls) {
+		return false
+	}
+	for i := range a.ToolCalls {
+		if a.ToolCalls[i] != b.ToolCalls[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // resolvedCacheModel is the provider config the request path keys on: the
@@ -2997,6 +3269,9 @@ func promptFingerprints(tools []llm.ToolDef, messages []llm.Item, prevCount int)
 // a key built from the static config puts the side channel's request in a
 // different provider-side bucket, and it re-reads the whole prefix.
 func (r *Runner) resolvedCacheModel() llm.ProviderConfig {
+	if r.stepModel != nil {
+		return *r.stepModel
+	}
 	if r.cfg.ResolveModel != nil {
 		if resolved, err := r.cfg.ResolveModel(context.Background()); err == nil {
 			return resolved
@@ -3039,8 +3314,18 @@ func (r *Runner) resolveModelIdentity() string {
 	provider := r.cfg.Model.BaseURL
 	codex := r.cfg.Model.CodexNative
 	// Resolved once: ResolveModel can read the credential store, so calling it
-	// twice per run does real work twice.
-	if r.cfg.ResolveModel != nil {
+	// twice per run does real work twice. The step's own resolution is
+	// reused when identity is first rendered inside a step.
+	if r.stepModel != nil {
+		resolved := *r.stepModel
+		if strings.TrimSpace(resolved.Model) != "" {
+			model = resolved.Model
+		}
+		if strings.TrimSpace(resolved.BaseURL) != "" {
+			provider = resolved.BaseURL
+		}
+		codex = resolved.CodexNative
+	} else if r.cfg.ResolveModel != nil {
 		if resolved, err := r.cfg.ResolveModel(context.Background()); err == nil {
 			if strings.TrimSpace(resolved.Model) != "" {
 				model = resolved.Model
@@ -3972,16 +4257,9 @@ func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []prepare
 			aggregate = strings.Join(parts, "\n\n")
 		}
 		results[parent] = aggregate
-		for i := range sess.Operations {
-			if sess.Operations[i].ID != parent {
-				continue
-			}
-			if !sess.Operations[i].TransitionTo(sessionstore.StatusCompleted) {
-				break
-			}
+		if i := sess.OperationIndex(parent); i >= 0 && sess.Operations[i].TransitionTo(sessionstore.StatusCompleted) {
 			sess.Operations[i].Output = aggregate
 			sess.Operations[i].ResultPresent = true
-			break
 		}
 		r.notifyToolDone(sess, operation.ResultEvent{OpID: parent, Status: operation.StatusCompleted, Output: aggregate})
 		delete(r.batchScripts, parent)
@@ -4086,19 +4364,31 @@ func (r *Runner) prepareDeferredBatches(ctx context.Context, sess *sessionstore.
 // batchSubResult returns a sub-call's recorded output once it is terminal.
 func batchSubResult(sess *sessionstore.Session, parent string, index int) (string, bool) {
 	id := fmt.Sprintf("%s#%d", parent, index)
-	for _, op := range sess.Operations {
-		if op.ID != id {
-			continue
-		}
-		if op.Status.IsTerminal() {
-			return op.Output, true
+	if i := sess.OperationIndex(id); i >= 0 {
+		if sess.Operations[i].Status.IsTerminal() {
+			return sess.Operations[i].Output, true
 		}
 		return "", false
 	}
 	return "", false
 }
 
+// prepareTools batches session saves across the batch: declined
+// calls mark the session pending instead of each persisting it, and
+// the wrapper flushes whatever is still pending on the way out,
+// including error paths. Durability points inside (before the
+// authorization wait, before dispatch) flush explicitly.
 func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, bool, error) {
+	r.saveBatch++
+	prepared, results, corrective, err := r.prepareToolsInner(ctx, sess, runID, calls)
+	r.saveBatch--
+	if flushErr := r.flushBatchedSave(sess); err == nil {
+		err = flushErr
+	}
+	return prepared, results, corrective, err
+}
+
+func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, bool, error) {
 	prepared := make([]preparedTool, 0, len(calls))
 	results := make(map[string]string, len(calls))
 	corrective := false
@@ -4237,8 +4527,11 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			}
 			continue
 		}
-		if r.cfg.ToolSummaries && tool.SummaryRequired(toolName) && !schemaDeclaresSummary(t.Schema()) {
-			if problem := toolSummaryProblem(toolName, t.Schema(), args); problem == "" {
+		// Schema() builds a fresh map per call for most tools; hoist it
+		// once per prepared call instead of once per check below.
+		schema := t.Schema()
+		if r.cfg.ToolSummaries && tool.SummaryRequired(toolName) && !schemaDeclaresSummary(schema) {
+			if problem := toolSummaryProblem(toolName, schema, args); problem == "" {
 				r.summaryRepairs = 0
 			} else if r.summaryRepairs < 5 {
 				r.summaryRepairs++
@@ -4251,19 +4544,19 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 				continue
 			}
 		}
-		summary := extractToolSummary(toolName, t.Schema(), args)
+		summary := extractToolSummary(toolName, schema, args)
 		if cleaned, err := json.Marshal(args); err == nil {
 			rawArgs = cleaned
 		}
 		// Coerced after the registry lookup because it needs the tool's schema,
 		// and before validation because coercion exists to prevent the failures
 		// validation reports. Aliases ran earlier: they need only the name.
-		if coerceToolArguments(t, args) {
+		if coerceToolArguments(schema, args) {
 			logger.Debug("coerced tool argument types for " + toolName)
 		}
-		if err := tool.ValidateArguments(t.Schema(), args); err != nil {
+		if err := tool.ValidateArguments(schema, args); err != nil {
 			corrective = true
-			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; retry the same call once with corrected arguments only, shape " + toolCatalogArguments(t.Schema()) + ". Do not narrate the error or the goal status."
+			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; retry the same call once with corrected arguments only, shape " + toolCatalogArguments(schema) + ". Do not narrate the error or the goal status."
 			if toolName == "goal" && strings.Contains(err.Error(), ".todos") && strings.Contains(err.Error(), ".status") {
 				message += " (to pause or block a goal, pass only status and reason without todos)"
 			}
@@ -4276,7 +4569,7 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		spec, err := t.Translate(args)
 		if err != nil {
 			corrective = true
-			message := "Error: " + err.Error() + "; use arguments " + toolCatalogArguments(t.Schema())
+			message := "Error: " + err.Error() + "; use arguments " + toolCatalogArguments(schema)
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, err.Error()); err != nil {
 				return nil, nil, false, err
@@ -4322,14 +4615,11 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		if r.cfg.AdjustSpec != nil {
 			r.cfg.AdjustSpec(&spec)
 		}
-		for i := range sess.Operations {
-			if sess.Operations[i].ID == call.ID {
-				sess.Operations[i].Tool = toolName
-				sess.Operations[i].Args = tool.RedactPersistedArgs(toolName, args)
-				sess.Operations[i].SpecType = spec.Type
-				sess.Operations[i].SpecArgs = spec.Args
-				break
-			}
+		if i := sess.OperationIndex(call.ID); i >= 0 {
+			sess.Operations[i].Tool = toolName
+			sess.Operations[i].Args = tool.RedactPersistedArgs(toolName, args)
+			sess.Operations[i].SpecType = spec.Type
+			sess.Operations[i].SpecArgs = spec.Args
 		}
 		item := preparedTool{call: call, spec: spec, tool: t, args: args, rawArgs: string(rawArgs), summary: summary}
 		if pos, ok := batchPositions[call.ID]; ok {
@@ -4337,23 +4627,18 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 		}
 		prepared = append(prepared, item)
 	}
-	if err := r.store.Save(sess); err != nil {
+	// Prepared operations and any declined calls land before the
+	// authorization wait, so a human deciding slowly is deciding
+	// over a record that already shows the pending work.
+	r.savePending = true
+	if err := r.flushBatchedSave(sess); err != nil {
 		return nil, nil, false, err
 	}
 
 	dispatched := make([]preparedTool, 0, len(prepared))
-	start := func(item preparedTool) error {
+	start := func(item preparedTool) {
 		if r.cb.OnToolStart != nil {
 			r.cb.OnToolStart(item.call.ID, item.tool.Name(), map[string]any{"tool": item.tool.Name(), "args": item.rawArgs}, item.summary)
-		}
-		for i := range sess.Operations {
-			if sess.Operations[i].ID == item.call.ID {
-				sess.Operations[i].TransitionTo(sessionstore.StatusRunning)
-				break
-			}
-		}
-		if err := r.store.Save(sess); err != nil {
-			return err
 		}
 		op := operation.Operation{ID: item.call.ID, Spec: item.spec, Status: operation.StatusRunning, StateKey: sess.ID, Scope: r.resolveScope(sess)}
 		if sequential, ok := item.tool.(tool.SequentialTool); ok && sequential.Sequential() {
@@ -4362,7 +4647,6 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 			r.opMgr.Add(op)
 		}
 		dispatched = append(dispatched, item)
-		return nil
 	}
 	type authDecision struct {
 		allow bool
@@ -4447,10 +4731,23 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 	//
 	// Order within a lane is still arrival order, which is what keeps a browser
 	// pipeline intact: the calls that must be sequential go to the same lane.
+	// Every authorized call transitions to running and lands in one
+	// save before any of them is dispatched: a crash after dispatch
+	// must find the running record, and a batch no longer pays a
+	// whole-session save per tool start.
 	for _, item := range authorized {
-		if err := start(item); err != nil {
+		if i := sess.OperationIndex(item.call.ID); i >= 0 {
+			sess.Operations[i].TransitionTo(sessionstore.StatusRunning)
+		}
+	}
+	if len(authorized) > 0 {
+		r.savePending = true
+		if err := r.flushBatchedSave(sess); err != nil {
 			return nil, nil, false, err
 		}
+	}
+	for _, item := range authorized {
+		start(item)
 	}
 	return dispatched, results, corrective, nil
 }
@@ -4559,11 +4856,8 @@ func (r *Runner) notifyToolDone(sess *sessionstore.Session, result operation.Res
 		return
 	}
 	name := ""
-	for _, op := range sess.Operations {
-		if op.ID == result.OpID {
-			name = op.Tool
-			break
-		}
+	if i := sess.OperationIndex(result.OpID); i >= 0 {
+		name = sess.Operations[i].Tool
 	}
 	r.cb.OnToolDone(result.OpID, name, result)
 }
@@ -4599,33 +4893,52 @@ func (r *Runner) auditTool(sess *sessionstore.Session, runID string, op sessions
 	auditlog.RecordBestEffort(ev)
 }
 
-func (r *Runner) persistPreparedFailure(sess *sessionstore.Session, runID, id, output, errorText string) error {
-	for i := range sess.Operations {
-		if sess.Operations[i].ID == id {
-			if !sess.Operations[i].TransitionTo(sessionstore.StatusFailed) {
-				return nil
-			}
-			recordToolCall(sess.Operations[i].Tool)
-			recordToolError(sess.Operations[i].Tool, errorText)
-			sess.Operations[i].Output = output
-			sess.Operations[i].Error = errorText
-			sess.Operations[i].ResultPresent = true
-			if err := r.store.Save(sess); err != nil {
-				return err
-			}
-			r.auditTool(sess, runID, sess.Operations[i], "failed", 0, output, errorText)
-			r.notifyToolDone(sess, operation.ResultEvent{OpID: id, Status: operation.StatusFailed, Output: output, Error: errorText})
-			return nil
-		}
+// saveBatched persists the session, or defers to the next flush
+// point inside a save batch. Batches cover prepareTools, where every
+// declined call used to persist the whole session before the batch's
+// own save landed the same state.
+func (r *Runner) saveBatched(sess *sessionstore.Session) error {
+	if r.saveBatch > 0 {
+		r.savePending = true
+		return nil
 	}
-	return fmt.Errorf("operation %s not found", id)
+	return r.store.Save(sess)
+}
+
+// flushBatchedSave lands a deferred save. Explicit flush points sit
+// where durability or visibility matters: before authorization waits
+// on a human, and before any tool is dispatched.
+func (r *Runner) flushBatchedSave(sess *sessionstore.Session) error {
+	if !r.savePending {
+		return nil
+	}
+	r.savePending = false
+	return r.store.Save(sess)
+}
+
+func (r *Runner) persistPreparedFailure(sess *sessionstore.Session, runID, id, output, errorText string) error {
+	i := sess.OperationIndex(id)
+	if i < 0 {
+		return fmt.Errorf("operation %s not found", id)
+	}
+	if !sess.Operations[i].TransitionTo(sessionstore.StatusFailed) {
+		return nil
+	}
+	recordToolCall(sess.Operations[i].Tool)
+	recordToolError(sess.Operations[i].Tool, errorText)
+	sess.Operations[i].Output = output
+	sess.Operations[i].Error = errorText
+	sess.Operations[i].ResultPresent = true
+	if err := r.saveBatched(sess); err != nil {
+		return err
+	}
+	r.auditTool(sess, runID, sess.Operations[i], "failed", 0, output, errorText)
+	r.notifyToolDone(sess, operation.ResultEvent{OpID: id, Status: operation.StatusFailed, Output: output, Error: errorText})
+	return nil
 }
 
 func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result operation.ResultEvent, output string) error {
-	for i := range sess.Operations {
-		if sess.Operations[i].ID != result.OpID {
-			continue
-		}
+	if i := sess.OperationIndex(result.OpID); i >= 0 {
 		outcome := "failed"
 		next := sessionstore.StatusFailed
 		switch result.Status {
@@ -4657,28 +4970,46 @@ func (r *Runner) persistResult(sess *sessionstore.Session, runID string, result 
 }
 
 func (r *Runner) persistUnknown(sess *sessionstore.Session, runID, id string, cause error) error {
-	for i := range sess.Operations {
-		if sess.Operations[i].ID != id {
-			continue
-		}
-		if !sess.Operations[i].TransitionTo(sessionstore.StatusUnknown) {
-			return nil
-		}
-		sess.Operations[i].Error = cause.Error()
-		sess.Operations[i].Output = "Error: operation outcome is unknown after interruption"
-		sess.Operations[i].ResultPresent = true
-		if err := r.store.Save(sess); err != nil {
-			return err
-		}
-		r.auditTool(sess, runID, sess.Operations[i], "unknown", 0, sess.Operations[i].Output, cause.Error())
-		status := operation.StatusFailed
-		if errors.Is(cause, context.Canceled) {
-			status = operation.StatusCanceled
-		}
-		r.notifyToolDone(sess, operation.ResultEvent{OpID: id, Status: status, Output: sess.Operations[i].Output, Error: cause.Error()})
-		return nil
+	marked, err := r.markUnknown(sess, id, cause)
+	if err != nil || !marked {
+		return err
 	}
-	return fmt.Errorf("operation %s not found", id)
+	if err := r.store.Save(sess); err != nil {
+		return err
+	}
+	r.reportUnknown(sess, runID, id, cause)
+	return nil
+}
+
+// markUnknown records the unknown outcome in memory only, so a loop
+// retiring several calls at once (cancel, timeout) persists them in
+// one save instead of one save per call. reportUnknown is the
+// audit and notify half, run after that save lands.
+func (r *Runner) markUnknown(sess *sessionstore.Session, id string, cause error) (bool, error) {
+	i := sess.OperationIndex(id)
+	if i < 0 {
+		return false, fmt.Errorf("operation %s not found", id)
+	}
+	if !sess.Operations[i].TransitionTo(sessionstore.StatusUnknown) {
+		return false, nil
+	}
+	sess.Operations[i].Error = cause.Error()
+	sess.Operations[i].Output = "Error: operation outcome is unknown after interruption"
+	sess.Operations[i].ResultPresent = true
+	return true, nil
+}
+
+func (r *Runner) reportUnknown(sess *sessionstore.Session, runID, id string, cause error) {
+	i := sess.OperationIndex(id)
+	if i < 0 {
+		return
+	}
+	r.auditTool(sess, runID, sess.Operations[i], "unknown", 0, sess.Operations[i].Output, cause.Error())
+	status := operation.StatusFailed
+	if errors.Is(cause, context.Canceled) {
+		status = operation.StatusCanceled
+	}
+	r.notifyToolDone(sess, operation.ResultEvent{OpID: id, Status: status, Output: sess.Operations[i].Output, Error: cause.Error()})
 }
 
 func (r *Runner) appendResults(sess *sessionstore.Session, calls []llm.StreamedToolCall, results map[string]string) {
@@ -4711,10 +5042,8 @@ func (r *Runner) appendResults(sess *sessionstore.Session, calls []llm.StreamedT
 // on a picture. Read alongside statusFor rather than threaded through the results
 // map, which carries text only.
 func (r *Runner) imagesFor(sess *sessionstore.Session, id string) []string {
-	for _, op := range sess.Operations {
-		if op.ID == id {
-			return op.Images
-		}
+	if i := sess.OperationIndex(id); i >= 0 {
+		return sess.Operations[i].Images
 	}
 	return nil
 }
@@ -4801,10 +5130,8 @@ func isFrozenMedia(path, mediaDir string) bool {
 }
 
 func (r *Runner) statusFor(sess *sessionstore.Session, id string) sessionstore.OperationStatus {
-	for _, op := range sess.Operations {
-		if op.ID == id {
-			return op.Status
-		}
+	if i := sess.OperationIndex(id); i >= 0 {
+		return sess.Operations[i].Status
 	}
 	return sessionstore.StatusUnknown
 }
@@ -5780,6 +6107,48 @@ func (r *Runner) setGoalTail(items ...llm.Item) {
 	r.goalTail = items
 }
 
+// openGoalStore returns the runner's goal store, opening it once per
+// GoalDir instead of paying goal.New and its MkdirAll per refresh.
+func (r *Runner) openGoalStore() (*goal.Store, error) {
+	if r.goalStore != nil && r.goalStoreDir == r.cfg.GoalDir {
+		return r.goalStore, nil
+	}
+	store, err := goal.New(r.cfg.GoalDir)
+	if err != nil {
+		return nil, err
+	}
+	r.goalStore = store
+	r.goalStoreDir = r.cfg.GoalDir
+	return store, nil
+}
+
+// renderGoalActive renders the active-goal block, cached by the
+// goal's version fields and the minute bucket its pacing phrases
+// round to. UpdatedAt moves on every goal Save; the objective and
+// plan ride in the key as well so a raw restore carrying old
+// timestamps cannot serve a stale render.
+func (r *Runner) renderGoalActive(current goal.Goal) string {
+	key := fmt.Sprintf("%d|%d|%s|%s|%s|%d|%d|%d|%d",
+		current.UpdatedAt.UnixNano(), current.CreatedAt.UnixNano(),
+		current.Objective, current.Plan, current.Status,
+		len(current.Todos), len(current.Invariants), len(current.Decisions),
+		time.Now().Unix()/60)
+	if current.Deadline != nil {
+		key += fmt.Sprintf("|d%d", current.Deadline.Unix())
+	}
+	if current.TargetEndAt != nil {
+		key += fmt.Sprintf("|t%d", current.TargetEndAt.Unix())
+	}
+	key += fmt.Sprintf("|b%d", int64(current.RunBudgetDuration))
+	if key == r.goalRenderKey && r.goalRender != "" {
+		return r.goalRender
+	}
+	rendered := goal.RenderActive(current)
+	r.goalRenderKey = key
+	r.goalRender = rendered
+	return rendered
+}
+
 // refreshGoalTail re-reads the owner's goal and, while one is active, rides
 // its per-turn block on every request. The pin lives in the folded memory
 // and changes only at folds; between folds a long run drifts off the facts
@@ -5792,7 +6161,7 @@ func (r *Runner) refreshGoalTail() {
 		r.setGoalTail()
 		return
 	}
-	store, err := goal.New(r.cfg.GoalDir)
+	store, err := r.openGoalStore()
 	if err != nil {
 		return
 	}
@@ -5801,7 +6170,7 @@ func (r *Runner) refreshGoalTail() {
 		r.setGoalTail()
 		return
 	}
-	rendered := goal.RenderActive(current)
+	rendered := r.renderGoalActive(current)
 	r.promptMu.Lock()
 	unchanged := rendered == r.goalTailSent
 	if unchanged {

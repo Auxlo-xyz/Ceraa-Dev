@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,7 +13,6 @@ import (
 
 	"ceraa/harness/redact"
 	"ceraa/harness/sessionstore"
-	"ceraa/internal/logger"
 	"ceraa/internal/sessiondb"
 	"ceraa/internal/sessiontombstone"
 )
@@ -84,8 +82,8 @@ type MemoryStats struct {
 }
 
 // UnmarshalJSON accepts the legacy "summary" key beside "memory": memories
-// stored before the rename (and any document the migration pass has not
-// reached yet) still read. Writes always carry the new key.
+// stored before the rename still read, with no rewrite pass converting
+// them. Writes always carry the new key.
 func (e *MemoryEntry) UnmarshalJSON(data []byte) error {
 	type plain MemoryEntry
 	var raw struct {
@@ -127,20 +125,14 @@ type MemoryFile struct {
 	Entries   []MemoryEntry `json:"entries"`
 }
 
-// Persisted names. The memory* ones are the store; the legacy* ones are read
-// during migration only and are never written by current code.
+// Persisted names. The memory* ones are the store; the legacy* ones are
+// read so a document still sitting in a pre-rename namespace stays
+// visible and converges on the next store. They are never written.
 const (
 	memoryDocNamespace         = "memory"
 	memoryIndexNamespace       = "memory-index"
 	legacyMemoryDocNamespace   = "archive"
 	legacyMemoryIndexNamespace = "memidx"
-	// The v2 marker re-runs the namespace pass once on stores the first
-	// pass already marked: a store that diverged after that pass (new
-	// folds landing in the legacy namespace while migrated entries sat
-	// in the new one) only heals when the pass runs again and merges.
-	memoryNamespaceMarker  = "memory-namespace-migrated-v2"
-	memoryKeysMarker       = "memory-keys-migrated"
-	legacyMemoryKeysMarker = "archive-migrated"
 )
 
 // memoryDocName is the faze document holding a session's memory.
@@ -814,203 +806,6 @@ func redactToolCallArgs(raw string) string {
 		return redact.SecretsInText(raw)
 	}
 	return string(out)
-}
-
-// MigrateMemoryNamespaces moves documents stored under the pre-rename
-// namespaces to their memory names. Each document is written under the new
-// name before the old one is removed, so an interrupted pass loses nothing and
-// a re-run converges. Returns how many documents it moved.
-//
-// When both namespaces hold a document for one session the store has
-// diverged: folds kept landing in the legacy namespace after an earlier
-// pass moved the old entries across. Overwriting either side would lose
-// half the history, so the pass merges the entries instead, and rebuilds
-// the session's index from the merged document, because the stored index
-// was written against whichever half the last fold could see.
-func MigrateMemoryNamespaces(memoryDir string) (int, error) {
-	if memoryDir == "" {
-		return 0, nil
-	}
-	moved := 0
-	pairs := [][2]string{
-		{legacyMemoryDocNamespace, memoryDocNamespace},
-		{legacyMemoryIndexNamespace, memoryIndexNamespace},
-	}
-	for _, pair := range pairs {
-		ids, err := sessiondb.DocList(pair[0], memoryDir)
-		if err != nil {
-			return moved, err
-		}
-		for _, id := range ids {
-			oldName := sessiondb.DocName(pair[0], memoryDir) + "/" + id
-			newName := sessiondb.DocName(pair[1], memoryDir) + "/" + id
-			raw, ok, gerr := sessiondb.DocGet(oldName)
-			if gerr != nil {
-				return moved, gerr
-			}
-			if !ok {
-				continue
-			}
-			out := raw
-			diverged := false
-			if existing, eok, eerr := sessiondb.DocGet(newName); eerr == nil && eok {
-				merged, merr := mergeNamespaceDoc(pair[1], id, existing, raw)
-				if merr == nil {
-					out = merged
-					diverged = true
-				}
-				// An unmergeable pair keeps the current document and
-				// leaves the legacy one in place: the merged read
-				// still answers from the readable half, and deleting
-				// the other half would make the loss permanent.
-				if merr != nil {
-					continue
-				}
-			}
-			if perr := sessiondb.DocPut(newName, out); perr != nil {
-				return moved, perr
-			}
-			if derr := sessiondb.DocDelete(oldName); derr != nil {
-				return moved, derr
-			}
-			moved++
-			if diverged && pair[1] == memoryDocNamespace {
-				if mf, derr := decodeMemoryDoc(out); derr == nil {
-					backfillMemoryIndex(memoryDir, id, mf, time.Now())
-				}
-			}
-		}
-	}
-	return moved, nil
-}
-
-// mergeNamespaceDoc unions the two halves of a diverged document, by the
-// shape its namespace carries.
-func mergeNamespaceDoc(namespace, sessionID string, docs ...[]byte) ([]byte, error) {
-	if namespace == memoryIndexNamespace {
-		merged := memoryIndexFile{SessionID: sessionID}
-		for _, raw := range docs {
-			var idx memoryIndexFile
-			if err := json.Unmarshal(raw, &idx); err != nil {
-				return nil, err
-			}
-			merged.Entries = append(merged.Entries, idx.Entries...)
-		}
-		merged.Entries = mergeMemoryIndexEntries(merged.Entries)
-		return json.Marshal(merged)
-	}
-	return mergeMemoryDocs(sessionID, docs...)
-}
-
-// MigrateMemoryKeys rewrites stored memory documents that still carry
-// the legacy "summary" JSON key, plus any sidecar files a store predating the
-// faze document home still keeps beside the sessions. Byte-exact rewrites, no
-// decode, so nothing a document carries can drop out of it. Best effort by
-// design, and doubly safe: the decode side (MemoryEntry.UnmarshalJSON)
-// accepts the old key forever, so a record this fails to rewrite loses
-// nothing. Returns how many records it rewrote.
-func MigrateMemoryKeys(memoryDir string) (int, error) {
-	if memoryDir == "" {
-		return 0, nil
-	}
-	n := 0
-	names, err := sessiondb.DocList(memoryDocNamespace, memoryDir)
-	if err == nil {
-		base := sessiondb.DocName(memoryDocNamespace, memoryDir)
-		for _, id := range names {
-			raw, ok, gerr := sessiondb.DocGet(base + "/" + id)
-			if gerr != nil || !ok {
-				continue
-			}
-			out, changed := sessionstore.RenameSummaryKey(raw)
-			if !changed {
-				continue
-			}
-			if perr := sessiondb.DocPut(base+"/"+id, out); perr != nil {
-				continue
-			}
-			n++
-		}
-	}
-	// Legacy sidecars beside the sessions, when the store still keeps them.
-	entries, rerr := os.ReadDir(memoryDir)
-	if rerr != nil {
-		return n, nil
-	}
-	for _, e := range entries {
-		if e.IsDir() || !(strings.HasSuffix(e.Name(), memorySuffix) || strings.HasSuffix(e.Name(), legacyMemorySuffix)) {
-			continue
-		}
-		path := filepath.Join(memoryDir, e.Name())
-		raw, rerr := os.ReadFile(path)
-		if rerr != nil {
-			continue
-		}
-		out, changed := sessionstore.RenameSummaryKey(raw)
-		if !changed {
-			continue
-		}
-		if werr := os.WriteFile(path, out, 0o600); werr != nil {
-			continue
-		}
-		n++
-	}
-	return n, nil
-}
-
-// MigrateMemoryKeysAtBoot runs the memory side of the key migration
-// where the boot path wires the memory directory, logging what it moved and
-// swallowing errors: the rewrite is best effort and the decode side accepts
-// the old key regardless, so it must never hold a boot hostage.
-//
-// The pass reads every stored memory document, which is the whole memory
-// on each boot, so once it completes it leaves a marker document and later
-// boots skip it. New documents are written under the new key by current
-// code; a downgraded binary that writes the old key again is covered by the
-// decode side, and `ceraa memigrate` re-runs the full pass on demand.
-func MigrateMemoryKeysAtBoot(memoryDir string) {
-	if memoryDir == "" {
-		return
-	}
-	migrateMemoryNamespacesAtBoot(memoryDir)
-	marker := sessiondb.DocName(memoryKeysMarker, memoryDir)
-	if _, ok, err := sessiondb.DocGet(marker); err == nil && ok {
-		return
-	}
-	n, err := MigrateMemoryKeys(memoryDir)
-	if err != nil {
-		logger.Get().Warn("memory: memory-key migration failed: " + err.Error())
-		return
-	}
-	if n > 0 {
-		logger.Get().Info(fmt.Sprintf("memory: migrated %d stored memory(s) from the summary key to memory", n))
-	}
-	if perr := sessiondb.DocPut(marker, []byte("1")); perr != nil {
-		logger.Get().Warn("memory: could not record the memory-key migration marker: " + perr.Error())
-	}
-}
-
-// migrateMemoryNamespacesAtBoot runs the namespace rename once. A marker
-// document keeps later boots from listing the legacy namespaces; the move is
-// idempotent, so an interrupted pass simply runs again. The legacy key-marker
-// is dropped so the key migration re-runs under its new name once.
-func migrateMemoryNamespacesAtBoot(memoryDir string) {
-	marker := sessiondb.DocName(memoryNamespaceMarker, memoryDir)
-	if _, ok, err := sessiondb.DocGet(marker); err == nil && ok {
-		return
-	}
-	moved, err := MigrateMemoryNamespaces(memoryDir)
-	if err != nil {
-		logger.Get().Warn("memory: namespace migration failed: " + err.Error())
-		return
-	}
-	if moved > 0 {
-		logger.Get().Info(fmt.Sprintf("memory: moved %d document(s) from the archive namespace", moved))
-	}
-	if perr := sessiondb.DocPut(marker, []byte("1")); perr != nil {
-		logger.Get().Warn("memory: could not record the namespace migration marker: " + perr.Error())
-	}
-	_ = sessiondb.DocDelete(sessiondb.DocName(legacyMemoryKeysMarker, memoryDir))
 }
 
 // DeleteMemory removes every compaction-derived record for one session:

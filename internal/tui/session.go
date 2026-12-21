@@ -173,7 +173,6 @@ func (s *Session) build() error {
 	compactor.MemoryDir = s.cfg.SessionFile
 	// Stored memories still using the old "summary" JSON key converge on
 	// "memory" here; best effort, and the decode side accepts the old key.
-	compaction.MigrateMemoryKeysAtBoot(s.cfg.SessionFile)
 	compactor.GoalDir = s.cfg.SessionFile
 	// Same scheduler store the daemon fires from, so a fold carries this
 	// session's set jobs across the checkpoint instead of dropping them.

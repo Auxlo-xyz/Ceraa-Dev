@@ -5,6 +5,7 @@
 package pathguard
 
 import (
+	"ceraa/internal/archivesafety"
 	"ceraa/internal/envs"
 	"fmt"
 	"os"
@@ -25,7 +26,7 @@ func AllowedRoots(workDir string) []string {
 			return
 		}
 		if abs, err := filepath.Abs(p); err == nil {
-			roots = append(roots, resolveExisting(abs))
+			roots = append(roots, archivesafety.ResolveExisting(abs))
 		}
 	}
 	add(workDir)
@@ -41,35 +42,10 @@ func AllowedRoots(workDir string) []string {
 	return roots
 }
 
-// resolveExisting evaluates symlinks on the deepest existing ancestor and
-// reattaches the remainder, so a symlink inside a root pointing out is
-// judged by where it lands, and a not-yet-created file under a symlinked
-// directory is judged the same way.
-func resolveExisting(abs string) string {
-	rest := ""
-	cur := abs
-	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(resolved, rest)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
-	}
-}
-
-func within(root, p string) bool {
-	rel, err := filepath.Rel(root, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
 // Sensitive reports whether a resolved absolute path is credential material
 // file tools must never read or write, root or not.
 func Sensitive(abs string) bool {
-	p := resolveExisting(filepath.Clean(abs))
+	p := archivesafety.ResolveExisting(filepath.Clean(abs))
 	home, _ := os.UserHomeDir()
 	denyDirs := []string{paths.DataDir(), paths.SessionDir(), "/proc"}
 	if home != "" {
@@ -78,7 +54,7 @@ func Sensitive(abs string) bool {
 		}
 	}
 	for _, d := range denyDirs {
-		if d != "" && within(resolveExisting(d), p) {
+		if d != "" && archivesafety.Within(archivesafety.ResolveExisting(d), p) {
 			return true
 		}
 	}
@@ -116,7 +92,7 @@ func Resolve(path, workDir string) (string, error) {
 		}
 		abs = filepath.Join(base, path)
 	}
-	abs = resolveExisting(filepath.Clean(abs))
+	abs = archivesafety.ResolveExisting(filepath.Clean(abs))
 	if Sensitive(abs) {
 		return "", fmt.Errorf("path %s is credential material and is not accessible to file tools", abs)
 	}
@@ -124,7 +100,7 @@ func Resolve(path, workDir string) (string, error) {
 		return abs, nil
 	}
 	for _, root := range AllowedRoots(workDir) {
-		if within(root, abs) {
+		if archivesafety.Within(root, abs) {
 			return abs, nil
 		}
 	}
@@ -140,7 +116,7 @@ func WithinRoots(dir, workDir string) bool {
 	if err != nil {
 		return false
 	}
-	abs = resolveExisting(abs)
+	abs = archivesafety.ResolveExisting(abs)
 	if Sensitive(abs) {
 		return false
 	}
@@ -148,7 +124,7 @@ func WithinRoots(dir, workDir string) bool {
 		return true
 	}
 	for _, root := range AllowedRoots(workDir) {
-		if within(root, abs) {
+		if archivesafety.Within(root, abs) {
 			return true
 		}
 	}

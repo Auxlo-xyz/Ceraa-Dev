@@ -50,8 +50,3 @@ func Toolset() ToolsetName {
 		return ToolsetFull
 	}
 }
-
-// ToolsetNames are the values the toolset accepts.
-func ToolsetNames() []string {
-	return []string{string(ToolsetCore), string(ToolsetFull)}
-}
