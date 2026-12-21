@@ -283,7 +283,7 @@ func authorizeToolFor(sessionID string, chatID int64, actor runActor, token stri
 			if token != "" && !permissionPromptSubscribed(sessionID) {
 				promptChatID, promptPrefix := promptDestination(chatID)
 				if promptChatID != 0 {
-					sendWithKeyboard(token, promptChatID,
+					sendWithMarkup(token, promptChatID,
 						permissionPromptText(promptPrefix, name, args, receiptID, requester),
 						permissionKeyboard(pendingCallback{SessionID: sessionID, RequestID: callID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Tool: permKey, Scope: scope, ReceiptID: receiptID}))
 				}

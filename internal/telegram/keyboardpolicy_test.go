@@ -130,19 +130,30 @@ func TestAMenuDoesNotSendAThrowawayKeyboardCarrier(t *testing.T) {
 	}
 }
 
-// The reply keyboard is retired: no chat gets one, and the one-time
-// migration marker claims exactly once.
-func TestKeyboardRemovalMigrationClaimsOnce(t *testing.T) {
-	state := &bridgeState{path: t.TempDir() + "/bridge-state.json"}
-	if !state.claimKeyboardRemoval() {
-		t.Fatal("first claim should send the removal")
+// The reply keyboard is retired: removal is owed per chat at the current
+// version, the spent v1 marker does not suppress it, and nothing is
+// claimed until delivery is marked, so a failed send retries.
+func TestKeyboardRemovalMigrationPerChatVersioned(t *testing.T) {
+	state := &bridgeState{path: t.TempDir() + "/bridge-state.json", KeyboardRemoved: true}
+	if !state.needsKeyboardRemoval(1) {
+		t.Fatal("v1 marker must not suppress the v2 removal")
 	}
-	if state.claimKeyboardRemoval() {
-		t.Fatal("second claim must not repeat the removal")
+	if !state.needsKeyboardRemoval(1) {
+		t.Fatal("checking must not claim the removal")
+	}
+	state.markKeyboardRemoval(1)
+	if state.needsKeyboardRemoval(1) {
+		t.Fatal("delivered removal must not repeat in the same chat")
+	}
+	if !state.needsKeyboardRemoval(2) {
+		t.Fatal("another chat still owes its own removal")
 	}
 	reloaded := loadBridgeStateFromFile(state.path)
-	if reloaded.claimKeyboardRemoval() {
-		t.Fatal("marker did not persist across reload")
+	if reloaded.needsKeyboardRemoval(1) {
+		t.Fatal("per-chat marker did not persist across reload")
+	}
+	if !reloaded.needsKeyboardRemoval(2) {
+		t.Fatal("reload claimed a chat that never received the removal")
 	}
 }
 
@@ -217,8 +228,9 @@ func TestNoUserFacingReplyCarriesTheKeyboard(t *testing.T) {
 	}
 }
 
-// /keyboard now only removes: a ReplyKeyboardRemove, its cleanup delete,
-// and a visible note. Nothing reinstates the keyboard.
+// /keyboard now only removes: one visible ReplyKeyboardRemove carrier
+// that stays in the transcript. Deleting it was the bug that let the
+// client restore the retired keyboard.
 func TestKeyboardCommandOnlyRemoves(t *testing.T) {
 	cap := beginCapture(t)
 	handleKeyboard("test-token", 1)
@@ -235,8 +247,11 @@ func TestKeyboardCommandOnlyRemoves(t *testing.T) {
 	if !sawRemoval {
 		t.Errorf("no ReplyKeyboardRemove was sent: %v", cap.methods())
 	}
-	if !calledMethod(cap.methods(), "deleteMessage") {
-		t.Errorf("the removal message was left in the transcript: %v", cap.methods())
+	if calledMethod(cap.methods(), "deleteMessage") {
+		t.Errorf("the removal carrier was deleted, so the keyboard can return: %v", cap.methods())
+	}
+	if len(cap.sends()) != 1 {
+		t.Errorf("expected exactly one removal message, got %d: %v", len(cap.sends()), cap.methods())
 	}
 }
 

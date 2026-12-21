@@ -611,12 +611,6 @@ func TestGroupPromptDestinationAndKeyboard(t *testing.T) {
 	if chatID, prefix := promptDestination(testOwnerID); chatID != testOwnerID || prefix != "" {
 		t.Fatalf("private prompt destination = %d %q", chatID, prefix)
 	}
-	if mainKeyboardFor(testGroupID) != nil {
-		t.Fatal("group chat carries the reply keyboard")
-	}
-	if mainKeyboardFor(testOwnerID) != nil {
-		t.Fatal("private chat still carries the retired reply keyboard")
-	}
 }
 
 func TestGroupSendCarriesThreadAndNoKeyboard(t *testing.T) {

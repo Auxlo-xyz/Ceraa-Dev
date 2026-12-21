@@ -11,12 +11,27 @@ import (
 	"ceraa/internal/telegram/menus"
 )
 
-func TestNoPersistentReplyKeyboard(t *testing.T) {
-	if mainKeyboardFor(1) != nil {
-		t.Fatal("private chat still carries the retired reply keyboard")
+// Force purge: every plain private send carries ReplyKeyboardRemove,
+// groups carry nothing, and inline markup is never displaced.
+func TestForcePurgeReplyKeyboard(t *testing.T) {
+	cap := beginCapture(t)
+	send("test-token", 1, "private reply")
+	send("test-token", -100, "group reply")
+	sendWithMarkup("test-token", 1, "menu", map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "x", "callback_data": "y"}}}})
+	sends := cap.sends()
+	if len(sends) != 3 {
+		t.Fatalf("expected 3 sends, got %d", len(sends))
 	}
-	if mainKeyboardFor(-100) != nil {
-		t.Fatal("group chat carries a reply keyboard")
+	markup, _ := sends[0].Body["reply_markup"].(map[string]any)
+	if markup["remove_keyboard"] != true {
+		t.Errorf("private send does not purge the keyboard: %#v", sends[0].Body["reply_markup"])
+	}
+	if _, ok := sends[1].Body["reply_markup"]; ok {
+		t.Errorf("group send carries markup: %#v", sends[1].Body["reply_markup"])
+	}
+	markup, _ = sends[2].Body["reply_markup"].(map[string]any)
+	if _, ok := markup["inline_keyboard"]; !ok {
+		t.Errorf("inline markup was displaced by the purge: %#v", sends[2].Body["reply_markup"])
 	}
 }
 
@@ -95,7 +110,7 @@ func TestSendWithKeyboardFallsBackAfterMarkdownRejection(t *testing.T) {
 	telegramAPIBase = server.URL + "/bot"
 	defer func() { telegramAPIBase = oldBase }()
 
-	if got := sendWithKeyboard("token", 42, "*broken*", nil); got != 9 {
+	if got := sendWithMarkup("token", 42, "*broken*", nil); got != 9 {
 		t.Fatalf("message ID = %d", got)
 	}
 	if len(modes) != 2 || modes[0] != "Markdown" || modes[1] != nil {

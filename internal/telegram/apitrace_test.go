@@ -80,7 +80,7 @@ func TestAcceptedCallsAreDistinguishableFromRejectedOnes(t *testing.T) {
 	}
 	// The trace must say the API accepted it, and must name the markup kind.
 	joined := strings.Join(cap.traceLines(), "\n")
-	if !strings.Contains(joined, "markup=none") {
+	if !strings.Contains(joined, "markup=remove_keyboard") {
 		t.Errorf("the trace did not report the markup kind: %s", joined)
 	}
 	if !strings.Contains(joined, "verdict=ok") {
