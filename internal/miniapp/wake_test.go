@@ -26,12 +26,21 @@ func setWakeEnv(t *testing.T, splash, relays, wake string) {
 	t.Setenv("CERAA_WAKE", wake)
 }
 
-func TestWakeRelayDisabledByDefault(t *testing.T) {
+func TestWakeRelayOnByDefault(t *testing.T) {
+	t.Setenv("CERAA_HOME", t.TempDir())
 	setWakeEnv(t, "", "", "")
-	if WakeRelayConfigured() {
-		t.Fatal("wake relay configured with no splash set")
+	if !WakeRelayConfigured() {
+		t.Fatal("wake relay not configured with no splash set: splash must show by default")
 	}
 	origin := "https://miniapp.abc123.opentunnel.xyz"
+	got := WakeMenuURL(origin)
+	if !strings.HasPrefix(got, defaultWakeSplash+"/?") {
+		t.Fatalf("WakeMenuURL default = %q, want hosted splash", got)
+	}
+	setWakeEnv(t, "", "", "off")
+	if WakeRelayConfigured() {
+		t.Fatal("CERAA_WAKE=off must hard-disable the default splash")
+	}
 	if got := WakeMenuURL(origin); got != origin {
 		t.Fatalf("WakeMenuURL disabled = %q, want origin unchanged", got)
 	}
