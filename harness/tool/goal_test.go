@@ -38,6 +38,47 @@ func TestGoalOneToolPlanStringLifecycle(t *testing.T) {
 		t.Fatalf("get %v %s", err, out)
 	}
 }
+func TestGoalTerminalStatusWinsOverObjectiveAndPlan(t *testing.T) {
+	dir := t.TempDir()
+	spec := func(args map[string]any) operation.Spec {
+		base := map[string]any{"goal_dir": dir, "session_id": "s"}
+		for k, v := range args {
+			base[k] = v
+		}
+		return operation.Spec{Type: "goal", Args: base}
+	}
+	if _, err := runGoal(spec(map[string]any{"objective": "ship it", "plan": "- build"})); err != nil {
+		t.Fatal(err)
+	}
+	// Exact regression: redeclaring objective and plan alongside
+	// status completed must close the goal, not reset it to active.
+	for _, status := range []string{"completed", "paused", "blocked"} {
+		out, err := runGoal(spec(map[string]any{
+			"objective": "ship it", "plan": "- build\n- test",
+			"status": status, "reason": "done waiting",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got goal.Goal
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			// Completion may wrap the goal with a fold note.
+			var wrapped struct {
+				Goal goal.Goal `json:"goal"`
+			}
+			if err := json.Unmarshal([]byte(out), &wrapped); err != nil {
+				t.Fatal(err)
+			}
+			got = wrapped.Goal
+		}
+		if string(got.Status) != status || got.Objective != "ship it" || got.Plan != "- build\n- test" || got.Reason != "done waiting" {
+			t.Fatalf("status %s got %+v", status, got)
+		}
+	}
+	if !strings.Contains((&GoalTool{}).Description(), "wins over objective/plan") {
+		t.Fatal("description must state status precedence")
+	}
+}
 func TestGoalSchemaHasNoStructuredPlan(t *testing.T) {
 	data, _ := json.Marshal((&GoalTool{}).Schema())
 	for _, banned := range []string{"todos", "invariants", "decisions"} {

@@ -18,7 +18,7 @@ type GoalTool struct{}
 
 func (t *GoalTool) Name() string { return "goal" }
 func (t *GoalTool) Description() string {
-	return "Persistent goal and plan. Set objective and brief plan, update plan when it changes, status completed/paused/blocked with reason. Empty call reads current goal."
+	return "Persistent goal and plan. Objective+plan set it; status completed/paused/blocked wins over objective/plan and closes/pauses/blocks it, reason why. Empty reads."
 }
 func (t *GoalTool) Schema() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{
@@ -79,7 +79,13 @@ func runGoal(spec operation.Spec) (string, error) {
 		return "", err
 	}
 	action := "get"
-	if obj, _ := spec.Args["objective"].(string); strings.TrimSpace(obj) != "" {
+	// A non-active status is the caller's intent for this call and wins over
+	// objective/plan fields carried along with it. Models commonly redeclare
+	// the goal while closing it; treating that as a fresh create flipped a
+	// completed goal straight back to active and the close never stuck.
+	if status, _ := spec.Args["status"].(string); status == string(goal.StatusCompleted) || status == string(goal.StatusPaused) || status == string(goal.StatusBlocked) {
+		action = "update"
+	} else if obj, _ := spec.Args["objective"].(string); strings.TrimSpace(obj) != "" {
 		action = "create"
 	} else if _, ok := spec.Args["status"]; ok {
 		action = "update"
@@ -182,7 +188,18 @@ func runGoal(spec operation.Spec) (string, error) {
 		return encodeGoal(current), nil
 	case "update":
 		if !exists {
-			return "", fmt.Errorf("no persistent goal exists")
+			// A terminal status carrying its objective can close a goal that
+			// was never separately created; without an objective there is
+			// nothing to update.
+			objective, _ := spec.Args["objective"].(string)
+			if strings.TrimSpace(objective) == "" {
+				return "", fmt.Errorf("no persistent goal exists")
+			}
+			current = goal.Goal{Objective: objective, Status: goal.StatusActive}
+			exists = true
+		}
+		if objective, _ := spec.Args["objective"].(string); strings.TrimSpace(objective) != "" {
+			current.Objective = objective
 		}
 		// A status change owns its reason: the call that moves the goal states
 		// why, and one that says nothing means there is no longer one. A
