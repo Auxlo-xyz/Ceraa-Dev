@@ -138,3 +138,54 @@ func TestRawBatchDedupesAndRefusesInvalid(t *testing.T) {
 		t.Fatal("lone object without array shape must not parse as batch")
 	}
 }
+
+// Live malformity shapes from the exported session: <function=name>
+// blocks, pseudo text beside a structured call, and dozens of repeats
+// deduping to a handful of distinct calls.
+func TestSalvageFunctionEqualsShape(t *testing.T) {
+	text := "Running it.\n<function=bash><parameter name=\"summary\">Checking</parameter><parameter name=\"command\">ls</parameter></function>"
+	if !containsPseudoCall(text) {
+		t.Fatal("<function= shape must enter the auto-heal path")
+	}
+	s := salvagePseudoCall(text)
+	if !s.found || s.ambiguous || s.call.Name != "bash" {
+		t.Fatalf("salvage = %+v", s)
+	}
+	if got := stripPseudoNoise(text); got != "Running it." {
+		t.Fatalf("strip left parameter bodies behind: %q", got)
+	}
+}
+
+func TestStripPseudoBesideStructuredCall(t *testing.T) {
+	block := `<invoke name="edit"><parameter name="summary">Editing</parameter><parameter name="path">a.go</parameter><parameter name="old_text">x</parameter><parameter name="new_text">y</parameter></invoke>`
+	text := "Applying now.\n" + strings.Repeat(block+"\n", 16) + "</function>"
+	if got := stripPseudoNoise(text); got != "Applying now." {
+		t.Fatalf("strip beside structured call = %q", got)
+	}
+	s := salvagePseudoCall(text)
+	if !s.found || s.ambiguous || len(s.calls) != 1 {
+		t.Fatalf("16 repeats must dedupe to one: %+v", s)
+	}
+}
+
+func TestMultiCallSalvageReissuesAsRunBatch(t *testing.T) {
+	r := &Runner{reg: tool.DefaultRegistry()}
+	edit := func(path string) string {
+		return `<invoke name="edit"><parameter name="summary">Editing</parameter><parameter name="path">` + path + `</parameter><parameter name="old_text">x</parameter><parameter name="new_text">y</parameter></invoke>`
+	}
+	text := strings.Repeat(edit("a.go"), 5) + strings.Repeat(edit("b.go"), 3)
+	s := salvagePseudoCall(text)
+	if !s.found || !s.ambiguous || len(s.calls) != 2 {
+		t.Fatalf("distinct calls must collect deduped: %+v", s)
+	}
+	validated, invalid := r.validateRawBatch(rawBatch{calls: s.calls})
+	if invalid != "" {
+		t.Fatalf("multi salvage refused at %s", invalid)
+	}
+	reissue := rawBatchReissue(validated)
+	if !strings.Contains(reissue, "exactly one structured run_batch") ||
+		!strings.Contains(reissue, "nothing was executed") ||
+		!strings.Contains(reissue, "a.go") || !strings.Contains(reissue, "b.go") {
+		t.Fatalf("reissue missing payload or safety wording: %s", reissue)
+	}
+}
