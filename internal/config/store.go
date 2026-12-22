@@ -124,6 +124,7 @@ func loadFileAt(cfg *Config, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			migrateContextLimits(cfg)
 			return nil
 		}
 		return fmt.Errorf("read %s: %w", path, err)
@@ -134,6 +135,7 @@ func loadFileAt(cfg *Config, path string) error {
 	if cfg.ProviderProfiles == nil {
 		cfg.ProviderProfiles = map[string]ProviderProfile{}
 	}
+	migrateContextLimits(cfg)
 	return nil
 }
 

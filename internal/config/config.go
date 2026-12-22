@@ -40,7 +40,11 @@ type Config struct {
 	// CompactAtPercent overrides when compaction starts, as a percentage of the
 	// model's window. Nil keeps the compiled default. Zero is not the same as nil:
 	// it is meaningless as a trigger and falls back to the default.
-	CompactAtPercent         *int           `json:"compact_at_percent,omitempty"`
+	CompactAtPercent *int `json:"compact_at_percent,omitempty"`
+	// Context350kMigrated records that the one-time upgrade migration of
+	// stored provider context limits to the 350k default has run, so a
+	// limit the user deliberately sets below 350k afterwards stays set.
+	Context350kMigrated      bool           `json:"context_350k_migrated,omitempty"`
 	Subscriptions            Subscriptions  `json:"subscriptions,omitempty"`
 	Telegram                 TelegramConfig `json:"telegram,omitempty"`
 	SessionFile              string         `json:"session_file,omitempty"`
@@ -686,6 +690,41 @@ func LoadSelection() (Selection, error) {
 	}, nil
 }
 
+// migratedContextLimit is the default context window stored provider
+// limits were migrated to on upgrade. It mirrors
+// llm.FallbackContextWindow; config cannot import llm without dragging
+// the provider stack into every config reader, so the number is stated
+// here and the two must move together.
+const migratedContextLimit = 350000
+
+// migrateContextLimits is the one-time upgrade migration of stored
+// provider context limits to the 350k default. Profiles saved under the
+// old defaults carry a stored limit (a Codex profile at 200k, say) that
+// would otherwise keep governing runs after the default moved, so the
+// install would never actually be on 350k. Every stored nonzero limit
+// below 350k, in the base llm block and in each named profile, is
+// raised to 350k exactly once: the marker is set in memory here and
+// persisted by the next save, and once it is on disk a limit the user
+// deliberately sets below 350k stays set. An unset limit stays unset
+// (the resolver already defaults it to 350k) and a limit above 350k is
+// a deliberate larger window, left alone. Running it again is a no-op,
+// including on a config that was migrated in memory but never saved.
+func migrateContextLimits(cfg *Config) {
+	if cfg.Context350kMigrated {
+		return
+	}
+	cfg.Context350kMigrated = true
+	if cfg.LLM.ContextLimit > 0 && cfg.LLM.ContextLimit < migratedContextLimit {
+		cfg.LLM.ContextLimit = migratedContextLimit
+	}
+	for id, profile := range cfg.ProviderProfiles {
+		if profile.ContextLimit > 0 && profile.ContextLimit < migratedContextLimit {
+			profile.ContextLimit = migratedContextLimit
+			cfg.ProviderProfiles[id] = profile
+		}
+	}
+}
+
 // loadFile reads the canonical config.json, the one location config is
 // read from and written to. The pre-consolidation fallback locations
 // (XDG, ./ceraa.json) are retired: an install still holding its config
@@ -696,6 +735,7 @@ func loadFile(cfg *Config) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			migrateContextLimits(cfg)
 			return nil
 		}
 		return err
@@ -706,6 +746,7 @@ func loadFile(cfg *Config) error {
 	if cfg.ProviderProfiles == nil {
 		cfg.ProviderProfiles = map[string]ProviderProfile{}
 	}
+	migrateContextLimits(cfg)
 	loadedFrom = path
 	return nil
 }

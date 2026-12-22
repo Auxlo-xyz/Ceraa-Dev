@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"ceraa/harness/llm"
 	"ceraa/harness/sessionstore"
@@ -469,6 +470,30 @@ func TestGrowthGateUsesProviderReports(t *testing.T) {
 	// No checkpoint: ungated, as before.
 	if growthSinceCheckpoint(&sessionstore.Session{Messages: sess.Messages[1:]}) <= MinFoldGrowthTokens {
 		t.Fatal("a session with no checkpoint stopped being ungated")
+	}
+}
+
+// Retained pre-fold messages sit after the checkpoint in message order and
+// keep their original usage. Their reports must not become the growth
+// baseline: a retained 220k report, a fold to about 156k, and growth back
+// to 219k would make the old first-after-checkpoint baseline delta
+// negative, so automatic compaction would stay shut past the trigger.
+func TestGrowthGateIgnoresRetainedPreFoldUsage(t *testing.T) {
+	foldedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	usage := func(n int) llm.UsageInfo { return llm.UsageInfo{InputTokens: n} }
+	timePtr := func(t time.Time) *time.Time { return &t }
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{At: &foldedAt, Compaction: &sessionstore.CompactionInfo{Memory: "earlier"}},
+		{At: &foldedAt, Role: llm.RoleAssistant, Usage: usage(220084)},
+		{At: timePtr(foldedAt.Add(time.Minute)), Role: llm.RoleAssistant, Usage: usage(155978)},
+		{At: timePtr(foldedAt.Add(12 * time.Minute)), Role: llm.RoleAssistant, Usage: usage(219802)},
+	}}
+	if got, want := growthSinceCheckpoint(sess), 219802-155978; got != want {
+		t.Fatalf("growth = %d, want %d from post-fold reports only", got, want)
+	}
+	c := &Compactor{Settings: DefaultSettings(), ContextLimit: 256000, MaxOutputTokens: 8192}
+	if !c.NeedsCompaction(sess) {
+		t.Fatal("session past the trigger with real post-fold growth did not compact")
 	}
 }
 

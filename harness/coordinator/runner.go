@@ -2388,6 +2388,38 @@ func normalizeToolSummary(raw any) string {
 	return strings.Trim(text, "\"'")
 }
 
+// naturalSlashToken reports whether a slash joins words in ordinary
+// prose rather than naming a path: I/O, input/output, read/write,
+// TCP/IP. A path has more structure than one slash between plain
+// words or short acronyms, and the filename check below still
+// catches the runner.go tail of a path-shaped summary.
+func naturalSlashToken(tok string) bool {
+	parts := strings.Split(tok, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	switch strings.ToLower(tok) {
+	case "i/o", "input/output", "read/write", "load/store",
+		"client/server", "request/response", "yes/no", "and/or",
+		"true/false", "before/after", "old/new", "push/pull",
+		"send/receive", "open/close", "start/stop",
+		"success/failure", "pass/fail":
+		return true
+	}
+	// Short acronym pairs are prose too: TCP/IP, HTTP/HTTPS, CPU/GPU.
+	for _, part := range parts {
+		if len(part) > 5 {
+			return false
+		}
+		for _, r := range part {
+			if (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // summaryProblem reports why a summary is not plain natural language, or
 // "" when it is usable. GPT-family models kept copying the call itself
 // into the field ("running export XDG_CONFIG_HOME=/path; ...",
@@ -2426,7 +2458,7 @@ func summaryProblem(toolName, text string) string {
 	}
 	for _, token := range fields {
 		tok := strings.Trim(token, ".,:;!?\"'")
-		if strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") {
+		if (strings.Contains(tok, "/") && !naturalSlashToken(tok)) || strings.HasPrefix(tok, "~") {
 			return "summary contains a file path"
 		}
 		if strings.Contains(tok, "_") || strings.Contains(tok, "=") {
@@ -4639,8 +4671,16 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 				r.summaryRepairs = 0
 			} else if r.summaryRepairs < 5 {
 				r.summaryRepairs++
-				corrective = true
-				message := "Error: summary rejected: " + problem + ". Retry the same call once and rewrite the summary only, in plain natural language for the user, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\", \"editing /path/main.rs\". Never a command, path, code, or tool name. Keep every other argument identical. Do not narrate the error or the goal status."
+				// Deliberately not corrective: corrective arms the
+				// generic two-strike forced final, so two rejected
+				// summaries used to disable tools and stop the run
+				// mid-task, leaving the user to say continue. A
+				// cosmetic label the harness refused must repair
+				// inside the run: the model retries the same call
+				// with tools still live, and after the repair cap
+				// the derived label lets the call execute. Summary
+				// validation never ends a turn.
+				message := "Error: summary rejected: " + problem + ". Retry the same call now and rewrite the summary only, in plain natural language for the user, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\", \"editing /path/main.rs\". Never a command, path, code, or tool name. Keep every other argument identical. Do not narrate the error or the goal status, and do not stop."
 				results[call.ID] = message
 				if err := r.persistPreparedFailure(sess, runID, call.ID, message, "invalid summary"); err != nil {
 					return nil, nil, false, err

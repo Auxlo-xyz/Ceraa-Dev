@@ -140,7 +140,7 @@ func TestAFoldThatLogsIsTheOnlyOneThatSpeaks(t *testing.T) {
 	// because the hook is optional and most callers have nowhere to log.
 	c := New(llm.ProviderConfig{})
 	// Above the fallback window so nothing is due and no request is needed.
-	c.Settings.Keep.Tokens = 300000
+	c.Settings.Keep.Tokens = 400000
 	if c.Logf != nil {
 		t.Fatal("a fresh compactor came with a logger set")
 	}
