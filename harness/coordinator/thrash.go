@@ -13,9 +13,14 @@ import (
 // model doing its job; at it, the model is grinding.
 const thrashLimit = 3
 
-// editRepeatLimit is how many edits to one file a run tolerates without a
-// passing check between them.
-const editRepeatLimit = 3
+// editRepeatNudgeLimit is where repeated edits to one file earn a warning.
+// Distinct successful writes are ordinary work, so this stage never rolls
+// anything back.
+const editRepeatNudgeLimit = 3
+
+// editRepeatRollbackLimit is where unverified edits to one file become a
+// grind worth undoing: six edits with no passing bash check between them.
+const editRepeatRollbackLimit = 6
 
 // thrashTracker is the semantic stall detector. stallWatch catches a provider
 // that stays silent; this catches a model that keeps talking and keeps failing
@@ -26,16 +31,17 @@ const editRepeatLimit = 3
 type thrashTracker struct {
 	// trips counts every breaker fire this run, so evaluation can record
 	// the thrash/stall trip rate rather than only run success.
-	trips      int
-	lastSig    string
-	streak     int
-	nudgedSig  string
-	edits      map[string]int
-	nudgedFile map[string]bool
+	trips          int
+	lastSig        string
+	streak         int
+	nudgedSig      string
+	edits          map[string]int
+	nudgedFile     map[string]bool
+	rolledBackFile map[string]bool
 }
 
 func newThrashTracker() *thrashTracker {
-	return &thrashTracker{edits: map[string]int{}, nudgedFile: map[string]bool{}}
+	return &thrashTracker{edits: map[string]int{}, nudgedFile: map[string]bool{}, rolledBackFile: map[string]bool{}}
 }
 
 // Trips reports how many breakers fired so far this run.
@@ -75,19 +81,23 @@ func bashCommand(sess *sessionstore.Session, opID string) string {
 
 // observe records one tool outcome and returns the note to attach to the
 // result the model reads next, or "" when nothing is wrong. The second return
-// says whether a breaker fired on THIS call: a thrash streak or an unverified
-// edit repeat tripped, which is when the runner rolls the workspace back to
+// says whether a breaker fired on THIS call: a thrash streak or six
+// unverified edits to one file, which is when the runner rolls back to
 // the last boundary.
 func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expensive bool) (string, bool) {
 	var notes []string
 	tripped := false
 	for _, editedPath := range editedPaths {
 		t.edits[editedPath]++
-		if t.edits[editedPath] >= editRepeatLimit && !t.nudgedFile[editedPath] {
+		if t.edits[editedPath] >= editRepeatRollbackLimit && !t.rolledBackFile[editedPath] {
+			t.rolledBackFile[editedPath] = true
 			t.nudgedFile[editedPath] = true
-			notes = append(notes, fmt.Sprintf(editRepeatNudge, editedPath, t.edits[editedPath]))
+			notes = append(notes, fmt.Sprintf(editRepeatRollbackNudge, editedPath, t.edits[editedPath]))
 			tripped = true
 			t.trips++
+		} else if t.edits[editedPath] >= editRepeatNudgeLimit && !t.nudgedFile[editedPath] {
+			t.nudgedFile[editedPath] = true
+			notes = append(notes, fmt.Sprintf(editRepeatNudge, editedPath, t.edits[editedPath]))
 		}
 	}
 	if errText == "" {
@@ -100,6 +110,7 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 			// session even after everything verified clean.
 			t.edits = map[string]int{}
 			t.nudgedFile = map[string]bool{}
+			t.rolledBackFile = map[string]bool{}
 		}
 		return strings.Join(notes, "\n"), tripped
 	}
@@ -131,8 +142,14 @@ const thrashNudge = "<pacing_breaker>\n" +
 
 const editRepeatNudge = "<pacing_breaker>\n" +
 	"%s has been edited %d times this run without a passing check between edits. " +
-	"Verify the file actually does what you need before touching it again, or " +
-	"reconsider the approach.\n" +
+	"This is a warning only, nothing was rolled back. Verify the file actually " +
+	"does what you need before touching it again, or reconsider the approach.\n" +
+	"</pacing_breaker>"
+
+const editRepeatRollbackNudge = "<pacing_breaker>\n" +
+	"%s has been edited %d times this run without a passing check between edits. " +
+	"That is past the unverified-edit limit, so the workspace edits in this " +
+	"rollback window are being restored. Reassess before reapplying anything.\n" +
 	"</pacing_breaker>"
 
 // expensiveTurnTokens is the context size at which a turn counts as expensive
