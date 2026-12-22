@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -123,9 +121,7 @@ func collectHealthReport(ctx context.Context) (health.Report, error) {
 	// run on a fresh box observes the install instead of founding one.
 	// A failure here leaves provider keys unread; the disk and store
 	// checks report the underlying problem.
-	if _, err := os.Stat(paths.SecretKeyPath()); err == nil {
-		_ = secret.Init(paths.SecretKeyPath(), filepath.Join(paths.SessionDir(), "secrets.json"))
-	}
+	_, _ = secret.InitDefaultIfPresent()
 
 	runtime := health.Runtime{
 		Poll:   cliPollInput(),

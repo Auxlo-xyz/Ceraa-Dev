@@ -147,6 +147,17 @@ func (p *providerState) setProfile(name string, profile config.ProviderProfile) 
 			cfg.ProviderProfiles = map[string]config.ProviderProfile{}
 		}
 		cfg.ProviderProfiles[name] = profile
+		// A saved profile nobody selected serves nothing. The Mini
+		// App add-profile path saved without activating, so on a
+		// fresh install the profile looked configured while runs
+		// resolved the zero provider and failed on an empty model.
+		// When nothing effective serves (no selection, a dangling
+		// selection, no base block), the profile just saved becomes
+		// the selection in the same write. Adding or editing a
+		// profile while another provider serves never steals it.
+		if !cfg.HasEffectiveProvider() {
+			cfg.ActiveProvider = name
+		}
 		return nil
 	})
 }

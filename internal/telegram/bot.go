@@ -1179,9 +1179,7 @@ func Run() error {
 	modelrefresh.Start(shutdown)
 
 	// Initialize encrypted secret store
-	keyFile := paths.SecretKeyPath()
-	secretFile := filepath.Join(paths.SessionDir(), "secrets.json")
-	if err := secret.Init(keyFile, secretFile); err != nil {
+	if err := secret.InitDefault(); err != nil {
 		return fmt.Errorf("secret store: %w", err)
 	}
 	// Arm exact-value redaction with everything already stored, before a single
@@ -1267,7 +1265,16 @@ func Run() error {
 							return handlePromptInAs(token, job.ChatID, job.Prompt, 0, job.SessionID, job.Project, actor)
 						}
 						defer chatDispatcher.Finish(key)
-						return runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, cfg, job.Project, nil, nil, nil, nil, nil, nil)
+						// Reload per job: cfg is the boot snapshot, so a
+						// provider configured after daemon start was
+						// invisible to chat-less jobs until restart and
+						// they failed on an empty model. Chat jobs
+						// already reload through handlePromptInAs.
+						jobCfg := cfg
+						if fresh, err := config.Load(); err == nil && fresh != nil {
+							jobCfg = fresh
+						}
+						return runAgentWithConfigContextAt(jobCtx, job.SessionID, job.Prompt, jobCfg, job.Project, nil, nil, nil, nil, nil, nil)
 					})
 				})
 				// Hold the attempt open until the queued run executes, so the job

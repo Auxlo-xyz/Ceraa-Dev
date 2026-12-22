@@ -986,3 +986,46 @@ func TestServedModelsOnlyForSubscriptions(t *testing.T) {
 		t.Fatalf("codex live models = %v", got)
 	}
 }
+
+// A first profile saved through the Mini App must serve: the save
+// used to leave active_provider empty, so the profile looked
+// configured while runs resolved the zero provider and failed with
+// an empty model. A later save must not steal activation.
+func TestSavingFirstProfileActivatesIt(t *testing.T) {
+	restore := stubBothState(t)
+	defer restore()
+
+	store := config.NewStoreAt(filepath.Join(t.TempDir(), "config.json"))
+	previous := providers
+	providers = newProviderState(store)
+	defer func() { providers = previous }()
+
+	if err := webSaveProvider("house", map[string]any{
+		"endpoint": "https://house.example/v1",
+		"model":    "house-model",
+		"api_key":  "house-key",
+	}); err != nil {
+		t.Fatalf("save first profile: %v", err)
+	}
+	if got := providers.active(); got != "house" {
+		t.Fatalf("active = %q after first save, want house", got)
+	}
+	cfg, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved := cfg.ActiveLLM(); resolved.URL != "https://house.example/v1" || resolved.Model != "house-model" {
+		t.Fatalf("resolved provider = %+v, want the saved endpoint and model", resolved)
+	}
+
+	if err := webSaveProvider("other", map[string]any{
+		"endpoint": "https://other.example/v1",
+		"model":    "other-model",
+		"api_key":  "other-key",
+	}); err != nil {
+		t.Fatalf("save second profile: %v", err)
+	}
+	if got := providers.active(); got != "house" {
+		t.Fatalf("active = %q after second save, want house kept", got)
+	}
+}

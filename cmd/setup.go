@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -53,7 +52,12 @@ func runDoctor() error {
 	// without this the checks silently saw an empty store: doctor reported a
 	// working Codex install as having no credential, because the file was never
 	// decrypted rather than because anything was missing.
-	if err := secret.Init(filepath.Join(paths.DataDir(), "secret.key"), filepath.Join(paths.DataDir(), "secrets.json")); err != nil {
+	// Read-mostly: on a never-started install there is no store to
+	// open, and doctor must not mint one. InitDefaultIfPresent opens
+	// the daemon's store when a key exists and creates nothing when
+	// none does. Doctor once opened the legacy path here, minted a
+	// second key on fresh installs, and bricked first boot.
+	if _, err := secret.InitDefaultIfPresent(); err != nil {
 		return fmt.Errorf("secret store: %w", err)
 	}
 	report := collectDoctorReport(10 * time.Second)

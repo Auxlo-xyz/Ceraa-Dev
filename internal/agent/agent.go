@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"ceraa/harness/compaction"
@@ -20,7 +19,6 @@ import (
 	"ceraa/internal"
 	"ceraa/internal/config"
 	"ceraa/internal/featuredocs"
-	"ceraa/internal/paths"
 	"ceraa/internal/prompt"
 	"ceraa/internal/providerresolve"
 	"ceraa/internal/secret"
@@ -51,7 +49,7 @@ func RunWithConfigContext(ctx context.Context, user string, cfg *config.Config) 
 	// login rather than an uninitialised store. Subscription transports read their
 	// tokens from here, so without it no subscription provider can work from the
 	// CLI at all.
-	if err := secret.Init(paths.SecretKeyPath(), filepath.Join(paths.SessionDir(), "secrets.json")); err != nil {
+	if err := secret.InitDefault(); err != nil {
 		return fmt.Errorf("secret store: %w", err)
 	}
 	if cfg.EvaluationFile == "" {
