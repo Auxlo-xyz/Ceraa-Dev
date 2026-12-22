@@ -222,6 +222,11 @@ type Pattern struct {
 	// key, asserts the value: flag values and URL userinfo. A key=value
 	// pair is left alone, because the key already says it is a credential.
 	exemptPlaceholder bool
+	// exemptCountKeys skips key=value matches whose key names a token
+	// count (input_tokens, total_tokens, token_count): usage accounting
+	// in a serialized session record matched the credential shape and
+	// the mask replaced a bare JSON number, corrupting the document.
+	exemptCountKeys bool
 }
 
 // defaultPatterns is the shared credential table, built once at startup.
@@ -255,7 +260,7 @@ var defaultPatterns = []Pattern{
 	{Name: "json web token", RE: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`), noMarkerRecheck: true},
 	{Name: "bearer token", RE: regexp.MustCompile(`(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{12,})`), SecretGroup: 2, noMarkerRecheck: true},
 	// key=value patterns - use ReplaceAllStringFunc for manual handling since Go regexp lacks backrefs
-	{Name: "credential in a key value pair", RE: regexp.MustCompile(`(?i)\b((?:[A-Za-z0-9_-]*_)?(?:api[_-]?key|apikey|secret|token|password|passwd|authorization|auth[_-]?token|access[_-]?key|private[_-]?key)s?)(["']?\s*[=:]\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})["']?`), SecretGroup: 4},
+	{Name: "credential in a key value pair", RE: regexp.MustCompile(`(?i)\b((?:[A-Za-z0-9_-]*_)?(?:api[_-]?key|apikey|secret|token|password|passwd|authorization|auth[_-]?token|access[_-]?key|private[_-]?key)s?)(["']?\s*[=:]\s*)(["']?)([A-Za-z0-9._~+/=-]{8,})["']?`), SecretGroup: 4, exemptCountKeys: true},
 	// key= suffix patterns (X_KEY=value, xai-key=value)
 	{Name: "credential in a key suffix pair", RE: regexp.MustCompile(`(?i)\b([A-Za-z][A-Za-z0-9_-]*[_-]key)s?(=)(["']?)([A-Za-z0-9._~+/=-]+)`), SecretGroup: 4},
 	// --flag value, --flag=value flags
@@ -362,6 +367,9 @@ func maskPattern(pattern Pattern, text string, exemptRefs bool) string {
 			continue
 		}
 		value := text[start:end]
+		if pattern.exemptCountKeys && len(match) >= 4 && match[2] >= 0 && isTokenCountKey(text[match[2]:match[3]]) {
+			continue
+		}
 		if exemptRefs && isVariableRef(value) {
 			continue
 		}
@@ -507,8 +515,21 @@ func redactRecursive(input interface{}, depth int) interface{} {
 	}
 }
 
+// isTokenCountKey reports whether a key names usage accounting rather
+// than a credential: input_tokens and its kin hold counts, and masking
+// them corrupts serialized records without hiding anything.
+func isTokenCountKey(name string) bool {
+	lower := strings.ToLower(name)
+	return lower == "tokens" || strings.HasSuffix(lower, "_tokens") ||
+		strings.HasSuffix(lower, "-tokens") || strings.HasSuffix(lower, "_token_count") ||
+		strings.HasSuffix(lower, "-token-count")
+}
+
 func isSecretName(name string) bool {
 	lower := strings.ToLower(name)
+	if isTokenCountKey(lower) {
+		return false
+	}
 	secretParts := []string{"token", "secret", "password", "passwd", "apikey", "api_key", "authorization", "auth_token"}
 	for _, part := range secretParts {
 		if strings.Contains(lower, part) {

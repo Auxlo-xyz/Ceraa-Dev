@@ -351,3 +351,19 @@ func TestInspectReportsCollisionAndWritesNothing(t *testing.T) {
 		t.Fatalf("existing file should skip without force: %+v", inspection)
 	}
 }
+
+func TestRedactJSONKeepsDocumentParseable(t *testing.T) {
+	raw := []byte(`{"usage":{"input_tokens":12345678,"total_tokens":99999999},"note":"api_key=abcdefgh12345678"}`)
+	out := redactJSON(raw)
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("redacted export no longer parses: %v (%s)", err, out)
+	}
+	usage := doc["usage"].(map[string]any)
+	if usage["input_tokens"] != float64(12345678) || usage["total_tokens"] != float64(99999999) {
+		t.Fatalf("usage numbers corrupted: %v", usage)
+	}
+	if note := doc["note"].(string); note == "api_key=abcdefgh12345678" {
+		t.Fatalf("credential in string value survived: %s", note)
+	}
+}

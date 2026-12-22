@@ -73,6 +73,52 @@ func stripPseudoNoise(text string) string {
 	return strings.TrimSpace(pseudoNoise.ReplaceAllString(text, ""))
 }
 
+// collapseRepeatedProse handles the plain-text sibling of pseudo-call
+// repetition: a degrading model repeats the same prose lines dozens of
+// times beside a structured call, and the screenful persisted verbatim
+// poisons later turns exactly like pseudo noise did. Only extreme
+// repetition collapses (one line eight or more times, or thirty-plus
+// duplicate lines making up half the counted lines), so ordinary lists,
+// tables, and code with a few repeated lines pass through untouched.
+// Like pseudo stripping it runs on the live turn before first persist,
+// so cached history is never rewritten.
+func collapseRepeatedProse(text string) (string, bool) {
+	lines := strings.Split(text, "\n")
+	counts := map[string]int{}
+	counted := 0
+	for _, line := range lines {
+		key := strings.Join(strings.Fields(line), " ")
+		if len(key) < 20 {
+			continue
+		}
+		counts[key]++
+		counted++
+	}
+	extra, maxRepeat := 0, 0
+	for _, n := range counts {
+		extra += n - 1
+		if n > maxRepeat {
+			maxRepeat = n
+		}
+	}
+	if maxRepeat < 8 && !(extra >= 30 && extra*2 >= counted) {
+		return text, false
+	}
+	seen := map[string]bool{}
+	out := lines[:0]
+	for _, line := range lines {
+		key := strings.Join(strings.Fields(line), " ")
+		if len(key) >= 20 {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n")), true
+}
+
 func containsPseudoCall(text string) bool {
 	return strings.Contains(text, "<invoke") || strings.Contains(text, "antml:invoke") ||
 		strings.Contains(text, "<tool_call") || strings.Contains(text, "<function_calls") ||

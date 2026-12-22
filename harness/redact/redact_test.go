@@ -281,3 +281,19 @@ func TestRegisteredInTextScrubsOnlyRegisteredValues(t *testing.T) {
 		t.Fatalf("unregistered credential-shaped text was masked: %s", out)
 	}
 }
+
+func TestTokenCountKeysAreNotCredentials(t *testing.T) {
+	in := `{"input_tokens":12345678,"cached_input_tokens":87654321,"total_tokens":99999999,"token":"abcdefgh12345678"}`
+	got := SecretsInText(in)
+	for _, want := range []string{`"input_tokens":12345678`, `"cached_input_tokens":87654321`, `"total_tokens":99999999`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("token count masked, document corrupted: %s", got)
+		}
+	}
+	if strings.Contains(got, "abcdefgh12345678") {
+		t.Fatalf("real token value survived: %s", got)
+	}
+	if isSecretName("input_tokens") || !isSecretName("auth_token") {
+		t.Fatal("isSecretName disagrees on token count keys")
+	}
+}
