@@ -115,6 +115,67 @@ func DB() (*faze.DB, error) {
 	return db, nil
 }
 
+// Peek returns the shared handle when this process already opened it,
+// without opening (or creating) anything. Callers that only need to
+// inspect the store, and must not found one as a side effect, use it
+// before falling back to a direct open.
+func Peek() (*faze.DB, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	return db, db != nil
+}
+
+// SecretEntryCount counts live sec-namespace entries without founding
+// a database: an already-open shared handle is scanned as-is, an
+// existing database directory is opened directly and closed, and a
+// missing or empty directory counts zero. The pre-unification
+// <data dir>/faze tree counts when the current directory holds no
+// database yet, because that is where the entries still live until
+// DB() migrates it.
+func SecretEntryCount() (int, error) {
+	if handle, ok := Peek(); ok {
+		return countSecEntries(handle)
+	}
+	dir := Dir()
+	if !dirHasEntries(dir) {
+		legacy := filepath.Join(paths.DataDir(), "faze")
+		if legacy != dir && dirHasEntries(legacy) {
+			dir = legacy
+		} else {
+			return 0, nil
+		}
+	}
+	enc, err := encryptionConfig()
+	if err != nil {
+		return 0, err
+	}
+	handle, err := faze.Open(faze.Options{Dir: dir, Encryption: enc})
+	if err != nil {
+		return 0, err
+	}
+	defer handle.Close()
+	return countSecEntries(handle)
+}
+
+func dirHasEntries(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
+}
+
+func countSecEntries(handle *faze.DB) (int, error) {
+	ents, err := handle.Scan(SecBounds())
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range ents {
+		if !e.IsTomb() {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // Close releases the shared handle. Only the daemon's teardown calls it;
 // stores built on top hold no ownership and their Close is a no-op.
 func Close() error {

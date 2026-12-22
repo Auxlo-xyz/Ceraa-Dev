@@ -366,6 +366,18 @@ func (c *Config) RemoveProviderProfile(id string) error {
 // error anywhere. With nothing selected, the base llm block serves;
 // that is where the CERAA_* environment provider lands, and applyEnv
 // clears the selection when an env endpoint is meant to win.
+// HasEffectiveProvider reports whether a run would resolve to a
+// provider that can actually serve: a selected profile that exists,
+// or a configured base block. An empty or dangling selection with no
+// base block resolves to the zero provider and the run fails with an
+// empty model, which is the state a first Mini App profile save used
+// to leave behind.
+func (c *Config) HasEffectiveProvider() bool {
+	p := c.activeLLM()
+	return strings.TrimSpace(p.URL) != "" || strings.TrimSpace(p.Model) != "" ||
+		strings.TrimSpace(p.Subscription) != "" || strings.TrimSpace(p.HermesProvider) != ""
+}
+
 func (c *Config) ActiveLLM() LLMProvider {
 	provider := c.activeLLM()
 	// The resolved key is the only plaintext that ever leaves this package:

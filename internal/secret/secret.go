@@ -39,6 +39,7 @@ import (
 	"ceraa/harness/redact"
 	"ceraa/internal/auditlog"
 	faze "ceraa/internal/fazeffi"
+	"ceraa/internal/logger"
 	"ceraa/internal/paths"
 	"ceraa/internal/sessiondb"
 )
@@ -86,10 +87,84 @@ var mu sync.RWMutex
 
 var defaultStore *store
 
+// absentStore marks a process that looked for the production store,
+// found no key at either location, and must not found one as a side
+// effect of looking. Doctor and health set it through
+// InitDefaultIfPresent; the lazy Ensure then answers "nothing
+// stored" instead of minting a key a diagnostic had no business
+// creating. An explicit Init clears it.
+var absentStore bool
+
+// InitDefault opens the production secret store at the one location
+// every surface shares. Doctor, daemon, agent, TUI, and the lazy
+// Ensure all come through here so the paths cannot drift apart
+// again: doctor once hand-rolled the legacy path, minted a second
+// key on fresh installs, and bricked first boot.
+func InitDefault() error {
+	return Init(paths.SecretKeyPath(), filepath.Join(paths.SessionDir(), "secrets.json"))
+}
+
+// InitDefaultIfPresent is the read-mostly open for diagnostics: when
+// neither the current nor the legacy key exists, nothing is created
+// and it reports false; the store simply has nothing in it yet. When
+// a key exists at either location it opens the real store, migrating
+// or reconciling as InitDefault does, so credential checks read what
+// the daemon wrote.
+func InitDefaultIfPresent() (bool, error) {
+	for _, keyFile := range []string{paths.SecretKeyPath(), legacyKeyPath()} {
+		if _, err := os.Stat(keyFile); err == nil {
+			return true, InitDefault()
+		} else if !os.IsNotExist(err) {
+			return false, fmt.Errorf("secret store: stat key file %s: %w", keyFile, err)
+		}
+	}
+	mu.Lock()
+	if defaultStore == nil {
+		absentStore = true
+	}
+	mu.Unlock()
+	return false, nil
+}
+
+func legacyKeyPath() string {
+	return filepath.Join(paths.DataDir(), "secret.key")
+}
+
+// importLegacyEntriesLocked folds entries adopted from the legacy
+// store into the live one, never overwriting a name the live store
+// already holds. Caller holds mu and defaultStore is set.
+func importLegacyEntriesLocked(entries map[string]Entry) {
+	for name, entry := range entries {
+		if _, exists := defaultStore.entries[name]; exists {
+			continue
+		}
+		defaultStore.entries[name] = entry
+		if err := defaultStore.persist(name, entry); err != nil {
+			logger.Get().Warn(fmt.Sprintf("secret store: importing legacy entry %q failed: %v", name, err))
+			delete(defaultStore.entries, name)
+		}
+	}
+}
+
 // Init initializes the default secret store.
 // keyFile is the file containing the 32-byte encryption key.
 // If keyFile doesn't exist, it's created with random key.
 func Init(keyFile, secretFile string) error {
+	// The production store reconciles a legacy/current key conflict
+	// before either key is used: doctor used to mint a second key at
+	// the legacy path on fresh installs, and boot then refused on a
+	// conflict Ceraa created itself. An empty side is set aside, a
+	// populated legacy side is adopted and imported, and two
+	// populated sides still refuse, with counts and a recovery path.
+	shared := filepath.Dir(secretFile) == paths.SessionDir()
+	var legacyImport map[string]Entry
+	if shared && keyFile == paths.SecretKeyPath() {
+		imported, rerr := reconcileLegacyKeyConflict(keyFile)
+		if rerr != nil {
+			return rerr
+		}
+		legacyImport = imported
+	}
 	key, err := loadOrCreateKey(keyFile)
 	if err != nil {
 		return fmt.Errorf("secret store key: %w", err)
@@ -100,7 +175,6 @@ func Init(keyFile, secretFile string) error {
 	// compaction goroutines) is gone. A store pointed anywhere else — the
 	// tests — keeps its own database, which keeps one test's secrets out of
 	// another's.
-	shared := filepath.Dir(secretFile) == paths.SessionDir()
 	var db *faze.DB
 	if shared {
 		db, err = sessiondb.DB()
@@ -115,6 +189,8 @@ func Init(keyFile, secretFile string) error {
 			if remote, loaded, rerr := dialRemote(); rerr == nil {
 				mu.Lock()
 				defaultStore = &store{key: key, entries: loaded, remote: remote}
+				importLegacyEntriesLocked(legacyImport)
+				absentStore = false
 				armRedactionLocked()
 				mu.Unlock()
 				return nil
@@ -147,6 +223,8 @@ func Init(keyFile, secretFile string) error {
 		key:     key,
 		entries: loaded,
 	}
+	importLegacyEntriesLocked(legacyImport)
+	absentStore = false
 	armRedactionLocked()
 	mu.Unlock()
 
@@ -196,8 +274,14 @@ var (
 // paths. Explicit Init calls elsewhere keep working: Ensure's once only fills
 // the gap for surfaces that never reach one.
 func Ensure() error {
+	mu.RLock()
+	absent := absentStore && defaultStore == nil
+	mu.RUnlock()
+	if absent {
+		return nil
+	}
 	initOnce.Do(func() {
-		initErr = Init(paths.SecretKeyPath(), filepath.Join(paths.SessionDir(), "secrets.json"))
+		initErr = InitDefault()
 	})
 	return initErr
 }
@@ -226,7 +310,7 @@ func fazeDir(secretFile string) string {
 // before removing the legacy file. A failed copy aborts init instead of
 // minting a fresh key that would orphan every stored secret.
 func migrateLegacyKey(dest string) error {
-	legacy := filepath.Join(paths.DataDir(), "secret.key")
+	legacy := legacyKeyPath()
 	if legacy == dest {
 		return nil
 	}
@@ -280,6 +364,200 @@ func migrateLegacyKey(dest string) error {
 		return fmt.Errorf("secret store: copied key verification failed: %v", err)
 	}
 	return os.Remove(legacy)
+}
+
+// reconcileLegacyKeyConflict settles the two-key state the old
+// doctor path created on fresh installs: a legacy key at
+// <data dir>/secret.key and a different current key beside the
+// session database. It runs only when both keys exist and differ;
+// every other state is migrateLegacyKey's job.
+//
+// The side whose store holds no entries loses: its key (and the
+// legacy database directory, when that is the empty side) is renamed
+// aside, never deleted, and boot proceeds. When the current side is
+// the empty one, the legacy key is adopted as the current key and
+// the legacy entries are returned for import into the live store, so
+// nothing the legacy key sealed is orphaned. When both sides hold
+// entries the refusal stays, because choosing would orphan one
+// store, but it now names both paths, both counts, and the exact
+// recovery move. Key material is never printed.
+func reconcileLegacyKeyConflict(dest string) (map[string]Entry, error) {
+	legacy := legacyKeyPath()
+	if legacy == dest {
+		return nil, nil
+	}
+	currentData, err := os.ReadFile(dest)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("secret store: read key file %s: %w", dest, err)
+	}
+	legacyData, err := os.ReadFile(legacy)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("secret store: read legacy key file %s: %w", legacy, err)
+	}
+	if bytes.Equal(currentData, legacyData) {
+		return nil, nil
+	}
+	currentCount, err := sessiondb.SecretEntryCount()
+	if err != nil {
+		return nil, conflictRefusal(legacy, dest, -1, -1, err)
+	}
+	legacyEntries, err := legacyStoreEntries()
+	if err != nil {
+		return nil, conflictRefusal(legacy, dest, currentCount, -1, err)
+	}
+	switch {
+	case len(legacyEntries) == 0:
+		aside, err := renameAside(legacy)
+		if err != nil {
+			return nil, fmt.Errorf("secret store: setting empty legacy key aside: %w", err)
+		}
+		retireLegacyStoreDir()
+		logger.Get().Warn(fmt.Sprintf("secret store: legacy key %s differed from %s but its store was empty; set it aside as %s and kept the current key", legacy, dest, aside))
+		return nil, nil
+	case currentCount == 0:
+		aside, err := renameAside(dest)
+		if err != nil {
+			return nil, fmt.Errorf("secret store: setting empty current key aside: %w", err)
+		}
+		if err := writeKeyFile(dest, legacyData); err != nil {
+			return nil, fmt.Errorf("secret store: adopting legacy key: %w", err)
+		}
+		legacyAside, err := renameAside(legacy)
+		if err != nil {
+			return nil, fmt.Errorf("secret store: setting adopted legacy key aside: %w", err)
+		}
+		retireLegacyStoreDir()
+		logger.Get().Warn(fmt.Sprintf("secret store: current key %s differed from legacy key %s but the current store was empty; set it aside as %s, adopted the legacy key (original set aside as %s), and importing %d legacy entries", dest, legacy, aside, legacyAside, len(legacyEntries)))
+		return legacyEntries, nil
+	default:
+		return nil, conflictRefusal(legacy, dest, currentCount, len(legacyEntries), nil)
+	}
+}
+
+// conflictRefusal is the actionable form of the two-populated-keys
+// refusal. A negative count means that side could not be read
+// (usually the daemon holding the database lock), which is itself
+// part of the recovery instruction.
+func conflictRefusal(legacy, dest string, currentCount, legacyCount int, cause error) error {
+	count := func(n int) string {
+		if n < 0 {
+			return "an unknown number of"
+		}
+		return fmt.Sprint(n)
+	}
+	msg := fmt.Sprintf("secret store: legacy key %s (%s entries) differs from current key %s (%s entries); refusing to delete either, because each seals its own store. Back up both key files, then move the side you do not use aside (for example: mv %s %s.bak) and start again; entries sealed by the moved key stay unreadable until it is restored", legacy, count(legacyCount), dest, count(currentCount), legacy, legacy)
+	if cause != nil {
+		msg += fmt.Sprintf(". Counting entries failed (%v); if the daemon is running, stop it and retry so both stores can be read", cause)
+	}
+	return fmt.Errorf("%s", msg)
+}
+
+// legacyStoreEntries reads the pre-unification store at
+// <data dir>/faze-secrets without founding it: a missing or empty
+// directory holds no entries.
+func legacyStoreEntries() (map[string]Entry, error) {
+	dir := filepath.Join(paths.DataDir(), "faze-secrets")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	db, err := faze.Open(faze.Options{Dir: dir})
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	ents, err := db.Scan(sessiondb.SecBounds())
+	if err != nil {
+		return nil, err
+	}
+	loaded := make(map[string]Entry)
+	for _, e := range ents {
+		if e.IsTomb() {
+			continue
+		}
+		var entry Entry
+		if err := json.Unmarshal(e.Value, &entry); err == nil {
+			loaded[strings.TrimPrefix(string(e.Key), "sec\x00")] = entry
+		} else {
+			// An unreadable row still counts as populated: it may
+			// be a secret this build cannot parse, and treating
+			// the side as empty would orphan it.
+			loaded[strings.TrimPrefix(string(e.Key), "sec\x00")] = Entry{V: -1}
+		}
+	}
+	return loaded, nil
+}
+
+// retireLegacyStoreDir renames the pre-unification database
+// directory aside once its entries are imported or proven absent,
+// so later tooling does not mistake it for live state. Best effort:
+// a failure leaves a directory nothing reads.
+func retireLegacyStoreDir() {
+	dir := filepath.Join(paths.DataDir(), "faze-secrets")
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	if aside, err := renameAside(dir); err == nil {
+		logger.Get().Info(fmt.Sprintf("secret store: retired legacy store directory %s as %s", dir, aside))
+	}
+}
+
+// renameAside moves a file or directory to a timestamped sibling
+// name, unique against earlier asides, and returns the new path.
+// Nothing in reconciliation deletes a key.
+func renameAside(path string) (string, error) {
+	base := path + ".bak-" + time.Now().Format("20060102150405")
+	aside := base
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(aside); os.IsNotExist(err) {
+			break
+		}
+		aside = fmt.Sprintf("%s-%d", base, i)
+	}
+	if err := os.Rename(path, aside); err != nil {
+		return "", err
+	}
+	return aside, nil
+}
+
+// writeKeyFile writes key bytes to a fresh 0600 file, verifying the
+// copy byte for byte, the same discipline migrateLegacyKey uses.
+func writeKeyFile(dest string, data []byte) error {
+	if len(data) < 32 {
+		return fmt.Errorf("secret store: key is %d bytes, want at least 32", len(data))
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(filepath.Dir(dest), 0o700)
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	back, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(back, data) {
+		return fmt.Errorf("secret store: copied key verification failed: %v", err)
+	}
+	return nil
 }
 
 func loadOrCreateKey(path string) ([]byte, error) {
