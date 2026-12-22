@@ -1,8 +1,22 @@
 package coordinator
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"ceraa/harness/inbox"
+	"ceraa/harness/operation"
+	"ceraa/harness/sessionstore"
+	"ceraa/harness/tool"
 )
 
 func TestThrashNudgesOnRepeatedSignature(t *testing.T) {
@@ -158,5 +172,110 @@ func TestThrashCheapTurnKeepsThreeStreak(t *testing.T) {
 	tr.observe("bash", "build failed", nil, false)
 	if n, _ := tr.observe("bash", "build failed", nil, false); n != "" {
 		t.Fatalf("cheap turn must not nudge at two: %s", n)
+	}
+}
+
+// Rejected tool summaries are corrective schema errors: the tool never ran.
+// Two of them in a row on an expensive turn used to trip the two-strike
+// pacing breaker and roll back edits the run had already made. Rollback is
+// for real execution failures and six unverified edits, not for a summary
+// the harness refused.
+func TestCorrectiveSummaryRejectionsNeverRollBackEdits(t *testing.T) {
+	workDir := t.TempDir()
+	target := filepath.Join(workDir, "notes.txt")
+	if err := os.WriteFile(target, []byte("original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CERAA_SESSION_FILE", t.TempDir())
+
+	var requests atomic.Int32
+	var sawRollbackNote atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if encoded, err := json.Marshal(body); err == nil &&
+			(strings.Contains(string(encoded), "<rollback>") || strings.Contains(string(encoded), "pacing_breaker")) {
+			sawRollbackNote.Store(true)
+		}
+		call := func(id, name, args string) map[string]any {
+			return map[string]any{
+				"choices": []any{map[string]any{"delta": map[string]any{
+					"tool_calls": []any{map[string]any{
+						"index": 0, "id": id,
+						"function": map[string]any{"name": name, "arguments": args},
+					}},
+				}}},
+				// An expensive turn: past the 40k context line, where the
+				// same-error breaker trips at two instead of three.
+				"usage": map[string]any{"prompt_tokens": 50000, "completion_tokens": 10, "total_tokens": 50010},
+			}
+		}
+		var payload map[string]any
+		switch requests.Add(1) {
+		case 1:
+			args, _ := json.Marshal(map[string]any{
+				"summary": "Writing the draft notes",
+				"path":    target,
+				"content": "edited\n",
+			})
+			payload = call("write-1", "write", string(args))
+		case 2, 3:
+			// The exact live shape: a bash call whose summary is a raw
+			// command line, rejected before bash ever runs.
+			args, _ := json.Marshal(map[string]any{
+				"summary": "running cd /path && go test",
+				"command": "true",
+			})
+			payload = call(fmt.Sprintf("bash-bad-%d", requests.Load()), "bash", string(args))
+		default:
+			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "done"}}}}
+		}
+		encoded, _ := json.Marshal(payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", encoded)
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	t.Setenv("CERAA_API_URL", server.URL)
+	t.Setenv("CERAA_API_KEY", "test")
+	t.Setenv("CERAA_MODEL", "test")
+	store, err := sessionstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib, err := inbox.New(context.Background(), nil, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ib.Stop()
+	done := make(chan string, 1)
+	// New().Run directly: RunAsync drops ToolSummaries on the floor, and the
+	// summary gate is the whole point of this test.
+	_, err = New(RunnerConfig{
+		SessionID: "corrective-no-rollback", SystemPrompt: "test",
+		ModelCatalogURL: "http://127.0.0.1:1", ToolSummaries: true, WorkDir: workDir,
+		Inbox: ib, OperationPool: operation.New(nil),
+		Callbacks: Callbacks{OnDone: func(answer string) { done <- answer }},
+	}, store, tool.DefaultRegistry()).Run(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case answer := <-done:
+		if answer != "done" {
+			t.Fatalf("answer=%q requests=%d", answer, requests.Load())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not finish")
+	}
+	if sawRollbackNote.Load() {
+		t.Fatal("corrective summary rejections produced a pacing breaker or rollback note")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "edited\n" {
+		t.Fatalf("edit was rolled back by corrective errors: file=%q", got)
 	}
 }

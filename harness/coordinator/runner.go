@@ -1856,16 +1856,14 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// arm forceFinalResponse for an unrelated failure dozens of steps later.
 			correctiveToolRetryUsed = false
 		}
-		for _, call := range calls {
-			if msg := results[call.ID]; msg != "" {
-				if note, tripped := thrash.observe(canonicalToolName(r.reg, call.Name), msg, nil, expensiveTurn(sess)); note != "" {
-					if tripped {
-						note = appendThrashRollback(r.cfg.SessionID, note)
-					}
-					results[call.ID] = msg + "\n" + note
-				}
-			}
-		}
+		// Prepare-stage results are corrective, never execution failures:
+		// rejected summaries, schema errors, unknown tools, plan-mode and
+		// permission refusals all land here without the tool running. They
+		// must not feed the thrash tracker, or two rejected bash summaries
+		// on an expensive turn trip the two-strike breaker and roll back
+		// real edits the run already made. Only dispatched operation
+		// results below count toward same-error rollback, alongside the
+		// six-unverified-edits path.
 		// Dependency waves: dependents of a run_batch script prepare only
 		// after their bound inputs land, so each wave waits, then the next
 		// ready wave is prepared and dispatched in the same model turn.
