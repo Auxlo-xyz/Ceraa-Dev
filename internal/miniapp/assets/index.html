@@ -2185,7 +2185,7 @@
         try { w.expand(); } catch (e) {}
         // Bot API 8.0 introduced full-screen mode; older clients keep their
         // own header bar, which chrome() has already painted to match.
-        var fullscreenRetried = false;
+        var fullscreenRetries = 0;
         function fullscreen() {
           try {
             if (w.requestFullscreen && (!w.isVersionAtLeast || w.isVersionAtLeast('8.0'))) w.requestFullscreen();
@@ -2199,13 +2199,13 @@
           w.onEvent('fullscreenChanged', function () { chrome(); insets(); });
           w.onEvent('themeChanged', function () { apply(); chrome(); });
           // A request fired during launch can fail before the client has
-          // settled; one retry after a beat recovers the common case.
+          // settled; retry three times with backoff while it catches up.
           // UNSUPPORTED means this client cannot do it at all.
           w.onEvent('fullscreenFailed', function (e) {
             chrome();
-            if (fullscreenRetried || (e && e.error === 'UNSUPPORTED')) return;
-            fullscreenRetried = true;
-            setTimeout(fullscreen, 600);
+            if (fullscreenRetries >= 3 || (e && e.error === 'UNSUPPORTED')) return;
+            fullscreenRetries++;
+            setTimeout(fullscreen, 600 * Math.pow(2, fullscreenRetries - 1));
           });
         } catch (e) {}
       }

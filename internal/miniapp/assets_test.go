@@ -83,7 +83,8 @@ func TestEmbeddedAssetsMatchTheirSources(t *testing.T) {
 // When full-screen does not engage, Telegram paints its own header bar in
 // the client theme color, black in dark mode, above the blue page. The init
 // script must paint the chrome to match the gradient ends and retry a
-// launch-time full-screen failure once.
+// launch-time full-screen failure three times with backoff, except on
+// clients that report full-screen as unsupported.
 func TestServedPagePaintsTelegramChrome(t *testing.T) {
 	gz, err := fs.ReadFile(embeddedGz, "assets/index.html.gz")
 	if err != nil {
@@ -95,6 +96,9 @@ func TestServedPagePaintsTelegramChrome(t *testing.T) {
 		"setBackgroundColor('#0062FF')",
 		"setBottomBarColor('#000000')",
 		"fullscreenFailed",
+		"fullscreenRetries >= 3",
+		"e.error === 'UNSUPPORTED'",
+		"600 * Math.pow(2, fullscreenRetries - 1)",
 	} {
 		if !strings.Contains(served, want) {
 			t.Errorf("served page missing %q", want)
