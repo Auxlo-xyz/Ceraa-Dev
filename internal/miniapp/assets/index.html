@@ -2176,6 +2176,17 @@
         try { if (w.setHeaderColor) w.setHeaderColor('#0062FF'); } catch (e) {}
         try { if (w.setBackgroundColor) w.setBackgroundColor('#0062FF'); } catch (e) {}
         try { if (w.setBottomBarColor) w.setBottomBarColor('#000000'); } catch (e) {}
+        // The vendored SDK dedupes repeat color calls, so a launch-time
+        // post the client dropped can never be resent through it. Post
+        // directly as well; repeats are harmless.
+        try {
+          var view = window.Telegram && window.Telegram.WebView;
+          if (view && view.postEvent) {
+            view.postEvent('web_app_set_header_color', false, {color: '#0062ff'});
+            view.postEvent('web_app_set_background_color', false, {color: '#0062ff'});
+            view.postEvent('web_app_set_bottom_bar_color', false, {color: '#000000'});
+          }
+        } catch (e) {}
       }
       function setup() {
         var w = webapp();
@@ -2186,28 +2197,49 @@
         // Bot API 8.0 introduced full-screen mode; older clients keep their
         // own header bar, which chrome() has already painted to match.
         var fullscreenRetries = 0;
+        var fullscreenSettled = false;
+        var fullscreenTimer = null;
         function fullscreen() {
+          chrome();
           try {
+            if (w.isFullscreen) { fullscreenSettled = true; return; }
             if (w.requestFullscreen && (!w.isVersionAtLeast || w.isVersionAtLeast('8.0'))) w.requestFullscreen();
-          } catch (e) {}
+          } catch (e) { fullscreenSettled = true; return; }
+          // Some clients send neither fullscreenChanged nor
+          // fullscreenFailed. Watchdog-retry the same three times with
+          // backoff instead of waiting forever for an event.
+          if (fullscreenTimer) clearTimeout(fullscreenTimer);
+          fullscreenTimer = setTimeout(function () {
+            if (fullscreenSettled || w.isFullscreen) return;
+            retryFullscreen();
+          }, 1500);
         }
-        fullscreen();
-        insets();
+        function retryFullscreen() {
+          if (fullscreenSettled || fullscreenRetries >= 3) return;
+          fullscreenRetries++;
+          setTimeout(fullscreen, 600 * Math.pow(2, fullscreenRetries - 1));
+        }
         try {
           w.onEvent('safeAreaChanged', insets);
           w.onEvent('contentSafeAreaChanged', insets);
-          w.onEvent('fullscreenChanged', function () { chrome(); insets(); });
+          w.onEvent('fullscreenChanged', function () {
+            if (w.isFullscreen) fullscreenSettled = true;
+            chrome(); insets();
+          });
           w.onEvent('themeChanged', function () { apply(); chrome(); });
-          // A request fired during launch can fail before the client has
-          // settled; retry three times with backoff while it catches up.
-          // UNSUPPORTED means this client cannot do it at all.
+          // UNSUPPORTED and ALREADY_FULLSCREEN are terminal. Other
+          // failures retry three times with backoff.
           w.onEvent('fullscreenFailed', function (e) {
             chrome();
-            if (fullscreenRetries >= 3 || (e && e.error === 'UNSUPPORTED')) return;
-            fullscreenRetries++;
-            setTimeout(fullscreen, 600 * Math.pow(2, fullscreenRetries - 1));
+            if (e && (e.error === 'UNSUPPORTED' || e.error === 'ALREADY_FULLSCREEN')) {
+              fullscreenSettled = true;
+              return;
+            }
+            retryFullscreen();
           });
         } catch (e) {}
+        fullscreen();
+        insets();
       }
       apply();
       setup();
@@ -2215,7 +2247,7 @@
         var mq = window.matchMedia('(prefers-color-scheme: dark)');
         mq.addEventListener ? mq.addEventListener('change', apply) : mq.addListener(apply);
       } catch (e) {}
-      window.addEventListener('DOMContentLoaded', function () { apply(); insets(); });
+      window.addEventListener('DOMContentLoaded', function () { apply(); chrome(); insets(); });
       setTimeout(apply, 60);
       setTimeout(apply, 600);
     })();
