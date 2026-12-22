@@ -304,12 +304,12 @@ func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
 		if miniapp.WakeRelayConfigured() && miniAppPublishedOrigin() != "" {
 			// Sleeping, but the button points at the wake splash, which
 			// is exactly how it wakes. Keep it, repairing only drift.
-			if want := miniAppMenuURL(miniAppPublishedOrigin()); want != miniAppPublishedButtonURL() {
+			if want := miniAppMenuURL(miniAppPublishedOrigin(), false); want != miniAppPublishedButtonURL() {
 				if err := setChatMenuButton(token, miniAppMenuButtonText, want); err != nil {
 					logger.Warn("Mini App menu button not updated: " + err.Error())
 					return
 				}
-				noteMiniAppPublished(miniAppPublishedOrigin())
+				noteMiniAppPublished(miniAppPublishedOrigin(), false)
 			}
 			return
 		}
@@ -320,7 +320,7 @@ func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
 				return
 			}
-			noteMiniAppPublished("")
+			noteMiniAppPublished("", false)
 		}
 		return
 	}
@@ -337,7 +337,7 @@ func sweepMiniAppTunnel(srv miniAppWatcher, token string) {
 		logger.Warn("Mini App watchdog: " + err.Error())
 		return
 	}
-	if origin == "" || origin == miniAppPublishedOrigin() {
+	if origin == "" || (origin == miniAppPublishedOrigin() && miniAppPublishedButtonURL() == origin) {
 		return
 	}
 	// The origin changed, or a failed boot handshake just came back. The
@@ -375,14 +375,14 @@ func miniAppPublishedOrigin() string {
 	return miniappPublished
 }
 
-func noteMiniAppPublished(origin string) {
+func noteMiniAppPublished(origin string, awake bool) {
 	miniappMu.Lock()
 	defer miniappMu.Unlock()
 	miniappPublished = origin
 	if origin == "" {
 		miniappPublishedButton = ""
 	} else {
-		miniappPublishedButton = miniapp.WakeMenuURL(origin)
+		miniappPublishedButton = miniAppMenuURL(origin, awake)
 	}
 }
 
@@ -392,10 +392,15 @@ func miniAppPublishedButtonURL() string {
 	return miniappPublishedButton
 }
 
-// miniAppMenuURL is the URL for the menu button: the wake splash when
-// the relay is configured, the origin itself otherwise. Never log it,
-// the splash form carries the wake tag.
-func miniAppMenuURL(origin string) string {
+// miniAppMenuURL is the URL for the menu button. Awake launches go
+// straight to the Mini App origin: Telegram's same-origin restriction
+// blocks WebApp methods after a cross-origin splash redirect, which
+// silently kills header color and fullscreen. Sleeping launches use
+// the wake splash. Never log it, the splash form carries the wake tag.
+func miniAppMenuURL(origin string, awake bool) string {
+	if awake {
+		return origin
+	}
 	return miniapp.WakeMenuURL(origin)
 }
 
@@ -506,11 +511,11 @@ func clearChatMenuButton(token string, text string) error {
 // function is what keeps them from disagreeing.
 func publishMiniAppAddress(token string, chatID int64, address string) {
 	send(token, chatID, "Mini App:\n"+address)
-	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(address)); err != nil {
+	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(address, true)); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
-	noteMiniAppPublished(address)
+	noteMiniAppPublished(address, true)
 	logger.Info("Mini App menu button set to " + address)
 }
 
@@ -543,11 +548,11 @@ func settleBootMiniAppButton(token string, srv bootTunnel) {
 		return
 	}
 	logger.Info("Mini App shared at " + address)
-	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(address)); err != nil {
+	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(address, true)); err != nil {
 		logger.Warn("Mini App menu button not updated: " + err.Error())
 		return
 	}
-	noteMiniAppPublished(address)
+	noteMiniAppPublished(address, true)
 	logger.Info("Mini App menu button set to " + address)
 }
 
@@ -1353,7 +1358,7 @@ func Run() error {
 			// Republish the menu button once warm: while asleep it is a
 			// plain label, so wake is what points it back at the origin.
 			go func() {
-				if origin, err := srv.EnsureTunnel(); err == nil && origin != "" && origin != miniAppPublishedOrigin() {
+				if origin, err := srv.EnsureTunnel(); err == nil && origin != "" && (origin != miniAppPublishedOrigin() || miniAppPublishedButtonURL() != origin) {
 					republishMiniAppAddress(token, origin)
 				}
 			}()
@@ -1398,10 +1403,10 @@ func Run() error {
 				// The splash is tappable while provisioning runs: it
 				// publishes a wake ping and waits for the origin.
 				origin := miniapp.RecordedTunnelOrigin()
-				if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(origin)); err != nil {
+				if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(origin, false)); err != nil {
 					logger.Warn("Mini App menu button not updated: " + err.Error())
 				} else {
-					noteMiniAppPublished(origin)
+					noteMiniAppPublished(origin, false)
 				}
 			} else if err := clearChatMenuButton(token, miniAppMenuButtonStartingText); err != nil {
 				logger.Warn("Mini App menu button not cleared: " + err.Error())
@@ -4479,6 +4484,16 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 	if svc, err := onboardingService(); err == nil {
 		svc.OwnerID = cfg.AllowID
 		cfg.Onboarding = svc
+	}
+	cfg.OnTunnelSleep = func(origin string) {
+		if origin == "" || miniAppPublishedOrigin() != origin {
+			return
+		}
+		if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(origin, false)); err != nil {
+			logger.Warn("Mini App menu button not moved to wake splash: " + err.Error())
+			return
+		}
+		noteMiniAppPublished(origin, false)
 	}
 	cfg.ContextPacks = &contextpack.Service{Dir: contextpack.DefaultDir(), OwnerID: cfg.AllowID}
 	if svc, err := metricsService(); err == nil {

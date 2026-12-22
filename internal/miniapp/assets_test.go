@@ -99,6 +99,8 @@ func TestServedPagePaintsTelegramChrome(t *testing.T) {
 		"fullscreenRetries >= 3",
 		"e.error === 'UNSUPPORTED'",
 		"600 * Math.pow(2, fullscreenRetries - 1)",
+		"web_app_set_header_color",
+		"ALREADY_FULLSCREEN",
 	} {
 		if !strings.Contains(served, want) {
 			t.Errorf("served page missing %q", want)

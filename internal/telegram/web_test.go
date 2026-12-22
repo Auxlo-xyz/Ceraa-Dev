@@ -99,11 +99,11 @@ func TestTheAddressIsSentEvenWhenTheButtonCannotBeMoved(t *testing.T) {
 // one recorded address is the property worth asserting.
 func TestTheWatchdogAndTheCommandPathAgreeOnOnePublishedAddress(t *testing.T) {
 	isolateState(t)
-	noteMiniAppPublished("https://miniapp.first123.opentunnel.xyz")
+	noteMiniAppPublished("https://miniapp.first123.opentunnel.xyz", true)
 	if got := miniAppPublishedOrigin(); got != "https://miniapp.first123.opentunnel.xyz" {
 		t.Fatalf("published origin = %q, want the first address", got)
 	}
-	noteMiniAppPublished("https://miniapp.second123.opentunnel.xyz")
+	noteMiniAppPublished("https://miniapp.second123.opentunnel.xyz", true)
 	if got := miniAppPublishedOrigin(); got != "https://miniapp.second123.opentunnel.xyz" {
 		t.Fatalf("published origin = %q, want the second address", got)
 	}
@@ -115,7 +115,7 @@ func TestTheWatchdogAndTheCommandPathAgreeOnOnePublishedAddress(t *testing.T) {
 // repair.
 func TestPublishingRecordsTheAddressTheWatchdogComparesAgainst(t *testing.T) {
 	isolateState(t)
-	noteMiniAppPublished("")
+	noteMiniAppPublished("", false)
 	var mu sync.Mutex
 	seen := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

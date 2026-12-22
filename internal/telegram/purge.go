@@ -31,11 +31,11 @@ const purgeNotice = miniapp.TunnelStartWindow + 5*time.Second
 // for a second link to compare against the first. The button is the surface
 // the address belongs on, so that is the only surface it moves.
 func republishMiniAppAddress(token string, origin string) {
-	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(origin)); err != nil {
+	if err := setChatMenuButton(token, miniAppMenuButtonText, miniAppMenuURL(origin, true)); err != nil {
 		logger.Warn("Mini App republish: menu button not updated: " + err.Error())
 		return
 	}
-	noteMiniAppPublished(origin)
+	noteMiniAppPublished(origin, true)
 	logger.Info("Mini App republished at " + origin)
 }
 

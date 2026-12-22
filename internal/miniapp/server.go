@@ -197,6 +197,10 @@ type Config struct {
 	// carries no timezone, so this surface is where it is learned; the bot
 	// stamps it on the session with the next message.
 	SetTimezone func(tz string) error
+	// OnTunnelSleep runs after an idle tunnel closes, with its stable
+	// origin. The bot uses it to move the menu button back to the wake
+	// splash immediately; awake launches stay direct-origin.
+	OnTunnelSleep func(origin string)
 	// AppToken is the bearer token the Ceraa Android app presents. Empty
 	// disables the app surface rather than admitting everyone.
 	AppToken string
@@ -1249,8 +1253,12 @@ func (s *Server) IdleShutdownTunnel(now time.Time) bool {
 	s.tunnel = nil
 	s.tunnelDesired = false
 	s.tunnelMu.Unlock()
+	origin := tunnel.Origin()
 	tunnel.Close()
 	logger.Info("Mini App tunnel sleeping after " + idle.String() + " idle")
+	if s.cfg.OnTunnelSleep != nil {
+		go s.cfg.OnTunnelSleep(origin)
+	}
 	return true
 }
 

@@ -38,6 +38,35 @@
   <script src="ceraa-wake-splash.js"></script>
   <script>
     document.documentElement.dataset.theme = CeraaWake.theme();
+    // The splash is the launch origin. Telegram's same-origin
+    // restriction blocks WebApp methods after the cross-origin redirect
+    // into the tunnel, so paint chrome and request fullscreen here,
+    // where the bridge still accepts them. State carries over.
+    (function () {
+      function post(eventType, eventData) {
+        try {
+          if (window.TelegramWebviewProxy) {
+            window.TelegramWebviewProxy.postEvent(eventType, JSON.stringify(eventData || ""));
+          } else if (window.external && "notify" in window.external) {
+            window.external.notify(JSON.stringify({eventType: eventType, eventData: eventData || ""}));
+          } else if (window.parent && window.parent !== window) {
+            window.parent.postMessage(JSON.stringify({eventType: eventType, eventData: eventData || ""}), "https://web.telegram.org");
+          }
+        } catch (e) {}
+      }
+      function chrome() {
+        post("web_app_set_header_color", {color: "#0062ff"});
+        post("web_app_set_background_color", {color: "#0062ff"});
+        post("web_app_set_bottom_bar_color", {color: "#000000"});
+      }
+      post("web_app_ready");
+      chrome();
+      post("web_app_expand");
+      post("web_app_request_fullscreen");
+      [600, 1800, 4200].forEach(function (delay) {
+        setTimeout(function () { chrome(); post("web_app_request_fullscreen"); }, delay);
+      });
+    })();
     var statusEl = document.getElementById("status");
     var retryBtn = document.getElementById("retry");
     function run() {

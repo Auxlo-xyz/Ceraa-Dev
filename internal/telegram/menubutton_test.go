@@ -177,8 +177,8 @@ func (failingBootTunnel) StartTunnel() (string, error) {
 // button to whatever announces, with no /web share needed.
 func TestTheWatchdogRecoversAFailedBootTunnel(t *testing.T) {
 	withMenuOwner(t, 4242, false)
-	noteMiniAppPublished("")
-	defer noteMiniAppPublished("")
+	noteMiniAppPublished("", false)
+	defer noteMiniAppPublished("", false)
 
 	var mu sync.Mutex
 	var bodies []string
@@ -294,7 +294,7 @@ func (okBootTunnel) StartTunnel() (string, error) {
 // telegram to clear.
 func TestSettleBootSuccessPublishes(t *testing.T) {
 	withMenuOwner(t, 4242, false)
-	defer noteMiniAppPublished("")
+	defer noteMiniAppPublished("", false)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -307,5 +307,20 @@ func TestSettleBootSuccessPublishes(t *testing.T) {
 	settleBootMiniAppButton("t", okBootTunnel{})
 	if miniAppPublishedOrigin() == "" {
 		t.Fatal("successful boot provision did not publish the origin")
+	}
+}
+
+// Awake launches must stay on the Mini App origin. Telegram's
+// same-origin restriction blocks WebApp methods after the splash's
+// cross-origin redirect, so an always-splash button silently killed
+// header color and fullscreen. Asleep launches still use the splash.
+func TestMenuURLDirectWhenAwakeSplashWhenAsleep(t *testing.T) {
+	t.Setenv("CERAA_WAKE", "on")
+	origin := "https://miniapp.testid123.opentunnel.xyz"
+	if got := miniAppMenuURL(origin, true); got != origin {
+		t.Errorf("awake menu URL = %q, want direct origin", got)
+	}
+	if got := miniAppMenuURL(origin, false); got == origin {
+		t.Errorf("asleep menu URL = direct origin, want wake splash")
 	}
 }
