@@ -1184,6 +1184,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// "this is a multi-step task" is the work done, not the requests spent.
 	toolCalls := 0
 	correctiveToolRetryUsed := false
+	autoHealFailures := 0
 	finalContentRetryUsed := false
 	goalEmptyRetries := 0
 	refusalNudged := false
@@ -1558,20 +1559,51 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				content.Reset()
 			}
 		}
-		if len(calls) == 0 && !forceFinalResponse {
+		if len(calls) == 0 && !forceFinalResponse && containsPseudoCall(content.String()) {
+			healed := false
 			if textCall, ok := llm.ParseTextToolCall(content.String()); ok {
 				calls = []llm.StreamedToolCall{textCall}
-				content.Reset()
-			} else if llm.ContainsTextToolCall(content.String()) {
-				content.Reset()
-				if !correctiveToolRetryUsed {
-					correctiveToolRetryUsed = true
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous response emitted a tool call as text. Use the actual tool-calling mechanism and do not return tool-call tags in content."})
-					step++
-					continue
+				healed = true
+			} else if s := salvagePseudoCall(content.String()); s.found && !s.ambiguous {
+				if validated, ok := r.validateSalvage(s); ok {
+					calls = []llm.StreamedToolCall{validated.call}
+					healed = true
 				}
 			}
+			// Strip pseudo noise from the live turn before its first
+			// persist; cached history is never rewritten retroactively
+			// (cache prefix), old noise leaves only at a fold epoch.
+			stripped := stripPseudoNoise(content.String())
+			content.Reset()
+			content.WriteString(stripped)
+			if healed {
+				autoHealFailures = 0
+				content.Reset()
+			} else {
+				autoHealFailures++
+				if autoHealFailures == 2 && r.cfg.Compactor != nil {
+					if r.cb.OnCompactionStart != nil {
+						r.cb.OnCompactionStart()
+					}
+					ok, compactErr := r.cfg.Compactor.Compact(ctx, sess)
+					if r.cb.OnCompactionDone != nil {
+						r.cb.OnCompactionDone(ok, compactErr)
+					}
+					if compactErr == nil && ok {
+						r.instructions.Seen().Reset()
+					}
+				}
+				if autoHealFailures >= 3 {
+					forceFinalResponse = true
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Tool calls kept arriving as malformed text. Stop and report your current state and what remains, in plain text only."})
+				} else {
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous tool call arrived as malformed text and was discarded. Emit exactly one short structured tool call now, nothing else."})
+				}
+				step++
+				continue
+			}
 		}
+		calls = dedupeCalls(calls)
 		// This step is continuing work rather than answering, so anything it put on
 		// the content channel was reasoning. Told before the calls are dispatched so
 		// a consumer can correct its own state while the step is still in hand.
