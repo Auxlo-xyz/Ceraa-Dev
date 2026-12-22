@@ -6,7 +6,8 @@ import (
 )
 
 // The prompt an owner answers names its receipt and the member who
-// requested it; the decision message repeats the receipt code.
+// requested it; the decision message is the plain outcome with the
+// tick or cross glyph, no receipt code or internal decision name.
 func TestPermissionPromptAndDecisionNameReceiptAndRequester(t *testing.T) {
 	receiptID := "apr_0123456789abcdef0123456789abcdef"
 	member := runActor{userID: 777, restricted: true}
@@ -18,8 +19,15 @@ func TestPermissionPromptAndDecisionNameReceiptAndRequester(t *testing.T) {
 			t.Fatalf("prompt missing %q:\n%s", want, text)
 		}
 	}
-	if got := permissionDecisionText("deny", receiptID); got != "Permission deny recorded · receipt apr_01234567" {
-		t.Fatalf("decision text = %q", got)
+	for decision, want := range map[string]string{
+		"allowOnce":                   "✓ Permission granted.",
+		"allowAlways":                 "✓ Permission granted.",
+		"deny":                        "✕ Granting permission failed.",
+		"expired or already answered": "✕ Granting permission failed.",
+	} {
+		if got := permissionDecisionText(decision); got != want {
+			t.Fatalf("decision text for %q = %q, want %q", decision, got, want)
+		}
 	}
 	if got := approvalAuditScope(-100123); got != "telegram-group:-100123" {
 		t.Fatalf("group audit scope = %q", got)

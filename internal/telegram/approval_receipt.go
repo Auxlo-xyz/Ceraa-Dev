@@ -9,9 +9,9 @@ import (
 )
 
 // Approval receipts on Telegram: every permission prompt names its
-// receipt short code and who requested the action, and the decision
-// message repeats the code, so the owner can later pull the durable
-// record with `ceraa approvals show <code>` or the Mini App API.
+// receipt short code and who requested the action, so the owner can
+// later pull the durable record with `ceraa approvals show <code>`
+// or the Mini App API. The decision message is just the outcome.
 // Member-requested approvals already route to the owner's DM
 // (promptDestination); the requester line is what tells the owner whose
 // run is asking, since the prompt itself no longer sits in the group.
@@ -37,17 +37,17 @@ func permissionPromptText(prefix, tool string, args any, receiptID, requester st
 	return text
 }
 
-// permissionDecisionText is the edited prompt after a tap, receipt
-// included so the chat itself carries the reference.
-func permissionDecisionText(decision, receiptID string) string {
-	text := "Permission " + decision + " recorded"
-	if strings.HasPrefix(decision, "expired") {
-		text = "Permission request " + decision
+// permissionDecisionText is the edited prompt after a tap. Plain
+// outcome only, with the same non-emoji tick and cross the permission
+// buttons themselves carry; the receipt code stays on the prompt and
+// in the audit log, not in the result line.
+func permissionDecisionText(decision string) string {
+	switch decision {
+	case "allowOnce", "allowAlways":
+		return "✓ Permission granted."
+	default:
+		return "✕ Granting permission failed."
 	}
-	if receiptID != "" {
-		text += " · receipt " + auditlog.ShortCodeFor(receiptID)
-	}
-	return text
 }
 
 // approvalAuditScope is the audit isolation scope for a chat: a group
