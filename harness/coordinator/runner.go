@@ -1557,10 +1557,29 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			calls = nil
 			if llm.ContainsTextToolCall(content.String()) {
 				content.Reset()
+			} else if containsPseudoCall(content.String()) {
+				stripped := stripPseudoNoise(content.String())
+				content.Reset()
+				content.WriteString(stripped)
 			}
 		}
 		if len(calls) > 0 {
 			autoHealFailures = 0
+			// The live malformity's commonest shape: one structured call
+			// plus a screenful of pseudo-call text beside it. Healing
+			// only ran with zero structured calls, so the pseudo text
+			// persisted verbatim and poisoned every later turn. Strip
+			// it from the live turn before first persist (cache-safe),
+			// keep the structured calls, and tell the model once.
+			if containsPseudoCall(content.String()) {
+				stripped := stripPseudoNoise(content.String())
+				content.Reset()
+				content.WriteString(stripped)
+				logger.Warn(fmt.Sprintf("run %s discarded pseudo-call text beside structured calls", r.cfg.SessionID))
+				if !budgetYielded {
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Some tool calls in your previous message arrived as malformed text and were discarded; only structured tool calls execute. If any discarded call is still needed, reissue it as a structured tool call."})
+				}
+			}
 		}
 		if len(calls) == 0 && !forceFinalResponse && containsPseudoCall(content.String()) {
 			healed := false
@@ -1580,10 +1599,32 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			} else if textCall, ok := llm.ParseTextToolCall(content.String()); ok {
 				calls = []llm.StreamedToolCall{textCall}
 				healed = true
-			} else if s := salvagePseudoCall(content.String()); s.found && !s.ambiguous {
-				if validated, ok := r.validateSalvage(s); ok {
-					calls = []llm.StreamedToolCall{validated.call}
-					healed = true
+			} else if s := salvagePseudoCall(content.String()); s.found {
+				if !s.ambiguous {
+					if validated, ok := r.validateSalvage(s); ok {
+						calls = []llm.StreamedToolCall{validated.call}
+						healed = true
+					}
+				}
+				if !healed {
+					// Several distinct calls, or one uncertain mutating
+					// call: never execute from salvage, but do not lose
+					// the work either. Validate every deduped call and
+					// hand the payload back for one structured
+					// run_batch reissue, like the raw-array path. A
+					// generic re-ask here is what made the model repeat
+					// the same screenful bigger.
+					payloadBytes := 0
+					for _, c := range s.calls {
+						payloadBytes += len(c.Arguments)
+					}
+					if payloadBytes <= 96<<10 {
+						if validated, invalid := r.validateRawBatch(rawBatch{calls: s.calls}); invalid == "" {
+							reissue = rawBatchReissue(validated)
+						} else {
+							reissue = "Your previous tool calls arrived as malformed text and were discarded, nothing was executed. Call " + invalid + " did not validate. Emit exactly one structured tool call now, nothing else."
+						}
+					}
 				}
 			}
 			// Strip pseudo noise from the live turn before its first

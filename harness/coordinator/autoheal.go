@@ -23,14 +23,21 @@ import (
 var (
 	invokePattern = regexp.MustCompile(`(?is)<(?:antml:)?invoke\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*?)</(?:antml:)?invoke>`)
 	invokeOpen    = regexp.MustCompile(`(?is)<(?:antml:)?invoke\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*)`)
-	paramPattern  = regexp.MustCompile(`(?is)<(?:antml:)?parameter\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*?)</(?:antml:)?parameter>`)
-	toolCallJSON  = regexp.MustCompile(`(?is)<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|</function>|$)`)
-	pseudoNoise   = regexp.MustCompile(`(?is)<(?:antml:)?function_calls>.*?(?:</(?:antml:)?function_calls>|$)|<tool_call>.*?(?:</tool_call>|</function>|$)|</?(?:antml:)?(?:function_calls|invoke|parameter|tool_call|function)[^>]*>`)
+	// The live malformity's second shape: <function=bash> wrapping the
+	// same <parameter name="..."> body, closed by </function>.
+	functionPattern = regexp.MustCompile(`(?is)<function=([a-zA-Z0-9_.-]+)\s*>(.*?)</function>`)
+	paramPattern    = regexp.MustCompile(`(?is)<(?:antml:)?parameter\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*?)</(?:antml:)?parameter>`)
+	toolCallJSON    = regexp.MustCompile(`(?is)<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|</function>|$)`)
+	// Whole blocks first, bodies included: stripping only the tags left
+	// the parameter bodies behind as prose, which kept poisoning the
+	// next turn. Stray tags are the last alternative.
+	pseudoNoise = regexp.MustCompile(`(?is)<(?:antml:)?function_calls>.*?(?:</(?:antml:)?function_calls>|$)|<tool_call>.*?(?:</tool_call>|</function>|$)|<function=[^>]*>.*?(?:</function>|$)|<(?:antml:)?invoke\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?invoke>|$)|<(?:antml:)?parameter\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?parameter>|$)|</?(?:antml:)?(?:function_calls|invoke|parameter|tool_call|function)[^>]*>`)
 )
 
 type salvage struct {
 	call      llm.StreamedToolCall
-	certain   bool // balanced tags and valid JSON, nothing repaired
+	calls     []llm.StreamedToolCall // every unique candidate, deduped, in order
+	certain   bool                   // balanced tags and valid JSON, nothing repaired
 	found     bool
 	ambiguous bool
 }
@@ -69,6 +76,7 @@ func stripPseudoNoise(text string) string {
 func containsPseudoCall(text string) bool {
 	return strings.Contains(text, "<invoke") || strings.Contains(text, "antml:invoke") ||
 		strings.Contains(text, "<tool_call") || strings.Contains(text, "<function_calls") ||
+		strings.Contains(text, "<function=") || strings.Contains(text, "</function>") ||
 		llm.ContainsTextToolCall(text) || looksLikeRawBatch(text)
 }
 
@@ -211,7 +219,7 @@ func rawBatchReissue(rb rawBatch) string {
 		entries = append(entries, entry{Summary: summary, Tool: call.Name, Arguments: args})
 	}
 	payload, _ := json.Marshal(map[string]any{"calls": entries})
-	return "Your previous run_batch arrived as raw JSON text and was discarded, nothing was executed. " +
+	return "Your previous tool calls arrived as malformed text and were discarded, nothing was executed. " +
 		"Emit exactly one structured run_batch tool call with exactly these calls, nothing else, no prose: " +
 		string(payload)
 }
@@ -240,13 +248,22 @@ func salvagePseudoCall(text string) salvage {
 		certain bool
 	}
 	var candidates []candidate
-	for _, m := range invokePattern.FindAllStringSubmatch(text, -1) {
+	addParamBlock := func(name, body string) {
 		args := map[string]any{}
-		for _, p := range paramPattern.FindAllStringSubmatch(m[2], -1) {
+		for _, p := range paramPattern.FindAllStringSubmatch(body, -1) {
 			args[p[1]] = parseParamValue(p[2])
 		}
+		if len(args) == 0 {
+			return
+		}
 		encoded, _ := json.Marshal(args)
-		candidates = append(candidates, candidate{llm.StreamedToolCall{Name: m[1], Arguments: string(encoded)}, true})
+		candidates = append(candidates, candidate{llm.StreamedToolCall{Name: name, Arguments: string(encoded)}, true})
+	}
+	for _, m := range invokePattern.FindAllStringSubmatch(text, -1) {
+		addParamBlock(m[1], m[2])
+	}
+	for _, m := range functionPattern.FindAllStringSubmatch(text, -1) {
+		addParamBlock(m[1], m[2])
 	}
 	if len(candidates) == 0 {
 		if m := invokeOpen.FindStringSubmatch(text); m != nil {
@@ -288,22 +305,30 @@ func salvagePseudoCall(text string) salvage {
 		candidates = append(candidates, candidate{llm.StreamedToolCall{Name: name, Arguments: string(args)}, certain})
 	}
 	unique := map[string]candidate{}
+	var order []string
 	for _, c := range candidates {
 		fp := callFingerprint(c.call.Name, c.call.Arguments)
-		if prior, ok := unique[fp]; !ok || (c.certain && !prior.certain) {
+		if prior, ok := unique[fp]; !ok {
+			unique[fp] = c
+			order = append(order, fp)
+		} else if c.certain && !prior.certain {
 			unique[fp] = c
 		}
 	}
 	if len(unique) == 0 {
 		return salvage{}
 	}
-	if len(unique) > 1 {
-		return salvage{found: true, ambiguous: true}
+	out := salvage{found: true, certain: true}
+	for _, fp := range order {
+		c := unique[fp]
+		out.calls = append(out.calls, c.call)
+		if !c.certain {
+			out.certain = false
+		}
 	}
-	for _, c := range unique {
-		return salvage{call: c.call, certain: c.certain, found: true}
-	}
-	return salvage{}
+	out.call = out.calls[0]
+	out.ambiguous = len(out.calls) > 1
+	return out
 }
 
 // validateSalvage checks the salvaged call against the registry schema and
