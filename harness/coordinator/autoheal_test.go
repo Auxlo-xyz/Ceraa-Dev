@@ -89,3 +89,52 @@ func TestStripPseudoNoiseOnlyLiveTurnHistoryUntouched(t *testing.T) {
 		t.Fatal("cached history was rewritten retroactively")
 	}
 }
+
+func TestRawBatchArrayParsedValidatedReissuedNotExecuted(t *testing.T) {
+	r := &Runner{reg: tool.DefaultRegistry()}
+	// Screenshot shape: head truncated mid-object, then complete writes.
+	text := "...0\n}\n\"}}, {\"summary\": \"Adding fib\", \"tool\": \"write\", \"arguments\": {\"path\": \"fib.c\", \"content\": \"int main(void){return 0;}\"}}, {\"summary\": \"Adding primes\", \"tool\": \"write\", \"arguments\": {\"path\": \"primes.c\", \"content\": \"x\"}}]\n10 last"
+	rb, ok := parseRawBatchArray(text)
+	if !ok || len(rb.calls) != 2 {
+		t.Fatalf("raw batch = %+v ok=%v", rb, ok)
+	}
+	validated, invalid := r.validateRawBatch(rb)
+	if invalid != "" {
+		t.Fatalf("valid batch refused at %s", invalid)
+	}
+	reissue := rawBatchReissue(validated)
+	if !strings.Contains(reissue, "exactly one structured run_batch") ||
+		!strings.Contains(reissue, "nothing was executed") ||
+		!strings.Contains(reissue, `"tool":"write"`) ||
+		!strings.Contains(reissue, "fib.c") {
+		t.Fatalf("reissue missing payload or safety wording: %s", reissue)
+	}
+	// Strip is cache-safe: live turn only, raw array gone, prose kept.
+	if got := stripRawBatch(text, rb); strings.Contains(got, "fib.c") || strings.Contains(got, "\"tool\"") {
+		t.Fatalf("raw batch not stripped: %q", got)
+	}
+	if !containsPseudoCall(text) {
+		t.Fatal("raw batch must enter the auto-heal path")
+	}
+}
+
+func TestRawBatchDedupesAndRefusesInvalid(t *testing.T) {
+	r := &Runner{reg: tool.DefaultRegistry()}
+	entry := `{"summary":"Reading","tool":"read","arguments":{"path":"a.go"}}`
+	rb, ok := parseRawBatchArray("[" + entry + "," + entry + "," + entry + "]")
+	if !ok || len(rb.calls) != 1 {
+		t.Fatalf("repeated raw calls must dedupe to one: %+v", rb)
+	}
+	bad := `[{"summary":"Bad","tool":"write","arguments":{"bogus":1}},{"summary":"Ok","tool":"read","arguments":{"path":"a.go"}}]`
+	rb, ok = parseRawBatchArray(bad)
+	if !ok {
+		t.Fatal("bad batch should still parse for the corrective re-ask")
+	}
+	if _, invalid := r.validateRawBatch(rb); invalid == "" {
+		t.Fatal("schema-invalid raw batch call must refuse validation")
+	}
+	// A lone quoted JSON example in prose is not a batch.
+	if _, ok := parseRawBatchArray(`Example: {"tool":"read","arguments":{"path":"a.go"}} done`); ok {
+		t.Fatal("lone object without array shape must not parse as batch")
+	}
+}

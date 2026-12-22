@@ -1559,9 +1559,25 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				content.Reset()
 			}
 		}
+		if len(calls) > 0 {
+			autoHealFailures = 0
+		}
 		if len(calls) == 0 && !forceFinalResponse && containsPseudoCall(content.String()) {
 			healed := false
-			if textCall, ok := llm.ParseTextToolCall(content.String()); ok {
+			reissue := ""
+			if rb, ok := parseRawBatchArray(content.String()); ok {
+				// Raw run_batch array: validate every call, strip the
+				// text cache-safe, and force one structured reissue.
+				// Salvaged calls never execute directly, mutating or not.
+				strippedBatch := stripPseudoNoise(stripRawBatch(content.String(), rb))
+				content.Reset()
+				content.WriteString(strippedBatch)
+				if validated, invalid := r.validateRawBatch(rb); invalid == "" {
+					reissue = rawBatchReissue(validated)
+				} else {
+					reissue = "Your previous run_batch arrived as raw JSON text and was discarded, nothing was executed. Call " + invalid + " did not validate. Emit exactly one structured run_batch tool call with corrected calls, nothing else."
+				}
+			} else if textCall, ok := llm.ParseTextToolCall(content.String()); ok {
 				calls = []llm.StreamedToolCall{textCall}
 				healed = true
 			} else if s := salvagePseudoCall(content.String()); s.found && !s.ambiguous {
@@ -1596,6 +1612,8 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if autoHealFailures >= 3 {
 					forceFinalResponse = true
 					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Tool calls kept arriving as malformed text. Stop and report your current state and what remains, in plain text only."})
+				} else if reissue != "" {
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: reissue})
 				} else {
 					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous tool call arrived as malformed text and was discarded. Emit exactly one short structured tool call now, nothing else."})
 				}
