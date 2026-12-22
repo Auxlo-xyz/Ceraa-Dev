@@ -85,6 +85,7 @@ func (r *Runner) memrieRelated(oldBlock, query, scope string, bondAge time.Durat
 	budgets := r.tierBudgets()
 	return memrie.ConsultTurn(context.Background(), memrie.ConsultInput{
 		Bin: bin, Query: query, Scope: scope, Tier: r.memrieTier(),
+		Hint:    memrie.AdvanceEntityTurn(r.cfg.SessionID, scope),
 		Session: r.cfg.SessionID, OldBlock: oldBlock, Old: oldClaimMeta(oldBlock),
 		BudgetChars: budgets.RelatedChars,
 		// The old block's item ceiling: claims, notes, and

@@ -54,25 +54,33 @@ import (
 // shadow comparison is not perfectly side-effect free inside
 // the engine database.
 func RecallSearch(ctx context.Context, bin, query, scope, tier string, old func() (string, error)) (string, error) {
+	return RecallSearchSession(ctx, bin, query, scope, tier, "", old)
+}
+
+// RecallSearchSession is RecallSearch with the calling session,
+// so the carried entity hint rides the engine leg and the top
+// hit's entity refreshes the carry, same scope rule as match.
+func RecallSearchSession(ctx context.Context, bin, query, scope, tier, session string, old func() (string, error)) (string, error) {
 	mode := ModeFromEnv()
 	if mode == ModeOff {
 		return old()
 	}
 	if mode == ModeShadow {
 		out, err := old()
-		shadowRecallCompare(ctx, bin, query, scope, tier, out)
+		shadowRecallCompare(ctx, bin, query, scope, tier, session, out)
 		return out, err
 	}
 	if bin == "" {
 		logger.Get().Info("memrie recall degraded (binary unresolved); old memory stores serve")
 		return old()
 	}
-	res, err := Shared(bin).Recall(ctx, query, scope, tier)
+	res, err := Shared(bin).RecallHint(ctx, query, scope, tier, CurrentEntityHint(session, scope))
 	if err != nil {
 		logger.Get().Info(fmt.Sprintf("memrie recall degraded (%v); old memory stores serve", err))
 		return old()
 	}
 	kept, _ := FilterRecall(res.Hits, scope, false)
+	RecordTopEntity(session, scope, TopEntity(kept))
 	return RenderRecall(StripMediaForScope(kept, scope)), nil
 }
 
@@ -98,14 +106,17 @@ var recallClaimIDRe = regexp.MustCompile(`clm_[0-9a-f]+`)
 // without touching what the caller returns. Old hit ids are the
 // claim ids the old output names; archive entry lines carry no
 // ids, so the diff is claim-shaped, like the turn instrumentation.
-func shadowRecallCompare(ctx context.Context, bin, query, scope, tier, oldOut string) {
+func shadowRecallCompare(ctx context.Context, bin, query, scope, tier, session, oldOut string) {
 	if bin == "" {
 		return
 	}
-	res, err := Shared(bin).Recall(ctx, query, scope, tier)
+	res, err := Shared(bin).RecallHint(ctx, query, scope, tier, CurrentEntityHint(session, scope))
 	if err != nil {
 		logger.Get().Info(fmt.Sprintf("memrie recall shadow degraded (%v); old result served", err))
 		return
+	}
+	if kept, _ := FilterRecall(res.Hits, scope, false); len(kept) > 0 {
+		RecordTopEntity(session, scope, TopEntity(kept))
 	}
 	newIDs := make([]string, 0, len(res.Hits))
 	for _, h := range res.Hits {

@@ -316,7 +316,8 @@ func (t *RecallMemoryTool) Run(spec operation.Spec) (string, error) {
 			opts.PrivacyScope = runScope
 			return compaction.SearchMemory(dir, session, regex, opts)
 		}
-		return memrie.RecallSearch(context.Background(), provision.MemriePath(), regex, runScope, memoryTier(spec), old)
+		caller, _ := spec.Args["session_id"].(string)
+		return memrie.RecallSearchSession(context.Background(), provision.MemriePath(), regex, runScope, memoryTier(spec), caller, old)
 	}
 	if session == "all" {
 		regex, _ := spec.Args["regex"].(string)

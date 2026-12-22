@@ -219,6 +219,10 @@ type ConsultInput struct {
 	BudgetChars int
 	ItemCap     int
 	BondAge     time.Duration
+	// Hint is the session entity hint for this turn, from
+	// AdvanceEntityTurn. The top kept hit's entity is recorded
+	// back into the carry on success.
+	Hint EntityHint
 }
 
 // Consult is the per-turn dual-run: match on the engine, diff
@@ -246,7 +250,7 @@ func ConsultTurn(ctx context.Context, in ConsultInput) string {
 	}
 	client := Shared(in.Bin)
 	start := time.Now()
-	res, err := client.Match(ctx, in.Query, in.Scope, in.Tier, in.Session, nil)
+	res, err := client.MatchHint(ctx, in.Query, in.Scope, in.Tier, in.Session, nil, in.Hint)
 	rec := TurnRecord{
 		Mode: mode, Channel: "related", Scope: in.Scope, Session: in.Session,
 		OldChars: len(in.OldBlock), OldHits: len(in.Old),
@@ -264,6 +268,7 @@ func ConsultTurn(ctx context.Context, in ConsultInput) string {
 	// Boundary filter before injection: scope and status re-checked
 	// on this side, whatever the engine returned.
 	keptHits, _ := FilterInjectable(res.Hits, in.Scope)
+	RecordTopEntity(in.Session, in.Scope, TopEntity(keptHits))
 	newBlock := RenderRelated(StripMediaForScope(keptHits, in.Scope), in.BudgetChars)
 	newMeta := make([]HitMeta, 0, len(res.Hits))
 	for _, h := range res.Hits {

@@ -175,6 +175,30 @@ type Hit struct {
 	ValidTo    int64  `json:"valid_to,omitempty"`
 	Historical bool   `json:"historical,omitempty"`
 	Leg        string `json:"leg,omitempty"`
+	// Entity is the normalized entity a claim hit is about
+	// (generic "user" excluded); empty for notes, episodes, and
+	// older engines. Feeds the session entity hint carry.
+	Entity string `json:"entity,omitempty"`
+}
+
+// EntityHint is the session's current entity plus turns since
+// it was last the top hit. The engine applies a soft decaying
+// prior behind its shadow gate; empty Entity sends nothing, so
+// older engines never see unknown params.
+type EntityHint struct {
+	Entity   string
+	TurnsAgo int
+}
+
+func (h EntityHint) params() map[string]any {
+	if h.Entity == "" {
+		return nil
+	}
+	turns := h.TurnsAgo
+	if turns < 0 {
+		turns = 0
+	}
+	return map[string]any{"entity_hint": h.Entity, "entity_hint_turns_ago": turns}
 }
 
 type MatchResult struct {
@@ -474,10 +498,20 @@ func readLine(r *bufio.Reader, limit int) ([]byte, error) {
 // before ranking, so isolation matches the old stores.
 
 func (c *Client) Match(ctx context.Context, query, scope, tier, session string, shown []string) (MatchResult, error) {
-	var out MatchResult
-	err := c.Call(ctx, "match", map[string]any{
+	return c.MatchHint(ctx, query, scope, tier, session, shown, EntityHint{})
+}
+
+// MatchHint is Match with a session entity hint for pronoun
+// follow-ups; the engine prior stays shadow-gated engine-side.
+func (c *Client) MatchHint(ctx context.Context, query, scope, tier, session string, shown []string, hint EntityHint) (MatchResult, error) {
+	params := map[string]any{
 		"query": query, "scope": scope, "tier": tier, "session": session, "shown": shown,
-	}, &out)
+	}
+	for k, v := range hint.params() {
+		params[k] = v
+	}
+	var out MatchResult
+	err := c.Call(ctx, "match", params, &out)
 	return out, err
 }
 
@@ -518,13 +552,25 @@ func (c *Client) Forget(ctx context.Context, scope, idOrText string) (map[string
 }
 
 func (c *Client) Recall(ctx context.Context, query, scope, tier string) (MatchResult, error) {
-	return c.RecallAsOf(ctx, query, scope, tier, 0, false)
+	return c.RecallHint(ctx, query, scope, tier, EntityHint{})
+}
+
+// RecallHint is Recall with a session entity hint.
+func (c *Client) RecallHint(ctx context.Context, query, scope, tier string, hint EntityHint) (MatchResult, error) {
+	return c.recallAsOfHint(ctx, query, scope, tier, 0, false, hint)
 }
 
 // RecallAsOf asks what was valid at asOfMs (0 = current). History
 // explicitly includes forgotten claims, labelled forgotten.
 func (c *Client) RecallAsOf(ctx context.Context, query, scope, tier string, asOfMs int64, history bool) (MatchResult, error) {
+	return c.recallAsOfHint(ctx, query, scope, tier, asOfMs, history, EntityHint{})
+}
+
+func (c *Client) recallAsOfHint(ctx context.Context, query, scope, tier string, asOfMs int64, history bool, hint EntityHint) (MatchResult, error) {
 	params := map[string]any{"query": query, "scope": scope, "tier": tier}
+	for k, v := range hint.params() {
+		params[k] = v
+	}
 	if asOfMs > 0 {
 		params["as_of"] = asOfMs
 		params["history"] = history
