@@ -177,9 +177,12 @@ func TestThrashCheapTurnKeepsThreeStreak(t *testing.T) {
 
 // Rejected tool summaries are corrective schema errors: the tool never ran.
 // Two of them in a row on an expensive turn used to trip the two-strike
-// pacing breaker and roll back edits the run had already made. Rollback is
-// for real execution failures and six unverified edits, not for a summary
-// the harness refused.
+// pacing breaker and roll back edits the run had already made. They also
+// armed the generic corrective forced final, disabling tools on the next
+// request and stopping the run mid-task until the user said continue.
+// Rollback and forced finals are for real execution failures and six
+// unverified edits, not for a summary the harness refused: the model
+// repairs the label inside the run and the work continues.
 func TestCorrectiveSummaryRejectionsNeverRollBackEdits(t *testing.T) {
 	workDir := t.TempDir()
 	target := filepath.Join(workDir, "notes.txt")
@@ -190,10 +193,14 @@ func TestCorrectiveSummaryRejectionsNeverRollBackEdits(t *testing.T) {
 
 	var requests atomic.Int32
 	var sawRollbackNote atomic.Bool
+	var sawToolsDisabled atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["tool_choice"] == "none" {
+			sawToolsDisabled.Store(true)
+		}
 		if encoded, err := json.Marshal(body); err == nil &&
 			(strings.Contains(string(encoded), "<rollback>") || strings.Contains(string(encoded), "pacing_breaker")) {
 			sawRollbackNote.Store(true)
@@ -228,6 +235,14 @@ func TestCorrectiveSummaryRejectionsNeverRollBackEdits(t *testing.T) {
 				"command": "true",
 			})
 			payload = call(fmt.Sprintf("bash-bad-%d", requests.Load()), "bash", string(args))
+		case 4:
+			// The repair lands in-run, with a natural slash summary:
+			// tools must still be live after two rejections.
+			args, _ := json.Marshal(map[string]any{
+				"summary": "Checking the file I/O behavior",
+				"command": "true",
+			})
+			payload = call("bash-good", "bash", string(args))
 		default:
 			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": "done"}}}}
 		}
@@ -270,6 +285,12 @@ func TestCorrectiveSummaryRejectionsNeverRollBackEdits(t *testing.T) {
 	}
 	if sawRollbackNote.Load() {
 		t.Fatal("corrective summary rejections produced a pacing breaker or rollback note")
+	}
+	if sawToolsDisabled.Load() {
+		t.Fatal("corrective summary rejections disabled tools and stopped the run")
+	}
+	if requests.Load() != 5 {
+		t.Fatalf("requests=%d, want 5 (write, two rejections, repaired call, final)", requests.Load())
 	}
 	got, err := os.ReadFile(target)
 	if err != nil {

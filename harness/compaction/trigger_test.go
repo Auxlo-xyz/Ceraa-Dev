@@ -19,12 +19,12 @@ func compactorFor(window, maxOutput int) *Compactor {
 // already reduced, so the same reservation was counted twice. The result was not
 // a percentage at all: a 200k model compacted at 80% of its window and a 32k one
 // at 12%, neither of which was ever chosen.
-func TestCompactAtIsEightyFivePercentOfAnyGenerousWindow(t *testing.T) {
+func TestCompactAtIsEightyPercentOfAnyGenerousWindow(t *testing.T) {
 	for _, window := range []int{400000, 512000, 1000000, 2000000} {
 		c := compactorFor(window, 8192)
-		want := window * 85 / 100
+		want := window * 80 / 100
 		if got := c.compactAt(); got != want {
-			t.Errorf("window %d: compactAt = %d, want %d (85%%)", window, got, want)
+			t.Errorf("window %d: compactAt = %d, want %d (80%%)", window, got, want)
 		}
 	}
 }
@@ -36,7 +36,7 @@ func TestCompactAtIsEightyFivePercentOfAnyGenerousWindow(t *testing.T) {
 // The reported bug, end to end. A split-reporting endpoint reports the cache read
 // beside the fresh input, so the turn's TotalTokens carries the fresh tokens only.
 // This session's last turn re-read a 185k prefix and reported 2,700 tokens; the
-// trigger compared that against 85% of the window and stayed silent while the real
+// trigger compared that against 80% of the window and stayed silent while the real
 // prompt was over 187k.
 func TestNeedsCompactionCountsTheCachedPrefix(t *testing.T) {
 	usage := llm.UsageInfo{InputTokens: 1200, CachedInputTokens: 185000, OutputTokens: 1500, TotalTokens: 2700}
@@ -103,30 +103,27 @@ func TestNeedsCompactionRespectsTheTrigger(t *testing.T) {
 	}
 }
 
-// A 200k window cannot tell the two trigger formulas apart: 85% of 200k and
+// A 200k window cannot tell the two trigger formulas apart: 80% of 200k and
 // 200k minus a large flat buffer can coincide, so a test there passes against
 // either implementation. A 512k window separates them, and this asserts
 // through NeedsCompaction rather than compactAt so that unwiring the helper is
 // caught too.
-func TestNeedsCompactionFiresAtEightyFivePercentOnALargeWindow(t *testing.T) {
+func TestNeedsCompactionFiresAtEightyPercentOnALargeWindow(t *testing.T) {
 	const window = 512000
 	c := compactorFor(window, 8192)
-	at := window * 85 / 100
+	at := window * 80 / 100
 	if at == window-DefaultBuffer {
 		t.Fatal("this window no longer distinguishes the trigger formulas; pick another")
 	}
-	// Just past 85%: the old 90% formula would still say there is room, because
-	// 90% of a 512k window is above the 85% line.
 	if !c.NeedsCompaction(sessionWithUsage(t, at+1)) {
-		t.Errorf("did not compact just past 85%% of a %d window; the trigger is not the 85%% one", window)
+		t.Errorf("did not compact just past 80%% of a %d window; the trigger is not the 80%% one", window)
 	}
-	// Just under: still room.
 	if c.NeedsCompaction(sessionWithUsage(t, at-1)) {
-		t.Errorf("compacted just under 85%% of a %d window", window)
+		t.Errorf("compacted just under 80%% of a %d window", window)
 	}
 }
 
-// The trigger fires before 90%: a session already past the 85% line must compact
+// The trigger fires before 90%: a session already past the 80% line must compact
 // even though the old 90% formula would still call it room.
 func TestNeedsCompactionFiresBeforeNinety(t *testing.T) {
 	const window = 512000

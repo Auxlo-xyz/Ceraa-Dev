@@ -2932,10 +2932,10 @@ func activateCodexProvider(token string, chatID int64) {
 	codexNotify(token, chatID, "✅ Codex provider activated with model <code>"+html.EscapeString(model)+"</code>.\nSend a task to use it.", nil)
 }
 
-// codexContextLimit is a conservative local budget. The endpoint does not
-// advertise a context size, so this is a safety margin for compaction rather
-// than a verified figure.
-const codexContextLimit = 200000
+// codexContextLimit is the shared default local budget. The endpoint does
+// not advertise a context size, so compaction plans against the same 350k
+// default as an unset profile rather than a verified figure.
+const codexContextLimit = llm.FallbackContextWindow
 
 // codexModelForAccount returns a configured Codex model when one is already
 // known to work, so a re-login keeps the user's choice.

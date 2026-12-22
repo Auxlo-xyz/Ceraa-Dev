@@ -57,18 +57,14 @@ const (
 	// CompactAtWindowPercent is the fraction of the window compaction waits for
 	// before starting, on any window large enough to afford the absolute reserve.
 	//
-	// Raised from 55 to 85. Compaction rewrites the front of the history, and
-	// those rewrites are what kill the provider's cached prefix: the measured cost
-	// of a fold is a full re-write of the prompt at input price. Triggering later
-	// means fewer of them. The original 55 was chosen to keep each fold small, and
-	// that is still true of the fold, but it was chosen without the cache cost in
-	// view, and that is the larger of the two.
-	//
-	// 85 leaves room for the fold to run: on a 200k window it fires at 170k, so
-	// 30k remains, and the memory writer needs its instruction plus a 4k output. The
-	// old objection to a late trigger was that it starved the fold, and that is
-	// false at this figure. MaxCompactAtPercent is where it would become true.
-	CompactAtWindowPercent = 85
+	// The default trigger is 80 percent. Compaction rewrites the front of the
+	// history, and those rewrites are what kill the provider's cached prefix:
+	// the measured cost of a fold is a full re-write of the prompt at input
+	// price. Triggering later means fewer of them, but waiting longer also
+	// leaves a larger, more degraded history to fold. Eighty percent is the
+	// chosen balance: on the 350k default window it fires at 280k, leaving
+	// 70k for the fold and the turn that follows it.
+	CompactAtWindowPercent = 80
 )
 
 // Settings mirrors soraacode Config.Document.info.compaction
@@ -841,11 +837,16 @@ type Compactor struct {
 const MinFoldGrowthTokens = 15000
 
 // growthSinceCheckpoint is the provider-reported growth after the latest
-// checkpoint: the newest post-checkpoint ContextTokens minus the first.
-// The first report after a fold measures the folded session, so the delta
-// is genuinely new content. Fewer than two reports means no measured
-// growth. A session with no checkpoint yet returns the whole session, so
-// first folds are never gated.
+// checkpoint: the newest report made after the fold minus the first such
+// report. Retained pre-fold messages sit after the checkpoint in message
+// order and still carry their original usage, so message position alone
+// cannot identify the folded baseline: a retained report can already sit
+// above the newest post-fold report, and that negative delta would keep
+// this gate shut past the trigger forever. Reports at
+// or before the checkpoint timestamp are retained history, not growth.
+// Fewer than two post-fold reports means no measured growth. A session
+// with no checkpoint yet returns the whole session, so first folds are
+// never gated.
 func growthSinceCheckpoint(sess *sessionstore.Session) int {
 	latest := -1
 	for i, message := range sess.Messages {
@@ -857,9 +858,13 @@ func growthSinceCheckpoint(sess *sessionstore.Session) int {
 	if latest < 0 {
 		return int(^uint(0) >> 1)
 	}
+	checkpointAt := sess.Messages[latest].At
 	first, last, reports := 0, 0, 0
 	for _, message := range sess.Messages[latest+1:] {
 		if message.Role != llm.RoleAssistant {
+			continue
+		}
+		if checkpointAt != nil && (message.At == nil || !message.At.After(*checkpointAt)) {
 			continue
 		}
 		size := message.Usage.ContextTokens()

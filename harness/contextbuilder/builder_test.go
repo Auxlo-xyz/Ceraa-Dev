@@ -344,7 +344,7 @@ func TestTokensRemainingReadsTheProviderReport(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: "on it", Reasoning: strings.Repeat("thinking ", 400), Usage: llm.UsageInfo{InputTokens: 1000}},
 	}}
 	req := New(sess, "system").Build()
-	if got, want := req.Usage.TokensRemaining, 200000-1000; got != want {
+	if got, want := req.Usage.TokensRemaining, 350000-1000; got != want {
 		t.Fatalf("TokensRemaining = %d, want %d from the provider report alone", got, want)
 	}
 	// No provider report yet: remaining is the full fallback limit, and
@@ -353,8 +353,8 @@ func TestTokensRemainingReadsTheProviderReport(t *testing.T) {
 		{Role: llm.RoleUser, Content: "do the thing"},
 		{Role: llm.RoleAssistant, Content: "on it", Reasoning: strings.Repeat("thinking ", 400000)},
 	}}
-	if got := New(bare, "system").Build().Usage.TokensRemaining; got != 200000 {
-		t.Fatalf("unreported TokensRemaining = %d, want the full 200000 fallback limit", got)
+	if got := New(bare, "system").Build().Usage.TokensRemaining; got != 350000 {
+		t.Fatalf("unreported TokensRemaining = %d, want the full 350000 fallback limit", got)
 	}
 }
 

@@ -154,6 +154,10 @@ func TestSummaryNaturalLanguageValidation(t *testing.T) {
 		"Reading the tunnel config",
 		"Searching for relay limits",
 		"Fixing the summary validation",
+		"Checking the file I/O behavior",
+		"Tracing the input/output handling",
+		"Checking the read/write path",
+		"Verifying TCP/IP connectivity",
 	}
 	for _, text := range good {
 		if problem := summaryProblem("bash", text); problem != "" {
