@@ -229,6 +229,69 @@ func TestStreamPseudoFilterSplitMarkerAcrossChunks(t *testing.T) {
 	}
 }
 
+// SQML shape seen live: <|SQML| calls> wrapper, invoke and parameter
+// tags with a string="true" type attribute, and stray closing tags
+// when the head of the block was cut off.
+func TestSalvageSQMLShape(t *testing.T) {
+	r := &Runner{reg: tool.DefaultRegistry()}
+	text := "Checking constants.\n<|SQML| calls> <|SQML| invoke name=\"bash\">" +
+		"<|SQML| parameter name=\"summary\" string=\"true\">Checking</|SQML| parameter>" +
+		"<|SQML| parameter name=\"command\" string=\"true\">123</|SQML| parameter>" +
+		"</|SQML| invoke> </|SQML| calls>"
+	if !containsPseudoCall(text) {
+		t.Fatal("SQML shape must enter the auto-heal path")
+	}
+	s := salvagePseudoCall(text)
+	if !s.found || s.ambiguous || !s.certain || s.call.Name != "bash" {
+		t.Fatalf("salvage = %+v", s)
+	}
+	// string="true" keeps the value a string, not a JSON number.
+	if !strings.Contains(s.call.Arguments, `"command":"123"`) {
+		t.Fatalf("string-typed parameter coerced: %s", s.call.Arguments)
+	}
+	if _, ok := r.validateSalvage(s); !ok {
+		t.Fatal("certain SQML salvage should validate")
+	}
+	if got := stripPseudoNoise(text); got != "Checking constants." {
+		t.Fatalf("strip left SQML bodies behind: %q", got)
+	}
+	// The live fragment shape: head cut off, stray closers, one
+	// parameter. Nothing salvages, everything strips, prose stays.
+	fragment := "Continuing with item 3.\n</|SQML| parameter> <|SQML| parameter name=\"task\" string=\"true\">skip</|SQML| parameter> </|SQML| invoke> </|SQML| calls>"
+	if got := stripPseudoNoise(fragment); got != "Continuing with item 3." {
+		t.Fatalf("fragment strip = %q", got)
+	}
+	// Unclosed SQML invoke is uncertain: mutating never executes.
+	s = salvagePseudoCall(`<|SQML| invoke name="write"><|SQML| parameter name="path" string="true">a.go</|SQML| parameter><|SQML| parameter name="content" string="true">x</|SQML| parameter>`)
+	if !s.found || s.certain {
+		t.Fatalf("expected uncertain SQML salvage: %+v", s)
+	}
+	if _, ok := r.validateSalvage(s); ok {
+		t.Fatal("uncertain mutating SQML salvage must not validate")
+	}
+}
+
+func TestStreamPseudoFilterSQML(t *testing.T) {
+	f := &streamPseudoFilter{}
+	got := f.feed("Continuing with item 3.\n</|SQML| parameter> <|SQML| parameter name=\"task\" string=\"true\">skip</|SQML| parameter> </|SQML| invoke> </|SQML| calls>")
+	if strings.Contains(got, "SQML") || strings.Contains(got, "skip") {
+		t.Fatalf("SQML fragment reached preview: %q", got)
+	}
+	if !strings.Contains(got, "Continuing with item 3.") {
+		t.Fatalf("prose lost: %q", got)
+	}
+	// Whole block, marker split across chunks.
+	g := &streamPseudoFilter{}
+	got = g.feed("Working <|SQ")
+	got += g.feed("ML| calls> <|SQML| invoke name=\"bash\"><|SQML| parameter name=\"command\" string=\"true\">ls</|SQML| parameter></|SQML| invoke> </|SQML| calls> still working")
+	if strings.Contains(got, "SQML") || strings.Contains(got, "ls</") {
+		t.Fatalf("split SQML marker leaked: %q", got)
+	}
+	if got != "Working  still working" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestStreamPseudoFilterRawBatchAndPlainText(t *testing.T) {
 	f := &streamPseudoFilter{}
 	if got := f.feed("Checking the store. <notatag> fine"); got != "Checking the store. <notatag> fine" {
