@@ -13,9 +13,9 @@ func TestThrashNudgesOnRepeatedSignature(t *testing.T) {
 	if n, _ := tr.observe("bash", "build failed\n other", nil, false); n != "" {
 		t.Fatalf("second failure must not nudge: %s", n)
 	}
-	n, _ := tr.observe("bash", "build failed\n again", nil, false)
-	if !strings.Contains(n, "3 in a row") {
-		t.Fatalf("third failure must nudge: %s", n)
+	n, tripped := tr.observe("bash", "build failed\n again", nil, false)
+	if !strings.Contains(n, "3 in a row") || !tripped {
+		t.Fatalf("third failure must nudge and trip rollback: %s tripped=%v", n, tripped)
 	}
 	// The same streak does not nudge twice.
 	if n, _ := tr.observe("bash", "build failed", nil, false); strings.Contains(n, "in a row") {
@@ -38,18 +38,28 @@ func TestThrashNudgesOnRepeatedSignature(t *testing.T) {
 
 func TestThrashNudgesOnRepeatedFileEdits(t *testing.T) {
 	tr := newThrashTracker()
-	for i := 0; i < editRepeatLimit-1; i++ {
+	for i := 0; i < editRepeatNudgeLimit-1; i++ {
 		if n, _ := tr.observe("edit_file", "", []string{"/tmp/main.go"}, false); n != "" {
 			t.Fatalf("edit %d must not nudge: %s", i+1, n)
 		}
 	}
-	n, _ := tr.observe("edit_file", "", []string{"/tmp/main.go"}, false)
-	if !strings.Contains(n, "/tmp/main.go") || !strings.Contains(n, "3 times") {
-		t.Fatalf("the third edit must nudge: %s", n)
+	n, tripped := tr.observe("edit_file", "", []string{"/tmp/main.go"}, false)
+	if !strings.Contains(n, "/tmp/main.go") || !strings.Contains(n, "3 times") || tripped {
+		t.Fatalf("the third distinct successful edit must nudge only, no rollback: %s tripped=%v", n, tripped)
 	}
-	// Once per file.
-	if n, _ := tr.observe("edit_file", "", []string{"/tmp/main.go"}, false); n != "" {
-		t.Fatalf("re-nudge on the same file: %s", n)
+	// Edits four and five stay quiet and still do not roll back.
+	for i := editRepeatNudgeLimit + 1; i < editRepeatRollbackLimit; i++ {
+		if n, tripped := tr.observe("edit_file", "", []string{"/tmp/main.go"}, false); n != "" || tripped {
+			t.Fatalf("edit %d must not re-nudge or roll back: %s tripped=%v", i, n, tripped)
+		}
+	}
+	// The sixth unverified edit trips rollback exactly once.
+	n, tripped = tr.observe("edit_file", "", []string{"/tmp/main.go"}, false)
+	if !strings.Contains(n, "6 times") || !tripped {
+		t.Fatalf("the sixth unverified edit must trip rollback: %s tripped=%v", n, tripped)
+	}
+	if n, tripped := tr.observe("edit_file", "", []string{"/tmp/main.go"}, false); n != "" || tripped {
+		t.Fatalf("rollback must not re-trip on the same file: %s tripped=%v", n, tripped)
 	}
 	// Other files are unaffected.
 	if n, _ := tr.observe("edit_file", "", []string{"/tmp/other.go"}, false); n != "" {
@@ -62,14 +72,14 @@ func TestThrashNudgesOnRepeatedFileEdits(t *testing.T) {
 func TestThrashCountsEveryPathOfABatch(t *testing.T) {
 	tr := newThrashTracker()
 	paths := []string{"/tmp/a.go", "/tmp/b.go"}
-	for i := 0; i < editRepeatLimit-1; i++ {
+	for i := 0; i < editRepeatNudgeLimit-1; i++ {
 		if n, _ := tr.observe("batch_edit_file", "", paths, false); n != "" {
 			t.Fatalf("batch %d must not nudge: %s", i+1, n)
 		}
 	}
-	n, _ := tr.observe("batch_edit_file", "", paths, false)
-	if !strings.Contains(n, "/tmp/a.go") || !strings.Contains(n, "/tmp/b.go") {
-		t.Fatalf("the trip must name every path over the limit: %s", n)
+	n, tripped := tr.observe("batch_edit_file", "", paths, false)
+	if !strings.Contains(n, "/tmp/a.go") || !strings.Contains(n, "/tmp/b.go") || tripped {
+		t.Fatalf("the nudge must name every path over the limit without rollback: %s tripped=%v", n, tripped)
 	}
 }
 
@@ -77,8 +87,8 @@ func TestThrashCountsEveryPathOfABatch(t *testing.T) {
 // bash success clears the count and a fresh round of edits can nudge again.
 func TestThrashBashSuccessClearsEditGrind(t *testing.T) {
 	tr := newThrashTracker()
-	for i := 0; i < editRepeatLimit; i++ {
-		if n, _ := tr.observe("bash", "exit status 1\nboom", []string{"core.go"}, false); i < editRepeatLimit-1 && n != "" {
+	for i := 0; i < editRepeatNudgeLimit; i++ {
+		if n, _ := tr.observe("bash", "exit status 1\nboom", []string{"core.go"}, false); i < editRepeatNudgeLimit-1 && n != "" {
 			t.Fatalf("edit %d must not nudge yet: %s", i+1, n)
 		}
 	}
