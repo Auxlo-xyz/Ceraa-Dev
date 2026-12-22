@@ -1662,6 +1662,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				continue
 			}
 		}
+		if collapsed, ok := collapseRepeatedProse(content.String()); ok {
+			content.Reset()
+			content.WriteString(collapsed)
+			logger.Warn(fmt.Sprintf("run %s collapsed repeated prose lines before persist", r.cfg.SessionID))
+		}
 		calls = dedupeCalls(calls)
 		// This step is continuing work rather than answering, so anything it put on
 		// the content channel was reasoning. Told before the calls are dispatched so

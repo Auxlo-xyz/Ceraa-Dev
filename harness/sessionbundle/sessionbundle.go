@@ -12,6 +12,7 @@ package sessionbundle
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -274,9 +275,9 @@ func Export(store Store, id string, w io.Writer, opts Options) (*Manifest, error
 	// on the way out: a legacy record written before save-time redaction
 	// must not carry a credential into an export. Included file contents
 	// are the user's files verbatim, minus sensitive ones above.
-	sessionJSON = []byte(redact.SecretsInText(string(sessionJSON)))
+	sessionJSON = redactJSON(sessionJSON)
 	for name, raw := range sidecars {
-		sidecars[name] = []byte(redact.SecretsInText(string(raw)))
+		sidecars[name] = redactJSON(raw)
 	}
 
 	gz := gzip.NewWriter(w)
@@ -309,6 +310,48 @@ func Export(store Store, id string, w io.Writer, opts Options) (*Manifest, error
 		return nil, err
 	}
 	return manifest, nil
+}
+
+// redactJSON scrubs a JSON document structurally: string values and
+// keys pass through the text redactor, numbers and structure are never
+// touched. Running the text redactor over the serialized document
+// masked bare numbers whose keys matched a credential shape
+// (input_tokens and kin), producing a bundle whose session record no
+// longer parsed. A document that is not JSON falls back to plain text
+// scrubbing, which is what a sidecar of unknown shape needs.
+func redactJSON(raw []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return []byte(redact.SecretsInText(string(raw)))
+	}
+	encoded, err := json.Marshal(redactJSONValue(doc))
+	if err != nil {
+		return []byte(redact.SecretsInText(string(raw)))
+	}
+	return encoded
+}
+
+func redactJSONValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return redact.SecretsInText(v)
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[redact.SecretsInText(k)] = redactJSONValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = redactJSONValue(item)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 // unpackBundle extracts and validates a bundle without writing anywhere

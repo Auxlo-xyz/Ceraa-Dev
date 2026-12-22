@@ -189,3 +189,16 @@ func TestMultiCallSalvageReissuesAsRunBatch(t *testing.T) {
 		t.Fatalf("reissue missing payload or safety wording: %s", reissue)
 	}
 }
+
+func TestCollapseRepeatedProseExtremeOnly(t *testing.T) {
+	line := "Checking the benchmark results against the baseline now."
+	extreme := strings.Repeat(line+"\n", 45) + "Done checking."
+	collapsed, ok := collapseRepeatedProse(extreme)
+	if !ok || strings.Count(collapsed, line) != 1 || !strings.Contains(collapsed, "Done checking.") {
+		t.Fatalf("extreme repetition not collapsed: ok=%v %q", ok, collapsed)
+	}
+	ordinary := strings.Repeat(line+"\n", 3) + "Done checking."
+	if got, ok := collapseRepeatedProse(ordinary); ok || got != ordinary {
+		t.Fatalf("ordinary repetition must pass untouched: ok=%v", ok)
+	}
+}
