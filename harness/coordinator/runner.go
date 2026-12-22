@@ -1372,10 +1372,14 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// The opening of the answer is withheld until it is known not to be a
 		// refusal. Once the nudge has been spent in this run, or the answer is a
 		// forced report, holding the text would only add latency.
+		contentFilter := &streamPseudoFilter{}
+		reasoningFilter := &streamPseudoFilter{}
 		gate := newRefusalGate(func(text string) {
 			content.WriteString(text)
 			if r.cb.OnContent != nil {
-				r.cb.OnContent(text)
+				if shown := contentFilter.feed(text); shown != "" {
+					r.cb.OnContent(shown)
+				}
 			}
 		})
 		if !refusalNudged && !forceFinalResponse {
@@ -1400,6 +1404,8 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			usage = llm.UsageInfo{}
 			firstTokenAt = time.Time{}
 			gate.reset()
+			contentFilter.reset()
+			reasoningFilter.reset()
 			if r.cb.OnStreamRestart != nil {
 				r.cb.OnStreamRestart()
 			}
@@ -1425,7 +1431,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// greeting became a screenful of the same sentence, each repetition
 				// one delta longer than the last.
 				if r.cb.OnReasoning != nil && reasoning.Len() > reasoningSent {
-					r.cb.OnReasoning(reasoning.String()[reasoningSent:])
+					if shown := reasoningFilter.feed(reasoning.String()[reasoningSent:]); shown != "" {
+						r.cb.OnReasoning(shown)
+					}
 					reasoningSent = reasoning.Len()
 				}
 			}
@@ -1454,6 +1462,8 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		stall.Stop()
 		cancelStream()
 		gate.release()
+		contentFilter.finish()
+		reasoningFilter.finish()
 		// Keep this request's provider-reported billing split in the record.
 		// No local section estimate sits beside it.
 		if n := len(runRequests); n > 0 {

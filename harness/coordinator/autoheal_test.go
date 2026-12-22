@@ -202,3 +202,41 @@ func TestCollapseRepeatedProseExtremeOnly(t *testing.T) {
 		t.Fatalf("ordinary repetition must pass untouched: ok=%v", ok)
 	}
 }
+
+func TestStreamPseudoFilterHidesRepeatedEditBlocks(t *testing.T) {
+	block := "<invoke name=\"edit\">\n<parameter name=\"summary\">Recording</parameter>\n<parameter name=\"path\">/x/KNOWN_LIMITATIONS.md</parameter>\n</invoke>\n"
+	f := &streamPseudoFilter{}
+	got := f.feed("Applying now.\n" + block + block + block)
+	got += f.feed("Done soon.")
+	if strings.Contains(got, "invoke") || strings.Contains(got, "KNOWN_LIMITATIONS") {
+		t.Fatalf("pseudo text reached preview: %q", got)
+	}
+	if !strings.Contains(got, "Applying now.") || !strings.Contains(got, "Done soon.") {
+		t.Fatalf("prose lost: %q", got)
+	}
+}
+
+func TestStreamPseudoFilterSplitMarkerAcrossChunks(t *testing.T) {
+	f := &streamPseudoFilter{}
+	got := f.feed("Working <inv")
+	got += f.feed("oke name=\"bash\"><parameter name=\"command\">ls</parameter></inv")
+	got += f.feed("oke> still working")
+	if strings.Contains(got, "invoke") || strings.Contains(got, "ls</") {
+		t.Fatalf("split marker leaked: %q", got)
+	}
+	if got != "Working  still working" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestStreamPseudoFilterRawBatchAndPlainText(t *testing.T) {
+	f := &streamPseudoFilter{}
+	if got := f.feed("Checking the store. <notatag> fine"); got != "Checking the store. <notatag> fine" {
+		t.Fatalf("plain text changed: %q", got)
+	}
+	g := &streamPseudoFilter{}
+	got := g.feed("Writing files. [{\"summary\":\"x\",\"tool\":\"write\",\"arguments\":{}}]")
+	if got != "Writing files. " {
+		t.Fatalf("raw batch leaked: %q", got)
+	}
+}
