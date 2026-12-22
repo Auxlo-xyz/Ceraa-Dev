@@ -79,3 +79,25 @@ func TestEmbeddedAssetsMatchTheirSources(t *testing.T) {
 		t.Errorf("the served dashboard still depends on the CDN or in-browser Babel")
 	}
 }
+
+// When full-screen does not engage, Telegram paints its own header bar in
+// the client theme color, black in dark mode, above the blue page. The init
+// script must paint the chrome to match the gradient ends and retry a
+// launch-time full-screen failure once.
+func TestServedPagePaintsTelegramChrome(t *testing.T) {
+	gz, err := fs.ReadFile(embeddedGz, "assets/index.html.gz")
+	if err != nil {
+		t.Fatalf("read embedded assets/index.html.gz: %v", err)
+	}
+	served := string(gzembed.Decompress(gz))
+	for _, want := range []string{
+		"setHeaderColor('#0062FF')",
+		"setBackgroundColor('#0062FF')",
+		"setBottomBarColor('#000000')",
+		"fullscreenFailed",
+	} {
+		if !strings.Contains(served, want) {
+			t.Errorf("served page missing %q", want)
+		}
+	}
+}

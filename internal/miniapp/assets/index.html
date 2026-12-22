@@ -2164,21 +2164,49 @@
           root.style.setProperty('--tg-bottom', ((sa.bottom || 0) + (cs.bottom || 0)) + 'px');
         } catch (e) {}
       }
+      // Telegram paints its own header bar whenever full-screen does not
+      // engage, and its default follows the client theme (black in dark
+      // mode), which clashes with the blue top of the page. Paint the
+      // chrome to match the gradient ends so both modes blend: blue at
+      // the top, black at the bottom. In full-screen the header color
+      // still picks contrasting status-bar controls.
+      function chrome() {
+        var w = webapp();
+        if (!w) return;
+        try { if (w.setHeaderColor) w.setHeaderColor('#0062FF'); } catch (e) {}
+        try { if (w.setBackgroundColor) w.setBackgroundColor('#0062FF'); } catch (e) {}
+        try { if (w.setBottomBarColor) w.setBottomBarColor('#000000'); } catch (e) {}
+      }
       function setup() {
         var w = webapp();
         if (!w) return;
         try { w.ready(); } catch (e) {}
+        chrome();
         try { w.expand(); } catch (e) {}
         // Bot API 8.0 introduced full-screen mode; older clients keep their
-        // own header bar, which the page already fits under.
-        try {
-          if (w.requestFullscreen && (!w.isVersionAtLeast || w.isVersionAtLeast('8.0'))) w.requestFullscreen();
-        } catch (e) {}
+        // own header bar, which chrome() has already painted to match.
+        var fullscreenRetried = false;
+        function fullscreen() {
+          try {
+            if (w.requestFullscreen && (!w.isVersionAtLeast || w.isVersionAtLeast('8.0'))) w.requestFullscreen();
+          } catch (e) {}
+        }
+        fullscreen();
         insets();
         try {
           w.onEvent('safeAreaChanged', insets);
           w.onEvent('contentSafeAreaChanged', insets);
-          w.onEvent('fullscreenChanged', insets);
+          w.onEvent('fullscreenChanged', function () { chrome(); insets(); });
+          w.onEvent('themeChanged', function () { apply(); chrome(); });
+          // A request fired during launch can fail before the client has
+          // settled; one retry after a beat recovers the common case.
+          // UNSUPPORTED means this client cannot do it at all.
+          w.onEvent('fullscreenFailed', function (e) {
+            chrome();
+            if (fullscreenRetried || (e && e.error === 'UNSUPPORTED')) return;
+            fullscreenRetried = true;
+            setTimeout(fullscreen, 600);
+          });
         } catch (e) {}
       }
       apply();
