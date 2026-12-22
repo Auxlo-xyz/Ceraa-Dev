@@ -415,3 +415,112 @@ func (r *Runner) validateSalvage(s salvage) (salvage, bool) {
 	s.call.Arguments = string(encoded)
 	return s, true
 }
+
+// streamPseudoFilter keeps pseudo-call text off live previews. Auto-heal
+// strips it before persist, but content deltas reach the renderer while
+// streaming, so without this the user watches the malformed blocks live
+// even though history stays clean. Stateful across chunk boundaries: a
+// marker split across deltas is held, never half-shown.
+type streamPseudoFilter struct {
+	pending  string
+	closes   []string
+	suppress bool // raw batch: suppress to end of stream
+}
+
+var streamMarkers = []struct {
+	open   string
+	closes []string
+}{
+	{"<function_calls>", []string{"</function_calls>"}},
+	{"<antml:function_calls>", []string{"</antml:function_calls>"}},
+	{"<tool_call>", []string{"</tool_call>", "</function>"}},
+	{"<function=", []string{"</function>"}},
+	{"<invoke", []string{"</invoke>"}},
+	{"<antml:invoke", []string{"</antml:invoke>"}},
+	{"<parameter", []string{"</parameter>"}},
+	{"<antml:parameter", []string{"</antml:parameter>"}},
+}
+
+var streamRawBatch = regexp.MustCompile(`\[\s*\{\s*"(?:summary|tool|name)"\s*:`)
+
+func (f *streamPseudoFilter) reset() { *f = streamPseudoFilter{} }
+
+// heldSuffix returns the longest suffix of s that is a proper prefix of
+// some marker or close token, so it can be held for the next chunk.
+func heldSuffix(s string, tokens []string) int {
+	best := 0
+	for _, tok := range tokens {
+		for n := 1; n < len(tok) && n <= len(s); n++ {
+			if strings.HasSuffix(s, tok[:n]) && n > best {
+				best = n
+			}
+		}
+	}
+	return best
+}
+
+func (f *streamPseudoFilter) feed(text string) string {
+	buf := f.pending + text
+	f.pending = ""
+	var out strings.Builder
+	for buf != "" {
+		if f.suppress {
+			return out.String()
+		}
+		if len(f.closes) > 0 {
+			idx, closeLen := -1, 0
+			for _, c := range f.closes {
+				if i := strings.Index(buf, c); i >= 0 && (idx < 0 || i < idx) {
+					idx, closeLen = i, len(c)
+				}
+			}
+			if idx < 0 {
+				hold := heldSuffix(buf, f.closes)
+				f.pending = buf[len(buf)-hold:]
+				return out.String()
+			}
+			buf = buf[idx+closeLen:]
+			f.closes = nil
+			continue
+		}
+		// Raw batch array: suppress the rest of the stream.
+		if loc := streamRawBatch.FindStringIndex(buf); loc != nil {
+			out.WriteString(buf[:loc[0]])
+			f.suppress = true
+			return out.String()
+		}
+		idx, marker := -1, -1
+		for i, m := range streamMarkers {
+			if j := strings.Index(buf, m.open); j >= 0 && (idx < 0 || j < idx) {
+				idx, marker = j, i
+			}
+		}
+		if idx < 0 {
+			tokens := make([]string, len(streamMarkers))
+			for i, m := range streamMarkers {
+				tokens[i] = m.open
+			}
+			hold := heldSuffix(buf, tokens)
+			out.WriteString(buf[:len(buf)-hold])
+			f.pending = buf[len(buf)-hold:]
+			return out.String()
+		}
+		out.WriteString(buf[:idx])
+		rest := buf[idx:]
+		end := strings.Index(rest, ">")
+		if end < 0 {
+			f.pending = rest
+			return out.String()
+		}
+		f.closes = streamMarkers[marker].closes
+		buf = rest[end+1:]
+	}
+	return out.String()
+}
+
+// finish drops anything held: a partial marker at stream end is noise,
+// and the healed final text is published separately.
+func (f *streamPseudoFilter) finish() string {
+	f.reset()
+	return ""
+}
