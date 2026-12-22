@@ -27,11 +27,17 @@ var (
 	// same <parameter name="..."> body, closed by </function>.
 	functionPattern = regexp.MustCompile(`(?is)<function=([a-zA-Z0-9_.-]+)\s*>(.*?)</function>`)
 	paramPattern    = regexp.MustCompile(`(?is)<(?:antml:)?parameter\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*?)</(?:antml:)?parameter>`)
-	toolCallJSON    = regexp.MustCompile(`(?is)<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|</function>|$)`)
+	// SQML shape seen live: <|SQML| calls> wrapping
+	// <|SQML| invoke name="bash"> with parameters carrying extra
+	// attributes, e.g. <|SQML| parameter name="task" string="true">.
+	sqmlInvokePattern = regexp.MustCompile(`(?is)<\|SQML\|\s*invoke\s+name="([a-zA-Z0-9_.-]+)"[^>]*>(.*?)</\|SQML\|\s*invoke>`)
+	sqmlInvokeOpen    = regexp.MustCompile(`(?is)<\|SQML\|\s*invoke\s+name="([a-zA-Z0-9_.-]+)"[^>]*>(.*)`)
+	sqmlParamPattern  = regexp.MustCompile(`(?is)<\|SQML\|\s*parameter\s+name="([a-zA-Z0-9_.-]+)"([^>]*)>(.*?)</\|SQML\|\s*parameter>`)
+	toolCallJSON      = regexp.MustCompile(`(?is)<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|</function>|$)`)
 	// Whole blocks first, bodies included: stripping only the tags left
 	// the parameter bodies behind as prose, which kept poisoning the
 	// next turn. Stray tags are the last alternative.
-	pseudoNoise = regexp.MustCompile(`(?is)<(?:antml:)?function_calls>.*?(?:</(?:antml:)?function_calls>|$)|<tool_call>.*?(?:</tool_call>|</function>|$)|<function=[^>]*>.*?(?:</function>|$)|<(?:antml:)?invoke\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?invoke>|$)|<(?:antml:)?parameter\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?parameter>|$)|</?(?:antml:)?(?:function_calls|invoke|parameter|tool_call|function)[^>]*>`)
+	pseudoNoise = regexp.MustCompile(`(?is)<\|SQML\|\s*calls>.*?(?:</\|SQML\|\s*calls>|$)|<\|SQML\|\s*invoke\s+name="[^"]*"[^>]*>.*?(?:</\|SQML\|\s*invoke>|$)|<\|SQML\|\s*parameter\s+name="[^"]*"[^>]*>.*?(?:</\|SQML\|\s*parameter>|$)|</?\|SQML\|[^>]*>|<(?:antml:)?function_calls>.*?(?:</(?:antml:)?function_calls>|$)|<tool_call>.*?(?:</tool_call>|</function>|$)|<function=[^>]*>.*?(?:</function>|$)|<(?:antml:)?invoke\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?invoke>|$)|<(?:antml:)?parameter\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?parameter>|$)|</?(?:antml:)?(?:function_calls|invoke|parameter|tool_call|function)[^>]*>`)
 )
 
 type salvage struct {
@@ -123,6 +129,7 @@ func containsPseudoCall(text string) bool {
 	return strings.Contains(text, "<invoke") || strings.Contains(text, "antml:invoke") ||
 		strings.Contains(text, "<tool_call") || strings.Contains(text, "<function_calls") ||
 		strings.Contains(text, "<function=") || strings.Contains(text, "</function>") ||
+		strings.Contains(text, "<|SQML|") || strings.Contains(text, "</|SQML|") ||
 		llm.ContainsTextToolCall(text) || looksLikeRawBatch(text)
 }
 
@@ -294,11 +301,24 @@ func salvagePseudoCall(text string) salvage {
 		certain bool
 	}
 	var candidates []candidate
-	addParamBlock := func(name, body string) {
+	parseParams := func(body string) map[string]any {
 		args := map[string]any{}
 		for _, p := range paramPattern.FindAllStringSubmatch(body, -1) {
 			args[p[1]] = parseParamValue(p[2])
 		}
+		for _, p := range sqmlParamPattern.FindAllStringSubmatch(body, -1) {
+			// string="true" is the SQML type tag: the value stays a
+			// string even when it looks like a number or boolean.
+			if strings.Contains(p[2], `string="true"`) {
+				args[p[1]] = strings.TrimSpace(p[3])
+			} else {
+				args[p[1]] = parseParamValue(p[3])
+			}
+		}
+		return args
+	}
+	addParamBlock := func(name, body string) {
+		args := parseParams(body)
 		if len(args) == 0 {
 			return
 		}
@@ -311,14 +331,18 @@ func salvagePseudoCall(text string) salvage {
 	for _, m := range functionPattern.FindAllStringSubmatch(text, -1) {
 		addParamBlock(m[1], m[2])
 	}
+	for _, m := range sqmlInvokePattern.FindAllStringSubmatch(text, -1) {
+		addParamBlock(m[1], m[2])
+	}
 	if len(candidates) == 0 {
-		if m := invokeOpen.FindStringSubmatch(text); m != nil {
-			args := map[string]any{}
-			for _, p := range paramPattern.FindAllStringSubmatch(m[2], -1) {
-				args[p[1]] = parseParamValue(p[2])
+		// Unclosed invoke: salvage is uncertain, so the mutating
+		// safety line in validateSalvage still applies.
+		for _, open := range []*regexp.Regexp{invokeOpen, sqmlInvokeOpen} {
+			if m := open.FindStringSubmatch(text); m != nil {
+				encoded, _ := json.Marshal(parseParams(m[2]))
+				candidates = append(candidates, candidate{llm.StreamedToolCall{Name: m[1], Arguments: string(encoded)}, false})
+				break
 			}
-			encoded, _ := json.Marshal(args)
-			candidates = append(candidates, candidate{llm.StreamedToolCall{Name: m[1], Arguments: string(encoded)}, false})
 		}
 	}
 	for _, m := range toolCallJSON.FindAllStringSubmatch(text, -1) {
@@ -439,6 +463,15 @@ var streamMarkers = []struct {
 	{"<antml:invoke", []string{"</antml:invoke>"}},
 	{"<parameter", []string{"</parameter>"}},
 	{"<antml:parameter", []string{"</antml:parameter>"}},
+	{"<|SQML| calls", []string{"</|SQML| calls>", "</|SQML|calls>"}},
+	{"<|SQML|calls", []string{"</|SQML| calls>", "</|SQML|calls>"}},
+	{"<|SQML| invoke", []string{"</|SQML| invoke>", "</|SQML|invoke>"}},
+	{"<|SQML|invoke", []string{"</|SQML| invoke>", "</|SQML|invoke>"}},
+	{"<|SQML| parameter", []string{"</|SQML| parameter>", "</|SQML|parameter>"}},
+	{"<|SQML|parameter", []string{"</|SQML| parameter>", "</|SQML|parameter>"}},
+	// Stray SQML closing tag with no open in this stream: drop the
+	// tag itself, keep the prose around it.
+	{"</|SQML|", nil},
 }
 
 var streamRawBatch = regexp.MustCompile(`\[\s*\{\s*"(?:summary|tool|name)"\s*:`)
