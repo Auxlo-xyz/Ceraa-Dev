@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"ceraa/harness/llm"
@@ -68,7 +69,158 @@ func stripPseudoNoise(text string) string {
 func containsPseudoCall(text string) bool {
 	return strings.Contains(text, "<invoke") || strings.Contains(text, "antml:invoke") ||
 		strings.Contains(text, "<tool_call") || strings.Contains(text, "<function_calls") ||
-		llm.ContainsTextToolCall(text)
+		llm.ContainsTextToolCall(text) || looksLikeRawBatch(text)
+}
+
+// Raw run_batch array: a degrading model sometimes emits the whole batch
+// envelope's calls array as raw JSON text, e.g.
+// [{"summary":"...","tool":"write","arguments":{...}}, ...], sometimes
+// with the head truncated mid-object. The calls are parsed and validated,
+// but never executed from salvage: mutating writes guessed from text are
+// exactly what the safety line refuses. Instead the validated, deduped
+// payload is handed back in a one-shot re-ask so the model reissues it as
+// one structured run_batch call, which then faces the normal validation
+// and permission path. The raw array is stripped from the live turn
+// before first persist, cache-safe like all pseudo noise.
+
+var rawBatchObjectStart = regexp.MustCompile(`\{\s*"(?:summary|tool|name)"\s*:`)
+
+type rawBatch struct {
+	calls []llm.StreamedToolCall
+	start int // byte span of the raw array text, for stripping
+	end   int
+}
+
+func looksLikeRawBatch(text string) bool {
+	return rawBatchObjectStart.MatchString(text) && strings.Contains(text, `"arguments"`)
+}
+
+// parseRawBatchArray extracts complete call objects from raw JSON text.
+// A truncated leading fragment (the screenshot shape: the array head cut
+// mid-object) is included in the strip span but yields no call.
+func parseRawBatchArray(text string) (rawBatch, bool) {
+	var rb rawBatch
+	locs := rawBatchObjectStart.FindAllStringIndex(text, -1)
+	pos := 0
+	for _, loc := range locs {
+		if loc[0] < pos {
+			continue // inside an object already decoded whole
+		}
+		dec := json.NewDecoder(strings.NewReader(text[loc[0]:]))
+		var envelope struct {
+			Summary   string          `json:"summary"`
+			Name      string          `json:"name"`
+			Tool      string          `json:"tool"`
+			Arguments json.RawMessage `json:"arguments"`
+			Args      json.RawMessage `json:"args"`
+			As        string          `json:"as"`
+		}
+		if dec.Decode(&envelope) != nil {
+			continue
+		}
+		name := envelope.Tool
+		if name == "" {
+			name = envelope.Name
+		}
+		args := envelope.Arguments
+		if len(args) == 0 {
+			args = envelope.Args
+		}
+		var argMap map[string]any
+		if name == "" || json.Unmarshal(args, &argMap) != nil || argMap == nil {
+			continue
+		}
+		if envelope.Summary != "" {
+			if _, exists := argMap["summary"]; !exists {
+				argMap["summary"] = envelope.Summary
+			}
+		}
+		encoded, err := json.Marshal(argMap)
+		if err != nil {
+			continue
+		}
+		end := loc[0] + int(dec.InputOffset())
+		if len(rb.calls) == 0 {
+			rb.start = loc[0]
+			// Extend over an array bracket or a truncated head fragment
+			// immediately before the first complete object.
+			head := strings.TrimRight(text[:loc[0]], " \t\r\n")
+			if strings.HasSuffix(head, "[") || strings.HasSuffix(head, "},") || strings.HasSuffix(head, "}") {
+				if idx := strings.LastIndex(head, "\n"); idx >= 0 && !strings.HasSuffix(head, "[") {
+					rb.start = idx + 1
+				} else if strings.HasSuffix(head, "[") {
+					rb.start = len(head) - 1
+				}
+			}
+		}
+		rb.end = end
+		pos = end
+		rb.calls = append(rb.calls, llm.StreamedToolCall{Name: name, Arguments: string(encoded)})
+	}
+	if len(rb.calls) == 0 {
+		return rawBatch{}, false
+	}
+	// A lone object with no array shape is the single-call salvage path's
+	// business, not a batch. Require an array bracket or several calls.
+	span := text[rb.start:rb.end]
+	if len(rb.calls) < 2 && !strings.Contains(span, "[") {
+		return rawBatch{}, false
+	}
+	// Include a trailing array bracket and separators in the strip span.
+	rest := text[rb.end:]
+	trimmed := strings.TrimLeft(rest, " \t\r\n,")
+	if strings.HasPrefix(trimmed, "]") {
+		rb.end = len(text) - len(trimmed) + 1
+	}
+	rb.calls = dedupeCalls(rb.calls)
+	return rb, true
+}
+
+// validateRawBatch schema-validates every salvaged call. It never marks
+// the batch executable: the result only feeds the structured re-ask.
+func (r *Runner) validateRawBatch(rb rawBatch) (rawBatch, string) {
+	for i, call := range rb.calls {
+		validated, ok := r.validateSalvage(salvage{call: call, certain: true, found: true})
+		if !ok {
+			return rb, call.Name + " (call " + strconv.Itoa(i+1) + ")"
+		}
+		rb.calls[i] = validated.call
+	}
+	return rb, ""
+}
+
+// rawBatchReissue is the one-shot instruction forcing a clean structured
+// run_batch carrying exactly the validated calls. The payload rides the
+// prompt tail because the raw text was stripped before persist; without
+// it the model would have lost the work it already produced.
+func rawBatchReissue(rb rawBatch) string {
+	type entry struct {
+		Summary   string         `json:"summary"`
+		Tool      string         `json:"tool"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	entries := make([]entry, 0, len(rb.calls))
+	for _, call := range rb.calls {
+		var args map[string]any
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		summary, _ := args["summary"].(string)
+		if summary == "" {
+			summary = "Continuing the task"
+		}
+		delete(args, "summary")
+		entries = append(entries, entry{Summary: summary, Tool: call.Name, Arguments: args})
+	}
+	payload, _ := json.Marshal(map[string]any{"calls": entries})
+	return "Your previous run_batch arrived as raw JSON text and was discarded, nothing was executed. " +
+		"Emit exactly one structured run_batch tool call with exactly these calls, nothing else, no prose: " +
+		string(payload)
+}
+
+func stripRawBatch(text string, rb rawBatch) string {
+	if rb.start < 0 || rb.end > len(text) || rb.start >= rb.end {
+		return text
+	}
+	return strings.TrimSpace(text[:rb.start] + text[rb.end:])
 }
 
 func parseParamValue(raw string) any {
