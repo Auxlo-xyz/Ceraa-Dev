@@ -1183,7 +1183,8 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// them. A turn can dispatch several calls at once, so the number that says
 	// "this is a multi-step task" is the work done, not the requests spent.
 	toolCalls := 0
-	correctiveToolRetryUsed := false
+	correctiveSignature := ""
+	correctiveStreak := 0
 	autoHealFailures := 0
 	finalContentRetryUsed := false
 	goalEmptyRetries := 0
@@ -1730,7 +1731,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			forcedFinal := forceFinalResponse
 			forceFinalResponse = false
 			if !forcedFinal {
-				correctiveToolRetryUsed = false
+				correctiveSignature, correctiveStreak = "", 0
 			}
 			messageReasoning := reasoning.String()
 			if rescued {
@@ -1845,17 +1846,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			r.recoverUnanswered(sess, runID, calls)
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 		}
-		if corrective {
-			if correctiveToolRetryUsed {
-				forceFinalResponse = true
-			} else {
-				correctiveToolRetryUsed = true
-			}
-		} else {
-			// Reset on a clean turn so one early schema typo does not permanently
-			// arm forceFinalResponse for an unrelated failure dozens of steps later.
-			correctiveToolRetryUsed = false
-		}
+		// Progress is any call dispatched this turn, including later
+		// dependency waves. The corrective guard is evaluated after the
+		// waves below, not here.
+		dispatchedAny := len(prepared) > 0
 		// Prepare-stage results are corrective, never execution failures:
 		// rejected summaries, schema errors, unknown tools, plan-mode and
 		// permission refusals all land here without the tool running. They
@@ -2028,11 +2022,29 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				r.recoverUnanswered(sess, runID, calls)
 				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 			}
-			corrective = corrective || waveCorrective
+			corrective = mergeCorrectiveSignatures(corrective, waveCorrective)
+			if len(next) > 0 {
+				dispatchedAny = true
+			}
 			if len(next) == 0 {
 				break
 			}
 			prepared = next
+		}
+		// A corrective prepare error repairs inside the run. It only
+		// forces a final answer when the turn dispatched nothing and
+		// the exact same corrective error repeats on the next such
+		// turn: a working model is never stopped by unrelated typos,
+		// and a genuinely stuck one still breaks out.
+		if corrective == "" || dispatchedAny {
+			correctiveSignature, correctiveStreak = "", 0
+		} else if corrective == correctiveSignature {
+			correctiveStreak++
+			if correctiveStreak >= 2 {
+				forceFinalResponse = true
+			}
+		} else {
+			correctiveSignature, correctiveStreak = corrective, 1
 		}
 		r.aggregateBatches(sess, prepared, results)
 		r.appendResults(sess, calls, results)
@@ -4409,8 +4421,8 @@ func (r *Runner) aggregateBatches(sess *sessionstore.Session, prepared []prepare
 // dependent of a failed call is skipped with a surfaced error instead of
 // running on error text. Returns the dispatched items, or nil when no
 // wave is ready.
-func (r *Runner) prepareDeferredBatches(ctx context.Context, sess *sessionstore.Session, runID string, results map[string]string) ([]preparedTool, bool, error) {
-	corrective := false
+func (r *Runner) prepareDeferredBatches(ctx context.Context, sess *sessionstore.Session, runID string, results map[string]string) ([]preparedTool, string, error) {
+	corrective := ""
 	for {
 		var wave []llm.StreamedToolCall
 		wavePos := map[string]batchPosition{}
@@ -4479,7 +4491,7 @@ func (r *Runner) prepareDeferredBatches(ctx context.Context, sess *sessionstore.
 			if err != nil {
 				return nil, corrective, err
 			}
-			corrective = corrective || waveCorrective
+			corrective = mergeCorrectiveSignatures(corrective, waveCorrective)
 			for id, result := range waveResults {
 				results[id] = result
 			}
@@ -4514,7 +4526,25 @@ func batchSubResult(sess *sessionstore.Session, parent string, index int) (strin
 // the wrapper flushes whatever is still pending on the way out,
 // including error paths. Durability points inside (before the
 // authorization wait, before dispatch) flush explicitly.
-func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, bool, error) {
+// mergeCorrectiveSignatures joins the distinct corrective error
+// signatures from one turn in first-seen order, so the same set of
+// prepare failures compares equal across turns and a different failure
+// does not.
+func mergeCorrectiveSignatures(a, b string) string {
+	seen := map[string]bool{}
+	var parts []string
+	for _, sig := range []string{a, b} {
+		for _, part := range strings.Split(sig, "\n") {
+			if part != "" && !seen[part] {
+				seen[part] = true
+				parts = append(parts, part)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, string, error) {
 	r.saveBatch++
 	prepared, results, corrective, err := r.prepareToolsInner(ctx, sess, runID, calls)
 	r.saveBatch--
@@ -4524,10 +4554,10 @@ func (r *Runner) prepareTools(ctx context.Context, sess *sessionstore.Session, r
 	return prepared, results, corrective, err
 }
 
-func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, bool, error) {
+func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Session, runID string, calls []llm.StreamedToolCall) ([]preparedTool, map[string]string, string, error) {
 	prepared := make([]preparedTool, 0, len(calls))
 	results := make(map[string]string, len(calls))
-	corrective := false
+	corrective := ""
 	// A run_batch envelope is expanded before the per-call work below: each
 	// sub-call becomes a prepared item with its own operation row, validation
 	// and permission decision, and the parent's result is assembled from them
@@ -4565,10 +4595,10 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 			r.cb.OnToolStart(call.ID, runBatchToolName, map[string]any{"tool": runBatchToolName, "args": call.Arguments}, parentSummary)
 		}
 		if errMsg != "" {
-			corrective = true
+			corrective = mergeCorrectiveSignatures(corrective, "invalid run_batch: "+errMsg)
 			results[call.ID] = errMsg
 			if err := r.persistPreparedFailure(sess, runID, call.ID, errMsg, "invalid run_batch"); err != nil {
-				return nil, nil, false, err
+				return nil, nil, "", err
 			}
 			continue
 		}
@@ -4592,10 +4622,10 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		args := make(map[string]any)
 		if call.Name == "run" {
 			if !json.Valid([]byte(call.Arguments)) {
-				corrective = true
+				corrective = mergeCorrectiveSignatures(corrective, "invalid JSON arguments: run")
 				results[call.ID] = "Error: invalid JSON arguments for run; use the run schema and canonical tool catalog"
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "invalid JSON arguments"); err != nil {
-					return nil, nil, false, err
+					return nil, nil, "", err
 				}
 				continue
 			}
@@ -4604,10 +4634,10 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 				Arguments map[string]any `json:"arguments"`
 			}
 			if err := json.Unmarshal([]byte(call.Arguments), &envelope); err != nil || strings.TrimSpace(envelope.Tool) == "" || envelope.Arguments == nil {
-				corrective = true
+				corrective = mergeCorrectiveSignatures(corrective, "run envelope requires tool and arguments")
 				results[call.ID] = "Error: run requires tool and arguments; use a canonical tool from the tool catalog with its listed argument keys"
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "run requires tool and arguments"); err != nil {
-					return nil, nil, false, err
+					return nil, nil, "", err
 				}
 				continue
 			}
@@ -4615,18 +4645,18 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 			args = envelope.Arguments
 		} else {
 			if !json.Valid([]byte(call.Arguments)) {
-				corrective = true
+				corrective = mergeCorrectiveSignatures(corrective, "invalid JSON arguments: "+toolName)
 				results[call.ID] = "Error: invalid JSON arguments for " + toolName
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "invalid JSON arguments"); err != nil {
-					return nil, nil, false, err
+					return nil, nil, "", err
 				}
 				continue
 			}
 			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args == nil {
-				corrective = true
+				corrective = mergeCorrectiveSignatures(corrective, "arguments must be a JSON object: "+toolName)
 				results[call.ID] = "Error: " + toolName + " requires a JSON object"
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "arguments must be a JSON object"); err != nil {
-					return nil, nil, false, err
+					return nil, nil, "", err
 				}
 				continue
 			}
@@ -4634,32 +4664,32 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		repairToolArguments(toolName, args)
 		rawArgs, err := json.Marshal(args)
 		if err != nil {
-			corrective = true
+			corrective = mergeCorrectiveSignatures(corrective, "invalid arguments: "+toolName+": "+err.Error())
 			results[call.ID] = "Error: invalid arguments for " + toolName + ": " + err.Error()
 			if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], err.Error()); err != nil {
-				return nil, nil, false, err
+				return nil, nil, "", err
 			}
 			continue
 		}
 		t, ok := r.reg.Get(toolName)
 		if !ok {
-			corrective = true
+			corrective = mergeCorrectiveSignatures(corrective, "unknown tool: "+toolName)
 			message := "Error: unknown tool " + toolName + "; use canonical tools: " + activeToolNames(r.reg)
 			if r.declaredInWindow(sess, toolName) {
 				message = "Error: " + toolName + " is not available in this session right now; its declaration is frozen until the next fold. Use one of: " + activeToolNames(r.reg)
 			}
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "unknown tool"); err != nil {
-				return nil, nil, false, err
+				return nil, nil, "", err
 			}
 			continue
 		}
 		if r.cfg.PlanMode && !tool.PlanModeAllowed(toolName, args) {
-			corrective = true
+			corrective = mergeCorrectiveSignatures(corrective, "plan mode refusal: "+toolName)
 			message := "Error: plan mode: " + toolName + " is not a read-only tool and cannot run while planning; produce the plan and ask before any state-changing action"
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "plan mode refusal"); err != nil {
-				return nil, nil, false, err
+				return nil, nil, "", err
 			}
 			continue
 		}
@@ -4683,7 +4713,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 				message := "Error: summary rejected: " + problem + ". Retry the same call now and rewrite the summary only, in plain natural language for the user, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\", \"editing /path/main.rs\". Never a command, path, code, or tool name. Keep every other argument identical. Do not narrate the error or the goal status, and do not stop."
 				results[call.ID] = message
 				if err := r.persistPreparedFailure(sess, runID, call.ID, message, "invalid summary"); err != nil {
-					return nil, nil, false, err
+					return nil, nil, "", err
 				}
 				continue
 			}
@@ -4699,24 +4729,24 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 			logger.Debug("coerced tool argument types for " + toolName)
 		}
 		if err := tool.ValidateArguments(schema, args); err != nil {
-			corrective = true
+			corrective = mergeCorrectiveSignatures(corrective, "invalid arguments: "+toolName+": "+err.Error())
 			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; retry the same call once with corrected arguments only, shape " + toolCatalogArguments(schema) + ". Do not narrate the error or the goal status."
 			if toolName == "goal" && strings.Contains(err.Error(), ".todos") && strings.Contains(err.Error(), ".status") {
 				message += " (to pause or block a goal, pass only status and reason without todos)"
 			}
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, err.Error()); err != nil {
-				return nil, nil, false, err
+				return nil, nil, "", err
 			}
 			continue
 		}
 		spec, err := t.Translate(args)
 		if err != nil {
-			corrective = true
+			corrective = mergeCorrectiveSignatures(corrective, "invalid arguments: "+toolName+": "+err.Error())
 			message := "Error: " + err.Error() + "; use arguments " + toolCatalogArguments(schema)
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, err.Error()); err != nil {
-				return nil, nil, false, err
+				return nil, nil, "", err
 			}
 			continue
 		}
@@ -4776,7 +4806,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 	// over a record that already shows the pending work.
 	r.savePending = true
 	if err := r.flushBatchedSave(sess); err != nil {
-		return nil, nil, false, err
+		return nil, nil, "", err
 	}
 
 	dispatched := make([]preparedTool, 0, len(prepared))
@@ -4857,7 +4887,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 			}
 			results[item.call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, item.call.ID, message, message); err != nil {
-				return nil, nil, false, err
+				return nil, nil, "", err
 			}
 			continue
 		}
@@ -4887,7 +4917,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 	if len(authorized) > 0 {
 		r.savePending = true
 		if err := r.flushBatchedSave(sess); err != nil {
-			return nil, nil, false, err
+			return nil, nil, "", err
 		}
 	}
 	for _, item := range authorized {
