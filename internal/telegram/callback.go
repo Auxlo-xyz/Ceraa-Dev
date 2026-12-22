@@ -814,7 +814,7 @@ func handleCallback(token string, q *callbackQuery) {
 		store, err := configuredStore()
 		if err != nil || !answerTelegramPermission(store, pending.SessionID, pending.RequestID, decision, pending.ChatID, q.From.ID) {
 			dropCallbackToken(ref)
-			send(token, chatID, permissionDecisionText("expired or already answered", pending.ReceiptID))
+			send(token, chatID, permissionDecisionText("expired or already answered"))
 			return
 		}
 		dropCallbackToken(ref)
@@ -825,7 +825,7 @@ func handleCallback(token string, q *callbackQuery) {
 			permission.Default.AllowAlwaysScoped(pending.Scope, pending.Tool)
 			_ = defaultState.setAlwaysAllowScoped(pending.Scope, pending.Tool, true)
 		}
-		editCallback(token, chatID, q.Message.MessageID, permissionDecisionText(string(decision), pending.ReceiptID), nil)
+		editCallback(token, chatID, q.Message.MessageID, permissionDecisionText(string(decision)), nil)
 		return
 	}
 	if strings.HasPrefix(data, "qtype:") {
