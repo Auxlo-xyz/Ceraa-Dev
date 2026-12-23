@@ -422,6 +422,10 @@ type Session struct {
 	BondSnapshot      string `json:"bond_snapshot,omitempty"`
 	BondSnapshotEpoch int    `json:"bond_snapshot_epoch,omitempty"`
 	BondSnapshotTier  string `json:"bond_snapshot_tier,omitempty"`
+	// BondSnapshotPinned distinguishes "rendered and empty" from "never
+	// rendered". Without it an empty bond re-rendered every request and
+	// could appear mid-epoch, rewriting the stable prefix.
+	BondSnapshotPinned bool `json:"bond_snapshot_pinned,omitempty"`
 	// EnvSnapshot pins the rendered <environment> block (machine
 	// specs, effective cgroup limits, companions) for one prefix
 	// epoch, the same contract as BondSnapshot: detection refreshes
@@ -430,6 +434,21 @@ type Session struct {
 	// the cached prefix.
 	EnvSnapshot      string `json:"env_snapshot,omitempty"`
 	EnvSnapshotEpoch int    `json:"env_snapshot_epoch,omitempty"`
+	// EnvSnapshotPinned is the environment twin of BondSnapshotPinned:
+	// an empty render is still a pinned render for this epoch.
+	EnvSnapshotPinned bool `json:"env_snapshot_pinned,omitempty"`
+	// UserSnapshot and WorkspaceSnapshot pin the other stable-prefix
+	// blocks per epoch, empty included. Alternating group senders or a
+	// project change must not flip bytes ahead of the whole history.
+	UserSnapshot            string `json:"user_snapshot,omitempty"`
+	UserSnapshotEpoch       int    `json:"user_snapshot_epoch,omitempty"`
+	UserSnapshotPinned      bool   `json:"user_snapshot_pinned,omitempty"`
+	WorkspaceSnapshot       string `json:"workspace_snapshot,omitempty"`
+	WorkspaceSnapshotEpoch  int    `json:"workspace_snapshot_epoch,omitempty"`
+	WorkspaceSnapshotPinned bool   `json:"workspace_snapshot_pinned,omitempty"`
+	// Transient marks a truncated in-memory copy (a fold head) that
+	// must never be saved over the full session record.
+	Transient bool `json:"-"`
 	// BondSnapshotAt is when the snapshot froze. Rule and correction
 	// claims newer than it ride the hot-delta tail overlay instead of
 	// busting the cached prefix; the next snapshot refresh reconciles
@@ -666,6 +685,29 @@ func (s *Session) Clear() error {
 	// before it happens.
 	s.HarvestWatermark = 0
 	s.HarvestRetryAfter = nil
+	// Epoch-bound prompt state belongs to the cleared transcript. Keeping
+	// it would let a fresh epoch-0 conversation inherit the old bond,
+	// environment, hot-delta shown set, recent-session watermark, and
+	// frozen tool catalogue as if they had been pinned for it.
+	s.BondSnapshot = ""
+	s.BondSnapshotEpoch = 0
+	s.BondSnapshotTier = ""
+	s.BondSnapshotPinned = false
+	s.BondSnapshotAt = nil
+	s.EnvSnapshot = ""
+	s.EnvSnapshotEpoch = 0
+	s.EnvSnapshotPinned = false
+	s.UserSnapshot = ""
+	s.UserSnapshotEpoch = 0
+	s.UserSnapshotPinned = false
+	s.WorkspaceSnapshot = ""
+	s.WorkspaceSnapshotEpoch = 0
+	s.WorkspaceSnapshotPinned = false
+	s.HotDeltaShown = nil
+	s.RecentWatermark = nil
+	s.ToolWindow = nil
+	s.OperatorHostsCache = ""
+	s.OperatorHostsUserCount = 0
 	s.redactMark = nil
 	s.opIndex = nil
 	s.opIndexLen = 0
@@ -1082,6 +1124,7 @@ func Recover(sess *Session) bool {
 		}
 	}
 	recovered := make([]Message, 0, len(sess.Messages))
+	inserted := false
 	for _, message := range sess.Messages {
 		if message.Role == llm.RoleTool && message.ToolCallID != "" && !message.ToolResultPresent && message.ToolResult != "" {
 			message.ToolResultPresent = true
@@ -1114,9 +1157,17 @@ func Recover(sess *Session) bool {
 			})
 			results[call.ID] = true
 			changed = true
+			inserted = true
 		}
 	}
 	sess.Messages = recovered
+	if inserted {
+		// Synthetic results inserted after old calls rewrite the prefix
+		// at that position: count it as the epoch rewrite it is, so
+		// pinned snapshots and the tool window refresh instead of the
+		// audit reporting an unexplained regression.
+		sess.PrefixRewrites++
+	}
 	return changed
 }
 

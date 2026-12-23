@@ -102,8 +102,8 @@ func TestStateTailDedupesAndOwnerOnly(t *testing.T) {
 		t.Fatalf("first refresh should ride, got %d", len(r.promptTailItems()))
 	}
 	r.refreshStateTail(sess)
-	if len(r.promptTailItems()) != 0 {
-		t.Fatal("unchanged state should dedupe")
+	if len(r.promptTailItems()) != 1 {
+		t.Fatal("unchanged state should ride every request (ephemeral tail)")
 	}
 	sess.Operations = append(sess.Operations,
 		stateOp("read", "completed", map[string]any{"path": "a.go"}, nil, ""))

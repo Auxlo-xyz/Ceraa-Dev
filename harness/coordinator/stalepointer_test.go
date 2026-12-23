@@ -35,22 +35,23 @@ func TestStaleToolOutputPointersAreAnnotatedOnLoad(t *testing.T) {
 			ToolResult: "Large tool output saved to " + live + " (4096 bytes). It is greppable from bash."},
 		{Role: llm.RoleAssistant, Content: "the earlier output was saved to " + dead},
 	}}
-	annotateStaleToolOutputPoints(sess)
-
-	if !strings.Contains(sess.Messages[0].ToolResult, stalePointerMarker) || !strings.Contains(sess.Messages[0].ToolResult, dead) {
-		t.Fatalf("dead pointer was not annotated: %q", sess.Messages[0].ToolResult)
-	}
-	if strings.Contains(sess.Messages[1].ToolResult, stalePointerMarker) {
-		t.Fatalf("a pointer whose file still exists was annotated: %q", sess.Messages[1].ToolResult)
-	}
-	if strings.Contains(sess.Messages[2].Content, stalePointerMarker) {
-		t.Fatalf("an assistant message was annotated: %q", sess.Messages[2].Content)
-	}
-
 	before := sess.Messages[0].ToolResult
-	annotateStaleToolOutputPoints(sess)
+	note := staleToolOutputPointerNote(sess)
+	if !strings.Contains(note, dead) {
+		t.Fatalf("dead pointer not named in note: %q", note)
+	}
+	if strings.Contains(note, live) {
+		t.Fatalf("a pointer whose file still exists was named: %q", note)
+	}
+	// Append-only: history bytes never change, so the cached prefix
+	// survives; the note rides as a new tail message instead.
 	if sess.Messages[0].ToolResult != before {
-		t.Fatalf("annotation is not idempotent: %q", sess.Messages[0].ToolResult)
+		t.Fatalf("history was rewritten: %q", sess.Messages[0].ToolResult)
+	}
+	// Once the note is in history, it is not repeated.
+	sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + note})
+	if again := staleToolOutputPointerNote(sess); again != "" {
+		t.Fatalf("note repeated: %q", again)
 	}
 }
 

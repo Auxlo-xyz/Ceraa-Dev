@@ -40,13 +40,16 @@ import (
 var toolByteBaseline = map[string]int{
 	"bash": 586, "edit": 755, "forget": 513, "goal": 396,
 	"list_secrets": 670, "mcp_use": 679, "one": 839, "question": 642,
-	"read": 598, "recall": 755, "research": 638, "run_batch": 893,
+	"read": 598, "recall": 755, "research": 638, "run_batch": 1113,
 	"run_command_with_secret": 621, "schedule": 706, "send_media": 713,
 	"subagent": 889, "tg_react": 698, "webfetch": 681, "websearch": 749,
 	"write": 595,
 }
 
-var toolViolationBaseline = map[string][]string{}
+// run_batch bytes: the summary-carrying envelope is what user-facing
+// runs always sent; it is now frozen in the tool window and measured
+// as sent, where the pin previously measured the plain variant.
+var toolViolationBaseline = map[string][]string{"run_batch": {"bytes"}}
 
 // turnSavingArrayExceptions names the exact tool fields exempt from the
 // array-of-objects rule because the array saves whole model turns:
@@ -57,7 +60,7 @@ var turnSavingArrayExceptions = map[string]map[string]bool{
 	"run_batch": {"calls": true},
 }
 
-const toolCatalogueByteBaseline = 13616
+const toolCatalogueByteBaseline = 13835
 
 var plainToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,23}$`)
 
@@ -136,7 +139,8 @@ func TestToolSimplicityBaseline(t *testing.T) {
 	for _, d := range decls {
 		add(d.Name, d.Description, d.Parameters)
 	}
-	add(runBatchDefinition.Name, runBatchDefinition.Description, runBatchDefinition.Parameters)
+	// run_batch is part of currentToolDeclarations now (frozen in the
+	// window); adding it again double-counted the catalogue.
 	sort.Slice(rows, func(i, j int) bool { return rows[i].bytes > rows[j].bytes })
 
 	var table strings.Builder

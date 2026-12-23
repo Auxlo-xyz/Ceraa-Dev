@@ -19,20 +19,18 @@ func TestSystemCacheSeamLandsOnTheStableBoundary(t *testing.T) {
 
 	full := r.systemPrompt(nil)
 	seam := r.systemCacheSeam(nil)
-	if seam <= 0 || seam >= len(full) {
+	if seam <= 0 || seam > len(full) {
 		t.Fatalf("seam %d is outside the prompt (%d bytes)", seam, len(full))
 	}
 
 	stable := full[:seam]
 	volatile := full[seam:]
 
-	// The date is the first volatile part, so it must be entirely in the tail.
-	if strings.Contains(stable, "<current-date>") {
-		t.Error("the date is inside the cached block, so a daily rollover re-reads the whole prefix")
+	// The date rides the ephemeral tail, never the system prompt.
+	if strings.Contains(full, "<current-date>") {
+		t.Error("the date is in the system prompt, so a daily rollover re-reads the whole prefix")
 	}
-	if !strings.Contains(volatile, "<current-date>") {
-		t.Error("the date is missing from the tail; the seam is past it")
-	}
+	_ = volatile
 	// Memory is per-turn and must not be cached either.
 	if strings.Contains(stable, "<memory>") {
 		t.Error("live memory is inside the cached block, so every memory edit re-reads the whole prefix")
@@ -41,9 +39,9 @@ func TestSystemCacheSeamLandsOnTheStableBoundary(t *testing.T) {
 	if !strings.Contains(stable, "instruction line.") {
 		t.Error("the static prompt is not in the cached block")
 	}
-	// The block must be newline-terminated, or appending invalidates it.
-	if !strings.HasSuffix(stable, "\n") {
-		t.Errorf("the cached block is not newline-terminated: %q", stable[max(0, len(stable)-20):])
+	// With no volatile system part, the seam is the whole prompt.
+	if seam != len(full) {
+		t.Errorf("seam %d, want whole prompt %d", seam, len(full))
 	}
 }
 
@@ -64,11 +62,10 @@ func TestSeamIsCorrectWithoutTheIdentityBlock(t *testing.T) {
 	}}
 
 	full := r.systemPrompt(nil)
-	stable, volatile := full[:r.systemCacheSeam(nil)], full[r.systemCacheSeam(nil):]
-	if strings.Contains(stable, "<current-date>") {
-		t.Error("with no identity block the date fell inside the cached prefix")
+	if strings.Contains(full, "<current-date>") {
+		t.Error("with no identity block the date fell inside the system prompt")
 	}
-	if !strings.Contains(volatile, "<current-date>") {
+	if tail := dateTailItem(); !strings.Contains(tail.Text, "<current-date>") {
 		t.Error("the date is not in the tail")
 	}
 }
@@ -91,12 +88,8 @@ func TestSeamDoesNotDependOnIdentityResolution(t *testing.T) {
 	}
 	for name, r := range map[string]*Runner{"without identity": without, "with identity": with} {
 		full := r.systemPrompt(nil)
-		seam := r.systemCacheSeam(nil)
-		if strings.Contains(full[:seam], "<current-date>") {
-			t.Errorf("%s: the date is inside the cached prefix", name)
-		}
-		if !strings.Contains(full[seam:], "<current-date>") {
-			t.Errorf("%s: the date is missing from the tail", name)
+		if strings.Contains(full, "<current-date>") {
+			t.Errorf("%s: the date is inside the system prompt", name)
 		}
 	}
 }

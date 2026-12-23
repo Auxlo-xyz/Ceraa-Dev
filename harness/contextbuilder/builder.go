@@ -87,7 +87,11 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 	// later turn its whole cached prefix.
 	newestUser := -1
 	for i, m := range messages {
-		if m.Role == llm.RoleUser && m.Compaction == nil && strings.TrimSpace(m.Content) != "" {
+		// Synthetic harness turns (budget notices, task reports) are not
+		// the user's newest turn: counting them stubbed current-turn
+		// tool images mid-run at their original position.
+		if m.Role == llm.RoleUser && m.Compaction == nil && strings.TrimSpace(m.Content) != "" &&
+			!instruction.IsSyntheticUserTurn(m.Content) {
 			newestUser = i
 		}
 	}
@@ -180,10 +184,21 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 	}
 
 	reported := reportedSize(b.sess)
-	if limit > 0 && reported > limit {
+	// Local floor keeps the trim decision sticky within an epoch: a
+	// trimmed request reports a smaller size, and without the floor
+	// the next assembly sent the full history again, oscillating
+	// between trimmed and untrimmed prefixes. Reasoning bytes are
+	// excluded: providers do not count stored reasoning the way they
+	// count content, and including it fired the trim at a fraction of
+	// the real window. TokensRemaining stays provider-reported only.
+	effective := reported
+	if local := localFloorBytes(req.Messages) / 4; local > effective {
+		effective = local
+	}
+	if limit > 0 && effective > limit {
 		scale := 0.0
 		if total := itemBytes(req.Messages); total > 0 {
-			scale = float64(reported) / float64(total)
+			scale = float64(effective) / float64(total)
 		}
 		req.Messages = trimCompleteTurns(req.Messages, limit, scale)
 	}
@@ -227,6 +242,18 @@ func itemBytes(items []llm.Item) int {
 		total += len(item.Text) + len(item.Args) + len(item.Output) + len(item.CallID) + len(item.Name) + len(item.Reason)
 		for _, call := range item.ToolCalls {
 			total += len(call.ID) + len(call.Name) + len(call.Args)
+		}
+	}
+	return total
+}
+
+// localFloorBytes weighs content, arguments, and tool output only.
+func localFloorBytes(items []llm.Item) int {
+	total := 0
+	for _, item := range items {
+		total += len(item.Text) + len(item.Args) + len(item.Output)
+		for _, call := range item.ToolCalls {
+			total += len(call.Args)
 		}
 	}
 	return total

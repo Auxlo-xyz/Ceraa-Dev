@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -789,7 +788,18 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// A /tool-output/ pointer only resolves inside the container that wrote
 	// it. After a reset the file is gone; say so up front instead of spending
 	// the model's next read on discovering the ENOENT.
-	annotateStaleToolOutputPoints(sess)
+	if note := staleToolOutputPointerNote(sess); note != "" {
+		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + note})
+	}
+	// Recalibrate the context budget before any prompt, memory, or
+	// hot-delta assembly reads a tier from it. Assembly first pinned a
+	// large-tier bond from the seed limit, then the first request
+	// flipped to standard and reset the hot-delta watermark twice.
+	if r.catalog == nil {
+		r.catalog = llm.NewCatalogClient(r.cfg.ModelCatalogURL, r.cfg.ModelCatalogCache, r.cfg.ModelCatalogRefresh)
+	}
+	pricingMetadata, pricingErr := r.catalog.Lookup(ctx, r.cfg.Model.Model)
+	r.recalibrateContextLimit(pricingMetadata, pricingErr)
 	if len(sess.Messages) == 0 {
 		sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleSystem, Content: r.systemPrompt(sess)})
 	} else if sess.Messages[0].Role == llm.RoleSystem && sess.Messages[0].Compaction == nil {
@@ -989,11 +999,6 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	// of a bad provider.
 	var runTrust = llm.UsageTrust{Trusted: true}
 	var runCost llm.CostInfo
-	if r.catalog == nil {
-		r.catalog = llm.NewCatalogClient(r.cfg.ModelCatalogURL, r.cfg.ModelCatalogCache, r.cfg.ModelCatalogRefresh)
-	}
-	pricingMetadata, pricingErr := r.catalog.Lookup(ctx, r.cfg.Model.Model)
-	r.recalibrateContextLimit(pricingMetadata, pricingErr)
 	pricingStatus := pricingMetadata.PricingStatus(pricingErr)
 	pricingUsable := pricingStatus == "current"
 
@@ -1194,6 +1199,19 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 	correctiveSignature := ""
 	correctiveStreak := 0
 	autoHealFailures := 0
+	degradation := newDegradationTracker()
+	pendingDegradationFold := false
+	pendingDegradationReason := ""
+	truncationContinuations := 0
+	stallRetries := 0
+	stallFolded := false
+	// A session already carrying pseudo calls or repetition in its
+	// recent history folds before the first request, not after fresh
+	// damage. Fold, never reset: memory, capped user turns, and the
+	// retained tail carry the work forward.
+	if degradation.seedFromHistory(sess) {
+		r.foldForDegradation(ctx, sess, degradation, "degraded recent history")
+	}
 	finalContentRetryUsed := false
 	goalEmptyRetries := 0
 	refusalNudged := false
@@ -1271,6 +1289,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					// - the epoch seam instruction.Reset documents but nothing
 					// was calling.
 					r.instructions.Seen().Reset()
+					if notice := r.syncToolWindow(sess); notice != "" {
+						sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + notice})
+					}
 					for i := range sess.Runs {
 						if sess.Runs[i].ID == runID {
 							sess.Runs[i].Usage = runUsage
@@ -1317,7 +1338,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		r.refreshGoalTail()
 		r.refreshFollowThroughTail(sess)
 		r.refreshStateTail(sess)
-		promptTail := r.promptTailItems()
+		promptTail := append([]llm.Item{dateTailItem()}, r.promptTailItems()...)
 		baseMessages := r.messages(sess, toolDefs)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
@@ -1369,6 +1390,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		var reasoningDetails []json.RawMessage
 		var calls []llm.StreamedToolCall
 		var usage llm.UsageInfo
+		finishReason := ""
+		streamRepetition := false
+		streamCheckAt := 4096
 		// firstTokenAt opens this request's decode window at the first delta
 		// that carried generated output, so the wait for the provider to
 		// start is not divided into the rate.
@@ -1408,6 +1432,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		modelConfig.OnStreamRestart = func() {
 			content.Reset()
 			reasoning.Reset()
+			finishReason = ""
+			streamRepetition = false
+			streamCheckAt = 4096
 			reasoningSent = 0
 			reasoningDetails = nil
 			calls = nil
@@ -1424,6 +1451,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		err = client.Stream(streamCtx, request, func(delta llm.ProviderResponse) {
 			if firstTokenAt.IsZero() && (delta.Content != "" || delta.Reasoning != "" || len(delta.ToolCalls) > 0) {
 				firstTokenAt = time.Now()
+			}
+			if delta.FinishReason != "" {
+				finishReason = llm.NormalizeFinishReason(delta.FinishReason)
 			}
 			if countsAsProgress(delta) {
 				stall.Kick()
@@ -1464,6 +1494,28 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					r.cb.OnUsage(runUsage, runTrust)
 				}
 			}
+			// Early degradation cancel: a proven repetition cycle or an
+			// accumulated output far past the requested cap stops the
+			// stream now instead of letting the user watch a screenful
+			// collapse. Checked at growing thresholds, not per delta.
+			if total := content.Len() + reasoning.Len(); total >= streamCheckAt {
+				streamCheckAt = total + 4096
+				ceiling := r.cfg.MaxOutputTokens * 8
+				if ceiling < 65536 {
+					ceiling = 65536
+				}
+				if total > ceiling {
+					finishReason = "length"
+					streamRepetition = true
+					cancelStream()
+				} else if _, ok := collapseRepeatedProse(content.String()); ok {
+					streamRepetition = true
+					cancelStream()
+				} else if _, ok := collapseRepeatedProse(reasoning.String()); ok {
+					streamRepetition = true
+					cancelStream()
+				}
+			}
 		})
 		// The response body ended: close the decode window. It closes even
 		// when the stream failed, because the tokens that did arrive were
@@ -1496,9 +1548,16 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// Replaces whatever the canceled request returned, because "context
 		// canceled" is true and useless: the owner needs to know the provider
 		// held the connection open and said nothing.
+		isStall := false
 		if stallErr := stall.Err(); stallErr != nil {
 			logger.Warn(stallErr.Error())
 			err = stallErr
+			isStall = true
+		}
+		// A stream cancelled by the repetition/ceiling guard is not a
+		// provider failure: the partial is handled below as degradation.
+		if streamRepetition && ctx.Err() == nil && !isStall {
+			err = nil
 		}
 		// The refusal was withheld and the request was abandoned on purpose, so
 		// the cancellation error is noise. Re-ask with the nudge and let the
@@ -1530,11 +1589,27 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
 		}
 		if err != nil {
+			// A stall repairs inside the run: retry once, then fold and
+			// retry once. Never end the run asking the user to resend.
+			if isStall && ctx.Err() == nil && stallRetries < 1 {
+				stallRetries++
+				logger.Warn(fmt.Sprintf("run %s stalled; retrying in-run", r.cfg.SessionID))
+				step++
+				continue
+			}
+			if isStall && ctx.Err() == nil && !stallFolded {
+				stallFolded = true
+				degradation.note("stall", degradationFoldScore)
+				if r.foldForDegradation(ctx, sess, degradation, "provider stall") {
+					step++
+					continue
+				}
+			}
 			if r.cfg.Compactor != nil && (r.cfg.Compactor.IsOverflow(sess) || llm.IsContextOverflow(err)) {
 				if r.cb.OnCompactionStart != nil {
 					r.cb.OnCompactionStart()
 				}
-				ok, compactErr := r.cfg.Compactor.Compact(ctx, sess)
+				ok, compactErr := r.cfg.Compactor.FoldNow(ctx, sess)
 				runBreakdown.Compaction += r.cfg.Compactor.LastPromptTokens
 				if r.cb.OnCompactionDone != nil {
 					r.cb.OnCompactionDone(ok, compactErr)
@@ -1544,6 +1619,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					// instructions become eligible again once their notes left
 					// the transcript.
 					r.instructions.Seen().Reset()
+					if notice := r.syncToolWindow(sess); notice != "" {
+						sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: "[system note] " + notice})
+					}
 					for i := range sess.Runs {
 						if sess.Runs[i].ID == runID {
 							sess.Runs[i].Usage = runUsage
@@ -1583,8 +1661,59 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				content.WriteString(stripped)
 			}
 		}
+		// Truncation is degradation, never completed work. A truncated
+		// call is discarded whole (repairing its JSON would execute
+		// partial arguments); truncated prose continues in-run; the
+		// score folds context on repetition. Fold, never reset.
+		if finishReason == "length" && ctx.Err() == nil {
+			if len(calls) > 0 {
+				degradation.note("truncated-tool-call", 2)
+				if degradation.foldDue() {
+					r.foldForDegradation(ctx, sess, degradation, "truncated tool calls")
+				}
+				if degradation.exhausted() {
+					forceFinalResponse = true
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Tool calls kept truncating at the output limit even after context folds. Stop and report your current state and what remains, in plain text only."})
+				} else {
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous tool call was cut off by the output limit and was discarded whole, nothing was executed. Emit one smaller structured tool call now, splitting large writes or edits into pieces."})
+				}
+				step++
+				continue
+			}
+			if strings.TrimSpace(content.String()) != "" && truncationContinuations < 2 {
+				truncationContinuations++
+				degradation.note("truncated-prose", 2)
+				partial := stripPseudoNoise(content.String())
+				if collapsed, ok := collapseRepeatedProse(partial); ok {
+					partial = collapsed
+				}
+				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleAssistant, Content: partial, Usage: usage})
+				if saveErr := r.store.Save(sess); saveErr != nil {
+					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, saveErr)
+				}
+				if degradation.foldDue() {
+					r.foldForDegradation(ctx, sess, degradation, "repeated truncation")
+				}
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous reply was cut off by the output limit. Continue exactly from where it stopped, do not repeat what is already written, and finish the answer or call the next tool."})
+				step++
+				continue
+			}
+			if strings.TrimSpace(content.String()) == "" && truncationContinuations < 2 {
+				truncationContinuations++
+				degradation.note("truncated-reasoning", 2)
+				if degradation.foldDue() {
+					r.foldForDegradation(ctx, sess, degradation, "truncated reasoning")
+				}
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous reply spent its whole output budget without an answer or a tool call. Emit exactly one short structured tool call now, or the final answer, nothing else."})
+				step++
+				continue
+			}
+		}
 		if len(calls) > 0 {
-			autoHealFailures = 0
+			// Structured calls do not erase degradation evidence: only
+			// successful dispatched work decays the score. Resetting
+			// here let alternating pseudo and structured turns loop
+			// forever without reaching the fold.
 			// The live malformity's commonest shape: one structured call
 			// plus a screenful of pseudo-call text beside it. Healing
 			// only ran with zero structured calls, so the pseudo text
@@ -1596,6 +1725,10 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				content.Reset()
 				content.WriteString(stripped)
 				logger.Warn(fmt.Sprintf("run %s discarded pseudo-call text beside structured calls", r.cfg.SessionID))
+				if degradation.note("pseudo-beside-structured", 2) {
+					pendingDegradationFold = true
+					pendingDegradationReason = "pseudo-call text beside structured calls"
+				}
 				if !budgetYielded {
 					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Some tool calls in your previous message arrived as malformed text and were discarded; only structured tool calls execute. If any discarded call is still needed, reissue it as a structured tool call."})
 				}
@@ -1654,23 +1787,21 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			content.Reset()
 			content.WriteString(stripped)
 			if healed {
-				autoHealFailures = 0
+				// A healed salvage is still malformity evidence; only
+				// successful dispatched work decays it, and only a
+				// successful fold clears the failure count.
+				if degradation.note("pseudo-call-healed", 1) {
+					pendingDegradationFold = true
+					pendingDegradationReason = "repeated pseudo-call text"
+				}
 				content.Reset()
 			} else {
 				autoHealFailures++
-				if autoHealFailures == 2 && r.cfg.Compactor != nil {
-					if r.cb.OnCompactionStart != nil {
-						r.cb.OnCompactionStart()
-					}
-					ok, compactErr := r.cfg.Compactor.Compact(ctx, sess)
-					if r.cb.OnCompactionDone != nil {
-						r.cb.OnCompactionDone(ok, compactErr)
-					}
-					if compactErr == nil && ok {
-						r.instructions.Seen().Reset()
-					}
+				degradation.note("pseudo-call-unhealed", 2)
+				if degradation.foldDue() && r.foldForDegradation(ctx, sess, degradation, "repeated pseudo-call text") {
+					autoHealFailures = 0
 				}
-				if autoHealFailures >= 3 {
+				if degradation.exhausted() || (r.cfg.Compactor == nil && autoHealFailures >= 3) {
 					forceFinalResponse = true
 					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Tool calls kept arriving as malformed text. Stop and report your current state and what remains, in plain text only."})
 				} else if reissue != "" {
@@ -1682,10 +1813,45 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				continue
 			}
 		}
+		// Unsigned reasoning gets the same live-turn cleanup as content:
+		// pseudo calls and repetition persisted in reasoning poison
+		// later turns exactly like content noise. Signed reasoning
+		// details are provider state and stay byte-exact.
+		if len(reasoningDetails) == 0 && reasoning.Len() > 0 {
+			cleaned := reasoning.String()
+			if containsPseudoCall(cleaned) {
+				cleaned = stripPseudoNoise(cleaned)
+				degradation.note("reasoning-pseudo-call", 2)
+			}
+			if collapsed, ok := collapseRepeatedProse(cleaned); ok {
+				cleaned = collapsed
+				degradation.note("reasoning-repetition", 2)
+			}
+			if cleaned != reasoning.String() {
+				reasoning.Reset()
+				reasoning.WriteString(cleaned)
+			}
+		}
+		proseDegraded := false
 		if collapsed, ok := collapseRepeatedProse(content.String()); ok {
 			content.Reset()
 			content.WriteString(collapsed)
+			proseDegraded = true
+			degradation.note("repeated-prose", 2)
 			logger.Warn(fmt.Sprintf("run %s collapsed repeated prose lines before persist", r.cfg.SessionID))
+		}
+		if degradation.noteProse(content.String()) {
+			proseDegraded = true
+		}
+		if proseDegraded && degradation.foldDue() {
+			if len(calls) > 0 {
+				pendingDegradationFold = true
+				pendingDegradationReason = "repeated prose"
+			} else if !forceFinalResponse && r.foldForDegradation(ctx, sess, degradation, "repeated prose") {
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous reply repeated itself and the context has been folded into memory. Continue the task from the memory, retained tail, goal, and state, and give the next step or final answer once, without repeating."})
+				step++
+				continue
+			}
 		}
 		calls = dedupeCalls(calls)
 		// This step is continuing work rather than answering, so anything it put on
@@ -1876,9 +2042,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// the result arrives as a bare operation id. Without this the tally could
 			// only count failures, never the denominator they are rates against.
 			toolByCall := make(map[string]string, len(prepared))
+			callByID := make(map[string]llm.StreamedToolCall, len(prepared))
 			for _, item := range prepared {
 				pending[item.call.ID] = struct{}{}
 				toolByCall[item.call.ID] = item.tool.Name()
+				callByID[item.call.ID] = llm.StreamedToolCall{Name: item.tool.Name(), Arguments: item.rawArgs}
 			}
 			timeout := time.NewTimer(toolTurnWait(prepared))
 		waitResults:
@@ -1952,9 +2120,25 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPaths(sess, result.OpID, result.Status), expensiveTurn(sess))
 					if tripped {
 						observeNote = appendThrashRollback(r.cfg.SessionID, observeNote)
+						if degradation.note("thrash-trip", 2) {
+							pendingDegradationFold = true
+							pendingDegradationReason = "repeated tool failure"
+						}
+					}
+					pacingNote := ""
+					if result.Error == "" {
+						degradation.progress()
+						if call, ok := callByID[result.OpID]; ok {
+							note, due := degradation.noteSuccessfulCall(call)
+							pacingNote = note
+							if due {
+								pendingDegradationFold = true
+								pendingDegradationReason = "identical successful call repeated"
+							}
+						}
 					}
 					baseResult := r.resultText(sess, runID, result)
-					results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalCloseNote(sess, result, step) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote
+					results[result.OpID] = baseResult + r.instructionNote(sess, result) + r.goalCloseNote(sess, result, step) + r.goalSetupNote(sess, result, toolCalls) + observeNote + skillNote + pacingNote
 					if err := r.persistResult(sess, runID, result, baseResult); err != nil {
 						return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
 					}
@@ -2040,25 +2224,45 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			}
 			prepared = next
 		}
-		// A corrective prepare error repairs inside the run. It only
-		// forces a final answer when the turn dispatched nothing and
-		// the exact same corrective error repeats on the next such
-		// turn: a working model is never stopped by unrelated typos,
-		// and a genuinely stuck one still breaks out.
+		// A corrective prepare error repairs inside the run and scores
+		// cumulatively: alternating errors used to route around the
+		// exact-same-error guard forever. Successful dispatched work
+		// decays the score. At the threshold the context folds first;
+		// a forced final only follows bounded fold attempts spent.
 		if corrective == "" || dispatchedAny {
 			correctiveSignature, correctiveStreak = "", 0
-		} else if corrective == correctiveSignature {
-			correctiveStreak++
-			if correctiveStreak >= 2 {
-				forceFinalResponse = true
-			}
 		} else {
-			correctiveSignature, correctiveStreak = corrective, 1
+			if corrective == correctiveSignature {
+				correctiveStreak++
+			} else {
+				correctiveSignature, correctiveStreak = corrective, 1
+			}
+			if degradation.note("corrective", 1) || correctiveStreak >= 2 {
+				// Same zero-progress error twice also tries the fold
+				// first, before any forced final.
+				pendingDegradationFold = true
+				pendingDegradationReason = "repeated corrective errors"
+			}
 		}
 		r.aggregateBatches(sess, prepared, results)
 		r.appendResults(sess, calls, results)
 		if err := r.store.Save(sess); err != nil {
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
+		}
+		if pendingDegradationFold {
+			pendingDegradationFold = false
+			reason := pendingDegradationReason
+			pendingDegradationReason = ""
+			if r.foldForDegradation(ctx, sess, degradation, reason) {
+				autoHealFailures = 0
+				correctiveSignature, correctiveStreak = "", 0
+				if !budgetYielded {
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "The context has been folded into memory because recent output was degrading. Continue the task from the memory, capped user turns, retained tail, goal, and state. Do not repeat work already recorded there."})
+				}
+			} else if degradation.exhausted() || correctiveStreak >= 2 || (r.cfg.Compactor == nil && correctiveStreak >= 4) {
+				forceFinalResponse = true
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Output kept degrading (" + reason + ") even after context folds. Stop and report your current state, what is done, and what remains, in plain text only."})
+			}
 		}
 		step++
 	}
@@ -2188,9 +2392,20 @@ func (r *Runner) toolDefs(sess *sessionstore.Session) []llm.ToolDef {
 	for _, d := range declarations {
 		definitions = append(definitions, llm.ToolDef{Name: d.Name, Description: d.Description, Parameters: d.Parameters})
 	}
-	// The batch envelope is the harness's own tool, not a registry entry, so it
-	// is added after the frozen declarations and never enters the window.
-	definitions = append(definitions, runBatchDefinitionFor(r.cfg.ToolSummaries))
+	// The batch envelope is part of the catalogue the model reads, so
+	// new windows freeze it with the registry declarations. A legacy
+	// window written before that has no run_batch declaration; append
+	// the live envelope until the next fold freezes it.
+	hasBatch := false
+	for _, d := range definitions {
+		if d.Name == "run_batch" {
+			hasBatch = true
+			break
+		}
+	}
+	if !hasBatch {
+		definitions = append(definitions, runBatchDefinitionFor(r.cfg.ToolSummaries))
+	}
 	return definitions
 }
 
@@ -2212,6 +2427,8 @@ func currentToolDeclarations(reg *tool.Registry, summaries bool) []sessionstore.
 		}
 		declarations = append(declarations, sessionstore.ToolDeclaration{Name: item.Name(), Description: item.Description(), Parameters: params})
 	}
+	batch := runBatchDefinitionFor(summaries)
+	declarations = append(declarations, sessionstore.ToolDeclaration{Name: batch.Name, Description: batch.Description, Parameters: batch.Parameters})
 	return declarations
 }
 
@@ -2358,12 +2575,26 @@ func injectSummaryProperty(name string, schema map[string]any) map[string]any {
 // stripSummaryProperty removes the injected field for deviation comparison,
 // so a summary-only delta never announces every tool as changed.
 func stripSummaryProperty(schema map[string]any) map[string]any {
-	if !schemaDeclaresSummary(schema) {
-		return schema
-	}
 	out := deepCopySchema(schema)
 	if props, ok := out["properties"].(map[string]any); ok {
 		delete(props, "summary")
+		// run_batch carries its summary inside calls[].items.
+		if calls, ok := props["calls"].(map[string]any); ok {
+			if items, ok := calls["items"].(map[string]any); ok {
+				if itemProps, ok := items["properties"].(map[string]any); ok {
+					delete(itemProps, "summary")
+				}
+				if required, ok := items["required"].([]any); ok {
+					kept := required[:0]
+					for _, r := range required {
+						if r != "summary" {
+							kept = append(kept, r)
+						}
+					}
+					items["required"] = kept
+				}
+			}
+		}
 	}
 	switch raw := out["required"].(type) {
 	case []string:
@@ -2891,18 +3122,19 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 // compactor.
 func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	tools := r.toolDefs(sess)
-	// EphemeralTailCount stays 0: a live request appends no ephemeral turn,
-	// so its newest message is the stable end of the conversation. The
-	// keepalive replay relies on that to refresh the cache through the final
-	// turn, and the compactor bumps the count itself when it appends its
-	// instruction.
+	messages := append(r.messages(sess, tools), dateTailItem())
+	// The date is the one ephemeral tail item: it changes daily, so it
+	// rides after the newest history message instead of inside the
+	// system prompt, where a rollover would rewrite bytes ahead of the
+	// whole cached history. The compactor increments the count when it
+	// appends its own instruction after it.
 	return llm.StreamRequest{
-		Messages:           r.messages(sess, tools),
+		Messages:           messages,
 		Tools:              tools,
 		PromptCacheKey:     sessionPromptCacheKey(r.resolvedCacheModel(), r.cfg.SessionID),
 		SystemCacheSeam:    r.systemCacheSeam(sess),
 		SessionID:          r.cfg.SessionID,
-		EphemeralTailCount: 0,
+		EphemeralTailCount: 1,
 	}
 }
 
@@ -3032,6 +3264,12 @@ func todayContext() string {
 	return fmt.Sprintf("<current-date>\nToday is %s.\n</current-date>", now.Format("2006-01-02"))
 }
 
+// dateTailItem is the volatile date as an ephemeral tail turn. It is
+// never persisted and never enters the stable prefix.
+func dateTailItem() llm.Item {
+	return llm.Item{Kind: "text", Role: llm.RoleUser, Text: todayContext()}
+}
+
 // workspaceContext tells the model where its commands actually run.
 //
 // Every filesystem tool resolves a relative path against this directory, and the
@@ -3059,6 +3297,41 @@ Commands and file paths run in %s.
 </workspace>`, workdir)
 }
 
+// userSnapshot pins the <user> block per prefix epoch, empty included.
+// Alternating group senders overwrite the session profile every message;
+// unpinned, each flip rewrote the stable prefix and re-billed history.
+func (r *Runner) userSnapshot(sess *sessionstore.Session) string {
+	if sess == nil {
+		return r.userBlock(nil)
+	}
+	if sess.UserSnapshotEpoch == sess.PrefixRewrites && (sess.UserSnapshotPinned || sess.UserSnapshot != "") {
+		sess.UserSnapshotPinned = true
+		return sess.UserSnapshot
+	}
+	block := r.userBlock(sess)
+	sess.UserSnapshot = block
+	sess.UserSnapshotEpoch = sess.PrefixRewrites
+	sess.UserSnapshotPinned = true
+	return block
+}
+
+// workspaceSnapshot pins the <workspace> block per prefix epoch, empty
+// included, on the same contract.
+func (r *Runner) workspaceSnapshot(sess *sessionstore.Session) string {
+	if sess == nil {
+		return r.workspaceContext()
+	}
+	if sess.WorkspaceSnapshotEpoch == sess.PrefixRewrites && (sess.WorkspaceSnapshotPinned || sess.WorkspaceSnapshot != "") {
+		sess.WorkspaceSnapshotPinned = true
+		return sess.WorkspaceSnapshot
+	}
+	block := r.workspaceContext()
+	sess.WorkspaceSnapshot = block
+	sess.WorkspaceSnapshotEpoch = sess.PrefixRewrites
+	sess.WorkspaceSnapshotPinned = true
+	return block
+}
+
 func (r *Runner) systemPrompt(sess *sessionstore.Session) string {
 	parts, _ := r.systemPromptParts(sess)
 	return strings.Join(parts, "\n\n")
@@ -3082,11 +3355,11 @@ func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 	// even unpinned it would only cost its own tail.
 	parts := []string{r.cfg.SystemPrompt}
 	stableCount := 1
-	if user := r.userBlock(sess); user != "" {
+	if user := r.userSnapshot(sess); user != "" {
 		parts = append(parts, user)
 		stableCount++
 	}
-	if workspace := r.workspaceContext(); workspace != "" {
+	if workspace := r.workspaceSnapshot(sess); workspace != "" {
 		parts = append(parts, workspace)
 		stableCount++
 	}
@@ -3115,10 +3388,11 @@ func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 			stableCount++
 		}
 	}
-	// The date changes daily, so it belongs past the seam.
-	if date := todayContext(); date != "" {
-		parts = append(parts, date)
-	}
+	// No date here. It changes daily and the system prompt sits ahead
+	// of all history, so even past the explicit cache seam it would
+	// change bytes before the history and break implicit prefix reuse
+	// for the whole conversation. dateTailItem carries it after the
+	// newest message instead.
 	return parts, stableCount
 }
 
@@ -3129,7 +3403,9 @@ func (r *Runner) systemPromptParts(sess *sessionstore.Session) ([]string, int) {
 // invalidate the cached history. A nil session detects fresh, which
 // only seam checks and other stateless callers do.
 func (r *Runner) envSnapshot(sess *sessionstore.Session) string {
-	if sess != nil && sess.EnvSnapshot != "" && sess.EnvSnapshotEpoch == sess.PrefixRewrites {
+	if sess != nil && sess.EnvSnapshotEpoch == sess.PrefixRewrites &&
+		(sess.EnvSnapshotPinned || sess.EnvSnapshot != "") {
+		sess.EnvSnapshotPinned = true
 		return sess.EnvSnapshot
 	}
 	render := r.envBlock
@@ -3140,6 +3416,7 @@ func (r *Runner) envSnapshot(sess *sessionstore.Session) string {
 	if sess != nil {
 		sess.EnvSnapshot = block
 		sess.EnvSnapshotEpoch = sess.PrefixRewrites
+		sess.EnvSnapshotPinned = true
 	}
 	return block
 }
@@ -3155,13 +3432,18 @@ func (r *Runner) bondSnapshot(sess *sessionstore.Session) string {
 	if sess == nil {
 		return r.memrieBond(config.RenderBond(config.BondFile(), budget), budget)
 	}
-	if sess.BondSnapshot != "" && sess.BondSnapshotEpoch == sess.PrefixRewrites && sess.BondSnapshotTier == string(tier) {
+	// Epoch only: a tier flip from context recalibration must not
+	// re-render the bond and reset the hot-delta watermark mid-epoch.
+	if sess.BondSnapshotEpoch == sess.PrefixRewrites &&
+		(sess.BondSnapshotPinned || sess.BondSnapshot != "") {
+		sess.BondSnapshotPinned = true
 		return sess.BondSnapshot
 	}
 	bond := r.memrieBond(config.RenderBond(config.BondFile(), budget), budget)
 	sess.BondSnapshot = bond
 	sess.BondSnapshotEpoch = sess.PrefixRewrites
 	sess.BondSnapshotTier = string(tier)
+	sess.BondSnapshotPinned = true
 	// Reconciliation point: the fresh core absorbs every hot-delta
 	// claim up to now, so the overlay watermark moves and its shown
 	// set clears. Cold cache, fold, new session, and tier change all
@@ -3312,35 +3594,15 @@ func (f *promptFingerprinter) fingerprints(tools []llm.ToolDef, messages []llm.I
 	return historyHash, hex.EncodeToString(f.chain[prevCount-1][:8])
 }
 
-// hashTools chains the catalogue. A tool's schema map identity keys
-// its cached hash: frozen-window declarations hand the same map to
-// every step, so the schema is marshalled once per window instead of
-// once per step. A rebuilt catalogue carries fresh maps and rehashes.
+// hashTools chains the catalogue from canonical schema bytes. It does
+// not cache by schema map identity: an in-place schema mutation kept
+// the old hash and hid a real catalogue change from the audit.
 func (f *promptFingerprinter) hashTools(tools []llm.ToolDef) [32]byte {
-	if f.toolHashes == nil {
-		f.toolHashes = map[toolHashKey][32]byte{}
-	}
 	h := sha256.New()
 	for _, tool := range tools {
-		key := toolHashKey{name: tool.Name, desc: tool.Description}
-		if tool.Parameters != nil {
-			key.params = reflect.ValueOf(tool.Parameters).Pointer()
-		}
-		sum, ok := f.toolHashes[key]
-		if !ok {
-			th := sha256.New()
-			writeHashField(th, tool.Name)
-			writeHashField(th, tool.Description)
-			if raw, err := json.Marshal(tool.Parameters); err == nil {
-				writeHashBytes(th, raw)
-			}
-			copy(sum[:], th.Sum(nil))
-			if len(f.toolHashes) > 256 {
-				f.toolHashes = map[toolHashKey][32]byte{}
-			}
-			f.toolHashes[key] = sum
-		}
-		h.Write(sum[:])
+		writeHashField(h, tool.Name)
+		writeHashField(h, tool.Description)
+		writeHashBytes(h, llm.OrderedParameters(tool.Parameters))
 	}
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
@@ -3977,7 +4239,8 @@ func (r *Runner) emptyFinalFallback(sess *sessionstore.Session, runID string) st
 		}
 	}
 	if len(names) == 0 {
-		return "The model completed without producing a final response."
+		answer := "The model completed without producing a final response."
+		return answer + r.deterministicStateSuffix(sess)
 	}
 	count := 0
 	for _, op := range sess.Operations {
@@ -3992,7 +4255,30 @@ func (r *Runner) emptyFinalFallback(sess *sessionstore.Session, runID string) st
 		}
 		answer += " Latest result: " + excerpt
 	}
-	return answer
+	return answer + r.deterministicStateSuffix(sess)
+}
+
+// deterministicStateSuffix grounds an empty final in recorded state
+// (goal, git, files, last check, recent errors, running work) so the
+// user never has to say continue to learn where things stand. Owner
+// scope only, matching the state tail.
+func (r *Runner) deterministicStateSuffix(sess *sessionstore.Session) string {
+	if sess == nil || privacyScopeOrNone(r.resolveScope(sess)) != "owner" {
+		return ""
+	}
+	var parts []string
+	if store, err := goal.New(r.cfg.GoalDir); err == nil {
+		if current, exists, loadErr := store.Load(goal.SessionKey(r.cfg.SessionID)); loadErr == nil && exists && strings.TrimSpace(current.Objective) != "" {
+			parts = append(parts, "Goal ("+string(current.Status)+"): "+liveGoalSummary(current))
+		}
+	}
+	if block := renderStateBlock(r.cfg.WorkDir, sess); block != "" {
+		parts = append(parts, block)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\n\n" + strings.Join(parts, "\n")
 }
 
 const (
@@ -4168,6 +4454,45 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 	}
 	if cycle := batchDependencyCycle(spec.deps); cycle >= 0 {
 		return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d is part of a dependency cycle through ${...} argument references; break the cycle", cycle+1)
+	}
+	// Classic batches (no return template, no bindings, no argument
+	// references) dedupe identical sub-calls: dropping a unit shifts
+	// indices, which is exactly what bindings and templates name, so
+	// script mode keeps every unit.
+	if spec.ret == "" {
+		classic := true
+		for i := range units {
+			if spec.names[i] != "" || len(spec.deps[i]) > 0 {
+				classic = false
+				break
+			}
+		}
+		if classic {
+			seenFP := map[string]bool{}
+			keptUnits := units[:0]
+			keptTools := spec.tools[:0]
+			keptNames := spec.names[:0]
+			for i, unit := range units {
+				// Read-only only: an identical mutating call may be a
+				// deliberate second application, never silently dropped.
+				if !tool.ReadOnly(unit.Name) {
+					keptUnits = append(keptUnits, unit)
+					keptTools = append(keptTools, spec.tools[i])
+					keptNames = append(keptNames, spec.names[i])
+					continue
+				}
+				fp := callFingerprint(unit.Name, unit.Arguments)
+				if seenFP[fp] {
+					continue
+				}
+				seenFP[fp] = true
+				keptUnits = append(keptUnits, unit)
+				keptTools = append(keptTools, spec.tools[i])
+				keptNames = append(keptNames, spec.names[i])
+			}
+			units, spec.tools, spec.names = keptUnits, keptTools, keptNames
+			spec.deps = make([][]int, len(units))
+		}
 	}
 	spec.units = units
 	spec.started = make([]bool, len(units))
@@ -5262,7 +5587,10 @@ func (r *Runner) freezeSessionImages(sess *sessionstore.Session) {
 			changed = true
 		}
 	}
-	if changed {
+	if changed && !sess.Transient {
+		// A transient truncated copy (fold head) freezes in memory only:
+		// saving it would persist the truncated transcript over the
+		// full session record.
 		_ = r.store.Save(sess)
 	}
 }
@@ -6130,51 +6458,59 @@ func (r *Runner) safeResultName(operationID string) string {
 }
 
 // stalePointerMarker prefixes the correction a dead tool-output pointer
-// carries, and doubles as the idempotence check: a second pass over an
-// already-annotated message adds nothing.
+// carries, and doubles as the idempotence check: a path already named in
+// a stale-pointer note is not noted again.
 const stalePointerMarker = "[stale pointer:"
 
-// annotateStaleToolOutputPoints marks the tool-output pointers a loaded
+// staleToolOutputPointerNote reports tool-output pointers a loaded
 // session carries when the files they name no longer exist.
 //
-// repeatNotice and offloadNotice both point at /tool-output/ paths that
-// resolve only inside the container that wrote them. A session resumed in a
-// fresh container keeps quoting a path whose next read turns into ENOENT,
-// which spends a full round trip learning what the annotation says in
-// place: the container was recycled since the run that wrote the file, so
-// the content is gone and re-running the command is the only way back to
-// it. The walk covers tool results only, runs on the in-memory copy after
-// load so the stored record keeps the pointer as written, and leaves a
-// pointer whose file still exists alone.
-func annotateStaleToolOutputPoints(sess *sessionstore.Session) {
-	for i := range sess.Messages {
-		msg := &sess.Messages[i]
+// repeatNotice and offloadNotice point at /tool-output/ paths that
+// resolve only inside the container that wrote them. A session resumed
+// in a fresh container keeps quoting a path whose next read turns into
+// ENOENT. The correction rides as one append-only system note at the
+// tail: annotating the old tool results in place rewrote cached
+// history, and a later save persisted the rewrite.
+func staleToolOutputPointerNote(sess *sessionstore.Session) string {
+	if sess == nil {
+		return ""
+	}
+	already := map[string]bool{}
+	for _, msg := range sess.Messages {
+		if !strings.Contains(msg.Content, stalePointerMarker) {
+			continue
+		}
+		for _, path := range toolOutputPaths(msg.Content) {
+			already[path] = true
+		}
+	}
+	seen := map[string]bool{}
+	var dead []string
+	for _, msg := range sess.Messages {
 		if msg.Role != llm.RoleTool {
 			continue
 		}
-		msg.ToolResult = annotateStaleToolOutputText(msg.ToolResult)
-		msg.Content = annotateStaleToolOutputText(msg.Content)
-	}
-}
-
-func annotateStaleToolOutputText(text string) string {
-	if text == "" || !strings.Contains(text, "/tool-output/") || strings.Contains(text, stalePointerMarker) {
-		return text
-	}
-	seen := map[string]bool{}
-	note := strings.Builder{}
-	note.WriteString(text)
-	for _, path := range toolOutputPaths(text) {
-		if seen[path] {
-			continue
+		for _, text := range []string{msg.ToolResult, msg.Content} {
+			for _, path := range toolOutputPaths(text) {
+				if seen[path] || already[path] {
+					continue
+				}
+				seen[path] = true
+				if _, err := os.Stat(path); err == nil {
+					continue
+				}
+				dead = append(dead, path)
+			}
 		}
-		seen[path] = true
-		if _, err := os.Stat(path); err == nil {
-			continue
-		}
-		fmt.Fprintf(&note, " %s %s no longer exists on disk; the container was recycled since the run that wrote it, so re-run the command that produced it if you need this content.]", stalePointerMarker, path)
 	}
-	return note.String()
+	if len(dead) == 0 {
+		return ""
+	}
+	var note strings.Builder
+	for _, path := range dead {
+		fmt.Fprintf(&note, "%s %s no longer exists on disk; the container was recycled since the run that wrote it, so re-run the command that produced it if you need this content.] ", stalePointerMarker, path)
+	}
+	return strings.TrimSpace(note.String())
 }
 
 // toolOutputPaths extracts the absolute paths under a tool-output directory
@@ -6356,20 +6692,15 @@ func (r *Runner) refreshGoalTail() {
 	}
 	rendered := r.renderGoalActive(current)
 	r.promptMu.Lock()
-	unchanged := rendered == r.goalTailSent
-	if unchanged {
-		r.goalTailSkips++
-	} else {
+	if rendered != r.goalTailSent {
 		r.goalTailSent = rendered
-		r.goalTailSkips = 0
 		r.summaryRepairs = 0
 	}
-	skip := unchanged && r.goalTailSkips%8 != 0
+	r.goalTailSkips = 0
 	r.promptMu.Unlock()
-	if skip {
-		r.setGoalTail()
-		return
-	}
+	// Volatile state rides every request. The tail is not persisted, so
+	// deduping an identical render meant the model simply did not see
+	// the goal on most steps; each request is a fresh context.
 	r.setGoalTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: rendered})
 }
 
@@ -6405,19 +6736,9 @@ func (r *Runner) refreshFollowThroughTail(sess *sessionstore.Session) {
 		return
 	}
 	r.promptMu.Lock()
-	unchanged := rendered == r.followTailSent
-	if unchanged {
-		r.followTailSkips++
-	} else {
-		r.followTailSent = rendered
-		r.followTailSkips = 0
-	}
-	skip := unchanged && r.followTailSkips%8 != 0
+	r.followTailSent = rendered
+	r.followTailSkips = 0
 	r.promptMu.Unlock()
-	if skip {
-		r.setFollowTail()
-		return
-	}
 	r.setFollowTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: rendered})
 }
 
@@ -6565,7 +6886,13 @@ func logCachePrefix(sess *sessionstore.Session, step int, items []llm.Item, tool
 	var sb strings.Builder
 	for _, t := range tools {
 		sb.WriteString(t.Name)
+		sb.WriteByte(0)
 		sb.WriteString(t.Description)
+		sb.WriteByte(0)
+		// Schemas reach the wire too: a description-only hash called a
+		// schema rewrite identical and hid the cache break it caused.
+		sb.Write(llm.OrderedParameters(t.Parameters))
+		sb.WriteByte(0)
 	}
 	toolSum := sha256.Sum256([]byte(sb.String()))
 	toolHash := fmt.Sprintf("%x", toolSum[:4])
@@ -6626,9 +6953,24 @@ func cacheSignature(items []llm.Item) string {
 			sb.WriteByte(',')
 		}
 		h := sha256.New()
-		for _, part := range []string{item.Text, item.Output, item.Args, item.Reason, string(item.ReasoningDetails)} {
-			h.Write([]byte(part))
-			h.Write([]byte{0})
+		writeHashField(h, item.Kind)
+		writeHashField(h, string(item.Role))
+		writeHashField(h, item.Text)
+		writeHashField(h, item.CallID)
+		writeHashField(h, item.Name)
+		writeHashField(h, item.Args)
+		writeHashField(h, item.ThoughtSignature)
+		for _, image := range item.Images {
+			writeHashField(h, image)
+		}
+		writeHashField(h, item.Output)
+		writeHashField(h, item.Reason)
+		writeHashBytes(h, item.ReasoningDetails)
+		for _, call := range item.ToolCalls {
+			writeHashField(h, call.ID)
+			writeHashField(h, call.Name)
+			writeHashField(h, call.Args)
+			writeHashField(h, call.ThoughtSignature)
 		}
 		fmt.Fprintf(&sb, "%s/%x", item.Kind, h.Sum(nil)[:6])
 	}

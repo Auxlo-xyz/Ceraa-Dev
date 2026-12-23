@@ -21,23 +21,23 @@ import (
 // already persisted leaves only at a fold epoch, like everything else.
 
 var (
-	invokePattern = regexp.MustCompile(`(?is)<(?:antml:)?invoke\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*?)</(?:antml:)?invoke>`)
-	invokeOpen    = regexp.MustCompile(`(?is)<(?:antml:)?invoke\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*)`)
+	invokePattern = regexp.MustCompile(`(?is)<(?:antml:)?invoke\s+name\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?\s*>(.*?)</(?:antml:)?invoke>`)
+	invokeOpen    = regexp.MustCompile(`(?is)<(?:antml:)?invoke\s+name\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?\s*>(.*)`)
 	// The live malformity's second shape: <function=bash> wrapping the
 	// same <parameter name="..."> body, closed by </function>.
-	functionPattern = regexp.MustCompile(`(?is)<function=([a-zA-Z0-9_.-]+)\s*>(.*?)</function>`)
-	paramPattern    = regexp.MustCompile(`(?is)<(?:antml:)?parameter\s+name="([a-zA-Z0-9_.-]+)"\s*>(.*?)</(?:antml:)?parameter>`)
+	functionPattern = regexp.MustCompile(`(?is)<function\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?\s*>(.*?)</function>`)
+	paramPattern    = regexp.MustCompile(`(?is)<(?:antml:)?parameter\s+name\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?\s*>(.*?)</(?:antml:)?parameter>`)
 	// SQML shape seen live: <|SQML| calls> wrapping
 	// <|SQML| invoke name="bash"> with parameters carrying extra
 	// attributes, e.g. <|SQML| parameter name="task" string="true">.
-	sqmlInvokePattern = regexp.MustCompile(`(?is)<\|SQML\|\s*invoke\s+name="([a-zA-Z0-9_.-]+)"[^>]*>(.*?)</\|SQML\|\s*invoke>`)
-	sqmlInvokeOpen    = regexp.MustCompile(`(?is)<\|SQML\|\s*invoke\s+name="([a-zA-Z0-9_.-]+)"[^>]*>(.*)`)
-	sqmlParamPattern  = regexp.MustCompile(`(?is)<\|SQML\|\s*parameter\s+name="([a-zA-Z0-9_.-]+)"([^>]*)>(.*?)</\|SQML\|\s*parameter>`)
+	sqmlInvokePattern = regexp.MustCompile(`(?is)<\|[SD]QML\|\s*invoke\s+name\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?[^>]*>(.*?)</\|[SD]QML\|\s*invoke>`)
+	sqmlInvokeOpen    = regexp.MustCompile(`(?is)<\|[SD]QML\|\s*invoke\s+name\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?[^>]*>(.*)`)
+	sqmlParamPattern  = regexp.MustCompile(`(?is)<\|[SD]QML\|\s*parameter\s+name\s*=\s*["']?([a-zA-Z0-9_.-]+)["']?([^>]*)>(.*?)</\|[SD]QML\|\s*parameter>`)
 	toolCallJSON      = regexp.MustCompile(`(?is)<tool_call>\s*(\{.*?\})\s*(?:</tool_call>|</function>|$)`)
 	// Whole blocks first, bodies included: stripping only the tags left
 	// the parameter bodies behind as prose, which kept poisoning the
 	// next turn. Stray tags are the last alternative.
-	pseudoNoise = regexp.MustCompile(`(?is)<\|SQML\|\s*calls>.*?(?:</\|SQML\|\s*calls>|$)|<\|SQML\|\s*invoke\s+name="[^"]*"[^>]*>.*?(?:</\|SQML\|\s*invoke>|$)|<\|SQML\|\s*parameter\s+name="[^"]*"[^>]*>.*?(?:</\|SQML\|\s*parameter>|$)|</?\|SQML\|[^>]*>|<(?:antml:)?function_calls>.*?(?:</(?:antml:)?function_calls>|$)|<tool_call>.*?(?:</tool_call>|</function>|$)|<function=[^>]*>.*?(?:</function>|$)|<(?:antml:)?invoke\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?invoke>|$)|<(?:antml:)?parameter\s+name="[^"]*"\s*>.*?(?:</(?:antml:)?parameter>|$)|</?(?:antml:)?(?:function_calls|invoke|parameter|tool_call|function)[^>]*>`)
+	pseudoNoise = regexp.MustCompile("(?is)<\\|[SD]QML\\|\\s*calls>.*?(?:</\\|[SD]QML\\|\\s*calls>|$)|<\\|[SD]QML\\|\\s*invoke\\s+name\\s*=\\s*[\"']?[^\"'>\\s]*[\"']?[^>]*>.*?(?:</\\|[SD]QML\\|\\s*invoke>|$)|<\\|[SD]QML\\|\\s*parameter\\s+name\\s*=\\s*[\"']?[^\"'>\\s]*[\"']?[^>]*>.*?(?:</\\|[SD]QML\\|\\s*parameter>|$)|</?\\|[SD]QML\\|[^>]*>|<(?:antml:)?function_calls>.*?(?:</(?:antml:)?function_calls>|$)|<tool_call>.*?(?:</tool_call>|</function>|$)|<function\\s*=[^>]*>.*?(?:</function>|$)|<(?:antml:)?invoke\\s+name\\s*=\\s*[\"']?[^\"'>\\s]*[\"']?\\s*>.*?(?:</(?:antml:)?invoke>|$)|<(?:antml:)?parameter\\s+name\\s*=\\s*[\"']?[^\"'>\\s]*[\"']?\\s*>.*?(?:</(?:antml:)?parameter>|$)|</?(?:antml:)?(?:function_calls|invoke|parameter|tool_call|function)[^>]*>")
 )
 
 type salvage struct {
@@ -52,6 +52,21 @@ func callFingerprint(name, arguments string) string {
 	var args map[string]any
 	canonical := arguments
 	if json.Unmarshal([]byte(arguments), &args) == nil {
+		// Summary is a model-written label, not work identity: the same
+		// call reworded is the same call. Strip it at the top level and
+		// inside run_batch sub-calls, nowhere deeper, so a tool whose
+		// real argument is named summary nested in data keeps it.
+		delete(args, "summary")
+		if calls, ok := args["calls"].([]any); ok {
+			for _, entry := range calls {
+				if call, ok := entry.(map[string]any); ok {
+					delete(call, "summary")
+					if inner, ok := call["arguments"].(map[string]any); ok {
+						delete(inner, "summary")
+					}
+				}
+			}
+		}
 		if encoded, err := json.Marshal(args); err == nil {
 			canonical = string(encoded)
 		}
@@ -76,25 +91,38 @@ func dedupeCalls(calls []llm.StreamedToolCall) []llm.StreamedToolCall {
 }
 
 func stripPseudoNoise(text string) string {
-	return strings.TrimSpace(pseudoNoise.ReplaceAllString(text, ""))
+	return strings.TrimSpace(pseudoNoise.ReplaceAllString(fencedToolJSON.ReplaceAllString(text, ""), ""))
 }
 
 // collapseRepeatedProse handles the plain-text sibling of pseudo-call
-// repetition: a degrading model repeats the same prose lines dozens of
-// times beside a structured call, and the screenful persisted verbatim
-// poisons later turns exactly like pseudo noise did. Only extreme
-// repetition collapses (one line eight or more times, or thirty-plus
-// duplicate lines making up half the counted lines), so ordinary lists,
-// tables, and code with a few repeated lines pass through untouched.
-// Like pseudo stripping it runs on the live turn before first persist,
-// so cached history is never rewritten.
+// repetition: a degrading model repeats the same prose lines, short
+// sentences, or multi-line blocks dozens of times, and the screenful
+// persisted verbatim poisons later turns exactly like pseudo noise did.
+// Only extreme repetition collapses, so ordinary lists, tables, and
+// code with a few repeated lines pass through untouched. Like pseudo
+// stripping it runs on the live turn before first persist, so cached
+// history is never rewritten.
 func collapseRepeatedProse(text string) (string, bool) {
+	if collapsed, ok := collapseRepeatedLines(text); ok {
+		return collapsed, true
+	}
+	if collapsed, ok := collapseRepeatedBlocks(text); ok {
+		return collapsed, true
+	}
+	return collapseRepeatedSentences(text)
+}
+
+func normalizedLine(line string) string {
+	return strings.Join(strings.Fields(line), " ")
+}
+
+func collapseRepeatedLines(text string) (string, bool) {
 	lines := strings.Split(text, "\n")
 	counts := map[string]int{}
 	counted := 0
 	for _, line := range lines {
-		key := strings.Join(strings.Fields(line), " ")
-		if len(key) < 20 {
+		key := normalizedLine(line)
+		if len(key) < 12 {
 			continue
 		}
 		counts[key]++
@@ -107,14 +135,14 @@ func collapseRepeatedProse(text string) (string, bool) {
 			maxRepeat = n
 		}
 	}
-	if maxRepeat < 8 && !(extra >= 30 && extra*2 >= counted) {
+	if maxRepeat < 6 && !(extra >= 20 && counted > 0 && extra*2 >= counted) {
 		return text, false
 	}
 	seen := map[string]bool{}
-	out := lines[:0]
+	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		key := strings.Join(strings.Fields(line), " ")
-		if len(key) >= 20 {
+		key := normalizedLine(line)
+		if len(key) >= 12 {
 			if seen[key] {
 				continue
 			}
@@ -125,11 +153,129 @@ func collapseRepeatedProse(text string) (string, bool) {
 	return strings.TrimSpace(strings.Join(out, "\n")), true
 }
 
+// collapseRepeatedBlocks catches a 2 to 4 line block cycling whole,
+// where each line alone repeats too few times for the line rule.
+func collapseRepeatedBlocks(text string) (string, bool) {
+	lines := strings.Split(text, "\n")
+	for size := 2; size <= 4; size++ {
+		if len(lines) < size*4 {
+			continue
+		}
+		counts := map[string]int{}
+		keys := make([]string, 0, len(lines)-size+1)
+		for i := 0; i+size <= len(lines); i++ {
+			var parts []string
+			chars := 0
+			for _, line := range lines[i : i+size] {
+				key := normalizedLine(line)
+				parts = append(parts, key)
+				chars += len(key)
+			}
+			key := strings.Join(parts, "\x00")
+			if chars < 24 {
+				key = ""
+			}
+			keys = append(keys, key)
+			if key != "" {
+				counts[key]++
+			}
+		}
+		looping := ""
+		for key, n := range counts {
+			if n >= 4 {
+				looping = key
+				break
+			}
+		}
+		if looping == "" {
+			continue
+		}
+		seen := false
+		out := make([]string, 0, len(lines))
+		for i := 0; i < len(lines); {
+			if i < len(keys) && keys[i] == looping {
+				if !seen {
+					out = append(out, lines[i:i+size]...)
+					seen = true
+				}
+				i += size
+				continue
+			}
+			out = append(out, lines[i])
+			i++
+		}
+		return strings.TrimSpace(strings.Join(out, "\n")), true
+	}
+	return text, false
+}
+
+// collapseRepeatedSentences catches one sentence cycling inside a
+// paragraph, where line structure never repeats.
+func collapseRepeatedSentences(text string) (string, bool) {
+	parts := splitSentences(text)
+	if len(parts) < 6 {
+		return text, false
+	}
+	counts := map[string]int{}
+	for _, part := range parts {
+		key := normalizedLine(part)
+		if len(key) >= 12 {
+			counts[key]++
+		}
+	}
+	maxRepeat := 0
+	for _, n := range counts {
+		if n > maxRepeat {
+			maxRepeat = n
+		}
+	}
+	if maxRepeat < 6 {
+		return text, false
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range parts {
+		key := normalizedLine(part)
+		if len(key) >= 12 {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		out = append(out, strings.TrimSpace(part))
+	}
+	return strings.TrimSpace(strings.Join(out, " ")), true
+}
+
+func splitSentences(text string) []string {
+	var parts []string
+	start := 0
+	for i, r := range text {
+		if r == '.' || r == '!' || r == '?' || r == '\n' {
+			part := text[start : i+len(string(r))]
+			if strings.TrimSpace(part) != "" {
+				parts = append(parts, part)
+			}
+			start = i + len(string(r))
+		}
+	}
+	if tail := text[start:]; strings.TrimSpace(tail) != "" {
+		parts = append(parts, tail)
+	}
+	return parts
+}
+
+var fencedToolJSON = regexp.MustCompile("(?is)```(?:json)?\\s*(\\{\\s*\"(?:name|tool)\"\\s*:.*?\"arguments\"\\s*:.*?\\})\\s*```")
+
 func containsPseudoCall(text string) bool {
-	return strings.Contains(text, "<invoke") || strings.Contains(text, "antml:invoke") ||
-		strings.Contains(text, "<tool_call") || strings.Contains(text, "<function_calls") ||
-		strings.Contains(text, "<function=") || strings.Contains(text, "</function>") ||
-		strings.Contains(text, "<|SQML|") || strings.Contains(text, "</|SQML|") ||
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "<invoke") || strings.Contains(lower, "antml:invoke") ||
+		strings.Contains(lower, "<tool_call") || strings.Contains(lower, "<function_calls") ||
+		strings.Contains(lower, "<function=") || strings.Contains(lower, "<function =") ||
+		strings.Contains(lower, "</function>") ||
+		strings.Contains(lower, "<|sqml|") || strings.Contains(lower, "</|sqml|") ||
+		strings.Contains(lower, "<|dsml|") || strings.Contains(lower, "</|dsml|") ||
+		fencedToolJSON.MatchString(text) ||
 		llm.ContainsTextToolCall(text) || looksLikeRawBatch(text)
 }
 
@@ -374,6 +520,29 @@ func salvagePseudoCall(text string) salvage {
 		}
 		candidates = append(candidates, candidate{llm.StreamedToolCall{Name: name, Arguments: string(args)}, certain})
 	}
+	for _, m := range fencedToolJSON.FindAllStringSubmatch(text, -1) {
+		var envelope struct {
+			Name      string          `json:"name"`
+			Tool      string          `json:"tool"`
+			Arguments json.RawMessage `json:"arguments"`
+			Args      json.RawMessage `json:"args"`
+		}
+		if json.Unmarshal([]byte(m[1]), &envelope) != nil {
+			continue
+		}
+		name := envelope.Name
+		if name == "" {
+			name = envelope.Tool
+		}
+		args := envelope.Arguments
+		if len(args) == 0 {
+			args = envelope.Args
+		}
+		if name == "" || len(args) == 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{llm.StreamedToolCall{Name: name, Arguments: string(args)}, true})
+	}
 	unique := map[string]candidate{}
 	var order []string
 	for _, c := range candidates {
@@ -472,6 +641,10 @@ var streamMarkers = []struct {
 	// Stray SQML closing tag with no open in this stream: drop the
 	// tag itself, keep the prose around it.
 	{"</|SQML|", nil},
+	{"<|DSML| calls", []string{"</|DSML| calls>", "</|DSML|calls>"}},
+	{"<|DSML| invoke", []string{"</|DSML| invoke>", "</|DSML|invoke>"}},
+	{"<|DSML| parameter", []string{"</|DSML| parameter>", "</|DSML|parameter>"}},
+	{"</|DSML|", nil},
 }
 
 var streamRawBatch = regexp.MustCompile(`\[\s*\{\s*"(?:summary|tool|name)"\s*:`)

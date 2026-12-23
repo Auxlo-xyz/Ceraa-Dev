@@ -111,7 +111,7 @@ func fullMemory(relevantBody string) string {
 		if heading == "Relevant Files" {
 			b.WriteString(relevantBody + "\n")
 		} else {
-			b.WriteString("Carried forward from the folded span for test grounding padding.\n")
+			b.WriteString("Carried forward from the folded span for " + heading + " test grounding padding.\n")
 		}
 	}
 	return b.String()

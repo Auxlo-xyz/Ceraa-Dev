@@ -31,17 +31,32 @@ const editRepeatRollbackLimit = 6
 type thrashTracker struct {
 	// trips counts every breaker fire this run, so evaluation can record
 	// the thrash/stall trip rate rather than only run success.
-	trips          int
-	lastSig        string
-	streak         int
-	nudgedSig      string
+	trips   int
+	lastSig string
+	streak  int
+	// failures counts each signature across the whole run, not only
+	// consecutively: alternating two errors, or a success between
+	// repeats, used to reset the streak and route around the breaker.
+	failures map[string]int
+	// trippedAt records the failure count at the last trip per
+	// signature, so the breaker re-trips every limit further failures
+	// instead of firing once and then watching the same failure repeat
+	// forever.
+	trippedAt      map[string]int
 	edits          map[string]int
 	nudgedFile     map[string]bool
 	rolledBackFile map[string]bool
+	// rolledBackAt is the edit count at the last rollback per file;
+	// another rollbackLimit unverified edits re-trips.
+	rolledBackAt map[string]int
 }
 
 func newThrashTracker() *thrashTracker {
-	return &thrashTracker{edits: map[string]int{}, nudgedFile: map[string]bool{}, rolledBackFile: map[string]bool{}}
+	return &thrashTracker{
+		failures: map[string]int{}, trippedAt: map[string]int{},
+		edits: map[string]int{}, nudgedFile: map[string]bool{},
+		rolledBackFile: map[string]bool{}, rolledBackAt: map[string]int{},
+	}
 }
 
 // Trips reports how many breakers fired so far this run.
@@ -89,7 +104,8 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 	tripped := false
 	for _, editedPath := range editedPaths {
 		t.edits[editedPath]++
-		if t.edits[editedPath] >= editRepeatRollbackLimit && !t.rolledBackFile[editedPath] {
+		if t.edits[editedPath]-t.rolledBackAt[editedPath] >= editRepeatRollbackLimit {
+			t.rolledBackAt[editedPath] = t.edits[editedPath]
 			t.rolledBackFile[editedPath] = true
 			t.nudgedFile[editedPath] = true
 			notes = append(notes, fmt.Sprintf(editRepeatRollbackNudge, editedPath, t.edits[editedPath]))
@@ -101,7 +117,9 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 		}
 	}
 	if errText == "" {
-		// A success ends a failure streak: whatever comes next starts fresh.
+		// A success ends the consecutive streak, but the windowed
+		// failure counts stand: one success between repeats of the
+		// same failure is still a loop.
 		t.lastSig, t.streak = "", 0
 		if strings.EqualFold(tool, "bash") {
 			// The edit-repeat nudge asks for a passing check between edits, so
@@ -111,6 +129,7 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 			t.edits = map[string]int{}
 			t.nudgedFile = map[string]bool{}
 			t.rolledBackFile = map[string]bool{}
+			t.rolledBackAt = map[string]int{}
 		}
 		return strings.Join(notes, "\n"), tripped
 	}
@@ -120,14 +139,21 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 	} else {
 		t.lastSig, t.streak = sig, 1
 	}
-	if t.streak >= thrashLimit && t.nudgedSig != sig {
-		t.nudgedSig = sig
-		notes = append(notes, fmt.Sprintf(thrashNudge, t.streak, sig))
-		tripped = true
-		t.trips++
-	} else if expensive && t.streak >= expensiveThrashLimit && t.nudgedSig != sig {
-		t.nudgedSig = sig
-		notes = append(notes, fmt.Sprintf(expensiveThrashNudge, t.streak, sig))
+	t.failures[sig]++
+	limit := thrashLimit
+	if expensive {
+		limit = expensiveThrashLimit
+	}
+	// Trip on the windowed count, and re-trip every limit further
+	// failures of the same signature. The first trip rolls back; the
+	// runner folds context on re-trips through the degradation score.
+	if t.failures[sig]-t.trippedAt[sig] >= limit {
+		t.trippedAt[sig] = t.failures[sig]
+		if expensive {
+			notes = append(notes, fmt.Sprintf(expensiveThrashNudge, t.failures[sig], sig))
+		} else {
+			notes = append(notes, fmt.Sprintf(thrashNudge, t.failures[sig], sig))
+		}
 		tripped = true
 		t.trips++
 	}

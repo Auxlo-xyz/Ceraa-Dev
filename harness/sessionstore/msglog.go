@@ -400,13 +400,13 @@ func (s *fazeStorage) storedState(id string) (logState, error) {
 		return logState{}, fmt.Errorf("decode session %s: %w", id, err)
 	}
 	if !sess.MsgLog {
-		return logState{msgs: append([]Message(nil), sess.Messages...), inLog: false, msgSeq: len(sess.Messages)}, nil
+		return logState{msgs: cloneMessages(sess.Messages), inLog: false, msgSeq: len(sess.Messages)}, nil
 	}
 	msgs, err := s.readLog(db, id, sess.MsgSeq)
 	if err != nil {
 		return logState{}, err
 	}
-	msgs = append(append([]Message(nil), sess.Messages...), msgs...)
+	msgs = append(cloneMessages(sess.Messages), msgs...)
 	return logState{msgs: msgs, inLog: true, msgSeq: len(sess.Messages) + sess.MsgSeq}, nil
 }
 
@@ -519,12 +519,12 @@ func (s *fazeStorage) Load(id string) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
+			msgs = append(cloneMessages(sess.Messages), logMsgs...)
 		}
 	} else {
-		msgs = append([]Message(nil), sess.Messages...)
+		msgs = cloneMessages(sess.Messages)
 	}
-	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog, msgSeq: len(msgs)})
+	s.cachePut(s.cacheKey(id), logState{msgs: cloneMessages(msgs), inLog: inLog, msgSeq: len(msgs)})
 	if inLog {
 		// The caller's Session unmarshals the returned bytes, so hand it the
 		// full transcript with the markers it arrived with: the markers
@@ -577,14 +577,51 @@ func (s *fazeStorage) loadSessionDirect(id string) (*Session, error) {
 			if err != nil {
 				return nil, err
 			}
-			msgs = append(append([]Message(nil), sess.Messages...), logMsgs...)
+			msgs = append(cloneMessages(sess.Messages), logMsgs...)
 		}
 	} else {
-		msgs = append([]Message(nil), sess.Messages...)
+		msgs = cloneMessages(sess.Messages)
 	}
-	s.cachePut(s.cacheKey(id), logState{msgs: append([]Message(nil), msgs...), inLog: inLog, msgSeq: len(msgs)})
+	s.cachePut(s.cacheKey(id), logState{msgs: cloneMessages(msgs), inLog: inLog, msgSeq: len(msgs)})
 	sess.Messages = msgs
 	return &sess, nil
+}
+
+// cloneMessages deep-copies the pointer and slice internals a caller
+// could mutate in place (redaction rewrites ToolCall args, image lists,
+// compaction memory). A shallow cache copy shared those internals, so
+// an in-place scrub mutated the diff baseline, the next save saw no
+// change, and the stale disk copy could reappear after eviction.
+func cloneMessages(msgs []Message) []Message {
+	if msgs == nil {
+		return nil
+	}
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = m
+		if m.ToolImages != nil {
+			out[i].ToolImages = append([]string(nil), m.ToolImages...)
+		}
+		if m.ToolCall != nil {
+			call := *m.ToolCall
+			out[i].ToolCall = &call
+		}
+		if m.ToolCalls != nil {
+			out[i].ToolCalls = append([]ToolCallRef(nil), m.ToolCalls...)
+		}
+		if m.ReasoningDetails != nil {
+			out[i].ReasoningDetails = append([]byte(nil), m.ReasoningDetails...)
+		}
+		if m.Compaction != nil {
+			comp := *m.Compaction
+			out[i].Compaction = &comp
+		}
+		if m.At != nil {
+			at := *m.At
+			out[i].At = &at
+		}
+	}
+	return out
 }
 
 // messagesEqual compares two message slices element by element. It runs on
@@ -612,6 +649,9 @@ func messageEqual(a, b *Message) bool {
 		a.ToolResultPresent != b.ToolResultPresent ||
 		a.ResultStatus != b.ResultStatus ||
 		a.Reasoning != b.Reasoning ||
+		a.ReasoningNormalized != b.ReasoningNormalized ||
+		(a.At == nil) != (b.At == nil) ||
+		(a.At != nil && b.At != nil && !a.At.Equal(*b.At)) ||
 		a.Compaction != nil != (b.Compaction != nil) {
 		return false
 	}
@@ -785,7 +825,7 @@ func (s *fazeStorage) saveSessionCore(sess *Session, smt []byte) error {
 	if err := txn.Commit(); err != nil {
 		return err
 	}
-	s.cachePutLocked(key, logState{msgs: append([]Message(nil), next...), inLog: true, msgSeq: len(next)})
+	s.cachePutLocked(key, logState{msgs: cloneMessages(next), inLog: true, msgSeq: len(next)})
 	return nil
 }
 
@@ -1012,9 +1052,8 @@ func (s *fazeStorage) ListMemories() (map[string][]byte, error) {
 
 // cachedMessages returns the transcript the store cache holds for a session
 // when it matches the record's own log markers, or nil when the caller must
-// read the log instead. The copy is shallow: strings are immutable and the
-// save path already treats decoded message internals as replace-not-edit,
-// the same assumption its diff baseline makes.
+// read the log instead. The copy is deep (cloneMessages): in-place
+// redaction must never mutate the cache baseline.
 func (s *fazeStorage) cachedMessages(key string, seq int) []Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1031,7 +1070,7 @@ func (s *fazeStorage) cachedMessages(key string, seq int) []Message {
 	cached.usedAt = now
 	s.cache[key] = cached
 	s.touchLocked(key)
-	return append([]Message(nil), cached.msgs...)
+	return cloneMessages(cached.msgs)
 }
 
 // DocGet answers a document read for a socket client that cannot open the

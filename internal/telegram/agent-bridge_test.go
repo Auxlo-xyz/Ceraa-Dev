@@ -35,7 +35,7 @@ func TestRunAgentMaintainsToolPairsAcrossLongTurns(t *testing.T) {
 		case 1:
 			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
 				map[string]any{"index": 0, "id": "call_1", "function": map[string]any{"name": "run", "arguments": `{"tool":"read","arguments":{"path":"../../go.mod"}}`}},
-				map[string]any{"index": 1, "id": "call_2", "function": map[string]any{"name": "run", "arguments": `{"tool":"read","arguments":{"path":"../../go.mod"}}`}},
+				map[string]any{"index": 1, "id": "call_2", "function": map[string]any{"name": "run", "arguments": `{"tool":"read","arguments":{"path":"../../prompt/system.txt"}}`}},
 			}}}}}
 		case 2:
 			payload = map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{

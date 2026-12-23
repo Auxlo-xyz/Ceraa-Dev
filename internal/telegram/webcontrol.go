@@ -735,7 +735,7 @@ func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
 	// Shared builder, so the preview carries the same workspace, catalog and
 	// tool-budget wiring the run path does: whatever the run sets, the
 	// button's request hashes the same.
-	return agent.BuildSessionRunner(agent.SessionRunnerDeps{
+	rc := agent.BuildSessionRunner(agent.SessionRunnerDeps{
 		SessionID:           d.sessionID,
 		Scope:               d.scope,
 		Cfg:                 d.cfg,
@@ -752,6 +752,12 @@ func webLiveRunnerConfig(d webLiveDeps) coordinator.RunnerConfig {
 		// provider-side bucket than the conversation it is about to fold.
 		ResolveModel: providerModelResolver(d.providerConfig, d.sessionID),
 	})
+	// Same summary mode and Dev Mode generation as the Telegram run
+	// path, or the catalogue (and frozen-window match) diverges.
+	rc.ToolSummaries = true
+	rc.ToolWindowGeneration = defaultState.devModeGeneration()
+	rc.UserTimezone = defaultState.timezoneForSession(d.sessionID)
+	return rc
 }
 
 // sessionScope names the privacy scope of the session being compacted,
