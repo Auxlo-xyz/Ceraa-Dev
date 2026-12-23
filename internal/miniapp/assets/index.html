@@ -4692,12 +4692,12 @@
       const blankSession = {
         id: "", title: "—", active: false, runs: 0, toolCalls: 0, errors: 0,
         inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0, contextUsedTok: 0,
-        spend: 0, pricingUsable: true, todos: []
+        spend: 0, pricingUsable: true, todos: [], goal: null
       };
       const activeSession = useMemo(() => {
         const found = sessions.find((s) => s.id === selectedSessionId) || sessions[0] || blankSession;
-        const extra = inspect[found.id] || { todos: [] };
-        return { ...found, todos: extra.todos };
+        const extra = inspect[found.id] || { todos: [], goal: null };
+        return { ...found, todos: extra.todos, goal: extra.goal || null };
       }, [sessions, selectedSessionId, inspect]);
       const maxSessionPage = Math.max(0, Math.ceil(sessionTree.length / 6) - 1);
       const shownSessionPage = Math.min(sessionPage, maxSessionPage);
@@ -5232,9 +5232,10 @@ contextLimit: p.context_limit || 0,
           const todos = ((todosBody && todosBody.todos) || []).map((t) => ({
             id: t.id, text: t.text, done: !!t.done
           }));
-          setInspect((prev) => ({ ...prev, [id]: { todos } }));
+          const goal = (todosBody && todosBody.goal) || null;
+          setInspect((prev) => ({ ...prev, [id]: { todos, goal } }));
         } catch (err) {
-          setInspect((prev) => ({ ...prev, [id]: { todos: [] } }));
+          setInspect((prev) => ({ ...prev, [id]: { todos: [], goal: null } }));
         }
       }
 
@@ -6093,14 +6094,26 @@ contextLimit: p.context_limit || 0,
                 {/* Selected Session Goals */}
                 <div className="sec-head">
                   <h2 className="t-sec">Goals</h2>
-                  <span className="t-mono tnum">{activeSession.todos.length}</span>
+                  <span className="t-mono tnum">{activeSession.goal ? 1 : activeSession.todos.length}</span>
                 </div>
 
                 <div className="card">
                 <div className="hairline-list">
-                  {activeSession.todos.length === 0 ? (
+                  {!activeSession.goal && activeSession.todos.length === 0 ? (
                     <div className="h-row">
                       <span className="t-body">No goals recorded yet.</span>
+                    </div>
+                  ) : null}
+                  {activeSession.goal ? (
+                    <div className="h-row" style={{ alignItems: "flex-start" }}>
+                      <div className="h-left" style={{ alignItems: "flex-start" }}>
+                        <GoalMark done={activeSession.goal.status === "completed"} />
+                        <div>
+                          <div className="t-row" style={{ fontWeight: 700 }}>{activeSession.goal.objective || "Current goal"}</div>
+                          {activeSession.goal.plan ? <div className="t-body" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{activeSession.goal.plan}</div> : null}
+                          {activeSession.goal.reason ? <div className="t-body" style={{ marginTop: 6 }}>{activeSession.goal.reason}</div> : null}
+                        </div>
+                      </div>
                     </div>
                   ) : null}
                   {goalsPager.items.map((td) => (
@@ -6258,6 +6271,8 @@ contextLimit: p.context_limit || 0,
                 </div>
 
                 {/* Per-Endpoint Cache Hit Rate Dials */}
+                {endpointCacheStats.length > 0 && (
+                <>
                 <div className="sec-head">
                   <h2 className="t-sec">Cache Hit Rate</h2>
                 </div>
@@ -6316,6 +6331,8 @@ contextLimit: p.context_limit || 0,
                   <Pager pager={cachePager} />
                 </div>
                 </div>
+                </>
+                )}
 
                 {/* Selected Session Token Split (Animated when switching sessions) */}
                 <div className="sec-head">

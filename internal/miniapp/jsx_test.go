@@ -760,6 +760,16 @@ func TestStatusCopyIsLean(t *testing.T) {
 		{cachePager.items.map((ep) => {`)) {
 		t.Error("the endpoint dials lost their layout card")
 	}
+	// No endpoint cache data means no Cache Hit Rate section at all: the
+	// heading and its card hide together instead of leaving an empty
+	// crunched layout card under Token Spend.
+	if !strings.Contains(collapseWS(markup), collapseWS(`{endpointCacheStats.length > 0 && (
+		<>
+		<div className="sec-head">
+		<h2 className="t-sec">Cache Hit Rate</h2>
+		</div>`)) {
+		t.Error("the Cache Hit Rate section renders without cache data")
+	}
 	// The inspector tab labels ride the Sessions heading font, sizing kept.
 	item := cssRule(t, markup, "filter-item")
 	if !strings.Contains(item, "font-family: var(--sf)") {
@@ -846,11 +856,14 @@ func TestGoalsSnapshotsAndNoRunHistory(t *testing.T) {
 	if !strings.Contains(markup, ".card + .card-list {\n      margin-top: 24px;") {
 		t.Error("a card list after a card lost its stacking gap")
 	}
-	// The goal rows keep their status word, and snapshot revert stays wired.
-	for _, want := range []string{`td.done ? "DONE" : "OPEN"`, "/api/snapshots/revert", "No snapshots recorded yet."} {
+	// Legacy goal rows keep their status word, and snapshot revert stays wired.
+	for _, want := range []string{`td.done ? "DONE" : "OPEN"`, "/api/snapshots/revert", "No snapshots recorded yet.", "activeSession.goal.objective", "activeSession.goal.plan", "activeSession.goal.status", "!activeSession.goal && activeSession.todos.length === 0"} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("missing %q after the ledger split", want)
 		}
+	}
+	if strings.Contains(markup, `String(activeSession.goal.status || "active").toUpperCase()`) {
+		t.Error("simplified goal regained its side status text")
 	}
 }
 

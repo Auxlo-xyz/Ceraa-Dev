@@ -93,6 +93,7 @@ func webControl(cfg *miniapp.Config, token string, tunnelAddr func() string) {
 	cfg.RevertSnapshot = webRevertSnapshot
 	cfg.Worktrees = webWorktrees
 	cfg.Todos = webTodos
+	cfg.Goal = webGoal
 	cfg.SetTodo = webSetTodo
 	cfg.RenameSession = webRenameSession
 	cfg.DeleteSession = webDeleteSession
@@ -1588,6 +1589,33 @@ func webTodos(sessionID string) ([]miniapp.TodoEntry, error) {
 		})
 	}
 	return out, nil
+}
+
+func webGoal(sessionID string) (*miniapp.GoalEntry, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("a session id is required")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	store, err := goal.New(cfg.SessionFile)
+	if err != nil {
+		return nil, err
+	}
+	current, exists, err := store.Load(goal.SessionKey(sessionID))
+	if err != nil || !exists {
+		return nil, err
+	}
+	current.MigratePlan()
+	if strings.TrimSpace(current.Objective) == "" && strings.TrimSpace(current.Plan) == "" {
+		return nil, nil
+	}
+	status := string(current.Status)
+	if status == "" {
+		status = "active"
+	}
+	return &miniapp.GoalEntry{Objective: current.Objective, Plan: current.Plan, Status: status, Reason: current.Reason}, nil
 }
 
 func webRenameSession(id, title string) error {

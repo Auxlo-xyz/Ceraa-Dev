@@ -277,6 +277,7 @@ type Config struct {
 	// the page shows an empty state instead of a failure.
 	Worktrees     func() (WorktreeList, error)
 	Todos         func(sessionID string) ([]TodoEntry, error)
+	Goal          func(sessionID string) (*GoalEntry, error)
 	SetTodo       func(sessionID, content, status string) error
 	RenameSession func(id, title string) error
 	DeleteSession func(id string) error
