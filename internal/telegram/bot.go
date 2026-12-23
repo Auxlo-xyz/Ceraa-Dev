@@ -2106,13 +2106,14 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 							}
 						}
 						freeForm, _ := e.Data["free_form"].(bool)
-						kb := questionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID)}, opts, freeForm)
+						header, _ := e.Data["header"].(string)
+						kb := questionKeyboard(pendingCallback{SessionID: sessionID, RequestID: reqID, ChatID: promptChatID, UserID: promptAnswerer(promptChatID), Prefix: promptPrefix, Header: header, Question: ques}, opts, freeForm)
 						if freeForm {
 							// Mark the message as one whose next plain reply is an
 							// answer, so the typed text is not mistaken for a task.
 							defaultState.expectAnswerForSession(reqID, promptChatID, promptAnswerer(promptChatID), sessionID)
 						}
-						sendMessageWithMarkup(token, promptChatID, promptPrefix+"❓ "+ques, kb)
+						sendHTML(token, promptChatID, questionPromptText(promptPrefix, header, ques), kb)
 					}
 				case <-idleTimer.C:
 					consecutiveTimeouts++
