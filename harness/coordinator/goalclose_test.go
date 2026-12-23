@@ -304,7 +304,7 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
 		for _, m := range body.Messages {
-			if m.Role == "user" {
+			if m.Role == "user" && strings.Contains(m.Content, "<related-memory>") {
 				seenUser = m.Content
 			}
 		}

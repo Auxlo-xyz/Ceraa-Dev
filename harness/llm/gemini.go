@@ -565,15 +565,7 @@ type geminiStreamEvent struct {
 }
 
 func geminiFinishReason(reason string) string {
-	switch strings.ToUpper(strings.TrimSpace(reason)) {
-	case "STOP":
-		return "stop"
-	case "MAX_TOKENS":
-		return "length"
-	case "":
-		return ""
-	}
-	return strings.ToLower(reason)
+	return NormalizeFinishReason(reason)
 }
 
 // readGeminiStream converts the native stream into Ceraa's provider response

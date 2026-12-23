@@ -43,8 +43,15 @@ func TestLiveRequestCarriesTheTurnRequest(t *testing.T) {
 	if first := got.Messages[0]; first.Role != llm.RoleSystem || !strings.Contains(first.Text, "you are a test agent") {
 		t.Errorf("first item is not the system prompt: %+v", first)
 	}
-	if last := got.Messages[len(got.Messages)-1]; last.Role != llm.RoleUser || last.Text != "hello" {
-		t.Errorf("last item is not the live turn: %+v", last)
+	// History, then the ephemeral date tail exactly as a run sends it.
+	if turn := got.Messages[len(got.Messages)-2]; turn.Role != llm.RoleUser || turn.Text != "hello" {
+		t.Errorf("live turn is not before the date tail: %+v", turn)
+	}
+	if last := got.Messages[len(got.Messages)-1]; !strings.Contains(last.Text, "<current-date>") {
+		t.Errorf("last item is not the date tail: %+v", last)
+	}
+	if got.EphemeralTailCount != 1 {
+		t.Errorf("EphemeralTailCount = %d, want 1", got.EphemeralTailCount)
 	}
 	if len(got.Tools) == 0 {
 		t.Error("the request carries no tools, so the catalogue is cold")

@@ -129,8 +129,10 @@ func TestTheCacheSeamSplitsStableFromVolatile(t *testing.T) {
 		Model:        llm.ProviderConfig{Model: "test-model", BaseURL: "host.example"},
 	}}
 	parts, stable := r.systemPromptParts(nil)
-	if stable >= len(parts) {
-		t.Fatalf("stable %d of %d: nothing is volatile, so nothing is cached per part", stable, len(parts))
+	// Every system part is stable now; volatility (date, goal, state)
+	// rides the ephemeral tail past the history.
+	if stable != len(parts) {
+		t.Fatalf("stable %d of %d: a volatile part is in the system prompt", stable, len(parts))
 	}
 
 	cached, uncached := strings.Join(parts[:stable], "\n\n"), strings.Join(parts[stable:], "\n\n")
@@ -146,8 +148,11 @@ func TestTheCacheSeamSplitsStableFromVolatile(t *testing.T) {
 			t.Errorf("%s is inside the cached prefix", unwanted)
 		}
 	}
-	if !strings.Contains(uncached, "<current-date>") {
-		t.Errorf("the volatile tail is missing the date:\n%s", uncached)
+	if uncached != "" {
+		t.Errorf("volatile system parts remain: %q", uncached)
+	}
+	if tail := dateTailItem(); !strings.Contains(tail.Text, "<current-date>") {
+		t.Errorf("the ephemeral tail is missing the date: %+v", tail)
 	}
 }
 

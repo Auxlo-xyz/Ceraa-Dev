@@ -41,8 +41,10 @@ type mediaDecision struct {
 }
 
 // PlanRequestMedia loads every image the request mentions once and budgets
-// the prepared bytes newest-first: the newest stay inline, the oldest become
-// stubs.
+// the prepared bytes chronologically: earlier images keep their inline
+// decision when a new image arrives, and only the newest overflow stubs.
+// Newest-first allocation flipped an earlier image to a stub at its
+// original position, rewriting the cached prefix from there.
 //
 // The stub is a text part rather than silence, so the model is told its image
 // did not arrive instead of re-reading a file that will stub again. A path
@@ -70,7 +72,7 @@ func planRequestMedia(items []Item, budget int) MediaPlan {
 		return nil
 	}
 	plan := make(MediaPlan, len(ordered))
-	for i := len(ordered) - 1; i >= 0; i-- {
+	for i := 0; i < len(ordered); i++ {
 		path := ordered[i]
 		attachment, err := LoadMediaAttachment(path)
 		var tooLarge *MediaTooLargeError

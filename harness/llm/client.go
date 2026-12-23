@@ -372,6 +372,29 @@ type ProviderResponse struct {
 	UsageRaw json.RawMessage
 }
 
+// NormalizeFinishReason maps provider spellings onto the small set the
+// harness acts on. Length is the load-bearing one: a truncated tool call
+// must never be repaired into executable partial work, and truncated prose
+// must not be delivered as a completed final.
+func NormalizeFinishReason(reason string) string {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "":
+		return ""
+	case "stop", "end_turn", "stop_sequence", "completed", "complete":
+		return "stop"
+	case "tool_calls", "tool_use", "function_call", "function_calls":
+		return "tool_calls"
+	case "length", "max_tokens", "max_output_tokens", "output_token_limit", "token_limit", "incomplete":
+		return "length"
+	case "content_filter", "safety", "refusal", "blocked":
+		return "content_filter"
+	case "error", "failed", "failure":
+		return "error"
+	default:
+		return strings.ToLower(strings.TrimSpace(reason))
+	}
+}
+
 type UsageInfo struct {
 	InputTokens       int `json:"input_tokens,omitempty"`
 	OutputTokens      int `json:"output_tokens,omitempty"`
@@ -1640,7 +1663,7 @@ func (c *StreamingClient) readStreamWithCompatibility(r io.Reader, onDelta func(
 				}
 			}
 			if choice.FinishReason != nil && *choice.FinishReason != "" {
-				finishReason = *choice.FinishReason
+				finishReason = NormalizeFinishReason(*choice.FinishReason)
 				delta.FinishReason = finishReason
 			}
 			for _, toolCall := range choice.Delta.ToolCalls {

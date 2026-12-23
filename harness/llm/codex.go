@@ -588,7 +588,7 @@ func (c *StreamingClient) readCodexStream(r io.Reader, onDelta func(ProviderResp
 				}
 			}
 			if event.Response.IncompleteDetails.Reason != "" {
-				finishReason = event.Response.IncompleteDetails.Reason
+				finishReason = NormalizeFinishReason(event.Response.IncompleteDetails.Reason)
 			} else if event.Response.Status == "completed" {
 				finishReason = "stop"
 			}
@@ -615,7 +615,10 @@ func (c *StreamingClient) readCodexStream(r io.Reader, onDelta func(ProviderResp
 		}
 		finalCalls = append(finalCalls, call)
 	}
-	if len(finalCalls) > 0 {
+	if len(finalCalls) > 0 && finishReason != "length" && finishReason != "error" && finishReason != "content_filter" {
+		// A completed call turn is tool_calls, but an incomplete response
+		// that happened to carry a partial call stays length: overwriting
+		// it would let truncated arguments execute as if they were whole.
 		finishReason = "tool_calls"
 	}
 	if finishReason == "" && !sawToolCall {

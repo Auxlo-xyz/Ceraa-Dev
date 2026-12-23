@@ -48,8 +48,9 @@ func TestCapOversizedOutputsReturnsTheSliceWhenNothingOversized(t *testing.T) {
 	}
 }
 
-// The image budget keeps the newest images inline and stubs the oldest, so
-// the screenshots the model is working from stay visible.
+// The image budget allocates chronologically: earlier images keep
+// their inline decision when new ones arrive, only the newest
+// overflow stubs, so a new screenshot never rewrites the prefix.
 func TestPlanRequestMediaKeepsNewestWithinBudget(t *testing.T) {
 	dir := t.TempDir()
 	var paths []string
@@ -62,23 +63,23 @@ func TestPlanRequestMediaKeepsNewestWithinBudget(t *testing.T) {
 	}
 	items := []Item{{Kind: "text", Role: RoleTool, Images: paths}}
 	single := base64Len(len(tinyPNGBytes(t)))
-	// Room for exactly the two newest; the two oldest must become stubs.
+	// Room for exactly the two earliest; the two newest must become stubs.
 	plan := planRequestMedia(items, single*2)
 	for i, p := range paths {
-		if i < 2 {
+		if i >= 2 {
 			if _, ok := plan.AttachmentFor(p); ok {
-				t.Errorf("oldest image %d stayed inline", i)
+				t.Errorf("newest image %d stayed inline past the budget", i)
 			}
 			if stub := plan.StubFor(p); !strings.Contains(stub, "omitted: request image budget reached") {
-				t.Errorf("oldest image %d stub = %q", i, stub)
+				t.Errorf("newest image %d stub = %q", i, stub)
 			}
 			continue
 		}
 		if _, ok := plan.AttachmentFor(p); !ok {
-			t.Errorf("newest image %d was stubbed", i)
+			t.Errorf("earliest image %d was stubbed", i)
 		}
 		if plan.StubFor(p) != "" {
-			t.Errorf("newest image %d carries a stub", i)
+			t.Errorf("earliest image %d carries a stub", i)
 		}
 	}
 }

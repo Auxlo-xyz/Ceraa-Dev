@@ -28,9 +28,9 @@ import (
 //
 // Placement is the cache contract the goal block already uses: after
 // the newest message, past the cache seam, never in the stable
-// prefix, so a state change costs only the tail. Identical state
-// dedupes within a run and re-rides every eighth refresh, so the
-// model is not taught to narrate it back. Owner scope only, like the
+// prefix, so a state change costs only the tail. It rides every
+// request: the tail is ephemeral, so omitting an identical render
+// would leave the model without the state on that step. Owner scope only, like the
 // environment block: a group run never sees the operator's tree.
 //
 // Everything here is derived, never model-written: git facts from git,
@@ -71,19 +71,9 @@ func (r *Runner) refreshStateTail(sess *sessionstore.Session) {
 		return
 	}
 	r.promptMu.Lock()
-	unchanged := rendered == r.stateTailSent
-	if unchanged {
-		r.stateTailSkips++
-	} else {
-		r.stateTailSent = rendered
-		r.stateTailSkips = 0
-	}
-	skip := unchanged && r.stateTailSkips%8 != 0
+	r.stateTailSent = rendered
+	r.stateTailSkips = 0
 	r.promptMu.Unlock()
-	if skip {
-		r.setStateTail()
-		return
-	}
 	r.setStateTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: rendered})
 }
 
@@ -97,48 +87,95 @@ func (r *Runner) setStateTail(items ...llm.Item) {
 // operation appended or reaching a terminal state, or a fold
 // rewriting the transcript under it.
 func stateSignature(sess *sessionstore.Session) string {
-	last := ""
-	if n := len(sess.Operations); n > 0 {
-		op := sess.Operations[n-1]
-		last = op.ID + "|" + string(op.Status)
+	// Every operation's identity, tool, status, and error feeds the
+	// block (files, check, recent errors, running), so the signature
+	// covers all of them, not only the last: a non-last operation
+	// reaching a terminal state must re-render.
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%d", len(sess.Operations), sess.PrefixRewrites)
+	for _, op := range sess.Operations {
+		b.WriteByte(0)
+		b.WriteString(op.ID)
+		b.WriteByte('|')
+		b.WriteString(op.Tool)
+		b.WriteByte('|')
+		b.WriteString(string(op.Status))
+		b.WriteByte('|')
+		b.WriteString(op.Error)
 	}
-	return fmt.Sprintf("%d|%s|%d", len(sess.Operations), last, sess.PrefixRewrites)
+	return b.String()
 }
 
 // renderStateBlock builds the block, or "" when there is nothing
 // recorded worth grounding: no git tree and no file, check, error, or
 // running operation in the log.
 func renderStateBlock(workDir string, sess *sessionstore.Session) string {
-	var lines []string
-	if git := gitStateLine(workDir); git != "" {
-		lines = append(lines, git)
-	}
+	var gitLine, editedLine, readLine, checkLine, errorLine, runningLine string
+	gitLine = gitStateLine(workDir)
 	edited, read := recentFileOps(sess.Operations)
 	if len(edited) > 0 {
-		lines = append(lines, "edited: "+strings.Join(edited, ", "))
+		editedLine = "edited: " + strings.Join(edited, ", ")
 	}
 	if len(read) > 0 {
-		lines = append(lines, "read: "+strings.Join(read, ", "))
+		readLine = "read: " + strings.Join(read, ", ")
 	}
-	if check := lastCheckLine(sess.Operations); check != "" {
-		lines = append(lines, check)
-	}
+	checkLine = lastCheckLine(sess.Operations)
 	if errs := recentErrorLines(sess.Operations); len(errs) > 0 {
-		lines = append(lines, "recent errors: "+strings.Join(errs, "; "))
+		errorLine = "recent errors: " + strings.Join(errs, "; ")
 	}
-	if running := runningOpsLine(sess.Operations); running != "" {
-		lines = append(lines, running)
+	runningLine = runningOpsLine(sess.Operations)
+	lines := []string{gitLine, editedLine, readLine, checkLine, errorLine, runningLine}
+	nonEmpty := lines[:0]
+	for _, line := range lines {
+		if line != "" {
+			nonEmpty = append(nonEmpty, line)
+		}
 	}
-	if len(lines) == 0 {
+	if len(nonEmpty) == 0 {
 		return ""
 	}
-	block := "<state>\nHarness-recorded work state, not recollection:\n" +
-		strings.Join(lines, "\n") + "\n</state>"
-	if len(block) > stateBlockCap {
-		block = block[:stateBlockCap]
-		if cut := strings.LastIndex(block, "\n"); cut > 0 {
-			block = block[:cut] + "\n</state>"
+	build := func(ls []string) string {
+		return "<state>\nHarness-recorded work state, not recollection:\n" +
+			strings.Join(ls, "\n") + "\n</state>"
+	}
+	block := build(nonEmpty)
+	if len(block) <= stateBlockCap {
+		return block
+	}
+	// Past the cap, file lists drop first (read, then edited): check,
+	// recent errors, and running work are the grounding a degrading
+	// run needs most, and tail truncation used to cut exactly those.
+	for _, drop := range []string{readLine, editedLine} {
+		if drop == "" {
+			continue
 		}
+		kept := nonEmpty[:0]
+		for _, line := range nonEmpty {
+			if line != drop {
+				kept = append(kept, line)
+			}
+		}
+		nonEmpty = kept
+		block = build(nonEmpty)
+		if len(block) <= stateBlockCap {
+			return block
+		}
+	}
+	// Still over: shorten the longest line on a rune boundary, keeping
+	// every line present.
+	for len(block) > stateBlockCap {
+		longest := -1
+		for i, line := range nonEmpty {
+			if longest < 0 || len(line) > len(nonEmpty[longest]) {
+				longest = i
+			}
+		}
+		if longest < 0 || len(nonEmpty[longest]) <= 40 {
+			break
+		}
+		runes := []rune(nonEmpty[longest])
+		nonEmpty[longest] = string(runes[:len(runes)*3/4]) + "..."
+		block = build(nonEmpty)
 	}
 	return block
 }

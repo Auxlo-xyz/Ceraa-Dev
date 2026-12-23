@@ -123,12 +123,15 @@ func TestCurrentDateIsInjectedNotHardcoded(t *testing.T) {
 func TestCurrentDateSitsAfterTheStaticPrompt(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{SystemPrompt: "STATIC"}}
 	prompt := runner.systemPrompt(nil)
-	staticAt := strings.Index(prompt, "STATIC")
-	dateAt := strings.Index(prompt, "<current-date>")
-	if staticAt < 0 || dateAt < 0 {
-		t.Fatalf("prompt is missing a part: %q", prompt)
+	if !strings.Contains(prompt, "STATIC") {
+		t.Fatalf("prompt is missing the static part: %q", prompt)
 	}
-	if dateAt < staticAt {
-		t.Errorf("the date precedes the static prompt, so a daily rollover would invalidate everything:\n%s", prompt)
+	// The date rides the ephemeral tail, never the system prompt, so a
+	// daily rollover cannot invalidate the cached prefix at all.
+	if strings.Contains(prompt, "<current-date>") {
+		t.Errorf("the date is in the system prompt:\n%s", prompt)
+	}
+	if tail := dateTailItem(); !strings.Contains(tail.Text, "<current-date>") {
+		t.Errorf("date tail missing: %+v", tail)
 	}
 }

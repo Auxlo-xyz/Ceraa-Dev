@@ -940,6 +940,7 @@ func (c *StreamingClient) readAnthropicStream(r io.Reader, onDelta func(Provider
 	// Both emits are kept. message_stop is the real terminal event, and the
 	// post-loop one is the fallback for a body that simply ends without it.
 	var sawStop bool
+	var finishReason string
 	// Tool input arrives as JSON fragments keyed by the block index, so partial
 	// JSON has to be buffered per block rather than appended to one string.
 	//
@@ -1052,6 +1053,7 @@ func (c *StreamingClient) readAnthropicStream(r io.Reader, onDelta func(Provider
 				Thinking    string `json:"thinking"`
 				Signature   string `json:"signature"`
 				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			ContentBlock struct {
 				Type  string `json:"type"`
@@ -1061,8 +1063,9 @@ func (c *StreamingClient) readAnthropicStream(r io.Reader, onDelta func(Provider
 				Input json.RawMessage
 			} `json:"content_block"`
 			Message struct {
-				ID    string `json:"id"`
-				Model string `json:"model"`
+				ID         string `json:"id"`
+				Model      string `json:"model"`
+				StopReason string `json:"stop_reason"`
 			} `json:"message"`
 			Usage json.RawMessage `json:"usage"`
 		}
@@ -1143,10 +1146,16 @@ func (c *StreamingClient) readAnthropicStream(r io.Reader, onDelta func(Provider
 		case "message_delta":
 			// Replaces what message_start reported rather than adding to it.
 			mergeUsage(event.Usage)
+			if event.Delta.StopReason != "" {
+				finishReason = NormalizeFinishReason(event.Delta.StopReason)
+			}
+			if event.Message.StopReason != "" {
+				finishReason = NormalizeFinishReason(event.Message.StopReason)
+			}
 		case "message_stop":
 			sawStop = true
 			if onDelta != nil {
-				onDelta(ProviderResponse{Done: true, Usage: usage})
+				onDelta(ProviderResponse{Done: true, Usage: usage, FinishReason: finishReason})
 			}
 		}
 	}
@@ -1156,7 +1165,7 @@ func (c *StreamingClient) readAnthropicStream(r io.Reader, onDelta func(Provider
 	// Only when the stream never sent message_stop. Emitting unconditionally
 	// duplicated the usage for every request on this transport.
 	if onDelta != nil && !sawStop {
-		onDelta(ProviderResponse{Done: true, Usage: usage})
+		onDelta(ProviderResponse{Done: true, Usage: usage, FinishReason: finishReason})
 	}
 	return nil
 }

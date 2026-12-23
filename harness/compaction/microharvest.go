@@ -257,11 +257,11 @@ func (c *Compactor) MicroHarvest(ctx context.Context, sess *sessionstore.Session
 		request := c.LiveRequest(ctx, sess)
 		request.Messages = append(append(make([]llm.Item, 0, len(request.Messages)+1), request.Messages...),
 			llm.Item{Kind: "text", Role: llm.RoleUser, Text: microHarvestInstruction(sess, result.Decision.DirtyFrom, attempt, lastErr)})
-		request.EphemeralTailCount = 1
+		request.EphemeralTailCount++
 		request.ToolChoice = "none"
 		request.MaxTokens = microHarvestOutputTokens
 		request.Reason = ""
-		text, calledTool, usage, err := c.streamMemory(ctx, request)
+		text, calledTool, _, usage, err := c.streamMemory(ctx, request)
 		c.LastPromptTokens = usage.InputTokens + usage.CachedInputTokens + usage.CacheWriteTokens
 		if err != nil {
 			return result, err

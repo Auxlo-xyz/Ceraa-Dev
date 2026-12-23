@@ -51,10 +51,11 @@ func TestFollowThroughTailRidesPastSeamAndDedupes(t *testing.T) {
 		!strings.Contains(items[0].Text, "Ship the fix") {
 		t.Fatalf("follow-through block did not ride the tail: %+v", items)
 	}
-	// Unchanged state is deduped within the run, like the goal block.
+	// The tail is ephemeral and not persisted, so unchanged state
+	// rides every request or the model never sees it on later steps.
 	r.refreshFollowThroughTail(nil)
-	if items := r.promptTailItems(); len(items) != 0 {
-		t.Fatalf("unchanged follow-through block re-rode immediately: %+v", items)
+	if items := r.promptTailItems(); len(items) != 1 {
+		t.Fatalf("unchanged follow-through block did not ride again: %+v", items)
 	}
 	// An unresolved scope sees nothing: fail-closed, never owner by
 	// default.

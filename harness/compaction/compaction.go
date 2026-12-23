@@ -697,6 +697,14 @@ func validateMemory(text string, locked string) error {
 		}
 		position = index + 1
 	}
+	// A looping writer can produce every heading and still be collapse:
+	// repeated lines, a duplicated heading set, or pseudo-call text.
+	// This memory becomes the one standing record, so it is held to the
+	// same degradation bar as live prose. Checked after headings so a
+	// missing section is named first in the repair instruction.
+	if err := validateMemoryNotDegraded(trimmed); err != nil {
+		return err
+	}
 	// A reply that copies the template's own instruction lines or
 	// placeholder bodies back has the right headings and no memory in
 	// them. That passed the heading check and replaced the discarded
@@ -744,6 +752,48 @@ func validateMemory(text string, locked string) error {
 				return fmt.Errorf("the memory lost or rewrote a locked goal line: %s", missing)
 			}
 		}
+	}
+	return nil
+}
+
+// validateMemoryNotDegraded rejects a memory that loops: extreme line
+// repetition, any required heading appearing twice, or pseudo-call
+// markers a degrading model emits instead of prose.
+func validateMemoryNotDegraded(trimmed string) error {
+	lower := strings.ToLower(trimmed)
+	for _, marker := range []string{"<invoke", "antml:invoke", "<tool_call", "<function_calls", "<function=", "<|sqml|", "</|sqml|", "<|dsml|"} {
+		if strings.Contains(lower, marker) {
+			return fmt.Errorf("the memory contains malformed tool-call text instead of a record")
+		}
+	}
+	headings := map[string]int{}
+	counts := map[string]int{}
+	counted := 0
+	for _, line := range strings.Split(trimmed, "\n") {
+		trimmedLine := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmedLine, "## ") {
+			headings[strings.ToLower(trimmedLine)]++
+			if headings[strings.ToLower(trimmedLine)] > 1 {
+				return fmt.Errorf("the memory repeats the %q section", strings.TrimPrefix(trimmedLine, "## "))
+			}
+			continue
+		}
+		key := strings.Join(strings.Fields(line), " ")
+		if len(key) < 20 {
+			continue
+		}
+		counts[key]++
+		counted++
+	}
+	extra, maxRepeat := 0, 0
+	for _, n := range counts {
+		extra += n - 1
+		if n > maxRepeat {
+			maxRepeat = n
+		}
+	}
+	if maxRepeat >= 8 || (extra >= 30 && counted > 0 && extra*2 >= counted) {
+		return fmt.Errorf("the memory repeats the same lines instead of recording the work")
 	}
 	return nil
 }
@@ -1205,9 +1255,35 @@ func (c *Compactor) reserve() int {
 }
 
 func (c *Compactor) NeedsCompaction(sess *sessionstore.Session) bool {
-	// Provider-reported size only; unknown (0) never triggers.
-	if c.ReportedContext(sess) <= c.compactAt() {
+	reported := c.ReportedContext(sess)
+	// Local floor: stored bytes at four bytes per token. It is not
+	// billing truth and never replaces the provider report; it only
+	// catches what the report cannot see yet, a step that appended
+	// large tool results after the last reported request, or a
+	// provider that reported no usage at all. Without it the next
+	// request went out oversized on a stale size.
+	local := 0
+	if sess != nil {
+		bytes := 0
+		for _, message := range sess.Messages {
+			bytes += storedBytes(message)
+		}
+		local = bytes / 4
+	}
+	size := reported
+	if local > size {
+		size = local
+	}
+	if size <= c.compactAt() {
 		return false
+	}
+	// Locally grown a full gate past the last report (large tool
+	// results appended since) folds now. A high reported size alone
+	// does not bypass: irreducible request costs over the line with
+	// only a sliver of new conversation must not fold every message;
+	// a true provider overflow folds through the overflow path.
+	if local-reported > MinFoldGrowthTokens {
+		return true
 	}
 	// Growth gate: refuse to fold the same history twice. See MinFoldGrowthTokens.
 	return c.growthSinceCheckpoint(sess) > MinFoldGrowthTokens
@@ -1287,10 +1363,21 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 		delivered = appendUnique(delivered, sess.Messages[i].Compaction.Delivered...)
 	}
 	joined := strings.Join(parts, "\n\n---\n\n")
-	if len(joined) > MergeMaxMemoryLength {
-		joined = joined[len(joined)-MergeMaxMemoryLength:]
+	if len(joined) > MergeMaxMemoryLength && len(indices) > 2 {
+		// Never tail-slice the joined memories: that silently drops the
+		// oldest checkpoint, the exact content a merge exists to carry.
+		// Merge the oldest pair first; the caller re-runs over the
+		// smaller chain.
+		c.mergeCheckpoints(ctx, sess, indices[:2], nextTier)
+		return
 	}
-	mergeSession := &sessionstore.Session{ID: sess.ID}
+	if len(joined) > MergeMaxMemoryLength {
+		// Two memories alone over the cap: keep both heads and tails
+		// with the cut named, rather than dropping the oldest whole.
+		half := MergeMaxMemoryLength / 2
+		joined = joined[:half] + "\n\n[merge input shortened in the middle; oldest and newest memory text kept]\n\n" + joined[len(joined)-half:]
+	}
+	mergeSession := &sessionstore.Session{ID: sess.ID, Transient: true}
 	mergeSession.Messages = append(mergeSession.Messages, sessionstore.Message{
 		Role:    llm.RoleUser,
 		Content: joined,
@@ -1533,6 +1620,17 @@ func (c *Compactor) Compact(ctx context.Context, sess *sessionstore.Session) (bo
 	return ok, err
 }
 
+// FoldNow folds immediately, bypassing the memory-failure cooldown.
+// Degradation and overflow callers use it: the fold is the repair, and
+// a cooldown armed by an earlier writer failure must not bench the one
+// mechanism that shrinks the context. Callers bound their attempts.
+func (c *Compactor) FoldNow(ctx context.Context, sess *sessionstore.Session) (bool, error) {
+	c.failureMu.Lock()
+	c.lastFailure = time.Time{}
+	c.failureMu.Unlock()
+	return c.Compact(ctx, sess)
+}
+
 func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bool, error) {
 	c.LastPromptTokens = 0
 	c.LastFitReported = -1
@@ -1666,10 +1764,17 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// folded. Usage stays on the copies so the fit check reads the
 	// provider-reported size of this prefix as last accepted.
 	memoryOutput := c.memoryOutputTokens()
-	foldSession := &sessionstore.Session{ID: sess.ID}
-	for _, message := range sess.Messages[:end] {
-		foldSession.Messages = append(foldSession.Messages, message)
-	}
+	// Clone the full session header, truncate only Messages. A bare
+	// session rendered no user block, freshly rendered bond and
+	// environment instead of the pinned snapshots, and served the live
+	// catalogue instead of the frozen window, so the fold request
+	// diverged from the live prefix it was meant to replay from cache.
+	// Transient forbids saving this truncated copy over the record.
+	foldCopy := *sess
+	foldCopy.Transient = true
+	foldCopy.Messages = append([]sessionstore.Message(nil), sess.Messages[:end]...)
+	foldCopy.Operations = append([]sessionstore.Operation(nil), sess.Operations...)
+	foldSession := &foldCopy
 	// A roll must dissolve the standing chain into this one memory, so it
 	// writes for more than a plain fold. writeMemoryInBand decides the clause
 	// from the same session below, so the budget and the instruction stay in
@@ -2072,8 +2177,19 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 		}
 	}
 	var lastErr error
+	truncated := false
 	for attempt := 1; attempt <= memoryAttempts; attempt++ {
 		instruction := compactionInstruction(attempt, lastErr, locked)
+		// The template targets 40,000 to 60,000 characters, but a
+		// provider output cap below the memory budget makes that
+		// impossible. Name the real budget so the writer aims inside
+		// it instead of truncating mid-section on every attempt.
+		if memoryOutput < MemoryOutputTokens {
+			instruction += fmt.Sprintf("\n\nOutput budget for this reply: at most %d characters total. Keep every heading, shorten bodies by value, and finish inside the budget.", memoryOutput*3)
+		}
+		if truncated {
+			instruction += "\n\nYour previous reply was cut off by the output limit. Write a materially shorter memory this time: at most half the previous length, every heading kept, lowest-value detail dropped first."
+		}
 		if standingCheckpoints >= MaxCheckpointChain {
 			instruction += "\n\n" + consolidationClause()
 		}
@@ -2083,16 +2199,21 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 		// The instruction is a per-attempt ephemeral suffix: it changes with
 		// the attempt number and the last error, so the conversation
 		// breakpoint must sit below it.
-		request.EphemeralTailCount = 1
+		request.EphemeralTailCount++
 		request.ToolChoice = "none"
 		request.MaxTokens = memoryOutput
 		// A memory is not deliberation, and a reply produced under thinking
 		// would have to carry its thinking blocks back on the next request.
 		request.Reason = ""
-		text, calledTool, usage, err := c.streamMemory(ctx, request)
+		text, calledTool, finishReason, usage, err := c.streamMemory(ctx, request)
 		c.LastPromptTokens = usage.InputTokens + usage.CachedInputTokens + usage.CacheWriteTokens
 		if err != nil {
 			return "", err
+		}
+		if finishReason == "length" {
+			truncated = true
+			lastErr = fmt.Errorf("the memory was cut off by the output limit")
+			continue
 		}
 		if calledTool {
 			lastErr = fmt.Errorf("the model called a tool instead of writing the memory")
@@ -2116,13 +2237,14 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 // A tool call in the reply is reported rather than executed. Nothing here can
 // carry out work on the model's behalf, which is the property that makes it
 // safe to send an agent a request asking it to stop working.
-func (c *Compactor) streamMemory(ctx context.Context, request llm.StreamRequest) (string, bool, llm.UsageInfo, error) {
+func (c *Compactor) streamMemory(ctx context.Context, request llm.StreamRequest) (string, bool, string, llm.UsageInfo, error) {
 	var reply strings.Builder
 	var usage llm.UsageInfo
 	var calledTool bool
+	var finishReason string
 	client, err := c.client(ctx)
 	if err != nil {
-		return "", false, usage, err
+		return "", false, "", usage, err
 	}
 	err = client.Stream(ctx, request, func(delta llm.ProviderResponse) {
 		if delta.Content != "" {
@@ -2130,6 +2252,9 @@ func (c *Compactor) streamMemory(ctx context.Context, request llm.StreamRequest)
 		}
 		if len(delta.ToolCalls) > 0 {
 			calledTool = true
+		}
+		if delta.FinishReason != "" {
+			finishReason = llm.NormalizeFinishReason(delta.FinishReason)
 		}
 		if delta.Usage != nil {
 			usage.Add(*delta.Usage)
@@ -2139,9 +2264,9 @@ func (c *Compactor) streamMemory(ctx context.Context, request llm.StreamRequest)
 		}
 	})
 	if err != nil {
-		return "", calledTool, usage, err
+		return "", calledTool, finishReason, usage, err
 	}
-	return reply.String(), calledTool, usage, nil
+	return reply.String(), calledTool, finishReason, usage, nil
 }
 
 // client resolves the provider for this compaction. A compaction may run on a
