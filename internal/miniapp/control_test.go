@@ -87,6 +87,7 @@ func controlFixture(t *testing.T) *Server {
 	cfg.Todos = func(sessionID string) ([]TodoEntry, error) {
 		return []TodoEntry{{ID: "td-1", Text: "write tests", Done: true}}, nil
 	}
+	cfg.Goal = func(sessionID string) (*GoalEntry, error) { return &GoalEntry{Objective: "Ship it", Plan: "- verify", Status: "active"}, nil }
 	cfg.SetTodo = func(sessionID, content, status string) error { return nil }
 	cfg.Projects = func() (map[string]any, error) {
 		return map[string]any{"workspace": "/w", "current": "/w/a", "entries": []string{"a"}}, nil

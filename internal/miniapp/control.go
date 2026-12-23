@@ -162,6 +162,15 @@ type TodoEntry struct {
 	Done bool   `json:"done"`
 }
 
+// GoalEntry is the simplified goal record: objective, plan string, status,
+// and reason. Legacy todo rows ride beside it for older sessions.
+type GoalEntry struct {
+	Objective string `json:"objective"`
+	Plan      string `json:"plan,omitempty"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 // GroupEntry is one Telegram group as the dashboard renders it. ChatID is
 // a string: supergroup ids outgrow exact JSON numbers in a browser, and a
 // rounded id would toggle the wrong group. DailyCap is resolved (-1 is
@@ -970,7 +979,15 @@ func (s *Server) handleTodos(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []TodoEntry{}
 	}
-	writeJSON(w, map[string]any{"todos": entries})
+	var goalEntry *GoalEntry
+	if s.cfg.Goal != nil {
+		goalEntry, err = s.cfg.Goal(r.URL.Query().Get("session"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	writeJSON(w, map[string]any{"todos": entries, "goal": goalEntry})
 }
 
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
