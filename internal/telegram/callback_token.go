@@ -3,8 +3,10 @@ package telegram
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"ceraa/harness/question"
 )
@@ -51,6 +53,12 @@ type pendingCallback struct {
 	// Answer is the text a question button submits. Empty for a permission, which
 	// carries its decision in the callback data instead.
 	Answer string
+	// Prefix, Header and Question are the question card itself, carried so
+	// the answered and typing states re-render the same card with one line
+	// changed instead of replacing it with an orphan outcome.
+	Prefix   string
+	Header   string
+	Question string
 }
 
 var (
@@ -171,7 +179,11 @@ func permissionKeyboard(p pendingCallback) map[string]any {
 	}}}
 }
 
-// questionKeyboard builds a question's keyboard.
+// questionKeyboard builds a question's keyboard: the widget half of the
+// card. Short options pair two to a row, long ones take the full width,
+// and "Type an answer" closes the card on its own row. There is no Close
+// button: closing hid the card while the question stayed pending for its
+// hour, which read as answered when nothing was.
 //
 // A token per option, so the answer text never enters callback_data. It used to be
 // inlined whole: one ordinary sentence put the data at 109 bytes, so a question
@@ -185,18 +197,51 @@ func questionKeyboard(p pendingCallback, options []string, freeForm bool) map[st
 	newQuestionToken := func(p pendingCallback) string {
 		return newCallbackTokenWithTTL(p, question.DefaultTimeout+5*time.Minute)
 	}
+	// Trim, drop empties and duplicates: the model occasionally offers the
+	// same answer twice, and two identical buttons is clutter, not choice.
+	seen := map[string]bool{}
+	var opts []string
 	for _, opt := range options {
-		optRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID, UserID: p.UserID, Answer: opt})
-		rows = append(rows, []map[string]string{{"text": opt, "callback_data": "qans:" + optRef}})
+		opt = strings.TrimSpace(opt)
+		if opt == "" || seen[opt] {
+			continue
+		}
+		seen[opt] = true
+		opts = append(opts, opt)
+	}
+	button := func(opt string) map[string]string {
+		ref := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID, UserID: p.UserID, Answer: opt, Prefix: p.Prefix, Header: p.Header, Question: p.Question})
+		return map[string]string{"text": questionButtonLabel(opt), "callback_data": "qans:" + ref}
+	}
+	for i := 0; i < len(opts); {
+		// Pair only when both labels sit comfortably side by side on a
+		// phone; a long option squeezed into half a row truncates into
+		// meaninglessness, so it takes the row alone.
+		if i+1 < len(opts) && utf8.RuneCountInString(opts[i]) <= 20 && utf8.RuneCountInString(opts[i+1]) <= 20 {
+			rows = append(rows, []map[string]string{button(opts[i]), button(opts[i+1])})
+			i += 2
+			continue
+		}
+		rows = append(rows, []map[string]string{button(opts[i])})
+		i++
 	}
 	// The type-an-answer row is unconditional. Without a way to type, the user
 	// is limited to the exact strings offered, which is wrong whenever the
-	// answer is a value, a path, or a name — and offering options never means
+	// answer is a value, a path, or a name, and offering options never means
 	// the answer must be one of them. freeForm still matters to the renderer:
 	// it marks the next plain message as an answer up front, while here the
 	// user opts into typing by tapping first.
-	typeRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID, UserID: p.UserID})
-	rows = append(rows, []map[string]string{{"text": "Type an answer", "callback_data": "qtype:" + typeRef}})
-	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
+	typeRef := newQuestionToken(pendingCallback{SessionID: p.SessionID, RequestID: p.RequestID, ChatID: p.ChatID, UserID: p.UserID, Prefix: p.Prefix, Header: p.Header, Question: p.Question})
+	rows = append(rows, []map[string]string{{"text": "✎ Type an answer", "callback_data": "qtype:" + typeRef}})
 	return map[string]any{"inline_keyboard": rows}
+}
+
+// questionButtonLabel caps a button label so one long option cannot stretch
+// the card; the full answer text rides behind the token untouched.
+func questionButtonLabel(opt string) string {
+	const maxRunes = 48
+	if utf8.RuneCountInString(opt) <= maxRunes {
+		return opt
+	}
+	return string([]rune(opt)[:maxRunes-1]) + "…"
 }

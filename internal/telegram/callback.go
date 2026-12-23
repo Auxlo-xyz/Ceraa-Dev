@@ -842,7 +842,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// A question with no options is already free-form, so the prompt is just a
 		// reminder; one with options now allows an answer outside them.
 		defaultState.expectAnswerForSession(pending.RequestID, chatID, q.From.ID, pending.SessionID)
-		editCallback(token, chatID, q.Message.MessageID, "✍️ Reply with your answer.", nil)
+		editHTML(token, chatID, q.Message.MessageID, questionTypingText(pending), nil)
 		return
 	}
 	if strings.HasPrefix(data, "ft:") {
@@ -879,7 +879,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// The answer landed by button, so a typed reply must not be expected:
 		// the next plain message is a task again.
 		defaultState.clearAnswer(pending.RequestID)
-		editCallback(token, chatID, q.Message.MessageID, "✓ Answered: "+pending.Answer, nil)
+		editHTML(token, chatID, q.Message.MessageID, questionAnsweredText(pending), nil)
 		return
 	}
 	if strings.HasPrefix(data, "run:stop") {
