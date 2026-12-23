@@ -14,6 +14,8 @@ import "strings"
 // protects another one drops. Keep it in step with what the coordinator
 // persists as RoleUser.
 var syntheticUserTurnPrefixes = []string{
+	"<memory>",
+	// Legacy compaction wrapper, still present in older sessions.
 	"<conversation-checkpoint>",
 	"[system note]",
 	"This conversation was just compacted",

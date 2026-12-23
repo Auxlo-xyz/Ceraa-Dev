@@ -200,7 +200,7 @@ func loadSessionMemoryDocs(dir, id string, stamp time.Time) []config.MemoryDoc {
 			WorkDir:    entry.WorkDir,
 			Privacy:    entryPrivacy(dir, id, entry.Privacy),
 			Memory:     memory,
-			Discarded:  discardedExtract(entry.Discarded),
+			Discarded:  discardedExtract(entry.archivedMessages()),
 		})
 	}
 	return docs

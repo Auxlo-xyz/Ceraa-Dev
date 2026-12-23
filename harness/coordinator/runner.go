@@ -333,6 +333,14 @@ type Runner struct {
 	followTail      []llm.Item
 	followTailSent  string
 	followTailSkips int
+	// stateTail is the deterministic work-state block (stateblock.go),
+	// deduped on the same terms. stateSig/stateRendered cache the
+	// render so git is consulted only when the operation log moves.
+	stateTail      []llm.Item
+	stateTailSent  string
+	stateTailSkips int
+	stateSig       string
+	stateRendered  string
 	// summaryRepairs bounds summary repair retries per run; a valid
 	// summary resets it. After the cap the natural server-derived label
 	// is the last resort, never a raw command or path.
@@ -1308,6 +1316,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		// locally; assembly budgets from provider-reported usage only.
 		r.refreshGoalTail()
 		r.refreshFollowThroughTail(sess)
+		r.refreshStateTail(sess)
 		promptTail := r.promptTailItems()
 		baseMessages := r.messages(sess, toolDefs)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
@@ -6265,9 +6274,10 @@ func (r *Runner) setPromptTail(items ...llm.Item) {
 func (r *Runner) promptTailItems() []llm.Item {
 	r.promptMu.Lock()
 	defer r.promptMu.Unlock()
-	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.followTail)+len(r.promptTail))
+	merged := make([]llm.Item, 0, len(r.goalTail)+len(r.followTail)+len(r.stateTail)+len(r.promptTail))
 	merged = append(merged, r.goalTail...)
 	merged = append(merged, r.followTail...)
+	merged = append(merged, r.stateTail...)
 	merged = append(merged, r.promptTail...)
 	return merged
 }
@@ -6424,6 +6434,11 @@ func (r *Runner) clearPromptTail() {
 	r.followTail = nil
 	r.followTailSent = ""
 	r.followTailSkips = 0
+	r.stateTail = nil
+	r.stateTailSent = ""
+	r.stateTailSkips = 0
+	r.stateSig = ""
+	r.stateRendered = ""
 	r.summaryRepairs = 0
 }
 

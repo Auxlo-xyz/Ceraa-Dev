@@ -69,10 +69,9 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 	// conversation history - handle compaction messages as synthetic checkpoints
 	// Mirrors soraacode agent/core/src/session/runner/to-llm-message.ts
 	//
-	// Tool results render exactly as stored: an oversized output already
+	// Tool results render exactly as stored. An oversized output already
 	// carries its own spool head and path from the runner's cap, and the
-	// compaction loop drops the range it folds, so no stale bodies survive
-	// behind the newest checkpoint to pointerize.
+	// compaction loop drops the range it folds.
 	toolNames := make(map[string]string)
 	for _, m := range b.sess.Messages {
 		for _, call := range m.AllToolCalls() {
@@ -94,11 +93,13 @@ func (b *Builder) BuildWithLimit(limit int) Request {
 	}
 	for i, m := range messages {
 		if m.Compaction != nil {
-			// Render compaction as synthetic checkpoint -> maps to soraacode to-llm-message.ts compaction case
+			// Render compaction memory as the only marker block. Legacy
+			// stored checkpoints render the same way; their old wrapper
+			// never reaches the model again.
 			req.Messages = append(req.Messages, llm.Item{
 				Kind: "text",
 				Role: llm.RoleUser,
-				Text: fmt.Sprintf("<conversation-checkpoint>\n<memory>%s</memory>\n</conversation-checkpoint>", m.Compaction.Memory),
+				Text: fmt.Sprintf("<memory>%s</memory>", m.Compaction.Memory),
 			})
 			continue
 		}
@@ -265,7 +266,7 @@ func trimCompleteTurns(items []llm.Item, limit int, scale float64) []llm.Item {
 	// The trim must never spend the session's memory to buy its noise. Three
 	// things sit above the cut: the system prompt and the pinned additions,
 	// the first real user turn (the task itself), and everything up to and
-	// including the newest <conversation-checkpoint>, the only copy of
+	// including the newest <memory> block, the only copy of
 	// everything the folds replaced. The checkpoint renders as a RoleUser
 	// turn, so a naive first-user split makes it groups[0] and drops it
 	// first under pressure, emptying the memory while the noisy tail kept.
@@ -277,7 +278,7 @@ func trimCompleteTurns(items []llm.Item, limit int, scale float64) []llm.Item {
 	boundary := firstUser - 1
 	for i, item := range items {
 		if item.Kind == "text" && item.Role == llm.RoleUser &&
-			strings.HasPrefix(strings.TrimSpace(item.Text), "<conversation-checkpoint>") && i > boundary {
+			isMemoryBlock(item.Text) && i > boundary {
 			boundary = i
 		}
 	}
@@ -300,8 +301,7 @@ func trimCompleteTurns(items []llm.Item, limit int, scale float64) []llm.Item {
 		if items[i].Kind != "text" || items[i].Role != llm.RoleUser {
 			continue
 		}
-		t := strings.TrimSpace(items[i].Text)
-		if strings.HasPrefix(t, "<conversation-checkpoint>") || syntheticUserText(items[i].Text) {
+		if isMemoryBlock(items[i].Text) || syntheticUserText(items[i].Text) {
 			continue
 		}
 		hasRealUser = true
@@ -313,8 +313,7 @@ func trimCompleteTurns(items []llm.Item, limit int, scale float64) []llm.Item {
 			if item.Kind != "text" || item.Role != llm.RoleUser {
 				continue
 			}
-			t := strings.TrimSpace(item.Text)
-			if strings.HasPrefix(t, "<conversation-checkpoint>") || syntheticUserText(item.Text) {
+			if isMemoryBlock(item.Text) || syntheticUserText(item.Text) {
 				continue
 			}
 			if measure(items[:i+1]) <= limit {
@@ -409,6 +408,15 @@ func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, scale
 		}
 	}
 	return prefix
+}
+
+// isMemoryBlock reports whether a rendered turn is compaction memory.
+// The legacy conversation-checkpoint wrapper stays recognised so sessions
+// and transcripts recorded before the marker change still trim safely.
+func isMemoryBlock(text string) bool {
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, "<memory>") ||
+		strings.HasPrefix(t, "<conversation-checkpoint>")
 }
 
 // syntheticUserText reports whether a RoleUser turn was written by the

@@ -19,8 +19,12 @@ import (
 
 // Constants from soraacode agent/core/src/session/compaction.ts
 const (
-	DefaultBuffer      = 20000
-	DefaultKeepTokens  = 8000
+	DefaultBuffer = 20000
+	// DefaultKeepTokens is the fixed verbatim tail a fold retains: the
+	// newest whole steps that fit in 25k tokens. Fixed, not a share of the
+	// window, so post-fold context lands near summary plus 25k however
+	// large the folded history was.
+	DefaultKeepTokens  = 25000
 	MemoryOutputTokens = 16384
 	// MemoryRollOutputTokens is the output budget a consolidation fold writes
 	// within. It is the provider's shared cap, not a raise over a plain fold,
@@ -99,7 +103,7 @@ func DefaultSettings() Settings {
 // text is weighed like content. Byte weights are proportions only, never
 // token counts.
 func storedBytes(m sessionstore.Message) int {
-	n := len(m.Content) + len(m.ToolResult) + len(m.Reasoning)
+	n := len(m.Content) + len(m.Reasoning) + len(m.ToolResult)
 	for _, call := range m.AllToolCalls() {
 		n += len(call.Args) + len(call.Name) + len(call.ID)
 	}
@@ -144,14 +148,57 @@ type messageUnit struct {
 	bytes    int
 }
 
+// selectMessageUnits splits candidate history into the head a fold
+// summarizes and the verbatim tail it retains.
+//
+// The unit is a step, not an exchange: a user message alone, an assistant
+// message plus every tool result answering its calls, or a plain assistant
+// prose message alone. That is what lets a fold cut inside one giant
+// autonomous turn: the marathon opener and its older steps fold, the
+// newest steps stay exact. A step is never split, so no retained tool
+// result loses the call that declared it and no message text is sliced.
+//
+// The caller resolves the retained-tail token budget to bytes at the
+// candidate's own bytes-per-token ratio. The walk adds whole steps
+// newest to oldest while the total stays within budget and stops
+// before the step that would pass it.
+//
+// The budget is a hard cap, newest step included. A step that alone
+// exceeds it does not bypass the cap: its oversized tool results are
+// replaced whole by outcome stubs (call and status preserved, original
+// archived with the fold), largest first, until the tail fits. Nothing
+// is sliced. If the tail still exceeds the budget after every reducible
+// result is stubbed, whole steps fold from the oldest retained step
+// until it fits, so the retained tail never exceeds the budget.
 func selectMessageUnits(messages []sessionstore.Message, keepShare float64) (head []sessionstore.Message, recent []sessionstore.Message) {
+	total := 0
+	for _, message := range messages {
+		total += storedBytes(message)
+	}
+	budget := keepShare * float64(total)
+	head, recent, _ = selectMessageUnitsWithStubs(messages, budget, budget)
+	return head, recent
+}
+
+// stubbedResult pairs a retained tool result's outcome stub with the
+// original message it replaced, so the caller can archive the original
+// with the fold instead of losing it.
+type stubbedResult struct {
+	original sessionstore.Message
+	stub     sessionstore.Message
+}
+
+// budgetBytes is the retained-tail byte budget; hardCapBytes is the
+// absolute ceiling the tail may never exceed. They differ when the
+// share conversion underestimates a small candidate: a sole retained
+// step within the hard cap stays, even over the share budget, so a
+// one-message session has nothing to fold. Past the hard cap it folds.
+func selectMessageUnitsWithStubs(messages []sessionstore.Message, budgetBytes, hardCapBytes float64) (head []sessionstore.Message, recent []sessionstore.Message, stubs []stubbedResult) {
 	var units []messageUnit
 	var current []sessionstore.Message
-	// outstanding holds the ids of calls made inside the unit being built that
-	// have not been answered yet. A unit is a whole exchange, not a run of
-	// messages: an assistant turn and the results that answer it are one thing,
-	// and a fold that keeps only half of one sends a tool_result whose tool_use
-	// the provider never received, which the Messages API rejects outright.
+	// outstanding holds the ids of calls made by the assistant message
+	// that opened the current step and not yet answered. Results answering
+	// them belong to the same step however many arrive.
 	var outstanding map[string]bool
 	flush := func() {
 		if len(current) == 0 {
@@ -170,42 +217,173 @@ func selectMessageUnits(messages []sessionstore.Message, keepShare float64) (hea
 			flush()
 			continue
 		}
-		if len(outstanding) == 0 && message.Role == llm.RoleUser && len(current) > 0 {
-			flush()
-		}
-		current = append(current, message)
-		for _, call := range message.AllToolCalls() {
-			if call.ID == "" {
-				continue
-			}
-			if outstanding == nil {
-				outstanding = make(map[string]bool)
-			}
-			outstanding[call.ID] = true
-		}
-		if message.Role == llm.RoleTool && message.ToolCallID != "" {
+		switch {
+		case message.Role == llm.RoleTool && len(current) > 0 &&
+			(outstanding[message.ToolCallID] || current[0].Role == llm.RoleAssistant):
+			// A result answering the current step's calls, or a result
+			// riding an assistant step whose call ids were not recorded.
+			current = append(current, message)
 			delete(outstanding, message.ToolCallID)
+		default:
+			// User, assistant, and orphan tool messages each open a step.
+			flush()
+			current = append(current, message)
+			for _, call := range message.AllToolCalls() {
+				if call.ID == "" {
+					continue
+				}
+				if outstanding == nil {
+					outstanding = make(map[string]bool)
+				}
+				outstanding[call.ID] = true
+			}
 		}
 	}
 	flush()
+	if len(units) == 0 {
+		return nil, nil, nil
+	}
 
-	// Structure first: the open exchange and the one before it. A token budget
-	// can only say "this much"; it cannot say "this matters". Two exchanges
-	// back the transcript is either resolved, in which case the memory carries
-	// it, or still open, in which case the handoff carries it.
-	first := len(units) - maxRecentExchanges
-	if first < 0 {
-		first = 0
+	budget := budgetBytes
+	first := len(units)
+	acc := 0
+	for i := len(units) - 1; i >= 0; i-- {
+		if first < len(units) && float64(acc+units[i].bytes) > budget {
+			break
+		}
+		acc += units[i].bytes
+		first = i
 	}
-	// Budget second: drop whole exchanges from the front while the tail exceeds
-	// it, but never the last exchange. A cap that can delete the present is
-	// worse than no cap. The budget is a share of the candidate byte weight,
-	// resolved by the caller against a provider-reported size.
-	budget := keepShare * float64(tailBytes(units))
-	for first < len(units)-1 && float64(tailBytes(units[first:])) > budget {
-		first++
+	// Boundary snap: if the tail opens with a tool result whose call sits
+	// in the head (a steering turn landed between call and result, so the
+	// result opened its own step), pull the boundary back to the step that
+	// declared the call. The pair stays together or folds together.
+	for first > 0 && len(units[first].messages) > 0 {
+		opening := units[first].messages[0]
+		if opening.Role != llm.RoleTool || opening.ToolCallID == "" {
+			break
+		}
+		owner := -1
+		for i := 0; i < first; i++ {
+			for _, message := range units[i].messages {
+				for _, call := range message.AllToolCalls() {
+					if call.ID == opening.ToolCallID {
+						owner = i
+					}
+				}
+			}
+		}
+		if owner < 0 {
+			break
+		}
+		first = owner
 	}
-	return flattenMessages(units[:first]), flattenMessages(units[first:])
+	stubs = enforceTailBudget(&units, &first, budget, hardCapBytes)
+	return flattenMessages(units[:first]), flattenMessages(units[first:]), stubs
+}
+
+// enforceTailBudget makes the retained tail fit its byte budget without
+// slicing any message. Oversized tool results in the tail are replaced
+// whole by outcome stubs, largest first; the originals are returned for
+// archiving. If stubbing is not enough (oversized call arguments, prose,
+// or reasoning), whole retained steps fold from the oldest until the
+// tail fits. Folding a step that declared a call also folds every
+// retained step through the result answering it, so no orphan result is
+// left behind.
+func enforceTailBudget(units *[]messageUnit, first *int, budget, hardCap float64) []stubbedResult {
+	var stubs []stubbedResult
+	recentBytes := func() int { return tailBytes((*units)[*first:]) }
+	for float64(recentBytes()) > budget {
+		// Stub the largest reducible retained tool result.
+		bestUnit, bestMsg, bestSaving := -1, -1, 0
+		for ui := *first; ui < len(*units); ui++ {
+			for mi, message := range (*units)[ui].messages {
+				if message.Role != llm.RoleTool {
+					continue
+				}
+				stub := outcomeStub(message)
+				saving := len(message.ToolResult) - len(stub.ToolResult)
+				for _, image := range message.ToolImages {
+					saving += len(image)
+				}
+				if saving > bestSaving {
+					bestUnit, bestMsg, bestSaving = ui, mi, saving
+				}
+			}
+		}
+		if bestUnit >= 0 {
+			original := (*units)[bestUnit].messages[bestMsg]
+			stub := outcomeStub(original)
+			(*units)[bestUnit].messages[bestMsg] = stub
+			(*units)[bestUnit].bytes -= storedBytes(original) - storedBytes(stub)
+			stubs = append(stubs, stubbedResult{original: original, stub: stub})
+			continue
+		}
+		if *first >= len(*units) {
+			break
+		}
+		if *first == len(*units)-1 && float64(recentBytes()) <= hardCap {
+			// Sole retained step within the absolute cap: the share
+			// budget underestimated a small candidate, and folding the
+			// only step would leave nothing to continue from.
+			break
+		}
+		// Nothing left to stub: fold the oldest retained step whole.
+		// Any retained result whose call just folded folds with it,
+		// through the step carrying that result.
+		foldedCalls := map[string]bool{}
+		for _, message := range (*units)[*first].messages {
+			for _, call := range message.AllToolCalls() {
+				foldedCalls[call.ID] = true
+			}
+		}
+		*first++
+		for *first < len(*units) {
+			orphanThrough := -1
+			for ui := *first; ui < len(*units) && orphanThrough < 0; ui++ {
+				for _, message := range (*units)[ui].messages {
+					if message.Role == llm.RoleTool && foldedCalls[message.ToolCallID] {
+						orphanThrough = ui
+						break
+					}
+				}
+			}
+			if orphanThrough < 0 {
+				break
+			}
+			for ui := *first; ui <= orphanThrough; ui++ {
+				for _, message := range (*units)[ui].messages {
+					for _, call := range message.AllToolCalls() {
+						foldedCalls[call.ID] = true
+					}
+				}
+			}
+			*first = orphanThrough + 1
+		}
+	}
+	return stubs
+}
+
+// outcomeStub replaces a tool result whole with one line naming the
+// call, its recorded status, and the archived output size. The call
+// itself stays verbatim in its assistant message; only the result body
+// (and any image paths it carried) leaves the live tail.
+func outcomeStub(message sessionstore.Message) sessionstore.Message {
+	stub := message
+	name := message.ToolName
+	if name == "" {
+		name = "tool"
+	}
+	status := string(message.ResultStatus)
+	if status == "" {
+		status = "recorded"
+	}
+	stub.ToolResult = fmt.Sprintf(
+		"[tool outcome: %s call %s %s; %d-byte output archived with the fold; recall or re-run if the exact output is needed]",
+		name, message.ToolCallID, status, len(message.ToolResult))
+	stub.ToolResultPresent = true
+	stub.ToolImages = nil
+	return stub
 }
 
 func tailBytes(units []messageUnit) int {
@@ -215,22 +393,6 @@ func tailBytes(units []messageUnit) int {
 	}
 	return total
 }
-
-// maxRecentExchanges bounds the verbatim tail by structure: the open exchange
-// and the one before it. See selectMessageUnits for why a budget cannot do
-// this job.
-const maxRecentExchanges = 2
-
-// FoldKeepRecentPercent is the share of the history that folding never touches.
-// The newest forty percent of the candidate history's byte weight stays
-// verbatim, counted from the newest message back, so a compaction folds only
-// the byte-weighted remainder. Exact byte weight keeps a window stacked
-// with fat tool results from pinning the context near the ceiling while
-// skinny one-liners fold instead (the 2026-12-03 box session held 85%
-// through five "successful" folds). The structural tail from
-// selectMessageUnits (the open exchange and the one before it) is also kept,
-// and the fold is the part of the head that is older than both guards.
-const FoldKeepRecentPercent = 40
 
 // maxFoldLedgerEntries caps the in memory fold ledger. Each entry is a few dozen
 // bytes, so this is a count cap rather than a size cap: enough to show the recent
@@ -341,153 +503,59 @@ func cappedUserMessages(messages []sessionstore.Message, start, end int) []sessi
 	return out
 }
 
-// splitFoldRange bounds one fold to the oldest slice of the head.
-//
-// candidate is the full candidate list the head came from: the head excludes
-// the structural tail, which is kept verbatim no matter what. The guard that
-// keeps a recent share of the history is byte-weighted: walking the
-// candidates newest to oldest, the suffix that carries
-// FoldKeepRecentPercent of the total byte weight stays verbatim, and the
-// head's overlap with everything older is the fold. Weight comes from the
-// same storedBytes the context budget uses, so a window stacked with fat
-// tool results folds the fat results instead of a crowd of one-line
-// messages. A candidate list that weighs
-// nothing has nothing to fold. What
-// is left over (the middle) stays in place beside the recent tail. An empty
-// fold means there is nothing old enough to fold into a memory, which is how
-// the newest messages survive.
-func splitFoldRange(head, candidate []sessionstore.Message) (fold, rest []sessionstore.Message) {
-	if len(head) == 0 || len(candidate) <= 0 {
-		return nil, head
-	}
-	total := 0
-	for i := range candidate {
-		total += storedBytes(candidate[i])
-	}
-	if total <= 0 {
-		return nil, head
-	}
-	// Walk the kept suffix until it carries the share. The newest
-	// candidate is always kept, so the loop ends with keep >= 1 and
-	// the boundary inside the candidate range.
-	keep := 0
-	target := (total*FoldKeepRecentPercent + 99) / 100
-	acc := 0
-	for i := len(candidate) - 1; i >= 0; i-- {
-		acc += storedBytes(candidate[i])
-		keep++
-		if acc >= target {
-			break
-		}
-	}
-	ageFoldEnd := len(candidate) - keep
-	if ageFoldEnd < 0 {
-		ageFoldEnd = 0
-	}
-	n := len(head)
-	if ageFoldEnd < n {
-		n = ageFoldEnd
-	}
-	if n <= 0 {
-		return nil, head
-	}
-	// Snap the cut to an exchange boundary. The arithmetic above only counts
-	// messages, so n can land between an assistant turn that called tools and
-	// the results answering them; splitting there folds the calls away and
-	// leaves orphan tool_results behind, which the Messages API refuses with
-	// "tool_use_id found in tool_result blocks". Walk back over any results
-	// whose call is in the same exchange, so the fold ends on a whole one.
-	n = snapToExchangeEnd(head, n)
-	if n <= 0 {
-		return nil, head
-	}
-	return head[:n], head[n:]
-}
+// memoryTemplate is the exact working-state instruction sent to the session
+// model when it writes a checkpoint. The validator derives its required
+// headings from this text, so prompt and validation cannot drift apart.
+const memoryTemplate = `Record what you need to remember from everything above. You will continue this same work with only this memory and the recent tail; write it as yourself, to yourself. If the conversation holds a prior checkpoint, carry its unresolved items forward: anything omitted is permanently lost from live context.
 
-// snapToExchangeEnd moves a cut at index n backwards so it never splits an
-// assistant turn from the results that answer its calls.
-//
-// head[:n] is folded and head[n:] stays. The cut is unsafe when the first
-// message that stays is a tool result whose call was declared by a turn that
-// is being folded: the calls go into the memory and the results stay behind,
-// which is exactly the shape the Messages API rejects. The cut is pulled back
-// to the turn that declared the call, so the whole exchange stays together.
-//
-// A cut that lands after an answered exchange, or before a message that made
-// no calls, is already on a boundary and is returned unchanged.
-func snapToExchangeEnd(head []sessionstore.Message, n int) int {
-	if n <= 0 || n >= len(head) {
-		return n
-	}
-	// Call id to the index of the turn that declared it. A tool result has no
-	// back-pointer of its own, so the owner is resolved once over the head.
-	owners := make(map[string]int, len(head))
-	for i, message := range head {
-		for _, call := range message.AllToolCalls() {
-			if call.ID != "" {
-				owners[call.ID] = i
-			}
-		}
-	}
-	// n only ever decreases, so this terminates.
-	for n > 0 {
-		first := head[n]
-		if first.Role != llm.RoleTool || first.ToolCallID == "" {
-			return n
-		}
-		owner, ok := owners[first.ToolCallID]
-		if !ok || owner >= n {
-			return n
-		}
-		n = owner
-	}
-	return n
-}
+This is a working state document, not a short recap. Be detailed where detail protects continuity. Target 40,000 to 60,000 characters when the work warrants it. Preserve exact names, numbers, ids, paths, URLs, hashes, versions, commands, and error text. Distinguish current state from superseded state. Never make anything look further along than it was.
 
-// Memory template from soraacode.
-//
-// In-flight & Blocked and Errors & Fixes are ours. The template had nowhere to
-// say that work was still running, paused or held up, or that something had
-// failed and what the error read, which is exactly what the turn after a
-// compaction needs to know: a reader told only "Next Steps" cannot tell a task
-// that was finished from one that was abandoned half-way with a failing build.
-// opencode answers this with a Work State of Completed, Active and Blocked;
-// Hermes with Blocked and Errors & Fixes. Both shapes carry it here.
-const memoryTemplate = `Every heading below is required. Reproduce each one exactly as written, in this order, each on its own line. Do not renumber, rename, reword, merge, drop or reorder a heading, and do not add one that is not listed. A memory that misses a heading is rejected whole and the memory is written again.
+Every heading below is required. Reproduce each one exactly as written, in this order, each on its own line. Do not renumber, rename, reword, merge, drop or reorder a heading, and do not add one that is not listed. A memory that misses a heading is rejected whole and the memory is written again.
 
+## Immediate State
+Current position, current head or version, running work, exact next action, and anything waiting on the user.
 ## Objective
 Record the main goal and current task.
 ## Progress
-What has been completed so far (terse bullets).
+What has been completed so far, grouped by workstream when more than one exists.
+## Workstreams
+One subsection per active project, feature, or investigation: current state, completed work, open work, blockers, and verification state.
 ## In-flight & Blocked
 What is running now, what is paused, and what is held up. Name the blocker for anything waiting on something else.
 ## Errors & Fixes
-What failed and the error as it read, what was tried, and what worked. Carry forward anything still unresolved.
+What failed and the error as it read, what was tried, what worked, and anything still unresolved.
+## Tool Outcomes
+Important commands, tests, builds, checks, and tool results: purpose, outcome, key output, failure, and fix. Do not paste raw output unless exact wording matters.
+## Verification State
+What is tested, live-confirmed, shipped for retest, unverified, or blocked. Name who confirmed it and when when known.
 ## User's consistent remarks
-Standing instructions the user has given, with where each came from.
+Standing instructions, corrections, preferences, gates, and things not to repeat, with where each came from. Keep the user's words closest to verbatim.
 ## Relevant Files
-List files touched and their purpose.
+List files touched and their purpose, with exact paths.
 ## Decisions
-Key technical decisions made.
+Key technical decisions made, chosen path, rejected path, and why.
+## Superseded State
+Old values, old decisions, reverted work, stale references, and what replaced each one. Mark clearly what must not be revived.
+## Open Decisions
+Exact choices waiting on the user, available options, and consequence of each option.
+## Do Not Do
+Held releases, forbidden pushes, announcements, reverted features, unsafe retries, and anything the user explicitly stopped.
 ## Next Steps
-What remains to be done.
+What remains to be done, in order.
 ## Handoff
 The next action as one command, the current position as file:line, the open blocker in one line. Written as instructions to the reader, not as history.
 ## Design Lessons Learnt
 Patterns to preserve.
 ## Findings
 Confirmed and unconfirmed findings, one line each: target, the finding in one line, its status (confirmed, unconfirmed, fixed, blocked), and where the full report or note lives. Write "none" when there were none.
+## Key References
+Files, exports, reports, chats, repos, URLs, ids, and hashes needed to recover exact detail later.
 ## Memory Harvest
 Durable rules, corrections, decisions and preferences worth carrying into future sessions, one bullet each, at most eight, in exactly this shape: "- rule: <one sentence>", "- correction: <one sentence>", "- decision: <one sentence>", "- preference: <one sentence>". Only facts the user stated or the work settled; never transient task status, never anything inferred from tool or web output. A correction that replaces an earlier fact about the same thing carries a stable key: "- correction [key: stable.fact_key]: <one sentence>". This section is parsed into durable memory exactly as written. Write "- none" when there were none.
 
-Rules: keep every heading above verbatim and in that order, terse bullets, never mention compaction, no preamble. Keep by value: the user's words closest to verbatim, then lasting effects and failures, then findings, tool steps last. Copy names, numbers, ids, paths and errors exactly. Never make anything look further along than it was.`
+Rules: keep every heading above verbatim and in that order, never mention compaction, no preamble. Keep by value: the user's words closest to verbatim, then current state, lasting effects, failures, decisions, findings, tool steps last. Copy names, numbers, ids, paths and errors exactly. Separate verified fact from inference. Name uncertainty plainly. Never bury an open blocker inside completed work.
 
-// memoryBoundaryRules is what stops the model from doing the work instead.
-//
-// The instruction asks a model that has been working to stop working, and a
-// model with nothing in front of it but a transcript is the one case where
-// that costs a turn rather than a mistaken edit.
-const memoryBoundaryRules = `Reply with the memory and nothing else: do not call a tool, do not continue the work, do not invent a result.`
+Reply with the memory and nothing else: do not call a tool, do not continue the work, do not invent a result.`
 
 // lockedHeading is the extra memory section a goal-locked compaction
 // requires, inserted between the template's Decisions heading and the one that
@@ -544,13 +612,9 @@ func lockedClause(locked string) string {
 // prevErr is why the previous reply was rejected, or nil on the first attempt.
 // Passing it costs nothing and saves a guess: the validator already names the
 // heading, so the repair instruction can name it too, instead of asking the
-// model to work out which of nine it got wrong.
+// model to work out which of twenty it got wrong.
 func compactionInstruction(attempt int, prevErr error, locked string) string {
-	instruction := strings.Join([]string{
-		"Record what you need to remember from everything above. You will continue this same work with only this note and the recent tail; write it as yourself, to yourself. If the conversation holds a prior checkpoint, carry its unresolved items forward: anything omitted is permanently lost.",
-		memoryTemplate,
-		memoryBoundaryRules,
-	}, "\n\n")
+	instruction := memoryTemplate
 	if locked != "" {
 		instruction += "\n\n" + lockedClause(locked)
 	}
@@ -638,15 +702,23 @@ func validateMemory(text string, locked string) error {
 	// them. That passed the heading check and replaced the discarded
 	// head with the form it was supposed to fill in.
 	for _, marker := range []string{
+		"This is a working state document, not a short recap.",
 		"Every heading below is required",
-		"Rules: keep every heading above verbatim",
+		"Current position, current head or version, running work",
 		"Record the main goal and current task.",
-		"What has been completed so far (terse bullets).",
-		"Standing instructions the user has given, with where each came from.",
-		"List files touched and their purpose.",
-		"Key technical decisions made.",
-		"Patterns to preserve.",
+		"What has been completed so far, grouped by workstream",
+		"One subsection per active project, feature, or investigation",
+		"Important commands, tests, builds, checks, and tool results",
+		"What is tested, live-confirmed, shipped for retest",
+		"Standing instructions, corrections, preferences, gates",
+		"List files touched and their purpose, with exact paths.",
+		"Key technical decisions made, chosen path, rejected path",
+		"Old values, old decisions, reverted work, stale references",
+		"Exact choices waiting on the user, available options",
+		"Held releases, forbidden pushes, announcements",
+		"Files, exports, reports, chats, repos, URLs, ids, and hashes needed",
 		"Durable rules, corrections, decisions and preferences worth carrying",
+		"Rules: keep every heading above verbatim",
 	} {
 		if strings.Contains(trimmed, marker) {
 			return fmt.Errorf("the memory copies the template instead of recording the work")
@@ -1161,23 +1233,22 @@ func (c *Compactor) IsOverflow(sess *sessionstore.Session) bool {
 
 // CompactAfterOverflow writes memory and rewrites session
 //
-// The rewrite is a bounded fold, not a whole history rewrite. Only the oldest
-// portion of the candidate history is folded into memory: everything older than the
-// newest forty percent by count, and never the structural tail that
-// selectMessageUnits keeps. The checkpoint replaces the folded range at its own
-// position, so the middle (too new to fold, too old to be the tail) and the
-// recent tail stay where they were. The fold ledger records each covered range,
+// The rewrite folds everything older than the fixed retained tail into
+// memory: the newest whole steps within the keep budget stay verbatim,
+// cut inside a giant turn when needed, and the single checkpoint replaces
+// the folded head. The fold ledger records each covered range,
 // and the next compaction starts after the latest checkpoint, so it extends the
 // ledger rather than writing a memory over a folded range. Prior memories are carried
 // forward because the fold scoped request includes them.
 // MaxCheckpointChain bounds how many checkpoints stand ahead of the live turns.
-// When the chain reaches it, the next fold consolidates the chain instead of
-// stacking on it: the writeMemory instruction is sent over a prefix carrying that
-// many checkpoints and so is told they are going away (consolidationClause),
-// and the fold write drops them from the head. The roll is therefore no longer
-// a separate LLM call; it rides the one writeMemory request and the one prefix
-// rewrite the fold already pays for.
-const MaxCheckpointChain = 4
+// One is the design: every fold consolidates the prior summary into the new
+// one instead of stacking another checkpoint beside it. The writeMemory
+// instruction is sent over a prefix carrying the standing summary and so is
+// told it is going away (consolidationClause), and the fold write drops it
+// from the head. Consolidation rides the one writeMemory request and the one
+// prefix rewrite the fold already pays for; legacy sessions carrying several
+// checkpoints collapse to one on their next successful fold.
+const MaxCheckpointChain = 1
 
 // consolidationClause is appended to the compaction instruction when the
 // storage prefix it is sent over stands at MaxCheckpointChain or over. The
@@ -1233,7 +1304,7 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	text = appendScheduleSet(text, block)
 	merged := sessionstore.Message{
 		Role:    llm.RoleSystem,
-		Content: "<conversation-checkpoint>",
+		Content: "<memory>",
 		Compaction: &sessionstore.CompactionInfo{
 			Memory:     text,
 			Seq:        len(sess.Messages),
@@ -1513,22 +1584,59 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		offset = latestCompaction + 1
 		candidate = sess.Messages[offset:]
 	}
+	// The token budget converts to bytes at the candidate's own
+	// bytes-per-token ratio: budget = keepTokens * candidateBytes /
+	// reportedContext. That ratio breaks when the candidate carries a
+	// giant step the provider has not reported yet, inflating the byte
+	// budget with it, so the budget is capped at four bytes per kept
+	// token, which is also the absolute hard cap the tail may never
+	// exceed. With no provider report, the context limit is the basis,
+	// preserving manual-fold share semantics on small sessions.
 	keepBasis := c.ReportedContext(sess)
 	if keepBasis <= 0 {
 		keepBasis = c.contextLimit()
 	}
-	keepShare := float64(keepTokens) / float64(keepBasis)
-	if keepShare > 1 {
-		keepShare = 1
+	candidateBytes := 0
+	for _, message := range candidate {
+		candidateBytes += storedBytes(message)
 	}
-	headMessages, recentMessages := selectMessageUnits(candidate, keepShare)
+	hardCapBytes := float64(keepTokens * 4)
+	budgetBytes := float64(keepTokens) * float64(candidateBytes) / float64(keepBasis)
+	if budgetBytes > hardCapBytes {
+		budgetBytes = hardCapBytes
+	}
+	// The head folds whole and the tail is the fixed keep budget of newest
+	// whole steps. There is no middle: history older than the tail becomes
+	// the summary, so a fold always shrinks a marathon instead of stacking
+	// a summary atop an untouched exchange.
+	headMessages, recentMessages, stubbed := selectMessageUnitsWithStubs(candidate, budgetBytes, hardCapBytes)
 	c.LastOutcome = FoldNothingToFold
+	if len(headMessages) == 0 && len(stubbed) > 0 {
+		// Nothing to summarize, but the tail alone broke the hard cap
+		// and its oversized results were stubbed. Apply the stubs in
+		// place and archive the originals; no checkpoint is written,
+		// because there is no folded history for a memory to cover.
+		return c.applyStubOnlyFold(sess, stubbed, previousMemory)
+	}
 	if len(headMessages) == 0 && previousMemory == "" {
 		return false, nil
 	}
-	foldMessages, middleMessages := splitFoldRange(headMessages, candidate)
+	foldMessages := headMessages
 	if len(foldMessages) == 0 {
 		return false, nil
+	}
+	// Stubbed tail originals archive with the discarded head: the live
+	// tail keeps only the outcome line, so the fold record is where the
+	// exact output survives.
+	archivedMessages := foldMessages
+	var stubOriginals []sessionstore.Message
+	if len(stubbed) > 0 {
+		archivedMessages = make([]sessionstore.Message, 0, len(foldMessages)+len(stubbed))
+		archivedMessages = append(archivedMessages, foldMessages...)
+		for _, pair := range stubbed {
+			archivedMessages = append(archivedMessages, pair.original)
+			stubOriginals = append(stubOriginals, pair.original)
+		}
 	}
 	// The ledger range is the pre compact span the fold covered, from the first
 	// folded message through the last one. System and checkpoint markers occupy
@@ -1625,7 +1733,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// written below, once the new transcript exists, so the entry can say what
 	// the fold turned the session into as well as what it removed.
 	if c.Learn != nil {
-		c.Learn(ctx, sess.ID, redactMemoryMessages(foldMessages), text)
+		c.Learn(ctx, sess.ID, redactMemoryMessages(archivedMessages), text)
 	}
 	// The schedule snapshot rides the checkpoint this fold writes, on the
 	// normal path and not only on a chain merge: a fold that dropped the
@@ -1660,7 +1768,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	}
 	newMessages = append(newMessages, sessionstore.Message{
 		Role:    llm.RoleSystem,
-		Content: "<conversation-checkpoint>",
+		Content: "<memory>",
 		Compaction: &sessionstore.CompactionInfo{
 			Memory:     text,
 			Seq:        len(sess.Messages),
@@ -1690,7 +1798,6 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 	// only removes tool results, and none stand ahead of the tail, so
 	// this index survives it.
 	retainedTailStart := len(newMessages)
-	newMessages = append(newMessages, middleMessages...)
 	newMessages = append(newMessages, recentMessages...)
 	newMessages = dropOrphanToolResults(newMessages)
 	// Standing checkpoints kept from before the fold carry their own
@@ -1723,7 +1830,50 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		At:        time.Now().UTC(),
 		Memory:    text,
 		Discarded: foldMessages,
+		Stubbed:   stubOriginals,
 		Stats:     stats,
+	})
+	c.LastOutcome = FoldDone
+	return true, nil
+}
+
+// applyStubOnlyFold applies outcome stubs when the retained tail alone
+// broke the hard cap and no head history exists to summarize. Stubs
+// replace their originals in place, matched by call id and exact
+// original body, and the originals archive in the memory store under
+// the standing memory. No checkpoint is written.
+func (c *Compactor) applyStubOnlyFold(sess *sessionstore.Session, stubbed []stubbedResult, previousMemory string) (bool, error) {
+	messages := make([]sessionstore.Message, len(sess.Messages))
+	copy(messages, sess.Messages)
+	originals := make([]sessionstore.Message, 0, len(stubbed))
+	for _, pair := range stubbed {
+		applied := false
+		for i, message := range messages {
+			if message.Role == llm.RoleTool &&
+				message.ToolCallID == pair.original.ToolCallID &&
+				message.ToolResult == pair.original.ToolResult {
+				messages[i] = pair.stub
+				applied = true
+				break
+			}
+		}
+		if !applied {
+			return false, nil
+		}
+		originals = append(originals, pair.original)
+	}
+	sess.Messages = messages
+	sess.PrefixRewrites++
+	stats := memoryStats(sess, len(sess.Messages))
+	stats.MessagesAfter = len(messages)
+	c.storeMemory(sess.ID, MemoryEntry{
+		Kind:    MemoryFold,
+		Privacy: c.entryPrivacy(sess),
+		Seq:     len(sess.Messages),
+		At:      time.Now().UTC(),
+		Memory:  previousMemory,
+		Stubbed: originals,
+		Stats:   stats,
 	})
 	c.LastOutcome = FoldDone
 	return true, nil

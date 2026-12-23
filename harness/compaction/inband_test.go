@@ -26,7 +26,7 @@ func validTestMemory() string {
 
 func TestTemplateRequiresTheWorkStateSections(t *testing.T) {
 	required := requiredMemoryHeadings()
-	want := []string{"Objective", "Progress", "In-flight & Blocked", "Errors & Fixes", "User's consistent remarks", "Relevant Files", "Decisions", "Next Steps", "Handoff", "Design Lessons Learnt", "Findings", "Memory Harvest"}
+	want := []string{"Immediate State", "Objective", "Progress", "Workstreams", "In-flight & Blocked", "Errors & Fixes", "Tool Outcomes", "Verification State", "User's consistent remarks", "Relevant Files", "Decisions", "Superseded State", "Open Decisions", "Do Not Do", "Next Steps", "Handoff", "Design Lessons Learnt", "Findings", "Key References", "Memory Harvest"}
 	if len(required) != len(want) {
 		t.Fatalf("template has %d headings, want %d: %v", len(required), len(want), required)
 	}
@@ -228,9 +228,9 @@ func TestInBandMemoryWriterReplaysTheStoredPrefix(t *testing.T) {
 			{Role: llm.RoleAssistant, Content: "on it", ToolCalls: []sessionstore.ToolCallRef{{ID: "c1", Name: "read", Args: `{"path":"/repo/types.ts"}`}}, Usage: llm.UsageInfo{InputTokens: 30}},
 			{Role: llm.RoleTool, ToolCallID: "c1", ToolName: "read", ToolResult: strings.Repeat("a matching line\n", 200), Usage: llm.UsageInfo{InputTokens: 300}},
 			{Role: llm.RoleUser, Content: "keep going", Usage: llm.UsageInfo{InputTokens: 30}},
-			{Role: llm.RoleAssistant, Content: "halfway there", Usage: llm.UsageInfo{InputTokens: 30}},
+			{Role: llm.RoleAssistant, Content: "halfway there", Usage: llm.UsageInfo{InputTokens: 10000}},
 			{Role: llm.RoleUser, Content: "and now the final exchange", Usage: llm.UsageInfo{InputTokens: 30}},
-			{Role: llm.RoleAssistant, Content: "the final exchange is done", Usage: llm.UsageInfo{InputTokens: 30}},
+			{Role: llm.RoleAssistant, Content: "the final exchange is done", Usage: llm.UsageInfo{InputTokens: 10000}},
 		},
 	}
 	original := make([]sessionstore.Message, len(sess.Messages))
@@ -278,11 +278,23 @@ func TestInBandMemoryWriterReplaysTheStoredPrefix(t *testing.T) {
 	if !foundCheckpoint {
 		t.Error("the standing checkpoint did not ride along in the memory prefix, so its unresolved items are dropped")
 	}
-	// The fold legitimately rewrites the transcript (the new checkpoint comes
-	// first and retained messages shift), but the standing head it kept must
-	// come through untouched.
-	if sess.Messages[0].Content != original[0].Content || sess.Messages[1].Content != original[1].Content {
-		t.Error("the rewrite disturbed the head standing checkpoint")
+	// The fold consolidates the prior summary into the new checkpoint: the
+	// system head survives, the old checkpoint does not stack beside the new
+	// one, and exactly one checkpoint stands.
+	if sess.Messages[0].Content != original[0].Content {
+		t.Error("the rewrite disturbed the system head")
+	}
+	standing := 0
+	for _, message := range sess.Messages {
+		if message.Compaction != nil {
+			standing++
+			if message.Compaction.Memory == "prior facts from the last fold" {
+				t.Error("the prior checkpoint survived beside the new one")
+			}
+		}
+	}
+	if standing != 1 {
+		t.Errorf("standing checkpoints = %d, want 1", standing)
 	}
 }
 
@@ -374,12 +386,11 @@ func TestCompactionWithoutALiveRequestIsAnError(t *testing.T) {
 	}
 }
 
-// A giant turn near the tail used to collapse the verbatim tail to the small
-// turns after it: the budget blew on the giant unit and the tear fell between
-// whole turns. The rule is now structural, the last two exchanges, so the
-// outcome is the same here but deliberate: the two orphans genuinely are the
-// entire open past, and the giant turn is resolved work the memory carries.
-func TestRecentKeepsTheLastTwoExchangesDeliberately(t *testing.T) {
+// A giant turn near the tail folds by steps: the tiny budget keeps the
+// newest whole steps that fit, including the giant turn's own call step,
+// while the giant user message itself folds. No exchange is protected
+// whole any more.
+func TestRecentKeepsNewestWholeStepsWithinBudget(t *testing.T) {
 	messages := []sessionstore.Message{
 		{Role: llm.RoleUser, Content: "first task"},
 		{Role: llm.RoleAssistant, Content: "done", ToolCalls: []sessionstore.ToolCallRef{{ID: "c0", Name: "read", Args: `{}`}}},
@@ -391,10 +402,10 @@ func TestRecentKeepsTheLastTwoExchangesDeliberately(t *testing.T) {
 		{Role: llm.RoleUser, Content: "Gg"},
 	}
 	head, recent := selectMessageUnits(messages, 0.001)
-	if len(recent) != 2 || recent[0].Content != "Continue" || recent[1].Content != "Gg" {
-		t.Fatalf("recent is not the last two exchanges: %+v", recent)
+	if len(recent) != 4 || recent[2].Content != "Continue" || recent[3].Content != "Gg" {
+		t.Fatalf("recent is not the newest whole steps: %+v", recent)
 	}
-	if len(head) != 6 {
-		t.Fatalf("head holds %d messages, want the 6 before the orphans", len(head))
+	if len(head) != 4 {
+		t.Fatalf("head holds %d messages, want first exchange plus the giant opener", len(head))
 	}
 }

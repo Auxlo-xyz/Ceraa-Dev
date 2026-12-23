@@ -7,7 +7,7 @@ import (
 
 func TestSendChunksForKeyboardEmoji(t *testing.T) {
 	text := strings.Repeat("\U0001F600", 5000) // 10000 UTF-16 code units
-	chunks := sendChunksForKeyboard(text)
+	chunks := sendChunks(text)
 	if len(chunks) < 2 {
 		t.Fatalf("expected the 10000-unit text to split, got %d chunk(s)", len(chunks))
 	}
@@ -31,7 +31,7 @@ func TestSendChunksForKeyboardShort(t *testing.T) {
 		strings.Repeat("\U0001F600", 2000), // exactly 4000 units
 	}
 	for _, text := range cases {
-		chunks := sendChunksForKeyboard(text)
+		chunks := sendChunks(text)
 		if len(chunks) != 1 || chunks[0] != text {
 			t.Errorf("text of %d units: got %d chunk(s), want the text unchanged as one", utf16Units(text), len(chunks))
 		}

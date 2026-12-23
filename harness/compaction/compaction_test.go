@@ -63,9 +63,11 @@ func countCheckpoints(sess *sessionstore.Session) int {
 	return n
 }
 
-// A fold replaces the oldest slice with a memory only: the newest forty percent of messages
-// stay verbatim, and the checkpoint lands where the folded range was.
-func TestFoldKeepsNewestFortyPercent(t *testing.T) {
+// A fold replaces the head with a memory only: the newest whole steps
+// within the keep budget stay verbatim, and the checkpoint lands where
+// the folded range was. Keep 8000 against a 32000 limit is a quarter
+// share, so two of the ten uniform turns stay as the tail.
+func TestFoldKeepsNewestStepsWithinKeepBudget(t *testing.T) {
 	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	c := inBandCompactor(srv.server, []llm.Item{{Kind: "text", Role: llm.RoleUser, Text: "fold"}})
@@ -79,15 +81,15 @@ func TestFoldKeepsNewestFortyPercent(t *testing.T) {
 		t.Fatal("nothing was folded")
 	}
 	got := sessionContents(sess)
-	// Newest 40% (msg-06 through msg-09) must survive verbatim.
-	for _, want := range []string{"msg-06", "msg-07", "msg-08", "msg-09"} {
+	// Newest steps within budget (msg-08 and msg-09) must survive verbatim.
+	for _, want := range []string{"msg-08", "msg-09"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("recent %q was folded; the newest forty percent must stay", want)
+			t.Errorf("recent %q was folded; the newest steps must stay", want)
 		}
 	}
 	// Every user turn in the folded range rides the live context capped at
-	// 200 chars, so all six folded messages survive in capped form.
-	for _, want := range []string{"msg-00 task body", "msg-01 task body", "msg-02 task body", "msg-03 task body", "msg-04 task body", "msg-05 task body"} {
+	// 200 chars, so all eight folded messages survive in capped form.
+	for _, want := range []string{"msg-00 task body", "msg-01 task body", "msg-02 task body", "msg-03 task body", "msg-04 task body", "msg-05 task body", "msg-06 task body", "msg-07 task body"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("capped user turn %q is missing after the fold", want)
 		}
@@ -100,8 +102,8 @@ func TestFoldKeepsNewestFortyPercent(t *testing.T) {
 	if sess.Messages[0].Compaction == nil {
 		t.Error("the checkpoint is not at the folded range position")
 	}
-	tail := sessionContents(&sessionstore.Session{Messages: sess.Messages[len(sess.Messages)-4:]})
-	for _, want := range []string{"msg-06", "msg-07", "msg-08", "msg-09"} {
+	tail := sessionContents(&sessionstore.Session{Messages: sess.Messages[len(sess.Messages)-2:]})
+	for _, want := range []string{"msg-08", "msg-09"} {
 		if !strings.Contains(tail, want) {
 			t.Errorf("tail does not end with %q; the structural tail moved", want)
 		}
@@ -112,7 +114,8 @@ func TestFoldKeepsNewestFortyPercent(t *testing.T) {
 }
 
 // Two compactions extend the ledger instead of re-folding: the second fold
-// starts after the first checkpoint and appends a second entry.
+// starts after the first checkpoint, consolidates its summary into the new
+// one, and appends a second ledger entry. Only one checkpoint stands.
 func TestFoldLedgerGrowsAcrossTwoCompactions(t *testing.T) {
 	srv := newMemoryServer(t, validTestMemory(), validTestMemory())
 	defer srv.close()
@@ -150,8 +153,8 @@ func TestFoldLedgerGrowsAcrossTwoCompactions(t *testing.T) {
 	if second[0].ID == second[1].ID {
 		t.Errorf("ledger ids did not advance: %+v", second)
 	}
-	if n := countCheckpoints(sess); n != 2 {
-		t.Fatalf("checkpoints = %d, want 2 after two folds", n)
+	if n := countCheckpoints(sess); n != 1 {
+		t.Fatalf("checkpoints = %d, want 1 after two folds", n)
 	}
 	got := sessionContents(sess)
 	for _, want := range []string{"msg-10", "msg-11"} {
@@ -204,7 +207,8 @@ func TestFoldAppendsCappedUserMessages(t *testing.T) {
 
 // A consolidation that cannot write its memory degrades instead of locking
 // the session out: the two oldest checkpoints merge into one validated block,
-// and the fold retries as a plain carry over the smaller chain.
+// and the fold retries over the smaller legacy chain, still ending with the
+// single standing checkpoint the design allows.
 func TestRollFallbackMergesTheOldestPair(t *testing.T) {
 	bad := "Looks good, moving on."
 	srv := newMemoryServer(t, bad, bad, validTestMemory(), validTestMemory())
@@ -222,7 +226,7 @@ func TestRollFallbackMergesTheOldestPair(t *testing.T) {
 	}
 	sess := &sessionstore.Session{ID: "roll-fallback"}
 	sess.Messages = append(sess.Messages,
-		standing("chain one"), standing("chain two"), standing("chain three"), standing("chain four"))
+		standing("chain one"), standing("chain two"), standing("chain three"))
 	for i := 0; i < 10; i++ {
 		sess.Messages = append(sess.Messages, sessionstore.Message{
 			Role: llm.RoleUser, Content: fmt.Sprintf("msg-%02d task body", i),
@@ -245,8 +249,8 @@ func TestRollFallbackMergesTheOldestPair(t *testing.T) {
 			t.Errorf("a consumed checkpoint memory survived verbatim: %q", message.Compaction.Memory)
 		}
 	}
-	if blocks != 4 {
-		t.Fatalf("checkpoints = %d, want 4 (merged pair, two standings, fresh fold)", blocks)
+	if blocks != 1 {
+		t.Fatalf("checkpoints = %d, want 1 single standing checkpoint", blocks)
 	}
 }
 
@@ -507,11 +511,11 @@ func TestKeepBudgetIsAByteShare(t *testing.T) {
 			sessionstore.Message{Role: llm.RoleAssistant, Content: fmt.Sprintf("a%d", i), Reasoning: strings.Repeat("r", 2000)},
 		)
 	}
-	if got := recentExchangeCount(messages, 0.5); got != 4 {
-		t.Fatalf("share 0.5 kept %d messages, want the structural last two exchanges (4)", got)
+	if got := recentExchangeCount(messages, 0.5); got != 11 {
+		t.Fatalf("share 0.5 kept %d messages, want the newest whole steps within half the byte weight (11)", got)
 	}
-	if got := recentExchangeCount(messages, 0.0001); got != 2 {
-		t.Fatalf("tiny share kept %d messages, want only the newest exchange (2)", got)
+	if got := recentExchangeCount(messages, 0.0001); got != 0 {
+		t.Fatalf("tiny share kept %d messages, want the hard cap to fold the newest step too (0)", got)
 	}
 }
 

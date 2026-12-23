@@ -270,17 +270,26 @@ func TestManualCompactionPersistsTheSummaryItPaidFor(t *testing.T) {
 
 	var requests atomic.Int32
 	const checkpoint = "CHECKPOINT SUMMARY\n\n" +
+		"## Immediate State\nFixing the index, next run the tests.\n" +
 		"## Objective\nFix the index.\n" +
 		"## Progress\nRead the index code.\n" +
+		"## Workstreams\nIndex fix in progress.\n" +
 		"## In-flight & Blocked\nNothing running.\n" +
 		"## Errors & Fixes\nNone.\n" +
+		"## Tool Outcomes\nNone recorded.\n" +
+		"## Verification State\nUnverified.\n" +
 		"## User's consistent remarks\nNone given.\n" +
 		"## Relevant Files\ntypes.ts holds the index.\n" +
 		"## Decisions\nFix in place.\n" +
+		"## Superseded State\nNone.\n" +
+		"## Open Decisions\nNone.\n" +
+		"## Do Not Do\nNone.\n" +
 		"## Next Steps\nRun the tests.\n" +
 		"## Handoff\nRun the tests, at harness/coordinator/liverequest_test.go, nothing blocked.\n" +
 		"## Design Lessons Learnt\nName things once.\n" +
-		"## Findings\nNone.\n"
+		"## Findings\nNone.\n" +
+		"## Key References\ntypes.ts.\n" +
+		"## Memory Harvest\n- none\n"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -316,7 +325,7 @@ func TestManualCompactionPersistsTheSummaryItPaidFor(t *testing.T) {
 		t.Fatalf("store: %v", err)
 	}
 	// Long enough that selectMessageUnits leaves a head to summarise. Keep is
-	// 8000 tokens, so the filler below is sized well past it.
+	// 25000 tokens, so the filler below is sized well past it.
 	filler := strings.Repeat("archive this stretch of the conversation. ", 400)
 	messages := []sessionstore.Message{{Role: llm.RoleUser, Content: filler}}
 	for i := 0; i < 4; i++ {
@@ -381,17 +390,26 @@ func TestManualCompactionGoesInBandByDefault(t *testing.T) {
 	defer restore()
 
 	var bodies []map[string]any
-	const checkpoint = "## Objective\nFix the index.\n" +
+	const checkpoint = "## Immediate State\nFixing the index, next run the tests.\n" +
+		"## Objective\nFix the index.\n" +
 		"## Progress\nRead the index code.\n" +
+		"## Workstreams\nIndex fix in progress.\n" +
 		"## In-flight & Blocked\nNothing running.\n" +
 		"## Errors & Fixes\nNone.\n" +
+		"## Tool Outcomes\nNone recorded.\n" +
+		"## Verification State\nUnverified.\n" +
 		"## User's consistent remarks\nNone given.\n" +
 		"## Relevant Files\ntypes.ts holds the index.\n" +
 		"## Decisions\nFix in place.\n" +
+		"## Superseded State\nNone.\n" +
+		"## Open Decisions\nNone.\n" +
+		"## Do Not Do\nNone.\n" +
 		"## Next Steps\nRun the tests.\n" +
 		"## Handoff\nRun the tests, at harness/coordinator/liverequest_test.go, nothing blocked.\n" +
 		"## Design Lessons Learnt\nName things once.\n" +
-		"## Findings\nNone.\n"
+		"## Findings\nNone.\n" +
+		"## Key References\ntypes.ts.\n" +
+		"## Memory Harvest\n- none\n"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {

@@ -60,7 +60,7 @@ func recordedOrder(ops []sessionstore.Operation) (paths []string, readSet, write
 		case "read":
 			readSet[path] = true
 			touched = true
-		case "write", "edit_line", "batch_edit_file":
+		case "write", "edit", "edit_line", "batch_edit_file":
 			writeSet[path] = true
 			touched = true
 		}
@@ -88,7 +88,7 @@ func extractRecorded(ops []sessionstore.Operation) (readSet, writeSet map[string
 		switch op.Tool {
 		case "read":
 			readSet[path] = true
-		case "write", "edit_line", "batch_edit_file":
+		case "write", "edit", "edit_line", "batch_edit_file":
 			writeSet[path] = true
 		}
 	}

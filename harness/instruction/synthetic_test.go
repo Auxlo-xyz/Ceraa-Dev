@@ -7,6 +7,7 @@ import "testing"
 // turn is flagged, and the operator's own words never are.
 func TestIsSyntheticUserTurn(t *testing.T) {
 	synthetic := []string{
+		"<memory>fold</memory>",
 		"<conversation-checkpoint>\n<memory>fold</memory>\n</conversation-checkpoint>",
 		"[system note] compaction happened",
 		"[goal continuation] Active goal: ship 1.4.7. Continue, verify, then update_goal with status completed, paused or blocked.",
