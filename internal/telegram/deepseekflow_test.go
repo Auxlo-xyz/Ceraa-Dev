@@ -191,7 +191,7 @@ func TestDeepSeekCodeStageExchangesAndActivates(t *testing.T) {
 	if !handlePendingInput("test-token", int64(79), 0, "pasted-code-value") {
 		t.Fatal("the code stage did not consume the message")
 	}
-	if len(*seen) != 1 || !strings.Contains((*seen)[0], "activated") {
+	if len(*seen) != 1 || !strings.Contains((*seen)[0], "Signed in") {
 		t.Fatalf("activation was not reported: %v", *seen)
 	}
 	if _, ok := pendingProvider.Load(79); ok {
@@ -215,7 +215,7 @@ func TestDeepSeekCodeStageFailureExplainsItself(t *testing.T) {
 	if !handlePendingInput("test-token", int64(80), 0, "bad-code") {
 		t.Fatal("the code stage did not consume the message")
 	}
-	if len(*seen) != 1 || !strings.Contains((*seen)[0], "did not complete") {
+	if len(*seen) != 1 || !strings.Contains((*seen)[0], "did not work") {
 		t.Fatalf("the failure was not explained: %v", *seen)
 	}
 	if _, ok := pendingProvider.Load(80); ok {
@@ -260,7 +260,7 @@ func TestDeepSeekCodeStageWithoutFlowAsksForAStart(t *testing.T) {
 	if !handlePendingInput("test-token", int64(82), 0, "orphaned-code") {
 		t.Fatal("the code stage did not consume the message")
 	}
-	if len(*seen) != 1 || !strings.Contains((*seen)[0], "No DeepSeek login") {
+	if len(*seen) != 1 || !strings.Contains((*seen)[0], "No DeepSeek sign-in") {
 		t.Fatalf("an orphaned code did not ask for a fresh start: %v", *seen)
 	}
 }

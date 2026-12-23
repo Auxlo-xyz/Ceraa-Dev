@@ -215,10 +215,10 @@ func recallHitLine(h Hit) string {
 	b.WriteString(h.Text)
 	b.WriteString(renderMediaRef(h))
 	if h.Status == "undetermined" {
-		b.WriteString(" UNDETERMINED, conflicting versions, do not treat as settled")
+		b.WriteString(" This is unsettled, with conflicting versions, so do not treat it as decided.")
 	}
 	if h.Historical {
-		b.WriteString(" HISTORICAL, valid then, not necessarily now")
+		b.WriteString(" That was true then, and may not be now.")
 	}
 	if h.ValidFrom > 0 || h.ValidTo > 0 {
 		from, to := "?", "present"
@@ -228,7 +228,7 @@ func recallHitLine(h Hit) string {
 		if h.ValidTo > 0 {
 			to = time.UnixMilli(h.ValidTo).UTC().Format("2006-01-02")
 		}
-		fmt.Fprintf(&b, " [valid %s to %s]", from, to)
+		fmt.Fprintf(&b, " (true from %s to %s)", from, to)
 	}
 	var prov []string
 	if h.Session != "" {
@@ -260,7 +260,7 @@ func RenderRecallClaim(h Hit) string {
 		fmt.Fprintf(&b, "source: %s session %s, %s\n", h.Source, h.Session, day)
 	}
 	if h.Status == "undetermined" {
-		b.WriteString("UNDETERMINED: equal-trust conflicting versions exist, do not treat as settled\n")
+		b.WriteString("This is unsettled: there are conflicting versions, so do not treat it as decided.\n")
 	}
 	return strings.TrimSpace(b.String())
 }

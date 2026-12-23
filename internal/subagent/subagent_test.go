@@ -279,10 +279,10 @@ func TestParentLockedCarriesActiveGoal(t *testing.T) {
 	}
 	f := &Factory{Cfg: &config.Config{SessionFile: dir}, ParentSession: "parent"}
 	got := f.parentLocked()
-	if !strings.Contains(got, "Invariant: no code copied from Gitflare") {
+	if !strings.Contains(got, "Must hold: no code copied from Gitflare") {
 		t.Fatalf("parentLocked missing invariant, got %q", got)
 	}
-	if !strings.Contains(got, "Decision: faze (rejected: sqlite) (why: single file)") {
+	if !strings.Contains(got, "Decided: faze, not sqlite, because single file") {
 		t.Fatalf("parentLocked missing decision, got %q", got)
 	}
 }

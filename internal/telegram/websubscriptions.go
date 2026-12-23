@@ -12,6 +12,7 @@ import (
 	"ceraa/internal/codexauth"
 	"ceraa/internal/deepseekauth"
 	"ceraa/internal/hermesauth"
+	"ceraa/internal/logger"
 	"ceraa/internal/miniapp"
 	"ceraa/internal/minimaxauth"
 	"ceraa/internal/opencodeauth"
@@ -91,6 +92,22 @@ func subscriptionFlowState(id string) miniapp.SubscriptionFlow {
 			flow.Message = "Paste an OpenCode Zen API key, or use the free tier from Set active."
 		}
 	}
+	// The sheet shows flow.Message as it is, so it gets the same one
+	// plain sentence the chat gets. The provider message is raw and
+	// goes to the log only.
+	switch flow.Status {
+	case "failed":
+		if flow.Message != "" {
+			logger.Warn(flow.Label + " sign-in failed: " + flow.Message)
+		}
+		flow.Message = signInFailureText(flow.Label, flow.Message)
+	case "waiting", "checking", "pending":
+		flow.Message = "Waiting for approval in the browser."
+	case "canceled", "cancelled":
+		flow.Message = "Sign-in cancelled. Nothing was saved."
+	case "succeeded":
+		flow.Message = "Signed in. It is ready to use."
+	}
 	return flow
 }
 
@@ -126,11 +143,11 @@ func deviceFlowSnapshots(id string) []oauthFlowSnapshot {
 func webSubscriptionAction(token string) func(id, action, value string) (miniapp.SubscriptionFlow, error) {
 	return func(id, action, value string) (miniapp.SubscriptionFlow, error) {
 		if _, ok := subscriptionLabels[id]; !ok {
-			return miniapp.SubscriptionFlow{}, fmt.Errorf("unknown subscription %q", id)
+			return miniapp.SubscriptionFlow{}, fmt.Errorf("I do not know that sign-in. Refresh and try again.")
 		}
 		owner := defaultState.allowedUserID()
 		if owner <= 0 {
-			return miniapp.SubscriptionFlow{}, fmt.Errorf("no owner is configured yet")
+			return miniapp.SubscriptionFlow{}, fmt.Errorf("no owner has claimed this bot yet, so sign-ins are off. Send /start in chat first.")
 		}
 		switch action {
 		case "status":
@@ -142,7 +159,7 @@ func webSubscriptionAction(token string) func(id, action, value string) (miniapp
 			return subscriptionFlowState(id), nil
 		case "paste":
 			if strings.TrimSpace(value) == "" {
-				return miniapp.SubscriptionFlow{}, fmt.Errorf("nothing pasted")
+				return miniapp.SubscriptionFlow{}, fmt.Errorf("paste the code or key first, then try again")
 			}
 			if err := pasteSubscriptionCode(token, id, owner, strings.TrimSpace(value)); err != nil {
 				return miniapp.SubscriptionFlow{}, err
@@ -150,7 +167,7 @@ func webSubscriptionAction(token string) func(id, action, value string) (miniapp
 			return subscriptionFlowState(id), nil
 		case "activate":
 			if id != "opencode" && !subscriptionSignedIn(id) {
-				return miniapp.SubscriptionFlow{}, fmt.Errorf("%s is not signed in yet", subscriptionLabels[id])
+				return miniapp.SubscriptionFlow{}, fmt.Errorf("%s is not signed in yet. Sign in first, then switch to it.", subscriptionLabels[id])
 			}
 			activateSubscription(token, id, owner)
 			return subscriptionFlowState(id), nil
@@ -166,7 +183,7 @@ func webSubscriptionAction(token string) func(id, action, value string) (miniapp
 			cancelSubscriptionSignIn(id, owner)
 			return subscriptionFlowState(id), nil
 		}
-		return miniapp.SubscriptionFlow{}, fmt.Errorf("unknown action %q", action)
+		return miniapp.SubscriptionFlow{}, fmt.Errorf("I do not know that step. Refresh and try again.")
 	}
 }
 
@@ -248,7 +265,8 @@ func pasteSubscriptionCode(token, id string, owner int64, value string) error {
 		activateClaudeProvider(token, owner)
 	case "opencode":
 		if err := verifyOpenCodeKey(ctx, llm.OpenCodeBaseURL, value, opencodeauth.RequestHeaders("verify", "")); err != nil {
-			return fmt.Errorf("that key did not answer: %w", err)
+			logger.Warn("opencode key check: " + err.Error())
+			return fmt.Errorf("that key did not answer, so nothing was saved. Check it and try again.")
 		}
 		if err := opencodeauth.Save(opencodeauth.Credential{APIKey: value}); err != nil {
 			return err
@@ -304,7 +322,7 @@ func signOutSubscription(id string) error {
 	case "claude":
 		return claudeauth.NewManager(claudeauth.Endpoints{}).SignOut()
 	}
-	return fmt.Errorf("unknown subscription %q", id)
+	return fmt.Errorf("I do not know that sign-in. Refresh and try again.")
 }
 
 func cancelSubscriptionSignIn(id string, owner int64) {

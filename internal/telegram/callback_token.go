@@ -174,7 +174,7 @@ func permissionKeyboard(p pendingCallback) map[string]any {
 	ref := newCallbackToken(p)
 	return map[string]any{"inline_keyboard": [][]map[string]string{{
 		{"text": "✓ Allow once", "callback_data": "perm:" + ref + ":a"},
-		{"text": "✓ Always", "callback_data": "perm:" + ref + ":s"},
+		{"text": "✓ Always allow this", "callback_data": "perm:" + ref + ":s"},
 		{"text": "✕ Deny", "callback_data": "perm:" + ref + ":d"},
 	}}}
 }

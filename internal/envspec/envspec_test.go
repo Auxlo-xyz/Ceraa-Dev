@@ -58,14 +58,13 @@ func TestRenderEffectiveCgroupLimits(t *testing.T) {
 	})
 
 	for _, want := range []string{
-		"os: linux/amd64, Ubuntu 24.04 LTS, kernel 6.8.0-31-generic",
-		"container: yes (docker)",
-		"effective cpu: 1.5 cores (host 8)",
-		"effective ram: 6 GiB (host 8 GiB)",
-		"disk: 200 GiB total (data dir filesystem)",
-		"shell: bash; runtimes: git 2.43.0, python3 3.12.3",
-		"data dir: /home/user/.config/ceraa",
-		"companions present: ocellus, anomis, faze-cdylib; missing: memrie",
+		"You are running on linux/amd64, Ubuntu 24.04 LTS, kernel 6.8.0-31-generic.",
+		"You are in a docker container. You have 1.5 cores and 6 GiB of memory available to you; the host machine itself has 8 cores and 8 GiB.",
+		"The filesystem holding your data is 200 GiB in total.",
+		"Your shell is bash. The tools installed include git 2.43.0, python3 3.12.3.",
+		"Your data lives in /home/user/.config/ceraa.",
+		"Helper tools available: ocellus, anomis, faze-cdylib. Not installed: memrie.",
+		"This was checked for this session,",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block missing %q:\n%s", want, block)
@@ -80,7 +79,7 @@ func TestRenderEffectiveCgroupLimits(t *testing.T) {
 		HostCPUs: 8, GOOS: "linux", GOARCH: "amd64",
 		// Free space differs wildly: it is volatile, must not appear,
 		// and must not change a single byte of the cached prefix.
-		Disk: func(string) (uint64, uint64, bool) { return 200 << 30, 3 << 30, true },
+		Disk:       func(string) (uint64, uint64, bool) { return 200 << 30, 3 << 30, true },
 		Runtimes:   [][2]string{{"git", "2.43.0"}, {"python3", "3.12.3"}},
 		Companions: []provision.CompanionStatus{{Name: "ocellus", OK: true}, {Name: "anomis", OK: true}, {Name: "memrie"}, {Name: "faze-cdylib", OK: true, Library: true}},
 	})
@@ -113,16 +112,14 @@ func TestRenderHostNoLimits(t *testing.T) {
 		Companions: []provision.CompanionStatus{},
 	})
 	for _, want := range []string{
-		"container: no",
-		"cpu: 4 cores (no cgroup quota)",
-		"ram: 16 GiB (no cgroup limit)",
-		"companions present: none",
+		"You are running directly on the host machine, not in a container. You have 4 cores and 16 GiB of memory available to you.",
+		"No helper tools are available.",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block missing %q:\n%s", want, block)
 		}
 	}
-	if strings.Contains(block, "effective") {
+	if strings.Contains(block, "effective") || strings.Contains(block, "cgroup") {
 		t.Errorf("unlimited host must not claim effective limits:\n%s", block)
 	}
 }
@@ -152,9 +149,7 @@ func TestRenderAncestorLimitBinds(t *testing.T) {
 		Companions: []provision.CompanionStatus{},
 	})
 	for _, want := range []string{
-		"container: yes (kubernetes)",
-		"effective cpu: 0.5 cores (host 16)",
-		"effective ram: 2 GiB",
+		"You are in a kubernetes container. You have 0.5 cores and 2 GiB of memory available to you; the host machine itself has 16 cores.",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block missing %q:\n%s", want, block)
@@ -181,5 +176,11 @@ func TestRenderCapEnforced(t *testing.T) {
 	}
 	if !strings.HasSuffix(block, "</environment>") {
 		t.Errorf("capped block lost its closing tag:\n%s", block)
+	}
+	if strings.Contains(block, "tool-with-a-long-name") {
+		t.Errorf("capped block kept the installed-tools sentence it should drop first:\n%s", block)
+	}
+	if body := strings.TrimSuffix(block, "\n</environment>"); strings.HasSuffix(body, "very-long-path-segmen") || strings.Contains(body, "very-long-path-segment/very-long-path-segmen\n") {
+		t.Errorf("capped block was cut mid-word:\n%s", block)
 	}
 }

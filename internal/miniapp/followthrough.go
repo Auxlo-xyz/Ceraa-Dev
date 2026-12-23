@@ -25,7 +25,7 @@ func (s *Server) followThroughStore(w http.ResponseWriter, r *http.Request) (*fo
 		return nil, false
 	}
 	if s.cfg.FollowThrough == nil {
-		http.Error(w, "follow-through is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Open things are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return nil, false
 	}
 	return s.cfg.FollowThrough, true
@@ -35,22 +35,22 @@ func followThroughError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, followthrough.ErrDecisionNotFound),
 		errors.Is(err, followthrough.ErrItemNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writePlainError(w, err, http.StatusNotFound)
 	case errors.Is(err, followthrough.ErrDecisionNotPending),
 		errors.Is(err, followthrough.ErrDuplicateEvent),
 		errors.Is(err, followthrough.ErrInvalidTransition):
 		// Already answered, superseded, expired, or a duplicate
 		// delivery: the decision the page tapped is no longer the
 		// live one, so the card refetches instead of retrying.
-		http.Error(w, err.Error(), http.StatusConflict)
+		writePlainError(w, err, http.StatusConflict)
 	case errors.Is(err, followthrough.ErrScopeViolation),
 		errors.Is(err, followthrough.ErrAuthorityViolation):
-		http.Error(w, err.Error(), http.StatusForbidden)
+		writePlainError(w, err, http.StatusForbidden)
 	case errors.Is(err, followthrough.ErrInvalidDecision),
 		errors.Is(err, followthrough.ErrInvalidItem):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 	}
 }
 
@@ -188,11 +188,11 @@ func (s *Server) handleFollowThroughAnswer(w http.ResponseWriter, r *http.Reques
 	}
 	var req followThroughAnswerRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(req.OptionID) == "" {
-		http.Error(w, "option_id is required", http.StatusBadRequest)
+		http.Error(w, "Pick a choice first, then try again.", http.StatusBadRequest)
 		return
 	}
 	answeredBy := "miniapp:" + strconv.FormatInt(s.cfg.AllowID, 10)

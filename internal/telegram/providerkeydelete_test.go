@@ -155,7 +155,7 @@ func TestProviderKeyMessageDeletedAfterStore(t *testing.T) {
 		if event == "deleteMessage" && delAt == -1 {
 			delAt = i
 		}
-		if strings.HasPrefix(event, "sendMessage:") && strings.Contains(event, "is configured") && confirmAt == -1 {
+		if strings.HasPrefix(event, "sendMessage:") && strings.Contains(event, "Using example now") && confirmAt == -1 {
 			confirmAt = i
 		}
 	}
@@ -171,7 +171,7 @@ func TestProviderKeyMessageDeletedAfterStore(t *testing.T) {
 	}
 	// The confirmation names the provider and says it is active, with one
 	// button that opens the provider list.
-	if !strings.Contains(capture.joinedTexts(), "✅ example is configured and active.") {
+	if !strings.Contains(capture.joinedTexts(), "✅ Using example now.") {
 		t.Fatalf("confirmation = %q, want \"✅ example is configured and active.\"", capture.joinedTexts())
 	}
 	if len(capture.markups) != 1 {
@@ -234,7 +234,7 @@ func TestProviderKeyMessageDeleteFailureIsReported(t *testing.T) {
 		t.Fatalf("deleteMessage calls = %d, want 1 attempt", len(capture.deletes))
 	}
 	texts := capture.joinedTexts()
-	if !strings.Contains(texts, "is configured and active.") {
+	if !strings.Contains(texts, "Using example now.") {
 		t.Fatalf("provider was not configured despite the delete failure: %v", capture.texts)
 	}
 	if !strings.Contains(texts, "could not delete your API key message") {

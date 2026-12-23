@@ -93,19 +93,19 @@ func aggregateCache(runs []sessionstore.Run) []cacheEndpointStat {
 // cacheReport renders per-endpoint cache behaviour for a session.
 func cacheReport(sess *sessionstore.Session) string {
 	if sess == nil || len(sess.Runs) == 0 {
-		return "📇 Cache\nNo runs recorded yet."
+		return "📇 Cache\nNo replies recorded yet."
 	}
 	stats := aggregateCache(sess.Runs)
 
 	var b strings.Builder
-	b.WriteString("📇 Cache by endpoint\n")
-	b.WriteString("Token-weighted cache read, trusted runs only.\n")
+	b.WriteString("📇 Cache by provider\n")
+	b.WriteString("How much came from cache, counting only replies whose numbers added up.\n")
 	totalTrusted, totalRejected := 0, 0
 	for _, stat := range stats {
 		totalTrusted += stat.Trusted
 		totalRejected += stat.Rejected
 	}
-	fmt.Fprintf(&b, "\n%d of %d runs measured, %d rejected\n", totalTrusted, totalTrusted+totalRejected, totalRejected)
+	fmt.Fprintf(&b, "\n%d of %d replies counted%s\n", totalTrusted, totalTrusted+totalRejected, rejectedNote(totalRejected))
 
 	// Where the input went, from Ceraa's own counts rather than the
 	// provider's: the sections are attributed at assembly time, so the
@@ -116,7 +116,7 @@ func cacheReport(sess *sessionstore.Session) string {
 		sections.Add(sess.Runs[i].InputBreakdown)
 	}
 	if total := sections.Total(); total > 0 {
-		b.WriteString("\nInput by section (Ceraa's estimate)\n")
+		b.WriteString("\nWhere the input went (my estimate)\n")
 		for _, row := range []struct {
 			name  string
 			value int
@@ -127,7 +127,7 @@ func cacheReport(sess *sessionstore.Session) string {
 			{"conversation", sections.Conversation},
 			{"tool output", sections.ToolOutput},
 			{"reasoning", sections.Reasoning},
-			{"compaction", sections.Compaction},
+			{"tidied memory", sections.Compaction},
 			{"other", sections.Other},
 		} {
 			if row.value == 0 {
@@ -139,15 +139,15 @@ func cacheReport(sess *sessionstore.Session) string {
 
 	for _, stat := range stats {
 		if stat.Trusted == 0 {
-			fmt.Fprintf(&b, "\n%s · %s\n  unknown: %d run(s), provider counts unusable\n",
-				shortHost(stat.Endpoint), stat.Model, stat.Rejected)
+			fmt.Fprintf(&b, "\n%s · %s\n  not known: the provider numbers did not add up for %d %s\n",
+				shortHost(stat.Endpoint), stat.Model, stat.Rejected, pluralReplies(stat.Rejected))
 			continue
 		}
-		fmt.Fprintf(&b, "\n%s · %s\n  %.1f%% cache read over %d run(s), %s of %s input\n",
-			shortHost(stat.Endpoint), stat.Model, stat.HitRate()*100, stat.Trusted,
+		fmt.Fprintf(&b, "\n%s · %s\n  %.1f%% came from cache over %d %s, %s of %s sent\n",
+			shortHost(stat.Endpoint), stat.Model, stat.HitRate()*100, stat.Trusted, pluralReplies(stat.Trusted),
 			groupDigits(stat.Cached), groupDigits(stat.Input))
 		if stat.Rejected > 0 {
-			fmt.Fprintf(&b, "  %d further run(s) rejected as unusable\n", stat.Rejected)
+			fmt.Fprintf(&b, "  %d more %s left out, the provider numbers did not add up\n", stat.Rejected, pluralReplies(stat.Rejected))
 		}
 	}
 	return b.String()

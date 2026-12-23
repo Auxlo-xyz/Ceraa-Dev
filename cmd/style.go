@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/mattn/go-isatty"
 )
@@ -51,13 +52,17 @@ func paint(w io.Writer, code, s string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
-// colorizeError styles the two parts of a formatted failure: the error in
-// red, the usage hint dim.
+// colorizeError styles a formatted failure: the plain first line in
+// red, any following hint left as it is.
 func colorizeError(w io.Writer, message string) string {
 	if !useColor(w) {
 		return message
 	}
-	return paint(w, ansiRed, "Error:") + message[len("Error:"):]
+	first, rest, _ := strings.Cut(message, "\n")
+	if rest != "" {
+		return paint(w, ansiRed, first) + "\n" + rest
+	}
+	return paint(w, ansiRed, first)
 }
 
 // successf prints a green confirmation line.

@@ -50,7 +50,7 @@ func TestXaiCompletionWithoutActivateSaysItStayedInactive(t *testing.T) {
 	if len(*seen) != 1 {
 		t.Fatalf("got %d notifications, want 1", len(*seen))
 	}
-	if !strings.Contains((*seen)[0], "not the active provider") {
+	if !strings.Contains((*seen)[0], "still on the other provider") {
 		t.Errorf("a non-activating sign-in did not say it stayed inactive: %q", (*seen)[0])
 	}
 }
@@ -83,7 +83,7 @@ func TestXaiSuccessReachesTheOwningChat(t *testing.T) {
 	if len(*seen) != 1 {
 		t.Fatalf("a completed login reported %d time(s), want 1", len(*seen))
 	}
-	if !strings.Contains((*seen)[0], "completed") {
+	if !strings.Contains((*seen)[0], "Signed in") {
 		t.Errorf("the confirmation did not say it completed: %q", (*seen)[0])
 	}
 }
@@ -116,10 +116,10 @@ func TestXaiLoginFailureExplainsAndOffersRetry(t *testing.T) {
 	if len(*seen) != 1 {
 		t.Fatalf("got %d notifications, want 1", len(*seen))
 	}
-	if !strings.Contains((*seen)[0], "Authorization expired") {
-		t.Errorf("the failure reason was dropped: %q", (*seen)[0])
+	if !strings.Contains((*seen)[0], "link expired") || strings.Contains((*seen)[0], "Authorization expired") {
+		t.Errorf("the failure was not explained in plain words: %q", (*seen)[0])
 	}
-	if !strings.Contains((*seen)[0], "did not complete") {
+	if !strings.Contains((*seen)[0], "Nothing was saved") {
 		t.Errorf("the failure was not stated: %q", (*seen)[0])
 	}
 }

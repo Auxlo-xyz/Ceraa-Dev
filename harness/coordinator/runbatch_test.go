@@ -280,7 +280,7 @@ func TestRenderBatchScriptWithholdsIntermediates(t *testing.T) {
 func TestRenderBatchScriptSurfacesErrors(t *testing.T) {
 	spec := batchScript{tools: []string{"alpha", "beta"}, names: []string{"", "b"}, ret: "${b}"}
 	out := renderBatchScript(spec, []string{"Error: permission denied by user", "ok"})
-	if !strings.Contains(out, "alpha failed: Error: permission denied") {
+	if !strings.Contains(out, "Step 1 (alpha) did not work: Error: permission denied") {
 		t.Fatalf("error hidden: %q", out)
 	}
 	last := renderBatchScript(batchScript{tools: []string{"alpha", "beta"}, names: []string{"", ""}, ret: "last"},
@@ -297,7 +297,7 @@ func TestAggregateBatchesScriptParentCloses(t *testing.T) {
 	}}
 	results := map[string]string{"call_s#0": "Error: denied", "call_s#1": "done"}
 	r.aggregateBatches(sess, nil, results)
-	if !strings.Contains(results["call_s"], "done") || !strings.Contains(results["call_s"], "alpha failed") {
+	if !strings.Contains(results["call_s"], "done") || !strings.Contains(results["call_s"], "Step 1 (alpha) did not work") {
 		t.Fatalf("aggregate = %q", results["call_s"])
 	}
 	if sess.Operations[0].Status != sessionstore.StatusCompleted {
@@ -323,7 +323,7 @@ func TestExpandRunBatchDependencies(t *testing.T) {
 		`{"calls":[{"tool":"a","arguments":{"x":"${b}"},"as":"a"},{"tool":"b","arguments":{"x":"${a}"},"as":"b"}]}`,
 		`{"calls":[{"tool":"a","arguments":{"x":"${a}"},"as":"a"}]}`,
 	} {
-		if _, _, msg := expandRunBatchScript(llm.StreamedToolCall{Name: runBatchToolName, Arguments: args}); !strings.Contains(msg, "cycle") {
+		if _, _, msg := expandRunBatchScript(llm.StreamedToolCall{Name: runBatchToolName, Arguments: args}); !strings.Contains(msg, "depends back on it") {
 			t.Errorf("cycle accepted or wrong error: %q", msg)
 		}
 	}
@@ -453,7 +453,7 @@ func TestPrepareDeferredSkipsFailedDependency(t *testing.T) {
 	if len(dispatched) != 0 {
 		t.Fatalf("dependent dispatched on failed input: %+v", dispatched)
 	}
-	if !strings.Contains(results["call_f#1"], "skipped: dependency [1] finder failed") {
+	if !strings.Contains(results["call_f#1"], "skipped because step 1 (finder) did not work") {
 		t.Fatalf("skip not surfaced: %q", results["call_f#1"])
 	}
 }

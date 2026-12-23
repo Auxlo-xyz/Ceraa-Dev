@@ -16,8 +16,12 @@ func TestLockedInstructionCarriesTheLockVerbatim(t *testing.T) {
 	if !strings.Contains(instruction, lock) {
 		t.Fatal("locked instruction missing the lock verbatim")
 	}
-	if !strings.Contains(instruction, "never re-litigate") {
-		t.Fatal("locked instruction missing the settled framing")
+	if !strings.Contains(instruction, "Copy it word for word") ||
+		!strings.Contains(instruction, "Do not change, drop, or argue with any line") {
+		t.Fatal("locked instruction missing the plain copy framing")
+	}
+	if lockedHeading != "Goal Lock" {
+		t.Fatalf("lockedHeading = %q, want the plain Goal Lock", lockedHeading)
 	}
 	plain := compactionInstruction(1, nil, "")
 	if strings.Contains(plain, lockedHeading) {

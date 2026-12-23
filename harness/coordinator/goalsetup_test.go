@@ -134,11 +134,11 @@ func TestTheSixthToolCallAsksForAGoal(t *testing.T) {
 
 	carrying := 0
 	for _, text := range results {
-		if !strings.Contains(text, "<goal_reminder>") {
+		if !strings.Contains(text, "save a goal") {
 			continue
 		}
 		carrying++
-		for _, want := range []string{"goal", "plan", "survives this run"} {
+		for _, want := range []string{"goal", "plan", "picked up again later"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the reminder is missing %q: %q", want, text)
 			}
@@ -157,7 +157,7 @@ func TestTheSixthToolCallAsksForAGoal(t *testing.T) {
 	if sixth == nil {
 		t.Fatalf("the sixth call left no tool message")
 	}
-	if !strings.Contains(sixth.ToolResult, "<goal_reminder>") {
+	if !strings.Contains(sixth.ToolResult, "save a goal") {
 		t.Errorf("the sixth call's result does not carry the reminder: %q", sixth.ToolResult)
 	}
 	for i := 1; i < goalSetupAfter; i++ {
@@ -165,7 +165,7 @@ func TestTheSixthToolCallAsksForAGoal(t *testing.T) {
 		if message == nil {
 			t.Fatalf("call %d left no tool message", i)
 		}
-		if strings.Contains(message.ToolResult, "<goal_reminder>") {
+		if strings.Contains(message.ToolResult, "save a goal") {
 			t.Errorf("call %d fired the reminder before the line: %q", i, message.ToolResult)
 		}
 	}
@@ -174,7 +174,7 @@ func TestTheSixthToolCallAsksForAGoal(t *testing.T) {
 func TestTheGoalReminderWaitsForTheSixthCall(t *testing.T) {
 	_, sess := goalSetupSeamRun(t, "goal-setup-early", bashCalls(goalSetupAfter-1))
 	for _, message := range sess.Messages {
-		if message.Role == llm.RoleTool && strings.Contains(message.ToolResult, "<goal_reminder>") {
+		if message.Role == llm.RoleTool && strings.Contains(message.ToolResult, "save a goal") {
 			t.Errorf("the reminder fired at %d calls: %q", goalSetupAfter-1, message.ToolResult)
 		}
 	}
@@ -206,7 +206,7 @@ func TestTheGoalReminderStaysQuietWhenAGoalAlreadyExists(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, sess := goalSetupSeamRun(t, "goal-setup-quiet", tc.calls)
 			for _, message := range sess.Messages {
-				if message.Role == llm.RoleTool && strings.Contains(message.ToolResult, "<goal_reminder>") {
+				if message.Role == llm.RoleTool && strings.Contains(message.ToolResult, "save a goal") {
 					t.Errorf("the reminder fired with an existing goal: %q", message.ToolResult)
 				}
 			}
@@ -222,7 +222,7 @@ func TestTheGoalReminderNeverReachesTheOperationRecord(t *testing.T) {
 
 	reminders := 0
 	for _, message := range sess.Messages {
-		if message.Role == llm.RoleTool && strings.Contains(message.ToolResult, "<goal_reminder>") {
+		if message.Role == llm.RoleTool && strings.Contains(message.ToolResult, "save a goal") {
 			reminders++
 		}
 	}
@@ -230,7 +230,7 @@ func TestTheGoalReminderNeverReachesTheOperationRecord(t *testing.T) {
 		t.Fatalf("want exactly one reminder on the model path, got %d", reminders)
 	}
 	for _, op := range sess.Operations {
-		if strings.Contains(op.Output, "<goal_reminder>") {
+		if strings.Contains(op.Output, "save a goal") {
 			t.Errorf("the reminder leaked into the stored operation record: %q", op.Output)
 		}
 	}
@@ -259,12 +259,12 @@ func TestTheGoalReminderNamesAPausedOrBlockedGoal(t *testing.T) {
 
 			carrying := 0
 			for _, text := range results {
-				if !strings.Contains(text, "<goal_reminder>") {
+				if !strings.Contains(text, "put aside") {
 					continue
 				}
 				carrying++
 				t.Logf("carrying result (%d chars)", len(text))
-				for _, want := range []string{status, "relates", "goal"} {
+				for _, want := range []string{"put aside", "same work", "goal"} {
 					if !strings.Contains(text, want) {
 						t.Errorf("the reminder is missing %q: %q", want, text)
 					}
@@ -297,7 +297,7 @@ func TestReadOnlyDiscoveryAndFailuresDoNotCountTowardTheGoalReminder(t *testing.
 		t.Fatalf("the read did not return the file it was pointed at: %v", got)
 	}
 	for i := 1; i <= 7; i++ {
-		if got := toolMessageByCall(sess, fmt.Sprintf("call%d", i)); got != nil && strings.Contains(got.ToolResult, "<goal_reminder>") {
+		if got := toolMessageByCall(sess, fmt.Sprintf("call%d", i)); got != nil && strings.Contains(got.ToolResult, "save a goal") {
 			t.Errorf("the reminder fired at call %d, before the sixth counted call: %q", i, got.ToolResult)
 		}
 	}

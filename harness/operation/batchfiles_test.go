@@ -36,7 +36,7 @@ func TestBatchEditFileMultiFile(t *testing.T) {
 		if r.Status != StatusFailed {
 			t.Fatalf("a batch with one failing file reported %s", r.Status)
 		}
-		if !strings.Contains(r.Error, "some files in the batch failed") {
+		if !strings.Contains(r.Error, "some of those files could not be edited") {
 			t.Errorf("error = %q, want the batch failure line", r.Error)
 		}
 	case <-time.After(10 * time.Second):

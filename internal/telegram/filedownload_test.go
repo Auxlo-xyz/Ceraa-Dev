@@ -90,8 +90,8 @@ func TestDownloadReportsARejectedFileHostInsteadOfSavingIt(t *testing.T) {
 	if err == nil {
 		t.Fatal("a rejected download was reported as success")
 	}
-	if !strings.Contains(err.Error(), "HTTP 400") {
-		t.Errorf("error = %q, want the status", err)
+	if !strings.Contains(err.Error(), "did not come through") {
+		t.Errorf("error = %q, want a plain refusal", err)
 	}
 	entries, readErr := os.ReadDir(files)
 	if readErr != nil {

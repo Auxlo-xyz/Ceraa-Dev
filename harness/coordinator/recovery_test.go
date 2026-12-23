@@ -53,7 +53,7 @@ func TestAppendResultsAnswersEveryDeclaredCall(t *testing.T) {
 // The text has to tell the model that, and the two cases are not the same.
 func TestRecoveryTextDistinguishesStartedFromNotStarted(t *testing.T) {
 	notStarted := recoveryResult("bash", false)
-	if !strings.Contains(notStarted, "before it was started") {
+	if !strings.Contains(notStarted, "before it started") {
 		t.Errorf("a call that never started is not marked as such: %q", notStarted)
 	}
 
@@ -63,10 +63,10 @@ func TestRecoveryTextDistinguishesStartedFromNotStarted(t *testing.T) {
 	}
 
 	mutating := recoveryResult("bash", true)
-	if !strings.Contains(mutating, "unknown") {
+	if !strings.Contains(mutating, "unclear whether it finished") {
 		t.Errorf("an interrupted call does not say the outcome is unknown: %q", mutating)
 	}
-	if !strings.Contains(mutating, "check the affected state") {
+	if !strings.Contains(mutating, "check first") {
 		t.Errorf("a mutating tool is not told to check before retrying: %q", mutating)
 	}
 	if strings.Contains(mutating, "safe") {

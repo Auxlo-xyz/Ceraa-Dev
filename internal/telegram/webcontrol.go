@@ -199,7 +199,7 @@ var endpointModelsCache = struct {
 func webProviderModels(ctx context.Context, id string) ([]string, string, error) {
 	profile, ok := providers.profiles()[id]
 	if !ok {
-		return nil, "none", fmt.Errorf("no provider named %s", id)
+		return nil, "none", fmt.Errorf("no provider called %s", id)
 	}
 	if profile.Subscription != "" {
 		return modelrefresh.RefreshOne(ctx, profile.Subscription)
@@ -262,10 +262,10 @@ func providerOrigin(endpoint string) string {
 func webSaveProvider(id string, profile map[string]any) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return fmt.Errorf("provider name is empty")
+		return fmt.Errorf("give the provider a name")
 	}
 	if id == "default" {
-		return fmt.Errorf("there is no default provider; add or edit a named profile")
+		return fmt.Errorf("pick a provider by name; there is no default one")
 	}
 	// Start from what is already stored, not from a zero value. The form carries
 	// six of the ten profile fields, so building the replacement from the body
@@ -281,13 +281,13 @@ func webSaveProvider(id string, profile map[string]any) error {
 		stored.URL = strings.TrimSpace(raw)
 	}
 	if stored.URL == "" {
-		return fmt.Errorf("endpoint is required")
+		return fmt.Errorf("add the provider address")
 	}
 	if raw, ok := profile["model"].(string); ok {
 		stored.Model = strings.TrimSpace(raw)
 	}
 	if stored.Model == "" {
-		return fmt.Errorf("model is required")
+		return fmt.Errorf("pick a model")
 	}
 	// Moving a profile to a new origin while keeping its stored
 	// credential hands that credential to the new host on the next run.
@@ -299,11 +299,11 @@ func webSaveProvider(id string, profile map[string]any) error {
 	if existing, ok := providers.profiles()[id]; ok && existing.URL != "" &&
 		providerOrigin(existing.URL) != providerOrigin(stored.URL) {
 		if existing.Subscription != "" || existing.HermesProvider != "" {
-			return fmt.Errorf("this profile is bound to a subscription sign-in; its endpoint cannot be moved from the dashboard")
+			return fmt.Errorf("this provider is tied to a subscription sign-in, so its address cannot be changed here")
 		}
 		if raw, ok := profile["api_key"].(string); !ok || strings.TrimSpace(raw) == "" {
 			if strings.TrimSpace(existing.APIKey) != "" {
-				return fmt.Errorf("endpoint host changed: re-enter the API key to move this profile, the stored key is not carried to a new host")
+				return fmt.Errorf("the provider address changed, so enter the key again; the saved key is not carried to a new address")
 			}
 		}
 	}
@@ -317,19 +317,19 @@ func webSaveProvider(id string, profile map[string]any) error {
 	}
 	if raw, ok := profile["reasoning"].(string); ok && strings.TrimSpace(raw) != "" {
 		if !llm.ReasonLevel(strings.TrimSpace(raw)).Valid() {
-			return fmt.Errorf("unknown reasoning level %q", raw)
+			return fmt.Errorf("I do not know that thinking level: %s", raw)
 		}
 		stored.Reasoning = strings.TrimSpace(raw)
 	}
 	if raw, ok := profile["context_limit"].(float64); ok {
 		if raw < 0 {
-			return fmt.Errorf("context limit cannot be negative")
+			return fmt.Errorf("the memory limit cannot be below zero")
 		}
 		stored.ContextLimit = int(raw)
 	}
 	if raw, ok := profile["output_cap"].(float64); ok {
 		if raw < 0 {
-			return fmt.Errorf("output cap cannot be negative")
+			return fmt.Errorf("the longest reply cannot be below zero")
 		}
 		stored.MaxOutputTokens = int(raw)
 	}
@@ -345,7 +345,7 @@ func webDeleteProvider(id string) error {
 		return err
 	}
 	if !removed {
-		return fmt.Errorf("no provider named %q", id)
+		return fmt.Errorf("no provider called %s", id)
 	}
 	return nil
 }
@@ -509,7 +509,7 @@ func webSetRunParams(update map[string]any) error {
 				return fmt.Errorf("setting %q must be a string", key)
 			}
 		default:
-			return fmt.Errorf("unknown run parameter %q", key)
+			return fmt.Errorf("I do not know the setting %q. Refresh and try again.", key)
 		}
 	}
 
@@ -559,7 +559,7 @@ func webSetRunParams(update map[string]any) error {
 			needsProfile = true
 		}
 		if needsProfile && !hasProfile {
-			return fmt.Errorf("no active provider profile to update")
+			return fmt.Errorf("pick a provider first, then change these")
 		}
 		for key, raw := range numeric {
 			switch key {
@@ -683,7 +683,7 @@ func webSetToolAllowed(name string, allowed bool) error {
 		// one and mcp_use bind remembered decisions to a finer
 		// PermissionKey than the bare name, and never-ask tools have no
 		// prompt to pre-approve. Clearing a stale grant stays allowed.
-		return fmt.Errorf("tool %q does not take a standing grant; approve it per call", name)
+		return fmt.Errorf("%s cannot be allowed for good; I will ask each time", name)
 	}
 	// The running manager is seeded from state once, at startup (bot.go). A
 	// toggle that only persisted would report success and change nothing until
@@ -848,11 +848,12 @@ func webTriggerCompaction(sessionID string) (map[string]any, error) {
 	// compact" for a session that never existed, which is a wrong answer rather
 	// than an honest one.
 	if !store.Exists(sessionID) {
-		return nil, fmt.Errorf("session not found: %s", sessionID)
+		return nil, fmt.Errorf("I could not find that chat. Refresh and try again.")
 	}
 	sess, err := store.Load(sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("load session %s: %w", sessionID, err)
+		logger.Warn("mini app open chat: " + err.Error())
+		return nil, fmt.Errorf("I could not open that chat just now. Try again in a moment.")
 	}
 	tokens := 0
 	for _, message := range sess.Messages {
@@ -888,7 +889,8 @@ func webTriggerCompaction(sessionID string) (map[string]any, error) {
 	// rule.
 	if compacted {
 		if err := store.Save(sess); err != nil {
-			return nil, fmt.Errorf("save compacted session %s: %w", sessionID, err)
+			logger.Warn("mini app tidy chat save: " + err.Error())
+			return nil, fmt.Errorf("I could not tidy that chat just now. Try again in a moment.")
 		}
 	}
 	return map[string]any{
@@ -1307,7 +1309,8 @@ func webActivity() (map[string]any, error) {
 				strings.Contains(msg, "does not have any commits yet") {
 				continue
 			}
-			return nil, fmt.Errorf("git log failed in %s: %s", repo, strings.TrimSpace(msg))
+			logger.Warn("mini app git log " + repo + ": " + strings.TrimSpace(msg))
+			return nil, fmt.Errorf("I could not read the recent commits in %s just now. Try again in a moment.", repo)
 		}
 		// Records are separated by \x1e, so concatenating logs from several
 		// repositories is safe: parseGitActivity folds them into one board.
@@ -1520,7 +1523,8 @@ func webWorktrees() (miniapp.WorktreeList, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return out, fmt.Errorf("git worktree list failed in %s: %s", root, strings.TrimSpace(stderr.String()))
+		logger.Warn("mini app git worktrees " + root + ": " + strings.TrimSpace(stderr.String()))
+		return out, fmt.Errorf("I could not list the Git work folders in %s just now. Try again in a moment.", root)
 	}
 	out.Git = true
 	out.Worktrees = parseGitWorktrees(stdout.String())
@@ -2071,11 +2075,12 @@ func webSetProject(root string) error {
 func webSuggest(path, before, after string) (string, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return "", fmt.Errorf("config unavailable: %w", err)
+		logger.Warn("mini app suggestions settings: " + err.Error())
+		return "", fmt.Errorf("I could not load my settings just now. Try again in a moment.")
 	}
 	provider := activeProviderConfig(cfg, cfg.EffectiveProviderID())
 	if provider.URL == "" || provider.APIKey == "" {
-		return "", errors.New("no provider is configured for completions")
+		return "", errors.New("no provider is picked yet, so suggestions are off. Pick one under Provider.")
 	}
 	// The caret context is a line-aligned tail of the buffer and a short
 	// head after the caret, so the model reads whole lines on either side.

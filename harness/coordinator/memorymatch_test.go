@@ -20,14 +20,14 @@ func TestMemoryBlockDedupsWithinCompactionEpoch(t *testing.T) {
 	}
 	q := config.MemoryQuery{Primary: "what about the cutover", CurrentSession: "sess-1"}
 	first := m.blockFor(dir, q)
-	if !strings.Contains(first, "<related-memory>") || !strings.Contains(first, "selected for this message (1)") {
+	if !strings.Contains(first, "<related-memory>") || !strings.Contains(first, "Background that may help with this message:") {
 		t.Fatalf("bad block: %q", first)
 	}
-	if !strings.Contains(first, "- session:tg-a (2026-11-18): streamleap cutover") {
+	if !strings.Contains(first, "- streamleap cutover. (From an earlier conversation on 2026-11-18; session tg-a.)") {
 		t.Fatalf("missing topic line: %q", first)
 	}
-	if !strings.Contains(first, "Relevant memory selected for this message") {
-		t.Fatalf("missing recall pointer: %q", first)
+	if strings.Contains(first, "selected for this message") || strings.Contains(first, "matched:") {
+		t.Fatalf("record shape leaked into block: %q", first)
 	}
 	if sID, _, hasEntry, ok := compaction.RecallSuggestion("sess-1"); !ok || sID != "tg-a" || hasEntry {
 		t.Fatalf("block with no entry did not suggest the session list: %q %v %v", sID, hasEntry, ok)
@@ -60,7 +60,7 @@ func TestMemoryBlockPluralAndCap(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
-	if !strings.Contains(got, "Relevant memory selected for this message (3)") {
+	if !strings.Contains(got, "Background that may help with this message:") || strings.Contains(got, "(3)") {
 		t.Fatalf("bad plural block: %q", got)
 	}
 	if strings.Count(got, "\n- ") != 3 {
@@ -95,7 +95,7 @@ func TestMemoryBlockIncludesEntryIndexWhenSet(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "streamleap cutover"})
-	if !strings.Contains(got, "- session:tg-a [entry 2] (2026-11-18): streamleap cutover") {
+	if !strings.Contains(got, "- streamleap cutover. (From an earlier conversation on 2026-11-18; session tg-a, entry 2.)") {
 		t.Fatalf("expected entry index in block line: %q", got)
 	}
 }
@@ -118,10 +118,10 @@ func TestMemoryBlockIncludesNotesAndDedupes(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "wrangler deploy"})
-	if !strings.Contains(got, "Relevant memory selected for this message (1):") {
+	if !strings.Contains(got, "Background that may help with this message:") {
 		t.Fatalf("unexpected note-only header: %q", got)
 	}
-	if !strings.Contains(got, "- note /workspace/ceraa/notes/streamleap.md 2026-11-29: Run bun install inside workers/api") {
+	if !strings.Contains(got, "- Run bun install inside workers/api before npx wrangler deploy. (From a note dated 2026-11-29: /workspace/ceraa/notes/streamleap.md.)") {
 		t.Fatalf("missing note line: %q", got)
 	}
 	if repeat := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "wrangler deploy again"}); repeat != "" {
@@ -145,7 +145,7 @@ func TestMemoryBlockCombinesSessionAndNoteMatches(t *testing.T) {
 		}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "cutover test"})
-	if !strings.Contains(got, "Relevant memory selected for this message (3):") {
+	if !strings.Contains(got, "Background that may help with this message:") {
 		t.Fatalf("unexpected combined header: %q", got)
 	}
 	if strings.Contains(got, "tg-3") {
@@ -166,10 +166,10 @@ func TestMemoryBlockDedupsIdenticalLinesAndNamesTheTopMatch(t *testing.T) {
 	if strings.Count(got, "streamleap cutover") != 1 {
 		t.Fatalf("identical (session, topic) lines were not deduplicated: %q", got)
 	}
-	if !strings.Contains(got, "Relevant memory selected for this message (2)") {
-		t.Fatalf("deduplicated count not reported: %q", got)
+	if strings.Count(got, "\n- ") != 2 {
+		t.Fatalf("deduplicated lines wrong: %q", got)
 	}
-	if !strings.Contains(got, "- session:tg-a [entry 0] (2026-11-28): streamleap cutover") {
+	if !strings.Contains(got, "- streamleap cutover. (From an earlier conversation on 2026-11-28; session tg-a, entry 0.)") {
 		t.Fatalf("top match line missing or mislabeled: %q", got)
 	}
 	session, entry, hasEntry, ok := compaction.RecallSuggestion("sess-owner")
@@ -194,11 +194,11 @@ func TestMemoryBlockOnlyCoolsDownWhatItShows(t *testing.T) {
 		return []config.NoteMatch{{Note: config.NoteDoc{Slug: "n", Path: "n.md"}, Score: 1, Topic: "note"}}
 	}
 	first := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
-	if strings.Contains(first, "session:tg-c") {
+	if strings.Contains(first, "session tg-c") {
 		t.Fatalf("the cap must drop the third memory: %q", first)
 	}
 	second := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "anything"})
-	if !strings.Contains(second, "session:tg-c") {
+	if !strings.Contains(second, "session tg-c") {
 		t.Fatalf("a memory the cap dropped was never shown and must not cool down: %q", second)
 	}
 }
@@ -253,7 +253,7 @@ func TestMemoryBlockSuppressionSurvivesRestartUntilCompaction(t *testing.T) {
 	}
 }
 
-func TestMemoryBlockNamesReasonAndInlinesTopSnippet(t *testing.T) {
+func TestMemoryBlockDropsMatchedTermsAndInlinesTopSnippet(t *testing.T) {
 	m := newMemoryMatcher()
 	m.matchFn = func(dir string, q config.MemoryQuery) []config.MemoryMatch {
 		return []config.MemoryMatch{{
@@ -265,8 +265,8 @@ func TestMemoryBlockNamesReasonAndInlinesTopSnippet(t *testing.T) {
 		}}
 	}
 	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "streamleap cutover"})
-	if !strings.Contains(got, "matched: streamleap, cutover") {
-		t.Fatalf("block did not name the matching terms: %q", got)
+	if strings.Contains(got, "matched:") {
+		t.Fatalf("block leaked matched terms: %q", got)
 	}
 	if !strings.Contains(got, "\n  > streamleap cutover plan: move billing first") {
 		t.Fatalf("block did not inline the top snippet: %q", got)
@@ -295,9 +295,14 @@ func TestMemoryBlockClaimsAndBudget(t *testing.T) {
 			{Claim: config.Claim{ID: "clm_1", Type: config.ClaimPreference, Text: "User does not want em dashes used.", Status: config.ClaimActive}, Score: 3, Terms: []string{"dashes"}},
 		}
 	}
-	got := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "no em dashes", CurrentSession: "sess-1"})
-	if !strings.Contains(got, "selected for this message (1)") || !strings.Contains(got, "- claim clm_1 (preference): User does not want em dashes used.") {
+	got, meta := m.blockForWithMeta(t.TempDir(), config.MemoryQuery{Primary: "no em dashes", CurrentSession: "sess-1"})
+	if !strings.Contains(got, "- User does not want em dashes used.") || strings.Contains(got, "clm_1") || strings.Contains(got, "(preference)") {
 		t.Fatalf("claim block wrong: %q", got)
+	}
+	// The claim id and type ride out of band for shadow
+	// classification, not in the model-facing text.
+	if len(meta) != 1 || meta[0].ID != "clm_1" || meta[0].Kind != "preference" || meta[0].Status != "active" {
+		t.Fatalf("claim meta wrong: %+v", meta)
 	}
 	if repeat := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "em dashes again", CurrentSession: "sess-1"}); repeat != "" {
 		t.Fatalf("claim repeated within epoch: %q", repeat)

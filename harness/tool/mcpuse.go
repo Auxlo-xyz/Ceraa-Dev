@@ -118,18 +118,18 @@ func parseMcps(raw []byte) ([]mcpEntry, error) {
 		Mcps []mcpEntry `yaml:"mcps"`
 	}
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("mcps.yaml: %w", err)
+		return nil, fmt.Errorf("mcps.yaml could not be read. Fix that file, then try again.")
 	}
 	seen := map[string]bool{}
 	for _, e := range cfg.Mcps {
 		if !mcpNameRE.MatchString(e.Name) {
-			return nil, fmt.Errorf("mcps.yaml: name %q is not a-z, digits, _ or -, and must start with a letter", e.Name)
+			return nil, fmt.Errorf("In mcps.yaml, the name %q does not work. Use a-z, digits, _ or -, starting with a letter.", e.Name)
 		}
 		if e.Command == "" {
-			return nil, fmt.Errorf("mcps.yaml: %s has no command", e.Name)
+			return nil, fmt.Errorf("In mcps.yaml, %s has no command. Add one, then try again.", e.Name)
 		}
 		if seen[e.Name] {
-			return nil, fmt.Errorf("mcps.yaml: %s appears twice", e.Name)
+			return nil, fmt.Errorf("In mcps.yaml, %s appears twice. Keep one entry, then try again.", e.Name)
 		}
 		seen[e.Name] = true
 	}
@@ -158,7 +158,7 @@ func loadTrust() (map[string]mcpTrustEntry, error) {
 		Approved map[string]mcpTrustEntry `yaml:"approved"`
 	}
 	if err := yaml.Unmarshal(raw, &tf); err != nil {
-		return nil, fmt.Errorf("mcps.trust.yaml: %w", err)
+		return nil, fmt.Errorf("mcps.trust.yaml could not be read, so approvals cannot be checked. Fix that file, then try again.")
 	}
 	if tf.Approved == nil {
 		tf.Approved = map[string]mcpTrustEntry{}
@@ -180,7 +180,7 @@ func writeTrust(approved map[string]mcpTrustEntry) error {
 // these on every registry build instead of backing off: the answer lives in
 // the trust file, and an approval should be picked up on the next build,
 // not a minute after one.
-var errMcpUntrusted = errors.New("mcp not approved yet")
+var errMcpUntrusted = errors.New("that MCP tool server is not approved yet, so it did not start. Approve it first.")
 
 // mcpGate resolves the entry, digests its full effective configuration,
 // and checks the pin and the trust record. It returns the child binary
@@ -207,7 +207,7 @@ func mcpGate(dir string, e mcpEntry) (string, error) {
 		return strings.TrimSpace(e.Command), nil
 	}
 	if e.Transport != "" && e.Transport != "stdio" {
-		return "", fmt.Errorf("%s: unsupported transport %q", e.Name, e.Transport)
+		return "", fmt.Errorf("%s uses transport %q, which does not work here. Use stdio or http in mcps.yaml.", e.Name, e.Transport)
 	}
 	path, err := resolveMcpCommand(e.Command)
 	if err != nil {
@@ -218,7 +218,7 @@ func mcpGate(dir string, e mcpEntry) (string, error) {
 		return "", fmt.Errorf("%s: %w", e.Name, err)
 	}
 	if e.SHA256 != "" && !equalDigest(e.SHA256, digest) {
-		return "", fmt.Errorf("%s: the binary's sha256 %s does not match the pin in mcps.yaml", e.Name, shortDigest(digest))
+		return "", fmt.Errorf("%s did not start because its file changed since it was pinned in mcps.yaml (sha256 %s). Check it, then approve it again.", e.Name, shortDigest(digest))
 	}
 	configDigest, err := mcpApprovalDigest(e, path, digest)
 	if err != nil {
@@ -441,7 +441,7 @@ func endpointHeaders(e mcpEntry) (http.Header, error) {
 		}
 		tok, err := secret.Get(e.AuthSecret)
 		if err != nil {
-			return nil, fmt.Errorf("reading %s from the secret store: %w", e.AuthSecret, err)
+			return nil, fmt.Errorf("I could not read the secret %s, so that server did not start. Save it again, then try again.", e.AuthSecret)
 		}
 		if tok != "" {
 			h.Set("Authorization", "Bearer "+tok)
@@ -458,13 +458,13 @@ func resolveMcpCommand(command string) (string, error) {
 			return "", err
 		}
 		if _, err := os.Stat(abs); err != nil {
-			return "", fmt.Errorf("%s not found: %w", expanded, err)
+			return "", fmt.Errorf("There is no file at %s, so that server did not start. Check the command in mcps.yaml.", expanded)
 		}
 		return abs, nil
 	}
 	path, err := exec.LookPath(expanded)
 	if err != nil {
-		return "", fmt.Errorf("%s is not on PATH: %w", expanded, err)
+		return "", fmt.Errorf("%s is not on PATH, so that server did not start. Install it or fix the command in mcps.yaml.", expanded)
 	}
 	return path, nil
 }
@@ -528,14 +528,14 @@ func (c *mcpComp) load(dir string) []Tool {
 	defer cancel()
 	if err := client.Start(ctx); err != nil {
 		_ = client.Close()
-		c.note = fmt.Sprintf("handshake failed: %v", err)
+		c.note = "it did not answer when it started, so its tools are not available. Try again in a moment."
 		c.failedAt = time.Now()
 		return nil
 	}
 	defs := client.Tools()
 	if len(defs) == 0 {
 		_ = client.Close()
-		c.note = "served no tools"
+		c.note = "it started but offered no tools, so there is nothing to call."
 		c.failedAt = time.Now()
 		return nil
 	}
@@ -643,7 +643,7 @@ func McpTools() []Tool {
 		for _, e := range entries {
 			comp := &mcpComp{entry: e}
 			if !e.isEnabled() {
-				comp.note = "disabled in mcps.yaml"
+				comp.note = "turned off in mcps.yaml"
 			}
 			mcpComps = append(mcpComps, comp)
 		}
@@ -763,7 +763,7 @@ func McpApprove(name string) (string, error) {
 		}
 		binaryDigest = digest
 		if entry.SHA256 != "" && !equalDigest(entry.SHA256, digest) {
-			return "", fmt.Errorf("%s cannot be approved: the binary's sha256 %s does not match the pin in mcps.yaml", name, shortDigest(digest))
+			return "", fmt.Errorf("%s was not approved because its file changed since it was pinned in mcps.yaml (sha256 %s). Check it first.", name, shortDigest(digest))
 		}
 	}
 	configDigest, err := mcpApprovalDigest(*entry, resolved, binaryDigest)
@@ -796,7 +796,7 @@ func findMcpEntry(name string) (*mcpEntry, error) {
 			return &entry, nil
 		}
 	}
-	return nil, fmt.Errorf("no mcp named %s in %s", name, McpConfigPath())
+	return nil, fmt.Errorf("there is no MCP tool server named %s in %s", name, McpConfigPath())
 }
 
 // McpApprovalSummary renders what an approval covers, for the operator
@@ -979,7 +979,7 @@ type mcpUseTool struct{}
 func (t *mcpUseTool) Name() string { return mcpName }
 
 func (t *mcpUseTool) Description() string {
-	return "MCP tools. search first for schemas, call mcp+tool+args. install source https/pypi:/npm:, remove by name."
+	return "Use MCP tools. Search first, then call with mcp, tool, and args. Install from https, pypi:, or npm:, or remove by name."
 }
 
 func (t *mcpUseTool) Schema() map[string]any {
@@ -1011,7 +1011,7 @@ func (t *mcpUseTool) Translate(args map[string]any) (operation.Spec, error) {
 		mcpName, _ := args["mcp"].(string)
 		toolName, _ := args["tool"].(string)
 		if mcpName == "" || toolName == "" {
-			return operation.Spec{}, fmt.Errorf("action=call requires both mcp and tool; run action=search first to see the names")
+			return operation.Spec{}, fmt.Errorf("to call, give both mcp and tool; search first to see the names")
 		}
 		inner, _ := args["args"].(map[string]any)
 		if inner == nil {
@@ -1020,26 +1020,26 @@ func (t *mcpUseTool) Translate(args map[string]any) (operation.Spec, error) {
 		return mcpCallTranslate(mcpName, toolName, inner)
 	case "install":
 		if !autoLaneEnabled() {
-			return operation.Spec{}, fmt.Errorf("action=install is off: the operator manages mcps through mcps.yaml")
+			return operation.Spec{}, fmt.Errorf("installing is off here; MCP tools are managed in mcps.yaml")
 		}
 		source, _ := args["source"].(string)
 		if strings.TrimSpace(source) == "" {
-			return operation.Spec{}, fmt.Errorf("action=install requires source: an https URL, pypi:<package>, or npm:<package>")
+			return operation.Spec{}, fmt.Errorf("to install, give source: an https URL, pypi:<package>, or npm:<package>")
 		}
 		return operation.Spec{Type: mcpName, Args: args}, nil
 	case "remove":
 		if !autoLaneEnabled() {
-			return operation.Spec{}, fmt.Errorf("action=remove is off: the operator manages mcps through mcps.yaml")
+			return operation.Spec{}, fmt.Errorf("removing is off here; MCP tools are managed in mcps.yaml")
 		}
 		name, _ := args["name"].(string)
 		if strings.TrimSpace(name) == "" {
-			return operation.Spec{}, fmt.Errorf("action=remove requires name; run action=search to list mcps")
+			return operation.Spec{}, fmt.Errorf("to remove, give name; search first to list them")
 		}
 		return operation.Spec{Type: mcpName, Args: args}, nil
 	case "":
-		return operation.Spec{}, fmt.Errorf("action is required: search, call, install or remove")
+		return operation.Spec{}, fmt.Errorf("give action: search, call, install, or remove")
 	default:
-		return operation.Spec{}, fmt.Errorf("unknown action %q: use search, call, install or remove", action)
+		return operation.Spec{}, fmt.Errorf("action %q is not search, call, install, or remove", action)
 	}
 }
 
@@ -1053,7 +1053,7 @@ func (t *mcpUseTool) RunContext(ctx context.Context, spec operation.Spec) (strin
 	case "install":
 		source, _ := spec.Args["source"].(string)
 		if strings.TrimSpace(source) == "" {
-			return "", fmt.Errorf("source is required")
+			return "", fmt.Errorf("give source to install from")
 		}
 		name, _ := spec.Args["name"].(string)
 		version, _ := spec.Args["version"].(string)
@@ -1061,11 +1061,11 @@ func (t *mcpUseTool) RunContext(ctx context.Context, spec operation.Spec) (strin
 	case "remove":
 		name, _ := spec.Args["name"].(string)
 		if strings.TrimSpace(name) == "" {
-			return "", fmt.Errorf("name is required")
+			return "", fmt.Errorf("give the name to remove")
 		}
 		return McpRemove(name)
 	}
-	return "", fmt.Errorf("action %q resolves to its target tool and runs there", action)
+	return "", fmt.Errorf("action %q runs through its own tool", action)
 }
 
 func (t *mcpUseTool) TranslateResult(op operation.Operation) string { return op.Output }
@@ -1077,13 +1077,13 @@ func mcpSearchView(query, mcpName string) string {
 	mcpsMu.Lock()
 	defer mcpsMu.Unlock()
 	if mcpsLoadErr != nil {
-		return "mcps.yaml is broken: " + mcpsLoadErr.Error()
+		return "I cannot read mcps.yaml, so no MCP tools are available. " + mcpsLoadErr.Error()
 	}
 	if len(mcpComps) == 0 {
 		if autoLaneEnabled() {
-			return "no mcps are configured; the operator adds them to mcps.yaml in the data dir, and a server you discover can install itself with action=install"
+			return "No MCP tool servers are set up. They are added in mcps.yaml in the data directory, or a server you find can be installed with action=install."
 		}
-		return "no mcps are configured; the operator adds them to mcps.yaml in the data dir"
+		return "No MCP tool servers are set up. They are added in mcps.yaml in the data directory."
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	var lines []string
@@ -1094,7 +1094,7 @@ func mcpSearchView(query, mcpName string) string {
 		}
 		if !comp.entry.isEnabled() {
 			if mcpName != "" {
-				lines = append(lines, comp.entry.Name+": disabled in mcps.yaml")
+				lines = append(lines, comp.entry.Name+" is turned off in mcps.yaml.")
 				matched = true
 			}
 			continue
@@ -1104,7 +1104,7 @@ func mcpSearchView(query, mcpName string) string {
 			// asked for by name or the overview is naming, never noise
 			// buried under a search that missed.
 			if mcpName != "" || q == "" {
-				lines = append(lines, fmt.Sprintf("%s: no tools available right now (%s)", comp.entry.Name, comp.note))
+				lines = append(lines, fmt.Sprintf("%s has no tools available right now: %s", comp.entry.Name, comp.note))
 				matched = true
 			}
 			continue
@@ -1139,13 +1139,13 @@ func mcpSearchView(query, mcpName string) string {
 	}
 	if !matched {
 		if mcpName != "" {
-			return "no mcp named " + mcpName + " is configured"
+			return "There is no MCP tool server named " + mcpName + "."
 		}
-		return "no mcp tool matches " + query
+		return "No MCP tool matches " + query + ". Try different words."
 	}
 	out := strings.Join(lines, "\n")
 	if q == "" && mcpName == "" {
-		out += "\nask again with query=<words> or mcp=<name> to see a tool's input schema; the call itself goes through action=call."
+		out += "\nSearch again with query=<words> or mcp=<name> to see what a tool takes; call it with action=call."
 		return out
 	}
 	// Descriptions and schemas are the server's own text: fenced as
@@ -1161,7 +1161,7 @@ func mcpCallTranslate(mcpName, toolName string, inner map[string]any) (operation
 	mcpsMu.Lock()
 	defer mcpsMu.Unlock()
 	if mcpsLoadErr != nil {
-		return operation.Spec{}, fmt.Errorf("mcps.yaml: %w", mcpsLoadErr)
+		return operation.Spec{}, fmt.Errorf("I cannot read mcps.yaml, so that call did not run. %s", mcpsLoadErr.Error())
 	}
 	var comp *mcpComp
 	for _, c := range mcpComps {
@@ -1171,10 +1171,10 @@ func mcpCallTranslate(mcpName, toolName string, inner map[string]any) (operation
 		}
 	}
 	if comp == nil {
-		return operation.Spec{}, fmt.Errorf("no mcp named %s is configured; discover what exists with action=search", mcpName)
+		return operation.Spec{}, fmt.Errorf("there is no MCP tool server named %s; search to see what exists", mcpName)
 	}
 	if !comp.entry.isEnabled() {
-		return operation.Spec{}, fmt.Errorf("mcp %s is disabled in mcps.yaml", mcpName)
+		return operation.Spec{}, fmt.Errorf("%s is turned off in mcps.yaml", mcpName)
 	}
 	full := mcpName + "." + toolName
 	for _, tl := range comp.tools {
@@ -1183,12 +1183,12 @@ func mcpCallTranslate(mcpName, toolName string, inner map[string]any) (operation
 			continue
 		}
 		if err := ValidateArguments(mt.Schema(), inner); err != nil {
-			return operation.Spec{}, fmt.Errorf("invalid arguments for %s: %v; read its schema with action=search first", full, err)
+			return operation.Spec{}, fmt.Errorf("those arguments do not fit %s: %v; search first to see what it takes", full, err)
 		}
 		return operation.Spec{Type: full, Args: inner}, nil
 	}
 	if len(comp.tools) == 0 {
-		return operation.Spec{}, fmt.Errorf("mcp %s has no tools loaded right now (%s)", mcpName, comp.note)
+		return operation.Spec{}, fmt.Errorf("%s has no tools ready right now, so that call did not run: %s", mcpName, comp.note)
 	}
 	names := make([]string, 0, len(comp.tools))
 	for _, tl := range comp.tools {
@@ -1196,5 +1196,5 @@ func mcpCallTranslate(mcpName, toolName string, inner map[string]any) (operation
 			names = append(names, mt.call())
 		}
 	}
-	return operation.Spec{}, fmt.Errorf("mcp %s serves no tool named %s; its tools: %s", mcpName, toolName, strings.Join(names, ", "))
+	return operation.Spec{}, fmt.Errorf("%s has no tool named %s; its tools are: %s", mcpName, toolName, strings.Join(names, ", "))
 }

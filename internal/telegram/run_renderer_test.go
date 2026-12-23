@@ -567,6 +567,9 @@ func TestToolDisplayNamesAreHumanReadable(t *testing.T) {
 // The goal-created chat line names the objective it parsed back out of the
 // tool result, plain or note-wrapped, and stays quiet on non-goal output.
 func TestGoalObjectiveFromOutput(t *testing.T) {
+	if got := goalObjectiveFromOutput("Goal: Ship the thing\nStatus: active"); got != "Ship the thing" {
+		t.Fatalf("plain goal objective = %q", got)
+	}
 	if got := goalObjectiveFromOutput(`{"objective":"Ship the thing","status":"active"}`); got != "Ship the thing" {
 		t.Fatalf("plain goal objective = %q", got)
 	}

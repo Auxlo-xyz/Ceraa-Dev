@@ -58,12 +58,12 @@ func runDoctor() error {
 	// none does. Doctor once opened the legacy path here, minted a
 	// second key on fresh installs, and bricked first boot.
 	if _, err := secret.InitDefaultIfPresent(); err != nil {
-		return fmt.Errorf("secret store: %w", err)
+		return fmt.Errorf("I could not open where secrets are kept, so setup did not finish. Try again in a moment. Details: %w", err)
 	}
 	report := collectDoctorReport(10 * time.Second)
 	report.print()
 	if report.failed() {
-		return fmt.Errorf("one or more doctor checks failed")
+		return fmt.Errorf("some checks need attention, see above")
 	}
 	return nil
 }
@@ -82,7 +82,7 @@ func collectDoctorReport(timeout time.Duration) doctorReport {
 	report := doctorReport{}
 	cfg, err := config.Load()
 	if err != nil {
-		report.Checks = append(report.Checks, doctorCheck{"config", "FAIL", err.Error()})
+		report.Checks = append(report.Checks, doctorCheck{"settings", "FAIL", err.Error()})
 		return report
 	}
 	// Doctor founds what it checks: a fresh install's data and session
@@ -101,7 +101,7 @@ func collectDoctorReport(timeout time.Duration) doctorReport {
 		shared[check.ID] = doctorCheckFromHealth(check)
 	}
 
-	report.Checks = append(report.Checks, doctorCheck{"runtime", "OK", runtime.Version() + " on " + runtime.GOOS + "/" + runtime.GOARCH})
+	report.Checks = append(report.Checks, doctorCheck{"this computer", "OK", runtime.GOOS + "/" + runtime.GOARCH})
 	report.Checks = append(report.Checks, shared["provider"])
 	report.Checks = append(report.Checks, checkWorkspace(cfg))
 	report.Checks = append(report.Checks, checkTelegram(cfg, timeout))
@@ -134,7 +134,7 @@ func doctorCheckFromHealth(check health.Check) doctorCheck {
 	if check.Detail != "" {
 		detail += "; " + check.Detail
 	}
-	return doctorCheck{check.ID, status, detail}
+	return doctorCheck{check.Name, status, detail}
 }
 
 // checkProvider is the provider line of the doctor report for one
@@ -149,7 +149,7 @@ func checkProvider(cfg *config.Config, timeout time.Duration) doctorCheck {
 			return doctorCheckFromHealth(check)
 		}
 	}
-	return doctorCheck{"provider", "FAIL", "provider check did not run"}
+	return doctorCheck{"provider", "FAIL", "could not check the provider"}
 }
 
 func checkWorkspace(cfg *config.Config) doctorCheck {
@@ -159,7 +159,7 @@ func checkWorkspace(cfg *config.Config) doctorCheck {
 	}
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return doctorCheck{"workspace", "FAIL", "workspace root is unavailable"}
+		return doctorCheck{"workspace", "FAIL", "the workspace folder is not there"}
 	}
 	return doctorCheck{"workspace", "OK", root}
 }
@@ -167,15 +167,15 @@ func checkWorkspace(cfg *config.Config) doctorCheck {
 func checkTelegram(cfg *config.Config, timeout time.Duration) doctorCheck {
 	token := config.ResolveTelegramBotToken(cfg)
 	if token == "" {
-		return doctorCheck{"telegram", "FAIL", "TELEGRAM_BOT_TOKEN is missing"}
+		return doctorCheck{"telegram", "FAIL", "no Telegram bot token yet. Run ceraa setup."}
 	}
 	allow := envs.Raw("TELEGRAM_ALLOWED_USER_ID")
 	if allow != "" {
 		if _, err := strconv.ParseInt(allow, 10, 64); err != nil {
-			return doctorCheck{"telegram", "FAIL", "TELEGRAM_ALLOWED_USER_ID is not a valid integer"}
+			return doctorCheck{"telegram", "FAIL", "TELEGRAM_ALLOWED_USER_ID is not a number"}
 		}
 	} else if cfg.Telegram.AllowedUserID == 0 {
-		return doctorCheck{"telegram", "WARN", "Telegram is configured without an allowlist"}
+		return doctorCheck{"telegram", "WARN", "anyone could message this bot. Set TELEGRAM_ALLOWED_USER_ID to your Telegram id."}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -185,13 +185,13 @@ func checkTelegram(cfg *config.Config, timeout time.Duration) doctorCheck {
 	}
 	resp, err := (httppool.With(timeout)).Do(req)
 	if err != nil {
-		return doctorCheck{"telegram", "FAIL", "cannot reach Telegram: " + err.Error()}
+		return doctorCheck{"telegram", "FAIL", "cannot reach Telegram just now: " + err.Error()}
 	}
 	resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return doctorCheck{"telegram", "FAIL", fmt.Sprintf("Telegram returned HTTP %d", resp.StatusCode)}
+		return doctorCheck{"telegram", "FAIL", "Telegram would not accept that bot token. Check it with @BotFather."}
 	}
-	return doctorCheck{"telegram", "OK", "Telegram token accepted"}
+	return doctorCheck{"telegram", "OK", "Telegram accepted the bot token"}
 }
 
 func runSetup(reader io.Reader, writer io.Writer) error {
@@ -199,7 +199,7 @@ func runSetup(reader io.Reader, writer io.Writer) error {
 	// write this shell's CERAA_* overrides into the file and make them permanent.
 	cfg, err := config.LoadPersisted()
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return fmt.Errorf("I could not read your settings, so that did not happen. Check the settings file, then try again. Details: %w", err)
 	}
 	if writer == nil {
 		writer = os.Stdout
@@ -209,7 +209,7 @@ func runSetup(reader io.Reader, writer io.Writer) error {
 	}
 	input := bufio.NewReader(reader)
 	fmt.Fprintln(writer, "Let's set up Ceraa.")
-	fmt.Fprintln(writer, "I just need your Telegram bot token here - everything else is chosen later, inside Telegram.")
+	fmt.Fprintln(writer, "I just need your Telegram bot token here. Everything else is chosen later, inside Telegram.")
 	fmt.Fprintln(writer)
 	fmt.Fprintln(writer, "To get one: open Telegram, message @BotFather, send /newbot and follow its questions.")
 	fmt.Fprintln(writer, "It will hand you a token that looks like 123456:ABC-...")
@@ -217,7 +217,7 @@ func runSetup(reader io.Reader, writer io.Writer) error {
 	current := config.ResolveTelegramBotToken(cfg)
 	telegramToken := askSetup(input, writer, "Bot token", current, tokenHint(current), func(value string) error {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("I need a token to continue - paste the one BotFather gave you")
+			return fmt.Errorf("I need a token to continue. Paste the one BotFather gave you.")
 		}
 		return nil
 	})
@@ -233,9 +233,9 @@ func runSetup(reader io.Reader, writer io.Writer) error {
 		stored.Telegram.BotToken = telegramToken
 		return nil
 	}); err != nil {
-		return fmt.Errorf("save config: %w", err)
+		return fmt.Errorf("I could not save your settings, so setup did not finish. Try again in a moment. Details: %w", err)
 	}
-	fmt.Fprintln(writer, "Saved. Next: run `ceraa start`, then finish onboarding in Telegram.")
+	fmt.Fprintln(writer, "Saved. Next: run `ceraa start`, then pick your provider in Telegram.")
 	return nil
 }
 
@@ -289,19 +289,19 @@ func checkMemrie() doctorCheck {
 	mode := memrie.ModeFromEnv()
 	gate := shadowGateSuffix()
 	if mode == memrie.ModeOff {
-		return doctorCheck{"memory engine", "OK", "off (CERAA_MEMORY_ENGINE=off); Markdown and JSONL stores serve" + gate}
+		return doctorCheck{"memory", "OK", "the extra memory engine is off (CERAA_MEMORY_ENGINE=off), so plain files carry your memory and replies are unaffected" + gate}
 	}
 	bin, ok := provision.EnsureMemrie()
 	if !ok || bin == "" {
-		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie not available; memory degrades to Markdown and JSONL stores, turns unaffected%s", mode, gate)}
+		return doctorCheck{"memory", "WARN", fmt.Sprintf("the extra memory engine is not available, so plain files carry your memory and replies are unaffected%s", gate)}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	doc, err := memrie.Shared(bin).Doctor(ctx)
 	if err != nil {
-		return doctorCheck{"memory engine", "WARN", fmt.Sprintf("mode=%s memrie degraded (%v); cached bond and old stores serve%s", mode, err, gate)}
+		return doctorCheck{"memory", "WARN", fmt.Sprintf("the extra memory engine is having trouble (%v), so plain files carry your memory and replies are unaffected%s", err, gate)}
 	}
-	return doctorCheck{"memory engine", "OK", fmt.Sprintf("mode=%s memrie %v protocol %v db=%s%s", mode, doc["version"], doc["protocol"], memrie.DBPath(), gate)}
+	return doctorCheck{"memory", "OK", fmt.Sprintf("extra memory engine %v is working%s", doc["version"], gate)}
 }
 
 // shadowGateSuffix is the cutover soak at a glance: records
@@ -314,10 +314,10 @@ func shadowGateSuffix() string {
 	if err != nil || gate.Records == 0 {
 		return ""
 	}
-	suffix := fmt.Sprintf("; shadow gate records=%d blocked=%d zero_blockers=%v span=%s (sampled quality review manual)",
+	suffix := fmt.Sprintf(". While it runs alongside: %d records checked, %d would have been blocked, none blocked so far: %v, over %s (a person still spot-checks the quality)",
 		gate.Records, gate.Blocked, gate.ZeroBlockers, gate.Span.Round(time.Minute))
 	if gate.Truncated {
-		suffix += " [tail window]"
+		suffix += " (recent stretch only)"
 	}
 	return suffix
 }

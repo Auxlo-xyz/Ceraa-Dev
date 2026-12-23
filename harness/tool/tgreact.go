@@ -96,19 +96,19 @@ var reservedReactionArgs = map[string]struct{}{
 
 func (s *TgReactTool) Translate(args map[string]any) (operation.Spec, error) {
 	if s.Reactor == nil {
-		return operation.Spec{}, fmt.Errorf("tg_react is not available in this context")
+		return operation.Spec{}, fmt.Errorf("reacting is not available here")
 	}
 	for key := range args {
 		if _, reserved := reservedReactionArgs[strings.ToLower(key)]; reserved {
-			return operation.Spec{}, fmt.Errorf("tg_react does not accept %q; the message is picked by target, not by id", key)
+			return operation.Spec{}, fmt.Errorf("%q is not accepted; pick the message with target, not an id", key)
 		}
 	}
 	emoji := strings.TrimSpace(stringArg(args, "emoji"))
 	if emoji == "" {
-		return operation.Spec{}, fmt.Errorf("emoji is required")
+		return operation.Spec{}, fmt.Errorf("give the emoji to react with")
 	}
 	if !IsBotReactionEmoji(emoji) {
-		return operation.Spec{}, fmt.Errorf("emoji is not one of Telegram's bot reaction set; try 👍 🔥 👏 🎉 🤔")
+		return operation.Spec{}, fmt.Errorf("that emoji cannot be used as a reaction here; try 👍 🔥 👏 🎉 🤔")
 	}
 	target := ReactionTargetReply
 	if requested, ok := args["target"].(string); ok && requested != "" {
@@ -117,7 +117,7 @@ func (s *TgReactTool) Translate(args map[string]any) (operation.Spec, error) {
 		case ReactionTargetReply, ReactionTargetSelf:
 			target = requested
 		default:
-			return operation.Spec{}, fmt.Errorf("target must be one of reply, self")
+			return operation.Spec{}, fmt.Errorf("target must be reply or self")
 		}
 	}
 	spec := operation.Spec{Type: "tg_react", Args: map[string]any{
@@ -146,14 +146,14 @@ func (s *TgReactTool) Run(spec operation.Spec) (string, error) {
 
 func (s *TgReactTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
 	if s.Reactor == nil {
-		return "", fmt.Errorf("tg_react is not available in this context")
+		return "", fmt.Errorf("reacting is not available here")
 	}
 	emoji := strings.TrimSpace(stringArg(spec.Args, "emoji"))
 	if emoji == "" {
-		return "", fmt.Errorf("tg_react: emoji is required")
+		return "", fmt.Errorf("give the emoji to react with")
 	}
 	if !IsBotReactionEmoji(emoji) {
-		return "", fmt.Errorf("tg_react: emoji is not one of Telegram's bot reaction set")
+		return "", fmt.Errorf("that emoji cannot be used as a reaction here")
 	}
 	target := strings.TrimSpace(stringArg(spec.Args, "target"))
 	if target == "" {
@@ -162,7 +162,7 @@ func (s *TgReactTool) RunContext(ctx context.Context, spec operation.Spec) (stri
 	switch target {
 	case ReactionTargetReply, ReactionTargetSelf:
 	default:
-		return "", fmt.Errorf("tg_react: target must be one of reply, self")
+		return "", fmt.Errorf("target must be reply or self")
 	}
 	return s.Reactor.React(ctx, target, emoji)
 }

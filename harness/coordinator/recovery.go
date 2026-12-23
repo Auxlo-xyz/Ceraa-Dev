@@ -31,16 +31,15 @@ var errUnansweredCall = errors.New("tool call was never answered")
 //     to check the state or ask first.
 func recoveryResult(name string, started bool) string {
 	if !started {
-		return "Error: the tool call was interrupted before it was started. " +
-			"Retry it if it is still needed."
+		return "Error: that call was interrupted before it started, so it had no effect. " +
+			"Run it again if you still need it."
 	}
 	if tool.ReadOnly(name) {
-		return "Error: the call was interrupted and its outcome is unknown. " +
-			"This tool only reads, so running it again cannot change anything."
+		return "Error: that call was interrupted, so it is unclear whether it finished. " +
+			"It only reads, so running it again cannot change anything."
 	}
-	return "Error: the call was interrupted and its outcome is unknown. " +
-		"It may already have taken effect. Do not repeat it blindly: check the " +
-		"affected state first, or ask before trying again."
+	return "Error: that call was interrupted, so it is unclear whether it finished. " +
+		"It may already have taken effect, so check first, or ask, before trying again."
 }
 
 // callStarted reports whether the operation record says the call got under way.

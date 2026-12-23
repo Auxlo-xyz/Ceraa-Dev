@@ -1061,7 +1061,7 @@ func Restore(filePath string, opts RestoreOptions) (*RestoreResult, error) {
 			snapshotPath = filepath.Join(snapshotDir, fmt.Sprintf("%s-%d%s", stamp, n, Extension))
 		}
 		if _, err := Create(snapshotPath, CreateOptions{Roots: roots, Passphrase: opts.Passphrase}); err != nil {
-			return nil, fmt.Errorf("could not snapshot the current install first, so nothing was restored: %w", err)
+			return nil, fmt.Errorf("I could not save a copy of the current install first, so nothing was restored. Try again in a moment.")
 		}
 		result.SnapshotPath = snapshotPath
 	}

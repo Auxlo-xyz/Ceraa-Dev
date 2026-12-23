@@ -1135,7 +1135,7 @@ func Recover(sess *Session) bool {
 			if results[call.ID] {
 				continue
 			}
-			result := "Error: operation outcome is unknown after restart"
+			result := "Error: that was interrupted by a restart, so it is unclear whether it took effect. Check before trying again."
 			status := StatusUnknown
 			if op := operations[call.ID]; op != nil {
 				if op.Output != "" || op.ResultPresent || op.Status == StatusCompleted || op.Status == StatusFailed || op.Status == StatusCanceled {

@@ -60,7 +60,7 @@ func TestFileDeleteHandler(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/files/delete", strings.NewReader(`{"path":"files/dir"}`))
 	rec = httptest.NewRecorder()
 	srv.handleFileDelete(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not a file") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Not a file") {
 		t.Fatalf("delete refusal = (%d, %q)", rec.Code, rec.Body.String())
 	}
 }

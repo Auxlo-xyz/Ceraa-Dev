@@ -65,7 +65,7 @@ func TestCallbackTokenBinding(t *testing.T) {
 	q.From.ID = testOwnerID
 	q.Message = &tgCallbackMessage{Chat: tgChat{ID: 5555, Type: "private"}, MessageID: 5}
 	handleCallback("tok", q)
-	if !strings.Contains(cap.text(), "expired") {
+	if !strings.Contains(cap.text(), "timed out") {
 		t.Fatalf("foreign tap answer = %q", cap.text())
 	}
 	ref := strings.Split(data, ":")[1]

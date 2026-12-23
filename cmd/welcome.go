@@ -26,12 +26,12 @@ func configExists() bool {
 // printWelcome is the one-screen introduction for a fresh install.
 func printWelcome(w io.Writer) {
 	fmt.Fprintln(w, "Welcome to Ceraa.")
-	fmt.Fprintln(w, "Ceraa is a coding harness: it runs an agent in your terminal and over Telegram.")
+	fmt.Fprintln(w, "Ceraa works for you in your terminal and over Telegram.")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "No configuration yet. Start with:")
+	fmt.Fprintln(w, "Nothing is set up yet. Start with:")
 	fmt.Fprintln(w, "  ceraa setup     ask for your Telegram bot token")
-	fmt.Fprintln(w, "  ceraa doctor    check what is configured")
-	fmt.Fprintln(w, "  ceraa start     run the service")
+	fmt.Fprintln(w, "  ceraa doctor    check everything is set up right")
+	fmt.Fprintln(w, "  ceraa start     start Ceraa")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Run 'ceraa --help' for every command.")
 }
@@ -45,7 +45,7 @@ var quickstartCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out := cmd.OutOrStdout()
 		if !configExists() {
-			fmt.Fprintln(out, "No configuration yet. Run:")
+			fmt.Fprintln(out, "Nothing is set up yet. Run:")
 			fmt.Fprintln(out, "  ceraa setup")
 			return nil
 		}
@@ -55,17 +55,17 @@ var quickstartCmd = &cobra.Command{
 		}
 		active := cfg.ActiveLLM()
 		if active.URL == "" || active.Model == "" || active.APIKey == "" {
-			fmt.Fprintln(out, "Telegram is configured, but no provider is chosen yet.")
-			fmt.Fprintln(out, "Start the service and pick one in Telegram onboarding:")
+			fmt.Fprintln(out, "Telegram is set up, but no provider is chosen yet.")
+			fmt.Fprintln(out, "Start Ceraa and pick one in Telegram:")
 			fmt.Fprintln(out, "  ceraa start")
 			return nil
 		}
 		if _, err := os.Stat(paths.SocketPath()); err != nil {
-			fmt.Fprintln(out, "Configuration looks complete. Start the service:")
+			fmt.Fprintln(out, "Everything looks set up. Start Ceraa:")
 			fmt.Fprintln(out, "  ceraa start")
 			return nil
 		}
-		fmt.Fprintln(out, "Ceraa is configured and running. Try:")
+		fmt.Fprintln(out, "Ceraa is set up and running. Try:")
 		fmt.Fprintln(out, "  ceraa \"summarise this repo\"")
 		fmt.Fprintln(out, "  ceraa --tui")
 		return nil

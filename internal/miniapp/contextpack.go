@@ -20,7 +20,7 @@ func (s *Server) contextPackService(w http.ResponseWriter, r *http.Request) (*co
 		return nil, false
 	}
 	if s.cfg.ContextPacks == nil {
-		http.Error(w, "context packs are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Business details are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return nil, false
 	}
 	return s.cfg.ContextPacks, true
@@ -29,21 +29,21 @@ func (s *Server) contextPackService(w http.ResponseWriter, r *http.Request) (*co
 func contextPackError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, contextpack.ErrNotOwner):
-		http.Error(w, err.Error(), http.StatusForbidden)
+		writePlainError(w, err, http.StatusForbidden)
 	case errors.Is(err, contextpack.ErrNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writePlainError(w, err, http.StatusNotFound)
 	case errors.Is(err, contextpack.ErrExists):
-		http.Error(w, err.Error(), http.StatusConflict)
+		writePlainError(w, err, http.StatusConflict)
 	case errors.Is(err, contextpack.ErrInvalid):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 	}
 }
 
 func decodeContextPack(w http.ResponseWriter, r *http.Request, into any) bool {
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(into); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -125,7 +125,7 @@ func (s *Server) handleContextPackDelete(w http.ResponseWriter, r *http.Request)
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req)
 	}
 	if !req.Confirm {
-		http.Error(w, "delete requires confirm:true", http.StatusBadRequest)
+		http.Error(w, "Confirm the delete first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := svc.Delete(s.cfg.AllowID, r.PathValue("id")); err != nil {

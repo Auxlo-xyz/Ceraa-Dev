@@ -861,7 +861,7 @@ func (c *StreamingClient) anthropicToken(ctx context.Context) (string, error) {
 	}
 	token, err := c.cfg.AnthropicTokens.AccessToken(ctx)
 	if err != nil {
-		return "", fmt.Errorf("messages credential unavailable: %w", err)
+		return "", fmt.Errorf("that sign-in is not available right now. Sign in again, then retry.")
 	}
 	if strings.TrimSpace(token) == "" {
 		return "", fmt.Errorf("no credential stored for the messages provider")

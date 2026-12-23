@@ -284,11 +284,11 @@ func TestFormatMessagesIntoPrompt(t *testing.T) {
 		{Kind: "text", Role: llm.RoleUser, Text: "hello"},
 	}
 	result := FormatMessagesIntoPrompt(items)
-	if !strings.Contains(result, "SYSTEM:") {
-		t.Fatal("expected SYSTEM in output")
+	if !strings.Contains(result, "System:") {
+		t.Fatal("expected System in output")
 	}
-	if !strings.Contains(result, "USER:") {
-		t.Fatal("expected USER in output")
+	if !strings.Contains(result, "User:") {
+		t.Fatal("expected User in output")
 	}
 }
 

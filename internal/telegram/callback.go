@@ -240,27 +240,28 @@ func handleCallback(token string, q *callbackQuery) {
 	if data == "title_model:custom" {
 		pendingTitleSetting.Store(chatID, "model")
 		markup := map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "Cancel", "callback_data": "title_setting_cancel"}}}}
-		sendMenuMarkup(token, chatID, "Send the model ID for automatic session titles.", markup)
+		sendMenuMarkup(token, chatID, "Send the model name to use for chat titles.", markup)
 		return
 	}
 	if data == "title_key:set" {
 		pendingTitleSetting.Store(chatID, "key")
 		markup := map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "Cancel", "callback_data": "title_setting_cancel"}}}}
-		sendMenuMarkup(token, chatID, "Send the Gemini API key. It will be stored encrypted and never echoed.", markup)
+		sendMenuMarkup(token, chatID, "Send the Gemini key. I will store it safely and never show it back.", markup)
 		return
 	}
 	if data == "title_setting_cancel" {
 		pendingTitleSetting.Delete(chatID)
-		editCallback(token, chatID, q.Message.MessageID, "Title setting cancelled", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "Title setting cancelled. Nothing changed.", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if data == "title_test" {
 		title, err := testTitleModel()
 		if err != nil {
-			send(token, chatID, "Title model test failed: "+err.Error())
+			logger.Error("Title model test failed: " + err.Error())
+			send(token, chatID, "That title model did not answer. Try another one.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "🧪 Title model works: "+title, menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "🧪 That model works for titles: "+title, menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "onboarding:provider:") {
@@ -279,28 +280,29 @@ func handleCallback(token string, q *callbackQuery) {
 		case "custom":
 			draft.Stage = "url"
 		default:
-			send(token, chatID, "Unknown provider choice")
+			send(token, chatID, "I do not know that provider. Pick one from Provider.")
 			return
 		}
 		pendingProvider.Store(chatID, draft)
 		if draft.Stage == "url" {
-			send(token, chatID, "Send the custom provider base URL.")
+			send(token, chatID, "Send the provider address, starting with https://.")
 		} else {
-			send(token, chatID, "Send the model ID for "+providerID+".")
+			send(token, chatID, "Send the model name for "+providerID+".")
 		}
 		return
 	}
 	if data == "onboarding:claim" {
 		claimed, err := defaultState.claimAllowedUserID(q.From.ID)
 		if err != nil {
-			send(token, chatID, "Could not save Telegram allowlist: "+err.Error())
+			logger.Error("claim allowlist: " + err.Error())
+			send(token, chatID, "I could not lock this bot to your account just now. Tap Claim again in a moment.")
 			return
 		}
 		if !claimed {
 			send(token, chatID, "🔒 This bot is already locked to another Telegram account.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "🔒 Bot locked to your Telegram account", nil)
+		editCallback(token, chatID, q.Message.MessageID, "🔒 Locked to your Telegram account. Only you can use me here.", nil)
 		return
 	}
 
@@ -311,12 +313,12 @@ func handleCallback(token string, q *callbackQuery) {
 	if strings.HasPrefix(data, "skill:show:") {
 		name := strings.TrimPrefix(data, "skill:show:")
 		if name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
-			send(token, chatID, "Unknown skill")
+			send(token, chatID, "I do not know that skill.")
 			return
 		}
 		body, err := os.ReadFile(filepath.Join(config.SkillsDir(), name, "SKILL.md"))
 		if err != nil {
-			send(token, chatID, "Skill not found: "+name)
+			send(token, chatID, "I could not find a skill called "+name+".")
 			return
 		}
 		text := truncateRunesSuffix(string(body), 3500, "\n\n... (truncated)")
@@ -324,31 +326,39 @@ func handleCallback(token string, q *callbackQuery) {
 		return
 	}
 	if data == "schedule:view" {
-		editCallback(token, chatID, q.Message.MessageID, "⏰ Scheduled jobs", menus.InlineForChat("schedule", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "⏰ Schedules", menus.InlineForChat("schedule", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "schedule:preset:") {
 		preset := strings.TrimPrefix(data, "schedule:preset:")
 		interval, err := time.ParseDuration(preset)
 		if err != nil || interval < time.Minute {
-			send(token, chatID, "Invalid schedule interval")
+			send(token, chatID, "That gap does not work. Use something like 30m or 2h.")
 			return
 		}
 		// No capture is armed: the task is typed in the same message as the
 		// interval, so nothing sent next can be swallowed as a schedule
 		// prompt by a forgotten pending state.
-		send(token, chatID, "Type it as one message: /schedule add "+preset+" <task>")
+		send(token, chatID, "Type it in one message, like this: /schedule add "+preset+" check the build")
 		return
 	}
 	if strings.HasPrefix(data, "schedule:remove:") {
+		removed := false
 		cfg, err := config.Load()
-		if err == nil {
-			store, storeErr := scheduler.New(cfg.SchedulerFile)
-			if storeErr == nil {
-				_, _ = store.RemoveAuthorized(strings.TrimPrefix(data, "schedule:remove:"), q.From.ID, q.From.ID == ownerID())
-			}
+		if err != nil {
+			logger.Warn("schedule remove settings: " + err.Error())
+		} else if store, storeErr := scheduler.New(cfg.SchedulerFile); storeErr != nil {
+			logger.Warn("schedule remove: " + storeErr.Error())
+		} else if ok, removeErr := store.RemoveAuthorized(strings.TrimPrefix(data, "schedule:remove:"), q.From.ID, q.From.ID == ownerID()); removeErr != nil {
+			logger.Warn("schedule remove: " + removeErr.Error())
+		} else {
+			removed = ok
 		}
-		editCallback(token, chatID, q.Message.MessageID, "Scheduled job removed", menus.InlineForChat("schedule", 0, chatID, currentSessionID(chatID)))
+		text := "That schedule is removed. It will not run again."
+		if !removed {
+			text = "I could not remove that schedule, so it may still run. Open Schedules and try again."
+		}
+		editCallback(token, chatID, q.Message.MessageID, text, menus.InlineForChat("schedule", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "menu:") {
@@ -362,7 +372,7 @@ func handleCallback(token string, q *callbackQuery) {
 				page = 0
 			}
 			menu := menus.InlineForChat("session", page, chatID, currentSessionID(chatID))
-			body := "📋 sessions"
+			body := "📋 Chats"
 			if text, ok := menu["text"].(string); ok && text != "" {
 				body = text
 			}
@@ -385,7 +395,7 @@ func handleCallback(token string, q *callbackQuery) {
 				}
 			}
 			menu := menus.ModelCatalogPaged(chatID, query, tier, page)
-			body := "📋 model_catalog"
+			body := "📋 Models"
 			if text, ok := menu["text"].(string); ok && text != "" {
 				body = text
 			}
@@ -407,19 +417,21 @@ func handleCallback(token string, q *callbackQuery) {
 	if strings.HasPrefix(data, "select_model:") {
 		model := strings.TrimPrefix(data, "select_model:")
 		if err := defaultState.setModel(model); err != nil {
-			send(token, chatID, "Failed to set model: "+err.Error())
+			logger.Error("Failed to set model: " + err.Error())
+			send(token, chatID, "I could not switch to that model. Try again from Model.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "✅ Model set to "+model, nil)
+		editCallback(token, chatID, q.Message.MessageID, "✅ Using model "+model, nil)
 		return
 	}
 	if strings.HasPrefix(data, "select_provider:") {
 		provider := strings.TrimPrefix(data, "select_provider:")
 		if err := defaultState.setProvider(provider); err != nil {
-			send(token, chatID, "Provider save failed: "+err.Error())
+			logger.Error("Provider save failed: " + err.Error())
+			send(token, chatID, "I could not save that provider. Try again from Provider.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "✅ Provider set to "+provider, menus.InlineForChat("provider", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "✅ Using "+provider+" now.", menus.InlineForChat("provider", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if data == "provider:remove_menu" {
@@ -431,7 +443,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// Confirmation before deleting: removal switches the active provider to
 		// default, which changes where the next task goes.
 		editHTML(token, chatID, q.Message.MessageID,
-			"Remove provider <b>"+html.EscapeString(providerID)+"</b>?\n\nIf it is the active provider, no provider will be active.",
+			"Remove <b>"+html.EscapeString(providerID)+"</b>?\n\nIf you are using it now, you will need to pick another provider after.",
 			map[string]any{"inline_keyboard": [][]map[string]string{{
 				{"text": "Remove", "callback_data": "provider:remove_confirm:" + providerID},
 				{"text": "✕ Cancel", "callback_data": "menu:provider"},
@@ -444,7 +456,8 @@ func handleCallback(token string, q *callbackQuery) {
 		fromState, fromConfig, stateErr, configErr := removeProviderEverywhere(providerID)
 		switch {
 		case stateErr != nil && configErr != nil:
-			editCallback(token, chatID, q.Message.MessageID, "Could not remove provider: "+stateErr.Error(), nil)
+			logger.Warn("remove provider: " + stateErr.Error())
+			editCallback(token, chatID, q.Message.MessageID, "I could not remove that provider. Try again from Provider.", nil)
 			return
 		case stateErr != nil:
 			logger.Warn("provider removed from config only, runtime store said: " + stateErr.Error())
@@ -455,15 +468,15 @@ func handleCallback(token string, q *callbackQuery) {
 			" from_runtime=" + strconv.FormatBool(fromState) + " from_config=" + strconv.FormatBool(fromConfig))
 		note := ""
 		if wasActive {
-			note = "\n\nIt was active, so no provider is active now."
+			note = "\n\nYou were using it, so pick another provider now."
 		}
 		if !fromState && !fromConfig {
-			note += "\n\nIt was not present in either store, so nothing changed."
+			note += "\n\nIt was not saved anywhere, so nothing changed."
 		}
 		// Return to the provider menu rather than stranding the user on a dead
 		// keyboard: the point of removing a provider is usually to pick another.
 		editHTML(token, chatID, q.Message.MessageID,
-			"🗑 Removed provider <b>"+html.EscapeString(providerID)+"</b>."+note,
+			"🗑 Removed <b>"+html.EscapeString(providerID)+"</b>."+note,
 			menus.Inline("provider", 0))
 		return
 	}
@@ -517,7 +530,7 @@ func handleCallback(token string, q *callbackQuery) {
 				// Naming the provider is the point: this list is deliberately not
 				// the active provider's, so the screen has to say whose it is.
 				note = "\n\nCeraa is on <b>" + html.EscapeString(active) + "</b>. " +
-					"Pick a " + html.EscapeString(label) + " model, then switch to it from Provider."
+					"Pick a " + html.EscapeString(label) + " model, then switch to it under Provider."
 			}
 			editHTML(token, chatID, q.Message.MessageID,
 				"<b>"+html.EscapeString(label)+" models</b>"+note,
@@ -553,23 +566,24 @@ func handleCallback(token string, q *callbackQuery) {
 	}
 	if data == "provider:custom" {
 		pendingProvider.Store(chatID, providerDraft{ID: "custom", Stage: "url"})
-		send(token, chatID, "Send the provider base URL for the custom profile.")
+		send(token, chatID, "Send the provider address, starting with https://.")
 		return
 	}
 	if data == "model_catalog_search" {
 		pendingModelSearch.Store(chatID, true)
-		send(token, chatID, "Send words to search for in the model catalog.")
+		send(token, chatID, "Send a few words to search the model list.")
 		return
 	}
 	if data == "provider:model_manual" {
 		cfg, err := config.Load()
 		if err != nil {
-			send(token, chatID, "Config error: "+err.Error())
+			logger.Warn("load settings: " + err.Error())
+			send(token, chatID, "I could not load my settings just now. Try again in a moment.")
 			return
 		}
 		profile := activeProviderConfig(cfg, defaultState.provider())
 		pendingProvider.Store(chatID, providerDraft{URL: profile.URL, ID: defaultState.provider(), Stage: "model"})
-		send(token, chatID, "Send the model ID to activate.")
+		send(token, chatID, "Send the model name you want to use.")
 		return
 	}
 	if strings.HasPrefix(data, "model:") {
@@ -579,12 +593,13 @@ func handleCallback(token string, q *callbackQuery) {
 		}
 		metadata, ok := menus.ModelChoice(index)
 		if !ok {
-			send(token, chatID, "Model selection expired. Refresh the catalog.")
+			send(token, chatID, "That model list is out of date. Open Model again and pick from the fresh list.")
 			return
 		}
 		cfg, err := config.Load()
 		if err != nil {
-			send(token, chatID, "Config error: "+err.Error())
+			logger.Warn("load settings: " + err.Error())
+			send(token, chatID, "I could not load my settings just now. Try again in a moment.")
 			return
 		}
 		current := activeProviderConfig(cfg, defaultState.provider())
@@ -599,23 +614,26 @@ func handleCallback(token string, q *callbackQuery) {
 		profile.ReasoningDefault = ""
 		profile.ReasoningMandatory = false
 		if err := defaultState.setProviderProfile(defaultState.provider(), profile); err != nil {
-			send(token, chatID, "Model save failed: "+err.Error())
+			logger.Error("Model save failed: " + err.Error())
+			send(token, chatID, "I could not save that model. Try again from Model.")
 			return
 		}
 		if err := defaultState.setProvider(defaultState.provider()); err != nil {
-			send(token, chatID, "Provider activation failed: "+err.Error())
+			logger.Warn("Provider switch: " + err.Error())
+			send(token, chatID, "Signed in to Provider, but I could not switch to it. Try Provider in the menu.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "✅ Model set to "+metadata.ID, menus.InlineForChat("provider", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "✅ Using model "+metadata.ID, menus.InlineForChat("provider", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "select_agent:") {
 		agent := strings.TrimPrefix(data, "select_agent:")
 		if err := defaultState.setAgent(agent); err != nil {
-			send(token, chatID, "Failed to set agent: "+err.Error())
+			logger.Error("Failed to set agent: " + err.Error())
+			send(token, chatID, "I could not change how I work just now. Try again.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "✅ Agent set to "+agent, nil)
+		editCallback(token, chatID, q.Message.MessageID, "✅ Working style: "+agent, nil)
 		return
 	}
 	if strings.HasPrefix(data, "select_reasoning:") {
@@ -625,68 +643,72 @@ func handleCallback(token string, q *callbackQuery) {
 			level = ""
 		}
 		if err := defaultState.setReasoning(level); err != nil {
-			send(token, chatID, "Failed to set thinking: "+err.Error())
+			logger.Error("Failed to set thinking: " + err.Error())
+			send(token, chatID, "I could not change the thinking level just now. Try again.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "🧠 Thinking set to "+thinkingLabel(level), nil)
+		editCallback(token, chatID, q.Message.MessageID, "🧠 Thinking: "+thinkingLabel(level), nil)
 		return
 	}
 	if strings.HasPrefix(data, "session_rename:") {
 		id := strings.TrimPrefix(data, "session_rename:")
 		pendingSessionAction.Store(chatID, sessionAction{ID: id, Action: "rename"})
 		markup := map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "Cancel", "callback_data": "session_action_cancel"}}}}
-		sendMenuMarkup(token, chatID, "Send the new session title.", markup)
+		sendMenuMarkup(token, chatID, "Send the new title for this chat.", markup)
 		return
 	}
 	if data == "session_action_cancel" {
 		pendingSessionAction.Delete(chatID)
-		editCallback(token, chatID, q.Message.MessageID, "Rename cancelled", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "Rename cancelled. The old title stays.", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "session_regenerate:") {
 		id := strings.TrimPrefix(data, "session_regenerate:")
 		title, err := generateSessionTitle(id, true)
 		if err != nil {
-			send(token, chatID, "Title regeneration failed: "+err.Error())
+			logger.Error("Title regeneration failed: " + err.Error())
+			send(token, chatID, "I could not make a new title just now. Try again.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "🔁 Session title: "+title, menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "🔁 Title: "+title, menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "session_delete:") {
 		id := strings.TrimPrefix(data, "session_delete:")
 		store, err := configuredStore()
 		if err != nil {
-			send(token, chatID, "Session store error: "+err.Error())
+			logger.Warn("chats: " + err.Error())
+			send(token, chatID, "I cannot see my chats right now.")
 			return
 		}
 		sess, err := store.Load(id)
 		if err != nil || sess.ID != id {
-			send(token, chatID, "Session not found")
+			send(token, chatID, "I could not find that chat.")
 			return
 		}
 		markup := map[string]any{"inline_keyboard": [][]map[string]string{
 			{{"text": "Delete " + sess.DisplayTitle(), "callback_data": "session_delete_confirm:" + id}},
 			{{"text": "Cancel", "callback_data": "session_delete_cancel"}},
 		}}
-		editCallback(token, chatID, q.Message.MessageID, "Delete this session and everything learned from it (memory, notes, goals, subagents, jobs)? This cannot be undone.", markup)
+		editCallback(token, chatID, q.Message.MessageID, "Delete this chat and everything learned from it (memory, notes, goals, background work, schedules)? This cannot be undone.", markup)
 		return
 	}
 	if data == "session_delete_cancel" {
-		editCallback(token, chatID, q.Message.MessageID, "Delete cancelled", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "Delete cancelled. That chat is still here.", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "session_delete_confirm:") {
 		id := strings.TrimPrefix(data, "session_delete_confirm:")
 		if err := deleteSession(id); err != nil {
-			send(token, chatID, "Delete failed: "+err.Error())
+			logger.Error("Delete failed: " + err.Error())
+			send(token, chatID, "I could not delete that chat just now. Try again.")
 			return
 		}
 		if currentSessionID(chatID) == id {
 			startNewSession(token, chatID)
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "🗑 Session deleted", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
+		editCallback(token, chatID, q.Message.MessageID, "🗑 Chat deleted.", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	if strings.HasPrefix(data, "attach_session:") || strings.HasPrefix(data, "open_session:") {
@@ -696,17 +718,19 @@ func handleCallback(token string, q *callbackQuery) {
 		}
 		store, err := configuredStore()
 		if err != nil {
-			send(token, chatID, "Session store error: "+err.Error())
+			logger.Warn("chats: " + err.Error())
+			send(token, chatID, "I cannot see my chats right now.")
 			return
 		}
 		sess, err := store.Load(id)
 		if err != nil || sess.ID != id || id == "inbox" {
-			send(token, chatID, "Session not found: "+id)
+			send(token, chatID, "I could not find that chat.")
 			return
 		}
 		previous := currentSessionID(chatID)
 		if err := defaultState.setSession(chatID, id); err != nil {
-			send(token, chatID, "Failed to save active session: "+err.Error())
+			logger.Error("Failed to save active session: " + err.Error())
+			send(token, chatID, "I could not open that chat just now. Try again.")
 			return
 		}
 		if previous != id {
@@ -727,10 +751,11 @@ func handleCallback(token string, q *callbackQuery) {
 			return
 		}
 		if err := defaultState.setProject(chatID, path); err != nil {
-			send(token, chatID, "Failed to set project: "+err.Error())
+			logger.Error("Failed to set project: " + err.Error())
+			send(token, chatID, "I could not switch to that project just now. Try again.")
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "📁 Project set to "+defaultState.project(chatID), nil)
+		editCallback(token, chatID, q.Message.MessageID, "📁 Working in "+defaultState.project(chatID), nil)
 		return
 	}
 	if strings.HasPrefix(data, "browse:") {
@@ -741,12 +766,13 @@ func handleCallback(token string, q *callbackQuery) {
 		n, _ := strconv.Atoi(strings.TrimPrefix(data, "show_messages:"))
 		store, err := configuredStore()
 		if err != nil {
-			send(token, chatID, "Session store error: "+err.Error())
+			logger.Warn("chats: " + err.Error())
+			send(token, chatID, "I cannot see my chats right now.")
 			return
 		}
 		sess, err := store.Load(goal.SessionKey(currentSessionID(chatID)))
 		if err != nil {
-			send(token, chatID, "No messages")
+			send(token, chatID, "No messages here yet.")
 			return
 		}
 		start := len(sess.Messages) - n
@@ -771,7 +797,7 @@ func handleCallback(token string, q *callbackQuery) {
 			send(token, chatID, fmt.Sprintf("🔧 `%s`\n%s\nSchema: `%s`", name, registered.Description(), mustJSON(registered.Schema())))
 			return
 		}
-		send(token, chatID, "Tool not found: "+name)
+		send(token, chatID, "I do not have a tool called "+name+".")
 		return
 	}
 	if strings.HasPrefix(data, "todo:") {
@@ -788,7 +814,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// the whole menu.
 		parts := strings.Split(data, ":")
 		if len(parts) != 3 {
-			send(token, chatID, "Invalid permission response")
+			send(token, chatID, "That button is out of date, so I did nothing.")
 			return
 		}
 		ref, code := parts[1], parts[2]
@@ -801,14 +827,14 @@ func handleCallback(token string, q *callbackQuery) {
 		case "d":
 			decision = permission.DecisionDeny
 		default:
-			send(token, chatID, "Invalid permission response")
+			send(token, chatID, "That button is out of date, so I did nothing.")
 			return
 		}
 		pending, ok := peekCallbackToken(ref)
 		if !ok || !pending.callbackBoundTo(chatID, q.From.ID) {
 			// Not consumed on a binding mismatch: the legitimate tap in
 			// the issuing chat must still be able to answer.
-			send(token, chatID, "That permission request has expired. Send the message again.")
+			send(token, chatID, "That request timed out, so nothing ran. If you still want it, ask again and I will check with you first.")
 			return
 		}
 		store, err := configuredStore()
@@ -835,7 +861,7 @@ func handleCallback(token string, q *callbackQuery) {
 		ref := strings.TrimPrefix(data, "qtype:")
 		pending, ok := peekCallbackToken(ref)
 		if !ok || !pending.callbackBoundTo(chatID, q.From.ID) {
-			send(token, chatID, "That question has expired. Ask again.")
+			send(token, chatID, "That question timed out. If it still matters, say so and I will pick it back up.")
 			return
 		}
 		dropCallbackToken(ref)
@@ -867,12 +893,12 @@ func handleCallback(token string, q *callbackQuery) {
 		ref := strings.TrimPrefix(data, "qans:")
 		pending, ok := peekCallbackToken(ref)
 		if !ok || !pending.callbackBoundTo(chatID, q.From.ID) {
-			send(token, chatID, "That question has expired. Ask again.")
+			send(token, chatID, "That question timed out. If it still matters, say so and I will pick it back up.")
 			return
 		}
 		store, err := configuredStore()
 		if err != nil || !answerTelegramQuestion(store, pending.SessionID, pending.RequestID, pending.Answer, pending.ChatID) {
-			send(token, chatID, "Question already answered or expired")
+			send(token, chatID, "That question was already answered.")
 			return
 		}
 		takeCallbackToken(ref)
@@ -887,7 +913,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// from before the removal are still sitting in chats, so the tap is answered
 		// with the replacement rather than ignored.
 		editHTML(token, chatID, q.Message.MessageID,
-			"That button is gone. Send /stop to cancel a running task.", nil)
+			"That button is gone. Send /stop if you want me to stop what I am doing.", nil)
 		return
 	}
 	if data == "context:clear" {
@@ -895,7 +921,7 @@ func handleCallback(token string, q *callbackQuery) {
 		// callback is still answered because keyboards already sitting in a chat
 		// carry this button, and silently ignoring the tap would look like a hung
 		// bot rather than a removed feature.
-		send(token, chatID, "Clear context has been removed. Use 🗜️ Compact now to shrink the context without discarding history.")
+		send(token, chatID, "That button is gone. Use 🗜️ Tidy memory now instead; it keeps the thread of the chat.")
 		return
 	}
 	if strings.HasPrefix(data, "context:") {
@@ -911,7 +937,7 @@ func handleCallback(token string, q *callbackQuery) {
 		return
 	}
 	if data == "revert:prompt" {
-		send(token, chatID, "Send /revert <path> to restore the latest snapshot for that file.")
+		send(token, chatID, "Send /revert and the file name to undo my latest change to it, like /revert main.go.")
 		return
 	}
 	if strings.HasPrefix(data, "run_command:") {
@@ -921,7 +947,8 @@ func handleCallback(token string, q *callbackQuery) {
 	if data == "worktree:list" {
 		output, err := exec.Command("git", "worktree", "list").CombinedOutput()
 		if err != nil {
-			send(token, chatID, "Worktree lookup failed: "+err.Error())
+			logger.Error("Worktree lookup failed: " + err.Error())
+			send(token, chatID, "I could not look up those Git work folders just now.")
 			return
 		}
 		send(token, chatID, string(output))
@@ -931,7 +958,8 @@ func handleCallback(token string, q *callbackQuery) {
 		flowID := strings.TrimPrefix(data, "hermes:check:")
 		flow, err := hermesAuthMgr.Check(flowID)
 		if err != nil {
-			editCallback(token, chatID, q.Message.MessageID, "❌ "+err.Error(), nil)
+			logger.Warn("hermes sign-in check: " + err.Error())
+			editCallback(token, chatID, q.Message.MessageID, "That Hermes sign-in is no longer waiting. Start again from Provider.", nil)
 			return
 		}
 		status, _, _ := flow.StatusSnapshot()
@@ -952,7 +980,7 @@ func handleCallback(token string, q *callbackQuery) {
 				return
 			}
 			editCallback(token, chatID, q.Message.MessageID,
-				"✅ Hermes sign-in completed. The Nous Portal credential is stored and ready.",
+				"✅ Signed in to Hermes. It is ready to use.",
 				hermesStatusKeyboard(false))
 			return
 		}
@@ -962,10 +990,11 @@ func handleCallback(token string, q *callbackQuery) {
 	if strings.HasPrefix(data, "hermes:cancel:") {
 		flowID := strings.TrimPrefix(data, "hermes:cancel:")
 		if err := hermesAuthMgr.Cancel(flowID); err != nil {
-			editCallback(token, chatID, q.Message.MessageID, "❌ "+err.Error(), nil)
+			logger.Warn("hermes sign-in cancel: " + err.Error())
+			editCallback(token, chatID, q.Message.MessageID, "That Hermes sign-in was already finished or gone, so there was nothing to cancel.", nil)
 			return
 		}
-		editCallback(token, chatID, q.Message.MessageID, "Hermes login cancelled.", nil)
+		editCallback(token, chatID, q.Message.MessageID, "Hermes sign-in cancelled. Nothing was saved.", nil)
 		return
 	}
 	if data == "codex:login" {
@@ -991,12 +1020,12 @@ func handleCallback(token string, q *callbackQuery) {
 			// say what actually holds and offer the button that moves things on.
 			if codexauth.Authenticated() {
 				editCallback(token, chatID, q.Message.MessageID,
-					"✅ This sign-in already completed. The outcome was reported when it finished.",
+					"✅ You are already signed in.",
 					codexStatusKeyboard(true, defaultState.provider() == llm.CodexSubscription))
 				return
 			}
 			editCallback(token, chatID, q.Message.MessageID,
-				"This sign-in is no longer active. Start a new one below.",
+				"That sign-in timed out. Start a new one below.",
 				map[string]any{"inline_keyboard": [][]map[string]string{
 					{{"text": "Start sign-in again", "callback_data": "codex:login"}},
 				}})
@@ -1021,7 +1050,7 @@ func handleCallback(token string, q *callbackQuery) {
 		authMgr.Cancel(flowID)
 		clearCodexFlow(flowID)
 		// Leave a way back. Cancelling used to remove every button.
-		sendHTML(token, chatID, "Login cancelled.",
+		sendHTML(token, chatID, "Sign-in cancelled. Nothing was saved.",
 			map[string]any{"inline_keyboard": [][]map[string]string{
 				{{"text": "Start sign-in again", "callback_data": "codex:login"}},
 			}})
@@ -1038,7 +1067,8 @@ func menuReportText(name string, chatID int64) (string, bool) {
 	case "status", "context":
 		text, err := statusReport(chatID)
 		if err != nil {
-			return "Status unavailable: " + err.Error(), true
+			logger.Warn("status: " + err.Error())
+			return "I cannot show status right now.", true
 		}
 		return text, true
 	}
@@ -1082,17 +1112,17 @@ func handleBrowseCallback(token string, chatID int64, messageID int, path string
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		send(token, chatID, "Invalid path")
+		send(token, chatID, "That path does not work here.")
 		return
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		send(token, chatID, "Path is outside the active project")
+		send(token, chatID, "That is outside the project you picked, so I will not open it.")
 		return
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		send(token, chatID, "Path not found: "+rel)
+		send(token, chatID, "I could not find "+rel+".")
 		return
 	}
 	if info.IsDir() {
@@ -1101,7 +1131,8 @@ func handleBrowseCallback(token string, chatID int64, messageID int, path string
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		send(token, chatID, "Read failed: "+err.Error())
+		logger.Error("Read failed: " + err.Error())
+		send(token, chatID, "I could not read that just now.")
 		return
 	}
 	content := truncateRunesSuffix(string(data), 3500, "...[truncated]")
@@ -1119,17 +1150,19 @@ func handleTodoCallback(token string, chatID int64, messageID int, value string)
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
+		logger.Warn("load settings: " + err.Error())
+		send(token, chatID, "I could not load my settings just now. Try again in a moment.")
 		return
 	}
 	store, err := todo.New(cfg.SessionFile)
 	if err != nil {
-		send(token, chatID, "Todo store error: "+err.Error())
+		logger.Warn("to-do list: " + err.Error())
+		send(token, chatID, "I could not open the to-do list just now.")
 		return
 	}
 	items, err := store.Load(goal.SessionKey(currentSessionID(chatID)))
 	if err != nil || index < 0 || index >= len(items) {
-		send(token, chatID, "Todo item not found")
+		send(token, chatID, "That to-do item is gone.")
 		return
 	}
 	if items[index].Status == "completed" {
@@ -1138,32 +1171,33 @@ func handleTodoCallback(token string, chatID int64, messageID int, value string)
 		items[index].Status = goal.TodoCompleted
 	}
 	if err := store.Save(goal.SessionKey(currentSessionID(chatID)), items); err != nil {
-		send(token, chatID, "Todo update failed: "+err.Error())
+		logger.Warn("to-do update: " + err.Error())
+		send(token, chatID, "I could not update that to-do item. Try again.")
 		return
 	}
-	editCallback(token, chatID, messageID, "✅ Todo updated", menus.InlineForChat("todos", 0, chatID, currentSessionID(chatID)))
+	editCallback(token, chatID, messageID, "✅ To-do list updated.", menus.InlineForChat("todos", 0, chatID, currentSessionID(chatID)))
 }
 
 func handlePermissionMenuCallback(token string, chatID int64, action string) {
 	switch action {
 	case "policy":
-		send(token, chatID, "🔒 Write, delete, move, copy, and risky shell operations require approval. Read/search tools run without approval.")
+		send(token, chatID, "🔒 I ask before writing, deleting, moving or copying files, and before risky commands. Reading and searching never need asking.")
 	case "allow_read":
 		for _, name := range []string{"read", "glob", "grep"} {
 			scope := alwaysAllowScope(ownerID(), chatID)
 			permission.Default.AllowAlwaysScoped(scope, name)
 			_ = defaultState.setAlwaysAllowScoped(scope, name, true)
 		}
-		send(token, chatID, "✅ Read/search tools will be allowed without prompts.")
+		send(token, chatID, "✅ Reading and searching will not ask from now on.")
 	case "reset":
 		for _, name := range []string{"read", "glob", "grep", "write", "bash"} {
 			scope := alwaysAllowScope(ownerID(), chatID)
 			permission.Default.ClearAlwaysScoped(scope, name)
 			_ = defaultState.setAlwaysAllowScoped(scope, name, false)
 		}
-		send(token, chatID, "Permission policy reset.")
+		send(token, chatID, "Approvals are back to the defaults.")
 	default:
-		send(token, chatID, "Unknown permission action")
+		send(token, chatID, "I do not know that approvals button. Open the menu again.")
 	}
 }
 
@@ -1195,7 +1229,7 @@ func executeCallbackCommand(token string, chatID int64, command string) {
 	case "/hub", "/menu":
 		sendHub(token, chatID)
 	default:
-		send(token, chatID, "Use that command with an argument, for example /"+strings.TrimPrefix(command, "/")+" value")
+		send(token, chatID, "I do not know that button. Try /hub for the menu.")
 	}
 }
 

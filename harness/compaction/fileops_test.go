@@ -59,7 +59,7 @@ func TestAppendRecordedStaysInsideRelevantFiles(t *testing.T) {
 	if !strings.Contains(out, "- model recalled x.go") {
 		t.Error("the model-written recollection was disturbed")
 	}
-	recordedAt := strings.Index(out, "Recorded (tool log, not recollection):")
+	recordedAt := strings.Index(out, "Files touched, from the record:")
 	decisionsAt := strings.Index(out, "## Decisions")
 	modelAt := strings.Index(out, "- model recalled x.go")
 	if recordedAt < 0 || !(modelAt < recordedAt && recordedAt < decisionsAt) {
@@ -82,7 +82,7 @@ func TestAppendRecordedCapsAndElides(t *testing.T) {
 	}
 	memory := fullMemory("None yet.")
 	out := AppendRecorded(memory, reads, nil, nil)
-	if !strings.Contains(out, "more recorded files elided") {
+	if !strings.Contains(out, "…and 5 more") {
 		t.Errorf("no elision line:\n%s", out)
 	}
 	if err := validateMemory(out, ""); err != nil {
@@ -95,14 +95,14 @@ func TestAppendRecordedLeavesEmptyAndHeadinglessAlone(t *testing.T) {
 	if out := AppendRecorded(memory, nil, nil, nil); out != memory {
 		t.Error("empty sets changed the text")
 	}
-	other := "## Objective\nGoal.\n"
+	other := "## Goal\nShip it.\n"
 	if out := AppendRecorded(other, []string{"a.go"}, nil, nil); out != other {
 		t.Error("missing heading changed the text rather than passing through")
 	}
 }
 
 // fullMemory builds a memory carrying every required heading in order, with
-// the given body under Relevant Files, so validation-focused tests start from
+// the given body under Files that matter, so validation-focused tests start from
 // a text that passes before the append.
 func fullMemory(relevantBody string) string {
 	var b strings.Builder
@@ -211,5 +211,17 @@ func TestRecordedFilesKeepTheNewestEnd(t *testing.T) {
 	}
 	if err := validateMemory(out, ""); err != nil {
 		t.Errorf("appended memory fails validation: %v", err)
+	}
+}
+
+// A stored summary from before the rewording carries the legacy heading;
+// the recorded list still lands inside that section.
+func TestAppendRecordedReadsTheLegacyFilesHeading(t *testing.T) {
+	memory := "## Objective\nShip it.\n## Relevant Files\n- model recalled x.go\n## Decisions\nFix in place.\n"
+	out := AppendRecorded(memory, []string{"a.go"}, map[string]bool{"a.go": true}, nil)
+	recordedAt := strings.Index(out, "Files touched, from the record:")
+	decisionsAt := strings.Index(out, "## Decisions")
+	if recordedAt < 0 || recordedAt > decisionsAt || !strings.Contains(out, "- a.go (read)") {
+		t.Errorf("recorded block misplaced in a legacy summary:\n%s", out)
 	}
 }

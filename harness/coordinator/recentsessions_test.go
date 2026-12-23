@@ -78,11 +78,14 @@ func TestRenderRecentSessionsBudgetAndSanitize(t *testing.T) {
 	if !strings.HasPrefix(block, "<recent-sessions>") || !strings.HasSuffix(block, "</recent-sessions>") {
 		t.Fatalf("bad delimiters: %q", block)
 	}
-	if !strings.Contains(block, "recall action=tail") {
-		t.Fatalf("missing recall tail pointer: %q", block)
+	if !strings.Contains(block, "Other recent conversations, for background only") || !strings.Contains(block, "use recall with its session id") {
+		t.Fatalf("missing plain header: %q", block)
+	}
+	if strings.Contains(block, "messages") || strings.Contains(block, "user:") || strings.Contains(block, "assistant:") {
+		t.Fatalf("record shape leaked into block: %q", block)
 	}
 	// Newest keeps excerpts; the tail degrades to headings.
-	if !strings.Contains(block, "user: "+strings.Repeat("u", 50)) {
+	if !strings.Contains(block, "They said: "+strings.Repeat("u", 50)) {
 		t.Fatalf("newest session lost its excerpt: %q", block)
 	}
 
@@ -196,7 +199,7 @@ func TestRecentSessionsFirstMessageOnlyAndPersisted(t *testing.T) {
 	if len(msgs) != 1 || !strings.Contains(msgs[0], "<recent-sessions>") {
 		t.Fatalf("first message carries no block: %q", msgs)
 	}
-	if !strings.Contains(msgs[0], "session:other") || !strings.Contains(msgs[0], "ship the parser fix") {
+	if !strings.Contains(msgs[0], "; session other)") || !strings.Contains(msgs[0], "ship the parser fix") {
 		t.Fatalf("block missing the other session: %q", msgs[0])
 	}
 	if strings.Contains(msgs[0], "group") {
@@ -257,7 +260,7 @@ func TestRecentSessionsIdleRefreshWatermark(t *testing.T) {
 	runRecentTurn(t, store, "sleepy", "owner", "back again")
 	msgs := userMessages(t, store, "sleepy")
 	last := msgs[len(msgs)-1]
-	if !strings.Contains(last, "<recent-sessions>") || !strings.Contains(last, "session:busy") {
+	if !strings.Contains(last, "<recent-sessions>") || !strings.Contains(last, "; session busy)") {
 		t.Fatalf("idle resume got no refresh: %q", last)
 	}
 	sess, err := store.Load("sleepy")

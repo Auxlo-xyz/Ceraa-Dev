@@ -88,9 +88,10 @@ func TestStepWalkKeepsParallelResultsTogether(t *testing.T) {
 }
 
 // One step bigger than the whole budget cannot bypass the hard cap:
-// its oversized result is replaced whole by an outcome stub naming the
-// call and its status, the call stays verbatim, and the original is
-// returned for archiving. Nothing is sliced.
+// its oversized result is replaced whole by a plain stub saying how
+// the call ended, the call stays verbatim, and the original is
+// returned for archiving. Nothing is sliced, and the stub carries no
+// call id or byte count for the reader to echo.
 func TestStepWalkOversizedStepIsStubbedNotSliced(t *testing.T) {
 	huge := strings.Repeat("x", 200000)
 	messages := []sessionstore.Message{
@@ -113,9 +114,14 @@ func TestStepWalkOversizedStepIsStubbedNotSliced(t *testing.T) {
 	if strings.Contains(stub, "xxxx") {
 		t.Fatal("stub carries a slice of the original output")
 	}
-	for _, want := range []string{"bash", "big", "completed", "200000-byte", "archived"} {
+	for _, want := range []string{"That bash call finished", "archived", "exact text"} {
 		if !strings.Contains(stub, want) {
-			t.Fatalf("stub %q does not name %q", stub, want)
+			t.Fatalf("stub %q does not say %q", stub, want)
+		}
+	}
+	for _, banned := range []string{"big", "200000", "byte", "tool outcome"} {
+		if strings.Contains(stub, banned) {
+			t.Fatalf("stub %q still carries %q", stub, banned)
 		}
 	}
 	if recent[1].ResultStatus != sessionstore.StatusCompleted {

@@ -114,14 +114,14 @@ func renderStateBlock(workDir string, sess *sessionstore.Session) string {
 	gitLine = gitStateLine(workDir)
 	edited, read := recentFileOps(sess.Operations)
 	if len(edited) > 0 {
-		editedLine = "edited: " + strings.Join(edited, ", ")
+		editedLine = "Files changed recently: " + strings.Join(edited, ", ")
 	}
 	if len(read) > 0 {
-		readLine = "read: " + strings.Join(read, ", ")
+		readLine = "Files read recently: " + strings.Join(read, ", ")
 	}
 	checkLine = lastCheckLine(sess.Operations)
 	if errs := recentErrorLines(sess.Operations); len(errs) > 0 {
-		errorLine = "recent errors: " + strings.Join(errs, "; ")
+		errorLine = "Recent failures: " + strings.Join(errs, "; ")
 	}
 	runningLine = runningOpsLine(sess.Operations)
 	lines := []string{gitLine, editedLine, readLine, checkLine, errorLine, runningLine}
@@ -135,8 +135,7 @@ func renderStateBlock(workDir string, sess *sessionstore.Session) string {
 		return ""
 	}
 	build := func(ls []string) string {
-		return "<state>\nHarness-recorded work state, not recollection:\n" +
-			strings.Join(ls, "\n") + "\n</state>"
+		return "Where things stand right now:\n" + strings.Join(ls, "\n")
 	}
 	block := build(nonEmpty)
 	if len(block) <= stateBlockCap {
@@ -180,10 +179,11 @@ func renderStateBlock(workDir string, sess *sessionstore.Session) string {
 	return block
 }
 
-// gitStateLine is one line: branch, short head, dirty count, diff
-// shortstat, and ahead/behind against upstream when one exists, which
-// is the commit/push state stated as fact. Empty outside a git tree;
-// a git failure degrades to no line, never to a guess.
+// gitStateLine is one plain sentence: branch, current commit, how many
+// files have uncommitted changes, and how the branch stands against its
+// upstream when one exists, which is the commit/push state stated as
+// fact. Empty outside a git tree; a git failure degrades to no line,
+// never to a guess.
 func gitStateLine(workDir string) string {
 	if strings.TrimSpace(workDir) == "" {
 		return ""
@@ -205,10 +205,10 @@ func gitStateLine(workDir string) string {
 	if head == "" {
 		return ""
 	}
+	line := fmt.Sprintf("On branch %s at commit %s", branch, head)
 	if branch == "" || branch == "HEAD" {
-		branch = "detached"
+		line = "Not on any branch; the current commit is " + head
 	}
-	line := fmt.Sprintf("git: %s @ %s", branch, head)
 	status := git("status", "--porcelain")
 	dirty, untracked := 0, 0
 	if status != "" {
@@ -220,14 +220,16 @@ func gitStateLine(workDir string) string {
 		}
 	}
 	if dirty == 0 {
-		line += ", clean"
+		line += ", with no uncommitted changes"
 	} else {
-		line += fmt.Sprintf(", %d dirty", dirty)
+		line += fmt.Sprintf(", with %s changed", countNoun(dirty, "file", "files"))
 		if untracked > 0 {
-			line += fmt.Sprintf(" (%d untracked)", untracked)
+			line += fmt.Sprintf(" (%s new)", countNoun(untracked, "of them is", "of them are"))
 		}
 		if stat := git("diff", "--shortstat", "HEAD"); stat != "" {
-			line += "; diff: " + stat
+			stat = strings.ReplaceAll(stat, "(+)", "")
+			stat = strings.ReplaceAll(stat, "(-)", "")
+			line += "; the changes so far: " + strings.TrimSpace(stat)
 		}
 	}
 	if counts := git("rev-list", "--left-right", "--count", "@{upstream}...HEAD"); counts != "" {
@@ -236,13 +238,14 @@ func gitStateLine(workDir string) string {
 			behind, ahead := fields[0], fields[1]
 			switch {
 			case ahead != "0" && behind != "0":
-				line += fmt.Sprintf("; %s ahead, %s behind upstream", ahead, behind)
+				line += fmt.Sprintf("; %s not pushed yet and %s behind the remote branch",
+					countNounStr(ahead, "commit", "commits"), countNounStr(behind, "commit", "commits"))
 			case ahead != "0":
-				line += fmt.Sprintf("; %s unpushed", ahead)
+				line += "; " + countNounStr(ahead, "commit", "commits") + " not pushed yet"
 			case behind != "0":
-				line += fmt.Sprintf("; %s behind upstream", behind)
+				line += "; " + countNounStr(behind, "commit", "commits") + " behind the remote branch"
 			default:
-				line += "; in sync with upstream"
+				line += "; up to date with the remote branch"
 			}
 		}
 	}
@@ -313,10 +316,22 @@ func lastCheckLine(ops []sessionstore.Operation) string {
 			continue
 		}
 		label, _ := op.Args["summary"].(string)
-		if strings.TrimSpace(label) == "" {
-			label = "last check"
+		subject := "The last check"
+		if strings.TrimSpace(label) != "" {
+			subject += " (" + truncateState(label, 80) + ")"
 		}
-		line := fmt.Sprintf("check: %s: %s", truncateState(label, 80), op.Status)
+		var outcome string
+		switch op.Status {
+		case sessionstore.StatusCompleted:
+			outcome = "passed"
+		case sessionstore.StatusFailed:
+			outcome = "failed"
+		case sessionstore.StatusCanceled:
+			outcome = "was cancelled"
+		default:
+			outcome = "ended without a clear result"
+		}
+		line := subject + " " + outcome
 		if op.Status != sessionstore.StatusCompleted {
 			if first := firstLine(op.Error); first != "" {
 				line += ": " + truncateState(first, 120)
@@ -356,9 +371,26 @@ func runningOpsLine(ops []sessionstore.Operation) string {
 		return ""
 	}
 	if len(running) > 5 {
-		running = append(running[:5], fmt.Sprintf("+%d more", len(running)-5))
+		return "Still running: " + strings.Join(running[:5], ", ") +
+			fmt.Sprintf(", and %d more", len(running)-5)
 	}
-	return "running: " + strings.Join(running, ", ")
+	return "Still running: " + strings.Join(running, ", ")
+}
+
+// countNoun renders "1 file" / "3 files" so counts read as words, not
+// shorthand.
+func countNoun(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+func countNounStr(n, one, many string) string {
+	if n == "1" {
+		return n + " " + one
+	}
+	return n + " " + many
 }
 
 func firstLine(s string) string {

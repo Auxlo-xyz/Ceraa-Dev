@@ -160,23 +160,14 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 	return strings.Join(notes, "\n"), tripped
 }
 
-const thrashNudge = "<pacing_breaker>\n" +
-	"This is failure %d in a row with the same error (%s). Stop repeating the approach: " +
-	"reassess the root cause, try a materially different route, or surface the blocker " +
-	"to the user in your next reply instead of iterating again.\n" +
-	"</pacing_breaker>"
+const thrashNudge = "That same error has now come up %d times (%s), so this approach is not working. " +
+	"Try a genuinely different way, or tell the user what is blocking you instead of trying the same thing again."
 
-const editRepeatNudge = "<pacing_breaker>\n" +
-	"%s has been edited %d times this run without a passing check between edits. " +
-	"This is a warning only, nothing was rolled back. Verify the file actually " +
-	"does what you need before touching it again, or reconsider the approach.\n" +
-	"</pacing_breaker>"
+const editRepeatNudge = "%s has been edited %d times without a check passing in between. " +
+	"Nothing has been undone. Make sure the file actually does what you need before editing it again, or rethink the approach."
 
-const editRepeatRollbackNudge = "<pacing_breaker>\n" +
-	"%s has been edited %d times this run without a passing check between edits. " +
-	"That is past the unverified-edit limit, so the workspace edits in this " +
-	"rollback window are being restored. Reassess before reapplying anything.\n" +
-	"</pacing_breaker>"
+const editRepeatRollbackNudge = "%s has been edited %d times without a check passing in between, " +
+	"so those edits are being put back to how the files were before. Think it through before applying anything again."
 
 // expensiveTurnTokens is the context size at which a turn counts as expensive
 // for the failure nudge: past it, every repeated failure costs
@@ -201,8 +192,5 @@ func expensiveTurn(sess *sessionstore.Session) bool {
 	return false
 }
 
-const expensiveThrashNudge = "<pacing_breaker>\n" +
-	"This is failure %d in a row with the same error (%s), and this turn is already carrying a large context. " +
-	"Stop repeating the approach: reassess the root cause, try a materially different route, or surface the " +
-	"blocker to the user in your next reply instead of iterating again.\n" +
-	"</pacing_breaker>"
+const expensiveThrashNudge = "That same error has now come up %d times (%s), so this approach is not working. " +
+	"Try a genuinely different way, or tell the user what is blocking you instead of trying the same thing again."

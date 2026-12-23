@@ -202,25 +202,25 @@ func (m editMatch) resolve(content, file, oldText string, occurrence int) (int, 
 		closest := closestMatches(content, oldText, 2)
 		if hint > 0 {
 			if closest != "" {
-				return 0, fmt.Sprintf("old_text not found in %s; it differs only in whitespace from line %d, so check the indentation or the trailing space. closest lines: %s", file, hint, closest)
+				return 0, fmt.Sprintf("the exact text in old_text was not found in %s; it differs only in whitespace from line %d, so check the indentation or the trailing space. Closest lines: %s", file, hint, closest)
 			}
-			return 0, fmt.Sprintf("old_text not found in %s; it differs only in whitespace from line %d, so check the indentation or the trailing space", file, hint)
+			return 0, fmt.Sprintf("the exact text in old_text was not found in %s; it differs only in whitespace from line %d, so check the indentation or the trailing space", file, hint)
 		}
 		if closest != "" {
-			return 0, fmt.Sprintf("old_text not found in %s; closest lines: %s", file, closest)
+			return 0, fmt.Sprintf("the exact text in old_text was not found in %s. Closest lines: %s", file, closest)
 		}
-		return 0, fmt.Sprintf("old_text not found in %s", file)
+		return 0, fmt.Sprintf("the exact text in old_text was not found in %s", file)
 	case occurrence == 0:
 		if m.count == 1 {
 			return m.offsets[0], ""
 		}
 		return 0, fmt.Sprintf(
-			"old_text occurs %d times in %s, at lines %s; add more surrounding context to make it unique, or pass occurrence to choose one of them",
+			"the exact text in old_text appears %d times in %s, at lines %s; add more surrounding text to make it unique, or set occurrence to choose one",
 			m.count, file, m.lineList(content))
 	case occurrence < 1:
-		return 0, fmt.Sprintf("occurrence is %d; it is 1-based, so it must be at least 1", occurrence)
+		return 0, fmt.Sprintf("occurrence is %d; counting starts at 1", occurrence)
 	case occurrence > m.count:
-		return 0, fmt.Sprintf("occurrence %d was asked for but old_text occurs %d times in %s, at lines %s",
+		return 0, fmt.Sprintf("occurrence %d does not exist: the exact text in old_text appears %d times in %s, at lines %s",
 			occurrence, m.count, file, m.lineList(content))
 	default:
 		return m.offsets[occurrence-1], ""
@@ -308,7 +308,7 @@ func applyOneEdit(content, file string, index int, pair map[string]any) (string,
 	if start, _ := pair["start"].(string); start != "" {
 		end, _ := pair["end"].(string)
 		if end == "" {
-			out.reason = "start anchor needs an end anchor"
+			out.reason = "give both start and end for that edit"
 			return content, out
 		}
 		match := locate(content, start)
@@ -318,16 +318,16 @@ func applyOneEdit(content, file string, index int, pair map[string]any) (string,
 		}
 		switch {
 		case match.count == 0:
-			out.reason = fmt.Sprintf("start anchor not found in %s", file)
+			out.reason = fmt.Sprintf("the start text was not found in %s", file)
 			return content, out
 		case occ > match.count:
-			out.reason = fmt.Sprintf("start anchor occurs %d times in %s, at lines %s; occurrence %d does not exist", match.count, file, match.lineList(content), occ)
+			out.reason = fmt.Sprintf("the start text appears %d times in %s, at lines %s; occurrence %d does not exist", match.count, file, match.lineList(content), occ)
 			return content, out
 		}
 		from := match.offsets[occ-1]
 		endRel := strings.Index(content[from+len(start):], end)
 		if endRel < 0 {
-			out.reason = fmt.Sprintf("end anchor not found after the start anchor in %s", file)
+			out.reason = fmt.Sprintf("the end text was not found after the start text in %s", file)
 			return content, out
 		}
 		to := from + len(start) + endRel + len(end)
@@ -337,13 +337,13 @@ func applyOneEdit(content, file string, index int, pair map[string]any) (string,
 	}
 	oldText, _ := pair["old_text"].(string)
 	if oldText == "" {
-		out.reason = "edit has neither old_text nor start/end anchors"
+		out.reason = "that edit needs old_text, or both start and end"
 		return content, out
 	}
 	match := locate(content, oldText)
 	if replaceAllArg(pair) {
 		if match.count == 0 {
-			out.reason = fmt.Sprintf("old_text not found in %s", file)
+			out.reason = fmt.Sprintf("the exact text in old_text was not found in %s", file)
 			return content, out
 		}
 		out.line = lineAt(content, match.offsets[0])
@@ -376,7 +376,7 @@ func renderEditOutcomes(outcomes []editOutcome) string {
 		}
 		note := ""
 		if o.count > 1 {
-			note = fmt.Sprintf(" (%d occurrences)", o.count)
+			note = fmt.Sprintf(" (%d places)", o.count)
 		}
 		if o.removed > 0 {
 			note += fmt.Sprintf(" (%d lines removed)", o.removed)

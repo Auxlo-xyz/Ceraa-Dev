@@ -45,17 +45,17 @@ func TestColorIsOffForPipesAndHonorsTheSwitches(t *testing.T) {
 // The error line keeps its text and gains red only when colour is on.
 func TestColorizeErrorKeepsTheText(t *testing.T) {
 	var buf bytes.Buffer
-	message := "Error: unknown flag: --jso\nRun 'ceraa --help' for usage."
+	message := "I do not know the flag \"--jso\".\nRun 'ceraa --help' to see what works."
 	if got := colorizeError(&buf, message); got != message {
 		t.Fatalf("plain error changed: %q", got)
 	}
 	colorFlag = "always"
 	defer func() { colorFlag = "" }()
 	got := colorizeError(&buf, message)
-	if !strings.Contains(got, "\x1b[31mError:\x1b[0m") {
+	if !strings.Contains(got, "\x1b[31mI do not know the flag") {
 		t.Fatalf("colored error = %q", got)
 	}
-	if !strings.HasSuffix(got, message[len("Error:"):]) {
+	if !strings.HasSuffix(got, "\nRun 'ceraa --help' to see what works.") {
 		t.Fatalf("colored error lost its text: %q", got)
 	}
 }

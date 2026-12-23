@@ -8,7 +8,7 @@ import (
 	"ceraa/harness/sessionstore"
 )
 
-// Recorded file operations, appended to the Relevant Files section of a
+// Recorded file operations, appended to the Files that matter section of a
 // validated memory.
 //
 // The memory writer writes that section from memory ("list files touched"), and
@@ -99,7 +99,7 @@ func extractRecorded(ops []sessionstore.Operation) (readSet, writeSet map[string
 // holds, with the paths pruneRunHistory merged into the session when it
 // dropped older operations appended after them: those left the op log before
 // every operation still standing, so they are the older end of the history.
-// The union keeps the memory's Relevant Files grounding cumulative over the
+// The union keeps the memory's Files that matter grounding cumulative over the
 // whole session instead of silently shrinking to the last opKeep operations
 // after every fold, and the newest end is what the memory's cap keeps.
 func SessionRecordedFiles(sess *sessionstore.Session) (paths []string, readSet, writeSet map[string]bool) {
@@ -171,16 +171,18 @@ func keysOf(set map[string]bool) []string {
 // two hundred is a second transcript riding inside the memory.
 const MaxRecordedFiles = 20
 
-// AppendRecorded adds the recorded file sets to the Relevant Files section of
-// a validated memory. It runs after validation and before persistence, so
-// every copy of the memory (checkpoint, memory, Learn) carries the same
-// facts. Empty sets leave the text byte-identical.
+// AppendRecorded adds the recorded file sets to the Files that matter
+// section of a validated memory, or to the same section under its
+// legacy heading in a stored summary. It runs after validation and
+// before persistence, so every copy of the memory (checkpoint, memory,
+// Learn) carries the same facts. Empty sets leave the text
+// byte-identical.
 func AppendRecorded(memory string, paths []string, readSet, writeSet map[string]bool) string {
 	if len(paths) == 0 {
 		return memory
 	}
 	lines := strings.Split(memory, "\n")
-	heading := indexOfMemoryHeading(lines, "Relevant Files", 0)
+	heading := indexOfMemoryHeadingAny(lines, 0, "Files that matter")
 	if heading < 0 {
 		return memory
 	}
@@ -192,7 +194,7 @@ func AppendRecorded(memory string, paths []string, readSet, writeSet map[string]
 		}
 	}
 	recorded := make([]string, 0, len(paths)+2)
-	recorded = append(recorded, "Recorded (tool log, not recollection):")
+	recorded = append(recorded, "Files touched, from the record:")
 	shown := paths
 	elided := 0
 	if len(paths) > MaxRecordedFiles {
@@ -210,7 +212,7 @@ func AppendRecorded(memory string, paths []string, readSet, writeSet map[string]
 		}
 	}
 	if elided > 0 {
-		recorded = append(recorded, fmt.Sprintf("…%d more recorded files elided", elided))
+		recorded = append(recorded, fmt.Sprintf("…and %d more", elided))
 	}
 	out := make([]string, 0, len(lines)+len(recorded))
 	out = append(out, lines[:end]...)

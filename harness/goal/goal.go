@@ -186,18 +186,18 @@ func (g *Goal) MigratePlan() {
 		if t.Status == TodoCompleted || t.Status == TodoCanceled {
 			continue
 		}
-		lines = append(lines, "- ["+string(t.Status)+"] "+strings.TrimSpace(t.Content))
+		lines = append(lines, "- "+todoStatusWords(t.Status)+": "+strings.TrimSpace(t.Content))
 	}
 	for _, inv := range g.Invariants {
-		lines = append(lines, "- Invariant: "+strings.TrimSpace(inv))
+		lines = append(lines, "- Must hold: "+strings.TrimSpace(inv))
 	}
 	for _, d := range g.Decisions {
-		line := "- Decision: " + strings.TrimSpace(d.Choice)
+		line := "- Decided: " + strings.TrimSpace(d.Choice)
 		if d.Rejected != "" {
-			line += " (rejected: " + d.Rejected + ")"
+			line += ", not " + d.Rejected
 		}
 		if d.Why != "" {
-			line += " (why: " + d.Why + ")"
+			line += ", because " + d.Why
 		}
 		lines = append(lines, line)
 	}
@@ -510,6 +510,44 @@ func dependents(content string, todos []Todo) int {
 	return count
 }
 
+// todoStatusWords says a plan item's state in ordinary words. The stored
+// status stays the enum the tool accepts; only the rendered line changes.
+func todoStatusWords(status TodoStatus) string {
+	switch status {
+	case TodoInProgress:
+		return "Doing now"
+	case TodoCompleted:
+		return "Done"
+	case TodoCanceled:
+		return "Dropped"
+	case TodoPending:
+		return "Still to do"
+	default:
+		return strings.ReplaceAll(string(status), "_", " ")
+	}
+}
+
+func todoLine(t Todo) string {
+	line := todoStatusWords(t.Status) + ": " + strings.TrimSpace(t.Content)
+	var notes []string
+	if priority := strings.TrimSpace(t.Priority); priority != "" {
+		notes = append(notes, priority+" priority")
+	}
+	if t.CriticalPath {
+		notes = append(notes, "other work waits on this")
+	}
+	if len(t.BlockedBy) > 0 {
+		notes = append(notes, "waiting on "+strings.Join(t.BlockedBy, ", "))
+	}
+	if t.TimeboxMinutes > 0 {
+		notes = append(notes, fmt.Sprintf("about %d minutes", t.TimeboxMinutes))
+	}
+	if len(notes) > 0 {
+		line += " (" + strings.Join(notes, "; ") + ")"
+	}
+	return line
+}
+
 // Render lays a plan out as readable lines, for a reply that carries the plan
 // itself. A bare count would leave the model unable to see what it set.
 //
@@ -519,7 +557,7 @@ func dependents(content string, todos []Todo) int {
 // a reader can see why it sorts where it does.
 func Render(todos []Todo) string {
 	if len(todos) == 0 {
-		return "No items."
+		return "Nothing on the plan yet."
 	}
 	ordered := make([]Todo, len(todos))
 	copy(ordered, todos)
@@ -539,30 +577,11 @@ func Render(todos []Todo) string {
 		}
 		return priorityRank(a.Priority) < priorityRank(b.Priority)
 	})
-	var b strings.Builder
+	var lines []string
 	for _, t := range ordered {
-		mark := "  "
-		switch t.Status {
-		case TodoInProgress:
-			mark = ">>"
-		case TodoCompleted:
-			mark = "OK"
-		case TodoCanceled:
-			mark = "--"
-		}
-		line := fmt.Sprintf("%s [%s] %s (%s)", mark, t.Status, t.Content, t.Priority)
-		if t.CriticalPath {
-			line += " [critical]"
-		}
-		if len(t.BlockedBy) > 0 {
-			line += " blocked by: " + strings.Join(t.BlockedBy, ", ")
-		}
-		if t.TimeboxMinutes > 0 {
-			line += fmt.Sprintf(" (timebox %dm)", t.TimeboxMinutes)
-		}
-		b.WriteString(line + "\n")
+		lines = append(lines, todoLine(t))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.Join(lines, "\n")
 }
 
 // RenderTriageHeader summarises the pacing facts around a goal: how long it
@@ -574,15 +593,15 @@ func RenderTriageHeader(g Goal) string {
 	if g.CreatedAt.IsZero() {
 		return ""
 	}
-	parts := []string{"active " + formatSpan(time.Since(g.CreatedAt))}
+	parts := []string{"Started " + formatSpan(time.Since(g.CreatedAt)) + " ago"}
 	if g.Deadline != nil {
 		parts = append(parts, deadlinePhrase("deadline", *g.Deadline))
 	}
 	if g.TargetEndAt != nil {
-		parts = append(parts, deadlinePhrase("target end", *g.TargetEndAt))
+		parts = append(parts, deadlinePhrase("aiming to finish", *g.TargetEndAt))
 	}
 	if g.RunBudgetDuration > 0 {
-		parts = append(parts, "run budget "+formatSpan(g.RunBudgetDuration))
+		parts = append(parts, "time set aside for this run: "+formatSpan(g.RunBudgetDuration))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -595,36 +614,92 @@ func RenderTriageHeader(g Goal) string {
 func PacingVerdict(g Goal) string {
 	if g.Deadline != nil {
 		if remaining := time.Until(*g.Deadline); remaining <= 0 {
-			return "deadline passed " + formatSpan(-remaining) + " ago"
+			return "The deadline passed " + formatSpan(-remaining) + " ago."
 		}
 	}
 	if g.RunBudgetDuration > 0 && !g.CreatedAt.IsZero() {
 		if spent := time.Since(g.CreatedAt); spent > g.RunBudgetDuration {
-			return "run budget " + formatSpan(g.RunBudgetDuration) + " spent"
+			return "The time set aside for this run is used up."
 		}
 	}
 	return ""
 }
 
-// RenderActive is the per-turn block for a live goal: the objective, the
-// pacing facts, and the open plan. RenderPin is the verbatim block the
+// RenderActive is the per-turn block for a live goal: what the work is,
+// and the open plan when there is one. RenderPin is the verbatim block the
 // folded memory must carry whole; this one rides every request while the
-// run is hot, so it stays short. It states the goal's state and nothing
-// else: the continuation prompts carry the imperative, and a user turn that
-// happens to land mid-goal must still be answered like a user turn.
+// run is hot, so it stays short and plain. Pacing facts ride only when
+// they are about to matter (under an hour left, or already spent): stated
+// every request they turn into deadline talk. It states the goal's state
+// and nothing else: the continuation prompts carry the imperative, and a
+// user turn that happens to land mid-goal must still be answered like a
+// user turn.
 func RenderActive(g Goal) string {
 	var b strings.Builder
-	b.WriteString("Active goal: " + strings.TrimSpace(g.Objective) + "\n")
-	if triage := RenderTriageHeader(g); triage != "" {
-		b.WriteString(triage + "\n")
+	b.WriteString("You are working on: " + sentence(strings.TrimSpace(g.Objective)) + "\n")
+	if pacing := urgentPacing(g); pacing != "" {
+		b.WriteString(pacing + "\n")
 	}
 	g.MigratePlan()
-	if strings.TrimSpace(g.Plan) != "" {
-		b.WriteString("Plan:\n" + strings.TrimSpace(g.Plan) + "\n")
-	} else {
-		b.WriteString("No plan\n")
+	if plan := strings.TrimSpace(g.Plan); plan != "" {
+		if strings.Contains(plan, "\n") {
+			b.WriteString("Your plan so far:\n" + plan + "\n")
+		} else {
+			b.WriteString("Your plan so far: " + sentence(plan) + "\n")
+		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// sentence ends a fragment with a full stop unless it already ends with
+// sentence punctuation, so the tail reads as prose rather than a card.
+func sentence(s string) string {
+	if s == "" || strings.ContainsRune(".!?", rune(s[len(s)-1])) {
+		return s
+	}
+	return s + "."
+}
+
+// urgentPacing states only the pacing facts that are about to matter: a
+// deadline or target finish under an hour away or already passed, or the
+// time set aside for the run nearly or fully used up. Anything further
+// out is left out of the per-request tail entirely.
+func urgentPacing(g Goal) string {
+	var parts []string
+	if g.Deadline != nil {
+		if remaining := time.Until(*g.Deadline).Round(time.Minute); remaining < time.Hour {
+			if remaining < time.Minute && remaining >= 0 {
+				parts = append(parts, "The deadline is due now.")
+			} else if remaining >= 0 {
+				parts = append(parts, "The deadline is in "+formatSpan(remaining)+".")
+			} else {
+				parts = append(parts, "The deadline passed "+formatSpan(-remaining)+" ago.")
+			}
+		}
+	}
+	if g.TargetEndAt != nil {
+		if remaining := time.Until(*g.TargetEndAt).Round(time.Minute); remaining < time.Hour {
+			if remaining < time.Minute && remaining >= 0 {
+				parts = append(parts, "You were aiming to finish about now.")
+			} else if remaining >= 0 {
+				parts = append(parts, "You were aiming to finish in "+formatSpan(remaining)+".")
+			} else {
+				parts = append(parts, "Your target finish time passed "+formatSpan(-remaining)+" ago.")
+			}
+		}
+	}
+	if g.RunBudgetDuration > 0 && !g.CreatedAt.IsZero() {
+		if remaining := (g.RunBudgetDuration - time.Since(g.CreatedAt)).Round(time.Minute); remaining < time.Hour {
+			if remaining > 0 && remaining < time.Minute {
+				parts = append(parts, "Almost none of the time set aside for this run is left.")
+			} else if remaining > 0 {
+				parts = append(parts, "About "+formatSpan(remaining)+" of the time set aside for this run is left.")
+			} else {
+				parts = append(parts, "The time set aside for this run is used up.")
+			}
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func deadlinePhrase(label string, at time.Time) string {
@@ -638,14 +713,26 @@ func deadlinePhrase(label string, at time.Time) string {
 func formatSpan(d time.Duration) string {
 	d = d.Round(time.Minute)
 	if d < time.Minute {
-		return "<1m"
+		return "under a minute"
 	}
 	hours := int(d / time.Hour)
 	minutes := int(d/time.Minute) % 60
-	if hours > 0 {
-		return fmt.Sprintf("%dh%02dm", hours, minutes)
+	switch {
+	case hours == 0:
+		return fmt.Sprintf("%d minutes", minutes)
+	case minutes == 0 && hours == 1:
+		return "1 hour"
+	case minutes == 0:
+		return fmt.Sprintf("%d hours", hours)
+	case hours == 1:
+		return fmt.Sprintf("1 hour %d minutes", minutes)
+	default:
+		return fmt.Sprintf("%d hours %d minutes", hours, minutes)
 	}
-	return fmt.Sprintf("%dm", minutes)
+}
+
+func readableTime(at time.Time) string {
+	return at.UTC().Format("2 January 2006 at 15:04 UTC")
 }
 
 // RenderLocked formats the goal's locked architecture context as the block a
@@ -657,16 +744,16 @@ func (g Goal) RenderLocked() string {
 	var lines []string
 	for _, invariant := range g.Invariants {
 		if trimmed := strings.TrimSpace(invariant); trimmed != "" {
-			lines = append(lines, "- Invariant: "+trimmed)
+			lines = append(lines, "- Must hold: "+trimmed)
 		}
 	}
 	for _, decision := range g.Decisions {
-		line := "- Decision: " + strings.TrimSpace(decision.Choice)
+		line := "- Decided: " + strings.TrimSpace(decision.Choice)
 		if rejected := strings.TrimSpace(decision.Rejected); rejected != "" {
-			line += " (rejected: " + rejected + ")"
+			line += ", not " + rejected
 		}
 		if why := strings.TrimSpace(decision.Why); why != "" {
-			line += " (why: " + why + ")"
+			line += ", because " + why
 		}
 		lines = append(lines, line)
 	}
@@ -684,41 +771,78 @@ func (g Goal) RenderLocked() string {
 func (g Goal) RenderPin() string {
 	var lines []string
 	if objective := strings.TrimSpace(g.Objective); objective != "" {
-		lines = append(lines, "Objective: "+objective)
+		lines = append(lines, "Goal: "+objective)
 	}
 	if reason := strings.TrimSpace(g.Reason); reason != "" {
-		lines = append(lines, "Reason: "+reason)
+		lines = append(lines, "Why: "+reason)
 	}
 	for _, item := range g.Todos {
 		if item.Status == TodoCompleted || item.Status == TodoCanceled {
 			continue
 		}
-		line := "- Todo [" + string(item.Status) + "]: " + strings.TrimSpace(item.Content)
-		if priority := strings.TrimSpace(item.Priority); priority != "" {
-			line += " (priority: " + priority + ")"
-		}
-		if item.CriticalPath {
-			line += " (critical path)"
-		}
-		if len(item.BlockedBy) > 0 {
-			line += " (blocked by: " + strings.Join(item.BlockedBy, ", ") + ")"
-		}
-		if item.TimeboxMinutes > 0 {
-			line += fmt.Sprintf(" (timebox: %dm)", item.TimeboxMinutes)
-		}
-		lines = append(lines, line)
+		lines = append(lines, "- "+todoLine(item))
 	}
 	if g.Deadline != nil {
-		lines = append(lines, "Deadline: "+g.Deadline.UTC().Format(time.RFC3339))
+		lines = append(lines, "Deadline: "+readableTime(*g.Deadline))
 	}
 	if g.TargetEndAt != nil {
-		lines = append(lines, "Target end: "+g.TargetEndAt.UTC().Format(time.RFC3339))
+		lines = append(lines, "Aiming to finish: "+readableTime(*g.TargetEndAt))
 	}
 	if g.RunBudgetDuration > 0 {
-		lines = append(lines, "Run budget: "+g.RunBudgetDuration.String())
+		lines = append(lines, "Time set aside for this run: "+formatSpan(g.RunBudgetDuration))
 	}
 	if locked := g.RenderLocked(); locked != "" {
 		lines = append(lines, locked)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// RenderPlain is the goal tool's result: the same facts the stored record
+// carries, as plain lines instead of raw JSON. The status keeps its exact
+// value, because that is the word the model sends back to change it.
+// Timestamps and the iteration count stay out: nothing the model does next
+// depends on them.
+func (g Goal) RenderPlain() string {
+	var lines []string
+	if objective := strings.TrimSpace(g.Objective); objective != "" {
+		lines = append(lines, "Goal: "+objective)
+	}
+	if g.Status != "" {
+		lines = append(lines, "Status: "+string(g.Status))
+	}
+	if reason := strings.TrimSpace(g.Reason); reason != "" {
+		lines = append(lines, "Reason: "+reason)
+	}
+	plan := strings.TrimSpace(g.Plan)
+	if plan == "" && (len(g.Todos) > 0 || len(g.Invariants) > 0 || len(g.Decisions) > 0) {
+		migrated := g
+		migrated.MigratePlan()
+		plan = strings.TrimSpace(migrated.Plan)
+		if plan != "" {
+			lines = append(lines, "Plan:\n"+plan)
+		}
+	} else {
+		if plan != "" {
+			lines = append(lines, "Plan:\n"+plan)
+		}
+		if len(g.Todos) > 0 {
+			lines = append(lines, "Plan items:\n"+Render(g.Todos))
+		}
+		if locked := g.RenderLocked(); locked != "" {
+			lines = append(lines, locked)
+		}
+	}
+	if g.Deadline != nil {
+		lines = append(lines, "Deadline: "+readableTime(*g.Deadline))
+	}
+	if g.TargetEndAt != nil {
+		lines = append(lines, "Aiming to finish: "+readableTime(*g.TargetEndAt))
+	}
+	if g.RunBudgetDuration > 0 {
+		lines = append(lines, "Time set aside for this run: "+formatSpan(g.RunBudgetDuration))
+	}
+	if len(lines) == 0 {
+		return "No goal has been set yet."
 	}
 	return strings.Join(lines, "\n")
 }

@@ -416,10 +416,10 @@ func (c *CatalogClient) Lookup(ctx context.Context, model string) (ModelMetadata
 		if c.cache != nil {
 			if metadata, lookupErr := c.lookupLocked(model); lookupErr == nil {
 				metadata.PricingCurrent = false
-				return metadata, fmt.Errorf("pricing catalog refresh failed: %w", err)
+				return metadata, fmt.Errorf("I could not refresh the model list right now. Try again in a moment.")
 			}
 		}
-		return ModelMetadata{}, fmt.Errorf("pricing catalog unavailable: %w", err)
+		return ModelMetadata{}, fmt.Errorf("I cannot see the model list right now. Try again in a moment.")
 	}
 	return c.lookupLocked(model)
 }

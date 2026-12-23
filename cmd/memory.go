@@ -23,7 +23,7 @@ var memoryBackfillCmd = &cobra.Command{
 	Short: "Index old sessions and harvest stored compaction summaries",
 	Long: `One-time, opt-in walk over stored compaction memories.
 Rebuilds memory indexes at the current 16 KB discarded-extract cap and
-harvests the Memory Harvest bullets stored summaries already carry
+harvests the worth-remembering bullets stored summaries already carry
 into the claim store. No model runs: the session authored those
 bullets when it folded, and dedupe makes a second run a no-op.
 Run it while the bot is stopped: the store is single-writer.`,

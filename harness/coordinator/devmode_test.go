@@ -68,7 +68,7 @@ func TestExtractToolSummarySanitizesAndFallsBack(t *testing.T) {
 	}
 	for _, junk := range []any{"", "bash", "Running tool", 42, nil} {
 		args := map[string]any{"summary": junk, "command": "go test ./harness/coordinator -run TestX -count=1"}
-		if got := extractToolSummary("bash", schema, args); got != "Testing the change" {
+		if got := extractToolSummary("bash", schema, args); got != "Seeing whether the change works" {
 			t.Errorf("junk %v derived %q, want natural server-derived label", junk, got)
 		}
 	}
@@ -128,13 +128,13 @@ func TestSummaryOnlyDeviationIsSilentAndCatalogueDelta(t *testing.T) {
 }
 
 func TestGoalTailDedupesRepeatedStatus(t *testing.T) {
-	if prompt := goalContinuationPrompt("ship it"); !strings.Contains(prompt, "do not restate") {
+	if prompt := goalContinuationPrompt("ship it"); !strings.Contains(prompt, "without recapping") {
 		t.Fatalf("continuation prompt invites status chatter: %q", prompt)
 	}
 	r := &Runner{}
 	// Simulate refreshGoalTail's dedupe arithmetic through promptTailItems:
 	// identical rendered state rides once, then only every eighth refresh.
-	r.goalTailSent = "Active goal: ship it"
+	r.goalTailSent = "You are working on: ship it."
 	rides := 0
 	for i := 0; i < 16; i++ {
 		r.goalTailSkips++
@@ -158,6 +158,8 @@ func TestSummaryNaturalLanguageValidation(t *testing.T) {
 		"Tracing the input/output handling",
 		"Checking the read/write path",
 		"Verifying TCP/IP connectivity",
+		"Running the tests",
+		"Editing the config",
 	}
 	for _, text := range good {
 		if problem := summaryProblem("bash", text); problem != "" {
@@ -190,13 +192,13 @@ func TestDerivedSummaryNeverRaw(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{"bash", map[string]any{"command": "export XDG_CONFIG_HOME=/ceraa-data/.config; N=/tmp/node22/bin/node; L=/tmp/lgr.mjs"}, "Setting up the workspace"},
-		{"bash", map[string]any{"command": "cd /ceraa-data/workspace/nba-elo && TASK=$(printf x)"}, "Setting up the workspace"},
+		{"bash", map[string]any{"command": "export XDG_CONFIG_HOME=/ceraa-data/.config; N=/tmp/node22/bin/node; L=/tmp/lgr.mjs"}, "Getting the workspace ready"},
+		{"bash", map[string]any{"command": "cd /ceraa-data/workspace/nba-elo && TASK=$(printf x)"}, "Getting the workspace ready"},
 		{"edit_line", map[string]any{"path": "/ceraa-data/workspace/nba-elo/src/main.rs"}, "Updating the main file"},
-		{"bash", map[string]any{"command": "go test ./harness/coordinator -run TestX"}, "Testing the change"},
-		{"bash", map[string]any{"command": "git status --short"}, "Checking the repository state"},
+		{"bash", map[string]any{"command": "go test ./harness/coordinator -run TestX"}, "Seeing whether the change works"},
+		{"bash", map[string]any{"command": "git status --short"}, "Checking where the repository stands"},
 		{"read", map[string]any{"path": "/x/README.md"}, "Reading the project guide"},
-		{"unknown_tool", map[string]any{"command": "rm -rf /"}, "Working on the next step"},
+		{"unknown_tool", map[string]any{"command": "rm -rf /"}, "Working on it"},
 	}
 	for _, tc := range cases {
 		if got := deriveToolSummary(tc.tool, tc.args); got != tc.want {

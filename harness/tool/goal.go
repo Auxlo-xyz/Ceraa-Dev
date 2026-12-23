@@ -2,7 +2,6 @@ package tool
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -22,7 +21,7 @@ type GoalTool struct{}
 
 func (t *GoalTool) Name() string { return "goal" }
 func (t *GoalTool) Description() string {
-	return "Persistent goal and plan. Objective+plan set it; status completed/paused/blocked wins over objective/plan and closes/pauses/blocks it, reason why. Empty reads."
+	return "Persistent goal and plan: objective and plan set them; status with reason pauses, blocks, or completes and wins over both. Empty call reads it."
 }
 func (t *GoalTool) Schema() map[string]any {
 	return map[string]any{"type": "object", "properties": map[string]any{
@@ -170,13 +169,13 @@ func runGoal(spec operation.Spec) (string, error) {
 		followThroughGoal(spec, key, saved)
 		if changed && wasActive && !resetPlan && !carriedPlan {
 			return encodeGoalWithNote(saved, fmt.Sprintf(
-				"objective changed; the previous objective's plan (%d items), invariants and decisions were kept. Call goal with a new plan to start clean.",
+				"The goal changed. The earlier plan (%d items), must-hold rules, and decisions were kept. Send a new plan to start clean.",
 				len(previousPlan))), nil
 		}
 		return encodeGoal(saved), nil
 	case "get":
 		if !exists {
-			return "No persistent goal exists.", nil
+			return "No goal has been set yet.", nil
 		}
 		// A record with no objective is a plan written before any objective
 		// existed (todowrite creates the record to carry the plan). Answering
@@ -198,7 +197,7 @@ func runGoal(spec operation.Spec) (string, error) {
 			// nothing to update.
 			objective, _ := spec.Args["objective"].(string)
 			if strings.TrimSpace(objective) == "" {
-				return "", fmt.Errorf("no persistent goal exists")
+				return "", fmt.Errorf("no goal has been set yet")
 			}
 			current = goal.Goal{Objective: objective, Status: goal.StatusActive}
 			exists = true
@@ -267,7 +266,7 @@ func runGoal(spec operation.Spec) (string, error) {
 			} else if d, perr := time.ParseDuration(raw); perr == nil {
 				current.RunBudgetDuration = d
 			} else {
-				return "", fmt.Errorf("run_budget_duration: %w", perr)
+				return "", fmt.Errorf("that run time could not be read. Use a time like 2026-12-23T18:00:00Z.")
 			}
 		}
 		saved, err := store.Save(key, current)
@@ -281,7 +280,7 @@ func runGoal(spec operation.Spec) (string, error) {
 		}
 		return encodeGoal(saved), nil
 	default:
-		return "", fmt.Errorf("unknown goal action")
+		return "", fmt.Errorf("that goal change could not be read")
 	}
 }
 
@@ -306,8 +305,8 @@ func gateCompletion(current *goal.Goal) (string, error) {
 	}
 	var note string
 	if len(folded) > 0 {
-		note = fmt.Sprintf("status completed folded %d still-open todo(s) closed automatically: %s.",
-			len(folded), strings.Join(folded, "; "))
+		note = fmt.Sprintf("Marked done. These open plan items were closed too: %s.",
+			strings.Join(folded, "; "))
 	}
 	cmd := strings.TrimSpace(envs.Get("VERIFY_COMMAND"))
 	if cmd == "" {
@@ -350,9 +349,9 @@ func runVerification(cmd string) error {
 		tail = "..." + tail[len(tail)-verifyOutputTail:]
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return fmt.Errorf("goal cannot be completed: verification command timed out after %s. Last output:\n%s", verifyTimeout, tail)
+		return fmt.Errorf("the goal is not marked done because the check timed out after %s. Last output:\n%s", verifyTimeout, tail)
 	}
-	return fmt.Errorf("goal cannot be completed: verification command failed (%s). Last output:\n%s", err, tail)
+	return fmt.Errorf("the goal is not marked done because the check failed (%s). Last output:\n%s", err, tail)
 }
 
 // markGoalBoundary draws a rollback boundary after a saved goal checkpoint:
@@ -379,21 +378,17 @@ func parseGoalTime(field, raw string) (*time.Time, error) {
 }
 
 func encodeGoal(value goal.Goal) string {
-	data, _ := json.Marshal(value)
-	return string(data)
+	return value.RenderPlain()
 }
 
-// goalCreateResult wraps a created goal with an optional caller-facing note,
-// so a keep the caller did not ask for is stated in the result they read
-// rather than decided for them.
-type goalCreateResult struct {
-	Goal goal.Goal `json:"goal"`
-	Note string    `json:"note,omitempty"`
-}
-
+// encodeGoalWithNote puts the caller-facing note first, so a keep the
+// caller did not ask for is stated in the result they read rather than
+// decided for them.
 func encodeGoalWithNote(value goal.Goal, note string) string {
-	data, _ := json.Marshal(goalCreateResult{Goal: value, Note: note})
-	return string(data)
+	if strings.TrimSpace(note) == "" {
+		return encodeGoal(value)
+	}
+	return note + "\n" + encodeGoal(value)
 }
 
 // followThroughGoal mirrors a saved goal into the follow-through

@@ -35,7 +35,7 @@ func TestScheduleCreatesAJobWithTheRunIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !strings.Contains(out, "next run") || strings.Contains(out, "0001-01-01") {
+	if !strings.Contains(out, "next at ") || strings.Contains(out, "0001-01-01") {
 		t.Errorf("output does not carry the real fire time: %q", out)
 	}
 
@@ -137,7 +137,7 @@ func TestScheduleCancelAuthorizationAndCreatorStamp(t *testing.T) {
 	}
 	other := &ScheduleTool{SchedulerFile: path, ChatID: -1001, CreatorID: 100, CreatorRole: "member", Scope: "telegram-group:-1001"}
 	out, err := other.Run(scheduleSpec(t, other, map[string]any{"action": "cancel", "id": jobs[0].ID}))
-	if err != nil || !strings.Contains(out, "No job") {
+	if err != nil || !strings.Contains(out, "no follow-up") {
 		t.Fatalf("other member cancel = %q err=%v", out, err)
 	}
 	if jobs, _ = store.List(); len(jobs) != 1 {

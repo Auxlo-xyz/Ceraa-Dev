@@ -97,11 +97,11 @@ func TestTUIISAFlagAndRejectsAPrompt(t *testing.T) {
 // Every failure prints one shape: the error, plus where to look when the
 // command itself was wrong. Usage and runtime failures exit differently.
 func TestErrorFormatSplitsUsageFromRuntime(t *testing.T) {
-	usage := formatError(fmt.Errorf("unknown flag: --jso"))
-	if !strings.Contains(usage, "Error: unknown flag: --jso") || !strings.Contains(usage, "ceraa --help") {
+	usage := formatError(fmt.Errorf("I do not know the flag \"--jso\"."))
+	if strings.HasPrefix(usage, "Error:") || !strings.Contains(usage, "I do not know the flag") || !strings.Contains(usage, "ceraa --help") {
 		t.Errorf("usage error = %q", usage)
 	}
-	if got := exitCodeFor(fmt.Errorf("unknown flag: --jso")); got != 2 {
+	if got := exitCodeFor(fmt.Errorf("I do not know the flag \"--jso\".")); got != 2 {
 		t.Errorf("usage exit code = %d, want 2", got)
 	}
 

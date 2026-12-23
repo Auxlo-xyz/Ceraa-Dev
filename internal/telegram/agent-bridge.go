@@ -44,13 +44,13 @@ func credentialDebugTag(value string) string {
 	return redact.Tag(value)
 }
 
-// goalObjectiveFromOutput reads the objective back out of a create_goal
-// result (the goal JSON, optionally wrapped with a note) so the chat line
+// goalObjectiveFromOutput reads the objective back out of a goal result
+// (plain lines now, goal JSON in older sessions) so the chat line
 // can name what was set without threading tool args through the callbacks.
 // scheduledTimeFromOutput reads the next run back out of the schedule tool's
 // confirmation and shows it on the chat's clock with its zone.
 func scheduledTimeFromOutput(output string) string {
-	_, rest, ok := strings.Cut(output, "next run ")
+	_, rest, ok := strings.Cut(output, "next at ")
 	if !ok {
 		return ""
 	}
@@ -63,6 +63,11 @@ func scheduledTimeFromOutput(output string) string {
 }
 
 func goalObjectiveFromOutput(output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		if objective, ok := strings.CutPrefix(strings.TrimSpace(line), "Goal: "); ok {
+			return strings.TrimSpace(objective)
+		}
+	}
 	var decoded struct {
 		Objective string `json:"objective"`
 		Goal      struct {
@@ -464,24 +469,24 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 					// name, so the confirmation replaces the generic line.
 					switch {
 					case result.Status != operation.StatusCompleted:
-						d.onTool(callID, toolLine{text: "✕ " + toolNameToken("Setting schedule failed")})
-					case strings.HasPrefix(result.Output, "Scheduled "):
+						d.onTool(callID, toolLine{text: "✕ " + toolNameToken("Could not set that schedule")})
+					case strings.HasPrefix(result.Output, "Set. I will do "):
 						if when := scheduledTimeFromOutput(result.Output); when != "" {
-							d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule set") + "at · " + when})
+							d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Scheduled") + "for " + when})
 						} else {
-							d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule set")})
+							d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Scheduled")})
 						}
-					case strings.HasPrefix(result.Output, "Cancelled "):
+					case strings.HasPrefix(result.Output, "Cancelled follow-up "):
 						d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule cancelled")})
 					default:
-						d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedule")})
+						d.onTool(callID, toolLine{text: "✓ " + toolNameToken("Schedules")})
 					}
 				} else if name == "goal" && result.Status == operation.StatusCompleted {
 					// A goal commits the conversation, not just this run: name
 					// it and say how to pause or cancel it, in the same line.
 					objective := goalObjectiveFromOutput(result.Output)
 					if objective != "" {
-						d.onTool(callID, toolLine{text: fmt.Sprintf("%s %s🎯 Goal set: %s. It stays active across replies until done; say 'pause the goal' to pause it or 'stop the goal' to cancel it.", status, toolNameToken(name), truncateStatus(objective, 160))})
+						d.onTool(callID, toolLine{text: fmt.Sprintf("%s %s🎯 I will keep working toward this: %s. Say 'pause the goal' to pause it or 'stop the goal' to drop it.", status, toolNameToken(name), truncateStatus(objective, 160))})
 					} else {
 						d.onTool(callID, toolLine{text: fmt.Sprintf("%s %s%s %s%s", status, toolNameToken(name), label, toolResultLabel(result), counts)})
 					}
@@ -496,12 +501,13 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			}
 			// Shown rather than logged, because a gateway backoff can be a
 			// minute and the alternative is a silent wait.
-			d.onTool("retry", toolLine{text: fmt.Sprintf("\u23f3 Upstream error, retrying (%d) in %s: %s",
-				attempt, delay.Round(time.Second), shortProviderError(err)), kind: "retry"})
+			logger.Warn("provider retry: " + err.Error())
+			d.onTool("retry", toolLine{text: fmt.Sprintf("\u23f3 The provider hiccuped. Trying again in %s.",
+				delay.Round(time.Second)), kind: "retry"})
 		},
 		OnCompactionStart: func() {
 			if d.onTool != nil {
-				d.onTool("compaction", toolLine{text: "⚡ Compacting context...", kind: "compaction"})
+				d.onTool("compaction", toolLine{text: "⚡ Tidying my memory of this chat...", kind: "compaction"})
 			}
 		},
 		OnCompactionDone: func(ok bool, err error) {
@@ -524,23 +530,19 @@ func agentRunnerConfig(d agentRunDeps) coordinator.RunnerConfig {
 			}
 			switch {
 			case ok:
-				d.onTool("compaction", toolLine{text: "✅ Compaction completed", kind: "compaction"})
+				d.onTool("compaction", toolLine{text: "✅ Memory of this chat tidied", kind: "compaction"})
 			case err != nil:
 				// The detail matters: "skipped" without it sent me looking
 				// for a cooldown when the fold had failed for want of a
 				// summary.
-				d.onTool("compaction", toolLine{text: "⚠️ Compaction failed: " + err.Error(), kind: "compaction"})
+				d.onTool("compaction", toolLine{text: "⚠️ I could not tidy my memory of this chat just now. We can keep going; I will try again later.", kind: "compaction"})
 			default:
 				// ok=false with no error is a real outcome, four of them,
 				// and this branch used to be absent, so the chat was left
 				// showing a spinner that resolved into silence.
 				// "unknown" covers a caller that wired no compactor,
 				// which is the only way the outcome cannot be read.
-				outcome := "unknown"
-				if d.compactor != nil {
-					outcome = string(d.compactor.LastOutcome)
-				}
-				d.onTool("compaction", toolLine{text: "⚠️ Compaction made no changes (" + outcome + ")", kind: "compaction"})
+				d.onTool("compaction", toolLine{text: "Nothing to tidy in my memory of this chat yet.", kind: "compaction"})
 			}
 		},
 		// Usage and cost still stay off the bus. That was written when the
@@ -616,7 +618,7 @@ func reportOrphanTasks(sessionID string, store *sessionstore.Store, runInbox *in
 			"task_id": id,
 			"kind":    child.Kind,
 			"state":   string(sessionstore.TaskInterrupted),
-			"final":   "The background task was lost when the process restarted. Re-run it if its result is still needed.",
+			"final":   "That background work was lost when Ceraa restarted. Start it again if you still need the result.",
 		})
 		if err != nil {
 			continue
@@ -633,19 +635,19 @@ func reportOrphanTasks(sessionID string, store *sessionstore.Store, runInbox *in
 // taskResultLabel is the one-line summary of a background child's outcome.
 // The full report is in the transcript; the chat line only says what happened.
 func taskResultLabel(kind string, state sessionstore.TaskState) string {
-	if kind == "" {
-		kind = "task"
-	}
 	verb := "finished"
 	switch state {
 	case sessionstore.TaskFailed:
-		verb = "failed"
+		verb = "did not finish"
 	case sessionstore.TaskStopped:
-		verb = "stopped early"
+		verb = "stopped before it finished"
 	case sessionstore.TaskInterrupted:
-		verb = "was interrupted"
+		verb = "was cut off before it finished"
 	}
-	return fmt.Sprintf("Background %s %s", kind, verb)
+	if kind == "" || kind == "task" {
+		return "Background work " + verb
+	}
+	return fmt.Sprintf("Background %s work %s", kind, verb)
 }
 
 func steerLabel(text string) string {
@@ -694,7 +696,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	userText := user
 	_, agentMode := defaultState.values()
 	if agentMode == "plan" {
-		userText = "[PLAN MODE] Do not modify files or execute commands. Produce a concrete implementation plan and ask before any state-changing action.\n\n" + userText
+		userText = "Plan only for this message: do not change files or run commands. Lay out a concrete plan, and ask before doing anything that changes things.\n\n" + userText
 	}
 	// One source of truth: config.json names the active provider, and this is the
 	// only place a run learns it.
@@ -872,7 +874,7 @@ func runAgentWithConfigContextAt(parent context.Context, sessionID string, user 
 	telegramSessionControl(sessionID, store, func(_ context.Context, req sessioncontrol.LaunchRequest) (sessioncontrol.LaunchResult, error) {
 		if chatID, ok := telegramRunOwner(parent); ok {
 			sessionRuns.requeue(chatID,
-				fmt.Sprintf("Resume the interrupted run %s: pick the work up where it stopped and finish it, or report what remains.", req.ParentRunID))
+				fmt.Sprintf("Pick the work from session %s back up where it stopped and finish it, or say what is left.", req.ParentRunID))
 			return sessioncontrol.LaunchResult{}, nil
 		}
 		return sessioncontrol.LaunchResult{}, sessioncontrol.ErrNoLauncher

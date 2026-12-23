@@ -484,7 +484,7 @@ func storeGrant(rec record) error {
 		return newError(CodeProtocol, "refusing to store an empty grant")
 	}
 	if err := grantStore.Save(rec); err != nil {
-		return newError(CodeStorage, "could not store the grant: %v", err)
+		return newError(CodeStorage, "could not save that sign-in, so nothing was saved. Try again.")
 	}
 	return nil
 }
@@ -652,7 +652,7 @@ func (m *Manager) SignOut() error {
 		return nil
 	}
 	if err := secret.Delete(secretKey); err != nil {
-		return newError(CodeStorage, "could not remove the local grant: %v", err)
+		return newError(CodeStorage, "could not remove that sign-in, so it may still be saved. Try again.")
 	}
 	return nil
 }
@@ -661,7 +661,7 @@ func (m *Manager) SignOut() error {
 // answer when holding a token is worse than dropping it.
 func Forget() error {
 	if err := secret.Delete(secretKey); err != nil {
-		return newError(CodeStorage, "could not remove the local grant: %v", err)
+		return newError(CodeStorage, "could not remove that sign-in, so it may still be saved. Try again.")
 	}
 	return nil
 }
@@ -683,7 +683,7 @@ func rejectToken(token string) (bool, error) {
 		return false, nil
 	}
 	if err := secret.Delete(secretKey); err != nil {
-		return false, newError(CodeStorage, "could not remove the rejected grant: %v", err)
+		return false, newError(CodeStorage, "could not remove that rejected sign-in. Sign in again.")
 	}
 	return true, nil
 }

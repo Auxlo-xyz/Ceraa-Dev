@@ -326,7 +326,7 @@ func (w *WebFetchTool) currentScope() string {
 
 func (w *WebFetchTool) Name() string { return "webfetch" }
 func (w *WebFetchTool) Description() string {
-	return "Fetch URL as markdown, text or html. Cached unless refresh. Keyless search: api.fxtwitter.com/2/search, hn.algolia.com/api/v1/search, itunes.apple.com/search; reddit via Arctic Shift."
+	return "Fetch a URL as markdown, text, or HTML; cached unless refresh is true. Keyless search endpoints: api.fxtwitter.com/2/search, hn.algolia.com/api/v1/search, itunes.apple.com/search. Reddit goes through Arctic Shift."
 }
 
 func (w *WebFetchTool) Schema() map[string]any {
@@ -335,7 +335,7 @@ func (w *WebFetchTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"url":     map[string]any{"type": "string"},
 			"format":  map[string]any{"type": "string", "enum": []string{"text", "markdown", "html"}},
-			"timeout": map[string]any{"type": "integer", "description": fmt.Sprintf("Seconds, max %d.", maxTimeoutSecs)},
+			"timeout": map[string]any{"type": "integer", "description": fmt.Sprintf("Seconds to wait, at most %d.", maxTimeoutSecs)},
 			"refresh": map[string]any{"type": "boolean"},
 		},
 		"required": []string{"url"},
@@ -345,7 +345,7 @@ func (w *WebFetchTool) Schema() map[string]any {
 func (w *WebFetchTool) Translate(args map[string]any) (operation.Spec, error) {
 	url, ok := args["url"].(string)
 	if !ok || url == "" {
-		return operation.Spec{}, fmt.Errorf("url is required")
+		return operation.Spec{}, fmt.Errorf("give the URL to fetch")
 	}
 	format := "markdown"
 	if f, ok := args["format"].(string); ok && f != "" {
@@ -424,7 +424,7 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
+		return "", fmt.Errorf("I could not reach that page. Check the link and try again.")
 	}
 	defer resp.Body.Close()
 
@@ -433,7 +433,7 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 		req.Header.Set("User-Agent", "ceraa/0.1.0 (+go)")
 		resp, err = client.Do(req)
 		if err != nil {
-			return "", fmt.Errorf("fallback request failed: %w", err)
+			return "", fmt.Errorf("I could not reach that page. Check the link and try again.")
 		}
 		defer resp.Body.Close()
 	}
@@ -444,24 +444,24 @@ func (w *WebFetchTool) RunContext(ctx context.Context, spec operation.Spec) (str
 		// shells, while the keyless APIs still answer for the same link, so
 		// it falls back to those before giving up.
 		if aux := fetchAuxiliary(ctx, client, url); aux != "" {
-			return fmt.Sprintf("The page itself did not load (HTTP %d).\n\n%s", resp.StatusCode, aux), nil
+			return fmt.Sprintf("The page itself did not load, so here is what I could find another way.\n\n%s", aux), nil
 		}
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
+		return "", fmt.Errorf("That page did not load. The site answered %d. Try another link, or try again later.", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytesFetch))
 	if err != nil {
-		return "", fmt.Errorf("read body: %w", err)
+		return "", fmt.Errorf("That page started to load but did not finish. Try again in a moment.")
 	}
 
 	contentType := resp.Header.Get("Content-Type")
 	mime := getMime(contentType)
 
 	if strings.HasPrefix(mime, "image/") && mime != "image/svg+xml" {
-		return "", fmt.Errorf("unsupported image content type: %s", mime)
+		return "", fmt.Errorf("That link is a %s image, which I cannot read as a page. Send a page link instead.", mime)
 	}
 	if !isTextualMime(mime) {
-		return "", fmt.Errorf("unsupported content type: %s", mime)
+		return "", fmt.Errorf("That link is %s, which I cannot read as a page. Send a page link instead.", mime)
 	}
 
 	content := string(body)

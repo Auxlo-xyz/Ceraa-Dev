@@ -481,17 +481,17 @@ func (c *Collector) checkProvider(ctx context.Context) Check {
 	}}
 	if !input.Configured {
 		check.Status = StatusInfo
-		check.Summary = "provider is not configured"
-		check.Detail = "finish onboarding in Telegram, or set CERAA_API_URL, CERAA_MODEL and CERAA_API_KEY"
+		check.Summary = "no provider picked yet"
+		check.Detail = "pick one in Telegram, or set CERAA_API_URL, CERAA_MODEL and CERAA_API_KEY"
 		return check
 	}
 	if !c.Settings.ProviderProbe || input.Probe == nil {
 		check.Status = StatusHealthy
-		check.Summary = fmt.Sprintf("%s · %s configured", input.ID, input.Model)
+		check.Summary = fmt.Sprintf("%s · %s, ready", input.ID, input.Model)
 		if c.Settings.ProviderProbe && input.Probe == nil {
-			check.Detail = "reachability probe is on but this provider has no free probe route; configured state only"
+			check.Detail = "I cannot check this provider for free, so this only says it is set up"
 		} else {
-			check.Detail = "reachability not probed (CERAA_HEALTH_PROVIDER_PROBE=1 enables a free models-route check)"
+			check.Detail = "not checked just now (CERAA_HEALTH_PROVIDER_PROBE=1 turns on a free check)"
 		}
 		return check
 	}
@@ -500,11 +500,11 @@ func (c *Collector) checkProvider(ctx context.Context) Check {
 	check.Metrics["reachable"] = status == StatusHealthy
 	switch status {
 	case StatusHealthy:
-		check.Summary = fmt.Sprintf("%s · %s reachable", input.ID, input.Model)
+		check.Summary = fmt.Sprintf("%s · %s, answering", input.ID, input.Model)
 	case StatusInfo:
-		check.Summary = fmt.Sprintf("%s · %s configured", input.ID, input.Model)
+		check.Summary = fmt.Sprintf("%s · %s, ready", input.ID, input.Model)
 	default:
-		check.Summary = fmt.Sprintf("%s · %s unreachable", input.ID, input.Model)
+		check.Summary = fmt.Sprintf("%s · %s, not answering", input.ID, input.Model)
 	}
 	check.Detail = evidence
 	return check
@@ -512,25 +512,25 @@ func (c *Collector) checkProvider(ctx context.Context) Check {
 
 func (c *Collector) checkPoll(now time.Time) Check {
 	poll := c.Runtime.Poll
-	check := Check{ID: "bot_polling", Name: "Bot polling", Metrics: map[string]any{
+	check := Check{ID: "bot_polling", Name: "Telegram", Metrics: map[string]any{
 		"running": poll.Running, "consecutive_errors": poll.ConsecutiveErrors,
 	}}
 	if !poll.Known {
 		// The CLI's view: the pid file is all it can prove.
 		if poll.Running {
 			check.Status = StatusHealthy
-			check.Summary = "daemon is running"
-			check.Detail = firstNonEmpty(poll.Detail, "poll freshness is only visible inside the daemon")
+			check.Summary = "Ceraa is running"
+			check.Detail = firstNonEmpty(poll.Detail, "the Mini App shows whether messages are still coming through")
 		} else {
 			check.Status = StatusDegraded
-			check.Summary = "daemon is not running"
+			check.Summary = "Ceraa is not running"
 			check.Detail = firstNonEmpty(poll.Detail, "start it with ceraa start")
 		}
 		return check
 	}
 	if !poll.Running {
 		check.Status = StatusUnhealthy
-		check.Summary = "poll loop is not running"
+		check.Summary = "not listening to Telegram"
 		check.Detail = poll.Detail
 		return check
 	}
@@ -539,24 +539,24 @@ func (c *Collector) checkPoll(now time.Time) Check {
 		check.Metrics["last_success_age_seconds"] = int64(age.Seconds())
 		if age > c.Settings.PollStale {
 			check.Status = StatusUnhealthy
-			check.Summary = "Telegram polling is stale"
-			check.Detail = fmt.Sprintf("last successful getUpdates %s ago (threshold %s)", age.Round(time.Second), c.Settings.PollStale)
+			check.Summary = "Telegram has gone quiet"
+			check.Detail = fmt.Sprintf("last heard from Telegram %s ago, and that is too long", age.Round(time.Second))
 			if poll.LastError != "" {
-				check.Detail += "; last error: " + poll.LastError
+				check.Detail += ". Last problem: " + poll.LastError
 			}
 			return check
 		}
 	}
 	if poll.ConsecutiveErrors >= 3 {
 		check.Status = StatusDegraded
-		check.Summary = "Telegram polling is erroring"
-		check.Detail = fmt.Sprintf("%d consecutive getUpdates errors; last: %s", poll.ConsecutiveErrors, poll.LastError)
+		check.Summary = "Telegram keeps failing"
+		check.Detail = fmt.Sprintf("failed %d times in a row. Last problem: %s", poll.ConsecutiveErrors, poll.LastError)
 		return check
 	}
 	check.Status = StatusHealthy
-	check.Summary = "polling Telegram"
+	check.Summary = "connected and listening"
 	if poll.LastSuccessAt.IsZero() {
-		check.Detail = "first poll has not completed yet"
+		check.Detail = "still connecting"
 	}
 	return check
 }
@@ -572,31 +572,31 @@ func (c *Collector) checkPoll(now time.Time) Check {
 func TunnelVerdict(tunnel TunnelInput) (Status, string) {
 	switch {
 	case !tunnel.Enabled:
-		return StatusHealthy, "tunnel disabled"
+		return StatusHealthy, "Mini App link is off"
 	case tunnel.Desired != nil && !*tunnel.Desired:
 		// On-demand sleep is the design, not a fault.
-		return StatusHealthy, "tunnel sleeping until the owner interacts"
+		return StatusHealthy, "Mini App link is asleep until you use it"
 	case tunnel.Service == "connected":
 		if tunnel.Address != "" {
-			return StatusHealthy, "tunnel connected at " + tunnel.Address
+			return StatusHealthy, "Mini App link is up at " + tunnel.Address
 		}
-		return StatusHealthy, "tunnel connected"
+		return StatusHealthy, "Mini App link is up"
 	case tunnel.Desired != nil && *tunnel.Desired:
-		return StatusDegraded, "tunnel should be up but is " + firstNonEmpty(tunnel.Service, "not connected")
+		return StatusDegraded, "Mini App link should be up but is not connected"
 	case !tunnel.BinaryPresent:
-		return StatusInfo, "opentunnel client is not installed yet"
+		return StatusInfo, "Mini App link helper is not installed yet"
 	default:
 		// CLI view of a stopped service: idle sleep after boot provisioning.
-		return StatusHealthy, "tunnel auto-provisions on boot, sleeps when idle"
+		return StatusHealthy, "Mini App link sets itself up when Ceraa starts and sleeps when idle"
 	}
 }
 
 func (c *Collector) checkTunnel() Check {
 	tunnel := c.Runtime.Tunnel
-	check := Check{ID: "tunnel", Name: "Mini App tunnel"}
+	check := Check{ID: "tunnel", Name: "Mini App link"}
 	if tunnel == nil {
 		check.Status = StatusUnknown
-		check.Summary = "tunnel state unavailable"
+		check.Summary = "could not tell about the Mini App link"
 		return check
 	}
 	check.Metrics = map[string]any{
@@ -615,21 +615,21 @@ func (c *Collector) checkTunnel() Check {
 		check.Detail = tunnel.DisabledReason
 	}
 	if check.Detail == "" && check.Status == StatusInfo {
-		check.Detail = "it is provisioned on first tunnel start"
+		check.Detail = "it sets itself up the first time the link starts"
 	}
 	return check
 }
 
 func (c *Collector) checkDisk() Check {
 	dir := paths.DataDir()
-	check := Check{ID: "disk", Name: "Disk", Metrics: map[string]any{"data_dir": dir}}
+	check := Check{ID: "disk", Name: "Disk space", Metrics: map[string]any{"data_dir": dir}}
 	writable := c.Writable
 	if writable == nil {
 		writable = probeWritable
 	}
 	if err := writable(dir); err != nil {
 		check.Status = StatusUnhealthy
-		check.Summary = "data directory is not writable"
+		check.Summary = "Ceraa cannot write to its folder"
 		check.Detail = err.Error()
 		return check
 	}
@@ -640,7 +640,7 @@ func (c *Collector) checkDisk() Check {
 	total, free, ok := stat(dir)
 	if !ok || total == 0 {
 		check.Status = StatusUnknown
-		check.Summary = "data directory writable; free space unavailable on this platform"
+		check.Summary = "Ceraa can write to its folder, but I cannot tell how much space is free here"
 		return check
 	}
 	usedPercent := 100 * float64(total-free) / float64(total)
@@ -651,10 +651,10 @@ func (c *Collector) checkDisk() Check {
 	switch {
 	case usedPercent >= c.Settings.DiskCriticalPercent:
 		check.Status = StatusUnhealthy
-		check.Summary = "disk nearly full: " + summary
+		check.Summary = "disk nearly full, " + summary
 	case usedPercent >= c.Settings.DiskWarnPercent:
 		check.Status = StatusDegraded
-		check.Summary = "disk filling: " + summary
+		check.Summary = "disk filling up, " + summary
 	default:
 		check.Status = StatusHealthy
 		check.Summary = summary
@@ -664,7 +664,7 @@ func (c *Collector) checkDisk() Check {
 }
 
 func (c *Collector) checkMemory() Check {
-	check := Check{ID: "memory", Name: "Memory"}
+	check := Check{ID: "memory", Name: "Computer memory"}
 	stat := c.MemoryStat
 	if stat == nil {
 		stat = memoryStat
@@ -672,7 +672,7 @@ func (c *Collector) checkMemory() Check {
 	total, available, ok := stat()
 	if !ok || total == 0 {
 		check.Status = StatusUnknown
-		check.Summary = "host memory unavailable on this platform"
+		check.Summary = "I cannot tell how much memory this computer has free"
 		return check
 	}
 	if available > total {
@@ -686,10 +686,10 @@ func (c *Collector) checkMemory() Check {
 	switch {
 	case usedPercent >= c.Settings.MemoryCriticalPercent:
 		check.Status = StatusUnhealthy
-		check.Summary = "memory exhausted: " + summary
+		check.Summary = "memory nearly gone, " + summary
 	case usedPercent >= c.Settings.MemoryWarnPercent:
 		check.Status = StatusDegraded
-		check.Summary = "memory pressure: " + summary
+		check.Summary = "memory getting tight, " + summary
 	default:
 		check.Status = StatusHealthy
 		check.Summary = summary
@@ -698,7 +698,7 @@ func (c *Collector) checkMemory() Check {
 }
 
 func (c *Collector) checkStore() Check {
-	check := Check{ID: "store", Name: "Memory & session store", Metrics: map[string]any{}}
+	check := Check{ID: "store", Name: "Memory and chats", Metrics: map[string]any{}}
 	var problems []string
 	var notes []string
 
@@ -710,18 +710,18 @@ func (c *Collector) checkStore() Check {
 		}
 	}
 	if count, err := claims(); err != nil {
-		problems = append(problems, "claim store unreadable: "+err.Error())
+		problems = append(problems, "saved facts cannot be read: "+err.Error())
 	} else {
 		check.Metrics["claims"] = count
-		notes = append(notes, fmt.Sprintf("%d claims", count))
+		notes = append(notes, countPhrase(count, "saved fact", "saved facts"))
 	}
 
 	notesDir := config.NotesDir()
 	if entries, err := os.ReadDir(notesDir); err == nil {
 		check.Metrics["notes"] = len(entries)
-		notes = append(notes, fmt.Sprintf("%d notes", len(entries)))
+		notes = append(notes, countPhrase(len(entries), "note", "notes"))
 	} else if !os.IsNotExist(err) {
-		problems = append(problems, "notes unreadable: "+err.Error())
+		problems = append(problems, "notes cannot be read: "+err.Error())
 	}
 
 	sessionDir := paths.SessionDir()
@@ -731,37 +731,37 @@ func (c *Collector) checkStore() Check {
 	check.Metrics["session_dir"] = sessionDir
 	if c.Runtime.Sessions != nil {
 		if count, err := c.Runtime.Sessions(); err != nil {
-			problems = append(problems, "session store unreadable: "+err.Error())
+			problems = append(problems, "chats cannot be read: "+err.Error())
 		} else {
 			check.Metrics["sessions"] = count
-			notes = append(notes, fmt.Sprintf("%d sessions", count))
+			notes = append(notes, countPhrase(count, "chat", "chats"))
 		}
 	} else if info, err := os.Stat(sessionDir); err != nil {
 		if os.IsNotExist(err) {
-			notes = append(notes, "session store not created yet")
+			notes = append(notes, "no chats saved yet")
 		} else {
-			problems = append(problems, "session store unreadable: "+err.Error())
+			problems = append(problems, "chats cannot be read: "+err.Error())
 		}
 	} else if !info.IsDir() {
-		problems = append(problems, "session store path is not a directory")
+		problems = append(problems, "where chats should live is a file, not a folder")
 	}
 
 	if len(problems) > 0 {
 		check.Status = StatusUnhealthy
-		check.Summary = "store problem"
+		check.Summary = "something is wrong with memory or chats"
 		check.Detail = strings.Join(problems, "; ")
 		return check
 	}
 	check.Status = StatusHealthy
 	check.Summary = strings.Join(notes, " · ")
 	if check.Summary == "" {
-		check.Summary = "store readable"
+		check.Summary = "memory and chats look fine"
 	}
 	return check
 }
 
 func (c *Collector) checkScheduler(now time.Time) Check {
-	check := Check{ID: "scheduler", Name: "Scheduler", Metrics: map[string]any{}}
+	check := Check{ID: "scheduler", Name: "Schedules", Metrics: map[string]any{}}
 	file := ""
 	if c.Config != nil {
 		file = c.Config.SchedulerFile
@@ -776,7 +776,7 @@ func (c *Collector) checkScheduler(now time.Time) Check {
 	jobs, err := jobsFn(file)
 	if err != nil {
 		check.Status = StatusUnhealthy
-		check.Summary = "scheduler state unreadable"
+		check.Summary = "schedules cannot be read"
 		check.Detail = err.Error()
 		return check
 	}
@@ -809,30 +809,30 @@ func (c *Collector) checkScheduler(now time.Time) Check {
 	runtime := c.Runtime.Scheduler
 	if runtime.Known && !runtime.Running {
 		check.Status = StatusDegraded
-		check.Summary = "scheduler loop is not running"
-		check.Detail = firstNonEmpty(runtime.Error, "scheduled jobs will not fire")
+		check.Summary = "schedules are not being watched"
+		check.Detail = firstNonEmpty(runtime.Error, "scheduled jobs will not run")
 		return check
 	}
 	if overdue > 0 {
 		check.Status = StatusDegraded
-		check.Summary = fmt.Sprintf("%d scheduled job(s) overdue", overdue)
-		check.Detail = fmt.Sprintf("next run was due over %s ago", c.Settings.SchedulerOverdue)
+		check.Summary = countPhrase(overdue, "scheduled job is late", "scheduled jobs are late")
+		check.Detail = "they were due to run a while ago"
 		return check
 	}
 	check.Status = StatusHealthy
 	if len(jobs) == 0 {
-		check.Summary = "no scheduled jobs"
+		check.Summary = "nothing scheduled"
 	} else {
-		check.Summary = fmt.Sprintf("%d scheduled job(s)", len(jobs))
+		check.Summary = countPhrase(len(jobs), "scheduled job", "scheduled jobs")
 		if !next.IsZero() {
-			check.Detail = "next run " + next.UTC().Format(time.RFC3339)
+			check.Detail = "next one runs " + next.Local().Format("Mon 2 Jan, 15:04")
 		}
 	}
 	return check
 }
 
 func (c *Collector) checkCompanions() Check {
-	check := Check{ID: "companions", Name: "Companions", Metrics: map[string]any{}}
+	check := Check{ID: "companions", Name: "Helper tools", Metrics: map[string]any{}}
 	fn := c.Companions
 	if fn == nil {
 		fn = provision.CompanionStatuses
@@ -853,14 +853,14 @@ func (c *Collector) checkCompanions() Check {
 	switch {
 	case len(critical) > 0:
 		check.Status = StatusUnhealthy
-		check.Summary = "storage library missing"
+		check.Summary = "a helper Ceraa needs to save things is missing"
 		check.Detail = strings.Join(append(critical, missing...), "; ")
 	case len(missing) > 0:
 		// Companions provision on first use; not installed yet is a
 		// setup state, not a fault. The storage library above stays
 		// unhealthy: nothing works without it.
 		check.Status = StatusInfo
-		check.Summary = "companion not installed yet"
+		check.Summary = "a helper tool is not installed yet"
 		check.Detail = strings.Join(missing, "; ")
 	default:
 		check.Status = StatusHealthy
@@ -870,8 +870,8 @@ func (c *Collector) checkCompanions() Check {
 }
 
 func (c *Collector) checkAuditAndRuns(now time.Time) (Check, Check) {
-	audit := Check{ID: "audit_chain", Name: "Audit chain", Metrics: map[string]any{}}
-	runs := Check{ID: "recent_runs", Name: "Recent runs", Metrics: map[string]any{
+	audit := Check{ID: "audit_chain", Name: "History check", Metrics: map[string]any{}}
+	runs := Check{ID: "recent_runs", Name: "Recent replies", Metrics: map[string]any{
 		"window_hours": int(c.Settings.RunFailureWindow.Hours()),
 	}}
 	fn := c.Audit
@@ -891,18 +891,18 @@ func (c *Collector) checkAuditAndRuns(now time.Time) (Check, Check) {
 	switch {
 	case err != nil:
 		audit.Status = StatusUnhealthy
-		audit.Summary = "audit chain does not verify"
+		audit.Summary = "the history does not add up"
 		audit.Detail = err.Error()
 	case snap.Disabled:
 		audit.Status = StatusDegraded
-		audit.Summary = "audit recording is disabled"
-		audit.Detail = "CERAA_AUDIT_DISABLED is set; history exists but nothing new is recorded"
+		audit.Summary = "history recording is off"
+		audit.Detail = "CERAA_AUDIT_DISABLED is set, so old history is there but nothing new is being written down"
 	case snap.Count == 0:
 		audit.Status = StatusHealthy
-		audit.Summary = "no audit records yet"
+		audit.Summary = "nothing written down yet"
 	default:
 		audit.Status = StatusHealthy
-		audit.Summary = fmt.Sprintf("chain verifies over %d record(s)", snap.Count)
+		audit.Summary = "history adds up across " + countPhrase(snap.Count, "record", "records")
 	}
 
 	runs.Metrics["runs"] = snap.RecentRuns
@@ -914,22 +914,22 @@ func (c *Collector) checkAuditAndRuns(now time.Time) (Check, Check) {
 	switch {
 	case err != nil:
 		runs.Status = StatusUnknown
-		runs.Summary = "recent runs unavailable while the audit chain is broken"
+		runs.Summary = "cannot tell about recent replies while the history does not add up"
 	case snap.Disabled:
 		runs.Status = StatusUnknown
-		runs.Summary = "recent runs unavailable while audit recording is disabled"
+		runs.Summary = "cannot tell about recent replies while history recording is off"
 	case snap.RecentRunFailures >= c.Settings.RunFailureCriticalCount:
 		runs.Status = StatusUnhealthy
-		runs.Summary = fmt.Sprintf("%d failed run(s) in the last %s", snap.RecentRunFailures, window)
+		runs.Summary = countPhrase(snap.RecentRunFailures, "reply failed", "replies failed") + " in the last " + window
 	case snap.RecentRunFailures >= c.Settings.RunFailureWarnCount:
 		runs.Status = StatusDegraded
-		runs.Summary = fmt.Sprintf("%d failed run(s) in the last %s", snap.RecentRunFailures, window)
+		runs.Summary = countPhrase(snap.RecentRunFailures, "reply failed", "replies failed") + " in the last " + window
 	default:
 		runs.Status = StatusHealthy
 		if snap.RecentRuns == 0 {
-			runs.Summary = "no runs in the last " + window
+			runs.Summary = "no replies in the last " + window
 		} else {
-			runs.Summary = fmt.Sprintf("%d run(s), %d failed, in the last %s", snap.RecentRuns, snap.RecentRunFailures, window)
+			runs.Summary = countPhrase(snap.RecentRuns, "reply", "replies") + ", " + fmt.Sprint(snap.RecentRunFailures) + " failed, in the last " + window
 		}
 	}
 	return audit, runs
@@ -946,7 +946,7 @@ func (c *Collector) checkBackup(now time.Time) Check {
 	listed, err := fn(dir)
 	if err != nil {
 		check.Status = StatusDegraded
-		check.Summary = "backups unreadable"
+		check.Summary = "backups cannot be read"
 		check.Detail = err.Error()
 		return check
 	}
@@ -970,8 +970,8 @@ func (c *Collector) checkBackup(now time.Time) Check {
 			check.Detail = "make one with ceraa backup create"
 		} else {
 			check.Status = StatusDegraded
-			check.Summary = "no readable backup"
-			check.Detail = fmt.Sprintf("%d backup file(s) present, none with a readable header", len(listed))
+			check.Summary = "no backup can be read"
+			check.Detail = countPhrase(len(listed), "backup file is there", "backup files are there") + ", but none of them can be read"
 		}
 		return check
 	}
@@ -981,7 +981,7 @@ func (c *Collector) checkBackup(now time.Time) Check {
 	}
 	check.Metrics["newest"] = newest.Name
 	check.Metrics["age_hours"] = int64(age.Hours())
-	check.Detail = "newest " + newest.Name + " from " + newest.Header.CreatedAt.UTC().Format(time.RFC3339)
+	check.Detail = "newest is " + newest.Name + " from " + newest.Header.CreatedAt.Local().Format("Mon 2 Jan, 15:04")
 	switch {
 	case age >= c.Settings.BackupCriticalAge:
 		check.Status = StatusUnhealthy
@@ -991,7 +991,7 @@ func (c *Collector) checkBackup(now time.Time) Check {
 		check.Summary = "backup is " + humanDuration(age) + " old"
 	case damaged > 0:
 		check.Status = StatusDegraded
-		check.Summary = fmt.Sprintf("backup %s old; %d damaged file(s) beside it", humanDuration(age), damaged)
+		check.Summary = "backup " + humanDuration(age) + " old, with " + countPhrase(damaged, "damaged file", "damaged files") + " beside it"
 	default:
 		check.Status = StatusHealthy
 		check.Summary = "backup " + humanDuration(age) + " old"
@@ -1011,19 +1011,19 @@ func (c *Collector) checkVersion() Check {
 	switch {
 	case update.Error != "":
 		check.Status = StatusDegraded
-		check.Summary = "ceraa " + build.Version + "; update check failed"
+		check.Summary = "ceraa " + build.Version + ", and checking for a newer one failed"
 		check.Detail = update.Error
 	case update.Available:
 		check.Status = StatusDegraded
-		check.Summary = fmt.Sprintf("ceraa %s; %s is available", build.Version, update.Latest)
-		check.Detail = "run ceraa update"
+		check.Summary = fmt.Sprintf("ceraa %s, and %s is out", build.Version, update.Latest)
+		check.Detail = "run ceraa update when you are ready"
 	case update.Checked:
 		check.Status = StatusHealthy
-		check.Summary = "ceraa " + build.Version + " is current"
+		check.Summary = "ceraa " + build.Version + " is the newest"
 	default:
 		check.Status = StatusHealthy
 		check.Summary = "ceraa " + build.Version
-		check.Detail = "update state not checked in this process"
+		check.Detail = "not checked for a newer one just now"
 	}
 	return check
 }
@@ -1110,6 +1110,15 @@ func humanBytes(n uint64) string {
 		}
 	}
 	return fmt.Sprintf("%d B", n)
+}
+
+// countPhrase picks the singular or plural in code, so no summary
+// ever shows a bracketed plural.
+func countPhrase(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 func humanDuration(d time.Duration) string {

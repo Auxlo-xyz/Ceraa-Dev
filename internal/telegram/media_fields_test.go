@@ -94,7 +94,8 @@ func TestUploadContextWarnsThatAudioAndVideoCannotBeRead(t *testing.T) {
 		"/files/The Quiet Decision.mp3",
 		"transcription is not available",
 		"/files/clip.mp4",
-		"cannot watch it",
+		"you cannot watch it",
+		"Files the user sent since your last reply",
 	} {
 		if !strings.Contains(context, want) {
 			t.Errorf("upload context missing %q:\n%s", want, context)

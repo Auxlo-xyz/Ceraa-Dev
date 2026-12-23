@@ -9,7 +9,7 @@ import (
 
 // Session-authored memory harvest. The model that lived the session
 // writes the durable rules, corrections, decisions, and preferences
-// into the compaction summary's Memory Harvest section, in the same
+// into the summary's Memory Harvest section, in the same
 // pass that writes the summary, and this parser turns those bullets
 // into typed claims deterministically. There is no second extractor
 // model and no cue-word guessing over the transcript: the session
@@ -22,6 +22,10 @@ const (
 	// harvestHeading is the summary section the template requires and
 	// this parser reads. One name, shared by both.
 	harvestHeading = "Memory Harvest"
+	// legacyHarvestHeading is the plain alternate name for the same
+	// section. Stored summaries may carry either form, so the parser
+	// reads both; only fresh memories are held to the template heading.
+	legacyHarvestHeading = "Worth remembering long term"
 	// maxHarvestClaims caps one fold's harvest. A summary that wants
 	// more than eight durable facts is recording task state, not
 	// standing memory, and the cap keeps a noisy fold from flooding
@@ -53,7 +57,7 @@ var harvestLabels = map[string]struct {
 	"preference": {config.ClaimPreference, false},
 }
 
-// parseMemoryHarvest reads the Memory Harvest section of a compaction
+// parseMemoryHarvest reads the Memory Harvest section of a
 // summary. Anything that is not a labelled bullet is ignored: the
 // section is machine-read, and prose the model added around the
 // bullets must not become a durable fact by accident.
@@ -64,7 +68,8 @@ func parseMemoryHarvest(memory string) []harvestClaim {
 	for _, line := range strings.Split(memory, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "## ") {
-			inSection = strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(trimmed, "## ")), harvestHeading)
+			heading := strings.TrimSpace(strings.TrimPrefix(trimmed, "## "))
+			inSection = strings.EqualFold(heading, harvestHeading) || strings.EqualFold(heading, legacyHarvestHeading)
 			continue
 		}
 		if !inSection || len(out) >= maxHarvestClaims {
@@ -111,7 +116,7 @@ func parseMemoryHarvest(memory string) []harvestClaim {
 	return out
 }
 
-// HarvestMemoryClaims parses a compaction summary's Memory Harvest
+// HarvestMemoryClaims parses a summary's worth-remembering
 // section and stores each bullet as a claim with compaction
 // provenance, stamped with the folded session's privacy scope. It
 // returns how many claims were newly written. Dedupe, text caps, and

@@ -4,9 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,12 +14,14 @@ import (
 	"ceraa/harness/compaction"
 	"ceraa/internal/config"
 	"ceraa/internal/contextpack"
+	"ceraa/internal/memrie"
 )
 
 // The related-memory block. Every incoming user message is scored against
 // the compacted summaries and durable Markdown notes, and what matches rides
-// above the message as a <related-memory> block: the count, one topic line
-// per match, and the pointer to recall or read for full details.
+// above the message as a <related-memory> block: background in plain
+// sentences, with any handle the model may need (a note path, a
+// session id) after the content it belongs to.
 //
 // Deduplication is per session: an item surfaced within the last
 // memoryCooldownTurns user messages is dropped from the block, and a block
@@ -74,6 +76,15 @@ func newMemoryMatcher() *memoryMatcher {
 // above the message, or "" when nothing new fits. The turn counter advances
 // on every call, matched or not, so the cooldown measures real messages.
 func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
+	block, _ := m.blockForWithMeta(dir, q)
+	return block
+}
+
+// blockForWithMeta is blockFor plus the claim metadata the Memrie
+// shadow classifier needs. The metadata rides out of band: the block
+// itself no longer carries claim ids or types for the classifier to
+// parse back out of model-facing text.
+func (m *memoryMatcher) blockForWithMeta(dir string, q config.MemoryQuery) (string, []memrie.HitMeta) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.turn++
@@ -128,7 +139,7 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 
 	if len(matches) == 0 && len(noteMatches) == 0 && len(claimMatches) == 0 {
 		m.persistSeen()
-		return ""
+		return "", nil
 	}
 
 	// Suppression lasts one compaction epoch, not a fixed number of turns: a
@@ -190,7 +201,7 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 
 	if len(keptNotes) == 0 && len(keptMemories) == 0 && len(keptClaims) == 0 {
 		m.persistSeen()
-		return ""
+		return "", nil
 	}
 
 	for _, match := range keptNotes {
@@ -247,74 +258,84 @@ func (m *memoryMatcher) blockFor(dir string, q config.MemoryQuery) string {
 		compaction.NoteRecallSuggestion(q.CurrentSession, top.Doc.SessionID, top.Doc.EntryIndex, top.Doc.HasEntry)
 	}
 
-	lines := make([]string, 0, len(keptNotes)+len(keptMemories)+len(keptClaims))
+	// Plain sentences, content first. No claim ids, types, matched
+	// terms, or count: those made personal knowledge read as rows.
+	// A note path or session id rides after its content, because
+	// the model may still need the handle to read or recall more.
+	type relatedLine struct {
+		text string
+		meta *memrie.HitMeta
+	}
+	lines := make([]relatedLine, 0, len(keptNotes)+len(keptMemories)+len(keptClaims))
 	for _, match := range keptClaims {
-		line := "- claim " + match.Claim.ID + " (" + string(match.Claim.Type) + "): " + match.Claim.Text
+		line := "- " + config.PlainSentence(match.Claim.Text)
+		status := "active"
 		if match.Undetermined {
 			// Certain-answer discipline at the surface: conflicting
-			// equal-trust versions are named as undetermined with
-			// every version shown, never as one settled fact.
-			line = "- claim " + match.Claim.ID + " (" + string(match.Claim.Type) + ") UNDETERMINED, conflicting versions, do not treat as settled: " +
-				match.Claim.Text + " | also: " + strings.Join(match.Claim.Conflicts, " | ")
+			// equal-trust versions are shown as not settled, with
+			// every version, never as one settled fact.
+			line = "- " + config.UnsettledSentence(match.Claim.Text, match.Claim.Conflicts)
+			status = "undetermined"
 		}
-		if len(match.Terms) > 0 {
-			line += " · matched: " + strings.Join(match.Terms, ", ")
-		}
-		lines = append(lines, line)
+		meta := memrie.HitMeta{ID: match.Claim.ID, Kind: string(match.Claim.Type), Status: status}
+		lines = append(lines, relatedLine{text: line, meta: &meta})
 	}
 	for _, match := range keptNotes {
 		ref := match.Note.Path
 		if ref == "" {
 			ref = match.Note.Slug
 		}
-		line := "- note " + ref
+		handle := "from a saved note: " + ref
 		if !match.Note.UpdatedAt.IsZero() {
-			line += " " + formatDate(match.Note.UpdatedAt)
+			handle = "from a note dated " + formatDate(match.Note.UpdatedAt) + ": " + ref
 		}
+		line := "- A saved note may help here (" + handle + ")."
 		if match.Topic != "" {
-			line += ": " + match.Topic
+			line = "- " + config.PlainSentence(match.Topic) + " (" + strings.ToUpper(handle[:1]) + handle[1:] + ".)"
 		}
-		if len(match.Terms) > 0 {
-			line += " · matched: " + strings.Join(match.Terms, ", ")
-		}
-		lines = append(lines, line)
+		lines = append(lines, relatedLine{text: line})
 	}
 	for i, match := range keptMemories {
-		line := "- session:" + match.Doc.SessionID
+		handle := "session " + match.Doc.SessionID
 		if match.Doc.HasEntry {
-			line += fmt.Sprintf(" [entry %d]", match.Doc.EntryIndex)
+			handle += ", entry " + strconv.Itoa(match.Doc.EntryIndex)
 		}
+		when := ""
 		if !match.Doc.At.IsZero() {
-			line += " (" + formatDate(match.Doc.At) + ")"
+			when = " on " + formatDate(match.Doc.At)
 		}
+		line := "- An earlier conversation" + when + " may help here (from " + handle + ")."
 		if match.Topic != "" {
-			line += ": " + match.Topic
+			line = "- " + config.PlainSentence(match.Topic) + " (From an earlier conversation" + when + "; " + handle + ".)"
 		}
-		if len(match.Terms) > 0 {
-			line += " · matched: " + strings.Join(match.Terms, ", ")
-		}
-		lines = append(lines, line)
+		lines = append(lines, relatedLine{text: line})
 		// The top match carries its excerpt: the one entry the block is
 		// pointing at anyway, shown inline so judging it costs no round trip.
 		if i == 0 && match.Snippet != "" {
-			lines = append(lines, "  > "+match.Snippet)
+			lines = append(lines, relatedLine{text: "  > " + match.Snippet})
 		}
 	}
-
-	total := len(keptNotes) + len(keptMemories) + len(keptClaims)
-	// Deterministic selection, not a recommendation: the harness
-	// already ranked and capped these. Small models fumble blocks
-	// that ask them to evaluate pointers, so the header states the
-	// selection as fact and the lines carry the content.
-	header := fmt.Sprintf("Relevant memory selected for this message (%d):", total)
 
 	// Aggregate budget: drop lowest ranked lines (the tail) until the
 	// block fits. Claims and notes rank ahead of memories in line order,
 	// so memory lines and the top snippet yield first.
-	for len(lines) > 1 && len(header)+len(strings.Join(lines, "\n")) > budgets.RelatedChars {
+	joined := func() string {
+		texts := make([]string, len(lines))
+		for i, line := range lines {
+			texts[i] = line.text
+		}
+		return strings.Join(texts, "\n")
+	}
+	for len(lines) > 1 && len(config.RelatedMemoryHeader)+len(joined()) > budgets.RelatedChars {
 		lines = lines[:len(lines)-1]
 	}
-	return "<related-memory>\n" + header + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
+	var meta []memrie.HitMeta
+	for _, line := range lines {
+		if line.meta != nil {
+			meta = append(meta, *line.meta)
+		}
+	}
+	return "<related-memory>\n" + config.RelatedMemoryHeader + "\n" + joined() + "\n</related-memory>", meta
 }
 
 // claimSeenKey keys cooldown on the claim plus its conflict set, so a

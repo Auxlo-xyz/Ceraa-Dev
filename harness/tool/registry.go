@@ -133,14 +133,14 @@ type BashTool struct{}
 
 func (b *BashTool) Name() string { return "bash" }
 func (b *BashTool) Description() string {
-	return "Execute a bash command and return the combined stdout/stderr output. The shell remembers its working directory and exported variables between calls."
+	return "Run a shell command and return its output. The shell remembers its working directory and exported variables between calls."
 }
 func (b *BashTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"command": map[string]any{"type": "string"},
-			"timeout": map[string]any{"type": "integer", "description": "Timeout in seconds (default 900, max 3600)."},
+			"timeout": map[string]any{"type": "integer", "description": "Seconds to wait; default 900, at most 3600."},
 		},
 		"required": []string{"command"},
 	}
@@ -148,7 +148,7 @@ func (b *BashTool) Schema() map[string]any {
 func (b *BashTool) Translate(args map[string]any) (operation.Spec, error) {
 	cmd, ok := args["command"].(string)
 	if !ok || strings.ContainsRune(cmd, 0) {
-		return operation.Spec{}, fmt.Errorf("invalid command")
+		return operation.Spec{}, fmt.Errorf("give the command to run")
 	}
 	return operation.Spec{
 		Type: "shell",
@@ -186,14 +186,14 @@ func outputWithErrors(op operation.Operation) string {
 type ReadTool struct{}
 
 func (r *ReadTool) Name() string        { return "read" }
-func (r *ReadTool) Description() string { return "Read file contents or list a directory's entries." }
+func (r *ReadTool) Description() string { return "Read a file or list a directory." }
 func (r *ReadTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"path":   map[string]any{"type": "string", "description": "Absolute or relative path"},
-			"offset": map[string]any{"type": "integer", "description": "First line to return, counting from 1."},
-			"limit":  map[string]any{"type": "integer", "description": "How many lines to return from offset."},
+			"path":   map[string]any{"type": "string", "description": "File or directory path."},
+			"offset": map[string]any{"type": "integer", "description": "First line, counting from 1."},
+			"limit":  map[string]any{"type": "integer", "description": "How many lines to return."},
 		},
 		"required": []string{"path"},
 	}
@@ -201,7 +201,7 @@ func (r *ReadTool) Schema() map[string]any {
 func (r *ReadTool) Translate(args map[string]any) (operation.Spec, error) {
 	p, ok := args["path"].(string)
 	if !ok || p == "" {
-		return operation.Spec{}, fmt.Errorf("path is required")
+		return operation.Spec{}, fmt.Errorf("give the file or directory path")
 	}
 	spec := map[string]any{"path": p}
 	// Carried only when given, so a read without a range keeps the exact spec
@@ -247,15 +247,15 @@ type WriteTool struct{}
 
 func (w *WriteTool) Name() string { return "write" }
 func (w *WriteTool) Description() string {
-	return "Create, overwrite or append a single file at the given path."
+	return "Create or replace a file, or add to its end."
 }
 func (w *WriteTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"path":    map[string]any{"type": "string"},
-			"content": map[string]any{"type": "string", "description": "File contents"},
-			"mode":    map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default) overwrites; append adds to the end."},
+			"content": map[string]any{"type": "string"},
+			"mode":    map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace overwrites; append adds at the end."},
 		},
 		"required": []string{"path", "content"},
 	}
@@ -264,7 +264,7 @@ func (w *WriteTool) Translate(args map[string]any) (operation.Spec, error) {
 	p, _ := args["path"].(string)
 	c, _ := args["content"].(string)
 	if p == "" {
-		return operation.Spec{}, fmt.Errorf("path is required")
+		return operation.Spec{}, fmt.Errorf("give the file or directory path")
 	}
 	spec := map[string]any{"path": p, "content": c}
 	if mode, _ := args["mode"].(string); mode != "" {
@@ -318,7 +318,7 @@ func (e *EditTool) Name() string { return "edit" }
 // is the tool's contract, and a rule about when to prefer it over a sibling is
 // the prompt's job. TestDescriptionsCarryNoUsageGuidance enforces that split.
 func (e *EditTool) Description() string {
-	return "Edit a file. One change: path, old_text, new_text. Many changes: path and edits list. Text must match exactly once."
+	return "Edit a file: give path with old_text and new_text for one change, or edits for several. Each old_text must match exactly once."
 }
 func (e *EditTool) Schema() map[string]any {
 	return map[string]any{
@@ -392,7 +392,7 @@ type BatchEditFileTool struct{}
 
 func (b *BatchEditFileTool) Name() string { return "batch_edit_file" }
 func (b *BatchEditFileTool) Description() string {
-	return "Apply region replacements atomically: one file via path+edits, or several via files; any failure writes nothing. apply:false validates only. Edits: old_text/new_text, replace_all, or start/end anchors."
+	return "Make several edits to one file with path and edits, or to several files with files. If any edit fails, nothing is written. Set apply to false to check only. Each edit uses old_text and new_text, replace_all, or start and end."
 }
 func (b *BatchEditFileTool) Schema() map[string]any {
 	return map[string]any{
@@ -412,7 +412,7 @@ func (b *BatchEditFileTool) Schema() map[string]any {
 			},
 			"edits": map[string]any{
 				"type":        "array",
-				"description": "in order, atomic",
+				"description": "Edits, applied in order.",
 				"items":       batchEditRecordSchema(),
 			},
 		},
@@ -435,22 +435,22 @@ func (b *BatchEditFileTool) Translate(args map[string]any) (operation.Spec, erro
 		}
 	}
 	if hasFiles && args["path"] != nil {
-		return operation.Spec{}, errors.New(`files and path are mutually exclusive; send {"path":"file","edits":[...]} or {"files":[{"path":"file","edits":[...]}]}`)
+		return operation.Spec{}, errors.New(`send either path with edits, or files, not both: {"path":"file","edits":[...]} or {"files":[{"path":"file","edits":[...]}]}`)
 	}
 	if hasFiles {
 		entries, ok := rawFiles.([]any)
 		if !ok || len(entries) == 0 {
-			return operation.Spec{}, errors.New("files must be a non-empty array of {path, edits} objects")
+			return operation.Spec{}, errors.New("files must list at least one file, each with path and edits")
 		}
 		files := make([]map[string]any, 0, len(entries))
 		for i, entry := range entries {
 			call, ok := entry.(map[string]any)
 			if !ok {
-				return operation.Spec{}, fmt.Errorf("files[%d] is not an object with path and edits", i)
+				return operation.Spec{}, fmt.Errorf("file %d needs path and edits", i+1)
 			}
 			p, _ := call["path"].(string)
 			if p == "" {
-				return operation.Spec{}, fmt.Errorf("files[%d] has no path", i)
+				return operation.Spec{}, fmt.Errorf("file %d has no path", i+1)
 			}
 			edits, err := translateBatchEdits(call["edits"], fmt.Sprintf("files[%d]", i))
 			if err != nil {
@@ -462,7 +462,7 @@ func (b *BatchEditFileTool) Translate(args map[string]any) (operation.Spec, erro
 	}
 	path, _ := args["path"].(string)
 	if path == "" {
-		return operation.Spec{}, errors.New("path is required")
+		return operation.Spec{}, errors.New("give the file or directory path")
 	}
 	edits, err := translateBatchEdits(args["edits"], "edits")
 	if err != nil {
@@ -486,7 +486,7 @@ func batchSpecArgs(spec, args map[string]any) map[string]any {
 func translateBatchEdits(raw any, label string) ([]map[string]any, error) {
 	rawEdits, _ := raw.([]any)
 	if len(rawEdits) == 0 {
-		return nil, fmt.Errorf("%s is required and must not be empty", label)
+		return nil, fmt.Errorf("give %s; it cannot be empty", label)
 	}
 	edits := make([]map[string]any, 0, len(rawEdits))
 	for i, entry := range rawEdits {
@@ -499,13 +499,13 @@ func translateBatchEdits(raw any, label string) ([]map[string]any, error) {
 		start, _ := pair["start"].(string)
 		end, _ := pair["end"].(string)
 		if start != "" && end == "" {
-			return nil, fmt.Errorf("%s edit %d has a start anchor without an end anchor", label, i+1)
+			return nil, fmt.Errorf("%s edit %d has start without end; give both", label, i+1)
 		}
 		if start != "" && oldText != "" {
-			return nil, fmt.Errorf("%s edit %d has both old_text and start/end anchors; send one", label, i+1)
+			return nil, fmt.Errorf("%s edit %d has both old_text and start with end; send one form", label, i+1)
 		}
 		if start == "" && oldText == "" {
-			return nil, fmt.Errorf("%s edit %d has neither old_text nor start/end anchors", label, i+1)
+			return nil, fmt.Errorf("%s edit %d needs old_text, or both start and end", label, i+1)
 		}
 		normalized := map[string]any{"new_text": newText}
 		if start != "" {

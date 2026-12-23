@@ -76,7 +76,7 @@ func TestGoalRunPurelyRetriesAnEmptyFinal(t *testing.T) {
 	if count != 5 {
 		t.Errorf("requests = %d, want 5 (initial, three pure retries, one forced final)", count)
 	}
-	if final != "The model completed without producing a final response." {
+	if final != "I did not manage to write up an answer." {
 		t.Errorf("final = %q, want the honest fallback", final)
 	}
 }
@@ -88,7 +88,7 @@ func TestNonGoalRunStillForcesAFinalAfterOneEmptyAnswer(t *testing.T) {
 	if count != 2 {
 		t.Errorf("requests = %d, want 2 (initial, one answer-only retry)", count)
 	}
-	if final != "The model completed without producing a final response." {
+	if final != "I did not manage to write up an answer." {
 		t.Errorf("final = %q, want the honest fallback", final)
 	}
 }

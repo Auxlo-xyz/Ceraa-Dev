@@ -24,7 +24,7 @@ func (s *Server) metricsService(w http.ResponseWriter, r *http.Request) (*metric
 		return nil, false
 	}
 	if s.cfg.Metrics == nil {
-		http.Error(w, "metrics are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Your numbers are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return nil, false
 	}
 	return s.cfg.Metrics, true
@@ -33,19 +33,19 @@ func (s *Server) metricsService(w http.ResponseWriter, r *http.Request) (*metric
 func metricsError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, metrics.ErrNotOwner), errors.Is(err, metrics.ErrConfirm):
-		http.Error(w, err.Error(), http.StatusForbidden)
+		writePlainError(w, err, http.StatusForbidden)
 	case errors.Is(err, metrics.ErrNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writePlainError(w, err, http.StatusNotFound)
 	case errors.Is(err, metrics.ErrInvalid):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 	}
 }
 
 func decodeMetrics(w http.ResponseWriter, r *http.Request, into any) bool {
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(into); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -110,7 +110,7 @@ func (s *Server) handleMetricDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !body.Confirm {
-		http.Error(w, "delete requires confirm", http.StatusForbidden)
+		http.Error(w, "Confirm the delete first, then try again.", http.StatusForbidden)
 		return
 	}
 	if err := svc.Delete(s.cfg.AllowID, r.PathValue("id")); err != nil {

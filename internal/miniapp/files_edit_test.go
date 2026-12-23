@@ -44,7 +44,7 @@ func TestFileReadHandler(t *testing.T) {
 	srv.cfg.ReadFile = func(rel string) (string, error) { return "", errors.New("not a file") }
 	rec = httptest.NewRecorder()
 	srv.handleFileRead(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not a file") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Not a file") {
 		t.Fatalf("read refusal = (%d, %q)", rec.Code, rec.Body.String())
 	}
 }
@@ -293,7 +293,7 @@ func TestFileSuggestHandler(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/files/suggest", strings.NewReader(`{"path":"files/a.txt","before":"func m","after":"()"}`))
 	srv.handleFileSuggest(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "no provider") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "No provider") {
 		t.Fatalf("suggest refusal = (%d, %q)", rec.Code, rec.Body.String())
 	}
 }

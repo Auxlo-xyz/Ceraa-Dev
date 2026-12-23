@@ -199,7 +199,7 @@ type GroupUpdate struct {
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Meta == nil {
-		http.Error(w, "metadata is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "That detail is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	writeJSON(w, map[string]any{"meta": s.cfg.Meta()})
@@ -207,12 +207,12 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Subscriptions == nil {
-		http.Error(w, "subscriptions are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Sign-ins are not available here right now. Try Provider in the chat menu.", http.StatusServiceUnavailable)
 		return
 	}
 	entries, err := s.cfg.Subscriptions()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if entries == nil {
@@ -223,12 +223,12 @@ func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Catalog == nil {
-		http.Error(w, "catalog is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "The model list is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	snapshot, err := s.cfg.Catalog()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if snapshot == nil {
@@ -239,12 +239,12 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRefreshCatalog(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.RefreshCatalog == nil {
-		http.Error(w, "catalog cannot be refreshed from this surface", http.StatusServiceUnavailable)
+		http.Error(w, "The model list cannot be refreshed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	snapshot, err := s.cfg.RefreshCatalog()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if snapshot == nil {
@@ -255,12 +255,12 @@ func (s *Server) handleRefreshCatalog(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Providers == nil {
-		http.Error(w, "providers are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Providers are not available here right now. Try Provider in the chat menu.", http.StatusServiceUnavailable)
 		return
 	}
 	active, list, err := s.cfg.Providers()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if list == nil {
@@ -271,7 +271,7 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ProviderModels == nil {
-		http.Error(w, "provider models are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Provider models are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -282,29 +282,29 @@ func (s *Server) handleProviderModels(w http.ResponseWriter, r *http.Request) {
 	}
 	body := map[string]any{"models": models, "source": source}
 	if err != nil {
-		body["error"] = err.Error()
+		body["error"] = plainErrorText(err, http.StatusBadGateway)
 	}
 	writeJSON(w, body)
 }
 
 func (s *Server) handleSetActiveProvider(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetActiveProvider == nil {
-		http.Error(w, "providers cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Providers cannot be changed here right now. Try Provider in the chat menu.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
 		Active string `json:"active"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(body.Active) == "" {
-		http.Error(w, "no provider named", http.StatusBadRequest)
+		http.Error(w, "Pick a provider first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetActiveProvider(strings.TrimSpace(body.Active)); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.handleProviders(w, r)
@@ -312,21 +312,21 @@ func (s *Server) handleSetActiveProvider(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SaveProvider == nil {
-		http.Error(w, "providers cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Providers cannot be changed here right now. Try Provider in the chat menu.", http.StatusServiceUnavailable)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		http.Error(w, "no provider named", http.StatusBadRequest)
+		http.Error(w, "Pick a provider first, then try again.", http.StatusBadRequest)
 		return
 	}
 	var profile map[string]any
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&profile); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SaveProvider(id, profile); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.handleProviders(w, r)
@@ -334,16 +334,16 @@ func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.DeleteProvider == nil {
-		http.Error(w, "providers cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Providers cannot be changed here right now. Try Provider in the chat menu.", http.StatusServiceUnavailable)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		http.Error(w, "no provider named", http.StatusBadRequest)
+		http.Error(w, "Pick a provider first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.DeleteProvider(id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.handleProviders(w, r)
@@ -351,7 +351,7 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunParams(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.RunParams == nil {
-		http.Error(w, "run parameters are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Those settings are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	params := s.cfg.RunParams()
@@ -363,22 +363,22 @@ func (s *Server) handleRunParams(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetRunParams(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetRunParams == nil {
-		http.Error(w, "run parameters cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Those settings cannot be changed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
 		Params map[string]any `json:"params"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if len(body.Params) == 0 {
-		http.Error(w, "no parameters to change", http.StatusBadRequest)
+		http.Error(w, "Nothing changed. Edit a setting first, then save.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetRunParams(body.Params); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.handleRunParams(w, r)
@@ -388,7 +388,7 @@ func (s *Server) handleSetRunParams(w http.ResponseWriter, r *http.Request) {
 // the roster names what runs, never what runs it with.
 func (s *Server) handleMcps(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Mcps == nil {
-		http.Error(w, "mcps are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Connected tools are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	mcps := s.cfg.Mcps()
@@ -400,12 +400,12 @@ func (s *Server) handleMcps(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Tools == nil {
-		http.Error(w, "tools are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Tools are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	allowed, inventory, err := s.cfg.Tools()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if allowed == nil {
@@ -419,7 +419,7 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetToolAllowed(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetToolAllowed == nil {
-		http.Error(w, "tools cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Tools cannot be changed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
@@ -427,15 +427,15 @@ func (s *Server) handleSetToolAllowed(w http.ResponseWriter, r *http.Request) {
 		Allowed *bool  `json:"allowed"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(body.Name) == "" || body.Allowed == nil {
-		http.Error(w, "a tool name and an allowed value are required", http.StatusBadRequest)
+		http.Error(w, "Name the tool and whether it is allowed, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetToolAllowed(strings.TrimSpace(body.Name), *body.Allowed); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.handleTools(w, r)
@@ -443,7 +443,7 @@ func (s *Server) handleSetToolAllowed(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCompaction(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.TriggerCompaction == nil {
-		http.Error(w, "compaction cannot be triggered from this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Tidying memory is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
@@ -452,7 +452,7 @@ func (s *Server) handleCompaction(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body)
 	report, err := s.cfg.TriggerCompaction(strings.TrimSpace(body.SessionID))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	if report == nil {
@@ -465,7 +465,7 @@ func (s *Server) handleCompaction(w http.ResponseWriter, r *http.Request) {
 // carries. The next message stamps it on the session.
 func (s *Server) handleTimezone(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetTimezone == nil {
-		http.Error(w, "timezone cannot be set from this surface", http.StatusServiceUnavailable)
+		http.Error(w, "The timezone cannot be set here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
@@ -474,11 +474,11 @@ func (s *Server) handleTimezone(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body)
 	zone := strings.TrimSpace(body.Timezone)
 	if zone == "" || len(zone) > 64 {
-		http.Error(w, "timezone must be an IANA zone name", http.StatusBadRequest)
+		http.Error(w, "Use a timezone name like Africa/Lagos, Europe/Berlin, America/Toronto, Asia/Tokyo, or Australia/Sydney.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetTimezone(zone); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"timezone": zone})
@@ -486,12 +486,12 @@ func (s *Server) handleTimezone(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Skills == nil {
-		http.Error(w, "skills are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Saved skills are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	skills, err := s.cfg.Skills()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if skills == nil {
@@ -502,12 +502,12 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Schedules == nil {
-		http.Error(w, "schedules are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Schedules are not available here right now. Try /schedule in chat.", http.StatusServiceUnavailable)
 		return
 	}
 	jobs, err := s.cfg.Schedules()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if jobs == nil {
@@ -518,17 +518,17 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddSchedule(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.AddSchedule == nil {
-		http.Error(w, "schedules cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Schedules cannot be changed here right now. Try /schedule in chat.", http.StatusServiceUnavailable)
 		return
 	}
 	var job map[string]any
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&job); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	id, err := s.cfg.AddSchedule(job)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"id": id, "added": true})
@@ -536,16 +536,16 @@ func (s *Server) handleAddSchedule(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.DeleteSchedule == nil {
-		http.Error(w, "schedules cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Schedules cannot be changed here right now. Try /schedule in chat.", http.StatusServiceUnavailable)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		http.Error(w, "no job named", http.StatusBadRequest)
+		http.Error(w, "Pick a schedule first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.DeleteSchedule(id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"id": id, "deleted": true})
@@ -553,12 +553,12 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Stats == nil {
-		http.Error(w, "stats are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Your numbers are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	stats, err := s.cfg.Stats()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if stats == nil {
@@ -569,12 +569,12 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Activity == nil {
-		http.Error(w, "activity is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Activity is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	activity, err := s.cfg.Activity()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if activity == nil {
@@ -585,12 +585,12 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Files == nil {
-		http.Error(w, "files are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Files are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	entries, err := s.cfg.Files(r.URL.Query().Get("path"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	if entries == nil {
@@ -605,17 +605,17 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 // actual refusal instead of a generic failure.
 func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ReadFile == nil {
-		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "The file editor is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	rel := r.URL.Query().Get("path")
 	if rel == "" {
-		http.Error(w, "no path named", http.StatusBadRequest)
+		http.Error(w, "Name a file first, then try again.", http.StatusBadRequest)
 		return
 	}
 	content, err := s.cfg.ReadFile(rel)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"path": rel, "content": content})
@@ -626,7 +626,7 @@ func (s *Server) handleFileRead(w http.ResponseWriter, r *http.Request) {
 // to stop a hostile client from streaming in without bound.
 func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.WriteFile == nil {
-		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "The file editor is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
@@ -634,15 +634,15 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if body.Path == "" {
-		http.Error(w, "no path named", http.StatusBadRequest)
+		http.Error(w, "Name a file first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.WriteFile(body.Path, body.Content); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"path": body.Path, "written": true})
@@ -653,22 +653,22 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 // refused path answers 400 with its reason, so the page can show why.
 func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.DeleteFile == nil {
-		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "The file editor is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
 		Path string `json:"path"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if body.Path == "" {
-		http.Error(w, "no path named", http.StatusBadRequest)
+		http.Error(w, "Name a file first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.DeleteFile(body.Path); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"path": body.Path, "deleted": true})
@@ -841,7 +841,7 @@ func appendGapContext(cur *DiffHunk, om, nm []string, oi, ni, gap int) {
 // the review sees exactly what a save would overwrite.
 func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ReadFile == nil {
-		http.Error(w, "the file editor is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "The file editor is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
@@ -849,16 +849,16 @@ func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if body.Path == "" {
-		http.Error(w, "no path named", http.StatusBadRequest)
+		http.Error(w, "Name a file first, then try again.", http.StatusBadRequest)
 		return
 	}
 	base, err := s.cfg.ReadFile(body.Path)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	if base == body.Content {
@@ -874,7 +874,7 @@ func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 // completions as best-effort without the surface pretending to have one.
 func (s *Server) handleFileSuggest(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Suggest == nil {
-		http.Error(w, "completions are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Suggestions are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
@@ -883,12 +883,12 @@ func (s *Server) handleFileSuggest(w http.ResponseWriter, r *http.Request) {
 		After  string `json:"after"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	suggestion, err := s.cfg.Suggest(body.Path, body.Before, body.After)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"suggestion": suggestion})
@@ -896,12 +896,12 @@ func (s *Server) handleFileSuggest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Status == nil {
-		http.Error(w, "status is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Status is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	status, err := s.cfg.Status()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if status == nil {
@@ -912,12 +912,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Snapshots == nil {
-		http.Error(w, "snapshots are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Saved file copies are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	entries, err := s.cfg.Snapshots()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if entries == nil {
@@ -928,23 +928,23 @@ func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.RevertSnapshot == nil {
-		http.Error(w, "snapshot revert is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Undoing a file change is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
 		Path string `json:"path"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(body.Path) == "" {
-		http.Error(w, "no path named", http.StatusBadRequest)
+		http.Error(w, "Name a file first, then try again.", http.StatusBadRequest)
 		return
 	}
 	entry, err := s.cfg.RevertSnapshot(body.Path)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"reverted": entry})
@@ -952,12 +952,12 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Worktrees == nil {
-		http.Error(w, "worktrees are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Git work folders are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	list, err := s.cfg.Worktrees()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if list.Worktrees == nil {
@@ -968,12 +968,12 @@ func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTodos(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Todos == nil {
-		http.Error(w, "todos are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "To-dos are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	entries, err := s.cfg.Todos(r.URL.Query().Get("session"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	if entries == nil {
@@ -983,7 +983,7 @@ func (s *Server) handleTodos(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Goal != nil {
 		goalEntry, err = s.cfg.Goal(r.URL.Query().Get("session"))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writePlainError(w, err, http.StatusBadRequest)
 			return
 		}
 	}
@@ -992,7 +992,7 @@ func (s *Server) handleTodos(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.RenameSession == nil {
-		http.Error(w, "sessions cannot be renamed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Chats cannot be renamed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -1000,15 +1000,15 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 		Title string `json:"title"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if id == "" || strings.TrimSpace(body.Title) == "" {
-		http.Error(w, "a session id and a title are required", http.StatusBadRequest)
+		http.Error(w, "Pick a chat and give it a title, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.RenameSession(id, strings.TrimSpace(body.Title)); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"id": id, "renamed": true})
@@ -1016,16 +1016,16 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.DeleteSession == nil {
-		http.Error(w, "sessions cannot be deleted on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Chats cannot be deleted here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		http.Error(w, "no session named", http.StatusBadRequest)
+		http.Error(w, "Pick a chat first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.DeleteSession(id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"id": id, "deleted": true})
@@ -1033,7 +1033,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetTodo(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetTodo == nil {
-		http.Error(w, "todos cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "To-dos cannot be changed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
@@ -1042,20 +1042,20 @@ func (s *Server) handleSetTodo(w http.ResponseWriter, r *http.Request) {
 		Status  string `json:"status"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(body.Session) == "" || strings.TrimSpace(body.Content) == "" {
-		http.Error(w, "a session and a todo are required", http.StatusBadRequest)
+		http.Error(w, "Pick a chat and a to-do, then try again.", http.StatusBadRequest)
 		return
 	}
 	status := strings.ToLower(strings.TrimSpace(body.Status))
 	if status != "completed" && status != "pending" {
-		http.Error(w, "status must be completed or pending", http.StatusBadRequest)
+		http.Error(w, "That can only be marked done or not done. Pick one and try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetTodo(strings.TrimSpace(body.Session), body.Content, status); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"updated": true})
@@ -1063,12 +1063,12 @@ func (s *Server) handleSetTodo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Projects == nil {
-		http.Error(w, "projects are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Projects are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	projects, err := s.cfg.Projects()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if projects == nil {
@@ -1079,22 +1079,22 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetProject(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetProject == nil {
-		http.Error(w, "projects cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Projects cannot be changed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
 		Root string `json:"root"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(body.Root) == "" {
-		http.Error(w, "no project root named", http.StatusBadRequest)
+		http.Error(w, "Pick a project folder first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetProject(strings.TrimSpace(body.Root)); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.handleProjects(w, r)
@@ -1111,18 +1111,18 @@ func (s *Server) handleSetProject(w http.ResponseWriter, r *http.Request) {
 // started) session.
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.StopActiveRun == nil {
-		http.Error(w, "runs cannot be stopped from this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Work cannot be stopped here right now. Send /stop in chat.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
 		Chat int64 `json:"chat"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if body.Chat == 0 {
-		http.Error(w, "no chat named", http.StatusBadRequest)
+		http.Error(w, "Pick a chat first, then try again.", http.StatusBadRequest)
 		return
 	}
 	stopped, sessionID := s.cfg.StopActiveRun(body.Chat)
@@ -1130,7 +1130,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		// 409 rather than a success. A stop that found nothing has not stopped
 		// anything, and returning 200 would let the button report a halt that
 		// did not happen.
-		http.Error(w, "no active run to cancel", http.StatusConflict)
+		http.Error(w, "Nothing is running, so there is nothing to stop.", http.StatusConflict)
 		return
 	}
 	writeJSON(w, map[string]any{"cancelled": true, "session": sessionID})
@@ -1138,12 +1138,12 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Groups == nil {
-		http.Error(w, "groups are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Groups are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	entries, err := s.cfg.Groups()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if entries == nil {
@@ -1154,20 +1154,20 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetGroup(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetGroup == nil {
-		http.Error(w, "groups cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Groups cannot be changed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body GroupUpdate
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSpace(body.ChatID) == "" {
-		http.Error(w, "a group chat id is required", http.StatusBadRequest)
+		http.Error(w, "Name the group chat first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetGroup(body); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"chat_id": body.ChatID, "updated": true})
@@ -1178,7 +1178,7 @@ func (s *Server) handleSetGroup(w http.ResponseWriter, r *http.Request) {
 // flows; here a nil function answers 503 like the other injected concerns.
 func (s *Server) handleSubscriptionAction(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SubscriptionAction == nil {
-		http.Error(w, "subscriptions cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Sign-ins cannot be changed here right now. Try Provider in the chat menu.", http.StatusServiceUnavailable)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -1187,16 +1187,16 @@ func (s *Server) handleSubscriptionAction(w http.ResponseWriter, r *http.Request
 		Value  string `json:"value"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if id == "" || strings.TrimSpace(body.Action) == "" {
-		http.Error(w, "a subscription and an action are required", http.StatusBadRequest)
+		http.Error(w, "Pick a sign-in and a step, then try again.", http.StatusBadRequest)
 		return
 	}
 	flow, err := s.cfg.SubscriptionAction(id, strings.TrimSpace(body.Action), body.Value)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"flow": flow})

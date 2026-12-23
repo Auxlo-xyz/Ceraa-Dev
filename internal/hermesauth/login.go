@@ -57,12 +57,12 @@ func (f *LoginFlow) StatusSnapshot() (Status, string, string) {
 }
 
 func (f *LoginFlow) ResultMessage() string {
-	status, message, userCode := f.StatusSnapshot()
+	status, _, userCode := f.StatusSnapshot()
 	switch status {
 	case StatusSucceeded:
-		return "✅ Hermes/Nous login successful. The Ceraa Hermes provider is ready."
+		return "✅ Signed in to Hermes. It is ready to use."
 	case StatusFailed:
-		return "❌ Hermes login failed: " + message
+		return "❌ That Hermes sign-in did not work. Nothing was saved. Try again from Provider."
 	default:
 		return fmt.Sprintf("🔐 Hermes Device Login\n\n1. Open: %s\n2. Enter code: <code>%s</code>\n3. Approve in the browser, then tap Check Login Status", f.VerificationURL, userCode)
 	}

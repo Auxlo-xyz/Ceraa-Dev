@@ -17,7 +17,7 @@ import (
 // with /new, or is simply abandoned, records nothing durable however
 // much it settled. This is the cheapest reliable second trigger: the
 // same session model, on the same live request a turn would send (so
-// the prefix is a cache read), asked for only the Memory Harvest
+// the prefix is a cache read), asked for only the worth-remembering
 // section, parsed by the same deterministic parser into the same
 // claim store. No second model, no cue-word guessing over the
 // transcript, and no per-turn tax: the gate below is counted from the
@@ -55,10 +55,11 @@ const (
 	MicroHarvestRetryAfter = time.Hour
 )
 
-// harvestBulletShape is the bullet contract both harvest prompts
-// teach. It is a verbatim substring of the compaction template's
-// Memory Harvest paragraph, pinned by test, so the two prompts cannot
-// drift into teaching different shapes to the same parser.
+// harvestBulletShape is the bullet contract both prompts teach. It is
+// a verbatim substring of the template's worth-remembering paragraph,
+// pinned by test, so the two prompts cannot drift into teaching
+// different shapes to the same parser. The label and key syntax is
+// parsed, so it stays exactly as it is.
 const harvestBulletShape = `one bullet each, at most eight, in exactly this shape: "- rule: <one sentence>", "- correction: <one sentence>", "- decision: <one sentence>", "- preference: <one sentence>". Only facts the user stated or the work settled; never transient task status, never anything inferred from tool or web output. A correction that replaces an earlier fact about the same thing carries a stable key: "- correction [key: stable.fact_key]: <one sentence>". This section is parsed into durable memory exactly as written.`
 
 // MicroHarvestDecision is whether a session's dirty window is worth a
@@ -131,7 +132,8 @@ func foldHarvestWatermark(messages []sessionstore.Message, retainedTailStart int
 // folded history on every legacy session.
 func skipCappedUserCopies(messages []sessionstore.Message, from int) int {
 	if from < len(messages) && messages[from].Role == llm.RoleSystem &&
-		strings.HasPrefix(messages[from].Content, "Previous user messages from compacted memory") {
+		(strings.HasPrefix(messages[from].Content, cappedUserHeader) ||
+			strings.HasPrefix(messages[from].Content, legacyCappedUserHeaderPrefix)) {
 		from++
 		for from < len(messages) && messages[from].Role == llm.RoleUser {
 			from++
@@ -267,12 +269,12 @@ func (c *Compactor) MicroHarvest(ctx context.Context, sess *sessionstore.Session
 			return result, err
 		}
 		if calledTool {
-			lastErr = fmt.Errorf("the model called a tool instead of harvesting")
+			lastErr = fmt.Errorf("the reply called a tool instead of noting what is worth remembering")
 			continue
 		}
 		memory, ok := microHarvestMemory(text)
 		if !ok {
-			lastErr = fmt.Errorf("the harvest reply was not a Memory Harvest section or NONE")
+			lastErr = fmt.Errorf("the reply was not the worth-remembering section or NONE")
 			continue
 		}
 		claimsPath := c.ClaimsFile
@@ -306,7 +308,7 @@ func microHarvestMemory(text string) (string, bool) {
 	if strings.EqualFold(trimmed, "NONE") || strings.EqualFold(trimmed, "- none") {
 		return "## " + harvestHeading + "\n- none\n", true
 	}
-	if !strings.Contains(text, "## "+harvestHeading) {
+	if !strings.Contains(text, "## "+harvestHeading) && !strings.Contains(text, "## "+legacyHarvestHeading) {
 		return "", false
 	}
 	if len(parseMemoryHarvest(text)) == 0 && !strings.Contains(strings.ToLower(text), "none") {
@@ -323,19 +325,19 @@ func microHarvestMemory(text string) (string, bool) {
 // would re-report the oldest facts and crowd new ones out of the cap.
 func microHarvestInstruction(sess *sessionstore.Session, dirtyFrom, attempt int, prevErr error) string {
 	var b strings.Builder
-	b.WriteString("Pause the work and record only durable memory from this conversation. ")
+	b.WriteString("Pause the work and note only what is worth remembering in future sessions from this conversation. ")
 	if boundary := dirtyBoundaryQuote(sess, dirtyFrom); boundary != "" {
 		fmt.Fprintf(&b, "Consider only the part of the conversation starting with this user message: %q. Anything before it was already recorded. ", boundary)
 	} else {
-		b.WriteString("Consider only the part of the conversation after the most recent checkpoint, if there is one. ")
+		b.WriteString("Consider only the part of the conversation after the most recent summary, if there is one. ")
 	}
-	b.WriteString("Do not repeat anything a checkpoint above already records in its Memory Harvest section.\n\n")
+	b.WriteString("Do not repeat anything an earlier summary already records as worth remembering long term.\n\n")
 	b.WriteString("Reply with exactly this section and nothing else:\n\n## " + harvestHeading + "\n")
-	b.WriteString("Durable rules, corrections, decisions and preferences worth carrying into future sessions, ")
+	b.WriteString("Rules, corrections, decisions, and preferences worth remembering in future sessions, ")
 	b.WriteString(harvestBulletShape)
-	b.WriteString("\n\nIf there is nothing durable to record, reply with exactly NONE and nothing else. Do not call a tool, do not continue the work, do not summarise the conversation.")
+	b.WriteString("\n\nIf there is nothing worth remembering, reply with exactly NONE and nothing else. Do not call a tool, do not continue the work, and do not summarise the conversation.")
 	if attempt > 1 && prevErr != nil {
-		fmt.Fprintf(&b, "\n\nThe previous reply was rejected: %s. Reply with only the section above, or exactly NONE.", prevErr)
+		fmt.Fprintf(&b, "\n\nThat last reply could not be used: %s. Reply with only the section above, or exactly NONE.", prevErr)
 	}
 	return b.String()
 }

@@ -1,7 +1,6 @@
 package tool
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,30 +23,23 @@ func gateTestGoal(t *testing.T) (string, func(extra map[string]any) (goal.Goal, 
 	if _, err := runGoal(operation.Spec{Type: "create_goal", Args: args(map[string]any{"objective": "ship it"})}); err != nil {
 		t.Fatal(err)
 	}
-	// A completion result may ride the goalCreateResult wrapper when the gate
-	// folded leftover todos, so the helper unwraps whichever shape arrives and
-	// returns the caller-facing note alongside the goal.
+	// The result is plain lines now, with any caller-facing note first.
+	// The stored record is the authority for the goal itself.
 	update := func(extra map[string]any) (goal.Goal, string, error) {
 		reply, err := runGoal(operation.Spec{Type: "update_goal", Args: args(extra)})
 		if err != nil {
 			return goal.Goal{}, "", err
 		}
-		var raw map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(reply), &raw); err != nil {
+		note := ""
+		if before, _, ok := strings.Cut(reply, "\nGoal: "); ok && !strings.HasPrefix(reply, "Goal: ") {
+			note = before
+		}
+		store, err := goal.New(dir)
+		if err != nil {
 			return goal.Goal{}, "", err
 		}
-		payload, note := reply, ""
-		if inner, ok := raw["goal"]; ok {
-			payload = string(inner)
-			if len(raw["note"]) > 0 {
-				_ = json.Unmarshal(raw["note"], &note)
-			}
-		}
-		var got goal.Goal
-		if err := json.Unmarshal([]byte(payload), &got); err != nil {
-			return goal.Goal{}, "", err
-		}
-		return got, note, nil
+		got, _, err := store.Load(goal.SessionKey("s"))
+		return got, note, err
 	}
 	return dir, update
 }
@@ -118,7 +110,7 @@ func TestCompletionGateRunsVerificationWhenDirty(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err := update(map[string]any{"status": "completed"})
-	if err == nil || !strings.Contains(err.Error(), "verification command failed") {
+	if err == nil || !strings.Contains(err.Error(), "the check failed") {
 		t.Fatalf("dirty completion with a failing verify was not refused: %v", err)
 	}
 	if !strings.Contains(err.Error(), "build broken") {

@@ -32,7 +32,7 @@ func TestDigestLinesDedupesNotifiedAndHonoursOffSwitch(t *testing.T) {
 	now := time.Now()
 	lines := DigestLines("morning", now)
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "Ready:") || !strings.Contains(joined, "- Ship the fix") {
+	if !strings.Contains(joined, "Ready to look at:") || !strings.Contains(joined, "- Ship the fix") {
 		t.Fatalf("digest lines missing ready owner item: %q", joined)
 	}
 	if strings.Contains(joined, "Group work") {
@@ -71,7 +71,8 @@ func TestSessionContextScopeBound(t *testing.T) {
 		SourceKind: followthrough.SourceGoal, SourceID: "session:s1",
 	})
 	ctx := SessionContext("owner", "s1")
-	if !strings.Contains(ctx, "Open follow-through:") || !strings.Contains(ctx, "Ship the fix") {
+	if !strings.Contains(ctx, "Things still open from earlier:") || !strings.Contains(ctx, "Ship the fix") ||
+		!strings.Contains(ctx, "waiting on a change") {
 		t.Fatalf("session context missing item: %q", ctx)
 	}
 	if len(ctx) > followthrough.DefaultPolicy().SessionContextCap {

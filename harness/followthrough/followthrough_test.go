@@ -964,7 +964,7 @@ func TestReconcileLostPreparation(t *testing.T) {
 	for _, r := range results {
 		byItem[r.ItemID] = r
 	}
-	if byItem[lost.ID].Action != "decision_created" || !strings.Contains(byItem[lost.ID].Loss, "child-lost") {
+	if byItem[lost.ID].Action != "decision_created" || strings.Contains(byItem[lost.ID].Loss, "child-lost") || strings.Contains(byItem[lost.ID].Loss, "attempt-7") || !strings.Contains(byItem[lost.ID].Loss, "did not survive") {
 		t.Fatalf("lost reconcile = %+v", byItem[lost.ID])
 	}
 	got, _ := store.GetItem(lost.ID)
@@ -1052,8 +1052,14 @@ func TestSessionContextCappedAndScoped(t *testing.T) {
 	if strings.Contains(ctx, "Group secret") || strings.Contains(ctx, "Other session") || strings.Contains(ctx, "Finished") {
 		t.Fatalf("session context leaked or included closed work:\n%s", ctx)
 	}
-	if !strings.Contains(ctx, "decision pending") {
+	if !strings.Contains(ctx, "Things still open from earlier:") ||
+		!strings.Contains(ctx, "waiting on you") {
 		t.Fatalf("session context missing decision:\n%s", ctx)
+	}
+	for _, jargon := range []string{"follow-through", "decision pending", "ready for review", "held"} {
+		if strings.Contains(ctx, jargon) {
+			t.Fatalf("session context carries registry wording %q:\n%s", jargon, ctx)
+		}
 	}
 	if strings.Contains(ctx, "\u2014") {
 		t.Fatal("session context contains an em dash")
@@ -1074,7 +1080,7 @@ func TestStatePacketCapped(t *testing.T) {
 	if len(packet) > p.StatePacketCap {
 		t.Fatalf("state packet %d bytes over cap %d", len(packet), p.StatePacketCap)
 	}
-	for _, want := range []string{"Commitment:", "Current state: blocked", "Allowed actions: prepare only", "Return:"} {
+	for _, want := range []string{"While Edgewise benchmark is waiting", "it is stuck", "You may get things ready, nothing more.", "Reply with your judgement"} {
 		if !strings.Contains(packet, want) {
 			t.Fatalf("packet missing %q:\n%s", want, packet)
 		}
@@ -1098,7 +1104,7 @@ func TestDigestBuilderDedupesFingerprints(t *testing.T) {
 		{ID: "d2", FollowThroughID: "3", Question: "Old question?", State: DecisionExpired},
 	}
 	morning := p.BuildDigest(DigestMorning, items, decisions, noon, nil)
-	if !strings.Contains(morning.Text, "Decisions pending") || !strings.Contains(morning.Text, "Ready") {
+	if !strings.Contains(morning.Text, "Waiting on you") || !strings.Contains(morning.Text, "Ready to look at") {
 		t.Fatalf("morning digest:\n%s", morning.Text)
 	}
 	if strings.Contains(morning.Text, "Blocked item") {
@@ -1114,11 +1120,11 @@ func TestDigestBuilderDedupesFingerprints(t *testing.T) {
 		t.Fatalf("digest repeated sent fingerprints:\n%s", again.Text)
 	}
 	evening := p.BuildDigest(DigestEvening, items, decisions, noon, nil)
-	if !strings.Contains(evening.Text, "Advanced today") || !strings.Contains(evening.Text, "Needs a choice tomorrow") {
+	if !strings.Contains(evening.Text, "Moved today") || !strings.Contains(evening.Text, "Needs your call") {
 		t.Fatalf("evening digest:\n%s", evening.Text)
 	}
 	mistake := p.BuildDigest(DigestMistake, items, decisions, noon, nil)
-	for _, want := range []string{"Lost or failed work", "Expired without value", "Decisions that expired"} {
+	for _, want := range []string{"Work got lost", "Let go", "Questions that timed out"} {
 		if !strings.Contains(mistake.Text, want) {
 			t.Fatalf("mistake digest missing %q:\n%s", want, mistake.Text)
 		}
@@ -1262,7 +1268,7 @@ func TestWatcherAcceptanceRunnerReturns(t *testing.T) {
 		t.Fatalf("runner return notifications = %+v", result.Notifications)
 	}
 	n := result.Notifications[0]
-	if n.Kind != NotifyBlockerCleared || !strings.Contains(n.Text, "Prepared work is attached") {
+	if n.Kind != NotifyBlockerCleared || !strings.Contains(n.Text, "something ready to show you") {
 		t.Fatalf("runner return notification = %+v", n)
 	}
 	got, _ := store.GetItem(it.ID)

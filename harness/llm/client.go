@@ -1075,7 +1075,7 @@ func normalizeItemsForChat(items []Item) []Item {
 				continue
 			}
 			results[call.ID] = struct{}{}
-			normalized = append(normalized, Item{Kind: "text", Role: RoleTool, CallID: call.ID, Name: call.Name, Output: "Error: tool result was not recorded", Text: "Error: tool result was not recorded"})
+			normalized = append(normalized, Item{Kind: "text", Role: RoleTool, CallID: call.ID, Name: call.Name, Output: "Error: that result was not recorded, so treat it as not done. Check before trying again.", Text: "Error: that result was not recorded, so treat it as not done. Check before trying again."})
 		}
 	}
 	return normalized

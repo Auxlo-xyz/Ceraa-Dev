@@ -361,7 +361,7 @@ func migrateLegacyKey(dest string) error {
 	}
 	back, err := os.ReadFile(dest)
 	if err != nil || !bytes.Equal(back, data) {
-		return fmt.Errorf("secret store: copied key verification failed: %v", err)
+		return fmt.Errorf("I could not check the copied secret key, so nothing changed. Try again in a moment.")
 	}
 	return os.Remove(legacy)
 }
@@ -555,7 +555,7 @@ func writeKeyFile(dest string, data []byte) error {
 	}
 	back, err := os.ReadFile(dest)
 	if err != nil || !bytes.Equal(back, data) {
-		return fmt.Errorf("secret store: copied key verification failed: %v", err)
+		return fmt.Errorf("I could not check the copied secret key, so nothing changed. Try again in a moment.")
 	}
 	return nil
 }

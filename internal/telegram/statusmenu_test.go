@@ -20,7 +20,7 @@ func TestStatusMenuShowsAReportNotItsOwnName(t *testing.T) {
 	if strings.TrimSpace(text) == "📋 status" {
 		t.Fatal("the status menu body is just the menu name")
 	}
-	for _, want := range []string{"Session:", "Provider:", "Model name:", "messages", "Cache reads returned by the provider:"} {
+	for _, want := range []string{"Chat:", "Provider:", "Model:", "messages", "Came from cache:"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the status report is missing %q:\n%s", want, text)
 		}
@@ -46,7 +46,7 @@ func TestStatusAndContextAreTheSameReport(t *testing.T) {
 func TestStatusReportCarriesContextAndSessionFacts(t *testing.T) {
 	isolateState(t)
 	text, _ := menuReportText("status", 1)
-	for _, want := range []string{"Context:", "Cache reads returned by the provider:", "Session:", "Mode:", "Endpoint:"} {
+	for _, want := range []string{"Memory of this chat:", "Came from cache:", "Chat:", "Working style:", "Provider:"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("merged report lost %q:\n%s", want, text)
 		}

@@ -222,10 +222,10 @@ func (s *Server) appAuthProof(r *http.Request) bool {
 func (s *Server) refuseAppAuth(w http.ResponseWriter, r *http.Request) {
 	if s.recordAppAuthFailure(r) {
 		w.Header().Set("Retry-After", "60")
-		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		http.Error(w, "Too many tries just now. Wait a moment and try again.", http.StatusTooManyRequests)
 		return
 	}
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	http.Error(w, "This dashboard is locked. Open it again from the Ceraa Telegram bot.", http.StatusUnauthorized)
 }
 
 // appGate is the bearer check every app data endpoint shares, with the
@@ -252,7 +252,7 @@ func (s *Server) handleAppOTPSend(w http.ResponseWriter, r *http.Request) {
 	// lock the owner out of pairing.
 	if s.recordAppAuthFailure(r) {
 		w.Header().Set("Retry-After", "60")
-		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		http.Error(w, "Too many tries just now. Wait a moment and try again.", http.StatusTooManyRequests)
 		return
 	}
 	var req struct {
@@ -331,7 +331,7 @@ func (s *Server) handleAppMessages(w http.ResponseWriter, r *http.Request) {
 		Content         json.RawMessage `json:"content"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if len(req.MessageIDs) > 0 {
@@ -349,11 +349,11 @@ func (s *Server) handleAppMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if text == "" {
-		http.Error(w, "message is empty", http.StatusBadRequest)
+		http.Error(w, "Write something first, then send it.", http.StatusBadRequest)
 		return
 	}
 	if !s.running.CompareAndSwap(false, true) {
-		http.Error(w, "a run is already in progress", http.StatusConflict)
+		http.Error(w, "I am already working on something. Wait for it to finish, or stop it first.", http.StatusConflict)
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -395,11 +395,11 @@ func (s *Server) handleAppUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.cfg.FilesDir == "" {
-		http.Error(w, "file uploads are not enabled on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "File uploads are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		http.Error(w, "expected a multipart form", http.StatusBadRequest)
+		http.Error(w, "That upload did not make sense, so nothing changed. Send the file again.", http.StatusBadRequest)
 		return
 	}
 	saved := make([]map[string]any, 0, 4)

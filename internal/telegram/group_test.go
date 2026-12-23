@@ -201,7 +201,7 @@ func TestGroupJoinEnableKickRejoin(t *testing.T) {
 		"new_chat_member":{"status":"member","user":{"id":%d,"is_bot":true}}}}`,
 		testGroupID, testOwnerID, testBotID, testBotID))
 	handleMyChatMember("tok", testOwnerID, join)
-	if !strings.Contains(cap.text(), "not enabled in this group yet") {
+	if !strings.Contains(cap.text(), "not turned on in this group yet") {
 		t.Fatalf("welcome missing: %q", cap.text())
 	}
 	if defaultState.group(testGroupID).enabled() {
@@ -251,7 +251,7 @@ func TestGroupJoinEnableKickRejoin(t *testing.T) {
 	if cfg.Sessions["0"] != "" {
 		t.Fatalf("re-add rebound old session: %+v", cfg)
 	}
-	if !strings.Contains(cap.text(), "Membership may have changed") {
+	if !strings.Contains(cap.text(), "People may have changed") {
 		t.Fatalf("re-add welcome missing: %q", cap.text())
 	}
 	// A member prompt before re-enable runs nothing and hears nothing.
@@ -295,7 +295,7 @@ func TestGroupRejoinSuspendsLegacyApproval(t *testing.T) {
 	if cfg.Sessions["0"] != "" || cfg.ArchivedSessions["0"] != "tg-legacy-session" {
 		t.Fatalf("legacy binding not archived: %+v", cfg)
 	}
-	if !strings.Contains(cap.text(), "Membership may have changed") {
+	if !strings.Contains(cap.text(), "People may have changed") {
 		t.Fatalf("re-add welcome missing: %q", cap.text())
 	}
 }

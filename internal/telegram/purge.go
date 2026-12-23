@@ -1,7 +1,6 @@
 package telegram
 
 import (
-	"fmt"
 	"time"
 
 	"ceraa/internal/logger"
@@ -51,10 +50,11 @@ func republishMiniAppAddress(token string, origin string) {
 func handlePurge(token string, chatID int64, start func() (*miniapp.Server, error)) {
 	server, err := start()
 	if err != nil {
-		send(token, chatID, "Mini App unavailable: "+err.Error())
+		logger.Warn("Mini App start: " + err.Error())
+		send(token, chatID, "The Mini App is not available right now. Try again in a moment.")
 		return
 	}
-	send(token, chatID, "Restarting the tunnel...")
+	send(token, chatID, "Refreshing the Mini App connection...")
 	previous := server.CloseTunnel()
 	if previous != "" {
 		logger.Info("Mini App purged tunnel at " + previous)
@@ -77,17 +77,17 @@ func handlePurge(token string, chatID int64, start func() (*miniapp.Server, erro
 	select {
 	case got := <-result:
 		if got.err != nil {
-			send(token, chatID, "No public address. The tunnel client could not start: "+got.err.Error())
+			send(token, chatID, "I could not get a Mini App address. The connection did not come up; try again in a moment.")
 			return
 		}
 		address := got.address
 		publishMiniAppAddress(token, chatID, address)
 		// The inline button, which is the part that survives a stale menu
 		// button. Sent as its own message so it is the thing a thumb lands on.
-		sendMessageWithMarkup(token, chatID, "Tunnel restarted, same address. Tap to open:", purgeKeyboard(address))
+		sendMessageWithMarkup(token, chatID, "Mini App connection refreshed, same link. Tap to open:", purgeKeyboard(address))
 		logger.Info("Mini App purged and republished at " + address)
 	case <-time.After(purgeNotice):
-		send(token, chatID, fmt.Sprintf("Tunnel did not answer within %s. Try again in a moment.", purgeNotice))
+		send(token, chatID, "The Mini App connection did not answer. Try again in a moment.")
 	}
 }
 

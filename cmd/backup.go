@@ -201,7 +201,7 @@ exactly. fail refuses if anything would be replaced.`,
 			case "mirror":
 				mode = backup.ModeMirror
 			default:
-				return fmt.Errorf("cancelled; nothing was changed")
+				return fmt.Errorf("Cancelled. Nothing was changed.")
 			}
 		}
 		if err := backupRestoreMutation.confirm(cmd, "Restore this backup now? Your current install is backed up first"); err != nil {

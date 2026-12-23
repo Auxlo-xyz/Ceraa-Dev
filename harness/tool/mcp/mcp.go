@@ -314,7 +314,7 @@ func (c *Client) handshake(ctx context.Context) error {
 	})
 	if err != nil {
 		c.shutdown()
-		return fmt.Errorf("handshake: %w%s", err, c.stderrTail())
+		return fmt.Errorf("that MCP server did not start up properly: %w%s", err, c.stderrTail())
 	}
 	// The child answers with the revision it speaks, which may be older
 	// than the one offered. Every shape this client uses, tools/list and
@@ -328,12 +328,12 @@ func (c *Client) handshake(ctx context.Context) error {
 	c.protocol = hello.ProtocolVersion
 	if err := c.notify("notifications/initialized"); err != nil {
 		c.shutdown()
-		return fmt.Errorf("handshake: %w%s", err, c.stderrTail())
+		return fmt.Errorf("that MCP server did not start up properly: %w%s", err, c.stderrTail())
 	}
 	raw, err = c.request(ctx, "tools/list", nil)
 	if err != nil {
 		c.shutdown()
-		return fmt.Errorf("tool list: %w%s", err, c.stderrTail())
+		return fmt.Errorf("that MCP server did not list its tools: %w%s", err, c.stderrTail())
 	}
 	var list struct {
 		Tools []struct {
@@ -344,7 +344,7 @@ func (c *Client) handshake(ctx context.Context) error {
 	}
 	if err := json.Unmarshal(raw, &list); err != nil {
 		c.shutdown()
-		return fmt.Errorf("tool list: %w%s", err, c.stderrTail())
+		return fmt.Errorf("that MCP server did not list its tools: %w%s", err, c.stderrTail())
 	}
 	c.tools = make([]ToolDef, 0, len(list.Tools))
 	for _, t := range list.Tools {
@@ -397,7 +397,7 @@ func (e *errCap) tail() string {
 	if len(text) > 1024 {
 		text = text[len(text)-1024:]
 	}
-	return " (child stderr: " + text + ")"
+	return " (it said: " + text + ")"
 }
 
 // request writes one request and waits for its response. The read runs in a
@@ -466,7 +466,7 @@ func (c *Client) request(ctx context.Context, method string, params any) (json.R
 		if err := scanner.Err(); err != nil {
 			cause = err
 		}
-		ch <- reply{nil, fmt.Errorf("%s: the child stopped answering: %w", method, cause)}
+		ch <- reply{nil, fmt.Errorf("%s: that MCP server stopped answering: %w", method, cause)}
 	}()
 
 	select {

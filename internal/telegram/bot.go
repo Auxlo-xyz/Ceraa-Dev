@@ -1804,7 +1804,7 @@ func Run() error {
 			case "/start":
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
 				if !providerConfigured(cfg) {
-					welcome := "Welcome to Ceraa. Choose a provider to finish onboarding."
+					welcome := "Welcome to Ceraa. Pick a provider to get started."
 					if hint := onboardingPromptHint(); hint != "" {
 						welcome += "\n\n" + hint
 					}
@@ -1887,7 +1887,7 @@ func Run() error {
 						}
 					}
 					GetDefaultInbox().CheckAndRecord(u.UpdateID)
-					send(token, u.Message.Chat.ID, "Unknown command. Try /hub")
+					send(token, u.Message.Chat.ID, "I do not know that command. Try /hub for the menu.")
 					continue
 				next:
 				} else {
@@ -1979,13 +1979,83 @@ func handlePromptIn(token string, chatID int64, prompt string, updateID int, ses
 
 // handlePromptInAs is handlePromptIn with the acting user stamped, so the
 // run's registry and permission scope match who actually asked.
+// runFailureText is the whole answer a chat sees when a run fails:
+// one plain sentence naming the likely cause and what to try. The raw
+// error goes to the log only; it used to be the answer, internals and
+// all.
+func runFailureText(err error) string {
+	if err == nil {
+		return "That did not work. Try again."
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "no project"):
+		return "That did not work: no project is picked here. Pick one from the menu, then ask again."
+	case strings.Contains(msg, "401"), strings.Contains(msg, "unauthorized"),
+		strings.Contains(msg, "invalid api key"), strings.Contains(msg, "invalid credential"),
+		strings.Contains(msg, "authentication"):
+		return "That did not work: the provider did not accept the sign-in or key. Check it under Provider, then ask again."
+	case strings.Contains(msg, "402"), strings.Contains(msg, "insufficient"),
+		strings.Contains(msg, "no balance"), strings.Contains(msg, "quota"), strings.Contains(msg, "billing"):
+		return "That did not work: the provider account looks out of balance or credit. Top it up, or pick another provider under Provider."
+	case strings.Contains(msg, "429"), strings.Contains(msg, "rate limit"), strings.Contains(msg, "too many requests"):
+		return "That did not work: the provider is asking us to slow down. Wait a minute and ask again."
+	case strings.Contains(msg, "context length"), strings.Contains(msg, "too long"), strings.Contains(msg, "maximum context"):
+		return "That did not work: this chat has grown too long for the model. Tidy my memory of it, or start a fresh chat with /new."
+	case strings.Contains(msg, "model_not_found"), strings.Contains(msg, "model not found"), strings.Contains(msg, "no such model"):
+		return "That did not work: the provider does not serve that model. Pick another under Model."
+	case strings.Contains(msg, "deadline"), strings.Contains(msg, "timeout"), strings.Contains(msg, "timed out"):
+		return "That did not work: it took too long and gave up. Ask again, and if it keeps happening check Provider."
+	case strings.Contains(msg, "connection"), strings.Contains(msg, "no such host"),
+		strings.Contains(msg, "network"), strings.Contains(msg, "dial tcp"), strings.Contains(msg, "eof"):
+		return "That did not work: I could not reach the provider. Check the connection, then ask again."
+	case strings.Contains(msg, "permission denied"), strings.Contains(msg, "not allowed"):
+		return "That did not work: something it needed was not allowed. Ask again and approve it when I check with you."
+	}
+	return "That did not work. Try again, and if it keeps happening, check Provider in the menu."
+}
+
+// switchFailureText is the one line for a sign-in or switch that did
+// not land. The guard errors are already plain and name the fix, so
+// they are shown; anything else is logged by the caller and answered
+// with the same plain next step.
+func switchFailureText(name string, err error) string {
+	if err != nil {
+		msg := err.Error()
+		if strings.HasPrefix(msg, "pick a model") || strings.HasPrefix(msg, "that model is not") || strings.HasPrefix(msg, "I do not know") {
+			return "Signed in to " + name + ", but " + msg + "."
+		}
+	}
+	return "Signed in to " + name + ", but I could not switch to it. Try Provider in the menu."
+}
+
+// plainDuration says a length of time the way a person would.
+func plainDuration(d time.Duration) string {
+	switch {
+	case d >= time.Hour && d%time.Hour == 0:
+		if d == time.Hour {
+			return "an hour"
+		}
+		return fmt.Sprintf("%d hours", int(d/time.Hour))
+	case d >= time.Minute && d%time.Minute == 0:
+		if d == time.Minute {
+			return "a minute"
+		}
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	case d >= time.Second:
+		return fmt.Sprintf("%d seconds", int(d.Round(time.Second)/time.Second))
+	default:
+		return "a moment"
+	}
+}
+
 func handlePromptInAs(token string, chatID int64, prompt string, updateID int, sessionID, project string, actor runActor) error {
 	if project == "" {
 		project = defaultState.project(chatID)
 	}
 	if project == "" {
 		sessionRuns.clear(chatID)
-		sendMenuMarkup(token, chatID, "Choose a project before sending a task.", menus.InlineForChat("project", 0, chatID, currentSessionID(chatID)))
+		sendMenuMarkup(token, chatID, "Pick a project first, then tell me what you need.", menus.InlineForChat("project", 0, chatID, currentSessionID(chatID)))
 		return errors.New("no project chosen for chat")
 	}
 	// Runs last, after the renderer and the active-run entry are gone, so the
@@ -2172,7 +2242,8 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 			if errors.Is(err, context.Canceled) {
 				doneCh <- promptResult{err: err}
 			} else {
-				doneCh <- promptResult{answer: "error: " + err.Error(), err: err}
+				logger.Error("run failed: " + err.Error())
+				doneCh <- promptResult{answer: runFailureText(err), err: err}
 			}
 		}
 	}()
@@ -2211,7 +2282,7 @@ func handlePromptInAs(token string, chatID int64, prompt string, updateID int, s
 		}
 		close(eventDone)
 		renderer.fail()
-		send(token, chatID, "Cancelled after "+runCeiling().String()+". Raise CERAA_RUN_TIMEOUT if this task legitimately runs longer.")
+		send(token, chatID, "I stopped that after "+plainDuration(runCeiling())+" so it would not run forever. If it genuinely needs longer, raise CERAA_RUN_TIMEOUT and ask again.")
 	}
 	scheduleSessionTitle(sessionID)
 	return runErr
@@ -2282,9 +2353,10 @@ func downloadTelegramFileCapped(token, fileID string, size int64, name string, m
 		if path, err := mtprotoDownloadCapped(token, fileID, name, maxBytes); err == nil {
 			return path, nil
 		} else if err != errMTProtoUnavailable {
-			return "", fmt.Errorf("it is %s, over the 20 MB Bot API cap, and the built-in large-file download failed: %v", humanBytes(size), err)
+			logger.Warn("large file download: " + err.Error())
+			return "", fmt.Errorf("it is %s. Telegram only lets bots fetch files up to 20 MB, and the bigger-file route did not work either; try a smaller copy", humanBytes(size))
 		}
-		return "", fmt.Errorf("it is %s and Telegram only lets bots download files up to 20 MB", humanBytes(size))
+		return "", fmt.Errorf("it is %s, and Telegram only lets bots fetch files up to 20 MB; try a smaller copy", humanBytes(size))
 	}
 	resp, err := telegramClient.Get(api("getFile?file_id="+fileID, token))
 	if err != nil {
@@ -2310,7 +2382,7 @@ func downloadTelegramFileCapped(token, fileID string, size int64, name string, m
 		if out.Description != "" {
 			return "", fmt.Errorf("%s", out.Description)
 		}
-		return "", fmt.Errorf("getFile failed")
+		return "", fmt.Errorf("Telegram would not hand that file over; try sending it again")
 	}
 	if maxBytes > 0 && out.Result.FileSize > maxBytes {
 		return "", fmt.Errorf("it is %s, over the %s group file limit; send it in the owner's private chat instead",
@@ -2328,7 +2400,8 @@ func downloadTelegramFileCapped(token, fileID string, size int64, name string, m
 		if detail == "" {
 			detail = resp2.Status
 		}
-		return "", fmt.Errorf("download returned HTTP %d: %s", resp2.StatusCode, detail)
+		logger.Warn(fmt.Sprintf("file download HTTP %d: %s", resp2.StatusCode, detail))
+		return "", fmt.Errorf("that file did not come through; try sending it again")
 	}
 	// Save to the files directory, which survives reboots unlike /tmp. The
 	// file is created 0600 under a name no existing upload holds: the old
@@ -2366,18 +2439,18 @@ func downloadTelegramFileCapped(token, fileID string, size int64, name string, m
 	}
 	if limit > 0 && written > limit {
 		_ = os.Remove(dst)
-		return "", fmt.Errorf("download exceeded its announced size and was refused")
+		return "", fmt.Errorf("that file came through bigger than Telegram said it was, so I refused it; try sending it again")
 	}
 	// A body cut short by a deadline or a dropped connection arrives complete
 	// enough to look like a file. Comparing against the size Telegram announced
 	// is the only thing that catches it before it is reported saved.
 	if written == 0 {
 		_ = os.Remove(dst)
-		return "", fmt.Errorf("download returned an empty body")
+		return "", fmt.Errorf("that file came through empty; try sending it again")
 	}
 	if out.Result.FileSize > 0 && written != out.Result.FileSize {
 		_ = os.Remove(dst)
-		return "", fmt.Errorf("download stopped at %s of %s", humanBytes(written), humanBytes(out.Result.FileSize))
+		return "", fmt.Errorf("that file stopped part way through (%s of %s); try sending it again", humanBytes(written), humanBytes(out.Result.FileSize))
 	}
 	return dst, nil
 }
@@ -2415,9 +2488,9 @@ func downloadNoticeStartThread(token string, chatID int64, threadID int) int {
 // in-place edit fails, the stuck notice is deleted and the outcome sent as
 // a fresh line, so the chat never stays on Downloading.
 func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
-	text := "✓ Downloaded. Send a message to continue."
+	text := "✓ Got it. Send a message when you are ready."
 	if !ok {
-		text = "✕ Download failed."
+		text = "✕ That file did not come through. Try sending it again."
 	}
 	if messageID > 0 {
 		if err := editTelegramMessage(token, chatID, messageID, text); err == nil {
@@ -2648,7 +2721,8 @@ func handleHermesLogin(token string, chatID int64, text string) {
 	activeAtStart := defaultState.provider()
 	flow, err := hermesAuthMgr.Start(context.Background(), "nous")
 	if err != nil {
-		send(token, chatID, "Failed to start Hermes login: "+err.Error())
+		logger.Warn("start Hermes sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Hermes sign-in. Try again from Provider.")
 		return
 	}
 	hermesLoginModels.Store(flow.ID, model)
@@ -2658,7 +2732,8 @@ func handleHermesLogin(token string, chatID int64, text string) {
 	keyboard, _ := flow.InlineKeyboardJSON()
 	var markup map[string]any
 	if err := json.Unmarshal(keyboard, &markup); err != nil {
-		send(token, chatID, "Failed to encode Hermes login menu: "+err.Error())
+		logger.Warn("start Hermes sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Hermes sign-in. Try again from Provider.")
 		return
 	}
 	// Hermes renders <code> in its login message too, so it needs HTML mode for
@@ -2683,19 +2758,19 @@ func handleHermesLogin(token string, chatID int64, text string) {
 func handleHermesStatus(token string, chatID int64) {
 	if hermesauth.SignedIn() {
 		if defaultState.provider() == llm.HermesSubscription {
-			hermesNotify(token, chatID, "✅ Nous Portal credential stored. Hermes is the active provider.", hermesStatusKeyboard(true))
+			hermesNotify(token, chatID, "✅ Signed in to Hermes, and you are using it now.", hermesStatusKeyboard(true))
 			return
 		}
-		hermesNotify(token, chatID, "✅ Nous Portal credential stored. Another provider is active.", hermesStatusKeyboard(true))
+		hermesNotify(token, chatID, "✅ Signed in to Hermes. You are still on another provider; switch under Provider when you want it.", hermesStatusKeyboard(true))
 		return
 	}
 	if flow := hermesFlowForChat(chatID); flow != nil {
 		if status, _, userCode := flow.StatusSnapshot(); status == "waiting" || status == "checking" {
-			hermesNotify(token, chatID, "<b>⟳</b> Hermes login in progress. Code: "+userCode, nil)
+			hermesNotify(token, chatID, "<b>⟳</b> Hermes sign-in under way. Code: "+userCode, nil)
 			return
 		}
 	}
-	hermesNotify(token, chatID, "❌ No Nous Portal credential stored. Use /hermes-login to sign in.", hermesStatusKeyboard(false))
+	hermesNotify(token, chatID, "❌ Not signed in to Hermes yet. Use /hermes-login to sign in.", hermesStatusKeyboard(false))
 }
 
 func activateHermesProvider(token string, chatID int64, flowID string) {
@@ -2703,7 +2778,8 @@ func activateHermesProvider(token string, chatID int64, flowID string) {
 	model, err := guardModel("hermes", model)
 	if err != nil {
 		logger.Warn("Hermes activate: " + err.Error())
-		send(token, chatID, "Hermes activation failed: "+err.Error())
+		logger.Warn("Hermes switch: " + err.Error())
+		send(token, chatID, switchFailureText("Hermes", err))
 		return
 	}
 	// ContextLimit left unset so the catalog supplies the model's real window.
@@ -2714,14 +2790,16 @@ func activateHermesProvider(token string, chatID int64, flowID string) {
 	// provider menu honest without pretending to be the effective endpoint.
 	profile := config.ProviderProfile{URL: llm.HermesBaseURL, Model: model, MaxOutputTokens: 8192, Subscription: llm.HermesSubscription, HermesProvider: "nous"}
 	if err := defaultState.setProviderProfile("hermes", profile); err != nil {
-		send(token, chatID, "Hermes profile save failed: "+err.Error())
+		logger.Warn("Hermes switch: " + err.Error())
+		send(token, chatID, switchFailureText("Hermes", err))
 		return
 	}
 	if err := defaultState.setProvider("hermes"); err != nil {
-		send(token, chatID, "Hermes provider activation failed: "+err.Error())
+		logger.Warn("Hermes switch: " + err.Error())
+		send(token, chatID, switchFailureText("Hermes", err))
 		return
 	}
-	send(token, chatID, "✅ Hermes/Nous provider activated with model "+model+".")
+	send(token, chatID, "✅ Signed in to Hermes, using model "+model+".")
 }
 
 func handleCodexLogin(token string, chatID int64) {
@@ -2729,7 +2807,8 @@ func handleCodexLogin(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
 	state, err := authMgr.Start()
 	if err != nil {
-		send(token, chatID, "Failed to start Codex login: "+err.Error())
+		logger.Warn("start Codex sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Codex sign-in. Try again from Provider.")
 		return
 	}
 	// Registered before the menu is even built, so the watcher can post the
@@ -2744,7 +2823,8 @@ func handleCodexLogin(token string, chatID int64) {
 	kb, _ := state.InlineKeyboardJSON()
 	var markup map[string]any
 	if err := json.Unmarshal(kb, &markup); err != nil {
-		send(token, chatID, "Failed to encode Codex login menu: "+err.Error())
+		logger.Warn("start Codex sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Codex sign-in. Try again from Provider.")
 		return
 	}
 	sendHTML(token, chatID, codexProgressHTML(state.Snapshot()), markup)
@@ -2818,25 +2898,25 @@ func handleCodexStatus(token string, chatID int64) {
 
 	if authenticated && active {
 		sendHTML(token, chatID,
-			"✅ Codex is authenticated and active.\nModel: <code>"+html.EscapeString(activeModel)+"</code>\nAccess token expires: "+codexExpiryLabel(),
+			"✅ Signed in to Codex, and you are using it now.\nModel: <code>"+html.EscapeString(activeModel)+"</code>",
 			codexStatusKeyboard(true, true))
 		return
 	}
 	if authenticated {
 		sendHTML(token, chatID,
-			"✅ Codex is authenticated (access token valid until "+codexExpiryLabel()+").\n\n"+
-				"It is not the active provider — Ceraa is using <b>"+html.EscapeString(defaultState.provider())+"</b>.",
+			"✅ Signed in to Codex.\n\n"+
+				"You are still on <b>"+html.EscapeString(defaultState.provider())+"</b>; switch under Provider when you want Codex.",
 			codexStatusKeyboard(true, false))
 		return
 	}
 	sendHTML(token, chatID,
-		"❌ Not authenticated. Codex needs a ChatGPT sign-in before it can be used.",
+		"❌ Not signed in to Codex yet. Sign in with ChatGPT first.",
 		codexStatusKeyboard(false, false))
 }
 
 // codexProgressHTML renders an in-flight login for the chat that started it.
 func codexProgressHTML(state codexauth.State) string {
-	head := "<b>⟳</b> Sign-in in progress.\nOpen the link, approve the code, and this will finish on its own."
+	head := "<b>⟳</b> Signing in.\nOpen the link and approve the code; this will finish on its own."
 	if state.UserCode != "" {
 		head += "\n\nCode: <code>" + html.EscapeString(state.UserCode) + "</code>"
 	}
@@ -2872,23 +2952,25 @@ func selectCodexProvider(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
 	flow, err := authMgr.Start()
 	if err != nil {
-		send(token, chatID, "Failed to start Codex login: "+err.Error())
+		logger.Warn("start Codex sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Codex sign-in. Try again from Provider.")
 		return
 	}
 	// Registered first, for the reason handleCodexLogin gives.
 	trackCodexFlow(flow.Snapshot().FlowID, chatID, true, activeAtStart)
 	kb, err := flow.InlineKeyboardJSON()
 	if err != nil {
-		send(token, chatID, "Failed to encode Codex login menu: "+err.Error())
+		logger.Warn("start Codex sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Codex sign-in. Try again from Provider.")
 		return
 	}
 	var markup map[string]any
 	if json.Unmarshal(kb, &markup) != nil {
-		send(token, chatID, "Failed to encode Codex login menu.")
+		send(token, chatID, "I could not start the Codex sign-in. Try again from Provider.")
 		return
 	}
 	sendHTML(token, chatID,
-		"Sign in to ChatGPT to use Codex. Open the link, approve the code, and Ceraa will switch to Codex on its own — no need to press Check.\n\n"+codexProgressHTML(flow.Snapshot()),
+		"Sign in to ChatGPT to use Codex. Open the link and approve the code; I will switch to Codex on my own, no need to press Check.\n\n"+codexProgressHTML(flow.Snapshot()),
 		markup)
 }
 
@@ -2898,7 +2980,7 @@ func selectCodexProvider(token string, chatID int64) {
 func activateCodexProvider(token string, chatID int64) {
 	model := codexModelForAccount()
 	if model == "" {
-		codexNotify(token, chatID, "Codex sign-in succeeded. Choose a model in the Mini App or Model menu to finish activation.", codexStatusKeyboard(true, false))
+		codexNotify(token, chatID, "Signed in to Codex. Pick a model in the Mini App or under Model, and I will switch to it.", codexStatusKeyboard(true, false))
 		return
 	}
 	profile := config.ProviderProfile{
@@ -2918,20 +3000,18 @@ func activateCodexProvider(token string, chatID int64) {
 	// way the user finds out.
 	if err := defaultState.setProviderProfile(llm.CodexSubscription, profile); err != nil {
 		codexNotify(token, chatID,
-			"⚠️ Codex sign-in succeeded and the credential is stored, but saving the Codex profile failed: "+
-				html.EscapeString(err.Error())+"\n\nCodex is not active. Use the button below to try again.",
+			"⚠️ Signed in to Codex, but I could not save the switch. You are still on the old provider. Use the button below to try again.",
 			codexStatusKeyboard(true, false))
 		return
 	}
 	if err := defaultState.setProvider(llm.CodexSubscription); err != nil {
 		codexNotify(token, chatID,
-			"⚠️ Codex sign-in succeeded and the credential is stored, but switching the active provider failed: "+
-				html.EscapeString(err.Error())+"\n\nUse the button below to try again.",
+			"⚠️ Signed in to Codex, but I could not switch to it. Use the button below to try again.",
 			codexStatusKeyboard(true, false))
 		return
 	}
 	pendingCodexActivation.Delete(chatID)
-	codexNotify(token, chatID, "✅ Codex provider activated with model <code>"+html.EscapeString(model)+"</code>.\nSend a task to use it.", nil)
+	codexNotify(token, chatID, "✅ Signed in to Codex, using model <code>"+html.EscapeString(model)+"</code>.\nSay something to try it.", nil)
 }
 
 // codexContextLimit is the shared default local budget. The endpoint does
@@ -3001,7 +3081,8 @@ func startHermesLogin(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
 	flow, err := hermesAuthMgr.Start(context.Background(), "nous")
 	if err != nil {
-		send(token, chatID, "Failed to start Hermes login: "+err.Error())
+		logger.Warn("start Hermes sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Hermes sign-in. Try again from Provider.")
 		return
 	}
 	// activate: true, because reaching Hermes from the provider menu is a request
@@ -3009,16 +3090,17 @@ func startHermesLogin(token string, chatID int64) {
 	trackHermesFlow(flow.ID, chatID, true, activeAtStart)
 	keyboard, err := flow.InlineKeyboardJSON()
 	if err != nil {
-		send(token, chatID, "Failed to encode Hermes login menu: "+err.Error())
+		logger.Warn("start Hermes sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Hermes sign-in. Try again from Provider.")
 		return
 	}
 	var markup map[string]any
 	if json.Unmarshal(keyboard, &markup) != nil {
-		send(token, chatID, "Failed to encode Hermes login menu.")
+		send(token, chatID, "I could not start the Hermes sign-in. Try again from Provider.")
 		return
 	}
 	sendHTML(token, chatID,
-		"Sign in to Nous Portal to use Hermes. Open the link, approve the code, and Ceraa will switch to Hermes on its own — no need to press Check.\n\n"+flow.ResultMessage(),
+		"Sign in to Nous Portal to use Hermes. Open the link, approve the code, and I will switch to Hermes on my own, no need to press Check.\n\n"+flow.ResultMessage(),
 		markup)
 }
 
@@ -3048,21 +3130,22 @@ func startXaiLogin(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
 	flow, err := xaiLogin().Start(context.Background())
 	if err != nil {
-		send(token, chatID, "Failed to start xAI login: "+err.Error())
+		logger.Warn("start xAI sign-in: " + err.Error())
+		send(token, chatID, "I could not start the xAI sign-in. Try again from Provider.")
 		return
 	}
 	snapshot := flow.Snapshot()
 	trackXaiFlow(snapshot.ID, chatID, true, activeAtStart)
 	sendHTML(token, chatID,
-		"Sign in to xAI to use Grok. Open the link, approve the code, and Ceraa will switch to xAI on its own — no need to press Check.\n\n"+
-			"🔐 xAI Device Login\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then it activates by itself",
+		"Sign in to xAI to use Grok. Open the link, approve the code, and I will switch to xAI on my own, no need to press Check.\n\n"+
+			"🔐 xAI sign-in\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then I will switch to it on my own",
 		xaiLoginKeyboard(flow))
 }
 
 func xaiLoginKeyboard(flow *oauthdevice.Flow) map[string]any {
 	snapshot := flow.Snapshot()
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Open Authorization URL", "url": snapshot.VerificationURL}},
+		{{"text": "Open sign-in page", "url": snapshot.VerificationURL}},
 		{{"text": "✗ Cancel", "callback_data": "xai:cancel:" + snapshot.ID}},
 	}}
 }
@@ -3073,7 +3156,8 @@ func activateXaiProvider(token string, chatID int64, flowID string) {
 	model, err := guardModel("xai", model)
 	if err != nil {
 		logger.Warn("xAI activate: " + err.Error())
-		send(token, chatID, "xAI activation failed: "+err.Error())
+		logger.Warn("xAI switch: " + err.Error())
+		send(token, chatID, switchFailureText("xAI", err))
 		return
 	}
 	// The profile URL is for display: agent.go resolves the credential per run and
@@ -3086,14 +3170,16 @@ func activateXaiProvider(token string, chatID int64, flowID string) {
 		Subscription:    llm.XAISubscription,
 	}
 	if err := defaultState.setProviderProfile("xai", profile); err != nil {
-		send(token, chatID, "xAI profile save failed: "+err.Error())
+		logger.Warn("xAI switch: " + err.Error())
+		send(token, chatID, switchFailureText("xAI", err))
 		return
 	}
 	if err := defaultState.setProvider("xai"); err != nil {
-		send(token, chatID, "xAI provider activation failed: "+err.Error())
+		logger.Warn("xAI switch: " + err.Error())
+		send(token, chatID, switchFailureText("xAI", err))
 		return
 	}
-	send(token, chatID, "✅ xAI/Grok provider activated with model "+model+". Send a task to use it.")
+	send(token, chatID, "✅ Signed in to xAI/Grok, using model "+model+". Say something to try it.")
 }
 
 // xaiModelForAccount picks the model to activate.
@@ -3151,16 +3237,17 @@ func startMinimaxLogin(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
 	flow, err := minimaxLogin.Start(context.Background())
 	if err != nil {
-		send(token, chatID, "Failed to start MiniMax login: "+err.Error())
+		logger.Warn("start MiniMax sign-in: " + err.Error())
+		send(token, chatID, "I could not start the MiniMax sign-in. Try again from Provider.")
 		return
 	}
 	snapshot := flow.Snapshot()
 	trackMinimaxFlow(snapshot.ID, chatID, true, activeAtStart)
 	sendHTML(token, chatID,
-		"Sign in to MiniMax to use it. Open the link, enter the code, approve, and Ceraa will switch to MiniMax on its own — no need to press Check.\n\n"+
-			"🔐 MiniMax Device Login\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then it activates by itself",
+		"Sign in to MiniMax to use it. Open the link, enter the code, approve, and I will switch to MiniMax on my own, no need to press Check.\n\n"+
+			"🔐 MiniMax sign-in\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then I will switch to it on my own",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Open Authorization URL", "url": snapshot.VerificationURL}},
+			{{"text": "Open sign-in page", "url": snapshot.VerificationURL}},
 			{{"text": "✗ Cancel", "callback_data": "minimax:cancel:" + snapshot.ID}},
 		}})
 }
@@ -3171,7 +3258,8 @@ func activateMinimaxProvider(token string, chatID int64, flowID string) {
 	model, err := guardModel("minimax", model)
 	if err != nil {
 		logger.Warn("MiniMax activate: " + err.Error())
-		send(token, chatID, "MiniMax activation failed: "+err.Error())
+		logger.Warn("MiniMax switch: " + err.Error())
+		send(token, chatID, switchFailureText("MiniMax", err))
 		return
 	}
 	// The profile URL is for display: agent.go resolves the credential per run and
@@ -3184,16 +3272,18 @@ func activateMinimaxProvider(token string, chatID int64, flowID string) {
 	}
 	if err := defaultState.setProviderProfile("minimax", profile); err != nil {
 		logger.Warn("minimax activate: profile save failed: " + err.Error())
-		send(token, chatID, "MiniMax profile save failed: "+err.Error())
+		logger.Warn("MiniMax switch: " + err.Error())
+		send(token, chatID, switchFailureText("MiniMax", err))
 		return
 	}
 	if err := defaultState.setProvider("minimax"); err != nil {
 		logger.Warn("minimax activate: provider set failed: " + err.Error())
-		send(token, chatID, "MiniMax provider activation failed: "+err.Error())
+		logger.Warn("MiniMax switch: " + err.Error())
+		send(token, chatID, switchFailureText("MiniMax", err))
 		return
 	}
 	logger.Info("minimax activate: provider=" + defaultState.provider() + " model=" + model)
-	send(token, chatID, "✅ MiniMax provider activated with model "+model+". Send a task to use it.")
+	send(token, chatID, "✅ Signed in to MiniMax, using model "+model+". Say something to try it.")
 }
 
 // deepseekCallbackBase is the redirect_uri sent at auth_init. It names the
@@ -3303,21 +3393,21 @@ func (a subscriptionActivation) activate(token string, chatID int64) {
 	model, err := guardModel(a.providerID, a.modelFor())
 	if err != nil {
 		logger.Warn(a.label + " activate: " + err.Error())
-		a.notify(token, chatID, a.label+" activation failed: "+err.Error(), nil)
+		a.notify(token, chatID, switchFailureText(a.label, err), nil)
 		return
 	}
 	if err := defaultState.setProviderProfile(a.providerID, a.profile(model)); err != nil {
 		logger.Warn(a.providerID + " activate: profile save failed: " + err.Error())
-		a.notify(token, chatID, a.label+" profile save failed: "+err.Error(), nil)
+		a.notify(token, chatID, switchFailureText(a.label, err), nil)
 		return
 	}
 	if err := defaultState.setProvider(a.providerID); err != nil {
 		logger.Warn(a.providerID + " activate: provider set failed: " + err.Error())
-		a.notify(token, chatID, a.label+" provider activation failed: "+err.Error(), nil)
+		a.notify(token, chatID, switchFailureText(a.label, err), nil)
 		return
 	}
 	logger.Info(a.providerID + " activate: provider=" + defaultState.provider() + " model=" + model)
-	a.notify(token, chatID, "✅ "+a.label+" provider activated with model "+model+". Send a task to use it.", nil)
+	a.notify(token, chatID, "✅ Signed in, using model "+model+". Say something to try it.", nil)
 }
 
 // activateQuiet is the activation without the announcement, for the login
@@ -3327,15 +3417,15 @@ func (a subscriptionActivation) activateQuiet() (string, error) {
 	model, err := guardModel(a.providerID, a.modelFor())
 	if err != nil {
 		logger.Warn(a.label + " activate: " + err.Error())
-		return "", fmt.Errorf("activation failed: %w", err)
+		return "", err
 	}
 	if err := defaultState.setProviderProfile(a.providerID, a.profile(model)); err != nil {
 		logger.Warn(a.providerID + " activate: profile save failed: " + err.Error())
-		return "", fmt.Errorf("profile save failed: %w", err)
+		return "", err
 	}
 	if err := defaultState.setProvider(a.providerID); err != nil {
 		logger.Warn(a.providerID + " activate: provider set failed: " + err.Error())
-		return "", fmt.Errorf("provider activation failed: %w", err)
+		return "", err
 	}
 	logger.Info(a.providerID + " activate: provider=" + defaultState.provider() + " model=" + model)
 	return model, nil
@@ -3359,13 +3449,14 @@ func (s pasteBackStart) begin(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
 	flow, url, err := s.start()
 	if err != nil {
-		s.notify(token, chatID, "Failed to start "+s.label+" login: "+err.Error(), nil)
+		logger.Warn("start sign-in: " + err.Error())
+		s.notify(token, chatID, "I could not start the "+s.label+" sign-in. Try again from Provider.", nil)
 		return
 	}
 	s.track(chatID, activeAtStart, flow)
 	pendingProvider.Store(chatID, providerDraft{ID: s.draftID, Stage: "code"})
 	s.notify(token, chatID, s.instructions(url), map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Open Authorization URL", "url": url}},
+		{{"text": "Open sign-in page", "url": url}},
 	}})
 }
 
@@ -3445,8 +3536,8 @@ var deepseekLogin = pasteBackStart{
 		})
 	},
 	instructions: func(url string) string {
-		return "Sign in to DeepSeek to use it. Open the link, approve, then paste the code from the browser address bar back here — or type cancel.\n\n" +
-			"🔐 DeepSeek Account Login\n\n1. Open: " + url + "\n2. Approve, then copy the <code>code</code> value from the address bar\n3. Paste it here and it activates by itself"
+		return "Sign in to DeepSeek to use it. Open the link, approve, then paste the code from the browser address bar back here, or type cancel.\n\n" +
+			"🔐 DeepSeek sign-in\n\n1. Open: " + url + "\n2. Approve, then copy the <code>code</code> value from the address bar\n3. Paste it here and I will switch to it on my own"
 	},
 }
 
@@ -3471,8 +3562,8 @@ var geminiLogin = pasteBackStart{
 		})
 	},
 	instructions: func(url string) string {
-		return "Sign in to Google to use Gemini Code Assist. Open the link, approve, then paste the callback URL from the browser address bar back here — or type cancel. Even the browser's \"unable to connect\" page carries the code in its address.\n\n" +
-			"🔐 Gemini Account Login\n\n1. Open: " + url + "\n2. Approve, then copy the whole address bar URL\n3. Paste it here and it activates by itself"
+		return "Sign in to Google to use Gemini. Open the link, approve, then paste the whole address from the browser address bar back here, or type cancel. Even if the browser says it cannot connect, that page address still carries what I need.\n\n" +
+			"🔐 Gemini sign-in\n\n1. Open: " + url + "\n2. Approve, then copy the whole address from the address bar\n3. Paste it here and I will switch to it on my own"
 	},
 }
 
@@ -3497,8 +3588,8 @@ var claudeLogin = pasteBackStart{
 		})
 	},
 	instructions: func(url string) string {
-		return "Sign in to Claude to use it. Open the link, approve with your Pro/Max account, then paste the code back here — or type cancel.\n\n" +
-			"🔐 Claude Account Login\n\n1. Open: " + url + "\n2. Approve, then copy the code shown (it may look like <code>code#state</code>)\n3. Paste it here and it activates by itself"
+		return "Sign in to Claude to use it. Open the link, approve with your Pro/Max account, then paste the code back here, or type cancel.\n\n" +
+			"🔐 Claude sign-in\n\n1. Open: " + url + "\n2. Approve, then copy the code shown (it may look like <code>code#state</code>)\n3. Paste it here and I will switch to it on my own"
 	},
 }
 
@@ -3566,10 +3657,11 @@ func geminiModelForAccount() string { return configuredSubscriptionModel(llm.Gem
 func activateGeminiProvider(token string, chatID int64) {
 	model, err := activateGeminiProviderQuiet()
 	if err != nil {
-		geminiNotify(token, chatID, "Gemini "+err.Error(), nil)
+		logger.Warn("gemini switch: " + err.Error())
+		geminiNotify(token, chatID, switchFailureText("Gemini", err), nil)
 		return
 	}
-	geminiNotify(token, chatID, "✅ Gemini provider activated with model "+model+". Send a task to use it.", nil)
+	geminiNotify(token, chatID, "✅ Signed in to Gemini, using model "+model+". Say something to try it.", nil)
 }
 
 // activateGeminiProviderQuiet switches to Gemini without announcing that it
@@ -3651,16 +3743,16 @@ func checkGeminiAccount(token string, chatID int64) {
 	validation, err := geminiAccountCheck(context.Background())
 	if err != nil {
 		logger.Warn("gemini account check failed: " + err.Error())
-		geminiNotify(token, chatID, "Could not check the Gemini account: "+err.Error(), nil)
+		geminiNotify(token, chatID, "I could not check the Gemini account just now. Try the button again in a moment.", nil)
 		return
 	}
 	if validation != nil {
 		geminiNotify(token, chatID,
-			"Google still reports this account as unverified.\n\n"+geminiVerificationText(validation),
+			"Google still wants this account checked before Gemini will answer.\n\n"+geminiVerificationText(validation),
 			geminiVerificationKeyboard(validation.URL))
 		return
 	}
-	geminiNotify(token, chatID, "✅ Gemini account verified and ready.", nil)
+	geminiNotify(token, chatID, "✅ Gemini is ready to use.", nil)
 }
 
 // pasteCodeStage is one provider's paste-back code stage on the shared
@@ -3697,13 +3789,13 @@ func (s pasteCodeStage) handle(token string, chatID int64, text string) bool {
 	if strings.EqualFold(strings.TrimSpace(text), "cancel") {
 		pendingProvider.Delete(chatID)
 		s.clear(chatID)
-		s.notify(token, chatID, s.label+" login cancelled. Nothing was saved.", nil)
+		s.notify(token, chatID, s.label+" sign-in cancelled. Nothing was saved.", nil)
 		return true
 	}
 	owner, ok := s.ownerOf(chatID)
 	if !ok {
 		pendingProvider.Delete(chatID)
-		s.notify(token, chatID, "No "+s.label+" login is waiting for a code. Start one from the provider menu first.", nil)
+		s.notify(token, chatID, "No "+s.label+" sign-in is waiting for a code. Start one from Provider first.", nil)
 		return true
 	}
 	if err := s.exchange(context.Background(), chatID, text); err != nil {
@@ -3716,7 +3808,7 @@ func (s pasteCodeStage) handle(token string, chatID int64, text string) bool {
 				return true
 			}
 		}
-		s.notify(token, chatID, "\u274c "+s.label+" sign-in did not complete: "+err.Error()+"\n\nNothing was saved. Start over from the provider menu.", nil)
+		s.notify(token, chatID, "\u274c That "+s.label+" sign-in did not work. Nothing was saved. Start again from Provider.", nil)
 		return true
 	}
 	pendingProvider.Delete(chatID)
@@ -3728,14 +3820,14 @@ func (s pasteCodeStage) handle(token string, chatID int64, text string) bool {
 		s.activate(token, chatID)
 		return true
 	}
-	s.notify(token, chatID, "\u2705 "+s.label+" sign-in completed. The credential is stored and ready.\n\n"+
+	s.notify(token, chatID, "\u2705 Signed in to "+s.label+".\n\n"+
 		flowNotActiveReason(s.label, owner.activate), nil)
 	return true
 }
 
 // expiredPasteNotice is the shared wording for an authorization window
 // that closed before its code was spent.
-const expiredPasteNotice = "\u274c That authorization window lapsed before the code was spent. Start the login again from the provider menu."
+const expiredPasteNotice = "\u274c That sign-in link expired before the code was used. Start again from Provider."
 
 // deepseekPasteStage is the DeepSeek slice of the shared code stage. The
 // pasted text may be a bare code or a full callback URL, so ExtractCode
@@ -3810,7 +3902,8 @@ func geminiVerificationStage(token string, chatID int64, owner flowOwner) bool {
 	note := ""
 	if activationWanted {
 		if _, err := activateGeminiProviderQuiet(); err != nil {
-			geminiNotify(token, chatID, "Gemini "+err.Error(), nil)
+			logger.Warn("gemini switch: " + err.Error())
+			geminiNotify(token, chatID, switchFailureText("Gemini", err), nil)
 			return true
 		}
 	} else {
@@ -3873,7 +3966,8 @@ func startBuddyLogin(token string, chatID int64, product buddyauth.Product) {
 	mgr := buddyManagerFor(product)
 	flow, err := buddyBeginLogin(mgr)
 	if err != nil {
-		buddyNotify(token, chatID, "Failed to start "+product.ID+" login: "+err.Error(), nil)
+		logger.Warn("start sign-in: " + err.Error())
+		buddyNotify(token, chatID, "I could not start that sign-in. Try again from Provider.", nil)
 		return
 	}
 	snapshot := flow.Snapshot()
@@ -3886,10 +3980,10 @@ func startBuddyLogin(token string, chatID int64, product buddyauth.Product) {
 		deliverBuddyTerminal(token, snapshot.FlowID, true, "")
 	}()
 	buddyNotify(token, chatID,
-		"Sign in to "+product.ID+" to use it. Open the link, approve, and Ceraa will switch on its own — no need to press Check. The approval expires in 5 minutes.\n\n"+
-			"🔐 "+product.ID+" Login\n\n1. Open: "+snapshot.AuthURL+"\n2. Approve in the browser, then it activates by itself",
+		"Sign in to "+product.ID+" to use it. Open the link, approve, and I will switch on my own, no need to press Check. The approval expires in 5 minutes.\n\n"+
+			"🔐 "+product.ID+" sign-in\n\n1. Open: "+snapshot.AuthURL+"\n2. Approve in the browser, then I will switch to it on my own",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Open Authorization URL", "url": snapshot.AuthURL}},
+			{{"text": "Open sign-in page", "url": snapshot.AuthURL}},
 		}})
 }
 
@@ -3905,7 +3999,8 @@ func activateBuddyProvider(token string, chatID int64, product buddyauth.Product
 	model, err := guardModel(product.ID, buddyModelForAccount())
 	if err != nil {
 		logger.Warn(product.ID + " activate: " + err.Error())
-		buddyNotify(token, chatID, product.ID+" activation failed: "+err.Error(), nil)
+		logger.Warn("provider switch: " + err.Error())
+		buddyNotify(token, chatID, "Signed in, but I could not switch to it. Try Provider in the menu.", nil)
 		return
 	}
 	profile := config.ProviderProfile{
@@ -3916,16 +4011,18 @@ func activateBuddyProvider(token string, chatID int64, product buddyauth.Product
 	}
 	if err := defaultState.setProviderProfile(product.ID, profile); err != nil {
 		logger.Warn(product.ID + " activate: profile save failed: " + err.Error())
-		buddyNotify(token, chatID, product.ID+" profile save failed: "+err.Error(), nil)
+		logger.Warn("provider switch: " + err.Error())
+		buddyNotify(token, chatID, "Signed in, but I could not switch to it. Try Provider in the menu.", nil)
 		return
 	}
 	if err := defaultState.setProvider(product.ID); err != nil {
 		logger.Warn(product.ID + " activate: provider set failed: " + err.Error())
-		buddyNotify(token, chatID, product.ID+" provider activation failed: "+err.Error(), nil)
+		logger.Warn("provider switch: " + err.Error())
+		buddyNotify(token, chatID, "Signed in, but I could not switch to it. Try Provider in the menu.", nil)
 		return
 	}
 	logger.Info(product.ID + " activate: provider=" + defaultState.provider() + " model=" + model)
-	buddyNotify(token, chatID, "✅ "+product.ID+" provider activated with model "+model+". Send a task to use it.", nil)
+	buddyNotify(token, chatID, "✅ Signed in, using model "+model+". Say something to try it.", nil)
 }
 
 // buddyAPIEndpoint is the chat surface, not the login surface. Saving the
@@ -4047,7 +4144,7 @@ var claudePasteStage = pasteCodeStage{
 			return expiredPasteNotice
 		}
 		if claudeauth.ReloginRequired(err) {
-			return "\u274c The account grant is spent and cannot refresh. Sign in again from the provider menu."
+			return "\u274c That sign-in has run out and cannot be renewed. Sign in again from Provider."
 		}
 		return ""
 	},
@@ -4098,17 +4195,17 @@ func configuredSubscriptionModel(providerID string) string {
 // id written by an activation bug survived and went out as the model id.
 func guardModel(providerID, model string) (string, error) {
 	if subscriptionMarkerFor(providerID) == "" {
-		return "", fmt.Errorf("unknown subscription provider %q", providerID)
+		return "", fmt.Errorf("I do not know that provider")
 	}
 	model = strings.TrimSpace(model)
 	if model == "" {
-		return "", fmt.Errorf("choose a model for %s first (live list or manual entry)", providerID)
+		return "", fmt.Errorf("pick a model for %s first, from the list under Model or by typing one in the Mini App", providerID)
 	}
 	if profile, ok := currentProfile(providerID); ok && strings.EqualFold(strings.TrimSpace(profile.Model), model) {
 		return model, nil
 	}
 	if live := llm.SubscriptionModels(subscriptionMarkerFor(providerID)); len(live) > 0 && !llm.IsSubscriptionModel(subscriptionMarkerFor(providerID), model) {
-		return "", fmt.Errorf("model %q is not in the live %s model list; choose a listed model or enter one manually in the Mini App", model, providerID)
+		return "", fmt.Errorf("that model is not on the %s list; pick one under Model, or type it in the Mini App if it is right", providerID)
 	}
 	return model, nil
 }
@@ -4159,7 +4256,7 @@ var openCodeEntryPoint = func(token string, chatID int64) {
 // only has to establish that a credential exists.
 func startOpenCodeOnboarding(token string, chatID int64) {
 	pendingProvider.Store(chatID, openCodeDraft())
-	send(token, chatID, "Send your OpenCode Zen API key, or type cancel.\n\nUntil then the free tier stays reachable. Pick the model afterwards from the Model menu.")
+	send(token, chatID, "Send your OpenCode Zen key, or type cancel.\n\nThe free models keep working meanwhile. Pick your model under Model afterwards.")
 }
 
 // openCodeDraft is the onboarding state, split out so the stage it starts at can
@@ -4189,7 +4286,8 @@ func activateOpenCodeProvider(token string, chatID int64, model string) {
 	model, err := guardModel(llm.OpenCodeSubscription, model)
 	if err != nil {
 		logger.Warn("OpenCode activate: " + err.Error())
-		send(token, chatID, "OpenCode activation failed: "+err.Error())
+		logger.Warn("OpenCode switch: " + err.Error())
+		send(token, chatID, switchFailureText("OpenCode", err))
 		return
 	}
 	profile := config.ProviderProfile{
@@ -4198,14 +4296,16 @@ func activateOpenCodeProvider(token string, chatID int64, model string) {
 		Subscription: llm.OpenCodeSubscription,
 	}
 	if err := defaultState.setProviderProfile(llm.OpenCodeSubscription, profile); err != nil {
-		send(token, chatID, "OpenCode profile save failed: "+err.Error())
+		logger.Warn("OpenCode switch: " + err.Error())
+		send(token, chatID, switchFailureText("OpenCode", err))
 		return
 	}
 	if err := defaultState.setProvider(llm.OpenCodeSubscription); err != nil {
-		send(token, chatID, "OpenCode provider activation failed: "+err.Error())
+		logger.Warn("OpenCode switch: " + err.Error())
+		send(token, chatID, switchFailureText("OpenCode", err))
 		return
 	}
-	send(token, chatID, "🌌 OpenCode Zen activated with model "+model+". Send a task to use it.")
+	send(token, chatID, "🌌 Using OpenCode Zen with model "+model+". Say something to try it.")
 }
 
 // activateOpenCodePublicProvider saves a keyless Zen profile on the public
@@ -4218,7 +4318,7 @@ func activateOpenCodePublicProvider(token string, chatID int64, model string) {
 		}
 	}
 	if strings.TrimSpace(model) == "" {
-		send(token, chatID, "Choose a model for OpenCode Zen first in the Mini App or Model menu.")
+		send(token, chatID, "Pick a model for OpenCode Zen first, in the Mini App or under Model.")
 		return
 	}
 	profile := config.ProviderProfile{
@@ -4227,14 +4327,16 @@ func activateOpenCodePublicProvider(token string, chatID int64, model string) {
 		Subscription: llm.OpenCodeSubscription,
 	}
 	if err := defaultState.setProviderProfile(llm.OpenCodeSubscription, profile); err != nil {
-		send(token, chatID, "OpenCode profile save failed: "+err.Error())
+		logger.Warn("OpenCode switch: " + err.Error())
+		send(token, chatID, switchFailureText("OpenCode", err))
 		return
 	}
 	if err := defaultState.setProvider(llm.OpenCodeSubscription); err != nil {
-		send(token, chatID, "OpenCode provider activation failed: "+err.Error())
+		logger.Warn("OpenCode switch: " + err.Error())
+		send(token, chatID, switchFailureText("OpenCode", err))
 		return
 	}
-	send(token, chatID, "🌌 OpenCode Zen (free tier) activated with model "+model+".\n\nA pasted key can be added later from Provider → OpenCode Zen → 🔑 for the full catalog.")
+	send(token, chatID, "🌌 Using OpenCode Zen (free models) with model "+model+".\n\nYou can add a key later under Provider, then OpenCode Zen, for the full model list.")
 }
 
 // clineEntryPoint is the real entry point, indirected so a test can assert the
@@ -4255,16 +4357,17 @@ func startClineLogin(token string, chatID int64) {
 	activeAtStart := defaultState.provider()
 	flow, err := clineLogin.Start(context.Background())
 	if err != nil {
-		send(token, chatID, "Failed to start Cline login: "+err.Error())
+		logger.Warn("start Cline sign-in: " + err.Error())
+		send(token, chatID, "I could not start the Cline sign-in. Try again from Provider.")
 		return
 	}
 	snapshot := flow.Snapshot()
 	trackClineFlow(snapshot.ID, chatID, true, activeAtStart)
 	sendHTML(token, chatID,
-		"Sign in to your Cline Account to use the Cline gateway. Open the link, enter the code, approve, and Ceraa will switch on its own — no need to press Check.\n\n"+
-			"🔐 Cline Account Login\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then it activates by itself",
+		"Sign in to your Cline Account to use the Cline gateway. Open the link, enter the code, approve, and I will switch on my own, no need to press Check.\n\n"+
+			"🔐 Cline sign-in\n\n1. Open: "+snapshot.VerificationURL+"\n2. Enter code: <code>"+snapshot.UserCode+"</code>\n3. Approve in the browser, then I will switch to it on my own",
 		map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "Open Authorization URL", "url": snapshot.VerificationURL}},
+			{{"text": "Open sign-in page", "url": snapshot.VerificationURL}},
 			{{"text": "✗ Cancel", "callback_data": "cline:cancel:" + snapshot.ID}},
 		}})
 }
@@ -4275,7 +4378,8 @@ func activateClineProvider(token string, chatID int64, flowID string) {
 	model, err := guardModel("cline", model)
 	if err != nil {
 		logger.Warn("Cline activate: " + err.Error())
-		send(token, chatID, "Cline activation failed: "+err.Error())
+		logger.Warn("Cline switch: " + err.Error())
+		send(token, chatID, switchFailureText("Cline", err))
 		return
 	}
 	// The profile URL is the gateway root; the chat transport appends the path.
@@ -4286,14 +4390,16 @@ func activateClineProvider(token string, chatID int64, flowID string) {
 		Subscription:    llm.ClineSubscription,
 	}
 	if err := defaultState.setProviderProfile("cline", profile); err != nil {
-		send(token, chatID, "Cline profile save failed: "+err.Error())
+		logger.Warn("Cline switch: " + err.Error())
+		send(token, chatID, switchFailureText("Cline", err))
 		return
 	}
 	if err := defaultState.setProvider("cline"); err != nil {
-		send(token, chatID, "Cline provider activation failed: "+err.Error())
+		logger.Warn("Cline switch: " + err.Error())
+		send(token, chatID, switchFailureText("Cline", err))
 		return
 	}
-	send(token, chatID, "✅ Cline activated with model "+model+". Send a task to use it.")
+	send(token, chatID, "✅ Signed in to Cline, using model "+model+". Say something to try it.")
 }
 
 // clineModelForAccount picks the model to activate.
@@ -4325,13 +4431,13 @@ func clineModelForAccount(flowID string) string { return configuredSubscriptionM
 func selectSubscriptionModel(token string, chatID int64, providerID, model string) {
 	marker := subscriptionMarkerFor(providerID)
 	if marker == "" {
-		send(token, chatID, "Unknown provider: "+providerID)
+		send(token, chatID, "I do not know that provider.")
 		return
 	}
 	// Only a model this provider is known to serve, so a crafted callback cannot
 	// write a profile the endpoint will reject.
 	if !llm.IsSubscriptionModel(marker, model) {
-		send(token, chatID, "That model is not in the live "+providerID+" list. Enter it manually in the Mini App if it is correct.")
+		send(token, chatID, "That model is not on the "+providerID+" list. Type it in the Mini App if it is right.")
 		return
 	}
 	profile := config.ProviderProfile{Model: model, Subscription: marker}
@@ -4342,7 +4448,8 @@ func selectSubscriptionModel(token string, chatID int64, providerID, model strin
 	}
 	profile.MaxOutputTokens = 8192
 	if err := defaultState.setProviderProfile(providerID, profile); err != nil {
-		send(token, chatID, "Model save failed: "+err.Error())
+		logger.Warn("save model: " + err.Error())
+		send(token, chatID, "I could not save that model. Try again under Model.")
 		return
 	}
 	active := defaultState.provider()
@@ -4350,7 +4457,7 @@ func selectSubscriptionModel(token string, chatID int64, providerID, model strin
 	if active == providerID {
 		verb = "applied to"
 	}
-	send(token, chatID, "✅ Model "+model+" "+verb+" "+providerID+". Use 🔌 Provider to switch to it.")
+	send(token, chatID, "✅ Model "+model+" "+verb+" "+providerID+". Switch to it under 🔌 Provider when you want it.")
 }
 
 // openCodeKeyed reports whether the OpenCode Zen grant in force is the keyed
@@ -4415,7 +4522,7 @@ func currentProfile(providerID string) (config.ProviderProfile, bool) {
 func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, appFilesDir string) (*miniapp.Server, error) {
 	store, err := configuredStore()
 	if err != nil {
-		return nil, fmt.Errorf("session store unavailable: %w", err)
+		return nil, fmt.Errorf("I cannot see my chats right now")
 	}
 	cfg := miniapp.Config{
 		Token:         token,
@@ -4468,7 +4575,7 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 	}
 	control, err := telegramControl(store)
 	if err != nil {
-		return nil, fmt.Errorf("session control unavailable: %w", err)
+		return nil, fmt.Errorf("I cannot control that chat right now")
 	}
 	cfg.Control = control
 	// The dashboard's backend. Wired before New copies the config, with the

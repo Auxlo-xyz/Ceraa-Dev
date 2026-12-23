@@ -92,7 +92,7 @@ func TestSubscriptionMenuStates(t *testing.T) {
 	if !strings.Contains(mustJSON(subscriptionMenu("Test", true, false, "provider:x")), "Switch to") {
 		t.Error("a signed-in but inactive provider does not offer a switch")
 	}
-	if !strings.Contains(mustJSON(subscriptionMenu("Test", true, true, "provider:x")), "is active") {
+	if !strings.Contains(mustJSON(subscriptionMenu("Test", true, true, "provider:x")), "Using Test now") {
 		t.Error("an active provider does not say so")
 	}
 }

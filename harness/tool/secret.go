@@ -29,7 +29,7 @@ type RunCommandWithSecretTool struct{}
 
 func (t *RunCommandWithSecretTool) Name() string { return "run_command_with_secret" }
 func (t *RunCommandWithSecretTool) Description() string {
-	return "Run command with stored secret as env var, value never returned. env_var defaults to secret name."
+	return "Run a command with a stored secret in an environment variable. The value is never shown. env_var defaults to the secret name."
 }
 func (t *RunCommandWithSecretTool) Schema() map[string]any {
 	return map[string]any{
@@ -39,7 +39,7 @@ func (t *RunCommandWithSecretTool) Schema() map[string]any {
 			"secret":  map[string]any{"type": "string"},
 			"env_var": map[string]any{"type": "string"},
 			"workdir": map[string]any{"type": "string"},
-			"timeout": map[string]any{"type": "integer", "description": "Seconds, max 3600."},
+			"timeout": map[string]any{"type": "integer", "description": "Seconds to wait, at most 3600."},
 		},
 		"required": []string{"command", "secret"},
 	}
@@ -51,10 +51,10 @@ func (t *RunCommandWithSecretTool) Translate(args map[string]any) (operation.Spe
 	envVar, _ := args["env_var"].(string)
 	workdir, _ := args["workdir"].(string)
 	if strings.TrimSpace(command) == "" {
-		return operation.Spec{}, fmt.Errorf("command is required")
+		return operation.Spec{}, fmt.Errorf("give the command to run")
 	}
 	if strings.TrimSpace(name) == "" {
-		return operation.Spec{}, fmt.Errorf("secret is required")
+		return operation.Spec{}, fmt.Errorf("give the stored secret name")
 	}
 	if strings.TrimSpace(envVar) == "" {
 		envVar = defaultEnvVarName(name)
@@ -131,16 +131,13 @@ type ListSecretsTool struct{}
 
 func (t *ListSecretsTool) Name() string { return "list_secrets" }
 func (t *ListSecretsTool) Description() string {
-	return "List the names of the stored secrets you can pass to run_command_with_secret. " +
-		"With query, returns " +
-		"the five most similar names instead of the full list. Names reserved " +
-		"for Ceraa's own provider credentials are not listed and cannot be used."
+	return "List stored secret names for run_command_with_secret. With query, show the five closest names. Ceraa's own provider credentials are never listed."
 }
 func (t *ListSecretsTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"query": map[string]any{"type": "string", "description": "Optional name or fragment; returns the five most similar stored names."},
+			"query": map[string]any{"type": "string", "description": "Name or fragment to match."},
 		},
 	}
 }

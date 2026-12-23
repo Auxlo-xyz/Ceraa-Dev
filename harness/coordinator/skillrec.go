@@ -77,10 +77,14 @@ func (s *skillRecSlot) take() string {
 	}
 	s.delivered = true
 	rec := *s.rec
-	return fmt.Sprintf(
-		"\n\n<skill_recommendation>\nskill: %s\nabout: %s\nsaved at: %s\n</skill_recommendation>",
-		rec.Skill.Name, rec.Skill.About, rec.Skill.Path,
+	note := fmt.Sprintf(
+		"\n\n<skill_recommendation>\nThere is a saved skill that fits this goal: %s, at %s.",
+		rec.Skill.Name, rec.Skill.Path,
 	)
+	if about := strings.TrimSuffix(strings.TrimSpace(rec.Skill.About), "."); about != "" {
+		note += " It covers " + about + "."
+	}
+	return note + " Read it before starting if it looks relevant.\n</skill_recommendation>"
 }
 
 // goalObjective pulls the objective the model passed to create_goal out of

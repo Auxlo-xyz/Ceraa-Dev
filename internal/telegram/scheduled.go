@@ -68,7 +68,7 @@ func validateScheduledJob(store *scheduler.Store, job scheduler.Job) (runActor, 
 		}
 	default:
 		stopScheduledJob(store, job)
-		return runActor{}, fmt.Errorf("%w: unknown creator role %q", errScheduledJobStopped, role)
+		return runActor{}, fmt.Errorf("%w: I do not know the creator role %q, so that follow-up did not run", errScheduledJobStopped, role)
 	}
 	if job.ChatID > 0 && owner != 0 && job.ChatID != owner {
 		stopScheduledJob(store, job)

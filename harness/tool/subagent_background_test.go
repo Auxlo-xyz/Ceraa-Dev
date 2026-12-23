@@ -22,7 +22,7 @@ func TestBackgroundSubagentAcksThenDelivers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if !strings.Contains(out, `state="running"`) || !strings.Contains(out, `id="task-a"`) {
+	if !strings.Contains(out, "Background task started.") || !strings.Contains(out, "Task id: task-a") {
 		t.Fatalf("the ack does not identify the running task:\n%s", out)
 	}
 	select {
@@ -78,7 +78,7 @@ func TestBackgroundSubagentDeliversFailure(t *testing.T) {
 	}
 	select {
 	case done := <-delivered:
-		if done.State != "failed" || !strings.Contains(done.Final, "deadline exceeded") {
+		if done.State != "failed" || !strings.Contains(done.Final, "did not finish") && !strings.Contains(done.Final, "deadline exceeded") {
 			t.Fatalf("failure completion = %+v", done)
 		}
 	case <-time.After(5 * time.Second):
@@ -107,7 +107,7 @@ func TestSubagentSchemaHasNoBackgroundFlag(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stale flag %v: %v", stale, err)
 		}
-		if !strings.Contains(out, `state="running"`) {
+		if !strings.Contains(out, "Background task started.") {
 			t.Errorf("stale flag %v did not ack as running:\n%s", stale, out)
 		}
 		if done := nextDelivery(t, delivered); done.State != "completed" {

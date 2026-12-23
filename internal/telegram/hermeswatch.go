@@ -39,7 +39,7 @@ var hermesWatcher = &flowWatcher{
 	// The completion sentence names the portal, the way the credential itself
 	// is described everywhere else.
 	successText: func(flowOwner) string {
-		return "✅ Hermes sign-in completed. The Nous Portal credential is stored and ready."
+		return "✅ Signed in to Hermes. It is ready to use."
 	},
 }
 

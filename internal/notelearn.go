@@ -23,8 +23,8 @@ Given the existing note (if any), the compaction summary, and condensed excerpts
 - environment/runtime quirks and their proven fixes
 - settled architectural choices and invariants
 
-Ignore transient task status, one-off file lists, "next steps", or anything already present in the existing note.
-Durable facts about the person are not yours to extract: the session records those itself in its compaction summary's Memory Harvest section.
+Ignore passing task status, one-off file lists, what is next, or anything already present in the existing note.
+Durable facts about the person are not yours to extract: the session records those itself under "Memory Harvest" in its summary.
 Reply ONLY with one JSON object:
 {"about":"short one-line summary if existing note has none","tags":["tag"],"decisions":["decision or invariant"],"facts":["operational fact or fix"]}
 If nothing durable and new was learned, return {"decisions":[],"facts":[]}.`
@@ -228,25 +228,33 @@ func extractDeterministicMemoryNotes(memory, workDir string) config.NoteUpdate {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(trimmed), "recorded (tool log") {
+		if low := strings.ToLower(trimmed); strings.HasPrefix(low, "files touched, from the record") ||
+			strings.HasPrefix(low, "recorded (tool log") {
 			inRecordedLog = true
 			continue
 		}
 		if inRecordedLog {
 			low := strings.ToLower(trimmed)
-			if strings.HasSuffix(low, "(read)") || strings.HasSuffix(low, "(write)") || strings.HasSuffix(low, "(read, write)") || strings.Contains(low, "more recorded files elided") {
+			if strings.HasSuffix(low, "(read)") || strings.HasSuffix(low, "(write)") || strings.HasSuffix(low, "(read, write)") ||
+				strings.Contains(low, "more recorded files elided") ||
+				(strings.HasPrefix(low, "…and ") && strings.HasSuffix(low, " more")) {
 				continue
 			}
 			inRecordedLog = false
 		}
+		// Current headings first, legacy headings beside them: stored
+		// summaries keep the old names for good, and both must extract
+		// the same way. The goal section is matched exactly so the
+		// Goal Lock block after Decisions is never read as the goal.
 		switch {
-		case strings.HasPrefix(section, "objective"):
+		case section == "goal" || strings.HasPrefix(section, "objective"):
 			if about == "" {
 				about = trimmed
 			}
 		case strings.HasPrefix(section, "decisions"):
 			decisions = append(decisions, trimmed)
-		case strings.HasPrefix(section, "design lessons"), strings.HasPrefix(section, "errors & fixes"):
+		case section == "lessons" || section == "what went wrong" ||
+			strings.HasPrefix(section, "design lessons"), strings.HasPrefix(section, "errors & fixes"):
 			facts = append(facts, trimmed)
 		}
 	}

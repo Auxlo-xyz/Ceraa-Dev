@@ -25,7 +25,7 @@ const (
 	defaultItemLifetime  = 30 * 24 * time.Hour
 	reconcileActor       = "watcher"
 	notificationActor    = "watcher"
-	decisionExpiryReason = "decision expired without an answer"
+	decisionExpiryReason = "the question timed out"
 )
 
 // registry is the on-disk document. One JSON file, atomically replaced at
@@ -80,7 +80,7 @@ func (s *Store) load() (*registry, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		// A corrupt registry is never silently reset: open commitments
 		// would vanish. Surface the error and leave the file untouched.
-		return nil, fmt.Errorf("follow-through registry is corrupt: %w", err)
+		return nil, fmt.Errorf("the list of open things is damaged: %w", err)
 	}
 	if doc.Version == 0 {
 		doc.Version = schemaVersion
@@ -443,7 +443,7 @@ func (s *Store) BeginPreparation(itemID, childID, attemptID string) (Item, error
 		if err := CheckAuthority(*it, ActionPreparePack); err != nil {
 			return false, err
 		}
-		if err := transitionTo(it, StatePreparing, "preparation", "preparation started", it.LastFingerprint, now); err != nil {
+		if err := transitionTo(it, StatePreparing, "preparation", "getting things ready", it.LastFingerprint, now); err != nil {
 			return false, err
 		}
 		it.ChildID = childID
@@ -467,12 +467,12 @@ func (s *Store) CompletePreparation(itemID, attemptID string, outcome State, art
 			return false, ErrItemNotFound
 		}
 		if it.AttemptID != "" && attemptID != "" && it.AttemptID != attemptID {
-			return false, fmt.Errorf("%w: stale preparation attempt", ErrInvalidTransition)
+			return false, fmt.Errorf("%w: that preparation was already replaced", ErrInvalidTransition)
 		}
 		switch outcome {
 		case StateReady, StateDecisionPending, StateBlocked, StateWatching, StateHeld:
 		default:
-			return false, fmt.Errorf("%w: preparation cannot complete into %s", ErrInvalidTransition, outcome)
+			return false, fmt.Errorf("%w: preparation cannot finish as %s", ErrInvalidTransition, outcome)
 		}
 		if err := transitionTo(it, outcome, "preparation", summary, it.LastFingerprint, now); err != nil {
 			return false, err
@@ -537,7 +537,7 @@ func (s *Store) CreateDecision(d Decision) (Decision, Item, error) {
 			return false, ErrItemNotFound
 		}
 		if findDecision(doc, d.ID) != nil {
-			return false, fmt.Errorf("%w: decision id already exists", ErrInvalidDecision)
+			return false, fmt.Errorf("%w: that question already exists", ErrInvalidDecision)
 		}
 		if !CanTransition(it.State, StateDecisionPending) {
 			return false, fmt.Errorf("%w: %s to %s", ErrInvalidTransition, it.State, StateDecisionPending)
@@ -612,17 +612,17 @@ func (s *Store) answerDecision(eventID, decisionID, optionID, answerScope, answe
 			return false, ErrItemNotFound
 		}
 		if !VisibleInScope(*it, answerScope) {
-			return false, fmt.Errorf("%w: decision does not belong to scope %s", ErrScopeViolation, NormalizeScope(answerScope))
+			return false, fmt.Errorf("%w: that question does not belong to %s", ErrScopeViolation, NormalizeScope(answerScope))
 		}
 		if d.State != DecisionPending {
-			return false, fmt.Errorf("%w: decision is %s", ErrDecisionNotPending, d.State)
+			return false, fmt.Errorf("%w: that question is already %s", ErrDecisionNotPending, d.State)
 		}
 		if !d.ExpiresAt.IsZero() && now.After(d.ExpiresAt) {
 			d.State = DecisionExpired
 			if it.State == StateDecisionPending {
 				_ = transitionTo(it, StateHeld, reconcileActor, decisionExpiryReason, it.LastFingerprint, now)
 			}
-			return true, fmt.Errorf("%w: decision expired", ErrDecisionNotPending)
+			return true, fmt.Errorf("%w: that question timed out", ErrDecisionNotPending)
 		}
 		var chosen *Option
 		for i := range d.Options {
@@ -631,7 +631,7 @@ func (s *Store) answerDecision(eventID, decisionID, optionID, answerScope, answe
 			}
 		}
 		if chosen == nil {
-			return false, fmt.Errorf("%w: unknown option %q", ErrInvalidDecision, optionID)
+			return false, fmt.Errorf("%w: %q is not one of the choices", ErrInvalidDecision, optionID)
 		}
 		next := chosen.NextState
 		if next == "" {
@@ -644,7 +644,7 @@ func (s *Store) answerDecision(eventID, decisionID, optionID, answerScope, answe
 		d.AnsweredAt = now
 		d.AnswerOptionID = optionID
 		d.AnsweredBy = answeredBy
-		if err := transitionTo(it, next, "owner", "decision answered: "+chosen.Label, it.LastFingerprint, now); err != nil {
+		if err := transitionTo(it, next, "owner", "you chose: "+chosen.Label, it.LastFingerprint, now); err != nil {
 			return false, err
 		}
 		it.PendingNotification = false
@@ -690,7 +690,7 @@ func (s *Store) ExpireDue(now time.Time) (expiredDecisions []Decision, expiredIt
 		for i := range doc.Items {
 			it := &doc.Items[i]
 			if it.Open() && it.State != StateDecisionPending && !it.ExpiresAt.IsZero() && now.After(it.ExpiresAt) {
-				if err := transitionTo(it, StateExpired, reconcileActor, "review deadline passed", it.LastFingerprint, now); err == nil {
+				if err := transitionTo(it, StateExpired, reconcileActor, "sat too long and was let go", it.LastFingerprint, now); err == nil {
 					expiredItems = append(expiredItems, *it)
 					changed = true
 				}
@@ -771,32 +771,32 @@ type NotifyVerdict struct {
 func (p Policy) EvaluateNotification(it Item, kind NotifyKind, fingerprint string, urgent bool, now time.Time, sentToday int) NotifyVerdict {
 	p = p.normalized()
 	if fingerprint == "" {
-		return NotifyVerdict{Suppress: true, Reason: "no fingerprint, nothing meaningful changed"}
+		return NotifyVerdict{Suppress: true, Reason: "nothing really changed"}
 	}
 	if fingerprint == it.LastNotifiedPrint || fingerprint == it.ClaimedFingerprint {
-		return NotifyVerdict{Suppress: true, Reason: "same fingerprint was already notified"}
+		return NotifyVerdict{Suppress: true, Reason: "already mentioned this"}
 	}
 	for _, seen := range it.NotifiedFingerprints {
 		if seen == fingerprint {
-			return NotifyVerdict{Suppress: true, Reason: "same fingerprint was already notified"}
+			return NotifyVerdict{Suppress: true, Reason: "already mentioned this"}
 		}
 	}
 	if kind == NotifyRecovery && !it.Announced {
-		return NotifyVerdict{Suppress: true, Reason: "recovery closes only announced items"}
+		return NotifyVerdict{Suppress: true, Reason: "only things you were told about get a closing note"}
 	}
 	if urgent {
 		return NotifyVerdict{Send: true, Reason: "urgent"}
 	}
 	if p.InQuietHours(now) {
-		return NotifyVerdict{Pend: true, Reason: "quiet hours"}
+		return NotifyVerdict{Pend: true, Reason: "quiet hours, holding it for later"}
 	}
 	if sentToday >= p.DailyCap {
-		return NotifyVerdict{Pend: true, Reason: "daily cap reached"}
+		return NotifyVerdict{Pend: true, Reason: "mentioned enough for today"}
 	}
 	if p.Cooldown > 0 && !it.LastNotifiedAt.IsZero() && now.Sub(it.LastNotifiedAt) < p.Cooldown {
-		return NotifyVerdict{Pend: true, Reason: "inside cooldown"}
+		return NotifyVerdict{Pend: true, Reason: "mentioned this too recently"}
 	}
-	return NotifyVerdict{Send: true, Reason: "meaningful change"}
+	return NotifyVerdict{Send: true, Reason: "something real changed"}
 }
 
 // SentToday returns the ordinary proactive message count for a scope today.
@@ -864,7 +864,7 @@ func (s *Store) ConfirmNotification(itemID, fingerprint string, now time.Time) e
 			return false, ErrItemNotFound
 		}
 		if fingerprint != "" && it.ClaimedFingerprint != "" && it.ClaimedFingerprint != fingerprint {
-			return false, fmt.Errorf("%w: notification claim mismatch", ErrInvalidTransition)
+			return false, fmt.Errorf("%w: that note was already handled another way", ErrInvalidTransition)
 		}
 		if fingerprint == "" {
 			fingerprint = it.ClaimedFingerprint
@@ -947,7 +947,7 @@ func (s *Store) ApplyModelOutput(itemID string, data []byte, actor string) (Mode
 		if verdict.Verdict == "decision" {
 			// Decision creation is a separate explicit step so options are
 			// recorded as a durable decision, not a bare state move.
-			return false, fmt.Errorf("%w: use CreateDecision for a decision verdict", ErrInvalidModelOutput)
+			return false, fmt.Errorf("%w: asking the user needs a proper question with choices", ErrInvalidModelOutput)
 		}
 		if err := transitionTo(cur, verdict.NextState, actor, verdict.Evidence, cur.LastFingerprint, now); err != nil {
 			return false, err
@@ -997,13 +997,13 @@ func (s *Store) Reconcile(now time.Time, liveChild func(childID string) bool) ([
 	for _, d := range expiredDecisions {
 		results = append(results, ReconcileResult{
 			ItemID: d.FollowThroughID, Action: "decision_expired",
-			Loss: "decision expired without an answer: " + d.Question, DecisionID: d.ID,
+			Loss: "That question timed out: " + d.Question, DecisionID: d.ID,
 		})
 	}
 	for _, it := range expiredItems {
 		results = append(results, ReconcileResult{
 			ItemID: it.ID, Title: it.Title, Action: "item_expired",
-			Loss: "review deadline passed without value",
+			Loss: "That sat too long, so I let it go.",
 		})
 	}
 	items, err := s.ListAllItems()
@@ -1017,18 +1017,14 @@ func (s *Store) Reconcile(now time.Time, liveChild func(childID string) bool) ([
 		if it.ChildID != "" && liveChild != nil && liveChild(it.ChildID) {
 			continue
 		}
-		loss := "preparation was interrupted before it reported"
-		if it.ChildID != "" {
-			loss = fmt.Sprintf("preparation child %s was lost in a restart and left no report", it.ChildID)
-		}
-		if it.AttemptID != "" {
-			loss += " (attempt " + it.AttemptID + ")"
-		}
+		loss := "I was getting this ready when Ceraa restarted, and that work did not survive"
+		// No child or attempt ids in what the user reads: the loss is
+		// the same either way, and the ids only help in logs.
 		if it.IdempotentPreparation {
 			updated, err := s.UpdateItem(it.ID, reconcileActor, func(cur *Item) error {
 				cur.State = StateWatching
 				cur.BlockerKind = BlockerFailedWork
-				cur.BlockerSummary = loss + "; retry scheduled"
+				cur.BlockerSummary = loss + ". I will try again."
 				cur.ChildID = ""
 				cur.AttemptID = ""
 				cur.NextCheckAt = now
@@ -1057,15 +1053,15 @@ func (s *Store) Reconcile(now time.Time, liveChild func(childID string) bool) ([
 		}
 		decision, _, err := s.CreateDecision(Decision{
 			FollowThroughID: it.ID,
-			Question:        "Preparation for \"" + it.Title + "\" was lost. Retry it, hold it, or close it?",
-			ContextSummary:  loss + ". No prepared work was saved.",
+			Question:        "I lost the prep work for \"" + it.Title + "\" in a restart. Redo it, leave it, or drop it?",
+			ContextSummary:  loss + ". Nothing prepared was saved.",
 			Options: []Option{
-				{ID: "retry", Label: "Retry preparation", Action: "restart the bounded preparation run", Reversible: true, NextState: StatePreparing},
-				{ID: "hold", Label: "Hold", Action: "keep the commitment and stop checking for now", Reversible: true, NextState: StateHeld},
-				{ID: "close", Label: "Close", Action: "mark the commitment done", Reversible: false, NextState: StateDone},
+				{ID: "retry", Label: "Redo the prep", Action: "get it ready again from scratch", Reversible: true, NextState: StatePreparing},
+				{ID: "hold", Label: "Leave it", Action: "put it aside and stop checking for now", Reversible: true, NextState: StateHeld},
+				{ID: "close", Label: "Drop it", Action: "let it go for good", Reversible: false, NextState: StateDone},
 			},
 			RecommendedOptionID:  "hold",
-			RecommendationReason: "the lost run cannot be assumed safe to repeat without a look",
+			RecommendationReason: "redoing it blind could repeat something, so that is your call",
 		})
 		if err != nil {
 			return results, err

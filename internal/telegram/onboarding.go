@@ -6,6 +6,7 @@ import (
 
 	"ceraa/harness/scheduler"
 	"ceraa/internal/config"
+	"ceraa/internal/logger"
 	"ceraa/internal/onboarding"
 	"ceraa/internal/paths"
 )
@@ -52,51 +53,84 @@ func onboardingPromptHint() string {
 		return ""
 	}
 	if view.State.Status == onboarding.StatusInProgress {
-		return "Setup is part finished. Send /setup to resume, or /setup skip to stop being asked."
+		return "Setup is part done. Send /setup to carry on, or /setup skip to stop being asked."
 	}
-	return "Send /setup to pick a workflow by your biggest problem first. It previews everything before creating anything."
+	return "Send /setup to start from your biggest problem. You will see exactly what it would set up before anything is created."
+}
+
+// setupProblemName names a setup by the problem it solves, not by its
+// internal id. The id only appears in the command the user types.
+func setupProblemName(id string) string {
+	if t, ok := onboarding.TemplateByID(id); ok && t.Problem != "" {
+		return t.Problem
+	}
+	return id
+}
+
+func setupActionWords(action string) string {
+	switch action {
+	case "create":
+		return "Would create"
+	case "exists":
+		return "Already there"
+	case "kept":
+		return "Already there, keeping yours"
+	}
+	return "Would set up"
+}
+
+func setupKindWords(kind, name string) string {
+	switch kind {
+	case "context_pack":
+		return "your business details"
+	case "skill":
+		return "notes for this work"
+	case "schedule":
+		return "a schedule: " + name
+	}
+	return name
 }
 
 func setupOverview(view onboarding.View) string {
 	var b strings.Builder
-	b.WriteString("Setup: start from the problem, not the settings.\n")
+	b.WriteString("Let us start from the problem, not the settings.\n")
 	if view.State.Status == onboarding.StatusInProgress && view.State.TemplateID != "" {
-		fmt.Fprintf(&b, "In progress: %s (step %s). Resume below or pick another template.\n", view.State.TemplateID, view.State.Step)
+		fmt.Fprintf(&b, "You were part way through: %s. Carry on below, or pick a different problem.\n", setupProblemName(view.State.TemplateID))
 	}
 	if !view.Signals.ProviderConfigured {
-		b.WriteString("No provider is configured yet. Templates can be previewed and applied now; jobs report missing setup instead of running until a provider and data sources exist.\n")
+		b.WriteString("No provider picked yet. You can still look at these and set one up; the schedules will wait, and say what is missing, until you pick a provider and connect your sources.\n")
 	}
 	b.WriteString("\nWhat is the biggest problem?\n")
 	for _, t := range view.Templates {
-		fmt.Fprintf(&b, "\n%s\n%s\nPreview: /setup %s\n", t.Problem, t.Summary, t.ID)
+		fmt.Fprintf(&b, "\n%s\n%s\nSee what it would set up: /setup %s\n", t.Problem, t.Summary, t.ID)
 	}
-	b.WriteString("\n/setup skip stops these prompts. Nothing is created until you confirm a preview.")
+	b.WriteString("\n/setup skip stops me asking. Nothing is created until you say yes to what you see.")
 	return b.String()
 }
 
 func setupPlanText(plan onboarding.Plan, applied bool) string {
 	var b strings.Builder
 	if applied {
-		fmt.Fprintf(&b, "Applied: %s\n", plan.TemplateID)
+		fmt.Fprintf(&b, "Set up: %s\n", setupProblemName(plan.TemplateID))
 	} else {
-		fmt.Fprintf(&b, "Preview: %s (nothing created yet)\n", plan.TemplateID)
+		fmt.Fprintf(&b, "Here is what I would set up for: %s\nNothing exists yet.\n", setupProblemName(plan.TemplateID))
 	}
 	for _, item := range plan.Items {
-		fmt.Fprintf(&b, "\n[%s] %s: %s\n%s", item.Action, item.Kind, item.Name, item.Detail)
+		fmt.Fprintf(&b, "\n%s: %s\n%s", setupActionWords(item.Action), setupKindWords(item.Kind, item.Name), item.Detail)
 	}
-	b.WriteString("\n\nData sources to connect yourself:")
+	b.WriteString("\n\nYou would need to connect:")
 	for _, src := range plan.DataSources {
 		b.WriteString("\n- " + src)
 	}
-	b.WriteString("\n\nApproval gates:")
+	b.WriteString("\n\nI will ask you first:")
 	for _, gate := range plan.ApprovalGates {
 		b.WriteString("\n- " + gate)
 	}
-	b.WriteString("\n\nNo external sends. Jobs draft for you and stop while context pack fields are placeholders.")
+	b.WriteString("\n\nNothing gets sent anywhere. The schedules only draft for you, and they wait while your business details still have blanks to fill.")
 	if !applied {
-		fmt.Fprintf(&b, "\n\nConfirm with: /setup apply %s", plan.TemplateID)
+		fmt.Fprintf(&b, "\n\nSet this up with: /setup apply %s", plan.TemplateID)
 	} else {
-		b.WriteString("\n\nNext: fill the TODO fields in the context pack, then connect a data source.")
+		b.WriteString("\n\nNext: fill in the blanks in your business details, then connect a source.")
 	}
 	return b.String()
 }
@@ -107,14 +141,16 @@ func setupPlanText(plan onboarding.Plan, applied bool) string {
 func handleSetupCommand(token string, chatID int64, text string) {
 	svc, err := onboardingService()
 	if err != nil {
-		send(token, chatID, "Setup unavailable: "+err.Error())
+		logger.Warn("setup: " + err.Error())
+		send(token, chatID, "I cannot open setup right now. Try /setup again in a moment.")
 		return
 	}
 	parts := strings.Fields(text)
 	if len(parts) == 1 {
 		view, err := svc.View()
 		if err != nil {
-			send(token, chatID, "Setup unavailable: "+err.Error())
+			logger.Warn("setup: " + err.Error())
+			send(token, chatID, "I cannot open setup right now. Try /setup again in a moment.")
 			return
 		}
 		send(token, chatID, setupOverview(view))
@@ -123,18 +159,20 @@ func handleSetupCommand(token string, chatID int64, text string) {
 	switch parts[1] {
 	case "skip":
 		if _, err := svc.Skip(ownerID()); err != nil {
-			send(token, chatID, "Setup skip failed: "+err.Error())
+			logger.Warn("setup skip: " + err.Error())
+			send(token, chatID, "I could not save that. Send /setup skip again.")
 			return
 		}
-		send(token, chatID, "Setup skipped. Send /setup any time to reopen it.")
+		send(token, chatID, "No problem, I will stop asking. Send /setup any time if you change your mind.")
 	case "apply":
 		if len(parts) < 3 {
-			send(token, chatID, "Usage: /setup apply <template>. Preview first with /setup <template>.")
+			send(token, chatID, "First look at one with /setup, then set it up with the line it shows you.")
 			return
 		}
 		plan, err := svc.Apply(ownerID(), parts[2], true)
 		if err != nil {
-			send(token, chatID, "Setup apply failed: "+err.Error())
+			logger.Warn("setup apply: " + err.Error())
+			send(token, chatID, "I could not set that up. Send /setup and try again.")
 			return
 		}
 		send(token, chatID, setupPlanText(plan, true))
@@ -142,7 +180,7 @@ func handleSetupCommand(token string, chatID int64, text string) {
 		// /setup <template> previews and records progress for resume.
 		plan, err := svc.Preview(parts[1])
 		if err != nil {
-			send(token, chatID, "Unknown template. Send /setup for the list.")
+			send(token, chatID, "I do not know that one. Send /setup to see the list.")
 			return
 		}
 		if tmpl, ok := onboarding.TemplateByID(parts[1]); ok {

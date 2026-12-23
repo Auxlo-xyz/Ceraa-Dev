@@ -56,12 +56,9 @@ import (
 // rolePrompt opens the child's first brief. It is a prompt, not
 // a tool description, so usage guidance belongs here rather than in a schema.
 var rolePrompt = map[string]string{
-	"explore": "You are a read-only explorer working for another agent. Find things out and " +
-		"report file paths, line numbers, and what is actually there. Do not edit anything.",
-	"general": "You are a general-purpose agent working one self-contained job for another " +
-		"agent. Do the whole of what you were asked, then report what you did and what is left.",
-	"review": "You are a reviewer working for another agent. Report problems: correctness, " +
-		"security, and anything that would break. Do not fix them; say what is wrong and why.",
+	"explore": "Look into this and report back: file paths, line numbers, and what is actually there. Do not change anything.",
+	"general": "Do the whole of this job, then report what you did and what is left.",
+	"review":  "Review this and report problems: correctness, security, and anything that would break. Do not fix them; say what is wrong and why.",
 }
 
 // Factory builds child runs for the task tool.
@@ -149,10 +146,10 @@ var processStamp = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 func (f *Factory) NewSubagent(kind string) (tool.Subagent, string, error) {
 	if f.Store == nil {
-		return nil, "", fmt.Errorf("no session store is available for subagents")
+		return nil, "", fmt.Errorf("background work is not available here")
 	}
 	if _, ok := rolePrompt[kind]; !ok {
-		return nil, "", fmt.Errorf("unknown subagent kind %q", kind)
+		return nil, "", fmt.Errorf("background work type %q is not known", kind)
 	}
 	f.mu.Lock()
 	// The map is created here rather than at the construction site because a
@@ -184,7 +181,7 @@ func (f *Factory) NewSubagent(kind string) (tool.Subagent, string, error) {
 		f.mu.Lock()
 		delete(f.children, id)
 		f.mu.Unlock()
-		return nil, "", fmt.Errorf("create child session: %w", err)
+		return nil, "", fmt.Errorf("that background task could not be started, so it is not running. Try again in a moment.")
 	}
 	logger.Info(fmt.Sprintf("subagent started: id=%s kind=%s parent=%s", id, kind, f.ParentSession))
 	return &childAgent{factory: f, id: id, kind: kind}, id, nil
@@ -204,7 +201,7 @@ func (f *Factory) SubagentFor(id string) (tool.Subagent, error) {
 	if known {
 		sess, err = f.Store.Load(id)
 		if err != nil {
-			return nil, fmt.Errorf("load child session: %w", err)
+			return nil, fmt.Errorf("I cannot see that background task right now. Try again in a moment.")
 		}
 	} else {
 		// After a restart the in-memory registry is empty while the child
@@ -213,13 +210,13 @@ func (f *Factory) SubagentFor(id string) (tool.Subagent, error) {
 		// failing with "no subagent with that id".
 		sess, err = f.Store.Load(id)
 		if err != nil {
-			return nil, fmt.Errorf("no subagent with that id")
+			return nil, fmt.Errorf("there is no background task with that id")
 		}
 		// A task id is not a capability. Without this a parent could name
 		// another session's child and read its transcript through the brief
 		// it supplies.
 		if sess.ParentID != f.ParentSession {
-			return nil, fmt.Errorf("that task belongs to a different session")
+			return nil, fmt.Errorf("that background task belongs to a different chat")
 		}
 		kind := sess.Kind
 		if kind == "" {
@@ -242,7 +239,7 @@ func (f *Factory) SubagentFor(id string) (tool.Subagent, error) {
 	// A task id is not a capability. Without this a parent could name another
 	// session's child and read its transcript through the brief it supplies.
 	if sess.ParentID != f.ParentSession {
-		return nil, fmt.Errorf("that task belongs to a different session")
+		return nil, fmt.Errorf("that background task belongs to a different chat")
 	}
 	// A resumed child is running again: clear the delivered state and
 	// stamp this process as owner, so orphan recovery and the next
@@ -250,7 +247,7 @@ func (f *Factory) SubagentFor(id string) (tool.Subagent, error) {
 	sess.TaskState = ""
 	sess.TaskOwner = tool.ProcessTaskOwner()
 	if err := f.Store.Save(sess); err != nil {
-		return nil, fmt.Errorf("mark child running: %w", err)
+		return nil, fmt.Errorf("that background task could not be started, so it is not running. Try again in a moment.")
 	}
 	return &childAgent{factory: f, id: id, kind: child.kind}, nil
 }
@@ -410,7 +407,7 @@ func isBudgetStop(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "abandoned after") || strings.Contains(msg, "budget")
+	return strings.Contains(msg, "abandoned after") || strings.Contains(msg, "ran too long and was stopped") || strings.Contains(msg, "budget")
 }
 
 // childModelConfig is the model config a child runs on: the parent's provider
@@ -486,7 +483,7 @@ func childBrief(kind, brief, constraints string, first bool) string {
 // parentConstraints opens the constraint block a child inherits from its
 // parent's active goal. It tells the child what holds, not why the parent is
 // locked: the why lives in the goal's own record.
-const parentConstraints = "The parent run is working under a locked goal. The invariants and decisions below bind this task too; do not contradict them:"
+const parentConstraints = "These settled decisions apply to this task too. Do not go against them:"
 
 // parentLocked renders the parent's active goal lock - the invariants and
 // decisions pinning the work - as constraint lines for a child's opening

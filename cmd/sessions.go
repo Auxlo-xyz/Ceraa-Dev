@@ -26,7 +26,7 @@ var sessionsOutput outputFlags
 var sessionsCmd = &cobra.Command{
 	Use:     "sessions [session-id]",
 	Aliases: []string{"s"},
-	Short:   "Inspect saved sessions and runs without changing them",
+	Short:   "Look at saved chats and replies without changing them",
 	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var sessionID string
@@ -67,7 +67,7 @@ type sessionStatusRow struct {
 func runSessions(out io.Writer, sessionID string, o outputFlags) error {
 	if sessionID != "" {
 		if filepath.Base(sessionID) != sessionID || sessionID == "." || sessionID == ".." {
-			return fmt.Errorf("invalid session id %q", sessionID)
+			return fmt.Errorf("%q is not a chat id I recognise", sessionID)
 		}
 	}
 	cfg, err := config.Load()
@@ -76,23 +76,23 @@ func runSessions(out io.Writer, sessionID string, o outputFlags) error {
 	}
 	if _, err := os.Stat(cfg.SessionFile); err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("session store %q does not exist", cfg.SessionFile)
+			return fmt.Errorf("no chats saved yet, nothing at %q", cfg.SessionFile)
 		}
-		return fmt.Errorf("inspect session store %q: %w", cfg.SessionFile, err)
+		return fmt.Errorf("I could not look at your saved chats at %q, so that did not happen. Try again in a moment. Details: %w", cfg.SessionFile, err)
 	}
 	store, err := sessionstore.New(cfg.SessionFile)
 	if err != nil {
-		return fmt.Errorf("open session store: %w", err)
+		return fmt.Errorf("I could not open your saved chats, so that did not happen. Try again in a moment. Details: %w", err)
 	}
 	control, err := sessioncontrol.New(sessioncontrol.Dependencies{Store: store})
 	if err != nil {
-		return fmt.Errorf("open session control: %w", err)
+		return fmt.Errorf("I could not open your saved chats, so that did not happen. Try again in a moment. Details: %w", err)
 	}
 
 	if sessionID != "" {
 		status, statusErr := control.Status(context.Background(), sessioncontrol.StatusRequest{SessionID: sessioncontrol.SessionID(sessionID)})
 		if statusErr != nil {
-			return fmt.Errorf("inspect session %q: %w", sessionID, statusErr)
+			return fmt.Errorf("I could not look at chat %q, so that did not happen. Try again in a moment. Details: %w", sessionID, statusErr)
 		}
 		if o.json {
 			return writeJSON(out, sessionStatusOf(status))
@@ -102,7 +102,7 @@ func runSessions(out io.Writer, sessionID string, o outputFlags) error {
 			return nil
 		}
 		if o.verbose {
-			fmt.Fprintf(out, "Store: %s\n", cfg.SessionFile)
+			fmt.Fprintf(out, "Chats live in: %s\n", cfg.SessionFile)
 		}
 		printSessionStatus(out, status)
 		return nil
@@ -114,7 +114,7 @@ func runSessions(out io.Writer, sessionID string, o outputFlags) error {
 	// loads one session, where the detail is wanted.
 	summaries, err := store.Memories()
 	if err != nil {
-		return fmt.Errorf("list sessions: %w", err)
+		return fmt.Errorf("I could not list your chats, so that did not happen. Try again in a moment. Details: %w", err)
 	}
 	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
 	if o.json {
@@ -131,10 +131,10 @@ func runSessions(out io.Writer, sessionID string, o outputFlags) error {
 		return nil
 	}
 	if o.verbose {
-		fmt.Fprintf(out, "Store: %s\n", cfg.SessionFile)
+		fmt.Fprintf(out, "Chats live in: %s\n", cfg.SessionFile)
 	}
 	if len(summaries) == 0 {
-		fmt.Fprintln(out, "No saved sessions.")
+		fmt.Fprintln(out, "No saved chats yet.")
 		return nil
 	}
 	for _, rec := range summaries {
@@ -146,7 +146,7 @@ func runSessions(out io.Writer, sessionID string, o outputFlags) error {
 // sessionRowOf flattens one index entry for --json.
 func sessionRowOf(rec sessionstore.SessionMetaRecord) sessionRow {
 	row := sessionRow{ID: singleLine(rec.ID), Updated: rec.UpdatedAt.Format(time.RFC3339)}
-	row.Title = "Untitled session"
+	row.Title = "Untitled chat"
 	if rec.Meta != nil {
 		if t := singleLine(rec.Meta.Title); t != "" {
 			row.Title = t
@@ -166,7 +166,7 @@ func sessionStatusOf(status sessioncontrol.SessionStatus) sessionStatusRow {
 		Runs:   make([]sessionRunRow, 0, len(status.Runs)),
 	}
 	if row.Title == "" {
-		row.Title = "Untitled session"
+		row.Title = "Untitled chat"
 	}
 	for _, run := range status.Runs {
 		row.Runs = append(row.Runs, sessionRunRow{
@@ -183,30 +183,75 @@ func sessionStatusOf(status sessioncontrol.SessionStatus) sessionStatusRow {
 // keeps beside the transcript. Run detail lives one load away: `ceraa
 // sessions <id>`.
 func printSessionSummary(out io.Writer, rec sessionstore.SessionMetaRecord) {
-	title := "Untitled session"
+	title := "Untitled chat"
 	if rec.Meta != nil {
 		if t := singleLine(rec.Meta.Title); t != "" {
 			title = t
 		}
 	}
-	fmt.Fprintf(out, "Session: %s\nTitle: %s\nUpdated: %s\n", singleLine(rec.ID), title, rec.UpdatedAt.Local().Format("2006-01-02 15:04"))
+	fmt.Fprintf(out, "Chat: %s\nTitle: %s\nLast active: %s\n", singleLine(rec.ID), title, rec.UpdatedAt.Local().Format("Mon 2 Jan, 15:04"))
 	if rec.Meta != nil {
-		fmt.Fprintf(out, "Messages: %d\nRuns: %d\n", rec.Meta.Messages, rec.Meta.Runs)
+		fmt.Fprintf(out, "Messages: %d, replies: %d\n", rec.Meta.Messages, rec.Meta.Runs)
 	}
 }
 
 func printSessionStatus(out io.Writer, status sessioncontrol.SessionStatus) {
 	title := singleLine(status.Title)
 	if title == "" {
-		title = "Untitled session"
+		title = "Untitled chat"
 	}
-	fmt.Fprintf(out, "Session: %s\nStatus: %s\nTitle: %s\n", singleLine(string(status.SessionID)), singleLine(string(status.Status)), title)
+	fmt.Fprintf(out, "Chat: %s\nHow it stands: %s\nTitle: %s\n", singleLine(string(status.SessionID)), plainSessionStatus(string(status.Status)), title)
 	if len(status.Runs) == 0 {
-		fmt.Fprintln(out, "Runs: none")
+		fmt.Fprintln(out, "Replies: none yet")
 		return
 	}
 	for _, run := range status.Runs {
-		fmt.Fprintf(out, "Run: %s  Status: %s  Steps: %d  Requests: %d\n", singleLine(string(run.ID)), singleLine(string(run.Status)), run.Step, run.Requests)
+		fmt.Fprintf(out, "Reply %s: %s, %d steps, %d requests to the provider\n", singleLine(string(run.ID)), plainSessionStatus(string(run.Status)), run.Step, run.Requests)
+	}
+}
+
+// chatCount, extraFileCount, fileCount and plainSessionStatus keep
+// bracketed plurals and raw status values out of what the user
+// reads.
+func chatCount(n int) string {
+	if n == 1 {
+		return "1 chat"
+	}
+	return fmt.Sprintf("%d chats", n)
+}
+
+func extraFileCount(n int) string {
+	if n == 1 {
+		return "1 extra file"
+	}
+	return fmt.Sprintf("%d extra files", n)
+}
+
+func fileCount(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
+}
+
+func plainSessionStatus(status string) string {
+	switch status {
+	case "running", "active":
+		return "working"
+	case "idle":
+		return "waiting for you"
+	case "completed", "done":
+		return "finished"
+	case "failed", "error":
+		return "hit a problem"
+	case "stopped", "cancelled", "canceled":
+		return "stopped"
+	case "interrupted":
+		return "cut off"
+	case "unknown", "":
+		return "could not tell"
+	default:
+		return strings.ReplaceAll(status, "_", " ")
 	}
 }
 
@@ -219,7 +264,7 @@ var sessionsExportOutput outputFlags
 
 var sessionsExportCmd = &cobra.Command{
 	Use:   "export [session-id]",
-	Short: "Export a session and the files it touched as a bundle",
+	Short: "Export a chat and the files it touched, as one bundle",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out, _ := cmd.Flags().GetString("out")
@@ -232,18 +277,18 @@ var sessionsExportCmd = &cobra.Command{
 		}
 		if current {
 			if id != "" {
-				return fmt.Errorf("give a session id or --current, not both")
+				return fmt.Errorf("give a chat id or --current, not both")
 			}
 			// The agent shell carries its session id in the environment
 			// the harness stamps, so a run can back itself up without
 			// knowing or inventing its own id.
 			id = envs.Raw("CERAA_SESSION_ID")
 			if id == "" {
-				return fmt.Errorf("--current needs CERAA_SESSION_ID set (the harness stamps it in agent shells)")
+				return fmt.Errorf("--current only works inside a Ceraa run, where CERAA_SESSION_ID is set for you")
 			}
 		}
 		if id == "" {
-			return fmt.Errorf("name a session id or pass --current")
+			return fmt.Errorf("name a chat id, or pass --current")
 		}
 		return runSessionExport(cmd.OutOrStdout(), cmd.ErrOrStderr(), id, out, !noFiles, includeSensitive, sessionsExportOutput)
 	},
@@ -254,11 +299,12 @@ var sessionsDeleteOutput outputFlags
 
 var sessionsDeleteCmd = &cobra.Command{
 	Use:   "delete <session-id>",
-	Short: "Delete a session and everything derived from it",
-	Long: "Delete a session and everything derived from it: compaction memory, " +
-		"claims and notes learned from it, its goal, child sessions and subagents, " +
-		"scheduled jobs, snapshots it captured, spooled tool output, and shell state. " +
-		"Facts another session also contributed are kept. This cannot be undone.",
+	Short: "Delete a chat and everything that came from it",
+	Long: "Delete a chat and everything that came from it: the memory " +
+		"tidied from it, facts and notes learned from it, its goal, chats " +
+		"and background work it started, scheduled jobs, file snapshots, " +
+		"saved tool output, and shell state. Facts another chat also " +
+		"contributed are kept. This cannot be undone.",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runSessionDelete(cmd, args[0])
@@ -267,7 +313,7 @@ var sessionsDeleteCmd = &cobra.Command{
 
 func runSessionDelete(cmd *cobra.Command, id string) error {
 	if filepath.Base(id) != id || id == "." || id == ".." {
-		return fmt.Errorf("invalid session id %q", id)
+		return fmt.Errorf("%q is not a chat id I recognise", id)
 	}
 	cfg, store, err := openSessionsStore()
 	if err != nil {
@@ -278,14 +324,14 @@ func runSessionDelete(cmd *cobra.Command, id string) error {
 		return err
 	}
 	if !store.Exists(id) {
-		return fmt.Errorf("session %q not found", id)
+		return fmt.Errorf("There is no saved chat %q. Run ceraa sessions to see the ids.", id)
 	}
 	if sessionsDeleteMutation.dryRun {
 		return emitResult(cmd, &sessionsDeleteOutput,
-			fmt.Sprintf("would delete %d session(s): %s", len(planned), strings.Join(planned, ", ")),
+			fmt.Sprintf("would delete %s: %s", chatCount(len(planned)), strings.Join(planned, ", ")),
 			map[string]any{"dry_run": true, "sessions": planned})
 	}
-	if err := sessionsDeleteMutation.confirm(cmd, fmt.Sprintf("delete session %s and everything derived from it (%d session(s) total)", id, len(planned))); err != nil {
+	if err := sessionsDeleteMutation.confirm(cmd, fmt.Sprintf("delete chat %s and everything that came from it (%s in total)", id, chatCount(len(planned)))); err != nil {
 		return err
 	}
 	// A running daemon owns bridge state and caches, so it performs the
@@ -305,7 +351,7 @@ func runSessionDelete(cmd *cobra.Command, id string) error {
 		}
 	}
 	return emitResult(cmd, &sessionsDeleteOutput,
-		fmt.Sprintf("deleted %d session(s): %s", len(deleted), strings.Join(deleted, ", ")),
+		fmt.Sprintf("Deleted %s: %s", chatCount(len(deleted)), strings.Join(deleted, ", ")),
 		map[string]any{"deleted": deleted})
 }
 
@@ -314,12 +360,12 @@ var sessionsImportOutput outputFlags
 
 var sessionsImportCmd = &cobra.Command{
 	Use:   "import <bundle>",
-	Short: "Import a session bundle",
+	Short: "Import a chat bundle",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		force, _ := cmd.Flags().GetBool("force")
 		if force {
-			if err := sessionsImportMutation.confirm(cmd, fmt.Sprintf("overwrite existing sessions, sidecars and files from %s", args[0])); err != nil {
+			if err := sessionsImportMutation.confirm(cmd, fmt.Sprintf("overwrite chats, their extra files, and other files from %s", args[0])); err != nil {
 				return err
 			}
 		}
@@ -333,11 +379,11 @@ var sessionsImportCmd = &cobra.Command{
 func init() {
 	addOutputFlags(sessionsCmd, &sessionsOutput)
 	sessionsCmd.AddCommand(sessionsExportCmd, sessionsImportCmd, sessionsDeleteCmd)
-	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <session-id>.session.tar.gz, - for stdout)")
+	sessionsExportCmd.Flags().StringP("out", "o", "", "write the bundle here (default <chat-id>.session.tar.gz, or - to print it)")
 	sessionsExportCmd.Flags().Bool("no-files", false, "leave the associated file contents out of the bundle")
-	sessionsExportCmd.Flags().Bool("include-sensitive", false, "include credential files such as .env among the touched files (excluded by default)")
-	sessionsExportCmd.Flags().Bool("current", false, "export the session named by CERAA_SESSION_ID")
-	sessionsImportCmd.Flags().Bool("force", false, "overwrite sessions, sidecars and files that already exist")
+	sessionsExportCmd.Flags().Bool("include-sensitive", false, "include files with secrets in them, such as .env (left out by default)")
+	sessionsExportCmd.Flags().Bool("current", false, "export the chat named by CERAA_SESSION_ID")
+	sessionsImportCmd.Flags().Bool("force", false, "overwrite chats, their extra files, and other files that already exist")
 	sessionsImportMutation.add(sessionsImportCmd)
 	sessionsDeleteMutation.add(sessionsDeleteCmd)
 	addOutputFlags(sessionsDeleteCmd, &sessionsDeleteOutput)
@@ -352,7 +398,7 @@ func openSessionsStore() (*config.Config, *sessionstore.Store, error) {
 	}
 	store, err := sessionstore.New(cfg.SessionFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open session store: %w", err)
+		return nil, nil, fmt.Errorf("I cannot see your saved chats right now, so that did not happen. Try again in a moment. Details: %w", err)
 	}
 	return cfg, store, nil
 }
@@ -368,14 +414,14 @@ func sessionBundleRoots(cfg *config.Config) []sessionbundle.Root {
 
 func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles, includeSensitive bool, o outputFlags) error {
 	if filepath.Base(id) != id || id == "." || id == ".." {
-		return fmt.Errorf("invalid session id %q", id)
+		return fmt.Errorf("%q is not a chat id I recognise", id)
 	}
 	cfg, store, err := openSessionsStore()
 	if err != nil {
 		return err
 	}
 	if !store.Exists(id) {
-		return fmt.Errorf("session %q not found", id)
+		return fmt.Errorf("There is no saved chat %q. Run ceraa sessions to see the ids.", id)
 	}
 	if outPath == "" {
 		outPath = id + ".session.tar.gz"
@@ -383,7 +429,7 @@ func runSessionExport(stdout, stderr io.Writer, id, outPath string, withFiles, i
 	opts := sessionbundle.Options{WithFiles: withFiles, Roots: sessionBundleRoots(cfg), IncludeSensitive: includeSensitive}
 	if outPath == "-" {
 		if o.json {
-			return fmt.Errorf("cannot print JSON while the bundle goes to stdout; use --out a file")
+			return fmt.Errorf("JSON and the bundle cannot both go to the same place. Use --out with a file.")
 		}
 		manifest, err := sessionbundle.Export(store, id, stdout, opts)
 		if err != nil {
@@ -450,7 +496,7 @@ func printBundleSummary(out io.Writer, manifest *sessionbundle.Manifest, destina
 			bytes += file.Size
 		}
 	}
-	fmt.Fprintf(out, "Exported session %s to %s\nFiles: %d referenced, %d included (%d bytes)\nSidecars: %d\n", manifest.Session, destination, referenced, included, bytes, len(manifest.Sidecars))
+	fmt.Fprintf(out, "Exported chat %s to %s\nFiles: %d mentioned, %d included (%d bytes)\nExtra files that go with the chat: %d\n", manifest.Session, destination, referenced, included, bytes, len(manifest.Sidecars))
 }
 
 // runSessionImportDryRun inspects a bundle and reports what an import
@@ -484,10 +530,10 @@ func runSessionImportDryRun(out io.Writer, bundlePath string, force bool, o outp
 		return writeJSON(out, inspection)
 	}
 	manifest := inspection.Manifest
-	fmt.Fprintf(out, "Dry run: bundle of session %s carries %d session(s), %d sidecar(s), %d file(s)\n", manifest.Session, len(manifest.Sessions), len(manifest.Sidecars), len(manifest.Files))
-	fmt.Fprintf(out, "Files: %d would restore, %d would skip\n", len(inspection.FilesRestore), len(inspection.FilesSkip))
+	fmt.Fprintf(out, "Just looking, nothing written: the bundle of chat %s carries %s, %s, and %s\n", manifest.Session, chatCount(len(manifest.Sessions)), extraFileCount(len(manifest.Sidecars)), fileCount(len(manifest.Files)))
+	fmt.Fprintf(out, "Files: %d would come back, %d would be skipped\n", len(inspection.FilesRestore), len(inspection.FilesSkip))
 	if len(inspection.Existing) > 0 {
-		fmt.Fprintf(out, "Existing session(s) would collide: %s (import needs --force --yes after the user agrees)\n", strings.Join(inspection.Existing, ", "))
+		fmt.Fprintf(out, "These chats are already here and would clash: %s. Importing over them needs --force --yes, and only after you agree.\n", strings.Join(inspection.Existing, ", "))
 	}
 	return nil
 }
@@ -529,12 +575,12 @@ func runSessionImport(out io.Writer, bundlePath string, force bool, o outputFlag
 	if o.quiet {
 		return nil
 	}
-	fmt.Fprintf(out, "Imported %d session(s): %s\n", len(result.Sessions), strings.Join(result.Sessions, ", "))
+	fmt.Fprintf(out, "Imported %s: %s\n", chatCount(len(result.Sessions)), strings.Join(result.Sessions, ", "))
 	if len(result.FilesRestored) > 0 {
 		fmt.Fprintf(out, "Files restored: %d\n", len(result.FilesRestored))
 	}
 	if len(result.FilesSkipped) > 0 {
-		fmt.Fprintf(out, "Files skipped (already present or unknown root): %d\n", len(result.FilesSkipped))
+		fmt.Fprintf(out, "Files skipped, already here or nowhere they belong: %d\n", len(result.FilesSkipped))
 	}
 	return nil
 }

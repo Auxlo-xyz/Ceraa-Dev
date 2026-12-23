@@ -40,12 +40,18 @@ import (
 var toolByteBaseline = map[string]int{
 	"bash": 586, "edit": 755, "forget": 513, "goal": 396,
 	"list_secrets": 670, "mcp_use": 679, "one": 839, "question": 642,
-	"read": 598, "recall": 755, "research": 638, "run_batch": 1113,
+	"read": 598, "recall": 855, "research": 638, "run_batch": 1113,
 	"run_command_with_secret": 621, "schedule": 706, "send_media": 713,
 	"subagent": 889, "tg_react": 698, "webfetch": 681, "websearch": 749,
 	"write": 595,
 }
 
+// recall pin raised 2026-12-23: skip, before_seq, after_seq, and history
+// were accepted but hidden, so a small model could not use pagination or
+// history at all. Surfacing them costs 100 bytes on this tool, paid for
+// many times over by the shorter summary label description every
+// summary-carrying tool repeats; the catalogue total fell by 890 bytes.
+//
 // run_batch bytes: the summary-carrying envelope is what user-facing
 // runs always sent; it is now frozen in the tool window and measured
 // as sent, where the pin previously measured the plain variant.

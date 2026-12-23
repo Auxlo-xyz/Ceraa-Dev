@@ -2,7 +2,6 @@ package coordinator
 
 import (
 	"context"
-	"regexp"
 	"sync"
 	"time"
 
@@ -42,27 +41,6 @@ func kickMemrie(sessionsDir string) {
 	})
 }
 
-// oldClaimLineRe reads the claim lines the old matcher renders
-// ("- claim clm_x (constraint): ...", undetermined variant
-// included): id plus claim type is the metadata the shadow
-// classifier needs, and status is active by construction
-// because MatchClaims only surfaces active claims. The privacy
-// stamp is not in the block and stays unknown; scope verdicts
-// run on the engine hits, which carry their stamp.
-var oldClaimLineRe = regexp.MustCompile(`- claim (clm_[0-9a-f]+) \(([a-z]+)\)( UNDETERMINED)?`)
-
-func oldClaimMeta(block string) []memrie.HitMeta {
-	var meta []memrie.HitMeta
-	for _, m := range oldClaimLineRe.FindAllStringSubmatch(block, -1) {
-		status := "active"
-		if m[3] != "" {
-			status = "undetermined"
-		}
-		meta = append(meta, memrie.HitMeta{ID: m[1], Kind: m[2], Status: status})
-	}
-	return meta
-}
-
 func (r *Runner) memrieTier() string {
 	limit, _ := r.ContextLimit()
 	return string(config.TierForModel(r.cfg.Model.Model, limit))
@@ -73,7 +51,10 @@ func (r *Runner) memrieTier() string {
 // degradation injects old. Scope "none" never consults: an
 // unresolved run sees shared only in the old matcher, and the
 // engine scope contract is owner/group/shared verbatim.
-func (r *Runner) memrieRelated(oldBlock, query, scope string, bondAge time.Duration) string {
+// oldMeta is the old block's claim metadata, carried out of band
+// from blockForWithMeta: the block text itself is plain background
+// now and carries no ids to parse back out.
+func (r *Runner) memrieRelated(oldBlock string, oldMeta []memrie.HitMeta, query, scope string, bondAge time.Duration) string {
 	if memrie.ModeFromEnv() == memrie.ModeOff || scope == "" || scope == config.PrivacyNone {
 		return oldBlock
 	}
@@ -86,7 +67,7 @@ func (r *Runner) memrieRelated(oldBlock, query, scope string, bondAge time.Durat
 	return memrie.ConsultTurn(context.Background(), memrie.ConsultInput{
 		Bin: bin, Query: query, Scope: scope, Tier: r.memrieTier(),
 		Hint:    memrie.AdvanceEntityTurn(r.cfg.SessionID, scope),
-		Session: r.cfg.SessionID, OldBlock: oldBlock, Old: oldClaimMeta(oldBlock),
+		Session: r.cfg.SessionID, OldBlock: oldBlock, Old: oldMeta,
 		BudgetChars: budgets.RelatedChars,
 		// The old block's item ceiling: claims, notes, and
 		// memories each capped, so the engine block replacing

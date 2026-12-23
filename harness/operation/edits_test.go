@@ -234,7 +234,7 @@ func TestABatchOnAMissingFileSaysSo(t *testing.T) {
 	if result.Status != StatusFailed {
 		t.Fatalf("a missing file reported %s", result.Status)
 	}
-	if strings.Contains(result.Error, "old_text not found") {
+	if strings.Contains(result.Error, "exact text in old_text was not found") {
 		t.Errorf("error = %q, want the read failure, not a claim about the text", result.Error)
 	}
 	if !strings.Contains(result.Error, "nope.txt") {

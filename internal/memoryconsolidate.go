@@ -34,9 +34,14 @@ import (
 // bond file (and therefore new sessions' cache prefix) only moves
 // when memory actually changed.
 
-const bondConsolidatePrompt = `You rewrite a standing-core memory file as concise prose.
-Given typed claims with ids and topic-note summaries about one user, write Markdown with sections: ## User, ## Preferences, ## Rules, ## People, ## Goals and decisions. Omit empty sections.
-Rules: use only facts present in the input. Keep every claim id citation in square brackets after its sentence, exactly as given. Mark UNDETERMINED claims as undetermined with both versions. No preamble, no invented facts, under 4500 characters.`
+// The rewrite prompt asks for background notes in plain sentences,
+// not a dossier. Citations are kept in the file so the rewrite can
+// be checked against the claim log, then stripped at render
+// (config.CleanBondBodyForRender), so the model that reads the bond
+// never sees them.
+const bondConsolidatePrompt = `You write background notes about one person, in plain sentences, from the facts and topic summaries below.
+Use Markdown sections: ## About them, ## What they prefer, ## Things to always respect, ## People, ## Goals and decisions, ## What has been coming up. Omit empty sections, and do not add a title.
+Use only facts present in the input, and write them the way you would describe someone you know well, not as records. Keep every claim id citation in square brackets after its sentence, exactly as given: the citations are for checking and are removed before the notes are shown. When versions conflict, say plainly that it is not settled yet and give both versions in sentences. No preamble, no invented facts, under 4500 characters.`
 
 var claimCitationRe = regexp.MustCompile(`\[clm_[0-9a-f]+\]`)
 
@@ -297,9 +302,6 @@ func rewriteBondProse(cfg llm.ProviderConfig, input string, claimIDs, hardIDs ma
 		if !cited[id] {
 			return "", false
 		}
-	}
-	if !strings.HasPrefix(prose, "#") {
-		prose = "# bond\n\n" + prose
 	}
 	return prose, true
 }

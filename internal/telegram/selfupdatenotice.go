@@ -71,7 +71,7 @@ func sendSelfupdateNotice(token string, fallbackChat int64) {
 // send so tests can pin the wording without touching Telegram.
 func selfupdateNoticeText(n selfupdateNotice) string {
 	if n.OK {
-		return fmt.Sprintf("Ceraa updated: %s → %s. Sessions intact.", n.From, n.To)
+		return fmt.Sprintf("Updated to %s (from %s). Your chats are all still here.", n.To, n.From)
 	}
-	return fmt.Sprintf("Ceraa update to %s failed. Still running %s.", n.To, n.From)
+	return fmt.Sprintf("The update to %s did not work, so I am still on %s. Nothing else changed.", n.To, n.From)
 }

@@ -51,27 +51,20 @@ func (t *ResearchTool) Name() string { return "research" }
 // Description states what the tool is. When to use it and how to phrase the
 // angles live in the prompt's toolrules section.
 func (t *ResearchTool) Description() string {
-	return "Web research, cited report. question, optional angles list, depth."
+	return "Research a question on the web and return a report with sources. Give question, and optionally angles and depth."
 }
 
 func (t *ResearchTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"question": map[string]any{
-				"type":        "string",
-				"description": "Full question.",
-			},
+			"question": map[string]any{"type": "string"},
 			"angles": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "Parallel sub-questions.",
+				"description": "Separate angles to research.",
 			},
-			"depth": map[string]any{
-				"type":        "string",
-				"enum":        ResearchDepths,
-				"description": "Budget 10/20/40.",
-			},
+			"depth": map[string]any{"type": "string", "enum": ResearchDepths},
 		},
 		"required": []string{"question"},
 	}
@@ -81,10 +74,10 @@ func (t *ResearchTool) Translate(args map[string]any) (operation.Spec, error) {
 	question, _ := args["question"].(string)
 	question = strings.TrimSpace(question)
 	if question == "" {
-		return operation.Spec{}, fmt.Errorf("research requires question")
+		return operation.Spec{}, fmt.Errorf("give the research question")
 	}
 	if depth, _ := args["_depth"].(int); depth > 0 {
-		return operation.Spec{}, fmt.Errorf("a child cannot delegate further; do this work in the parent")
+		return operation.Spec{}, fmt.Errorf("background work cannot start research again; do this part yourself")
 	}
 	depth, _ := args["depth"].(string)
 	depth = strings.TrimSpace(depth)
@@ -92,7 +85,7 @@ func (t *ResearchTool) Translate(args map[string]any) (operation.Spec, error) {
 		depth = "standard"
 	}
 	if !validResearchDepth(depth) {
-		return operation.Spec{}, fmt.Errorf("unknown depth %q; use one of %s", depth, strings.Join(ResearchDepths, ", "))
+		return operation.Spec{}, fmt.Errorf("depth %q is not one of %s", depth, strings.Join(ResearchDepths, ", "))
 	}
 	angles, err := researchAngles(args["angles"])
 	if err != nil {
@@ -139,14 +132,14 @@ func researchAngles(raw any) ([]string, error) {
 		for _, item := range v {
 			s, ok := item.(string)
 			if !ok {
-				return nil, fmt.Errorf("angles must be strings")
+				return nil, fmt.Errorf("each angle must be text")
 			}
 			add(s)
 		}
 	case string:
 		add(v)
 	default:
-		return nil, fmt.Errorf("angles must be a list of strings")
+		return nil, fmt.Errorf("angles must be a list of text")
 	}
 	return out, nil
 }
@@ -172,7 +165,7 @@ type researchOutcome struct {
 
 func (t *ResearchTool) run(ctx context.Context, spec operation.Spec) (string, error) {
 	if t.Factory == nil {
-		return "", fmt.Errorf("research is not available: no factory is attached")
+		return "", fmt.Errorf("research is not available here")
 	}
 	question, _ := spec.Args["question"].(string)
 	question = strings.TrimSpace(question)
@@ -216,7 +209,7 @@ func (t *ResearchTool) run(ctx context.Context, spec operation.Spec) (string, er
 			defer func() { <-sem }()
 			child, _, err := t.Factory.NewSubagent("general")
 			if err != nil {
-				outcomes[i] = researchOutcome{err: fmt.Errorf("cannot start a child: %w", err)}
+				outcomes[i] = researchOutcome{err: fmt.Errorf("that angle could not be started, so it produced no report. Try again in a moment.")}
 				return
 			}
 			result, err := child.Run(ctx, researchBrief(question, angle), budget)
@@ -232,7 +225,7 @@ func (t *ResearchTool) run(ctx context.Context, spec operation.Spec) (string, er
 		}
 	}
 	if failed == len(outcomes) && len(outcomes) > 0 {
-		return "", fmt.Errorf("research failed: every angle errored, first: %v", outcomes[0].err)
+		return "", fmt.Errorf("I could not research any angle, so there is no report. Try again in a moment.")
 	}
 	return renderResearch(question, angles, outcomes, skipped), nil
 }
@@ -252,21 +245,17 @@ func researchUrgency(depth string) string {
 // researchBrief is what one child is handed: the question, its angle, and the
 // protocol that makes the report citable rather than impressionistic.
 func researchBrief(question, angle string) string {
-	return fmt.Sprintf(`Research one angle of a question and return a cited report.
+	return fmt.Sprintf(`Research one part of a question and report back with sources.
 
 Question: %s
 Angle: %s
 
-Protocol:
-1. Search the web for the angle, then fetch the strongest sources. Prefer primary sources over aggregators.
-2. Keep a ledger: every factual claim carries the source URL it came from.
-3. Check sufficiency: if a key part of the angle is still unanswered, refine the query and search again. Stop when new searches only repeat facts you already have.
-4. Return a compact report:
-   - findings as short bullets, each with an inline [source](url) citation;
-   - contradictions between sources, flagged;
-   - a final line starting with "Open questions:" listing what remains unanswered.
+1. Search the web for this angle, then read the strongest sources. Prefer original sources over summaries of them.
+2. Put the source URL beside every factual claim.
+3. If a key part is still unanswered, search again with a better query. Stop when new searches only repeat what you already have.
+4. Report back in short bullets, each with an inline [source](url) citation. Say where sources disagree, and end with a line starting "Open questions:" for anything still unanswered.
 
-Never invent a source or a URL. If the web is unreachable, say so and report only what you can support without citations.`, question, angle)
+Never invent a source or a URL. If the web cannot be reached, say so and report only what you can support without citations.`, question, angle)
 }
 
 // sourcePattern finds cited URLs in a child's report. The trailing class is
@@ -302,24 +291,24 @@ func renderResearch(question string, angles []string, outcomes []researchOutcome
 		report := strings.TrimSpace(o.report)
 		if o.err != nil {
 			if report == "" {
-				fmt.Fprintf(&b, "(no report: %v)\n", o.err)
+				fmt.Fprintf(&b, "(That angle did not finish, so it produced no report.)\n")
 				continue
 			}
 			// A child that failed late may still have found things: keep the
 			// partial report rather than throwing the work away.
-			fmt.Fprintf(&b, "(incomplete: %v - partial report follows)\n\n", o.err)
+			fmt.Fprintf(&b, "(That angle did not finish. What it found follows.)\n\n")
 		}
 		if report == "" {
-			report = "(empty report)"
+			report = "(That angle returned nothing.)"
 		}
 		b.WriteString(report)
 		b.WriteString("\n")
 		if o.yielded {
-			fmt.Fprintf(&b, "\n(budget reached: %d requests, partial report yielded)\n", o.requests)
+			fmt.Fprintf(&b, "\n(It ran long and reported early after %d requests, so this part may be incomplete.)\n", o.requests)
 		}
 	}
 	if len(skipped) > 0 {
-		b.WriteString("\n## Not researched (fan-out cap)\n\n")
+		b.WriteString("\n## Angles not researched\n\nThere was room for only some angles, so these were left out:\n\n")
 		for _, angle := range skipped {
 			fmt.Fprintf(&b, "- %s\n", angle)
 		}

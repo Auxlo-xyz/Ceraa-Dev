@@ -51,8 +51,8 @@ func flowActivationStillWanted(providerName string, activate bool, activeAtStart
 // and was simply ignored.
 func flowNotActiveReason(providerName string, activate bool) string {
 	if !activate {
-		return providerName + " is signed in but not the active provider, because this sign-in did not ask to switch."
+		return "Signed in to " + providerName + ". You are still on the other provider, because this sign-in did not ask to switch."
 	}
-	return providerName + " is signed in, but another provider was chosen while the sign-in was running, " +
-		"so it did not take over. The credential is stored: switch to " + providerName + " when you want it."
+	return "Signed in to " + providerName + ", but you picked another provider while it was signing in, " +
+		"so I left things as they were. Switch to " + providerName + " under Provider when you want it."
 }

@@ -2088,13 +2088,6 @@
     .setup-skip { margin-left: auto; background: none; border: 0; color: var(--ink-3);
       font-size: 12.5px; cursor: pointer; padding: 6px 2px; }
     .setup-err { font-size: 12.5px; color: var(--fault); margin-top: 10px; }
-    /* Follow-through: decisions first, then watching and held rows.
-       Option buttons reuse the setup option shape. */
-    .ft-decision { padding: 4px 0 12px; }
-    .ft-decision + .ft-decision { border-top: 1px solid var(--rule); padding-top: 14px; }
-    .ft-decision .setup-opt:disabled { opacity: 0.55; cursor: default; }
-    .ft-rec { margin-left: 8px; vertical-align: 1px; }
-    .ft-refs { margin: 4px 0 10px; }
   /* ---- native dark (stops android force-dark from inverting) ---- */
     @media (prefers-color-scheme: dark) {
       :root {
@@ -2432,6 +2425,28 @@
       return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
     }
 
+    // One plain sentence per failed action: what did not happen and
+    // what to do next. The server already sends that sentence for
+    // anything the person can act on, so it is shown as it is, with
+    // no second label stacked on top. Anything raw (a network error,
+    // a status code, a wrapped cause) goes to the console only and
+    // the fallback sentence is shown instead.
+    function plainApiError(err, fallback) {
+      if (window.console && console.error) console.error(err);
+      var msg = String((err && err.message) || err || "").trim();
+      var lower = msg.toLowerCase();
+      var raw = !msg || msg.length > 240 || msg.indexOf(" ") < 0 ||
+        ["failed:", "unavailable:", "unknown ", "invalid ", "load config",
+         "secret store", "session store", "no such file", "permission denied",
+         "dial tcp", "no such host", "failed to fetch", "networkerror",
+         "request failed", "upload failed", "exit status", "panic",
+         "error:", ": /", "http "].some(function (m) { return lower.indexOf(m) >= 0; });
+      if (raw) return fallback;
+      if (/^[a-z]/.test(msg)) msg = msg.charAt(0).toUpperCase() + msg.slice(1);
+      if (!/[.!?]$/.test(msg)) msg += ".";
+      return msg;
+    }
+
     window.CeraaApi = (function () {
       function initData() {
         try {
@@ -2481,7 +2496,7 @@
             var parsed = null;
             try { parsed = text ? JSON.parse(text) : null; } catch (e) {}
             if (!res.ok) {
-              var err = new Error(text || ("request failed " + res.status));
+              var err = new Error(text || "That did not work, so nothing changed. Try again in a moment.");
               err.status = res.status;
               throw err;
             }
@@ -2558,7 +2573,7 @@
             var parsed = null;
             try { parsed = text ? JSON.parse(text) : null; } catch (e) {}
             if (!res.ok) {
-              var err = new Error(text || ("upload failed " + res.status));
+              var err = new Error(text || "That upload did not work, so nothing changed. Send the file again.");
               err.status = res.status;
               throw err;
             }
@@ -3585,7 +3600,7 @@
           setPlan(body.plan);
           setStep("preview");
         } catch (e) {
-          setErr(String(e.message || e));
+          setErr(plainApiError(e, "I could not set that up, so nothing was created. Try again in a moment."));
         } finally { setBusy(false); }
       }
 
@@ -3599,7 +3614,7 @@
           setPlan(body.plan);
           setStep("done");
         } catch (e) {
-          setErr(String(e.message || e));
+          setErr(plainApiError(e, "I could not set that up, so nothing was created. Try again in a moment."));
         } finally { setBusy(false); }
       }
 
@@ -4013,186 +4028,6 @@
       );
     }
 
-    // Follow-through: open commitments the watcher is carrying.
-    // Self-fetching like Setup, and gone entirely when nothing is
-    // open: no heading, no orphan card. Decisions come first because
-    // they are the only rows that need the owner; tapping an option
-    // posts the answer and refetches, so an answered or superseded
-    // decision (409) is replaced by the live state, never retried.
-    // Watching rows show the next check, held rows say why they wait,
-    // and prepared work is named by its reference.
-    function ftUntil(iso) {
-      if (!iso) return "";
-      const t = new Date(iso).getTime();
-      if (isNaN(t)) return "";
-      const mins = Math.round((t - Date.now()) / 60000);
-      if (mins <= 0) return "due now";
-      if (mins < 60) return "in " + mins + "m";
-      const hours = Math.round(mins / 60);
-      if (hours < 48) return "in " + hours + "h";
-      return "in " + Math.round(hours / 24) + "d";
-    }
-    function ftStateLabel(state) {
-      return String(state || "").replace(/_/g, " ");
-    }
-    function FollowThroughSection() {
-      const [data, setData] = useState(null);
-      const [busy, setBusy] = useState("");
-      const [err, setErr] = useState("");
-
-      async function load() {
-        try {
-          const body = await Api.call("/api/followthrough");
-          setData(body && typeof body === "object" ? body : { items: [], decisions: [] });
-        } catch (e) {
-          /* unavailable or empty registry: the section stays hidden */
-          setData(null);
-        }
-      }
-      useEffect(() => { load(); }, []);
-
-      const items = data && Array.isArray(data.items) ? data.items : [];
-      const decisions = data && Array.isArray(data.decisions) ? data.decisions : [];
-      const itemById = {};
-      items.forEach((it) => { itemById[it.id] = it; });
-      const decidedIds = {};
-      decisions.forEach((d) => { decidedIds[d.follow_through_id] = true; });
-      // An item with a pending decision renders inside its decision
-      // block, not again as a row. Watching and its neighbours sort
-      // by next check; held rows follow.
-      const rows = items
-        .filter((it) => !decidedIds[it.id])
-        .slice()
-        .sort((a, b) => {
-          const ah = a.state === "held" ? 1 : 0;
-          const bh = b.state === "held" ? 1 : 0;
-          if (ah !== bh) return ah - bh;
-          const at = a.next_check_at ? new Date(a.next_check_at).getTime() : Infinity;
-          const bt = b.next_check_at ? new Date(b.next_check_at).getTime() : Infinity;
-          return at - bt;
-        });
-      const rowsPager = usePager(rows, 8);
-
-      if (!data || (decisions.length === 0 && rows.length === 0)) return null;
-
-      async function answer(decision, option) {
-        const key = decision.id + ":" + option.id;
-        if (busy) return;
-        setBusy(key); setErr("");
-        try {
-          await Api.call(
-            "/api/followthrough/decisions/" + encodeURIComponent(decision.id),
-            "POST",
-            { option_id: option.id }
-          );
-        } catch (e) {
-          setErr(e && e.status === 409
-            ? "That decision was already settled. Showing the current state."
-            : String((e && e.message) || e));
-        } finally {
-          setBusy("");
-          load();
-        }
-      }
-
-      function preparedRefs(refs) {
-        if (!Array.isArray(refs) || refs.length === 0) return null;
-        return (
-          <div className="ft-refs">
-            {refs.map((ref) => (
-              <div className="setup-opt-sum t-url" key={ref}>Prepared: {ref}</div>
-            ))}
-          </div>
-        );
-      }
-
-      return (
-        <React.Fragment>
-          <div className="sec-head">
-            <h2 className="t-sec">Follow-through</h2>
-            <span className="t-mono tnum">
-              {decisions.length > 0
-                ? decisions.length + " to decide"
-                : rows.length + " open"}
-            </span>
-          </div>
-          <div className="card">
-            {decisions.map((d) => {
-              const item = itemById[d.follow_through_id];
-              const refs = []
-                .concat(Array.isArray(d.prepared_artifact_refs) ? d.prepared_artifact_refs : [])
-                .concat(item && Array.isArray(item.prepared_artifact_refs) ? item.prepared_artifact_refs : [])
-                .filter((ref, i, all) => all.indexOf(ref) === i);
-              return (
-                <div className="ft-decision" key={d.id}>
-                  {item && <div className="setup-opt-sum">{item.title}</div>}
-                  <div className="setup-q">{d.question}</div>
-                  {d.context_summary && <div className="setup-sub">{d.context_summary}</div>}
-                  {d.recommendation_reason && (
-                    <div className="setup-sub">Recommended: {d.recommendation_reason}</div>
-                  )}
-                  {preparedRefs(refs)}
-                  {(d.options || []).map((option) => {
-                    const meta = [option.action, option.cost, option.risk,
-                      option.reversible ? "reversible" : ""]
-                      .filter(Boolean).join(" · ");
-                    const key = d.id + ":" + option.id;
-                    return (
-                      <button key={option.id} type="button" className="setup-opt"
-                        disabled={!!busy}
-                        onClick={() => answer(d, option)}>
-                        <div className="setup-opt-name">
-                          {busy === key ? "Saving..." : option.label}
-                          {d.recommended_option_id === option.id && (
-                            <span className="card-pill ft-rec">recommended</span>
-                          )}
-                        </div>
-                        {meta && <div className="setup-opt-sum">{meta}</div>}
-                      </button>
-                    );
-                  })}
-                  {d.expires_at && (
-                    <div className="setup-opt-sum">Expires {ftUntil(d.expires_at)}</div>
-                  )}
-                </div>
-              );
-            })}
-            {rows.length > 0 && (
-              <div className="hairline-list">
-                {rowsPager.items.map((it) => {
-                  const sub = it.state === "held"
-                    ? (it.blocker_summary || "Held")
-                    : [
-                        it.blocker_summary || it.last_probe_summary || "",
-                        it.watch_target_redacted || "",
-                        it.next_check_at ? "next check " + ftUntil(it.next_check_at) : "",
-                        it.last_checked_at ? "checked " + Api.relTime(it.last_checked_at) : "",
-                      ].filter(Boolean).join(" · ");
-                  return (
-                    <div className="h-row" key={it.id}>
-                      <div className="h-left">
-                        <span className={it.state === "held" ? "dot idle" : "dot"} />
-                        <div>
-                          <div className="t-row">{it.title}</div>
-                          {sub && <div className="t-body t-url">{sub}</div>}
-                          {preparedRefs(it.prepared_artifact_refs)}
-                        </div>
-                      </div>
-                      <div className="h-right">
-                        <span className="card-pill">{ftStateLabel(it.state)}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-                <Pager pager={rowsPager} />
-              </div>
-            )}
-            {err && <div className="setup-err">{err}</div>}
-          </div>
-        </React.Fragment>
-      );
-    }
-
     function App() {
       // =======================================================================
       // NAVIGATION: 4 GROUNDED TABS (All, Context, Tools, Agents)
@@ -4264,7 +4099,7 @@
           await Api.call("/api/settings", "POST", { settings: { dev_mode: next } });
           setBotStatus((prev) => ({ ...prev, devModeEnabled: next }));
         } catch (err) {
-          setApiError("Dev Mode failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not change Dev Mode, so nothing changed. Try again in a moment."));
         }
       };
 
@@ -4277,7 +4112,7 @@
             activeRun: { active: false, sessionTitle: "", chat: 0, step: "Halted from the dashboard", elapsed: "" }
           }));
         } catch (err) {
-          setApiError("Stop failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not stop that work. Send /stop in chat if it is still running."));
         }
         // The status poll is what decides the truth about whether a run is still
         // there, so it gets the say rather than this optimistic local edit.
@@ -4357,7 +4192,7 @@
           await Api.call("/api/runparams", "POST", { params: { reasoning: nextLevel } });
           setRunParams((prev) => ({ ...prev, reasoningEffort: nextLevel }));
         } catch (err) {
-          setApiError("Reasoning change failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not change the thinking level, so nothing changed. Try again in a moment."));
         }
       };
 
@@ -4380,7 +4215,7 @@
           setParamsDirty(false);
           setParamsSaved("Saved just now");
         } catch (err) {
-          setApiError("Run parameters failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not save those settings, so nothing changed. Try again in a moment."));
         }
       };
 
@@ -4402,7 +4237,7 @@
             allowed ? [...prev, toolId] : prev.filter((id) => id !== toolId)
           );
         } catch (err) {
-          setApiError("Tool permission failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not save that tool setting, so nothing changed. Try again in a moment."));
         }
       };
 
@@ -4443,7 +4278,7 @@
         try {
           await Api.call("/api/secrets/" + encodeURIComponent(cleanName), "PUT", { value: rawVal });
         } catch (err) {
-          setSecretError("Seal failed: " + (err.message || err));
+          setSecretError(plainApiError(err, "I could not save that secret, so nothing changed. Try again in a moment."));
           return;
         }
         await refreshSecrets();
@@ -4519,7 +4354,7 @@
         try {
           await Api.call("/api/secrets/" + encodeURIComponent(editingSecret.name), "PATCH", body);
         } catch (err) {
-          setEditSecretError("Save failed: " + (err.message || err));
+          setEditSecretError(plainApiError(err, "I could not save that, so nothing changed. Try again in a moment."));
           return;
         }
         closeEditSecret();
@@ -4531,7 +4366,7 @@
         try {
           await Api.call("/api/secrets/" + encodeURIComponent(name), "DELETE");
         } catch (err) {
-          setSecretError("Delete failed: " + (err.message || err));
+          setSecretError(plainApiError(err, "I could not delete that, so it is still here. Try again in a moment."));
           return;
         }
         setConfirmDeleteSecret(null);
@@ -4659,7 +4494,7 @@
           setApiError(null);
           if (res && res.sessions && res.sessions.length) setSelectedSessionId(res.sessions[0]);
         } catch (err) {
-          setApiError("Import failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not import that, so nothing changed. Check the file and try again."));
         }
         setBundleBusy(null);
       };
@@ -4756,7 +4591,7 @@
             task: newJobTask.trim()
           });
         } catch (err) {
-          setApiError("Schedule failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not save that schedule, so nothing changed. Try again in a moment."));
           return;
         }
         setNewJobTask("");
@@ -4769,7 +4604,7 @@
           await Api.call("/api/schedules/" + encodeURIComponent(id), "DELETE");
           await refreshSchedules();
         } catch (err) {
-          setApiError("Schedule delete failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not remove that schedule, so it may still run. Try again in a moment."));
         }
       };
 
@@ -4885,7 +4720,7 @@
           await refreshProviders();
           setChoice(null);
         } catch (err) {
-          setApiError("Switch provider failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not switch provider, so you are still on the old one. Try again in a moment."));
         } finally {
           setChoiceBusy(null);
         }
@@ -4957,7 +4792,7 @@
         try {
           await Api.call("/api/providers/" + encodeURIComponent(modelSheet.id), "POST", { model: next });
         } catch (err) {
-          setModelError("Save failed: " + (err.message || err));
+          setModelError(plainApiError(err, "I could not save that, so nothing changed. Try again in a moment."));
           setModelBusy(false);
           return;
         }
@@ -4982,7 +4817,7 @@
             cache_mode: profileDraft.cacheMode || ""
           });
         } catch (err) {
-          setProfileError("Save failed: " + (err.message || err));
+          setProfileError(plainApiError(err, "I could not save that, so nothing changed. Try again in a moment."));
           return;
         }
         closeProfileSheet();
@@ -5000,7 +4835,7 @@
           await refreshSubscriptions();
           await refreshProviders();
         } catch (err) {
-          setSubError(err.message || String(err));
+          setSubError(plainApiError(err, "That sign-in step did not work, so nothing changed. Try again from Provider."));
         } finally {
           setSubBusy(false);
         }
@@ -5014,7 +4849,7 @@
         try {
           const body = await Api.call("/api/subscriptions/" + encodeURIComponent(sub.id), "POST", { action: "status" });
           if (body && body.flow) setSubFlow(body.flow);
-        } catch (err) { setSubError(err.message || String(err)); }
+        } catch (err) { setSubError(plainApiError(err, "That sign-in step did not work, so nothing changed. Try again from Provider.")); }
       };
       const closeSubSheet = () => closeSheet(setSubSheetClosing, () => { setSubSheet(null); setSubFlow(null); });
       useEffect(() => {
@@ -5276,7 +5111,7 @@ contextLimit: p.context_limit || 0,
           await Api.call("/api/groups", "POST", { chat_id: chatId, ...patch });
           await refreshGroups();
         } catch (err) {
-          setApiError("Group update failed: " + (err.message || err));
+          setApiError(plainApiError(err, "I could not save that group change, so nothing changed. Try again in a moment."));
         }
       }
 
@@ -5339,7 +5174,7 @@ contextLimit: p.context_limit || 0,
           },
           (err) => {
             setEditorBase("");
-            setEditorError(err.message || String(err));
+            setEditorError(plainApiError(err, "I could not open that file. Refresh and try again."));
           }
         );
       }
@@ -5365,7 +5200,7 @@ contextLimit: p.context_limit || 0,
           setEditorReview(null);
           setEditorSuggest(null);
         } catch (err) {
-          setEditorError("Save failed: " + (err.message || err));
+          setEditorError(plainApiError(err, "I could not save that, so nothing changed. Try again in a moment."));
         } finally {
           setEditorSaving(false);
         }
@@ -5376,7 +5211,7 @@ contextLimit: p.context_limit || 0,
         try {
           await Api.call("/api/files/delete", "POST", { path });
         } catch (err) {
-          window.alert("Delete failed: " + (err.message || err));
+          window.alert(plainApiError(err, "I could not delete that, so it is still here. Try again in a moment."));
           return;
         }
         loadFiles(fileScope).catch(() => {});
@@ -5484,7 +5319,7 @@ contextLimit: p.context_limit || 0,
           setEditorReviewSel(hunks.map(() => true));
         } catch (err) {
           setEditorReview(null);
-          setEditorError("Review failed: " + (err.message || err));
+          setEditorError(plainApiError(err, "I could not open that review. Try again in a moment."));
         }
       }
 
@@ -5516,7 +5351,7 @@ contextLimit: p.context_limit || 0,
           setEditorReview(null);
           loadFiles(fileScope).catch(() => {});
         } catch (err) {
-          setEditorError("Save failed: " + (err.message || err));
+          setEditorError(plainApiError(err, "I could not save that, so nothing changed. Try again in a moment."));
         } finally {
           setEditorSaving(false);
         }
@@ -5547,7 +5382,7 @@ contextLimit: p.context_limit || 0,
             setDenied(true);
             return;
           }
-          setApiError("Dashboard load incomplete: " + (failed.reason.message || failed.reason));
+          setApiError(plainApiError(failed.reason, "Some of this page did not load. Refresh in a moment."));
         }
         await loadFiles("files/");
       }
@@ -5751,7 +5586,6 @@ contextLimit: p.context_limit || 0,
               {/* COLUMN 1: 9. STATUS AND CONTROL + QUICK RUN LEVERS */}
               <section className="col col-left">
                 <SetupSection />
-                <FollowThroughSection />
                 <div className="sec-head">
                   <h2 className="t-sec">Live Runs</h2>
                 </div>
@@ -5966,7 +5800,7 @@ contextLimit: p.context_limit || 0,
                                     await Api.call("/api/sessions/" + encodeURIComponent(sess.id), "POST", { title: renameValue.trim() });
                                     await refreshStats();
                                   } catch (err) {
-                                    setApiError("Rename failed: " + (err.message || err));
+                                    setApiError(plainApiError(err, "I could not rename that chat, so the old title stays. Try again in a moment."));
                                   }
                                 }
                                 setRenamingSessionId(null);
@@ -6036,7 +5870,7 @@ contextLimit: p.context_limit || 0,
                                   await Api.call("/api/sessions/" + encodeURIComponent(sess.id), "DELETE");
                                   await refreshStats();
                                 } catch (err) {
-                                  setApiError("Delete failed: " + (err.message || err));
+                                  setApiError(plainApiError(err, "I could not delete that, so it is still here. Try again in a moment."));
                                 }
                               }}
                             >
@@ -6129,7 +5963,7 @@ contextLimit: p.context_limit || 0,
                           });
                           await loadInspect(activeSession.id);
                         } catch (err) {
-                          setApiError("Goal update failed: " + (err.message || err));
+                          setApiError("That goal change did not save. Try again.");
                         }
                       }}
                     >
@@ -6856,7 +6690,7 @@ contextLimit: p.context_limit || 0,
                                 await Api.call("/api/snapshots/revert", "POST", { path: snap.label });
                                 await refreshSnapshots();
                               } catch (err) {
-                                setApiError("Revert failed: " + (err.message || err));
+                                setApiError(plainApiError(err, "I could not undo that file change, so the file is unchanged. Try again in a moment."));
                               }
                             }}
                           >
@@ -7051,7 +6885,7 @@ contextLimit: p.context_limit || 0,
                                 setRunParams((prev) => ({ ...prev, reasoningEffort: v }));
                                 setChoice(null);
                               } catch (err) {
-                                setApiError("Reasoning change failed: " + (err.message || err));
+                                setApiError(plainApiError(err, "I could not change the thinking level, so nothing changed. Try again in a moment."));
                               }
                             },
                           })
@@ -7278,7 +7112,7 @@ contextLimit: p.context_limit || 0,
                           {modelSheet.loading
                             ? "Loading live models..."
                             : modelSheet.fetchError
-                              ? "Live model fetch failed: " + modelSheet.fetchError
+                              ? plainApiError(modelSheet.fetchError, "I could not fetch the live model list. Type a model name instead, or try again in a moment.")
                               : modelSheet.served
                                 ? "Live models from this provider. Typing another id uses it as-is."
                                 : "No live list from this provider. Type any model id to use it."}
@@ -7352,7 +7186,7 @@ contextLimit: p.context_limit || 0,
                                 onClick={async () => {
                                   try {
                                     await Api.call("/api/providers/" + encodeURIComponent(profileSheet.id), "DELETE");
-                                  } catch (err) { setProfileError("Remove failed: " + (err.message || err)); return; }
+                                  } catch (err) { setProfileError(plainApiError(err, "I could not remove that provider, so it is still here. Try again in a moment.")); return; }
                                   closeProfileSheet();
                                   await refreshProviders();
                                 }}>

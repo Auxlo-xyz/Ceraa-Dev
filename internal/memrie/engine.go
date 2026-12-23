@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ceraa/internal/config"
 	"ceraa/internal/logger"
 )
 
@@ -143,28 +144,30 @@ func RecordTurn(rec TurnRecord) {
 }
 
 // RenderRelated renders engine hits as the <related-memory>
-// block, same shape and aggregate cap as the old matcher so the
-// model sees one format whichever engine served the turn.
+// block, same plain shape and aggregate cap as the old matcher so
+// the model sees one format whichever engine served the turn: a
+// sentence per hit, no kind or id labels. The ids still ride the
+// shadow classification out of band (ConsultTurn), where they
+// belong.
 func RenderRelated(hits []Hit, budgetChars int) string {
 	if len(hits) == 0 {
 		return ""
 	}
 	lines := make([]string, 0, len(hits))
 	for _, h := range hits {
-		line := "- " + h.Kind + " " + h.ID + ": " + h.Text + renderMediaRef(h)
+		line := "- " + config.PlainSentence(h.Text) + renderMediaRef(h)
 		if h.Status == "undetermined" {
-			line = "- " + h.Kind + " " + h.ID + " UNDETERMINED, conflicting versions, do not treat as settled: " + h.Text + renderMediaRef(h)
+			line = "- This is not settled yet, so do not treat it as settled: " + config.PlainSentence(h.Text) + renderMediaRef(h)
 		}
 		lines = append(lines, line)
 	}
-	header := fmt.Sprintf("Relevant memory selected for this message (%d):", len(lines))
 	if budgetChars <= 0 {
 		budgetChars = 1800
 	}
-	for len(lines) > 1 && len(header)+len(strings.Join(lines, "\n")) > budgetChars {
+	for len(lines) > 1 && len(config.RelatedMemoryHeader)+len(strings.Join(lines, "\n")) > budgetChars {
 		lines = lines[:len(lines)-1]
 	}
-	return "<related-memory>\n" + header + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
+	return "<related-memory>\n" + config.RelatedMemoryHeader + "\n" + strings.Join(lines, "\n") + "\n</related-memory>"
 }
 
 // RenderBond wraps engine bond text in the same <bond> envelope
@@ -175,7 +178,7 @@ func RenderBond(text string, budgetChars int) string {
 		return ""
 	}
 	body = strings.ReplaceAll(body, "</bond>", "< /bond>")
-	const head = "<bond>\nStanding core about the user. Already selected; use it directly.\n"
+	head := "<bond>\n" + config.BondHeader + "\n"
 	const tail = "\n</bond>"
 	if budgetChars <= 0 {
 		budgetChars = 2600
@@ -190,17 +193,50 @@ func RenderBond(text string, budgetChars int) string {
 			body = body[:i]
 		}
 	}
+	// Same cleaning as the Markdown render: markers, the "# bond"
+	// heading, and claim citations never reach the model, whichever
+	// engine wrote the bond text.
+	body = config.CleanBondBodyForRender(body)
+	if body == "" {
+		return ""
+	}
 	return head + body + tail
 }
 
 // RenderHotDelta wraps engine hot-delta text in the <hot-delta>
-// envelope the old overlay uses.
+// envelope the old overlay uses, under the same header sentence:
+// precedence must not disappear when the engine serves the turn.
+// The engine's pre-rendered body is normalised to plain bullets
+// here (its "## Recent hard claims" heading and "- [kind]" labels
+// are record shape, not background), because the engine body
+// itself is not auditable from this repo.
 func RenderHotDelta(text string) string {
-	body := strings.TrimSpace(text)
+	body := plainHotDeltaBody(text)
 	if body == "" {
 		return ""
 	}
-	return "<hot-delta>\n" + body + "\n</hot-delta>"
+	return "<hot-delta>\n" + config.HotDeltaHeader + "\n" + body + "\n</hot-delta>"
+}
+
+// plainHotDeltaBody strips the engine's heading and kind labels
+// from a pre-rendered hot-delta body, leaving plain bullets.
+func plainHotDeltaBody(text string) string {
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || trimmed == "## Recent hard claims" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "- ["); ok {
+			if _, after, found := strings.Cut(rest, "] "); found {
+				trimmed = "- " + config.PlainSentence(after)
+			}
+		} else if rest, ok := strings.CutPrefix(trimmed, "- "); ok {
+			trimmed = "- " + config.PlainSentence(rest)
+		}
+		lines = append(lines, trimmed)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ConsultInput is one related-memory dual-run. Old carries the
@@ -431,15 +467,16 @@ func HotDeltaTurn(ctx context.Context, in HotDeltaInput) (string, []string) {
 	if droppedClaims > 0 || unrenderable {
 		lines := make([]string, 0, len(keptClaims))
 		for _, cl := range keptClaims {
-			if cl.Text != "" {
-				lines = append(lines, "- ["+cl.Kind+"] "+cl.Text)
+			if cl.Text == "" {
+				continue
+			}
+			if cl.Status == "undetermined" {
+				lines = append(lines, "- This is not settled yet, so do not treat it as settled: "+config.PlainSentence(cl.Text))
+			} else {
+				lines = append(lines, "- "+config.PlainSentence(cl.Text))
 			}
 		}
-		if len(lines) == 0 {
-			newText = ""
-		} else {
-			newText = "## Recent hard claims\n" + strings.Join(lines, "\n")
-		}
+		newText = strings.Join(lines, "\n")
 	}
 	newBlock := RenderHotDelta(newText)
 	newMeta := make([]HitMeta, 0, len(res.Claims))

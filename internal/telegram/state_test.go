@@ -197,10 +197,13 @@ func TestUploadContextNamesThePathAndTheReferent(t *testing.T) {
 	// tests that share the process, which is why the take is asserted empty.
 	defaultState.noteUpload(uploadKey{chatID: 4242, userID: 4242}, "document", "/tmp/ceraa-uploads/file_0.zip", "app-designer.zip")
 	context := uploadContext(uploadKey{chatID: 4242, userID: 4242})
-	for _, want := range []string{"/tmp/ceraa-uploads/file_0.zip", "app-designer.zip", "that file"} {
+	for _, want := range []string{"/tmp/ceraa-uploads/file_0.zip", "app-designer.zip", "that file", "Files the user sent since your last reply"} {
 		if !strings.Contains(context, want) {
 			t.Errorf("upload context missing %q:\n%s", want, context)
 		}
+	}
+	if strings.HasPrefix(context, "[") {
+		t.Errorf("upload context still opens with a bracketed stage direction:\n%s", context)
 	}
 	if leftover := defaultState.takeUploads(uploadKey{chatID: 4242, userID: 4242}); len(leftover) != 0 {
 		t.Fatalf("upload context did not consume the notes: %+v", leftover)

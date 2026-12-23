@@ -111,7 +111,7 @@ func (d *degradationTracker) noteSuccessfulCall(call llm.StreamedToolCall) (stri
 	}
 	if n == 3 && !d.successNote[fp] {
 		d.successNote[fp] = true
-		return fmt.Sprintf("\n<pacing_breaker>\nThe same %s call has now succeeded %d times in this run with identical arguments. Do not repeat it: use the result already in context, take a materially different action, or report.\n</pacing_breaker>", call.Name, n), false
+		return fmt.Sprintf("\nYou have run the same %s call %d times and got the same result each time. Use what you already have, try something different, or report back.", call.Name, n), false
 	}
 	return "", false
 }

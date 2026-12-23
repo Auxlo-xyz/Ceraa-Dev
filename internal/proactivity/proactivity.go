@@ -153,7 +153,7 @@ func RegisterSubagent(scope, sessionID, taskID, description string) {
 	}
 	title := strings.TrimSpace(description)
 	if title == "" {
-		title = "Background task"
+		title = "Background work"
 	}
 	_, _, _ = Store().UpsertBySource(followthrough.Item{
 		OwnerScope:     scope,
@@ -165,8 +165,23 @@ func RegisterSubagent(scope, sessionID, taskID, description string) {
 		WatchKind:      followthrough.WatchTaskState,
 		WatchTarget:    taskID,
 		AuthorityLevel: followthrough.AuthorityPrepare,
-		PrepareHint:    "summarize what the background task was doing and prepare a recovery or retry plan",
+		PrepareHint:    "work out what that background work was doing and what to do next",
 	})
+}
+
+// backgroundLossSummary says in plain words how background work ended
+// early, never the raw state name.
+func backgroundLossSummary(state string) string {
+	switch state {
+	case "failed":
+		return "That background work failed before it finished."
+	case "stopped":
+		return "That background work was stopped before it finished."
+	case "interrupted":
+		return "That background work was cut off before it finished."
+	default:
+		return "That background work ended before it finished."
+	}
 }
 
 // CompleteSubagent closes the watched commitment for a finished child.
@@ -190,11 +205,11 @@ func CompleteSubagent(scope, taskID, state string) {
 			continue
 		}
 		if state == "completed" {
-			_, _ = store.Transition(it.ID, followthrough.StateDone, "subagent", "background task completed")
+			_, _ = store.Transition(it.ID, followthrough.StateDone, "subagent", "that background work finished")
 		} else {
 			_, _ = store.UpdateItem(it.ID, "subagent", func(cur *followthrough.Item) error {
 				cur.BlockerKind = followthrough.BlockerFailedWork
-				cur.BlockerSummary = "Background task " + state + " before a complete report."
+				cur.BlockerSummary = backgroundLossSummary(state)
 				cur.NextCheckAt = time.Now()
 				return nil
 			})

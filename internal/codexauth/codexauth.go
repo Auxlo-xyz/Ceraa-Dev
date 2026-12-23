@@ -386,7 +386,7 @@ func (m *Manager) exchange(ctx context.Context, code, verifier string) (oauthdev
 
 	response, err := httppool.NoRedirect(m.client).Do(request)
 	if err != nil {
-		return oauthdevice.Token{}, newError("request_failed", "could not reach the token endpoint: %v", err)
+		return oauthdevice.Token{}, newError("request_failed", "could not reach the login server, so that sign-in did not finish. Try again in a moment.")
 	}
 	defer response.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
@@ -529,7 +529,7 @@ func (m *Manager) RefreshToken(ctx context.Context) (string, error) {
 	request.Header.Set("Accept", "application/json")
 	response, err := httppool.NoRedirect(m.client).Do(request)
 	if err != nil {
-		return "", newError("request_failed", "could not reach the token endpoint: %v", err)
+		return "", newError("request_failed", "could not reach the login server, so that sign-in did not finish. Try again in a moment.")
 	}
 	defer response.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
@@ -666,11 +666,11 @@ func renderStatus(state State) string {
 	var b strings.Builder
 	switch state.Status {
 	case StatusSucceeded:
-		b.WriteString("✅ Codex login successful. Codex can now be used as an agent.")
+		b.WriteString("✅ Signed in to Codex. It is ready to use.")
 	case StatusFailed:
-		fmt.Fprintf(&b, "❌ Codex login failed: %s", state.Message)
+		b.WriteString("❌ That Codex sign-in did not work. Nothing was saved. Try again from Provider.")
 	case StatusCanceled:
-		b.WriteString("✗ Login cancelled.")
+		b.WriteString("✗ Sign-in cancelled. Nothing was saved.")
 	default:
 		b.WriteString("🔐 Codex Device Login\n\n")
 		fmt.Fprintf(&b, "1. Open %s\n", state.AuthURL)

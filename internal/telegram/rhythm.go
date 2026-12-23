@@ -8,6 +8,7 @@ import (
 
 	"ceraa/harness/scheduler"
 	"ceraa/internal/config"
+	"ceraa/internal/logger"
 	"ceraa/internal/metrics"
 	"ceraa/internal/proactivity"
 )
@@ -139,19 +140,22 @@ func parseRhythmArgs(parts []string, current metrics.RhythmConfig, chatID int64)
 func handleRhythmCommand(token string, chatID int64, text string) {
 	svc, err := metricsService()
 	if err != nil {
-		send(token, chatID, "Rhythm unavailable: "+err.Error())
+		logger.Warn("rhythm: " + err.Error())
+		send(token, chatID, "I cannot open your rhythm settings right now. Try again in a moment.")
 		return
 	}
 	parts := strings.Fields(text)
 	current, err := svc.Rhythm(ownerID())
 	if err != nil {
-		send(token, chatID, "Rhythm unavailable: "+err.Error())
+		logger.Warn("rhythm: " + err.Error())
+		send(token, chatID, "I cannot open your rhythm settings right now. Try again in a moment.")
 		return
 	}
 	if len(parts) == 1 {
 		plan, err := svc.Preview(ownerID(), current)
 		if err != nil {
-			send(token, chatID, "Rhythm unavailable: "+err.Error())
+			logger.Warn("rhythm: " + err.Error())
+			send(token, chatID, "I cannot open your rhythm settings right now. Try again in a moment.")
 			return
 		}
 		send(token, chatID, rhythmStatusText(plan))
@@ -161,7 +165,8 @@ func handleRhythmCommand(token string, chatID int64, text string) {
 	case "preview":
 		plan, err := svc.Preview(ownerID(), parseRhythmArgs(parts[2:], current, chatID))
 		if err != nil {
-			send(token, chatID, "Rhythm preview failed: "+err.Error())
+			logger.Warn("rhythm preview: " + err.Error())
+			send(token, chatID, "I could not preview that rhythm change, so nothing was scheduled. Check the times and timezone, then try again.")
 			return
 		}
 		send(token, chatID, "Preview (nothing scheduled yet):\n\n"+rhythmStatusText(plan))
@@ -170,7 +175,8 @@ func handleRhythmCommand(token string, chatID int64, text string) {
 		// owner's confirmation; preview is the step before it.
 		plan, err := svc.Apply(ownerID(), parseRhythmArgs(parts[2:], current, chatID), true)
 		if err != nil {
-			send(token, chatID, "Rhythm apply failed: "+err.Error())
+			logger.Warn("rhythm apply: " + err.Error())
+			send(token, chatID, "I could not apply that rhythm change, so nothing changed. Check the times and timezone, then try again.")
 			return
 		}
 		send(token, chatID, rhythmStatusText(plan))
@@ -181,7 +187,8 @@ func handleRhythmCommand(token string, chatID int64, text string) {
 		}
 		inputs, err := svc.GatherInputs(kind, nil)
 		if err != nil {
-			send(token, chatID, "Draft failed: "+err.Error())
+			logger.Warn("rhythm draft: " + err.Error())
+			send(token, chatID, "I could not put that draft together just now. Try again in a moment.")
 			return
 		}
 		if report, err := collectDaemonHealth(context.Background(), nil); err == nil {
@@ -190,7 +197,7 @@ func handleRhythmCommand(token string, chatID int64, text string) {
 		inputs.FollowThrough = proactivity.DigestLines(kind, time.Now())
 		send(token, chatID, metrics.BuildDraft(inputs))
 	default:
-		send(token, chatID, "Usage: /rhythm, /rhythm preview morning,evening <IANA timezone e.g. Africa/Lagos, Europe/Berlin, America/Toronto, Asia/Tokyo, Australia/Sydney>, /rhythm apply morning,evening <timezone>, /rhythm apply none, /rhythm draft morning")
+		send(token, chatID, "Try one of these:\n/rhythm\n/rhythm preview morning,evening Africa/Lagos\n/rhythm apply morning,evening Europe/Berlin\n/rhythm apply none\n/rhythm draft morning\nUse your own timezone name, like Asia/Tokyo or Australia/Sydney.")
 	}
 }
 
@@ -200,7 +207,8 @@ func handleRhythmCommand(token string, chatID int64, text string) {
 func handleMetricsCommand(token string, chatID int64, text string) {
 	svc, err := metricsService()
 	if err != nil {
-		send(token, chatID, "Metrics unavailable: "+err.Error())
+		logger.Warn("metrics: " + err.Error())
+		send(token, chatID, "I cannot open your numbers right now. Try again in a moment.")
 		return
 	}
 	parts := strings.Fields(text)
@@ -210,7 +218,8 @@ func handleMetricsCommand(token string, chatID int64, text string) {
 	}
 	report, err := svc.ReportFor(ownerID(), "owner", "Sourced metrics", expected)
 	if err != nil {
-		send(token, chatID, "Metrics unavailable: "+err.Error())
+		logger.Warn("metrics: " + err.Error())
+		send(token, chatID, "I cannot open your numbers right now. Try again in a moment.")
 		return
 	}
 	send(token, chatID, report.Text+"\n\nAdd one with its source: ceraa metrics add, or the Mini App Metrics card.")

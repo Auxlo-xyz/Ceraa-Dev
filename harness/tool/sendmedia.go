@@ -57,7 +57,7 @@ type SendMediaTool struct {
 func (s *SendMediaTool) Name() string { return "send_media" }
 
 func (s *SendMediaTool) Description() string {
-	return "Send file to current chat. path or file_id, optional caption and kind."
+	return "Send a file to this chat by path or file_id, with an optional caption and kind."
 }
 
 func (s *SendMediaTool) Schema() map[string]any {
@@ -66,20 +66,20 @@ func (s *SendMediaTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Existing file path.",
+				"description": "Path to the file.",
 			},
 			"file_id": map[string]any{
 				"type":        "string",
-				"description": "Recalled media id.",
+				"description": "Id of media seen before.",
 			},
 			"caption": map[string]any{
 				"type":        "string",
-				"description": "Short line shown with the file.",
+				"description": "Short line to show with it.",
 			},
 			"kind": map[string]any{
 				"type":        "string",
 				"enum":        []string{"auto", "photo", "document", "video", "audio", "voice", "animation"},
-				"description": "Default auto.",
+				"description": "Defaults to auto.",
 			},
 		},
 	}
@@ -94,11 +94,11 @@ var reservedMediaArgs = map[string]struct{}{
 
 func (s *SendMediaTool) Translate(args map[string]any) (operation.Spec, error) {
 	if s.Sender == nil {
-		return operation.Spec{}, fmt.Errorf("send_media is not available in this context")
+		return operation.Spec{}, fmt.Errorf("sending files is not available here")
 	}
 	for key := range args {
 		if _, reserved := reservedMediaArgs[strings.ToLower(key)]; reserved {
-			return operation.Spec{}, fmt.Errorf("send_media does not accept %q; the destination is the current chat", key)
+			return operation.Spec{}, fmt.Errorf("%q is not accepted; the file always goes to this chat", key)
 		}
 	}
 	raw, _ := args["path"].(string)
@@ -113,7 +113,7 @@ func (s *SendMediaTool) Translate(args map[string]any) (operation.Spec, error) {
 		return operation.Spec{}, fmt.Errorf("path is not a usable file path")
 	}
 	if !validMediaFileID(fileID) {
-		return operation.Spec{}, fmt.Errorf("file_id is not a usable provider file id")
+		return operation.Spec{}, fmt.Errorf("file_id is not a usable media id")
 	}
 	kind := MediaAuto
 	if requested, ok := args["kind"].(string); ok && requested != "" {
@@ -121,7 +121,7 @@ func (s *SendMediaTool) Translate(args map[string]any) (operation.Spec, error) {
 		switch kind {
 		case MediaAuto, MediaPhoto, MediaDocument, MediaVideo, MediaAudio, MediaVoice, MediaAnimation:
 		default:
-			return operation.Spec{}, fmt.Errorf("kind must be one of auto, photo, document, video, audio, voice, animation")
+			return operation.Spec{}, fmt.Errorf("kind must be auto, photo, document, video, audio, voice, or animation")
 		}
 	}
 	spec := operation.Spec{Type: "send_media", Args: map[string]any{
@@ -157,7 +157,7 @@ func (s *SendMediaTool) Run(spec operation.Spec) (string, error) {
 
 func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
 	if s.Sender == nil {
-		return "", fmt.Errorf("send_media is not available in this context")
+		return "", fmt.Errorf("sending files is not available here")
 	}
 	caption, _ := spec.Args["caption"].(string)
 	kind := MediaKind(stringArg(spec.Args, "kind"))
@@ -166,11 +166,11 @@ func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (st
 	}
 	if fileID := strings.TrimSpace(stringArg(spec.Args, "file_id")); fileID != "" {
 		if !validMediaFileID(fileID) {
-			return "", fmt.Errorf("send_media: file_id is not a usable provider file id")
+			return "", fmt.Errorf("file_id is not a usable media id")
 		}
 		byID, ok := s.Sender.(MediaIDSender)
 		if !ok {
-			return "", fmt.Errorf("send_media: resending by file_id is not available in this context")
+			return "", fmt.Errorf("resending by file_id is not available here")
 		}
 		return byID.SendMediaByID(ctx, fileID, caption, kind)
 	}
@@ -182,7 +182,7 @@ func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (st
 	// injection away from the chat. Symlinks resolve before the check.
 	path, err := pathguard.Resolve(raw, base)
 	if err != nil {
-		return "", fmt.Errorf("send_media: %w", err)
+		return "", err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -190,21 +190,21 @@ func (s *SendMediaTool) RunContext(ctx context.Context, spec operation.Spec) (st
 			// Naming both the resolved path and the base makes a relative-path
 			// mistake obvious, instead of leaving the model to guess where it
 			// searched.
-			return "", fmt.Errorf("send_media: no file at %s (relative paths resolve against %s)", path, displayBase(base))
+			return "", fmt.Errorf("there is no file at %s (relative paths start from %s)", path, displayBase(base))
 		}
-		return "", fmt.Errorf("send_media: %w", err)
+		return "", fmt.Errorf("I could not look at %s, so it was not sent. Check the path and try again.", path)
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("send_media: %s is a directory; name a file", path)
+		return "", fmt.Errorf("%s is a directory; name a file", path)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("send_media: %s is not a regular file", path)
+		return "", fmt.Errorf("%s is not a regular file", path)
 	}
 	if info.Size() == 0 {
-		return "", fmt.Errorf("send_media: %s is empty", path)
+		return "", fmt.Errorf("%s is empty", path)
 	}
 	if info.Size() > maxMediaBytes {
-		return "", fmt.Errorf("send_media: %s is %d bytes, over the %d byte upload cap", path, info.Size(), maxMediaBytes)
+		return "", fmt.Errorf("%s is %d bytes, over the %d byte sending limit", path, info.Size(), maxMediaBytes)
 	}
 	return s.Sender.SendMedia(ctx, path, caption, kind)
 }

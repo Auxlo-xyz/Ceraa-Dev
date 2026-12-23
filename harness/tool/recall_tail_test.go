@@ -43,7 +43,7 @@ func TestRecallTailScopeCheckedAndBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "session:live") || !strings.Contains(out, "answer h") {
+	if !strings.Contains(out, "(live,") || !strings.Contains(out, "answer h") {
 		t.Fatalf("tail missing newest messages: %q", out)
 	}
 	if strings.Contains(out, "tool noise") || strings.Contains(out, "secret headline") {

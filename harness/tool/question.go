@@ -39,7 +39,7 @@ func (q *QuestionTool) Schema() map[string]any {
 func (q *QuestionTool) Translate(args map[string]any) (operation.Spec, error) {
 	ques, ok := args["question"].(string)
 	if !ok || strings.TrimSpace(ques) == "" {
-		return operation.Spec{}, fmt.Errorf("question is required")
+		return operation.Spec{}, fmt.Errorf("give the question to ask")
 	}
 	spec := operation.Spec{Type: "question", Args: map[string]any{"question": ques}}
 	if v, ok := args["options"]; ok {

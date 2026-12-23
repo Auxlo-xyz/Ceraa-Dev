@@ -18,16 +18,16 @@ import (
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	actor, ok := actorFromContext(r.Context())
 	if !ok || s.cfg.AllowID <= 0 || actor.ID != strconv.FormatInt(s.cfg.AllowID, 10) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		http.Error(w, "That is not yours to see.", http.StatusForbidden)
 		return
 	}
 	if s.cfg.Health == nil {
-		http.Error(w, "health is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "How Ceraa is running is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	report, err := s.cfg.Health(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{"health": report})

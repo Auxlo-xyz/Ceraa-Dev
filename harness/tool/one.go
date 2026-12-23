@@ -68,7 +68,7 @@ type OneTool struct{}
 func (t *OneTool) Name() string { return "one" }
 
 func (t *OneTool) Description() string {
-	return "Connected apps via One. accounts, then search platform+query, then run action_id+connection_key+method+path. Needs ONE_KEY. Run asks operator; writes need confirm=true."
+	return "Connected apps through One: list accounts, search by platform and query, then run by action_id, connection_key, method, and path. Needs ONE_KEY. Running asks the user; PUT, PATCH, and DELETE need confirm=true."
 }
 
 func (t *OneTool) Schema() map[string]any {
@@ -94,7 +94,7 @@ func (t *OneTool) Schema() map[string]any {
 func (t *OneTool) Translate(args map[string]any) (operation.Spec, error) {
 	op, _ := args["op"].(string)
 	if op == "" {
-		return operation.Spec{}, fmt.Errorf("op is required")
+		return operation.Spec{}, fmt.Errorf("give op: accounts, search, or run")
 	}
 	spec := operation.Spec{Type: "one", Args: map[string]any{"op": op}}
 	switch op {
@@ -103,7 +103,7 @@ func (t *OneTool) Translate(args map[string]any) (operation.Spec, error) {
 		platform, _ := args["platform"].(string)
 		query, _ := args["query"].(string)
 		if strings.TrimSpace(platform) == "" || strings.TrimSpace(query) == "" {
-			return operation.Spec{}, fmt.Errorf("search needs platform and query")
+			return operation.Spec{}, fmt.Errorf("to search, give platform and query")
 		}
 		if err := validateOnePlatform(platform); err != nil {
 			return operation.Spec{}, err
@@ -117,17 +117,17 @@ func (t *OneTool) Translate(args map[string]any) (operation.Spec, error) {
 		switch method {
 		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		default:
-			return operation.Spec{}, fmt.Errorf("run needs a method of GET, POST, PUT, PATCH or DELETE")
+			return operation.Spec{}, fmt.Errorf("method must be GET, POST, PUT, PATCH, or DELETE")
 		}
 		actionID, _ := args["action_id"].(string)
 		connectionKey, _ := args["connection_key"].(string)
 		path, _ := args["path"].(string)
 		if strings.TrimSpace(actionID) == "" || strings.TrimSpace(connectionKey) == "" || strings.TrimSpace(path) == "" {
-			return operation.Spec{}, fmt.Errorf("run needs action_id, connection_key and path")
+			return operation.Spec{}, fmt.Errorf("to run, give action_id, connection_key, and path")
 		}
 		confirm, _ := args["confirm"].(bool)
 		if !confirm && method != http.MethodGet && method != http.MethodPost {
-			return operation.Spec{}, fmt.Errorf("%s changes or removes data; pass confirm=true to run it", method)
+			return operation.Spec{}, fmt.Errorf("%s changes or removes data; set confirm=true to run it", method)
 		}
 		cleanPath, err := validateOnePath(path)
 		if err != nil {
@@ -146,10 +146,10 @@ func (t *OneTool) Translate(args map[string]any) (operation.Spec, error) {
 		}
 		body, _ := args["body"].(string)
 		if method == http.MethodGet && body != "" {
-			return operation.Spec{}, fmt.Errorf("GET runs carry no body; a provider that mutates on a bodied GET is not a read")
+			return operation.Spec{}, fmt.Errorf("GET cannot carry a body here")
 		}
 		if len(body) > oneMaxBody {
-			return operation.Spec{}, fmt.Errorf("body is %d bytes, over the %d byte cap", len(body), oneMaxBody)
+			return operation.Spec{}, fmt.Errorf("the body is %d bytes, over the %d byte limit", len(body), oneMaxBody)
 		}
 		spec.Args["method"] = method
 		spec.Args["action_id"] = actionID
@@ -160,7 +160,7 @@ func (t *OneTool) Translate(args map[string]any) (operation.Spec, error) {
 		if body != "" || cleanQuery != "" {
 			ref := stashOnePayload(body, cleanQuery)
 			if ref == "" {
-				return operation.Spec{}, fmt.Errorf("could not stash the request payload safely; run not issued")
+				return operation.Spec{}, fmt.Errorf("that request could not be kept safely, so it was not sent")
 			}
 			sum := sha256.Sum256([]byte(body + "\x00" + cleanQuery))
 			spec.Args["payload_ref"] = ref
@@ -168,7 +168,7 @@ func (t *OneTool) Translate(args map[string]any) (operation.Spec, error) {
 			spec.Args["payload_bytes"] = len(body) + len(cleanQuery)
 		}
 	default:
-		return operation.Spec{}, fmt.Errorf("unknown op %q; use accounts, search or run", op)
+		return operation.Spec{}, fmt.Errorf("op %q is not accounts, search, or run", op)
 	}
 	return spec, nil
 }
@@ -190,7 +190,7 @@ func (t *OneTool) Run(spec operation.Spec) (string, error) {
 func (t *OneTool) RunContext(ctx context.Context, spec operation.Spec) (string, error) {
 	key, ok := oneLookupSecret()
 	if !ok || key == "" {
-		return "", fmt.Errorf("the secret %s is not stored; add it first", oneSecretName)
+		return "", fmt.Errorf("the secret %s is not stored yet; add it first", oneSecretName)
 	}
 	op, _ := spec.Args["op"].(string)
 	switch op {
@@ -204,7 +204,7 @@ func (t *OneTool) RunContext(ctx context.Context, spec operation.Spec) (string, 
 	case "run":
 		return oneRun(ctx, key, spec.Args)
 	default:
-		return "", fmt.Errorf("unknown op %q", op)
+		return "", fmt.Errorf("I do not know the op %q. Use accounts, search, or run.", op)
 	}
 }
 
@@ -232,12 +232,12 @@ func oneRequest(ctx context.Context, key, method, target string, headers map[str
 	}
 	resp, err := oneHTTPClient.Do(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("one: %w", err)
+		return 0, "", fmt.Errorf("I could not reach One, so that did not happen. Try again in a moment.")
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, oneMaxBody))
 	if err != nil {
-		return resp.StatusCode, "", fmt.Errorf("one: reading the answer: %w", err)
+		return resp.StatusCode, "", fmt.Errorf("One answered, but the reply did not finish. Try again in a moment.")
 	}
 	return resp.StatusCode, string(raw), nil
 }
@@ -250,9 +250,9 @@ func oneAPIError(status int, raw string) error {
 		message = message[:500] + "..."
 	}
 	if message == "" {
-		return fmt.Errorf("one: HTTP %d", status)
+		return fmt.Errorf("One did not accept that (status %d). Check the request and try again.", status)
 	}
-	return fmt.Errorf("one: HTTP %d: %s", status, message)
+	return fmt.Errorf("One did not accept that (status %d): %s", status, message)
 }
 
 // oneAccounts lists the connections the key can reach, one line per app.
@@ -326,16 +326,16 @@ func oneRun(ctx context.Context, key string, args map[string]any) (string, error
 		return "", err
 	}
 	if _, retained := args["body"]; retained {
-		return "", fmt.Errorf("one: refusing a spec that retains a raw body; re-issue the run so the body is stashed, not stored")
+		return "", fmt.Errorf("that saved request still holds a raw body, so it was not sent; send the run again")
 	}
 	if _, retained := args["query_string"]; retained {
-		return "", fmt.Errorf("one: refusing a spec that retains a raw query string; re-issue the run")
+		return "", fmt.Errorf("that saved request still holds a raw query, so it was not sent; send the run again")
 	}
 	var body, queryString string
 	if ref, _ := args["payload_ref"].(string); ref != "" {
 		payload, ok := takeOnePayload(ref)
 		if !ok {
-			return "", fmt.Errorf("one: the stashed request payload is gone (restart or expiry); re-issue the run")
+			return "", fmt.Errorf("that saved request is gone after a restart or expiry; send the run again")
 		}
 		body, queryString = payload.body, payload.query
 	}
@@ -422,7 +422,7 @@ func takeOnePayload(ref string) (onePayload, bool) {
 func validateOnePath(raw string) (string, error) {
 	path := strings.TrimSpace(raw)
 	if path == "" {
-		return "", fmt.Errorf("run needs a path")
+		return "", fmt.Errorf("give the path to run")
 	}
 	if strings.ContainsAny(path, "?#\\") {
 		return "", fmt.Errorf("path %q carries a query, fragment or backslash; use query_string for parameters", raw)
@@ -470,7 +470,7 @@ func validateOneQuery(raw string) (string, error) {
 	}
 	values, err := url.ParseQuery(query)
 	if err != nil {
-		return "", fmt.Errorf("query_string is not a parameter list: %w", err)
+		return "", fmt.Errorf("query_string is not a parameter list. Use a form like page=1&limit=20.")
 	}
 	return values.Encode(), nil
 }

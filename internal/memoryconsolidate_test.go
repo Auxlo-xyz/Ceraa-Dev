@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,5 +44,26 @@ func TestProseHardRuleCoverage(t *testing.T) {
 	}
 	if proseStillValid("Never push. [clm_aaa] Invented. [clm_999]", ids, hard) {
 		t.Fatal("rewrite citing a dead claim accepted")
+	}
+}
+
+// The rewrite prompt asks for background notes in plain sentences
+// under plain headings; citations stay for checking and are
+// stripped at render, which the prompt says out loud.
+func TestBondConsolidatePromptPlainNotes(t *testing.T) {
+	for _, want := range []string{
+		"background notes about one person, in plain sentences",
+		"## About them", "## What they prefer", "## Things to always respect",
+		"citations are for checking and are removed before the notes are shown",
+		"not settled yet",
+	} {
+		if !strings.Contains(bondConsolidatePrompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	for _, banned := range []string{"standing-core", "## User", "## Rules", "UNDETERMINED", "typed claims"} {
+		if strings.Contains(bondConsolidatePrompt, banned) {
+			t.Errorf("prompt leaked %q", banned)
+		}
 	}
 }

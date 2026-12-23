@@ -64,7 +64,7 @@ func TestLoopUnknownSlashIsNotSentToTheModel(t *testing.T) {
 	// Spending a real inference call on a mistyped command is the bug the
 	// near-miss guard in the root command already exists to prevent.
 	got := runLoop(t, "/nope\n")
-	if !strings.Contains(got, "unknown command") {
+	if !strings.Contains(got, "I do not know that command") {
 		t.Errorf("an unknown command was not reported:\n%s", got)
 	}
 	if !strings.Contains(got, "/help") {
@@ -74,7 +74,7 @@ func TestLoopUnknownSlashIsNotSentToTheModel(t *testing.T) {
 
 func TestLoopIgnoresBlankLines(t *testing.T) {
 	got := runLoop(t, "\n\n\n/help\n")
-	if strings.Contains(got, "unknown command") {
+	if strings.Contains(got, "I do not know that command") {
 		t.Errorf("a blank line was treated as a command:\n%s", got)
 	}
 }

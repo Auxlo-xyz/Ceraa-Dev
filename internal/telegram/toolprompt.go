@@ -1,8 +1,6 @@
 package telegram
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -24,7 +22,7 @@ func describeToolRequest(tool string, args any) string {
 		if value := strings.TrimSpace(scalarText(args)); value != "" {
 			return value
 		}
-		return "no arguments"
+		return "nothing else to show"
 	}
 
 	// A few tools have one field that fully identifies the call. The
@@ -35,9 +33,9 @@ func describeToolRequest(tool string, args any) string {
 	if primary, ok := primaryToolArg(tool); ok {
 		if value := strings.TrimSpace(fields[primary]); value != "" {
 			if size, isSize := payloadSizeField(tool); isSize {
-				head = fmt.Sprintf("%s\n%s (%s, sha256 %s)", primary, truncateRunes(value, 400), sizeLabel(fields[size]), shortHash(fields[size]))
+				head = fmt.Sprintf("%s: %s (%s)", plainArgLabel(primary), truncateRunes(value, 400), sizeLabel(fields[size]))
 			} else {
-				head = primary + ": " + truncateRunes(value, 400)
+				head = plainArgLabel(primary) + ": " + truncateRunes(value, 400)
 			}
 			delete(fields, primary)
 			if size, isSize := payloadSizeField(tool); isSize {
@@ -59,12 +57,33 @@ func describeToolRequest(tool string, args any) string {
 		lines = append(lines, head)
 	}
 	for _, key := range keys {
-		lines = append(lines, fmt.Sprintf("%s: %s", key, truncateRunes(fields[key], 200)))
+		lines = append(lines, fmt.Sprintf("%s: %s", plainArgLabel(key), truncateRunes(fields[key], 200)))
 	}
 	if len(lines) == 0 {
-		return "no arguments"
+		return "nothing else to show"
 	}
 	return strings.Join(lines, "\n")
+}
+
+// plainArgLabel names an argument the way the person approving the
+// call would: the file, the command, the page. Unknown keys keep
+// their name, spaced out.
+func plainArgLabel(key string) string {
+	switch key {
+	case "path":
+		return "file"
+	case "command":
+		return "command"
+	case "url":
+		return "page"
+	case "pattern":
+		return "looking for"
+	case "input":
+		return "input"
+	case "workdir", "cwd":
+		return "folder"
+	}
+	return strings.ReplaceAll(key, "_", " ")
 }
 
 // payloadSizeFields are the keys whose value is a payload rather than an
@@ -110,8 +129,7 @@ func sizeLabel(content string) string {
 	if length == 0 {
 		return "empty"
 	}
-	unit := "chars"
-	return fmt.Sprintf("%d %s", length, unit)
+	return fmt.Sprintf("%d characters", length)
 }
 
 // toolArgFields flattens arguments into string form, accepting both the map form
@@ -168,7 +186,7 @@ func scalarText(value any) string {
 // head-only cut hid the tail of a long command, which is where an
 // exfiltration or destructive suffix rides: the approver saw a benign
 // prefix and approved the whole. A truncated value shows its head, its
-// tail, its full length and a hash, so what is approved is what runs.
+// tail and its full length, so what is approved is what runs.
 func truncateRunes(value string, limit int) string {
 	runes := []rune(value)
 	if len(runes) <= limit {
@@ -176,13 +194,8 @@ func truncateRunes(value string, limit int) string {
 	}
 	head := limit / 2
 	tail := limit - head
-	return fmt.Sprintf("%s …[%d chars total, sha256 %s]… %s",
-		string(runes[:head]), len(runes), shortHash(value), string(runes[len(runes)-tail:]))
-}
-
-func shortHash(value string) string {
-	sum := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(sum[:6])
+	return fmt.Sprintf("%s …[%d characters in all]… %s",
+		string(runes[:head]), len(runes), string(runes[len(runes)-tail:]))
 }
 
 // summariseToolRequest wraps the rendered arguments for a Markdown message,

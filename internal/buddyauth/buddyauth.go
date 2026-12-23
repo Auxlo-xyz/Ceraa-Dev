@@ -573,7 +573,7 @@ func (m *Manager) fetchAuthState(ctx context.Context) (string, string, error) {
 		if ctx.Err() != nil {
 			return "", "", newError("request_failed", "the login request was cancelled")
 		}
-		return "", "", newError("request_failed", "could not reach the login server: %v", err)
+		return "", "", newError("request_failed", "could not reach the login server, so that sign-in did not finish. Try again in a moment.")
 	}
 	if status != http.StatusOK {
 		env, _ := parseEnvelope(raw)
@@ -1047,7 +1047,7 @@ func (m *Manager) RefreshToken(ctx context.Context) (string, error) {
 	}
 	resp, err := httppool.NoRedirect(m.client).Do(req)
 	if err != nil {
-		return "", newError("request_failed", "could not reach the login server: %v", err)
+		return "", newError("request_failed", "could not reach the login server, so that sign-in did not finish. Try again in a moment.")
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))

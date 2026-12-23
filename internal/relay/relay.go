@@ -43,7 +43,7 @@ type Config struct {
 	Note        string `json:"note"`
 }
 
-const deferredNote = "relay hostname and infrastructure are deferred owner decisions; this seam validates config only and provisions nothing"
+const deferredNote = "The relay itself is not set up yet, and that is your call to make. This only checks the settings."
 
 // FromEnv reads CERAA_RELAY_API and CERAA_RELAY_HOSTNAME.
 func FromEnv() (Config, error) {

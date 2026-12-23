@@ -151,7 +151,7 @@ func TestTheCacheSeamSplitsStableFromVolatile(t *testing.T) {
 	if uncached != "" {
 		t.Errorf("volatile system parts remain: %q", uncached)
 	}
-	if tail := dateTailItem(); !strings.Contains(tail.Text, "<current-date>") {
+	if tail := r.dateTailItem(nil); !strings.Contains(tail.Text, "<current-date>") {
 		t.Errorf("the ephemeral tail is missing the date: %+v", tail)
 	}
 }

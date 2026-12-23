@@ -241,13 +241,13 @@ func SearchMemory(dir, sessionID, pattern string, opts RecallOptions) (string, e
 		}
 	}
 	if hits == 0 && skipped == 0 {
-		return "No match in the stored history.", nil
+		return "Nothing in the saved history matches that.", nil
 	}
 	if hits == 0 {
-		return fmt.Sprintf("No more matches: skip:%d passed the last one.", opts.Skip), nil
+		return "There are no more matches past that point.", nil
 	}
 	if full {
-		fmt.Fprintf(&b, "Showing hits %d-%d; pass skip:%d for the next page, or narrow with before_seq, after_seq, or role.", opts.Skip+1, opts.Skip+hits, opts.Skip+hits)
+		fmt.Fprintf(&b, "Showing matches %d to %d. Ask for the next page with skip set to %d, or narrow the search.", opts.Skip+1, opts.Skip+hits, opts.Skip+hits)
 	}
 	return strings.TrimSpace(b.String()), nil
 }
@@ -272,7 +272,7 @@ func OpenMemoryScoped(dir, sessionID string, entry int, runScope string) (string
 		if out, found, err := OpenUncompactedScoped(dir, sessionID, runScope); err != nil || found {
 			return out, err
 		}
-		return "No compactions stored for this session." + memoryGuideScoped(dir, sessionID, runScope), nil
+		return "Nothing has been summarised and saved for this conversation yet." + memoryGuideScoped(dir, sessionID, runScope), nil
 	}
 	if entry < 0 || entry >= len(memory.Entries) {
 		return "", fmt.Errorf("no entry %d: the memory holds %d", entry, len(memory.Entries))
@@ -284,7 +284,7 @@ func OpenMemoryScoped(dir, sessionID string, entry int, runScope string) (string
 	var b strings.Builder
 	fmt.Fprintf(&b, "entry %d (seq %d, %s):\n%s\n", entry, e.Seq, e.At.Format(time.DateOnly), e.Memory)
 	if e.Truncated {
-		b.WriteString("[the discarded head was dropped for size; the memory above is the whole record]")
+		b.WriteString("The older messages were too large to keep, so the summary above is all that remains of them.")
 		return b.String(), nil
 	}
 	capped := false
@@ -296,7 +296,7 @@ func OpenMemoryScoped(dir, sessionID string, entry int, runScope string) (string
 			b.WriteString(line)
 			b.WriteByte('\n')
 			if b.Len() >= recallOpenChars {
-				b.WriteString("[capped: narrow with search instead of opening whole]")
+				b.WriteString("That is as much as fits here. Search for the part you need instead of opening the whole thing.")
 				capped = true
 				return false
 			}
@@ -702,7 +702,7 @@ func ListSessionMemoriesScoped(dir, sessionID, runScope string) (string, error) 
 				return fmt.Sprintf("%s: uncompacted session, %d messages. Search it with regex or open entry 0.", sessionID, len(sess.Messages)), nil
 			}
 		}
-		return "No compactions stored for this session." + memoryGuideScoped(dir, sessionID, runScope), nil
+		return "Nothing has been summarised and saved for this conversation yet." + memoryGuideScoped(dir, sessionID, runScope), nil
 	}
 	var b strings.Builder
 	for i := len(memory.Entries) - 1; i >= 0; i-- {
@@ -713,7 +713,7 @@ func ListSessionMemoriesScoped(dir, sessionID, runScope string) (string, error) 
 		fmt.Fprintf(&b, "entry %d (seq %d, %s): %s\n", i, e.Seq, e.At.Format(time.DateOnly), memoryHeadline(e.Memory))
 	}
 	if b.Len() == 0 {
-		return "No compactions stored for this session." + memoryGuideScoped(dir, sessionID, runScope), nil
+		return "Nothing has been summarised and saved for this conversation yet." + memoryGuideScoped(dir, sessionID, runScope), nil
 	}
 	return strings.TrimSpace(b.String()), nil
 }

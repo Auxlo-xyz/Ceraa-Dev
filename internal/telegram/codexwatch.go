@@ -140,7 +140,7 @@ func reportCodexSignedIn(token string, owner flowOwner) {
 		return
 	}
 	codexNotify(token, owner.chatID,
-		"✅ Codex sign-in completed. Access token valid until "+codexExpiryLabel()+".\n\n"+
+		"✅ Signed in to Codex.\n\n"+
 			flowNotActiveReason("Codex", owner.activate),
 		codexStatusKeyboard(true, false))
 }
@@ -148,10 +148,10 @@ func reportCodexSignedIn(token string, owner flowOwner) {
 // reportCodexLoginFailed explains a failure and leaves a way to retry, rather
 // than clearing the buttons and stranding the message.
 func reportCodexLoginFailed(token string, chatID int64, state codexauth.State) {
-	text := "❌ Codex sign-in did not complete."
 	if state.Message != "" {
-		text += "\n\n" + state.Message
+		logger.Warn("Codex sign-in failed: " + state.Message)
 	}
+	text := signInFailureText("Codex", state.Message)
 	if state.Hint != "" {
 		text += "\n\n" + state.Hint
 	}

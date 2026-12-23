@@ -43,12 +43,12 @@ func runInspect(args map[string]any, workDir string) string {
 	if len(raw) > 0 {
 		if len(raw) > inspectMaxReads {
 			raw = raw[:inspectMaxReads]
-			fmt.Fprintf(&b, "READS capped at %d entries, the rest ignored\n", inspectMaxReads)
+			fmt.Fprintf(&b, "Files read: showing the first %d, the rest ignored\n", inspectMaxReads)
 		}
 		runInspectReads(&b, raw, workDir)
 	}
 	if b.Len() == 0 {
-		return "inspect produced no output"
+		return "Nothing to show."
 	}
 	out := b.String()
 	if len(out) > inspectMaxOutputChars {
@@ -61,7 +61,7 @@ func runInspect(args map[string]any, workDir string) string {
 // Arguments translated by the tool layer carry []map[string]any, while the
 // same batch decoded straight from JSON carries []any; Go converts between
 // the two never, and an assertion that only knew []any silently dropped the
-// whole batch, leaving "inspect produced no output" on a reads-only call.
+// whole batch, leaving "Nothing to show." on a reads-only call.
 func inspectReadArgs(raw any) []any {
 	switch v := raw.(type) {
 	case []any:
@@ -149,16 +149,20 @@ func runInspectSearch(b *strings.Builder, s inspectSearch, workDir string) {
 	}
 	re, err := regexp.Compile(expr)
 	if err != nil {
-		fmt.Fprintf(b, "SEARCH pattern=%q: cannot compile even as literal text: %v\n", s.Pattern, err)
+		fmt.Fprintf(b, "I could not search for %q. Try plainer text.\n", s.Pattern)
 		return
 	}
 	root, guardErr := guardedPath(s.Path, workDir)
 	if guardErr != nil {
-		fmt.Fprintf(b, "SEARCH pattern=%q: %v\n", s.Pattern, guardErr)
+		fmt.Fprintf(b, "I could not search for %q there: %v\n", s.Pattern, guardErr)
 		return
 	}
 	if _, err := os.Stat(root); err != nil {
-		fmt.Fprintf(b, "SEARCH pattern=%q: %s: %v\n", s.Pattern, root, err)
+		if os.IsNotExist(err) {
+			fmt.Fprintf(b, "There is nothing at %s to search. Check the path and try again.\n", root)
+		} else {
+			fmt.Fprintf(b, "I could not look in %s. Check the path and try again.\n", root)
+		}
 		return
 	}
 
@@ -256,10 +260,10 @@ func runInspectSearch(b *strings.Builder, s inspectSearch, workDir string) {
 	})
 	if walkErr != nil && walkErr != errInspectWalkDone {
 		// A walk that died partway still reports what it saw.
-		fmt.Fprintf(b, "SEARCH walk stopped early: %v\n", walkErr)
+		fmt.Fprintf(b, "The search stopped early, so some files were not checked.\n")
 	}
 
-	fmt.Fprintf(b, "SEARCH pattern=%s in %s: %d matching lines in %d of %d files", s.Pattern, root, matches, filesHit, filesScanned)
+	fmt.Fprintf(b, "Search for %s in %s: %d matching lines in %d of %d files", s.Pattern, root, matches, filesHit, filesScanned)
 	if s.Glob != "" {
 		fmt.Fprintf(b, " (glob %s)", s.Glob)
 	}
@@ -284,41 +288,45 @@ func runInspectSearch(b *strings.Builder, s inspectSearch, workDir string) {
 var errInspectWalkDone = fmt.Errorf("inspect walk done")
 
 func runInspectReads(b *strings.Builder, raw []any, workDir string) {
-	b.WriteString("READS\n")
+	b.WriteString("Files read\n")
 	for i, item := range raw {
 		entry, isMap := item.(map[string]any)
 		if !isMap {
-			fmt.Fprintf(b, "READ %d: entry is not an object\n", i+1)
+			fmt.Fprintf(b, "File %d did not come through as an object. Send it again with a path.\n", i+1)
 			continue
 		}
 		p, _ := entry["path"].(string)
 		if p == "" {
-			fmt.Fprintf(b, "READ %d: no path\n", i+1)
+			fmt.Fprintf(b, "File %d has no path. Name a file and try again.\n", i+1)
 			continue
 		}
 		path, guardErr := guardedPath(p, workDir)
 		if guardErr != nil {
-			fmt.Fprintf(b, "READ %s: %v\n", p, guardErr)
+			fmt.Fprintf(b, "I could not read %s: %v\n", p, guardErr)
 			continue
 		}
 		info, err := os.Stat(path)
 		if err != nil {
-			fmt.Fprintf(b, "READ %s: %v\n", path, err)
+			if os.IsNotExist(err) {
+				fmt.Fprintf(b, "There is no file at %s. Check the path and try again.\n", path)
+			} else {
+				fmt.Fprintf(b, "I could not look at %s. Check the path and try again.\n", path)
+			}
 			continue
 		}
 		if info.IsDir() {
 			tree, listErr := listDirectory(path)
 			if listErr != nil {
-				tree = "READ " + path + " (directory) failed: " + listErr.Error()
+				tree = "I could not list " + path + ". Check the path and try again."
 			} else {
-				tree = "READ " + path + " (directory)\n" + tree
+				tree = "Directory " + path + "\n" + tree
 			}
 			b.WriteString(tree + "\n")
 			continue
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			fmt.Fprintf(b, "READ %s: %v\n", path, err)
+			fmt.Fprintf(b, "I could not read %s. Check the path and try again.\n", path)
 			continue
 		}
 		lines := splitLines(string(data))
@@ -328,14 +336,14 @@ func runInspectReads(b *strings.Builder, raw []any, workDir string) {
 			offset, limit = 1, inspectDefaultReadLines
 		}
 		if offset > total {
-			fmt.Fprintf(b, "READ %s: has %d lines, so offset %d is past the end\n", path, total, offset)
+			fmt.Fprintf(b, "File %s has %d lines, so line %d is past the end\n", path, total, offset)
 			continue
 		}
 		end := total
 		if limit > 0 && offset+limit-1 < total {
 			end = offset + limit - 1
 		}
-		fmt.Fprintf(b, "READ %s lines %d-%d of %d", path, offset, end, total)
+		fmt.Fprintf(b, "File %s, lines %d to %d of %d", path, offset, end, total)
 		if end < total {
 			if !ranged {
 				fmt.Fprintf(b, " (first %d lines shown)", limit)

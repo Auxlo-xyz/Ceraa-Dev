@@ -80,7 +80,7 @@ func TestSearchMemoryReportsNoMatchAndNoMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "No match in the stored history." {
+	if out != "Nothing in the saved history matches that." {
 		t.Errorf("no-match reads %q", out)
 	}
 	out, err = SearchMemory(dir, "nobody", "index", RecallOptions{})
@@ -137,7 +137,7 @@ func TestOpenMemorySaysWhenTheHeadWasDropped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "dropped for size") {
+	if !strings.Contains(out, "summary above is all that remains") {
 		t.Errorf("a dropped head is not marked: %q", out)
 	}
 }
@@ -216,7 +216,7 @@ func TestSearchMemorySkipPagesPastTheFirstHits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page1, "skip:20") {
+	if !strings.Contains(page1, "skip set to 20") {
 		t.Errorf("a full page did not name the next skip:\n%s", page1)
 	}
 	page2, err := SearchMemory(dir, "ses", "needle", RecallOptions{Skip: 20})

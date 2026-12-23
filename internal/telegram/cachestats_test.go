@@ -125,10 +125,10 @@ func TestCacheReportDistinguishesUnknownFromLow(t *testing.T) {
 	if !strings.Contains(out, "99.0%") {
 		t.Errorf("measured rate missing: %s", out)
 	}
-	if !strings.Contains(out, "unknown") {
+	if !strings.Contains(out, "not known") {
 		t.Errorf("the unmeasured route is not marked unknown: %s", out)
 	}
-	if !strings.Contains(out, "1 of 2 runs measured") {
+	if !strings.Contains(out, "1 of 2 replies counted") {
 		t.Errorf("the measured/rejected split is missing: %s", out)
 	}
 }
@@ -140,7 +140,7 @@ func TestCacheReportShowsInputBySection(t *testing.T) {
 	run := trustedRun("https://good.example", "m", 100000, 99000)
 	run.InputBreakdown = llm.TokenBreakdown{System: 2000, Tools: 1000, Conversation: 7000}
 	out := cacheReport(&sessionstore.Session{Runs: []sessionstore.Run{run}})
-	for _, want := range []string{"Input by section", "system", "tools", "conversation"} {
+	for _, want := range []string{"Where the input went", "system", "tools", "conversation"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("section report is missing %q: %s", want, out)
 		}

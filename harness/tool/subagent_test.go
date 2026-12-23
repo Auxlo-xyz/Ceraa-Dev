@@ -139,7 +139,7 @@ func TestTaskBaseContextCancelsChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if !strings.Contains(out, `state="running"`) {
+	if !strings.Contains(out, "Background task started.") {
 		t.Fatalf("the ack does not say the child is running:\n%s", out)
 	}
 	cancel()
@@ -164,7 +164,7 @@ func TestTaskDelegatesInBackgroundAndDeliversTheReport(t *testing.T) {
 	}
 	// The ack carries the id, the only way to resume, and says the child is
 	// still running: the report itself has not arrived yet.
-	if !strings.Contains(out, `id="task-a"`) || !strings.Contains(out, `state="running"`) {
+	if !strings.Contains(out, "Task id: task-a") || !strings.Contains(out, "Background task started.") {
 		t.Errorf("the ack does not identify the running task:\n%s", out)
 	}
 	if strings.Contains(out, "the provider exposes xai") {
@@ -213,7 +213,7 @@ func TestTaskRefusesToExceedFiveConcurrentChildren(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start %d: %v", i, err)
 		}
-		if !strings.Contains(out, `state="running"`) {
+		if !strings.Contains(out, "Background task started.") {
 			t.Fatalf("start %d did not ack as running:\n%s", i, out)
 		}
 	}
@@ -282,7 +282,7 @@ func TestTaskResumeReusesTheSameChildInBackground(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `state="running"`) {
+	if !strings.Contains(out, "Background task started.") {
 		t.Fatalf("resume did not ack as running:\n%s", out)
 	}
 	done := nextDelivery(t, delivered)
@@ -335,7 +335,7 @@ func TestTaskRefusesToNest(t *testing.T) {
 	if err == nil {
 		t.Fatal("a nested delegation was accepted")
 	}
-	if !strings.Contains(err.Error(), "cannot delegate") {
+	if !strings.Contains(err.Error(), "cannot hand work off again") {
 		t.Errorf("the refusal does not explain the rule: %v", err)
 	}
 }
@@ -359,7 +359,7 @@ func TestTaskRequiresABrief(t *testing.T) {
 	if err == nil {
 		t.Fatal("an empty brief was accepted")
 	}
-	if !strings.Contains(err.Error(), "no memory") {
+	if !strings.Contains(err.Error(), "cannot see this conversation") {
 		t.Errorf("the refusal should say why: %v", err)
 	}
 }
@@ -370,7 +370,7 @@ func TestTaskWithoutAFactoryFailsClearly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tool.Run(sp); err == nil || !strings.Contains(err.Error(), "no factory") {
+	if _, err := tool.Run(sp); err == nil || !strings.Contains(err.Error(), "background agents are not available here") {
 		t.Errorf("a missing factory produced %v, want a clear refusal", err)
 	}
 }
@@ -435,7 +435,7 @@ func TestTaskBriefListsConcurrentSiblingsByDescription(t *testing.T) {
 	if strings.Contains(briefs[0], "task-a") {
 		t.Errorf("a child was listed in its own brief:\n%s", briefs[0])
 	}
-	for _, want := range []string{"task-a", "kind=general", "find the routes"} {
+	for _, want := range []string{"task-a", "type: general", "find the routes"} {
 		if !strings.Contains(briefs[1], want) {
 			t.Errorf("the second child's brief does not carry %q, so it cannot tell who else is running:\n%s", want, briefs[1])
 		}

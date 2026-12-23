@@ -28,10 +28,11 @@ func TestRenderStateBlockFromOperationLog(t *testing.T) {
 	}}
 	block := renderStateBlock("", sess)
 	for _, want := range []string{
-		"<state>", "edited: b.go", "read: a.go",
-		"check: Running compaction tests: failed: FAIL TestX",
-		"recent errors: bash: FAIL TestX; edit: old_text not found",
-		"running: bash", "</state>",
+		"Where things stand right now:",
+		"Files changed recently: b.go", "Files read recently: a.go",
+		"The last check (Running compaction tests) failed: FAIL TestX",
+		"Recent failures: bash: FAIL TestX; edit: old_text not found",
+		"Still running: bash",
 	} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("block missing %q:\n%s", want, block)
@@ -39,6 +40,11 @@ func TestRenderStateBlockFromOperationLog(t *testing.T) {
 	}
 	if strings.Contains(block, "c.go") {
 		t.Fatalf("failed edit counted as edited:\n%s", block)
+	}
+	for _, jargon := range []string{"<state>", "Harness-recorded", "not recollection", "edited:", "check:"} {
+		if strings.Contains(block, jargon) {
+			t.Fatalf("block carries machinery wording %q:\n%s", jargon, block)
+		}
 	}
 	if len(block) > stateBlockCap {
 		t.Fatalf("block over cap: %d", len(block))
@@ -72,7 +78,8 @@ func TestGitStateLine(t *testing.T) {
 	}
 	run("add", ".")
 	run("commit", "-m", "init")
-	if line := gitStateLine(dir); !strings.Contains(line, "git: main @ ") || !strings.Contains(line, "clean") {
+	if line := gitStateLine(dir); !strings.Contains(line, "On branch main at commit ") ||
+		!strings.Contains(line, "no uncommitted changes") {
 		t.Fatalf("clean line: %q", line)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("one\ntwo\n"), 0o644); err != nil {
@@ -82,7 +89,7 @@ func TestGitStateLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := gitStateLine(dir)
-	for _, want := range []string{"2 dirty", "1 untracked", "diff:"} {
+	for _, want := range []string{"2 files changed", "1 of them is new", "the changes so far:"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("dirty line missing %q: %q", want, line)
 		}

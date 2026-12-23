@@ -578,7 +578,7 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w, r)
 		if !s.allowedHost(r.Host) {
-			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+			http.Error(w, "That request went to the wrong place, so nothing changed. Refresh and try again.", http.StatusMisdirectedRequest)
 			return
 		}
 		// The Ceraa app has no Telegram initData. Its handlers check the app
@@ -602,23 +602,23 @@ func (s *Server) Handler() http.Handler {
 		if err != nil {
 			if s.recordFailure(r) {
 				w.Header().Set("Retry-After", "60")
-				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				http.Error(w, "Too many tries just now. Wait a moment and try again.", http.StatusTooManyRequests)
 				return
 			}
 			if !errors.Is(err, ErrMissingInitData) {
 				warn("Mini App request refused: " + err.Error())
 			}
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			http.Error(w, "This dashboard is locked. Open it again from the Ceraa Telegram bot.", http.StatusUnauthorized)
 			return
 		}
 		actor, err := actorForUser(user, s.cfg.AllowID)
 		if err != nil || !s.admitted(user) {
 			if s.recordFailure(r) {
 				w.Header().Set("Retry-After", "60")
-				http.Error(w, "too many requests", http.StatusTooManyRequests)
+				http.Error(w, "Too many tries just now. Wait a moment and try again.", http.StatusTooManyRequests)
 				return
 			}
-			http.Error(w, "forbidden", http.StatusForbidden)
+			http.Error(w, "That is not yours to see.", http.StatusForbidden)
 			return
 		}
 		if payload != "" {
@@ -626,11 +626,11 @@ func (s *Server) Handler() http.Handler {
 			if !ok {
 				if s.recordFailure(r) {
 					w.Header().Set("Retry-After", "60")
-					http.Error(w, "too many requests", http.StatusTooManyRequests)
+					http.Error(w, "Too many tries just now. Wait a moment and try again.", http.StatusTooManyRequests)
 					return
 				}
 				warn("Mini App initData replay refused")
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				http.Error(w, "This dashboard is locked. Open it again from the Ceraa Telegram bot.", http.StatusUnauthorized)
 				return
 			}
 			w.Header().Set(sessionHeader, token)
@@ -1363,7 +1363,7 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string) {
 	data, contentType, found := embeddedAsset(name)
 	if !found {
-		http.Error(w, "not found", http.StatusNotFound)
+		http.Error(w, "I could not find that. Refresh and try again.", http.StatusNotFound)
 		return
 	}
 	// Fonts are content-stable subsets shipped with the binary, so the
@@ -1447,7 +1447,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSessionsByLoad(w http.ResponseWriter, r *http.Request) {
 	ids, err := s.cfg.Store.ListTopLevel()
 	if err != nil {
-		http.Error(w, "session store unavailable", http.StatusInternalServerError)
+		http.Error(w, "Your chats are not available right now. Try again in a moment.", http.StatusInternalServerError)
 		return
 	}
 	summaries := make([]sessionSummary, 0, len(ids))
@@ -1475,12 +1475,12 @@ func (s *Server) handleSessionsByLoad(w http.ResponseWriter, r *http.Request) {
 // handleChatSession reports which session the telegram chat opens next.
 func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ChatSession == nil {
-		http.Error(w, "chat session switcher not wired", http.StatusNotImplemented)
+		http.Error(w, "Switching chats is not available here right now. Try again in a moment.", http.StatusNotImplemented)
 		return
 	}
 	chatID, sessionID, err := s.cfg.ChatSession()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{"chat_id": chatID, "session_id": sessionID})
@@ -1491,27 +1491,27 @@ func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
 // the chat on an id nothing loads.
 func (s *Server) handleSetChatSession(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SetChatSession == nil {
-		http.Error(w, "chat session switcher not wired", http.StatusNotImplemented)
+		http.Error(w, "Switching chats is not available here right now. Try again in a moment.", http.StatusNotImplemented)
 		return
 	}
 	var body struct {
 		SessionID string `json:"session_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	id := strings.TrimSpace(body.SessionID)
 	if id == "" {
-		http.Error(w, "session_id required", http.StatusBadRequest)
+		http.Error(w, "Pick a chat first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if !s.cfg.Store.Exists(id) {
-		http.Error(w, "session not found", http.StatusNotFound)
+		http.Error(w, "That chat is gone. Refresh to see your chats.", http.StatusNotFound)
 		return
 	}
 	if err := s.cfg.SetChatSession(id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "session_id": id})
@@ -1521,12 +1521,12 @@ func (s *Server) handleSetChatSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.cfg.Store.Exists(id) {
-		http.Error(w, "session not found", http.StatusNotFound)
+		http.Error(w, "That chat is gone. Refresh to see your chats.", http.StatusNotFound)
 		return
 	}
 	sess, err := s.cfg.Store.Load(id)
 	if err != nil {
-		http.Error(w, "session not found", http.StatusNotFound)
+		http.Error(w, "That chat is gone. Refresh to see your chats.", http.StatusNotFound)
 		return
 	}
 	writeJSON(w, detailOf(sess))
@@ -1552,24 +1552,24 @@ func (s *Server) bundleRoots() []sessionbundle.Root {
 func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.cfg.Store.Exists(id) {
-		http.Error(w, "session not found", http.StatusNotFound)
+		http.Error(w, "That chat is gone. Refresh to see your chats.", http.StatusNotFound)
 		return
 	}
 	withFiles := r.URL.Query().Get("files") != "0"
 	tmp, err := os.CreateTemp(s.cfg.Store.Dir(), ".export-*")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	manifest, err := sessionbundle.Export(s.cfg.Store, id, tmp, sessionbundle.Options{WithFiles: withFiles, Roots: s.bundleRoots()})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/gzip")
@@ -1597,10 +1597,10 @@ func (s *Server) handleSessionImport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var exists *sessionbundle.ExistsError
 		if errors.As(err, &exists) {
-			http.Error(w, err.Error(), http.StatusConflict)
+			writePlainError(w, err, http.StatusConflict)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, result)
@@ -1727,17 +1727,17 @@ func detailOf(sess *sessionstore.Session) sessionDetail {
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		http.Error(w, "Live updates are not available here right now. Refresh in a moment.", http.StatusInternalServerError)
 		return
 	}
 	if s.cfg.Bus == nil {
-		http.Error(w, "event stream unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "Live updates are not available right now. Refresh in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	s.ensureLog()
 	cursor, ok := cursorFrom(r, s.log.head())
 	if !ok {
-		http.Error(w, "bad after", http.StatusBadRequest)
+		http.Error(w, "That update marker did not make sense. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 
@@ -1838,20 +1838,20 @@ func pollWait(ms int) time.Duration {
 // long as it is willing to, and asks again.
 func (s *Server) handlePoll(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Bus == nil {
-		http.Error(w, "event stream unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "Live updates are not available right now. Refresh in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	s.ensureLog()
 	cursor, ok := cursorFrom(r, s.log.head())
 	if !ok {
-		http.Error(w, "bad after", http.StatusBadRequest)
+		http.Error(w, "That update marker did not make sense. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	wait := maxPollWait
 	if raw := strings.TrimSpace(r.URL.Query().Get("wait")); raw != "" {
 		ms, err := strconv.Atoi(raw)
 		if err != nil || ms < 0 {
-			http.Error(w, "bad wait", http.StatusBadRequest)
+			http.Error(w, "That wait did not make sense. Refresh and try again.", http.StatusBadRequest)
 			return
 		}
 		if asked := pollWait(ms); asked < wait {
@@ -1918,34 +1918,34 @@ const maxPromptChars = 200_000
 // every subsequent line, tool call and failure is on GET /events.
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Prompt == nil {
-		http.Error(w, "prompting is not enabled on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Sending a message is not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxPromptChars+1024))
 	if err != nil {
-		http.Error(w, "unreadable request", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	var req struct {
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	text := strings.TrimSpace(req.Text)
 	switch {
 	case text == "":
-		http.Error(w, "text is empty", http.StatusBadRequest)
+		http.Error(w, "Write something first, then send it.", http.StatusBadRequest)
 		return
 	case len(text) > maxPromptChars:
-		http.Error(w, fmt.Sprintf("text is longer than %d bytes", maxPromptChars), http.StatusRequestEntityTooLarge)
+		http.Error(w, fmt.Sprintf("That message is too long to send here. Shorten it to under %d bytes and try again.", maxPromptChars), http.StatusRequestEntityTooLarge)
 		return
 	case !s.running.CompareAndSwap(false, true):
 		// The equivalent of Telegram's queue, minus the queue: a second message
 		// here would interleave with the first in one transcript, so the honest
 		// answer is that this surface is busy.
-		http.Error(w, "a run is already in progress", http.StatusConflict)
+		http.Error(w, "I am already working on something. Wait for it to finish, or stop it first.", http.StatusConflict)
 		return
 	}
 
@@ -1979,7 +1979,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 			// supplied its own bus does not leak into a stranger's stream.
 			if s.cfg.Bus != nil {
 				s.cfg.Bus.Publish(event.Event{Type: event.TypeError, SessionID: sessionID, Data: map[string]any{
-					"message": err.Error(), "stage": "dispatch",
+					"message": plainErrorText(err, http.StatusBadGateway), "stage": "dispatch",
 				}})
 			}
 		}
@@ -2005,11 +2005,11 @@ type decisionRequest struct {
 func readDecision(w http.ResponseWriter, r *http.Request) (decisionRequest, bool) {
 	var req decisionRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return decisionRequest{}, false
 	}
 	if strings.TrimSpace(req.RequestID) == "" {
-		http.Error(w, "request_id is empty", http.StatusBadRequest)
+		http.Error(w, "Pick a request first, then try again.", http.StatusBadRequest)
 		return decisionRequest{}, false
 	}
 	return req, true
@@ -2019,7 +2019,7 @@ func readDecision(w http.ResponseWriter, r *http.Request) (decisionRequest, bool
 // only the answer to a question it asked some seconds ago.
 func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.AnswerPermission == nil {
-		http.Error(w, "permissions are not answerable on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Approvals cannot be answered here right now. Answer in chat instead.", http.StatusServiceUnavailable)
 		return
 	}
 	req, ok := readDecision(w, r)
@@ -2027,14 +2027,14 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := permission.ParseDecision(req.Decision); !ok {
-		http.Error(w, "decision must be allowOnce, allowAlways or deny", http.StatusBadRequest)
+		http.Error(w, "Pick allow once, always allow, or deny, then try again.", http.StatusBadRequest)
 		return
 	}
 	// The manager owns the pending table and answers false for a request that
 	// is already gone: expired, answered from the chat, or never existed. A 409
 	// says so without inventing a second answer.
 	if !s.cfg.AnswerPermission(req.RequestID, req.Decision) {
-		http.Error(w, "no pending request with that id", http.StatusConflict)
+		http.Error(w, "That request is gone. Refresh and try again.", http.StatusConflict)
 		return
 	}
 	writeJSON(w, map[string]any{"accepted": true, "receipt_id": s.receiptIDForRequest(req.RequestID)})
@@ -2045,7 +2045,7 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 // one.
 func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.AnswerQuestion == nil {
-		http.Error(w, "questions are not answerable on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Questions cannot be answered here right now. Answer in chat instead.", http.StatusServiceUnavailable)
 		return
 	}
 	req, ok := readDecision(w, r)
@@ -2053,11 +2053,11 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Answer) == "" {
-		http.Error(w, "answer is empty", http.StatusBadRequest)
+		http.Error(w, "Write an answer first, then send it.", http.StatusBadRequest)
 		return
 	}
 	if !s.cfg.AnswerQuestion(req.RequestID, req.Answer) {
-		http.Error(w, "no pending question with that id", http.StatusConflict)
+		http.Error(w, "That question is gone. Refresh and try again.", http.StatusConflict)
 		return
 	}
 	writeJSON(w, map[string]any{"accepted": true})
@@ -2071,7 +2071,7 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 // a no-op, because a save that silently did nothing is worse than an error.
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Settings == nil {
-		http.Error(w, "settings are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Settings are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -2083,22 +2083,22 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.cfg.SetSettings == nil {
-		http.Error(w, "settings cannot be changed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Settings cannot be changed here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	var body struct {
 		Settings map[string]any `json:"settings"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if len(body.Settings) == 0 {
-		http.Error(w, "no settings to change", http.StatusBadRequest)
+		http.Error(w, "Nothing changed. Edit a setting first, then save.", http.StatusBadRequest)
 		return
 	}
 	if err := s.cfg.SetSettings(body.Settings); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]any{"settings": s.cfg.Settings()})
@@ -2116,20 +2116,20 @@ func (s *Server) secretName(w http.ResponseWriter, r *http.Request) (string, boo
 	name := strings.TrimSpace(r.PathValue("name"))
 	switch {
 	case name == "":
-		http.Error(w, "secret name is empty", http.StatusBadRequest)
+		http.Error(w, "Name the secret first, then try again.", http.StatusBadRequest)
 		return "", false
 	case len(name) > maxSecretName:
-		http.Error(w, fmt.Sprintf("secret name is longer than %d bytes", maxSecretName), http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("That secret name is too long. Shorten it to under %d bytes and try again.", maxSecretName), http.StatusBadRequest)
 		return "", false
 	case strings.ContainsAny(name, "\n\r\t"):
-		http.Error(w, "secret name contains whitespace", http.StatusBadRequest)
+		http.Error(w, "A secret name cannot contain spaces. Fix the name and try again.", http.StatusBadRequest)
 		return "", false
 	case secret.IsInternal(name):
 		// The same reserve the model's tools face. A name this process uses for
 		// itself is not a credential the person at this page owns, and letting
 		// it be overwritten from here would be how a bot token gets replaced by
 		// something an attacker chose.
-		http.Error(w, "that name is reserved by Ceraa", http.StatusForbidden)
+		http.Error(w, "That name is reserved by Ceraa. Pick another name.", http.StatusForbidden)
 		return "", false
 	}
 	return name, true
@@ -2159,12 +2159,12 @@ func validSecretName(name string) bool {
 // numbers: a leaked response body is not a leaked key.
 func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Secrets == nil {
-		http.Error(w, "secrets are not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Secrets are not available here right now. Try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	entries, err := s.cfg.Secrets()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if entries == nil {
@@ -2179,26 +2179,26 @@ func (s *Server) handleSecretPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validSecretName(name) {
-		http.Error(w, "secret name must be uppercase letters, digits, and underscores, starting with a letter", http.StatusBadRequest)
+		http.Error(w, "A secret name uses uppercase letters, digits, and underscores, and starts with a letter. Fix the name and try again.", http.StatusBadRequest)
 		return
 	}
 	var body struct {
 		Value string `json:"value"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxSecretValue+1024)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	if body.Value == "" {
-		http.Error(w, "value is empty", http.StatusBadRequest)
+		http.Error(w, "Enter a value first, then try again.", http.StatusBadRequest)
 		return
 	}
 	if len(body.Value) > maxSecretValue {
-		http.Error(w, fmt.Sprintf("value is longer than %d bytes", maxSecretValue), http.StatusRequestEntityTooLarge)
+		http.Error(w, fmt.Sprintf("That secret value is too long to save here. Shorten it to under %d bytes and try again.", maxSecretValue), http.StatusRequestEntityTooLarge)
 		return
 	}
 	if err := secret.SetUser(name, body.Value); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	// The value is not echoed back, and it is not in the list either. This
@@ -2220,33 +2220,33 @@ func (s *Server) handleSecretPatch(w http.ResponseWriter, r *http.Request) {
 		Value *string `json:"value"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxSecretValue+1024)).Decode(&body); err != nil {
-		http.Error(w, "expected a JSON object", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	newName := name
 	if body.Name != nil {
 		newName = strings.TrimSpace(*body.Name)
 		if secret.IsInternal(newName) {
-			http.Error(w, "that name is reserved by Ceraa", http.StatusForbidden)
+			http.Error(w, "That name is reserved by Ceraa. Pick another name.", http.StatusForbidden)
 			return
 		}
 		if !validSecretName(newName) {
-			http.Error(w, "secret name must be uppercase letters, digits, and underscores, starting with a letter", http.StatusBadRequest)
+			http.Error(w, "A secret name uses uppercase letters, digits, and underscores, and starts with a letter. Fix the name and try again.", http.StatusBadRequest)
 			return
 		}
 	}
 	if body.Value != nil {
 		if *body.Value == "" {
-			http.Error(w, "value is empty", http.StatusBadRequest)
+			http.Error(w, "Enter a value first, then try again.", http.StatusBadRequest)
 			return
 		}
 		if len(*body.Value) > maxSecretValue {
-			http.Error(w, fmt.Sprintf("value is longer than %d bytes", maxSecretValue), http.StatusRequestEntityTooLarge)
+			http.Error(w, fmt.Sprintf("That secret value is too long to save here. Shorten it to under %d bytes and try again.", maxSecretValue), http.StatusRequestEntityTooLarge)
 			return
 		}
 	}
 	if newName == name && body.Value == nil {
-		http.Error(w, "nothing to change", http.StatusBadRequest)
+		http.Error(w, "Nothing changed. Edit something first, then save.", http.StatusBadRequest)
 		return
 	}
 	exists := false
@@ -2255,23 +2255,23 @@ func (s *Server) handleSecretPatch(w http.ResponseWriter, r *http.Request) {
 			exists = true
 		}
 		if existing == newName && newName != name {
-			http.Error(w, "a secret with that name already exists", http.StatusConflict)
+			http.Error(w, "A secret with that name already exists. Pick another name, or edit the one that is there.", http.StatusConflict)
 			return
 		}
 	}
 	if !exists {
-		http.Error(w, "no such secret", http.StatusNotFound)
+		http.Error(w, "I could not find that secret. Refresh and try again.", http.StatusNotFound)
 		return
 	}
 	if newName != name {
 		if err := secret.RenameUser(name, newName); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writePlainError(w, err, http.StatusInternalServerError)
 			return
 		}
 	}
 	if body.Value != nil {
 		if err := secret.SetUser(newName, *body.Value); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writePlainError(w, err, http.StatusInternalServerError)
 			return
 		}
 	}
@@ -2291,11 +2291,11 @@ func (s *Server) handleSecretDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		http.Error(w, "no such secret", http.StatusNotFound)
+		http.Error(w, "I could not find that secret. Refresh and try again.", http.StatusNotFound)
 		return
 	}
 	if err := secret.Delete(name); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{"name": name, "deleted": true})
@@ -2309,18 +2309,18 @@ func (s *Server) handleSecretDelete(w http.ResponseWriter, r *http.Request) {
 // an afternoon.
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if _, ok := actorFromContext(r.Context()); !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		http.Error(w, "That is not yours to see.", http.StatusForbidden)
 		return
 	}
 	if id := r.PathValue("id"); id != s.cfg.SessionID {
-		http.Error(w, "only this surface's own session can be cancelled from here", http.StatusNotFound)
+		http.Error(w, "That chat cannot be stopped from here. Open it and try again.", http.StatusNotFound)
 		return
 	}
 	s.stopMu.Lock()
 	cancel := s.stop
 	s.stopMu.Unlock()
 	if cancel == nil {
-		http.Error(w, "no run in progress", http.StatusConflict)
+		http.Error(w, "Nothing is running, so there is nothing to stop.", http.StatusConflict)
 		return
 	}
 	cancel()
@@ -2330,7 +2330,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 func writeJSONAt(w http.ResponseWriter, status int, body any) {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		http.Error(w, "encode failed", http.StatusInternalServerError)
+		http.Error(w, "That reply could not be put together. Refresh and try again.", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

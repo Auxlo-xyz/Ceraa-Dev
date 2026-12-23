@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"strconv"
+	"strings"
 	"sync"
 
 	"ceraa/internal/logger"
@@ -103,12 +104,23 @@ func deviceOutcome(status oauthdevice.Status) flowOutcome {
 	}
 }
 
-// failureDetail is the paragraph appended to a failed sign-in report.
-func failureDetail(message string) string {
-	if message == "" {
-		return ""
+// signInFailureText is the one plain line for a failed sign-in. The
+// provider message can carry codes, endpoints, and raw storage errors,
+// so it goes to the log and only the plain cause reaches the chat.
+func signInFailureText(name, message string) string {
+	lower := strings.ToLower(message)
+	switch {
+	case strings.Contains(lower, "expired"), strings.Contains(lower, "timed out"), strings.Contains(lower, "timeout"):
+		return "❌ That " + name + " sign-in link expired before it was approved. Nothing was saved. Start again from Provider."
+	case strings.Contains(lower, "could not save"), strings.Contains(lower, "save login"), strings.Contains(lower, "storage"):
+		return "❌ You signed in to " + name + ", but I could not save it here. Try again from Provider."
+	case strings.Contains(lower, "denied"), strings.Contains(lower, "cancelled"), strings.Contains(lower, "canceled"), strings.Contains(lower, "rejected"):
+		return "❌ That " + name + " sign-in was not approved. Nothing was saved. Start again from Provider if you still want it."
+	case strings.Contains(lower, "could not reach"), strings.Contains(lower, "connection"), strings.Contains(lower, "network"), strings.Contains(lower, "no such host"):
+		return "❌ I could not reach " + name + " to finish that sign-in. Nothing was saved. Check the connection and try again from Provider."
+	default:
+		return "❌ That " + name + " sign-in did not work. Nothing was saved. Try again from Provider."
 	}
-	return "\n\n" + message
 }
 
 // subscriptionStatusKeyboard is the action row for a provider status report.
@@ -215,9 +227,10 @@ func (w *flowWatcher) deliverTerminal(token, flowID, statusText string, outcome 
 			return
 		}
 		name := w.displayName(owner)
-		w.notify(token, owner.chatID,
-			"❌ "+name+" sign-in did not complete."+failureDetail(message),
-			w.keyboard(owner, false))
+		if message != "" {
+			logger.Warn(name + " sign-in failed: " + message)
+		}
+		w.notify(token, owner.chatID, signInFailureText(name, message), w.keyboard(owner, false))
 	}
 }
 
@@ -235,7 +248,7 @@ func (w *flowWatcher) deliverSuccess(token string, owner flowOwner, flowID strin
 		w.activate(token, owner.chatID, owner, flowID)
 		return
 	}
-	text := "✅ " + name + " sign-in completed. The credential is stored and ready."
+	text := "✅ Signed in to " + name + ". It is ready to use."
 	if w.successText != nil {
 		text = w.successText(owner)
 	}
