@@ -1,6 +1,7 @@
 // Package health is Ceraa's local health model: one report that answers
-// "is this install well" for the CLI, the Mini App, and the owner alert
-// monitor, from the same checks so the three surfaces cannot disagree.
+// "is this install well" for the CLI, doctor, the Mini App, and the
+// daemon log monitor, from the same checks so the surfaces cannot
+// disagree. Health transitions are logged, never sent to Telegram chat.
 //
 // Everything here is local. No telemetry leaves the machine: the only
 // network call a collection can make is the optional provider reachability

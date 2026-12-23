@@ -805,4 +805,3 @@ func (s *bridgeState) takeUploads(key uploadKey) []uploadNote {
 	delete(s.pendingUploads, key)
 	return notes
 }
-

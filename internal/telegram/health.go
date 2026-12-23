@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,12 +15,14 @@ import (
 )
 
 // The health monitor: a slow loop inside the daemon that collects the
-// same report `ceraa health` prints and DMs the owner when the verdict
-// changes. It is deliberately boring: one collection per interval
-// (5 minutes by default), alerts only on state transitions with a
-// persisted fingerprint and cooldown, no telemetry anywhere. The state
-// file is what makes a restart neither re-alert a standing problem nor
-// forget a recovery.
+// same report `ceraa health` prints and records verdict transitions in
+// the daemon log. Health never renders in Telegram chat: the owner reads
+// it in the Mini App, through doctor, or with `ceraa health`. It is
+// deliberately boring: one collection per interval (5 minutes by
+// default), log lines only on state transitions with a persisted
+// fingerprint and cooldown, no telemetry anywhere. The state file is
+// what makes a restart neither re-log a standing problem nor forget a
+// recovery.
 
 // pollHealth is the long-poll loop's live state for the health report.
 // The loop beats it on every attempt and success; the collector reads
@@ -170,14 +171,11 @@ func collectDaemonHealth(ctx context.Context, surface *miniapp.Server) (health.R
 	return health.NewCollector(cfg, runtime).Collect(ctx), nil
 }
 
-// startHealthMonitor launches the alert loop for the daemon's lifetime.
-// The first collection waits for boot to settle (tunnel handshake,
-// provider onboarding state, scheduler recovery) so a starting daemon
-// does not alert on its own warm-up.
-func startHealthMonitor(ctx context.Context, token string, allowID int64) {
-	if allowID <= 0 {
-		return
-	}
+// startHealthMonitor launches the monitor loop for the daemon's
+// lifetime. The first collection waits for boot to settle (tunnel
+// handshake, provider onboarding state, scheduler recovery) so a
+// starting daemon does not log its own warm-up as an incident.
+func startHealthMonitor(ctx context.Context, allowID int64) {
 	go func() {
 		timer := time.NewTimer(45 * time.Second)
 		defer timer.Stop()
@@ -187,7 +185,7 @@ func startHealthMonitor(ctx context.Context, token string, allowID int64) {
 		case <-timer.C:
 		}
 		for {
-			interval := healthMonitorOnce(ctx, token, allowID)
+			interval := healthMonitorOnce(ctx, allowID)
 			timer.Reset(interval)
 			select {
 			case <-ctx.Done():
@@ -201,7 +199,7 @@ func startHealthMonitor(ctx context.Context, token string, allowID int64) {
 // healthMonitorOnce is one monitor cycle; it returns how long to sleep
 // before the next. Settings reload every cycle, so a config edit or env
 // change applies without a restart.
-func healthMonitorOnce(ctx context.Context, token string, allowID int64) time.Duration {
+func healthMonitorOnce(ctx context.Context, allowID int64) time.Duration {
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Warn("health monitor: load config: " + err.Error())
@@ -245,18 +243,24 @@ func healthMonitorOnce(ctx context.Context, token string, allowID int64) time.Du
 	if alert == nil {
 		return settings.Interval
 	}
-	// Owner DM only, plain text, no topic, no keyboard furniture. A
-	// failed send leaves the alert pending in the saved state, so the
-	// next cycle retries instead of recording it as told.
-	if _, err := sendMessagePayloadThread(token, allowID, 0, alert.Text, "", nil); err != nil {
-		logger.Warn("health monitor: owner alert failed: " + err.Error())
-		return settings.Interval
-	}
-	next = health.MarkAlertSent(next, alert, time.Now())
+	next = recordHealthAlert(next, alert, time.Now())
 	if err := health.SaveAlertState(statePath, next); err != nil {
-		logger.Warn("health monitor: save state after alert: " + err.Error())
+		logger.Warn("health monitor: save state after log: " + err.Error())
 	}
-	logger.Info("health monitor: owner alerted (" + alert.Kind + "): " +
-		strings.ReplaceAll(report.Fingerprint(), ",", " "))
 	return settings.Interval
+}
+
+// recordHealthAlert writes one transition to the daemon log and marks
+// it recorded. It takes no bot token and no chat ID on purpose: health
+// alerts must not render in Telegram chat, whatever the verdict.
+func recordHealthAlert(state health.AlertState, alert *health.Alert, now time.Time) health.AlertState {
+	if alert == nil {
+		return state
+	}
+	if alert.Kind == "recovered" {
+		logger.Info(alert.LogText)
+	} else {
+		logger.Warn(alert.LogText)
+	}
+	return health.MarkAlertRecorded(state, alert, now)
 }

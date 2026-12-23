@@ -1424,10 +1424,11 @@ func Run() error {
 	}
 
 	// The health monitor rides the daemon's lifetime: it collects the
-	// same report `ceraa health` prints and DMs the owner on state
-	// transitions only. Started here, after the scheduler and Mini App
-	// exist, so its first collection sees the whole install.
-	startHealthMonitor(shutdown, token, allowID)
+	// same report `ceraa health` prints and logs state transitions only.
+	// Health never renders in chat; the Mini App, doctor, and the CLI
+	// carry it. Started here, after the scheduler and Mini App exist,
+	// so its first collection sees the whole install.
+	startHealthMonitor(shutdown, allowID)
 	// The follow-through watcher rides the same lifetime: boot reconcile
 	// for preparation lost to the restart, then a one-minute tick that
 	// delivers owner-private notifications and decision buttons.

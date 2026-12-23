@@ -62,9 +62,11 @@ func TestNarrationLinePresent(t *testing.T) {
 
 // The prompt rides in the cached prefix of every request, so its size is a
 // standing cost. The ceiling leaves room for deliberate edits while making
-// accretion a conscious decision rather than drift.
+// accretion a conscious decision rather than drift. Raised from 9000 for
+// the work-default delegation block; the coordinator ratchet records the
+// trade.
 func TestPromptStaysWithinSizeBudget(t *testing.T) {
-	const maxPromptBytes = 9000
+	const maxPromptBytes = 9500
 	if got := len(sourceprompt.System); got > maxPromptBytes {
 		t.Errorf("embedded prompt is %d bytes, over the %d byte budget", got, maxPromptBytes)
 	}
