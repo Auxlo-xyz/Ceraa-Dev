@@ -227,7 +227,6 @@ func TestDeliveredIdsSurviveAMergeAndTheFoldAfterIt(t *testing.T) {
 		oldCheckpoint("ancient work one", "id-api"),
 		oldCheckpoint("ancient work two", "id-style"),
 		oldCheckpoint("chain three"),
-		oldCheckpoint("chain four"),
 	)
 	for i := 0; i < 10; i++ {
 		sess.Messages = append(sess.Messages, sessionstore.Message{

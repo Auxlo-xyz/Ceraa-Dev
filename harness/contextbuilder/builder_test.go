@@ -423,6 +423,24 @@ func TestBuildSkipsNormalizationWhenStored(t *testing.T) {
 	}
 }
 
+// Compaction renders as one memory block only, including legacy stored
+// checkpoints whose content still carries the old marker.
+func TestCompactionRendersMemoryBlockOnly(t *testing.T) {
+	sess := &sessionstore.Session{Messages: []sessionstore.Message{
+		{Role: llm.RoleSystem, Content: "<conversation-checkpoint>", Compaction: &sessionstore.CompactionInfo{Memory: "fold summary"}},
+		{Role: llm.RoleUser, Content: "continue"},
+	}}
+	req := New(sess, "system").Build()
+	for _, item := range req.Messages {
+		if strings.Contains(item.Text, "conversation-checkpoint") {
+			t.Fatalf("legacy wrapper reached the model: %q", item.Text)
+		}
+		if strings.Contains(item.Text, "fold summary") && item.Text != "<memory>fold summary</memory>" {
+			t.Fatalf("compaction render = %q, want memory block only", item.Text)
+		}
+	}
+}
+
 // Under budget pressure the trim used to make the checkpoint groups[0] and
 // drop it first, emptying the compacted memory while the noisy recent turns
 // kept. The checkpoint and the task itself now sit inside the protected
@@ -433,7 +451,7 @@ func TestTrimKeepsTheCheckpointAndTheTask(t *testing.T) {
 		{Kind: "text", Role: llm.RoleSystem, Text: "sys"},
 		{Kind: "text", Role: llm.RoleUser, Text: "write the parser"},
 		{Kind: "text", Role: llm.RoleAssistant, Text: "on it"},
-		{Kind: "text", Role: llm.RoleUser, Text: "<conversation-checkpoint>\n<memory>fold summary</memory>\n</conversation-checkpoint>"},
+		{Kind: "text", Role: llm.RoleUser, Text: "<memory>fold summary</memory>"},
 		{Kind: "text", Role: llm.RoleUser, Text: filler},
 		{Kind: "text", Role: llm.RoleAssistant, Text: filler},
 		{Kind: "text", Role: llm.RoleUser, Text: "last question"},

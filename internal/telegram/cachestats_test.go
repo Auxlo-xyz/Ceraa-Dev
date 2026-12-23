@@ -99,10 +99,10 @@ func TestAggregateCacheSurvivesUnrecordedEndpoints(t *testing.T) {
 // message, so it is stripped.
 func TestShortHostStripsSchemeAndCredentials(t *testing.T) {
 	cases := map[string]string{
-		"https://api.example.com":              "api.example.com",
-		"http://api.example.com/v1":            "api.example.com",
-		"[REDACTED_TEST_SECRET]secret@api.example.com":  "api.example.com",
-		"https://api.example.com?key=abcd1234": "api.example.com",
+		"https://api.example.com":                      "api.example.com",
+		"http://api.example.com/v1":                    "api.example.com",
+		"[REDACTED_TEST_SECRET]secret@api.example.com": "api.example.com",
+		"https://api.example.com?key=abcd1234":         "api.example.com",
 	}
 	for in, want := range cases {
 		if got := shortHost(in); got != want {

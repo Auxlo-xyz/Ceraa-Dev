@@ -11,6 +11,7 @@ func StripInjectedBlocks(text string) string {
 		{"<context-pack>", "</context-pack>"},
 		{"<recent-sessions>", "</recent-sessions>"},
 		{"<conversation-checkpoint>", "</conversation-checkpoint>"},
+		{"<memory>", "</memory>"},
 		{"<user>", "</user>"},
 		{"<system note>", "</system note>"},
 	} {

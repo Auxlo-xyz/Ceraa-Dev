@@ -218,7 +218,7 @@ func SearchMemory(dir, sessionID, pattern string, opts RecallOptions) (string, e
 		if full {
 			break
 		}
-		for _, m := range entry.Discarded {
+		for _, m := range entry.archivedMessages() {
 			if full {
 				break
 			}
@@ -288,7 +288,7 @@ func OpenMemoryScoped(dir, sessionID string, entry int, runScope string) (string
 		return b.String(), nil
 	}
 	capped := false
-	for _, m := range e.Discarded {
+	for _, m := range e.archivedMessages() {
 		if capped {
 			break
 		}
@@ -567,7 +567,7 @@ func SearchAllMemoriesScoped(dir, pattern, runScope string) (string, error) {
 				}
 				return true
 			})
-			for _, m := range entry.Discarded {
+			for _, m := range entry.archivedMessages() {
 				if full {
 					break
 				}

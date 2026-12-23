@@ -10,6 +10,12 @@ import (
 	"ceraa/harness/sessionstore"
 )
 
+func TestMaxCheckpointChainIsOne(t *testing.T) {
+	if MaxCheckpointChain != 1 {
+		t.Fatalf("MaxCheckpointChain = %d, want 1", MaxCheckpointChain)
+	}
+}
+
 // rollSession puts n standing checkpoints ahead of a history long enough to
 // fold, modeled on the stored-prefix fixture: a system prompt, then the chain,
 // then two exchanges plus a repeat-heavy tool result for the budget to bite on.
@@ -129,7 +135,7 @@ func TestARollPreemptsTierMerges(t *testing.T) {
 	srv := newMemoryServer(t, validTestMemory())
 	defer srv.close()
 	sess := rollSession(MaxCheckpointChain + 1)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < MaxCheckpointChain+1; i++ {
 		sess.Messages[1+i].Compaction.Tier = 1
 		sess.Messages[1+i].Compaction.Generation = "old"
 	}

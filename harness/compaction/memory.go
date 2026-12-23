@@ -111,12 +111,29 @@ type MemoryEntry struct {
 	Privacy   string                 `json:"privacy,omitempty"`
 	Memory    string                 `json:"memory"`
 	Discarded []sessionstore.Message `json:"discarded,omitempty"`
+	// Stubbed holds the whole originals of retained tool results the
+	// tail hard cap replaced with outcome stubs. Unlike Discarded, whose
+	// bulky parts shrink for storage, these stay whole (redacted): the
+	// live tail no longer carries them, so this is the exact-output copy.
+	Stubbed []sessionstore.Message `json:"stubbed,omitempty"`
 	// Absorbed is a merge's contribution: the memories a tier merge folded
 	// into one. A fold leaves it empty because a fold discards messages rather
 	// than memories.
 	Absorbed  []string    `json:"absorbed,omitempty"`
 	Truncated bool        `json:"truncated,omitempty"`
 	Stats     MemoryStats `json:"stats,omitempty"`
+}
+
+// archivedMessages is everything an entry kept verbatim enough to
+// search: the discarded head plus stubbed tail originals.
+func (e MemoryEntry) archivedMessages() []sessionstore.Message {
+	if len(e.Stubbed) == 0 {
+		return e.Discarded
+	}
+	out := make([]sessionstore.Message, 0, len(e.Discarded)+len(e.Stubbed))
+	out = append(out, e.Discarded...)
+	out = append(out, e.Stubbed...)
+	return out
 }
 
 // MemoryFile is the on-disk shape: the retained entries for one session.
@@ -302,7 +319,7 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 	for i := range entry.Absorbed {
 		entry.Absorbed[i] = redact.SecretsInText(entry.Absorbed[i])
 	}
-	if len(entry.Discarded) == 0 && len(entry.Absorbed) == 0 && entry.Memory == "" {
+	if len(entry.Discarded) == 0 && len(entry.Stubbed) == 0 && len(entry.Absorbed) == 0 && entry.Memory == "" {
 		return
 	}
 	if entry.Kind == "" {
@@ -322,6 +339,9 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 	// empty non-nil slice, which would rewrite an absent field as an empty list.
 	if len(entry.Discarded) > 0 {
 		entry.Discarded = redactMemoryMessages(entry.Discarded)
+	}
+	if len(entry.Stubbed) > 0 {
+		entry.Stubbed = redactMemoryMessages(entry.Stubbed)
 	}
 	// Shrink before dropping. The head is not all-or-nothing: tool results
 	// and the model's reasoning are the bulk of a large head and the least
@@ -355,6 +375,19 @@ func (c *Compactor) storeMemory(sessionID string, entry MemoryEntry) {
 			entry.Kind, entry.Seq, sessionID, len(encoded), MemoryMaxBytes)
 		entry.Truncated = true
 		entry.Discarded = nil
+		if encoded, err = json.Marshal(entry); err != nil {
+			c.logf("memory: could not encode the trimmed %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
+			return
+		}
+	}
+	if len(encoded) > MemoryMaxBytes && len(entry.Stubbed) > 0 {
+		// Stubbed originals stay whole up to the entry cap; past it the
+		// storage bound wins and the truncation is recorded, never silent.
+		c.logf("memory: %s %d of session %s is %d bytes, over the %d cap; stubbed originals were shrunk",
+			entry.Kind, entry.Seq, sessionID, len(encoded), MemoryMaxBytes)
+		entry.Truncated = true
+		entry.Stubbed = shrinkMemoryMessages(entry.Stubbed,
+			memoryUserKeepTight, memoryAssistantKeepTight, memoryToolKeepTight)
 		if encoded, err = json.Marshal(entry); err != nil {
 			c.logf("memory: could not encode the trimmed %s %d of session %s: %v", entry.Kind, entry.Seq, sessionID, err)
 			return
@@ -473,7 +506,7 @@ func toMemoryIndexEntry(entry MemoryEntry) memoryIndexEntry {
 		WorkDir:   entry.WorkDir,
 		Privacy:   entry.Privacy,
 		Memory:    strings.TrimSpace(stripMemoryBoilerplate(stripScheduleSet(StripRelatedMemory(entry.Memory)))),
-		Discarded: stripScheduleSet(StripRelatedMemory(discardedExtract(entry.Discarded))),
+		Discarded: stripScheduleSet(StripRelatedMemory(discardedExtract(entry.archivedMessages()))),
 	}
 }
 
