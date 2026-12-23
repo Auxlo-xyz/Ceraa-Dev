@@ -13,10 +13,10 @@ import (
 // refreshing the goal must not drop a stop notice.
 func TestGoalTailRidesWithTheRunNudges(t *testing.T) {
 	r := &Runner{}
-	r.setGoalTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Active goal: ship it"})
+	r.setGoalTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "You are working on: ship it."})
 	r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Stop working and report now."})
 	items := r.promptTailItems()
-	if len(items) != 2 || items[0].Text != "Active goal: ship it" || items[1].Text != "Stop working and report now." {
+	if len(items) != 2 || items[0].Text != "You are working on: ship it." || items[1].Text != "Stop working and report now." {
 		t.Fatalf("goal block and nudge must both ride: %+v", items)
 	}
 	r.setGoalTail()
@@ -47,7 +47,7 @@ func TestFollowThroughTailRidesPastSeamAndDedupes(t *testing.T) {
 	r := &Runner{cfg: RunnerConfig{SessionID: "s1", Scope: "owner"}}
 	r.refreshFollowThroughTail(nil)
 	items := r.promptTailItems()
-	if len(items) != 1 || !strings.Contains(items[0].Text, "Open follow-through:") ||
+	if len(items) != 1 || !strings.Contains(items[0].Text, "Things still open from earlier:") ||
 		!strings.Contains(items[0].Text, "Ship the fix") {
 		t.Fatalf("follow-through block did not ride the tail: %+v", items)
 	}

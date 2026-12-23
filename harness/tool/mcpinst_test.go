@@ -398,7 +398,7 @@ func TestInstallFaceRunsThroughItsOwnSpec(t *testing.T) {
 		t.Fatalf("spec type: %q", spec.Type)
 	}
 	out, err := face.RunContext(context.Background(), operation.Spec{Type: mcpName, Args: map[string]any{"action": "install", "source": ""}})
-	if err == nil || !strings.Contains(fmt.Sprint(err), "source is required") {
+	if err == nil || !strings.Contains(fmt.Sprint(err), "give source to install from") {
 		t.Fatalf("empty source: %q %v", out, err)
 	}
 }
@@ -410,7 +410,7 @@ func TestMcpRemoveFace(t *testing.T) {
 	if tl.Name() != mcpName {
 		t.Fatalf("name %q", tl.Name())
 	}
-	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: mcpName, Args: map[string]any{"action": "remove"}}); err == nil || !strings.Contains(err.Error(), "name is required") {
+	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: mcpName, Args: map[string]any{"action": "remove"}}); err == nil || !strings.Contains(err.Error(), "give the name to remove") {
 		t.Fatalf("empty name: %v", err)
 	}
 	if _, err := tl.RunContext(context.Background(), operation.Spec{Type: mcpName, Args: map[string]any{"action": "remove", "name": "nope"}}); err == nil || !strings.Contains(err.Error(), "no auto-installed mcp named nope") {

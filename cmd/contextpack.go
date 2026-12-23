@@ -19,7 +19,7 @@ import (
 func contextPackService() (*contextpack.Service, int64, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return nil, 0, fmt.Errorf("load config: %w", err)
+		return nil, 0, fmt.Errorf("I could not read your settings, so that did not happen. Check the settings file, then try again. Details: %w", err)
 	}
 	owner := cfg.Telegram.AllowedUserID
 	return &contextpack.Service{Dir: contextpack.DefaultDir(), OwnerID: owner}, owner, nil
@@ -27,12 +27,13 @@ func contextPackService() (*contextpack.Service, int64, error) {
 
 var contextPackCmd = &cobra.Command{
 	Use:   "contextpack",
-	Short: "Business context packs: company, clients, products, tone",
-	Long: `Context packs hold structured business context as typed sections.
-Only sections matching the current turn load, under a hard cap, in
-the pack's scope (owner, shared, or telegram-group:<id>). Nothing is
-standing context. TODO placeholder sections never inject; match
-reports them as missing. Onboarding seeds land here to be filled.`,
+	Short: "Business details Ceraa can draw on: company, clients, products, tone",
+	Long: `These hold your business details in sections: company,
+clients, products, tone, and how things run. Only the sections that
+match what you are talking about are brought in, and only where they
+belong (just you, shared, or one Telegram group). Nothing sits in
+every reply. A section that is still blank is never used, and match
+tells you it is still blank.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runContextPackList(cmd)
 	},
@@ -42,11 +43,24 @@ var contextPackListOutput outputFlags
 
 var contextPackListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List context packs",
+	Short: "List your business details",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runContextPackList(cmd)
 	},
+}
+
+func plainPackScope(scope string) string {
+	switch {
+	case scope == "" || scope == "owner":
+		return "just you"
+	case scope == "shared":
+		return "everyone here"
+	case strings.HasPrefix(scope, "telegram-group:"):
+		return "Telegram group " + strings.TrimPrefix(scope, "telegram-group:")
+	default:
+		return scope
+	}
 }
 
 func runContextPackList(cmd *cobra.Command) error {
@@ -62,20 +76,20 @@ func runContextPackList(cmd *cobra.Command) error {
 		return writeJSON(cmd.OutOrStdout(), packs)
 	}
 	if len(packs) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "no context packs yet; create one with: ceraa contextpack create acme --name \"Acme Studio\" --company \"...\" --tone \"...\"")
+		fmt.Fprintln(cmd.OutOrStdout(), "Nothing saved yet. Create one with: ceraa contextpack create acme --name \"Acme Studio\" --company \"...\" --tone \"...\"")
 		return nil
 	}
 	for _, pack := range packs {
 		missing := pack.Missing()
-		fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  scope=%s sections=%d missing=%d\n",
-			pack.ID, pack.Name, pack.Scope, len(pack.Sections), len(missing))
+		fmt.Fprintf(cmd.OutOrStdout(), "%s (%s), for %s, %d sections, %d still blank\n",
+			pack.Name, pack.ID, plainPackScope(pack.Scope), len(pack.Sections), len(missing))
 	}
 	return nil
 }
 
 var contextPackShowCmd = &cobra.Command{
 	Use:   "show <id>",
-	Short: "Show one context pack with provenance",
+	Short: "Show one set of business details and where it came from",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, owner, err := contextPackService()
@@ -90,12 +104,12 @@ var contextPackShowCmd = &cobra.Command{
 			return writeJSON(cmd.OutOrStdout(), pack)
 		}
 		out := cmd.OutOrStdout()
-		fmt.Fprintf(out, "%s  %s  scope=%s source=%s created_by=%s updated=%s\n",
+		fmt.Fprintf(out, "%s (%s), for %s, from %s, added by %s, updated %s\n",
 			pack.ID, pack.Name, pack.Scope, pack.Source, pack.CreatedBy, pack.UpdatedAt.Format("2006-01-02"))
 		for _, sec := range pack.Sections {
 			state := ""
 			if contextpack.CleanBody(sec.Body) == "" && strings.TrimSpace(sec.Body) != "" {
-				state = " [placeholder, not injected]"
+				state = " [still blank, not used]"
 			}
 			fmt.Fprintf(out, "\n[%s] %s%s\n%s\n", sec.Kind, sec.Title, state, sec.Body)
 		}
@@ -140,7 +154,7 @@ func (f *contextPackFlags) sections() []contextpack.Section {
 
 var contextPackCreateCmd = &cobra.Command{
 	Use:   "create <id>",
-	Short: "Create a context pack",
+	Short: "Save a new set of business details",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, owner, err := contextPackService()
@@ -154,14 +168,14 @@ var contextPackCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "created %s scope=%s sections=%d\n", pack.ID, pack.Scope, len(pack.Sections))
+		fmt.Fprintf(cmd.OutOrStdout(), "Saved %s for %s, with %d sections.\n", pack.ID, plainPackScope(pack.Scope), len(pack.Sections))
 		return nil
 	},
 }
 
 var contextPackSetSectionCmd = &cobra.Command{
 	Use:   "set-section <id>",
-	Short: "Add or replace one section (fills onboarding TODOs)",
+	Short: "Add or replace one section",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, owner, err := contextPackService()
@@ -175,18 +189,18 @@ var contextPackSetSectionCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "updated %s sections=%d missing=%d\n", pack.ID, len(pack.Sections), len(pack.Missing()))
+		fmt.Fprintf(cmd.OutOrStdout(), "Updated %s. %d sections, %d still blank.\n", pack.ID, len(pack.Sections), len(pack.Missing()))
 		return nil
 	},
 }
 
 var contextPackDeleteCmd = &cobra.Command{
 	Use:   "delete <id>",
-	Short: "Delete a context pack (needs --confirm)",
+	Short: "Delete a set of business details (needs --confirm)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !cpFlags.confirm {
-			return fmt.Errorf("delete requires --confirm")
+			return fmt.Errorf("add --confirm if you really want to delete it")
 		}
 		svc, owner, err := contextPackService()
 		if err != nil {
@@ -195,14 +209,14 @@ var contextPackDeleteCmd = &cobra.Command{
 		if err := svc.Delete(owner, args[0]); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "deleted %s\n", args[0])
+		fmt.Fprintf(cmd.OutOrStdout(), "Deleted %s.\n", args[0])
 		return nil
 	},
 }
 
 var contextPackMatchCmd = &cobra.Command{
 	Use:   "match <query...>",
-	Short: "Preview matched loading for a query in a scope",
+	Short: "See which sections a message would bring in",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, _, err := contextPackService()
@@ -215,12 +229,12 @@ var contextPackMatchCmd = &cobra.Command{
 		}
 		out := cmd.OutOrStdout()
 		if result.Block == "" {
-			fmt.Fprintln(out, "no sections matched")
+			fmt.Fprintln(out, "No sections matched that.")
 		} else {
 			fmt.Fprintln(out, result.Block)
 		}
 		for _, missing := range result.Missing {
-			fmt.Fprintf(out, "missing placeholder: %s\n", missing)
+			fmt.Fprintf(out, "still blank: %s\n", missing)
 		}
 		return nil
 	},
@@ -237,21 +251,21 @@ func splitCSV(v string) []string {
 }
 
 func init() {
-	contextPackCreateCmd.Flags().StringVar(&cpFlags.name, "name", "", "pack name")
-	contextPackCreateCmd.Flags().StringVar(&cpFlags.scope, "scope", "owner", "owner, shared, or telegram-group:<id>")
-	contextPackCreateCmd.Flags().StringVar(&cpFlags.company, "company", "", "company section body")
-	contextPackCreateCmd.Flags().StringVar(&cpFlags.clients, "clients", "", "clients section body")
-	contextPackCreateCmd.Flags().StringVar(&cpFlags.products, "products", "", "products section body")
-	contextPackCreateCmd.Flags().StringVar(&cpFlags.tone, "tone", "", "tone section body")
-	contextPackCreateCmd.Flags().StringVar(&cpFlags.operations, "operations", "", "operations section body")
+	contextPackCreateCmd.Flags().StringVar(&cpFlags.name, "name", "", "name for these details")
+	contextPackCreateCmd.Flags().StringVar(&cpFlags.scope, "scope", "owner", "who it is for: owner, shared, or telegram-group:<id>")
+	contextPackCreateCmd.Flags().StringVar(&cpFlags.company, "company", "", "what to say about the company")
+	contextPackCreateCmd.Flags().StringVar(&cpFlags.clients, "clients", "", "what to say about clients")
+	contextPackCreateCmd.Flags().StringVar(&cpFlags.products, "products", "", "what to say about products")
+	contextPackCreateCmd.Flags().StringVar(&cpFlags.tone, "tone", "", "how it should sound")
+	contextPackCreateCmd.Flags().StringVar(&cpFlags.operations, "operations", "", "how things run day to day")
 	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.sectionKind, "kind", "custom", "company, clients, products, tone, operations, custom")
-	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.sectionTitle, "title", "", "section title")
-	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.body, "body", "", "section body")
-	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.keywords, "keywords", "", "comma-separated matching keywords")
-	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.entities, "entities", "", "comma-separated exact names")
-	contextPackDeleteCmd.Flags().BoolVar(&cpFlags.confirm, "confirm", false, "confirm deletion")
-	contextPackMatchCmd.Flags().StringVar(&cpFlags.matchScope, "scope", "owner", "run scope to match as")
-	contextPackMatchCmd.Flags().IntVar(&cpFlags.matchCap, "cap", contextpack.DefaultMatchCap, "character cap for the block")
+	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.sectionTitle, "title", "", "section heading")
+	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.body, "body", "", "what the section says")
+	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.keywords, "keywords", "", "words that bring this section in, separated by commas")
+	contextPackSetSectionCmd.Flags().StringVar(&cpFlags.entities, "entities", "", "exact names that bring this section in, separated by commas")
+	contextPackDeleteCmd.Flags().BoolVar(&cpFlags.confirm, "confirm", false, "yes, delete it")
+	contextPackMatchCmd.Flags().StringVar(&cpFlags.matchScope, "scope", "owner", "match as if talking in: owner, shared, or telegram-group:<id>")
+	contextPackMatchCmd.Flags().IntVar(&cpFlags.matchCap, "cap", contextpack.DefaultMatchCap, "most characters to bring in")
 	contextPackCmd.AddCommand(contextPackListCmd, contextPackShowCmd, contextPackCreateCmd,
 		contextPackSetSectionCmd, contextPackDeleteCmd, contextPackMatchCmd)
 }

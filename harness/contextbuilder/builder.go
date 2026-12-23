@@ -405,7 +405,7 @@ func seenImageNote(paths []string) string {
 	for _, path := range paths {
 		names = append(names, filepath.Base(path))
 	}
-	return fmt.Sprintf("[image from an earlier turn: %s - already shown, not re-sent. Re-read the file if you need to see it again.]", strings.Join(names, ", "))
+	return fmt.Sprintf("An image from earlier (%s) was already shown and is not sent again. Read the file if you need to see it again.", strings.Join(names, ", "))
 }
 
 func newestQuestionOnly(prefix []llm.Item, groups [][]llm.Item, limit int, scale float64, measure func([]llm.Item) int) []llm.Item {
@@ -475,7 +475,7 @@ func Compact(items []llm.Item, memory string) []llm.Item {
 	memoryItem := llm.Item{
 		Kind: "text",
 		Role: llm.RoleSystem,
-		Text: fmt.Sprintf("Earlier conversation memory:\n%s", Truncate(memory, 1000)),
+		Text: fmt.Sprintf("What happened earlier in this conversation:\n%s", Truncate(memory, 1000)),
 	}
 	return append([]llm.Item{memoryItem}, items[len(items)-5:]...)
 }
@@ -486,16 +486,16 @@ func FormatMessagesIntoPrompt(items []llm.Item) string {
 	for _, item := range items {
 		switch item.Role {
 		case llm.RoleSystem:
-			sb.WriteString(fmt.Sprintf("SYSTEM: %s\n", item.Text))
+			sb.WriteString(fmt.Sprintf("System: %s\n", item.Text))
 		case llm.RoleUser:
-			sb.WriteString(fmt.Sprintf("USER: %s\n", item.Text))
+			sb.WriteString(fmt.Sprintf("User: %s\n", item.Text))
 		case llm.RoleAssistant:
-			sb.WriteString(fmt.Sprintf("ASSISTANT: %s\n", item.Text))
+			sb.WriteString(fmt.Sprintf("Assistant: %s\n", item.Text))
 		case llm.RoleTool:
-			sb.WriteString(fmt.Sprintf("TOOL[%s]: %s\n", item.CallID, Truncate(item.Output, 2000)))
+			sb.WriteString(fmt.Sprintf("Tool result: %s\n", Truncate(item.Output, 2000)))
 		default:
 			if item.Kind == "tool_call" {
-				sb.WriteString(fmt.Sprintf("ASSISTANT(tool_call %s): %s(%s)\n", item.Name, item.CallID, item.Args))
+				sb.WriteString(fmt.Sprintf("Assistant called %s with %s\n", item.Name, item.Args))
 			}
 		}
 	}

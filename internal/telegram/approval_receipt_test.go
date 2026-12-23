@@ -13,17 +13,17 @@ func TestPermissionPromptAndDecisionNameReceiptAndRequester(t *testing.T) {
 	member := runActor{userID: 777, restricted: true}
 	text := permissionPromptText("From group Ops:\n", "bash",
 		map[string]any{"command": "ls -la"}, receiptID, approvalRequesterLabel(member))
-	for _, want := range []string{"From group Ops:", "Permission required for `bash`",
-		"Receipt `apr_01234567`", "requested by member 777"} {
+	for _, want := range []string{"From group Ops:", "Can I run this command?",
+		"Receipt `apr_01234567`", "Asked by member 777"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, text)
 		}
 	}
 	for decision, want := range map[string]string{
-		"allowOnce":                   "✓ Permission granted.",
-		"allowAlways":                 "✓ Permission granted.",
-		"deny":                        "✕ Granting permission failed.",
-		"expired or already answered": "✕ Granting permission failed.",
+		"allowOnce":                   "✓ Allowed.",
+		"allowAlways":                 "✓ Allowed from now on.",
+		"deny":                        "✕ Denied. I will not do that.",
+		"expired or already answered": "✕ That request timed out, so nothing ran.",
 	} {
 		if got := permissionDecisionText(decision); got != want {
 			t.Fatalf("decision text for %q = %q, want %q", decision, got, want)

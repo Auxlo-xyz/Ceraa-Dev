@@ -80,7 +80,7 @@ type TaskReport struct {
 // outcome, and wraps the report so it cannot be mistaken for the person's own
 // words.
 func (r TaskReport) Note() string {
-	return fmt.Sprintf("[system note] Background task %s (%s) %s:\n<task_result>%s\n</task_result>", r.TaskID, r.Kind, r.State, strings.TrimSpace(r.Final))
+	return fmt.Sprintf("[system note] Background work you started (%s) %s. Its report:\n%s", r.Kind, backgroundStateWords(string(r.State)), strings.TrimSpace(r.Final))
 }
 
 // Inbox is the per-session deduplicator.
@@ -300,4 +300,19 @@ func (in *Inbox) SeenIDs() []RequestID {
 
 func (in *Inbox) Stop() {
 	in.cancel(context.Canceled)
+}
+
+// backgroundStateWords turns a task state into plain words for the note
+// the model reads.
+func backgroundStateWords(state string) string {
+	switch state {
+	case "completed", "done", "finished":
+		return "finished"
+	case "failed", "error":
+		return "failed"
+	case "cancelled", "canceled", "stopped":
+		return "was stopped"
+	default:
+		return state
+	}
 }

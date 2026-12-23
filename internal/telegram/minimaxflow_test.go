@@ -45,7 +45,7 @@ func TestMinimaxCompletionWithoutActivateSaysItStayedInactive(t *testing.T) {
 	if len(*seen) != 1 {
 		t.Fatalf("got %d notifications, want 1", len(*seen))
 	}
-	if !strings.Contains((*seen)[0], "not the active provider") {
+	if !strings.Contains((*seen)[0], "still on the other provider") {
 		t.Errorf("a non-activating sign-in did not say it stayed inactive: %q", (*seen)[0])
 	}
 }
@@ -96,8 +96,8 @@ func TestMinimaxLoginFailureExplainsAndOffersRetry(t *testing.T) {
 	if len(*seen) != 1 {
 		t.Fatalf("got %d notifications, want 1", len(*seen))
 	}
-	if !strings.Contains((*seen)[0], "Authorization expired") {
-		t.Errorf("the failure reason was dropped: %q", (*seen)[0])
+	if !strings.Contains((*seen)[0], "link expired") || strings.Contains((*seen)[0], "Authorization expired") {
+		t.Errorf("the failure was not explained in plain words: %q", (*seen)[0])
 	}
 }
 

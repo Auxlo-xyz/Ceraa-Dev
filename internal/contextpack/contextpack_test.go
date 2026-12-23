@@ -90,6 +90,20 @@ func TestPackMatchCapAndPlaceholderExclusion(t *testing.T) {
 	if len(result.Missing) != 1 || !strings.Contains(result.Missing[0], "tone") {
 		t.Fatalf("missing placeholder not reported: %v", result.Missing)
 	}
+	// The blank tone section is irrelevant to a clients report, so
+	// the block carries no missing-data footer for it.
+	if strings.Contains(result.Block, "still blank") || strings.Contains(result.Block, "placeholder") {
+		t.Fatalf("irrelevant blank noted in block: %q", result.Block)
+	}
+	if !strings.Contains(result.Block, "Background about the business that fits this message.") || !strings.Contains(result.Block, "- Clients: Northwind Traders") {
+		t.Fatalf("plain pack block wrong: %q", result.Block)
+	}
+	// Ask about tone alongside a matched section and the blank
+	// section earns one plain note.
+	result = s.Match("Northwind Traders report tone", "owner", DefaultMatchCap)
+	if !strings.Contains(result.Block, "The Tone section is still blank, so do not invent what belongs there.") {
+		t.Fatalf("relevant blank not noted: %q", result.Block)
+	}
 
 	// A tone query must not load the placeholder tone section at all.
 	result = s.Match("what tone should this use", "owner", DefaultMatchCap)
@@ -131,19 +145,24 @@ func TestPackMatchScopeIsolation(t *testing.T) {
 	}
 
 	group := s.Match("Northwind Traders client report", "telegram-group:-9", DefaultMatchCap)
-	if strings.Contains(group.Block, "[acme/") {
-		t.Fatalf("owner pack leaked into group: %q", group.Block)
+	if strings.Contains(group.Block, "Helios Health") || !strings.Contains(group.Block, "Group client Northwind") {
+		t.Fatalf("group scope wrong: %q", group.Block)
 	}
-	if !strings.Contains(group.Block, "[group-facts/") {
-		t.Fatalf("group pack did not load in its group: %q", group.Block)
+	if len(group.Sections) == 0 || group.Sections[0].PackID != "group-facts" {
+		t.Fatalf("group pack metadata wrong: %+v", group.Sections)
 	}
 	owner := s.Match("Northwind Traders client report", "owner", DefaultMatchCap)
-	if strings.Contains(owner.Block, "[group-facts/") {
+	if strings.Contains(owner.Block, "Group client") {
 		t.Fatalf("group pack leaked to owner surface: %q", owner.Block)
 	}
 	none := s.Match("Acme Studio services profile", "none", DefaultMatchCap)
-	if !strings.Contains(none.Block, "[shared-facts/") || strings.Contains(none.Block, "[acme/") {
+	if !strings.Contains(none.Block, "public profile") || strings.Contains(none.Block, "brand agency") {
 		t.Fatalf("unresolved scope must see shared only: %q", none.Block)
+	}
+	for _, block := range []string{group.Block, owner.Block, none.Block} {
+		if strings.Contains(block, "[acme/") || strings.Contains(block, "[group-facts/") || strings.Contains(block, "[shared-facts/") {
+			t.Fatalf("pack label leaked into block: %q", block)
+		}
 	}
 }
 

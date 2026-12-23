@@ -84,7 +84,7 @@ func TestRemovedCatalogsNoLongerDispatch(t *testing.T) {
 		cap := beginCapture(t)
 		handleCatalogCommand("test-token", 1, command)
 		text := cap.text()
-		if !strings.Contains(text, "Unknown catalog") {
+		if !strings.Contains(text, "I do not know that list") {
 			t.Errorf("%s still dispatched: %q", command, text)
 		}
 		if strings.Contains(text, "MCP catalog") || strings.Contains(text, "Show bot commands") {

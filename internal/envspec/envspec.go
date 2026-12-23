@@ -93,7 +93,7 @@ func Render(opts Options) string {
 	if kernel := readTrimmed(filepath.Join(root, "proc/sys/kernel/osrelease")); kernel != "" {
 		osLine += ", kernel " + kernel
 	}
-	lines = append(lines, "os: "+osLine)
+	lines = append(lines, "You are running on "+osLine+".")
 
 	limits := cgroup.Read(root)
 	container, containerKind := detectContainer(root, limits)
@@ -103,33 +103,45 @@ func Render(opts Options) string {
 	}
 	hostRAM := hostMemoryBytes(root)
 
-	var cpuRAM []string
+	// Available figures first, in plain words: what this process can
+	// actually use, with the host machine named separately when a
+	// limit makes the two differ.
+	var machine strings.Builder
 	if container {
-		label := "container: yes"
 		if containerKind != "" {
-			label += " (" + containerKind + ")"
+			machine.WriteString("You are in a " + containerKind + " container. ")
+		} else {
+			machine.WriteString("You are in a container. ")
 		}
-		cpuRAM = append(cpuRAM, label)
 	} else {
-		cpuRAM = append(cpuRAM, "container: no")
+		machine.WriteString("You are running directly on the host machine, not in a container. ")
 	}
+	cores := fmt.Sprintf("%d cores", hostCPUs)
 	if limits.CPULimited {
-		cpuRAM = append(cpuRAM, fmt.Sprintf("effective cpu: %s cores (host %d)", trimFloat(limits.CPUQuotaCores), hostCPUs))
-	} else {
-		cpuRAM = append(cpuRAM, fmt.Sprintf("cpu: %d cores (no cgroup quota)", hostCPUs))
+		cores = trimFloat(limits.CPUQuotaCores) + " cores"
 	}
+	machine.WriteString("You have " + cores)
+	if limits.MemoryLimited {
+		machine.WriteString(" and " + gib(limits.MemoryLimitBytes) + " of memory")
+	} else if hostRAM > 0 {
+		machine.WriteString(" and " + gib(hostRAM) + " of memory")
+	}
+	machine.WriteString(" available to you")
 	switch {
+	case limits.CPULimited && limits.MemoryLimited && hostRAM > 0:
+		machine.WriteString(fmt.Sprintf("; the host machine itself has %d cores and %s", hostCPUs, gib(hostRAM)))
+	case limits.CPULimited:
+		machine.WriteString(fmt.Sprintf("; the host machine itself has %d cores", hostCPUs))
 	case limits.MemoryLimited && hostRAM > 0:
-		cpuRAM = append(cpuRAM, fmt.Sprintf("effective ram: %s (host %s)", gib(limits.MemoryLimitBytes), gib(hostRAM)))
-	case limits.MemoryLimited:
-		cpuRAM = append(cpuRAM, "effective ram: "+gib(limits.MemoryLimitBytes))
-	case hostRAM > 0:
-		cpuRAM = append(cpuRAM, "ram: "+gib(hostRAM)+" (no cgroup limit)")
+		machine.WriteString("; the host machine itself has " + gib(hostRAM))
+	case container && !limits.CPULimited && !limits.MemoryLimited:
+		machine.WriteString(", with no container limit on either")
 	}
+	machine.WriteString(".")
 	if limits.IOLimited {
-		cpuRAM = append(cpuRAM, "io rate capped by cgroup")
+		machine.WriteString(" Disk input and output are rate-limited for this process.")
 	}
-	lines = append(lines, strings.Join(cpuRAM, "; "))
+	lines = append(lines, machine.String())
 
 	disk := opts.Disk
 	if disk == nil {
@@ -139,7 +151,7 @@ func Render(opts Options) string {
 	// in the stable prefix would invalidate the prompt cache at every
 	// epoch refresh. Total capacity is effectively constant.
 	if total, _, ok := disk(dataDir); ok && total > 0 {
-		lines = append(lines, fmt.Sprintf("disk: %s total (data dir filesystem)", gib(total)))
+		lines = append(lines, fmt.Sprintf("The filesystem holding your data is %s in total.", gib(total)))
 	}
 
 	shell := opts.Shell
@@ -152,7 +164,7 @@ func Render(opts Options) string {
 	}
 	var tools []string
 	if shell != "" {
-		tools = append(tools, "shell: "+shell)
+		tools = append(tools, "Your shell is "+shell+".")
 	}
 	if len(runtimes) > 0 {
 		parts := make([]string, 0, len(runtimes))
@@ -163,13 +175,13 @@ func Render(opts Options) string {
 				parts = append(parts, rt[0])
 			}
 		}
-		tools = append(tools, "runtimes: "+strings.Join(parts, ", "))
+		tools = append(tools, "The tools installed include "+strings.Join(parts, ", ")+".")
 	}
 	if len(tools) > 0 {
-		lines = append(lines, strings.Join(tools, "; "))
+		lines = append(lines, strings.Join(tools, " "))
 	}
 
-	lines = append(lines, "data dir: "+dataDir)
+	lines = append(lines, "Your data lives in "+dataDir+".")
 
 	companions := opts.Companions
 	if companions == nil {
@@ -183,38 +195,44 @@ func Render(opts Options) string {
 			missing = append(missing, c.Name)
 		}
 	}
-	companionLine := "companions present: " + orNone(present)
+	companionLine := "No helper tools are available."
+	if len(present) > 0 {
+		companionLine = "Helper tools available: " + strings.Join(present, ", ") + "."
+	}
 	if len(missing) > 0 {
-		companionLine += "; missing: " + strings.Join(missing, ", ")
+		companionLine += " Not installed: " + strings.Join(missing, ", ") + "."
 	}
 	lines = append(lines, companionLine)
 
-	lines = append(lines, "These specs are current; do not spend turns re-checking them. Re-check only when a command contradicts them.")
+	lines = append(lines, "This was checked for this session, so there is no need to check it again unless a command tells you something different.")
 	lines = append(lines, "</environment>")
 
 	block := strings.Join(lines, "\n")
 	if len(block) > MaxChars {
-		// Drop the runtimes tail first, then hard-cap. The cap is
-		// a prefix budget, not a suggestion.
+		// Drop the installed-tools sentence first. The cap is a
+		// prefix budget, not a suggestion.
 		for i, line := range lines {
-			if strings.Contains(line, "runtimes:") {
-				lines[i] = strings.Split(line, "; runtimes:")[0]
+			if at := strings.Index(line, " The tools installed include "); at >= 0 {
+				lines[i] = line[:at+1]
+				break
+			}
+			if strings.HasPrefix(line, "The tools installed include ") {
+				lines = append(lines[:i], lines[i+1:]...)
 				break
 			}
 		}
 		block = strings.Join(lines, "\n")
 	}
 	if len(block) > MaxChars {
-		block = block[:MaxChars-len("\n</environment>")] + "\n</environment>"
+		// Cut at a word boundary, never mid-word: a half word in
+		// the prefix reads as a fact the model should trust.
+		cut := MaxChars - len("\n</environment>")
+		if at := strings.LastIndexAny(block[:cut], " \n"); at > 0 {
+			cut = at
+		}
+		block = strings.TrimRight(block[:cut], " \n") + "\n</environment>"
 	}
 	return block
-}
-
-func orNone(names []string) string {
-	if len(names) == 0 {
-		return "none"
-	}
-	return strings.Join(names, ", ")
 }
 
 // gib renders bytes as whole GiB, the coarsest unit that still

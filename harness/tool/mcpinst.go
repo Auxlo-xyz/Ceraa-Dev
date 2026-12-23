@@ -189,7 +189,7 @@ func resolveURLSource(source, name, version, transport, auth string) (mcpAutoEnt
 		return mcpAutoEntry{}, "", err
 	}
 	if transport != "" && transport != "http" && transport != "stdio" {
-		return mcpAutoEntry{}, "", fmt.Errorf("unsupported transport %q; use http (a remote mcp endpoint) or stdio (a local child)", transport)
+		return mcpAutoEntry{}, "", fmt.Errorf("transport %q is not http, for a remote MCP server, or stdio, for a local one", transport)
 	}
 	if transport == "" {
 		if endpoint, status := probeMCPEndpoint(source); endpoint {
@@ -933,7 +933,7 @@ func verifyRegistryIntegrity(e mcpEntry) error {
 	}
 	_, current, err := lookup(pkg, e.Version)
 	if err != nil {
-		return fmt.Errorf("could not re-verify the recorded registry integrity: %w", err)
+		return fmt.Errorf("I could not check that MCP server again, so it was not installed. Try again in a moment.")
 	}
 	if current == "" || !equalDigest(current, e.Integrity) {
 		return fmt.Errorf("the registry integrity for %s@%s no longer matches what the install recorded; reinstall or remove it", pkg, e.Version)
@@ -1134,7 +1134,7 @@ func McpRemove(name string) (string, error) {
 			continue
 		}
 		if !c.auto {
-			return "", fmt.Errorf("%s is declared in mcps.yaml; the operator removes it there, not here", name)
+			return "", fmt.Errorf("%s is declared in mcps.yaml, so it is removed there, not here", name)
 		}
 		break
 	}

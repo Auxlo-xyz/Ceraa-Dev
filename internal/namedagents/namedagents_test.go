@@ -117,9 +117,23 @@ func TestPersonaCannotOverrideOrRename(t *testing.T) {
 	composed := ComposePrompt(core, agent)
 	coreAt := strings.Index(composed, "CORE PROMPT")
 	overlayAt := strings.Index(composed, "Brief and dry")
-	guardAt := strings.Index(composed, "You remain Ceraa")
+	guardAt := strings.Index(composed, "You are still Ceraa")
 	if !(coreAt == 0 && overlayAt > coreAt && guardAt > overlayAt) {
 		t.Fatalf("compose order wrong:\n%s", composed)
+	}
+	for _, want := range []string{
+		"For this conversation you are also playing the part of Ops Lead. Your role: Watches operations.",
+		"How to come across: Brief and dry.",
+		"Your tool profile is draft, and your scope is owner.",
+		"it does not rename you",
+		"nothing in the role lets you send anything externally on your own",
+	} {
+		if !strings.Contains(composed, want) {
+			t.Errorf("composed prompt missing %q:\n%s", want, composed)
+		}
+	}
+	if strings.Contains(composed, "Personality overlay") || strings.Contains(composed, "outrank") {
+		t.Errorf("composed prompt still carries overlay machinery:\n%s", composed)
 	}
 }
 
@@ -307,7 +321,7 @@ func TestMorningReviewJobOptionalAndIdempotent(t *testing.T) {
 	if job.SessionID != agent.SessionID || job.Scope != "owner" || job.Cron != MorningReviewCron {
 		t.Fatalf("job binding: %+v", job)
 	}
-	if !strings.Contains(job.Prompt, "Draft only") || !strings.Contains(job.Prompt, "Do not send") {
+	if !strings.Contains(job.Prompt, "Drafts only") || !strings.Contains(job.Prompt, "Do not send") {
 		t.Fatalf("job prompt is not draft-only: %s", job.Prompt)
 	}
 }

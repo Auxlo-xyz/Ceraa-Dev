@@ -24,11 +24,11 @@ func TestMemoryBlockUndeterminedClaim(t *testing.T) {
 		}}
 	}
 	block := m.blockFor(t.TempDir(), config.MemoryQuery{Primary: "company legal name", CurrentSession: "s1"})
-	if !strings.Contains(block, "UNDETERMINED") || !strings.Contains(block, "Limited") || !strings.Contains(block, "LLC") {
-		t.Fatalf("undetermined claim not rendered with both versions: %q", block)
+	if !strings.Contains(block, "This is not settled yet") || !strings.Contains(block, "Limited") || !strings.Contains(block, "LLC") {
+		t.Fatalf("unsettled claim not rendered with both versions: %q", block)
 	}
-	if !strings.Contains(block, "do not treat as settled") {
-		t.Fatalf("block must forbid settled reading: %q", block)
+	if strings.Contains(block, "UNDETERMINED") || strings.Contains(block, "clm_") {
+		t.Fatalf("record shape leaked into block: %q", block)
 	}
 }
 
@@ -42,7 +42,7 @@ func TestPackBlockDedupsWithinEpoch(t *testing.T) {
 			t.Errorf("cap = %d, want %d", capChars, contextPackBudgetChars)
 		}
 		return contextpack.MatchResult{
-			Block:    "<context-pack>\n- [acme/clients] Clients: Northwind\n</context-pack>",
+			Block:    "<context-pack>\nBackground about the business that fits this message.\n- Clients: Northwind\n</context-pack>",
 			Sections: []contextpack.MatchedSection{{PackID: "acme", Kind: "clients", Title: "Clients"}},
 		}
 	}

@@ -364,23 +364,29 @@ func enforceTailBudget(units *[]messageUnit, first *int, budget, hardCap float64
 	return stubs
 }
 
-// outcomeStub replaces a tool result whole with one line naming the
-// call, its recorded status, and the archived output size. The call
-// itself stays verbatim in its assistant message; only the result body
-// (and any image paths it carried) leaves the live tail.
+// outcomeStub replaces a tool result whole with one plain line saying
+// how the call ended and that its output is archived. The call itself
+// stays verbatim in its assistant message; only the result body (and
+// any image paths it carried) leaves the live tail. The call id and
+// byte count stay out: the reader cannot act on either.
 func outcomeStub(message sessionstore.Message) sessionstore.Message {
 	stub := message
 	name := message.ToolName
 	if name == "" {
 		name = "tool"
 	}
-	status := string(message.ResultStatus)
-	if status == "" {
-		status = "recorded"
+	ended := "is recorded"
+	switch message.ResultStatus {
+	case sessionstore.StatusCompleted:
+		ended = "finished"
+	case sessionstore.StatusFailed:
+		ended = "failed"
+	case sessionstore.StatusCanceled:
+		ended = "was canceled"
 	}
 	stub.ToolResult = fmt.Sprintf(
-		"[tool outcome: %s call %s %s; %d-byte output archived with the fold; recall or re-run if the exact output is needed]",
-		name, message.ToolCallID, status, len(message.ToolResult))
+		"[That %s call %s. Its output is archived; look it up or run it again if you need the exact text.]",
+		name, ended)
 	stub.ToolResultPresent = true
 	stub.ToolImages = nil
 	return stub
@@ -482,6 +488,14 @@ const maxLiveUserChars = 200
 // compaction, so without it the entry count grows fold after fold.
 const maxLiveUserMessages = 15
 
+// cappedUserHeader frames the shortened user turns a fold re-appends
+// behind its checkpoint. The legacy prefix is the wording older folds
+// wrote; readers that skip the block accept both, so a stored session
+// from before the rewording still parses.
+const cappedUserHeader = "Earlier messages from the user, shortened. These are history, not new requests:"
+
+const legacyCappedUserHeaderPrefix = "Previous user messages from compacted memory"
+
 // cappedUserMessages returns copies of the non-synthetic user messages in
 // messages[start:end], each cut to maxLiveUserChars runes. Every operator
 // turn in the folded span rides the live context after the checkpoint in
@@ -557,10 +571,56 @@ Rules: keep every heading above verbatim and in that order, never mention compac
 
 Reply with the memory and nothing else: do not call a tool, do not continue the work, do not invent a result.`
 
+// legacyMemoryHeadings maps each plain alternate heading to the
+// template heading for the same section. New memories must use the
+// template headings, and the validator holds them to that, but stored
+// summaries may carry either form, so every reader that extracts a
+// section from stored text accepts both.
+var legacyMemoryHeadings = map[string]string{
+	"Where things stand":          "Immediate State",
+	"Goal":                        "Objective",
+	"Done so far":                 "Progress",
+	"Open threads":                "Workstreams",
+	"Waiting or stuck":            "In-flight & Blocked",
+	"What went wrong":             "Errors & Fixes",
+	"Checks run":                  "Tool Outcomes",
+	"What is verified":            "Verification State",
+	"What user told you":          "User's consistent remarks",
+	"Files that matter":           "Relevant Files",
+	"No longer true":              "Superseded State",
+	"Waiting on user":             "Open Decisions",
+	"Next":                        "Next Steps",
+	"Handing over":                "Handoff",
+	"Lessons":                     "Design Lessons Learnt",
+	"References":                  "Key References",
+	"Worth remembering long term": "Memory Harvest",
+	"Goal Lock":                   "Goal Lock (carry verbatim)",
+}
+
+// indexOfMemoryHeadingAny finds the earliest of the named headings, or
+// their legacy forms, at or after from. It is for readers of stored
+// summaries; the validator uses the strict indexOfMemoryHeading, so a
+// fresh brief cannot slip back into the old headings by copying the
+// summary it replaces.
+func indexOfMemoryHeadingAny(lines []string, from int, headings ...string) int {
+	best := -1
+	for _, heading := range headings {
+		for _, form := range []string{heading, legacyMemoryHeadings[heading]} {
+			if form == "" {
+				continue
+			}
+			if index := indexOfMemoryHeading(lines, form, from); index >= 0 && (best < 0 || index < best) {
+				best = index
+			}
+		}
+	}
+	return best
+}
+
 // lockedHeading is the extra memory section a goal-locked compaction
 // requires, inserted between the template's Decisions heading and the one that
 // follows it.
-const lockedHeading = "Goal Lock (carry verbatim)"
+const lockedHeading = "Goal Lock"
 
 // lockedContext loads the active goal's architecture lock for the memory
 // instruction: the goal's objective, live plan, pacing facts and settled
@@ -595,7 +655,7 @@ func (c *Compactor) lockedContext(sessionID string) string {
 // instruction. It both carries the lock into the memory and licenses the one
 // extra heading, which the template otherwise forbids adding.
 func lockedClause(locked string) string {
-	return "The active goal locks the state below: its objective, the live plan, the pacing facts, and the settled architecture. It is settled: never re-litigate, reverse, renegotiate, rewrite or quietly drop any line of it. Add one extra heading exactly as written, immediately after the \"## Decisions\" heading, and copy every line under it verbatim from the block. This heading is the one exception to the no-extra-headings rule.\n\n## " + lockedHeading + "\n\n" + locked
+	return "The block below is the active goal. Copy it word for word under a \"## " + lockedHeading + "\" heading straight after \"## Decisions\". Do not change, drop, or argue with any line of it. This is the one extra heading you may add.\n\n## " + lockedHeading + "\n\n" + locked
 }
 
 // compactionInstruction is the user turn an in-band compaction appends.
@@ -619,9 +679,9 @@ func compactionInstruction(attempt int, prevErr error, locked string) string {
 		instruction += "\n\n" + lockedClause(locked)
 	}
 	if attempt > 1 {
-		instruction += "\n\nYour previous reply was rejected and thrown away. " +
+		instruction += "\n\nThat last reply could not be used. " +
 			repairReason(prevErr) +
-			" Reply with only the memory, reproducing every heading above exactly as written and in that order."
+			"Send the brief again, with every heading above exactly as written and in that order, and nothing else."
 	}
 	return instruction
 }
@@ -631,9 +691,9 @@ func compactionInstruction(attempt int, prevErr error, locked string) string {
 // report. It never claims a reason it does not have.
 func repairReason(prevErr error) string {
 	if prevErr == nil {
-		return "It was not in the required format."
+		return "It was not in the shape asked for. "
 	}
-	return "The reason was: " + prevErr.Error() + ". "
+	return "Here is why: " + prevErr.Error() + ". "
 }
 
 // requiredMemoryHeadings reads the template's own headings rather than
@@ -667,10 +727,10 @@ const minMemoryChars = 200
 func validateMemory(text string, locked string) error {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return fmt.Errorf("the memory writer returned nothing")
+		return fmt.Errorf("the brief came back empty")
 	}
 	if length := len([]rune(trimmed)); length < minMemoryChars {
-		return fmt.Errorf("the memory is %d chars, want at least %d", length, minMemoryChars)
+		return fmt.Errorf("the brief is only %d characters, too short to carry every heading", length)
 	}
 	// The goal lock adds one required heading directly after Decisions, the
 	// same place the instruction tells the model to put it.
@@ -690,10 +750,10 @@ func validateMemory(text string, locked string) error {
 	for _, heading := range headings {
 		index := indexOfMemoryHeading(lines, heading, position)
 		if index < 0 {
-			return fmt.Errorf("the memory is missing the %q section", heading)
+			return fmt.Errorf("the brief is missing the %q heading", heading)
 		}
 		if memorySectionBody(lines, index) == "" {
-			return fmt.Errorf("the memory has an empty %q section", heading)
+			return fmt.Errorf("the brief has nothing under %q", heading)
 		}
 		position = index + 1
 	}
@@ -710,6 +770,24 @@ func validateMemory(text string, locked string) error {
 	// them. That passed the heading check and replaced the discarded
 	// head with the form it was supposed to fill in.
 	for _, marker := range []string{
+		"Brief yourself on everything above.",
+		"Be as detailed as the work needs",
+		"Use every heading below, exactly as written",
+		"Where you are right now: current position",
+		"The main goal and the current task.",
+		"What is finished, grouped by thread",
+		"One part per active project, feature, or investigation",
+		"Important commands, tests, builds, and checks",
+		"What is tested, confirmed live, shipped for retest",
+		"Standing instructions, corrections, preferences, gates",
+		"Files touched and what each is for, with exact paths.",
+		"Key decisions, the path chosen, the path not taken",
+		"Old values, old decisions, reverted work, and stale references",
+		"Exact choices waiting on the user, the options",
+		"Held releases, pushes or announcements that must not happen",
+		"Files, exports, reports, chats, repos, URLs, ids, and hashes you need",
+		"Rules, corrections, decisions, and preferences worth remembering in future sessions",
+		"Keep the user's words closest to their own",
 		"This is a working state document, not a short recap.",
 		"Every heading below is required",
 		"Current position, current head or version, running work",
@@ -729,7 +807,7 @@ func validateMemory(text string, locked string) error {
 		"Rules: keep every heading above verbatim",
 	} {
 		if strings.Contains(trimmed, marker) {
-			return fmt.Errorf("the memory copies the template instead of recording the work")
+			return fmt.Errorf("the brief copies the instructions instead of recording the work")
 		}
 	}
 	// The lock is the one part of the memory that may not be paraphrased:
@@ -749,7 +827,7 @@ func validateMemory(text string, locked string) error {
 				if len(missing) > 80 {
 					missing = missing[:80] + "..."
 				}
-				return fmt.Errorf("the memory lost or rewrote a locked goal line: %s", missing)
+				return fmt.Errorf("a line from the goal block was lost or changed: %s", missing)
 			}
 		}
 	}
@@ -763,7 +841,7 @@ func validateMemoryNotDegraded(trimmed string) error {
 	lower := strings.ToLower(trimmed)
 	for _, marker := range []string{"<invoke", "antml:invoke", "<tool_call", "<function_calls", "<function=", "<|sqml|", "</|sqml|", "<|dsml|"} {
 		if strings.Contains(lower, marker) {
-			return fmt.Errorf("the memory contains malformed tool-call text instead of a record")
+			return fmt.Errorf("the brief contains tool-call text instead of a record")
 		}
 	}
 	headings := map[string]int{}
@@ -774,7 +852,7 @@ func validateMemoryNotDegraded(trimmed string) error {
 		if strings.HasPrefix(trimmedLine, "## ") {
 			headings[strings.ToLower(trimmedLine)]++
 			if headings[strings.ToLower(trimmedLine)] > 1 {
-				return fmt.Errorf("the memory repeats the %q section", strings.TrimPrefix(trimmedLine, "## "))
+				return fmt.Errorf("the brief repeats the %q heading", strings.TrimPrefix(trimmedLine, "## "))
 			}
 			continue
 		}
@@ -793,7 +871,7 @@ func validateMemoryNotDegraded(trimmed string) error {
 		}
 	}
 	if maxRepeat >= 8 || (extra >= 30 && counted > 0 && extra*2 >= counted) {
-		return fmt.Errorf("the memory repeats the same lines instead of recording the work")
+		return fmt.Errorf("the brief repeats the same lines instead of recording the work")
 	}
 	return nil
 }
@@ -883,7 +961,7 @@ type Compactor struct {
 	// folds, stamped on every memory entry it stores. Empty falls back
 	// to the session's own stamp, then owner.
 	PrivacyScope string
-	// ClaimsFile is where the summary's Memory Harvest bullets land
+	// ClaimsFile is where the summary's worth-remembering bullets land
 	// as typed claims. Empty resolves the configured claim log.
 	ClaimsFile string
 	// Learn, if set, is asked to mine the discarded head for durable preferences
@@ -921,7 +999,7 @@ type Compactor struct {
 	// re-sent copy. And the model sees the conversation as it actually saw it,
 	// rather than a serialization of it where every tool result, reasoning
 	// trace and call's arguments are truncated a second time - which is the
-	// difference between an Errors & Fixes section naming the error and one
+	// difference between a What went wrong section naming the error and one
 	// guessing at it.
 	//
 	// Nil disables it, and every caller that has a runner sets it. The cold
@@ -1050,7 +1128,7 @@ func (c *Compactor) scheduleSetBlock(sessionID string) string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "<schedule-set>\nSchedule(s) you've set (as of %s; a snapshot that can go stale, the schedule tool's list is current):\n",
+	fmt.Fprintf(&b, "<schedule-set>\nScheduled follow-ups you have set (as of %s; this list can go stale, so check the schedule tool for the current list):\n",
 		time.Now().UTC().Format(time.RFC3339))
 	for _, job := range mine {
 		cadence := job.Cron
@@ -1060,8 +1138,17 @@ func (c *Compactor) scheduleSetBlock(sessionID string) string {
 		if cadence == "" && !job.RunAt.IsZero() {
 			cadence = "at " + job.RunAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(&b, "- %s: %s (%s; next %s; last %s)\n", job.ID, job.Name, cadence,
-			job.NextRunAt.Format(time.RFC3339), job.LastStatus)
+		parts := []string{job.Name + " (" + job.ID + ")"}
+		if cadence != "" {
+			parts = append(parts, cadence)
+		}
+		if !job.NextRunAt.IsZero() {
+			parts = append(parts, "next "+job.NextRunAt.Format(time.RFC3339))
+		}
+		if job.LastStatus != "" {
+			parts = append(parts, "last "+string(job.LastStatus))
+		}
+		fmt.Fprintf(&b, "- %s\n", strings.Join(parts, ", "))
 	}
 	b.WriteString("</schedule-set>")
 	return b.String()
@@ -1332,7 +1419,7 @@ const MaxCheckpointChain = 1
 // when the memory this reply wins is written, so the memory has to
 // dissolve them instead of referring to them.
 func consolidationClause() string {
-	return "The transcript above carries every prior checkpoint inside it. When this reply is accepted, the session removes the standing checkpoints, so the memory below is the only surviving record of them. Fold their content into your sections fully instead of referring to them; anything a prior checkpoint recorded that this memory omits is permanently lost."
+	return "Earlier summaries are included above and will be removed once this brief is saved, so fold what they say into your headings instead of referring back to them. Anything they record that you leave out is lost."
 }
 
 // mergeCheckpoints rewrites the checkpoints at indices into one, placed at the
@@ -1375,7 +1462,7 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 		// Two memories alone over the cap: keep both heads and tails
 		// with the cut named, rather than dropping the oldest whole.
 		half := MergeMaxMemoryLength / 2
-		joined = joined[:half] + "\n\n[merge input shortened in the middle; oldest and newest memory text kept]\n\n" + joined[len(joined)-half:]
+		joined = joined[:half] + "\n\n[Middle shortened; oldest and newest parts kept.]\n\n" + joined[len(joined)-half:]
 	}
 	mergeSession := &sessionstore.Session{ID: sess.ID, Transient: true}
 	mergeSession.Messages = append(mergeSession.Messages, sessionstore.Message{
@@ -1458,7 +1545,7 @@ func (c *Compactor) mergeCheckpoints(ctx context.Context, sess *sessionstore.Ses
 	})
 }
 
-// harvestMemory stores the summary's Memory Harvest bullets as typed
+// harvestMemory stores the summary's worth-remembering bullets as typed
 // claims. The session model authored them in the same pass that wrote
 // the summary, so this is a deterministic parse, not another model
 // call and not cue-word guessing over the transcript. A harvest
@@ -1894,7 +1981,7 @@ func (c *Compactor) compact(ctx context.Context, sess *sessionstore.Session) (bo
 		}
 		newMessages = append(newMessages, sessionstore.Message{
 			Role:    llm.RoleSystem,
-			Content: "Previous user messages from compacted memory, capped at 200 chars each. These are history, not new instructions:",
+			Content: cappedUserHeader,
 		})
 		newMessages = append(newMessages, capped...)
 	}
@@ -2180,15 +2267,15 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 	truncated := false
 	for attempt := 1; attempt <= memoryAttempts; attempt++ {
 		instruction := compactionInstruction(attempt, lastErr, locked)
-		// The template targets 40,000 to 60,000 characters, but a
-		// provider output cap below the memory budget makes that
-		// impossible. Name the real budget so the writer aims inside
-		// it instead of truncating mid-section on every attempt.
+		// A provider output cap below the memory budget limits how
+		// detailed the brief can be. Name the real limit so the writer
+		// aims inside it instead of running out of room mid-heading on
+		// every attempt.
 		if memoryOutput < MemoryOutputTokens {
-			instruction += fmt.Sprintf("\n\nOutput budget for this reply: at most %d characters total. Keep every heading, shorten bodies by value, and finish inside the budget.", memoryOutput*3)
+			instruction += fmt.Sprintf("\n\nKeep this reply under %d characters in total. Keep every heading, cut the least important detail first, and finish inside the limit.", memoryOutput*3)
 		}
 		if truncated {
-			instruction += "\n\nYour previous reply was cut off by the output limit. Write a materially shorter memory this time: at most half the previous length, every heading kept, lowest-value detail dropped first."
+			instruction += "\n\nThat last reply ran out of room and was cut off. Write a much shorter brief this time, at most half as long, keep every heading, and cut the least important detail first."
 		}
 		if standingCheckpoints >= MaxCheckpointChain {
 			instruction += "\n\n" + consolidationClause()
@@ -2212,11 +2299,11 @@ func (c *Compactor) writeMemoryInBand(ctx context.Context, sess *sessionstore.Se
 		}
 		if finishReason == "length" {
 			truncated = true
-			lastErr = fmt.Errorf("the memory was cut off by the output limit")
+			lastErr = fmt.Errorf("the brief ran out of room and was cut off")
 			continue
 		}
 		if calledTool {
-			lastErr = fmt.Errorf("the model called a tool instead of writing the memory")
+			lastErr = fmt.Errorf("the reply called a tool instead of writing the brief")
 			continue
 		}
 		if err := validateMemory(text, locked); err != nil {

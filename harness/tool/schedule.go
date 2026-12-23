@@ -25,7 +25,7 @@ type ScheduleTool struct {
 func (t *ScheduleTool) Name() string { return "schedule" }
 
 func (t *ScheduleTool) Description() string {
-	return "Follow-up run in this session. create with prompt and every or at, list, cancel by id."
+	return "Schedule a follow-up in this session. Create one with prompt and either every or at, list them, or cancel one by id."
 }
 
 func (t *ScheduleTool) Schema() map[string]any {
@@ -34,9 +34,9 @@ func (t *ScheduleTool) Schema() map[string]any {
 		"properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": []string{"create", "list", "cancel"}},
 			"name":   map[string]any{"type": "string"},
-			"prompt": map[string]any{"type": "string", "description": "Self-contained instruction."},
-			"every":  map[string]any{"type": "string", "description": "30m, 2h; min 1m."},
-			"at":     map[string]any{"type": "string", "description": "RFC3339 one-shot."},
+			"prompt": map[string]any{"type": "string"},
+			"every":  map[string]any{"type": "string", "description": "Repeat every 30m or 2h; at least 1m."},
+			"at":     map[string]any{"type": "string", "description": "One time, like 2026-12-23T18:00:00Z."},
 			"id":     map[string]any{"type": "string"},
 		},
 		"required": []string{"action"},
@@ -50,29 +50,29 @@ func (t *ScheduleTool) Translate(args map[string]any) (operation.Spec, error) {
 	case "create":
 		prompt, _ := args["prompt"].(string)
 		if strings.TrimSpace(prompt) == "" {
-			return operation.Spec{}, fmt.Errorf("prompt is required when creating a job")
+			return operation.Spec{}, fmt.Errorf("give prompt, the instruction for the follow-up")
 		}
 		every, _ := args["every"].(string)
 		at, _ := args["at"].(string)
 		if (every == "") == (at == "") {
-			return operation.Spec{}, fmt.Errorf("give exactly one of every (repeat) or at (one-shot)")
+			return operation.Spec{}, fmt.Errorf("give one of every, to repeat, or at, for one time")
 		}
 		if every != "" {
 			d, err := time.ParseDuration(every)
 			if err != nil {
-				return operation.Spec{}, fmt.Errorf("every: %w", err)
+				return operation.Spec{}, fmt.Errorf("every could not be read. Use a gap like 30m or 2h.")
 			}
 			if d < time.Minute {
-				return operation.Spec{}, fmt.Errorf("every must be at least 1m, got %s", every)
+				return operation.Spec{}, fmt.Errorf("every must be at least 1m; got %s", every)
 			}
 			specArgs["interval"] = int64(d)
 		} else {
 			when, err := time.Parse(time.RFC3339, at)
 			if err != nil {
-				return operation.Spec{}, fmt.Errorf("at: %w (want RFC3339)", err)
+				return operation.Spec{}, fmt.Errorf("at could not be read. Use a time like 2026-12-23T18:00:00Z.")
 			}
 			if !when.After(time.Now()) {
-				return operation.Spec{}, fmt.Errorf("at is in the past: %s", at)
+				return operation.Spec{}, fmt.Errorf("that time is already past: %s", at)
 			}
 			specArgs["run_at"] = when.Format(time.RFC3339)
 		}
@@ -83,12 +83,12 @@ func (t *ScheduleTool) Translate(args map[string]any) (operation.Spec, error) {
 	case "cancel":
 		id, _ := args["id"].(string)
 		if strings.TrimSpace(id) == "" {
-			return operation.Spec{}, fmt.Errorf("id is required when cancelling")
+			return operation.Spec{}, fmt.Errorf("give the id of the follow-up to cancel")
 		}
 		specArgs["id"] = id
 	case "list":
 	default:
-		return operation.Spec{}, fmt.Errorf("unknown action %q", action)
+		return operation.Spec{}, fmt.Errorf("action %q is not create, list, or cancel", action)
 	}
 	return operation.Spec{Type: "schedule", Args: specArgs}, nil
 }
@@ -97,11 +97,11 @@ func (t *ScheduleTool) TranslateResult(op operation.Operation) string { return o
 
 func (t *ScheduleTool) Run(spec operation.Spec) (string, error) {
 	if t.SchedulerFile == "" {
-		return "", fmt.Errorf("no scheduler is configured in this run")
+		return "", fmt.Errorf("follow-ups are not available here")
 	}
 	store, err := scheduler.New(t.SchedulerFile)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("I cannot see my schedules right now, so that did not happen. Try again in a moment.")
 	}
 	action, _ := spec.Args["action"].(string)
 	switch action {
@@ -116,11 +116,11 @@ func (t *ScheduleTool) Run(spec operation.Spec) (string, error) {
 			return "", err
 		}
 		if !removed {
-			return fmt.Sprintf("No job %s in this session.", id), nil
+			return fmt.Sprintf("There is no follow-up %s in this chat.", id), nil
 		}
-		return fmt.Sprintf("Cancelled %s.", id), nil
+		return fmt.Sprintf("Cancelled follow-up %s. It will not run again.", id), nil
 	}
-	return "", fmt.Errorf("unknown action %q", action)
+	return "", fmt.Errorf("I do not know the action %q. Use create, list, or cancel.", action)
 }
 
 func (t *ScheduleTool) create(store *scheduler.Store, spec operation.Spec) (string, error) {
@@ -151,7 +151,7 @@ func (t *ScheduleTool) create(store *scheduler.Store, spec operation.Spec) (stri
 	} else if at, _ := spec.Args["run_at"].(string); at != "" {
 		when, err := time.Parse(time.RFC3339, at)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("run_at could not be read. Use a time like 2026-12-23T18:00:00Z.")
 		}
 		job.RunAt = when
 	}
@@ -168,7 +168,7 @@ func (t *ScheduleTool) create(store *scheduler.Store, spec operation.Spec) (stri
 	if stored.Interval == 0 {
 		when = "once at " + stored.RunAt.Format(time.RFC3339)
 	}
-	return fmt.Sprintf("Scheduled %s (%s), %s, next run %s. It runs in this session and project; /schedule lists and removes it.", stored.ID, stored.Name, when, stored.NextRunAt.Format(time.RFC3339)), nil
+	return fmt.Sprintf("Set. I will do %q %s, next at %s. Its id is %s, and /schedule lists and removes it.", stored.Name, when, stored.NextRunAt.Format(time.RFC3339), stored.ID), nil
 }
 
 func (t *ScheduleTool) list(store *scheduler.Store, spec operation.Spec) (string, error) {
@@ -192,14 +192,11 @@ func (t *ScheduleTool) list(store *scheduler.Store, spec operation.Spec) (string
 		if job.Interval == 0 {
 			when = "once at " + job.RunAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(&b, "%s  %s  %s  next %s  last %s", job.ID, job.Name, when, job.NextRunAt.Format(time.RFC3339), job.LastStatus)
-		if job.LastError != "" {
-			fmt.Fprintf(&b, " (%s)", job.LastError)
-		}
+		fmt.Fprintf(&b, "%s: %s, %s. Next time: %s. Last result: %s.", job.ID, job.Name, when, job.NextRunAt.Format(time.RFC3339), plainScheduleStatus(string(job.LastStatus)))
 		b.WriteString("\n")
 	}
 	if b.Len() == 0 {
-		return "No scheduled jobs in this session.", nil
+		return "No follow-ups are set in this chat.", nil
 	}
 	return strings.TrimRight(b.String(), "\n"), nil
 }
@@ -228,3 +225,22 @@ func (t *ScheduleTool) creatorRole() string {
 }
 
 func (t *ScheduleTool) creatorIsOwner() bool { return t.creatorRole() == "owner" }
+
+// plainScheduleStatus names the last result in plain words. The raw
+// last error stays in the store and logs; it is not model or user text.
+func plainScheduleStatus(status string) string {
+	switch status {
+	case "idle", "":
+		return "not run yet"
+	case "running":
+		return "running now"
+	case "succeeded", "success", "done":
+		return "finished"
+	case "failed", "error":
+		return "did not finish last time"
+	case "cancelled", "canceled", "skipped":
+		return "was skipped last time"
+	default:
+		return "recorded as " + status
+	}
+}

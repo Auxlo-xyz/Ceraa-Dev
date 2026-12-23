@@ -103,8 +103,8 @@ func TestRawBatchArrayParsedValidatedReissuedNotExecuted(t *testing.T) {
 		t.Fatalf("valid batch refused at %s", invalid)
 	}
 	reissue := rawBatchReissue(validated)
-	if !strings.Contains(reissue, "exactly one structured run_batch") ||
-		!strings.Contains(reissue, "nothing was executed") ||
+	if !strings.Contains(reissue, "Send them again as one run_batch tool call") ||
+		!strings.Contains(reissue, "none of them ran") ||
 		!strings.Contains(reissue, `"tool":"write"`) ||
 		!strings.Contains(reissue, "fib.c") {
 		t.Fatalf("reissue missing payload or safety wording: %s", reissue)
@@ -183,8 +183,8 @@ func TestMultiCallSalvageReissuesAsRunBatch(t *testing.T) {
 		t.Fatalf("multi salvage refused at %s", invalid)
 	}
 	reissue := rawBatchReissue(validated)
-	if !strings.Contains(reissue, "exactly one structured run_batch") ||
-		!strings.Contains(reissue, "nothing was executed") ||
+	if !strings.Contains(reissue, "Send them again as one run_batch tool call") ||
+		!strings.Contains(reissue, "none of them ran") ||
 		!strings.Contains(reissue, "a.go") || !strings.Contains(reissue, "b.go") {
 		t.Fatalf("reissue missing payload or safety wording: %s", reissue)
 	}

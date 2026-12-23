@@ -144,17 +144,17 @@ func (s *Server) handleAppWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !headerHas(r.Header, "Connection", "upgrade") || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		http.Error(w, "expected a websocket upgrade", http.StatusBadRequest)
+		http.Error(w, "That connection did not make sense. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	key := r.Header.Get("Sec-WebSocket-Key")
 	if key == "" {
-		http.Error(w, "missing Sec-WebSocket-Key", http.StatusBadRequest)
+		http.Error(w, "That connection did not make sense. Refresh and try again.", http.StatusBadRequest)
 		return
 	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		http.Error(w, "cannot upgrade", http.StatusInternalServerError)
+		http.Error(w, "That connection could not be opened. Refresh and try again.", http.StatusInternalServerError)
 		return
 	}
 	conn, brw, err := hj.Hijack()

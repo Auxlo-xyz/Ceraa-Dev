@@ -770,6 +770,16 @@ func TestStatusCopyIsLean(t *testing.T) {
 		</div>`)) {
 		t.Error("the Cache Hit Rate section renders without cache data")
 	}
+	// Follow-through is a backend and chat feature only: no card,
+	// heading, or fetch for it on the dashboard.
+	for _, banned := range []string{
+		"FollowThroughSection", "Follow-through", "/api/followthrough",
+		"ft-decision", "ft-rec", "ft-refs",
+	} {
+		if strings.Contains(markup, banned) {
+			t.Errorf("the Follow-through dashboard card is back: %q", banned)
+		}
+	}
 	// The inspector tab labels ride the Sessions heading font, sizing kept.
 	item := cssRule(t, markup, "filter-item")
 	if !strings.Contains(item, "font-family: var(--sf)") {

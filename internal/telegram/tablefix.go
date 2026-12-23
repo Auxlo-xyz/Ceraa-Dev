@@ -7,13 +7,15 @@ import "strings"
 // The model's tables reach Telegram's server-side parser in the shape the
 // model actually wrote, and the parser follows the rich-markdown dialect:
 // the table opens on a fresh line, header row first, a delimiter row under
-// it, then body rows. Three habits from live transcripts break that shape:
-// the delimiter row emitted ABOVE the header, the delimiter row missing
-// entirely, and the table opening flush against the line above it, which
-// folds the whole table into that line's paragraph. Nothing here asks the
-// agent to write better tables: fixTables rewrites the message at the send
-// choke into the shape the dialect expects, and passes anything else through
-// untouched.
+// it, then body rows. Habits from live transcripts break that shape: the
+// delimiter row emitted ABOVE the header, the delimiter row missing
+// entirely, the table opening flush against the line above it, and the
+// whole table collapsed into one paragraph line with the row newlines
+// missing, which folds every row into that paragraph's text. Nothing here
+// asks the agent to write better tables, and nothing regenerates the
+// answer: fixTables rewrites the message deterministically at the send
+// choke into the shape the dialect expects, and passes anything else
+// through untouched.
 
 // fixTables rewrites malformed pipe tables in md into the shape Telegram's
 // rich markdown parses, leaving every other byte of the message alone.
@@ -22,6 +24,11 @@ func fixTables(md string) string {
 	if !strings.Contains(md, "|") {
 		return md
 	}
+	// A table collapsed into one line never reaches the line-based healing
+	// below: no line in it starts with a pipe at a row boundary, so the
+	// whole thing reads as prose. Expand inline tables onto their own
+	// lines first, then heal the resulting block like any other.
+	md = expandInlineTables(md)
 	lines := strings.Split(md, "\n")
 	var out []string
 	inFence := false
@@ -71,6 +78,272 @@ func fixTables(md string) string {
 		return md
 	}
 	return strings.Join(out, "\n")
+}
+
+// pipeSegment is one run of text between two unescaped pipes outside code
+// spans. pipeBefore is the byte index of the pipe that opens the segment,
+// or -1 for the text before the first pipe.
+type pipeSegment struct {
+	text       string
+	pipeBefore int
+}
+
+// splitPipeSegments splits a line on the pipes that can act as table
+// delimiters: escaped pipes and pipes inside backtick code spans stay part
+// of their cell text.
+func splitPipeSegments(line string) []pipeSegment {
+	var segs []pipeSegment
+	start := 0
+	pipeBefore := -1
+	codeTicks := 0
+	for i := 0; i < len(line); {
+		switch line[i] {
+		case '\\':
+			i += 2
+			continue
+		case '`':
+			j := i
+			for j < len(line) && line[j] == '`' {
+				j++
+			}
+			if codeTicks == 0 {
+				codeTicks = j - i
+			} else if j-i == codeTicks {
+				codeTicks = 0
+			}
+			i = j
+			continue
+		case '|':
+			if codeTicks == 0 {
+				segs = append(segs, pipeSegment{text: line[start:i], pipeBefore: pipeBefore})
+				pipeBefore = i
+				start = i + 1
+			}
+		}
+		i++
+	}
+	return append(segs, pipeSegment{text: line[start:], pipeBefore: pipeBefore})
+}
+
+// isInlineDelimiterCell reports whether a segment is one cell of a delimiter
+// row collapsed inline. Two dashes minimum: a lone dash between pipes is
+// prose punctuation often enough that it cannot anchor a table.
+func isInlineDelimiterCell(text string) bool {
+	t := strings.TrimSpace(text)
+	t = strings.TrimPrefix(t, ":")
+	t = strings.TrimSuffix(t, ":")
+	return len(t) >= 2 && strings.Trim(t, "-") == ""
+}
+
+// expandInlineTables expands tables collapsed into a single line onto
+// separate lines. Code fences are skipped, as in fixTables.
+func expandInlineTables(md string) string {
+	lines := strings.Split(md, "\n")
+	var out []string
+	inFence := false
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inFence = !inFence
+			out = append(out, line)
+			continue
+		}
+		if inFence || !strings.Contains(line, "|") {
+			out = append(out, line)
+			continue
+		}
+		isolated := (i == 0 || !isTableLine(lines[i-1])) &&
+			(i == len(lines)-1 || !isTableLine(lines[i+1]))
+		out = append(out, expandInlineLine(line, isolated)...)
+	}
+	return strings.Join(out, "\n")
+}
+
+// expandInlineLine expands one line holding a collapsed table, or returns
+// the line untouched when no collapsed table is provably present.
+func expandInlineLine(line string, isolated bool) []string {
+	if expanded, ok := expandDelimiterAnchoredTable(line); ok {
+		return expanded
+	}
+	if isolated {
+		if rows, ok := splitCollapsedRows(line); ok {
+			return rows
+		}
+	}
+	return []string{line}
+}
+
+// expandDelimiterAnchoredTable repairs the collapsed shape anchored by its
+// delimiter row: prose, then header cells, delimiter cells, and body cells
+// all on one line, row newlines missing. The delimiter run fixes the column
+// count; the header is the run of cells immediately before it, and the body
+// cells after it chunk into rows of that width. Empty segments are dropped:
+// concatenating rows that each carry leading and trailing pipes leaves an
+// empty segment at every row boundary, and that artifact is exactly what
+// the missing newlines look like. A long prose segment after the final
+// pipe is the paragraph resuming, not a cell, and goes back below the
+// table. Nothing is invented: a short final row pads empty, as healTable
+// pads ragged rows.
+func expandDelimiterAnchoredTable(line string) ([]string, bool) {
+	var segs []pipeSegment
+	for _, seg := range splitPipeSegments(line) {
+		if strings.TrimSpace(seg.text) != "" {
+			segs = append(segs, seg)
+		}
+	}
+	for i := 0; i < len(segs); i++ {
+		if !isInlineDelimiterCell(segs[i].text) {
+			continue
+		}
+		end := i
+		for end < len(segs) && isInlineDelimiterCell(segs[end].text) {
+			end++
+		}
+		width := end - i
+		if width < 2 || i < width {
+			continue
+		}
+		header := segs[i-width : i]
+		headerCells := make([]string, width)
+		plausible := true
+		for k, seg := range header {
+			headerCells[k] = strings.TrimSpace(seg.text)
+			if len(headerCells[k]) > 80 || isInlineDelimiterCell(headerCells[k]) {
+				plausible = false
+			}
+		}
+		if !plausible {
+			continue
+		}
+		prefix := ""
+		if header[0].pipeBefore >= 0 {
+			prefix = strings.TrimSpace(line[:header[0].pipeBefore])
+		} else {
+			// No leading pipe: the first segment may carry the prose and
+			// the first header cell together, as in "Status: File | ...".
+			var first string
+			prefix, first = splitProseHeaderCell(header[0].text)
+			if first == "" {
+				continue
+			}
+			headerCells[0] = first
+		}
+		delimiterCells := make([]string, width)
+		for k := range delimiterCells {
+			delimiterCells[k] = strings.TrimSpace(segs[i+k].text)
+		}
+		var bodyCells []string
+		for _, seg := range segs[end:] {
+			bodyCells = append(bodyCells, strings.TrimSpace(seg.text))
+		}
+		suffix := ""
+		if len(bodyCells) > 0 && !endsWithPipe(line) {
+			last := bodyCells[len(bodyCells)-1]
+			if isProseSuffix(last) && ((len(bodyCells)-1)%width == 0 || len(last) > 240) {
+				suffix = last
+				bodyCells = bodyCells[:len(bodyCells)-1]
+			}
+		}
+		var out []string
+		if prefix != "" {
+			out = append(out, expandInlineLine(prefix, true)...)
+			out = append(out, "")
+		}
+		out = append(out, spacedRow(headerCells), spacedRow(delimiterCells))
+		for len(bodyCells) > 0 {
+			n := min(width, len(bodyCells))
+			row := append([]string(nil), bodyCells[:n]...)
+			for len(row) < width {
+				row = append(row, "")
+			}
+			out = append(out, spacedRow(row))
+			bodyCells = bodyCells[n:]
+		}
+		if suffix != "" {
+			out = append(out, "")
+			out = append(out, expandInlineLine(suffix, true)...)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// splitProseHeaderCell separates leading prose from the first header cell
+// when the table has no leading pipe. The split is only taken at a colon or
+// sentence boundary with a short cell after it; a short segment whole is
+// the cell itself.
+func splitProseHeaderCell(text string) (prefix, cell string) {
+	t := strings.TrimSpace(text)
+	for _, sep := range []string{": ", ". "} {
+		if idx := strings.LastIndex(t, sep); idx >= 0 {
+			rest := strings.TrimSpace(t[idx+len(sep):])
+			if rest != "" && len(rest) <= 40 {
+				return strings.TrimSpace(t[:idx+1]), rest
+			}
+		}
+	}
+	if len(t) <= 80 {
+		return "", t
+	}
+	return "", ""
+}
+
+// isProseSuffix reports whether the segment after the final pipe reads as
+// the paragraph resuming rather than a table cell: long, with sentence or
+// clause punctuation inside it.
+func isProseSuffix(text string) bool {
+	if len(text) > 240 {
+		return strings.Count(text, ". ") >= 2 || strings.Contains(text, ": ")
+	}
+	return len(text) >= 100 && (strings.Contains(text, ". ") || strings.Contains(text, ": "))
+}
+
+func endsWithPipe(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasSuffix(t, "|") && !strings.HasSuffix(t, `\|`)
+}
+
+func spacedRow(cells []string) string {
+	return "| " + strings.Join(cells, " | ") + " |"
+}
+
+// splitCollapsedRows repairs an isolated line of rows concatenated with
+// their leading and trailing pipes intact and no delimiter row: the empty
+// segment at each row boundary splits the line into chunks, and equal
+// chunk widths of at least two cells confirm the shape. healTable inserts
+// the missing delimiter afterwards. Only isolated lines qualify: inside a
+// multi-line table block an empty segment can be a genuinely empty cell.
+func splitCollapsedRows(line string) ([]string, bool) {
+	if !isTableLine(line) {
+		return nil, false
+	}
+	segs := splitPipeSegments(line)
+	var chunks [][]string
+	var chunk []string
+	for _, seg := range segs {
+		cell := strings.TrimSpace(seg.text)
+		if cell == "" {
+			if len(chunk) > 0 {
+				chunks = append(chunks, chunk)
+				chunk = nil
+			}
+			continue
+		}
+		chunk = append(chunk, cell)
+	}
+	if len(chunk) > 0 {
+		chunks = append(chunks, chunk)
+	}
+	if len(chunks) < 2 || len(chunks[0]) < 2 {
+		return nil, false
+	}
+	rows := make([]string, len(chunks))
+	for i, c := range chunks {
+		if len(c) != len(chunks[0]) {
+			return nil, false
+		}
+		rows[i] = spacedRow(c)
+	}
+	return rows, true
 }
 
 func equalRows(a, b []string) bool {
@@ -191,20 +464,34 @@ func healTable(rows []string) []string {
 	}
 	// Fault three: ragged body rows. A row shorter than the header decouples
 	// the parser's column model, so short rows are padded with empty cells in
-	// place. Rows longer than the header are left alone: joining spill cells
-	// risks eating content, and a wide row still renders. The padding runs
+	// place. A row wider than the header by an exact multiple is rows whose
+	// separating newline went missing, so it splits back into rows of the
+	// header's width; a wide row that is not an exact multiple is left
+	// alone, since joining spill cells risks eating content. The repair runs
 	// only once the block is confirmed to be a table, and body rows start
 	// after the header and its delimiter.
-	if wantsTable {
+	if wantsTable && len(out) >= 2 && isDelimiterRow(out[1]) {
 		want := len(rowCells(out[0]))
+		rebuilt := append([]string(nil), out[:2]...)
 		for i := 2; i < len(out); i++ {
 			if isDelimiterRow(out[i]) {
+				rebuilt = append(rebuilt, out[i])
 				continue
 			}
-			if have := len(rowCells(out[i])); have < want {
-				out[i] = padRow(out[i], want-have)
+			cells := rowCells(out[i])
+			switch {
+			case want > 0 && len(cells) > want && len(cells)%want == 0:
+				for len(cells) > 0 {
+					rebuilt = append(rebuilt, rebuildRow(cells[:want]))
+					cells = cells[want:]
+				}
+			case len(cells) < want:
+				rebuilt = append(rebuilt, padRow(out[i], want-len(cells)))
+			default:
+				rebuilt = append(rebuilt, out[i])
 			}
 		}
+		out = rebuilt
 	}
 	return out
 }

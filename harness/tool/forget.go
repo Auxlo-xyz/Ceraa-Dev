@@ -18,15 +18,15 @@ type ForgetTool struct{}
 func (t *ForgetTool) Name() string { return "forget" }
 
 func (t *ForgetTool) Description() string {
-	return "Retire a durable user fact by claim id or exact text, when the user corrects or retracts it."
+	return "Forget a saved fact by id or exact wording when the user corrects or withdraws it."
 }
 
 func (t *ForgetTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"id":   map[string]any{"type": "string", "description": "Claim id."},
-			"text": map[string]any{"type": "string", "description": "Exact claim text."},
+			"id":   map[string]any{"type": "string", "description": "Saved fact id."},
+			"text": map[string]any{"type": "string", "description": "Exact saved wording."},
 		},
 	}
 }
@@ -35,7 +35,7 @@ func (t *ForgetTool) Translate(args map[string]any) (operation.Spec, error) {
 	id, _ := args["id"].(string)
 	text, _ := args["text"].(string)
 	if strings.TrimSpace(id) == "" && strings.TrimSpace(text) == "" {
-		return operation.Spec{}, fmt.Errorf("forget requires id or exact text")
+		return operation.Spec{}, fmt.Errorf("give the saved fact id or its exact wording")
 	}
 	return operation.Spec{Type: "forget", Args: map[string]any{
 		"id":   strings.TrimSpace(id),
@@ -52,7 +52,7 @@ func (t *ForgetTool) Run(spec operation.Spec) (string, error) {
 	}
 	runScope := memoryScope(spec)
 	if runScope == config.PrivacyNone {
-		return "", fmt.Errorf("memory is not writable from this surface")
+		return "", fmt.Errorf("memory cannot be changed from here")
 	}
 	id, _ := spec.Args["id"].(string)
 	text, _ := spec.Args["text"].(string)

@@ -248,7 +248,7 @@ func TestRequireRefreshTokenFailsTheFlow(t *testing.T) {
 	}
 	select {
 	case snapshot := <-completions:
-		if snapshot.Status != StatusFailed || snapshot.Message != "Token response did not include refresh_token" {
+		if snapshot.Status != StatusFailed || snapshot.Message != "the provider did not finish that sign-in" {
 			t.Errorf("flow ended %q (%s)", snapshot.Status, snapshot.Message)
 		}
 	case <-time.After(5 * time.Second):

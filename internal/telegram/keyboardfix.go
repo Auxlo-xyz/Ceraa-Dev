@@ -149,6 +149,11 @@ func (s *bridgeState) notePlainPrivateSend(chatID int64) {
 // An oversize first message is created rich as before and the purge
 // stays pending for the next fitting message or run.
 func (r *runRenderer) createRichMessage(markdown string) (int, error) {
+	// Heal before the plain create too: if the rich edit after it is
+	// refused, the plain message that stands already carries separated
+	// table rows. Healing is idempotent, so the rich path re-healing the
+	// same text changes nothing.
+	markdown = fixTables(markdown)
 	if r.chatID > 0 && strings.TrimSpace(markdown) != "" && utf16Units(markdown) <= 4096 {
 		if token, claimed := defaultState.claimKeyboardPurge(r.chatID); claimed {
 			messageID, err := sendMessagePayloadThread(r.token, r.chatID, r.threadID, markdown, "Markdown", nil)

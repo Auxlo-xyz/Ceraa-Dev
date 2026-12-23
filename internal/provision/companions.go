@@ -232,7 +232,7 @@ func CompanionStatuses() []CompanionStatus {
 	for _, c := range companions {
 		status := CompanionStatus{Name: c.name, Library: c.library}
 		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-			status.Detail = fmt.Sprintf("no published %s build for %s/%s", c.name, runtime.GOOS, runtime.GOARCH)
+			status.Detail = fmt.Sprintf("there is no %s for this kind of computer yet", c.name)
 			out = append(out, status)
 			continue
 		}
@@ -245,13 +245,13 @@ func CompanionStatuses() []CompanionStatus {
 				status.OK = true
 				status.Detail = "found at " + path
 			default:
-				status.Detail = c.onDiskName() + " is missing or does not match its recorded digest"
+				status.Detail = c.onDiskName() + " is missing or is not the file Ceraa expected"
 			}
 			out = append(out, status)
 			continue
 		}
 		candidates := companionCandidates(c)
-		status.Detail = c.name + " is not installed"
+		status.Detail = c.name + " is not installed yet"
 		for _, candidate := range candidates {
 			if trustedCompanionFile(candidate.path, candidate.explicit) && works(candidate.path, c) {
 				status.OK = true
@@ -309,7 +309,7 @@ func CompanionPresence() []CompanionStatus {
 			out = append(out, status)
 			continue
 		}
-		status.Detail = c.name + " is not installed"
+		status.Detail = c.name + " is not installed yet"
 		for _, candidate := range companionCandidates(c) {
 			if trustedCompanionFile(candidate.path, candidate.explicit) && isELFFile(candidate.path) {
 				status.OK = true
@@ -477,7 +477,7 @@ func EnsureFazeLibrary() bool {
 // path table to drift out of sync.
 func ensureCompanion(c companion) (bool, string) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		return false, fmt.Sprintf("no published %s build for %s/%s", c.name, runtime.GOOS, runtime.GOARCH)
+		return false, fmt.Sprintf("there is no %s for this kind of computer yet", c.name)
 	}
 	if c.library {
 		return ensureLibrary(c)

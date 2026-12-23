@@ -40,7 +40,7 @@ func TestWaitResolvesOnAnswer(t *testing.T) {
 func TestWaitTimesOut(t *testing.T) {
 	m := New()
 	_, err := m.Wait(context.Background(), "s", "r", 10*time.Millisecond, time.Minute, "question", nil)
-	if err == nil || err.Error() != "question timeout after 10ms" {
+	if err == nil || err.Error() != "no answer within a moment, so I am moving on without one" {
 		t.Fatalf("err = %v", err)
 	}
 }

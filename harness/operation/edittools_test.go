@@ -23,7 +23,7 @@ func TestBatchDryRunReportsAndWritesNothing(t *testing.T) {
 	if result.Status != StatusCompleted {
 		t.Fatalf("dry run reported %s: %s", result.Status, result.Error)
 	}
-	for _, want := range []string{"dry run", "edit 1: line 1", "edit 2: line 2"} {
+	for _, want := range []string{"Checked only:", "edit 1: line 1", "edit 2: line 2"} {
 		if !strings.Contains(result.Output, want) {
 			t.Errorf("output = %q, want %q", result.Output, want)
 		}
@@ -85,7 +85,7 @@ func TestBatchReplaceAll(t *testing.T) {
 	if result.Status != StatusCompleted {
 		t.Fatalf("replace_all reported %s: %s", result.Status, result.Error)
 	}
-	if !strings.Contains(result.Output, "3 occurrences") {
+	if !strings.Contains(result.Output, "3 places") {
 		t.Errorf("output = %q, want the replacement count", result.Output)
 	}
 	content, _ := os.ReadFile(path)
@@ -215,7 +215,7 @@ func TestWriteAppendAddsToTheEnd(t *testing.T) {
 	if result.Status != StatusCompleted {
 		t.Fatalf("append reported %s: %s", result.Status, result.Error)
 	}
-	if !strings.Contains(result.Output, "appended to "+path) {
+	if !strings.Contains(result.Output, "Added to "+path) {
 		t.Errorf("output = %q, want the resolved path", result.Output)
 	}
 	content, _ := os.ReadFile(path)

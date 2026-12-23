@@ -132,10 +132,10 @@ func TestMediaHitRendersReattachReference(t *testing.T) {
 		Bin: bin, Query: "harbour", Scope: "owner", Tier: "standard",
 		OldBlock: "old", BudgetChars: 4000,
 	})
-	if !strings.Contains(block, `send_media path="`+path+`"`) {
-		t.Errorf("related block missing reattach path:\n%s", block)
+	if !strings.Contains(block, "available to resend: "+path) || strings.Contains(block, "send_media path=") {
+		t.Errorf("related block missing plain reattach handle:\n%s", block)
 	}
-	if !strings.Contains(block, "album album-1") {
+	if !strings.Contains(block, "from album album-1") {
 		t.Errorf("related block missing album id:\n%s", block)
 	}
 	out, err := RecallSearch(context.Background(), bin, "harbour", "owner", "standard",
@@ -143,8 +143,8 @@ func TestMediaHitRendersReattachReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `send_media path="`+path+`"`) {
-		t.Errorf("recall missing reattach path:\n%s", out)
+	if !strings.Contains(out, "available to resend: "+path) {
+		t.Errorf("recall missing plain reattach handle:\n%s", out)
 	}
 }
 
@@ -170,7 +170,7 @@ func TestStripMediaForScopeIsolatesGroups(t *testing.T) {
 	if got[0].Media == nil || got[0].Media.Path != "" || got[0].Media.FileID != "FILE_ID_1" {
 		t.Errorf("refused path should drop, file_id should ride: %+v", got[0].Media)
 	}
-	if line := renderMediaRef(got[0]); !strings.Contains(line, `send_media file_id="FILE_ID_1" kind="photo"`) {
+	if line := renderMediaRef(got[0]); !strings.Contains(line, `original photo available to resend with send_media using file_id "FILE_ID_1" and kind "photo"`) {
 		t.Errorf("file_id reattach line = %q", line)
 	}
 }

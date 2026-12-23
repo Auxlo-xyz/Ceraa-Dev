@@ -7,22 +7,31 @@ import (
 )
 
 // A fold was refused twice on 2026-10-12 with `the memory is missing the
-// "Handoff" section`, each time after paying for a ~210k-token memory write.
+// "Handoff" heading`, each time after paying for a ~210k-token memory write.
 // These pin the prompt and the repair instruction that answer that.
 
 func TestTheTemplateSaysEveryHeadingIsRequired(t *testing.T) {
-	if !strings.Contains(memoryTemplate, "Every heading below is required") {
+	if !strings.Contains(memoryTemplate, "Every heading below is required. Reproduce each one exactly as written, in this order") {
 		t.Error("the template does not state that the headings are required, so a memory writer that drops one is not told it failed")
 	}
-	if !strings.Contains(memoryTemplate, "rejected whole") {
+	if !strings.Contains(memoryTemplate, "A memory that misses a heading is rejected whole") {
 		t.Error("the template does not say what happens to a memory that misses a heading")
 	}
 	for _, want := range []string{
-		"only this memory and the recent tail",
+		"Record what you need to remember from everything above.",
+		"only this memory and the recent tail; write it as yourself, to yourself",
+		"This is a working state document, not a short recap.",
 		"Target 40,000 to 60,000 characters when the work warrants it.",
 		"Distinguish current state from superseded state.",
 		"Reply with the memory and nothing else: do not call a tool, do not continue the work, do not invent a result.",
 	} {
+		if !strings.Contains(memoryTemplate, want) {
+			t.Errorf("the template is missing %q", want)
+		}
+	}
+	// The depth target and the beefed headings are deliberate: the
+	// working-state form carries continuity a short recap drops.
+	for _, want := range []string{"Memory Harvest", "Verification State", "Superseded State", "Immediate State"} {
 		if !strings.Contains(memoryTemplate, want) {
 			t.Errorf("the template is missing %q", want)
 		}
@@ -52,8 +61,8 @@ func TestTheRepairInstructionNamesTheHeadingThatWasMissing(t *testing.T) {
 	if !strings.Contains(instruction, `"Handoff"`) {
 		t.Errorf("the repair instruction does not name the missing heading: %q", instruction)
 	}
-	if !strings.Contains(instruction, "rejected and thrown away") {
-		t.Error("the repair instruction does not say the previous reply was refused")
+	if !strings.Contains(instruction, "That last reply could not be used") {
+		t.Error("the repair instruction does not say the previous reply could not be used")
 	}
 }
 
@@ -61,10 +70,7 @@ func TestTheRepairInstructionNamesTheHeadingThatWasMissing(t *testing.T) {
 // rejected, and a model told it had already failed writes defensively.
 func TestTheFirstAttemptCarriesNoRepairNote(t *testing.T) {
 	first := compactionInstruction(1, nil, "")
-	// Matched on the repair note's own opening, not on "rejected": the template
-	// legitimately uses that word to say what happens to a memory missing a
-	// heading, and grepping for it here would match the template, not the note.
-	if strings.Contains(first, "Your previous reply") {
+	if strings.Contains(first, "That last reply") {
 		t.Errorf("the first attempt is carrying a repair note: %q", first)
 	}
 }
@@ -73,7 +79,7 @@ func TestTheFirstAttemptCarriesNoRepairNote(t *testing.T) {
 // that repairs something, rather than an empty sentence.
 func TestTheRepairInstructionFallsBackWhenThereIsNoReason(t *testing.T) {
 	instruction := compactionInstruction(2, nil, "")
-	if !strings.Contains(instruction, "not in the required format") {
+	if !strings.Contains(instruction, "not in the shape asked for") {
 		t.Errorf("no reason given and no fallback either: %q", instruction)
 	}
 }

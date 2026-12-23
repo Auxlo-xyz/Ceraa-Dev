@@ -323,7 +323,7 @@ func (m *Manager) postForm(ctx context.Context, form url.Values) (tokenGrant, er
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := httppool.NoRedirect(m.client).Do(req)
 	if err != nil {
-		return tokenGrant{}, newError("request_failed", "could not reach the login server: %v", err)
+		return tokenGrant{}, newError("request_failed", "could not reach the login server, so that sign-in did not finish. Try again in a moment.")
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

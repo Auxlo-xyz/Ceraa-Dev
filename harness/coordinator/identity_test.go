@@ -22,6 +22,12 @@ func TestModelIdentityNamesTheModel(t *testing.T) {
 	if !strings.Contains(identity, "Codex") {
 		t.Errorf("identity does not identify the subscription: %q", identity)
 	}
+	if !strings.Contains(identity, "You are Ceraa. For this session the model is `gpt-5.6-luna`, on the ChatGPT Codex subscription.") {
+		t.Errorf("identity is not in plain sentences: %q", identity)
+	}
+	if strings.Contains(identity, "re-read this exact block") {
+		t.Errorf("identity still carries the defensive recitation line: %q", identity)
+	}
 }
 
 // The provider is resolved per run, so a session that switches provider
@@ -109,9 +115,14 @@ func TestCurrentDateIsInjectedNotHardcoded(t *testing.T) {
 	if strings.Contains(string(raw), "This is year") {
 		t.Error("the prompt file still hardcodes a year; it will be wrong after 31 December")
 	}
-	context := todayContext()
-	if !strings.Contains(context, time.Now().Format("2006-01-02")) {
-		t.Errorf("todayContext() = %q, want today's date", context)
+	context := todayContext("Africa/Lagos")
+	lagos, err := time.LoadLocation("Africa/Lagos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Today is " + time.Now().In(lagos).Format("Monday, 2 January 2006") + ", in Africa/Lagos."
+	if !strings.Contains(context, want) {
+		t.Errorf("todayContext() = %q, want %q", context, want)
 	}
 	if !strings.HasPrefix(context, "<current-date>") || !strings.HasSuffix(strings.TrimSpace(context), "</current-date>") {
 		t.Errorf("todayContext() is not wrapped in a tag: %q", context)
@@ -131,7 +142,7 @@ func TestCurrentDateSitsAfterTheStaticPrompt(t *testing.T) {
 	if strings.Contains(prompt, "<current-date>") {
 		t.Errorf("the date is in the system prompt:\n%s", prompt)
 	}
-	if tail := dateTailItem(); !strings.Contains(tail.Text, "<current-date>") {
+	if tail := runner.dateTailItem(nil); !strings.Contains(tail.Text, "<current-date>") {
 		t.Errorf("date tail missing: %+v", tail)
 	}
 }

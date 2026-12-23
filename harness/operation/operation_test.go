@@ -460,7 +460,7 @@ func TestBatchEditAppliesEveryChange(t *testing.T) {
 		if r.Status != StatusCompleted {
 			t.Fatalf("status %s: %s", r.Status, r.Error)
 		}
-		if !strings.Contains(r.Output, "applied 3") {
+		if !strings.Contains(r.Output, "Made 3 changes") {
 			t.Errorf("output = %q, want it to report the count", r.Output)
 		}
 	case <-time.After(10 * time.Second):

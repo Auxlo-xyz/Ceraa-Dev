@@ -21,17 +21,22 @@ func TestGoalOneToolPlanStringLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got goal.Goal
-	if err := json.Unmarshal([]byte(out), &got); err != nil || got.Plan != "- build\n- test" || got.Status != goal.StatusActive {
-		t.Fatalf("create %v %+v", err, got)
+	for _, want := range []string{"Goal: ship it", "Status: active", "Plan:\n- build\n- test"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("create missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "{") {
+		t.Fatalf("create still returns raw JSON:\n%s", out)
 	}
 	out, err = runGoal(spec(map[string]any{"status": "blocked", "reason": "waiting"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = json.Unmarshal([]byte(out), &got)
-	if got.Status != goal.StatusBlocked || got.Reason != "waiting" || got.Plan == "" {
-		t.Fatalf("blocked %+v", got)
+	for _, want := range []string{"Status: blocked", "Reason: waiting", "- build"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("blocked missing %q:\n%s", want, out)
+		}
 	}
 	out, err = runGoal(spec(nil))
 	if err != nil || !strings.Contains(out, "ship it") {
@@ -60,22 +65,13 @@ func TestGoalTerminalStatusWinsOverObjectiveAndPlan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got goal.Goal
-		if err := json.Unmarshal([]byte(out), &got); err != nil {
-			// Completion may wrap the goal with a fold note.
-			var wrapped struct {
-				Goal goal.Goal `json:"goal"`
+		for _, want := range []string{"Goal: ship it", "Status: " + status, "Reason: done waiting", "- build\n- test"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("status %s missing %q:\n%s", status, want, out)
 			}
-			if err := json.Unmarshal([]byte(out), &wrapped); err != nil {
-				t.Fatal(err)
-			}
-			got = wrapped.Goal
-		}
-		if string(got.Status) != status || got.Objective != "ship it" || got.Plan != "- build\n- test" || got.Reason != "done waiting" {
-			t.Fatalf("status %s got %+v", status, got)
 		}
 	}
-	if !strings.Contains((&GoalTool{}).Description(), "wins over objective/plan") {
+	if !strings.Contains((&GoalTool{}).Description(), "wins over both") {
 		t.Fatal("description must state status precedence")
 	}
 }
@@ -93,12 +89,12 @@ func TestGoalSchemaHasNoStructuredPlan(t *testing.T) {
 func TestGoalMigratesLegacyStructuredPlan(t *testing.T) {
 	g := goal.Goal{Objective: "x", Todos: []goal.Todo{{Content: "build", Status: "pending"}}, Invariants: []string{"keep"}, Decisions: []goal.Decision{{Choice: "a", Why: "b"}}}
 	g.MigratePlan()
-	for _, want := range []string{"build", "Invariant: keep", "Decision: a"} {
+	for _, want := range []string{"build", "Must hold: keep", "Decided: a"} {
 		if !strings.Contains(g.Plan, want) {
 			t.Fatalf("plan %q", g.Plan)
 		}
 	}
-	if !strings.Contains(goal.RenderActive(g), "Plan:") {
+	if !strings.Contains(goal.RenderActive(g), "Your plan so far:") {
 		t.Fatal("tail")
 	}
 }

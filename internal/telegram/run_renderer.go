@@ -1570,6 +1570,9 @@ func sendPlainFallback(token string, chatID int64, text string) int {
 }
 
 func sendPlainFallbackThread(token string, chatID int64, threadID int, text string) int {
+	// Plain text cannot render a table, but healing still puts each row on
+	// its own line instead of leaving the collapsed paragraph as written.
+	text = fixTables(text)
 	sent := 0
 	for _, piece := range chunkTelegramPlain(text, 4000) {
 		if sendPlainMessageThread(token, chatID, threadID, piece) != 0 {
@@ -1965,7 +1968,7 @@ func toolArgsSummary(name string, args map[string]any) string {
 		key = "pattern"
 	case "grep":
 		key = "pattern"
-	case "goal":
+	case "goal", "create_goal", "update_goal":
 		key = "objective"
 	case "websearch":
 		key = "query"
@@ -2080,15 +2083,19 @@ func toolDisplayName(name string) string {
 		return "Find files"
 	case "grep":
 		return "Search files"
-	case "goal":
-		return "🎯 Goal"
+	case "goal", "update_goal":
+		return "⟳ Update goal"
+	case "create_goal":
+		return "🎯 Set goal"
+	case "get_goal":
+		return "Goal status"
 	case "schedule":
-		return "Setting schedule"
+		return "Setting up a follow-up"
 	case "run_batch":
-		return "⚡ Run batch"
+		return "⚡ Run steps together"
 	default:
 		if name == "" {
-			return "Run tool"
+			return "Working"
 		}
 		return strings.ReplaceAll(name, "_", " ")
 	}
@@ -2215,7 +2222,7 @@ func cleanToolLabel(name string) string {
 	case "mcp_use":
 		return "Using a connected tool"
 	case "subagent":
-		return "Delegating a task"
+		return "Handing work off"
 	case "research":
 		return "Researching"
 	case "question":
@@ -2223,24 +2230,21 @@ func cleanToolLabel(name string) string {
 	case "goal":
 		return "Updating the goal"
 	case "schedule":
-		return "Setting a schedule"
+		return "Setting up a follow-up"
 	case "recall":
-		return "Recalling memory"
+		return "Looking up memory"
 	case "forget":
-		return "Forgetting that as asked"
+		return "Forgetting that, as asked"
 	case "list_secrets":
-		return "Listing stored secrets"
+		return "Checking stored secret names"
 	case "send_media":
-		return "Sending media"
+		return "Sending a file"
 	case "tg_react":
 		return "Reacting"
 	case "run_batch":
-		return "Running a batch"
+		return "Running a few steps together"
 	default:
-		if name == "" {
-			return "Working"
-		}
-		return "Using " + strings.ReplaceAll(name, "_", " ")
+		return "Working"
 	}
 }
 
@@ -2336,7 +2340,7 @@ func formatToolActivityRaw(tools []toolActivity) string {
 		line := display
 		if boldWordTool(name) || bare {
 			line = "<b>" + display + "</b>"
-			if name == "goal" {
+			if name == "goal" || name == "update_goal" {
 				line = "⟳ " + line
 			}
 		} else {
@@ -2417,7 +2421,7 @@ func boldWordTool(name string) bool {
 	// Goals: creation commits the whole conversation, and its read/update
 	// follow-ups render the same way so the set reads as one family. The
 	// update glyph is retained by the formatter, not this list.
-	case "goal":
+	case "goal", "create_goal", "get_goal", "update_goal":
 		return true
 	}
 	return false
@@ -2454,8 +2458,12 @@ func toolIcon(name string) string {
 
 	case "websearch":
 		return "🔍"
-	case "goal":
+	case "goal", "create_goal":
 		return "🎯"
+	case "get_goal":
+		return "◎"
+	case "update_goal":
+		return "⟳"
 	case "run_command_with_secret":
 		return "🔐"
 	case "list_secrets":

@@ -19,7 +19,7 @@ import (
 func (s *Server) auditOwner(w http.ResponseWriter, r *http.Request) bool {
 	actor, ok := actorFromContext(r.Context())
 	if !ok || s.cfg.AllowID <= 0 || actor.ID != strconv.FormatInt(s.cfg.AllowID, 10) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		http.Error(w, "That is not yours to change, so nothing changed.", http.StatusForbidden)
 		return false
 	}
 	return true
@@ -71,12 +71,12 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, err := auditFilterFromRequest(r, 100)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	events, err := auditlog.Read(filter)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if events == nil {
@@ -102,7 +102,7 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, err := auditFilterFromRequest(r, 0)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
@@ -110,7 +110,7 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 		format = "jsonl"
 	}
 	if format != "jsonl" && format != "csv" {
-		http.Error(w, "format must be jsonl or csv", http.StatusBadRequest)
+		http.Error(w, "Pick jsonl or csv, then try again.", http.StatusBadRequest)
 		return
 	}
 	// Record the export itself before streaming, so the trail shows who

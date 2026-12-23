@@ -206,7 +206,7 @@ func TestInBandCompactionWritesMemoryOverTheLiveRequest(t *testing.T) {
 		t.Error("no checkpoint was written to the session")
 	}
 	for _, message := range sess.Messages {
-		if strings.Contains(message.Content, "write it as yourself, to yourself") {
+		if strings.Contains(message.Content, "Record what you need to remember from everything above") {
 			t.Error("the instruction leaked into the session transcript")
 		}
 	}

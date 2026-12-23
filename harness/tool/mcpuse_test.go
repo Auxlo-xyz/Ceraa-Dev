@@ -468,7 +468,7 @@ func searchComp() *mcpComp {
 func TestMcpSearchView(t *testing.T) {
 	setMcpComps(t, searchComp(), &mcpComp{entry: mcpEntry{Name: "idle"}, note: "not approved yet"})
 	overview := mcpSearchView("", "")
-	if !strings.Contains(overview, "plug (2 tools): echo, boom") || !strings.Contains(overview, "idle: no tools available right now (not approved yet)") {
+	if !strings.Contains(overview, "plug (2 tools): echo, boom") || !strings.Contains(overview, "idle has no tools available right now: not approved yet") {
 		t.Fatalf("overview: %q", overview)
 	}
 	if strings.Contains(overview, "\"type\"") {
@@ -478,10 +478,10 @@ func TestMcpSearchView(t *testing.T) {
 	if !strings.Contains(match, "plug.echo") || !strings.Contains(match, `mcp_use(action="call", mcp="plug", tool="echo")`) || !strings.Contains(match, "\"text\"") {
 		t.Fatalf("match: %q", match)
 	}
-	if s := mcpSearchView("zzz", ""); !strings.Contains(s, "no mcp tool matches") {
+	if s := mcpSearchView("zzz", ""); !strings.Contains(s, "No MCP tool matches") {
 		t.Fatalf("no match: %q", s)
 	}
-	if s := mcpSearchView("", "nope"); !strings.Contains(s, "no mcp named nope") {
+	if s := mcpSearchView("", "nope"); !strings.Contains(s, "no MCP tool server named nope") {
 		t.Fatalf("unknown mcp: %q", s)
 	}
 }
@@ -495,16 +495,16 @@ func TestMcpCallTranslate(t *testing.T) {
 	if spec.Type != "plug.echo" || spec.Args["text"] != "hi" {
 		t.Fatalf("spec: %+v", spec)
 	}
-	if _, err := mcpCallTranslate("nope", "echo", nil); err == nil || !strings.Contains(err.Error(), "no mcp named nope") {
+	if _, err := mcpCallTranslate("nope", "echo", nil); err == nil || !strings.Contains(err.Error(), "no MCP tool server named nope") {
 		t.Fatalf("unknown mcp: %v", err)
 	}
-	if _, err := mcpCallTranslate("idle", "echo", nil); err == nil || !strings.Contains(err.Error(), "no tools loaded right now") || !strings.Contains(err.Error(), "not approved yet") {
+	if _, err := mcpCallTranslate("idle", "echo", nil); err == nil || !strings.Contains(err.Error(), "no tools ready right now") || !strings.Contains(err.Error(), "not approved yet") {
 		t.Fatalf("unloaded mcp: %v", err)
 	}
 	if _, err := mcpCallTranslate("plug", "nope", nil); err == nil || !strings.Contains(err.Error(), "echo, boom") {
 		t.Fatalf("missing tool: %v", err)
 	}
-	if _, err := mcpCallTranslate("plug", "echo", map[string]any{}); err == nil || !strings.Contains(err.Error(), "action=search") {
+	if _, err := mcpCallTranslate("plug", "echo", map[string]any{}); err == nil || !strings.Contains(err.Error(), "search first to see what it takes") {
 		t.Fatalf("schema violation: %v", err)
 	}
 }
@@ -550,7 +550,7 @@ func TestMcpFaceEndToEnd(t *testing.T) {
 	// The helper's echo schema declares additionalProperties:false, so any
 	// named argument is refused here exactly as the direct call path would
 	// refuse it, and the empty call goes through.
-	if _, err := face.Translate(map[string]any{"action": "call", "mcp": "plug", "tool": "echo", "args": map[string]any{"text": "x"}}); err == nil || !strings.Contains(err.Error(), "action=search") {
+	if _, err := face.Translate(map[string]any{"action": "call", "mcp": "plug", "tool": "echo", "args": map[string]any{"text": "x"}}); err == nil || !strings.Contains(err.Error(), "search first to see what it takes") {
 		t.Fatalf("schema violation not refused: %v", err)
 	}
 	spec, err := face.Translate(map[string]any{"action": "call", "mcp": "plug", "tool": "echo"})

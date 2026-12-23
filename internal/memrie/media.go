@@ -284,10 +284,14 @@ func StripMediaForScope(hits []Hit, runScope string) []Hit {
 	return hits
 }
 
-// renderMediaRef names the reattach handle for one hit, in the
-// exact argument shape send_media takes, so the model can resend
-// the original file instead of describing it from memory. Empty
-// when the hit carries no usable reference.
+// renderMediaRef names the reattach handle for one hit, after the
+// sentence it belongs to: the original file is available to resend,
+// and the handle (path, or file_id with its kind) comes last. The
+// old form was tool syntax inside memory ("[media photo \"x.jpg\"
+// album a1: resend the original with send_media path=\"...\"]");
+// send_media's own description already says it takes a path or a
+// file_id, so the memory only has to say the original is there and
+// where. Empty when the hit carries no usable reference.
 func renderMediaRef(h Hit) string {
 	media := h.Media
 	if media == nil {
@@ -298,20 +302,22 @@ func renderMediaRef(h Hit) string {
 		kind = "file"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, " [media %s", kind)
+	b.WriteString(" (original " + kind)
 	if media.Filename != "" {
 		fmt.Fprintf(&b, " %q", media.Filename)
 	}
 	if media.AlbumID != "" {
-		fmt.Fprintf(&b, " album %s", media.AlbumID)
+		fmt.Fprintf(&b, ", from album %s,", media.AlbumID)
 	}
 	switch {
 	case media.Path != "":
-		fmt.Fprintf(&b, ": resend the original with send_media path=%q", media.Path)
+		fmt.Fprintf(&b, " available to resend: %s", media.Path)
 	case media.FileID != "":
-		fmt.Fprintf(&b, ": resend the original with send_media file_id=%q kind=%q", media.FileID, sendMediaKind(kind))
+		fmt.Fprintf(&b, " available to resend with send_media using file_id %q and kind %q", media.FileID, sendMediaKind(kind))
+	default:
+		return ""
 	}
-	b.WriteString("]")
+	b.WriteString(")")
 	return b.String()
 }
 

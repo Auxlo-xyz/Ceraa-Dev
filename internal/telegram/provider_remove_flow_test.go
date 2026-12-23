@@ -196,7 +196,7 @@ func TestProviderAndModelAreSeparateMenus(t *testing.T) {
 	}
 	// And it names the model actually answering, with its details.
 	labels := labelsIn(t, menus.ModelMenuForTest())
-	for _, want := range []string{"alpha/model", "Provider: alpha", "Endpoint: alpha.example"} {
+	for _, want := range []string{"alpha/model", "Provider: alpha", "Provider address: alpha.example"} {
 		if !strings.Contains(labels, want) {
 			t.Errorf("the model menu does not show %q: %s", want, labels)
 		}
@@ -209,7 +209,7 @@ func TestModelMenuWithNoActiveModel(t *testing.T) {
 	restore := stubBothState(t)
 	t.Cleanup(restore)
 	labels := labelsIn(t, menus.ModelMenuForTest())
-	if !strings.Contains(labels, "No model is active") {
+	if !strings.Contains(labels, "No model picked yet") {
 		t.Errorf("model menu with no model says %q", labels)
 	}
 }

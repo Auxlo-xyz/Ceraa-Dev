@@ -36,10 +36,10 @@ import (
 )
 
 var (
-	ErrNotOwner = errors.New("only the owner can manage context packs")
-	ErrNotFound = errors.New("context pack not found")
-	ErrExists   = errors.New("context pack already exists")
-	ErrInvalid  = errors.New("invalid context pack")
+	ErrNotOwner = errors.New("only the owner can change business details")
+	ErrNotFound = errors.New("I do not know those business details")
+	ErrExists   = errors.New("those business details already exist")
+	ErrInvalid  = errors.New("those business details do not look right")
 )
 
 // Section kinds. The first four are the business core every template
@@ -203,11 +203,11 @@ func cleanSections(in []Section) ([]Section, error) {
 			kind = KindCustom
 		}
 		if !sectionKinds[kind] {
-			return nil, fmt.Errorf("%w: unknown section kind %q", ErrInvalid, sec.Kind)
+			return nil, fmt.Errorf("%w: I do not know the section kind %q. Use company, clients, products, tone, operations, or custom.", ErrInvalid, sec.Kind)
 		}
 		body := redact.SecretsInText(strings.TrimSpace(sec.Body))
 		if len([]rune(body)) > maxSectionChars {
-			return nil, fmt.Errorf("%w: section %q over %d chars", ErrInvalid, sec.Title, maxSectionChars)
+			return nil, fmt.Errorf("%w: section %q is over %d characters. Shorten it and try again.", ErrInvalid, sec.Title, maxSectionChars)
 		}
 		title := strings.TrimSpace(sec.Title)
 		if title == "" {
@@ -559,6 +559,7 @@ func (s *Service) Match(query, runScope string, capChars int) MatchResult {
 	lowQuery := " " + strings.Join(strings.Fields(strings.ToLower(query)), " ") + " "
 	var matched []MatchedSection
 	var missing []string
+	var relevantBlanks []string
 	for pi, pack := range entry.packs {
 		if !config.PrivacyVisible(runScope, pack.Scope) {
 			continue
@@ -567,10 +568,17 @@ func (s *Service) Match(query, runScope string, capChars int) MatchResult {
 		for si, sec := range pack.Sections {
 			prepared := entry.prepared[pi].sections[si]
 			body := prepared.body
+			score := scorePrepared(lowQuery, qTokens, prepared)
 			if body == "" {
+				// A blank section only earns a note in the block
+				// when this message actually asks about it. The
+				// full missing list still rides MatchResult for
+				// owner surfaces.
+				if strings.TrimSpace(sec.Body) != "" && score >= 1 {
+					relevantBlanks = append(relevantBlanks, sec.Title)
+				}
 				continue
 			}
-			score := scorePrepared(lowQuery, qTokens, prepared)
 			// Evidence gate: one shared body word is coincidence,
 			// not relevance. A title, kind, keyword, or entity hit,
 			// or two body words, is the minimum to spend context.
@@ -601,24 +609,27 @@ func (s *Service) Match(query, runScope string, capChars int) MatchResult {
 		return MatchResult{Missing: missing}
 	}
 	// Render under the cap: whole sections first, the last one
-	// truncated to fit, the rest dropped. Placeholder text is already
-	// gone; only its count rides, so the model knows data is missing
-	// without the TODO wording spending context.
-	header := "<context-pack>\nBusiness context matched to this turn. Use only what is here; do not invent pack facts."
+	// shortened with an ellipsis to fit, the rest dropped. Plain
+	// title lines, no pack or kind labels: those are filing, and
+	// the section metadata rides MatchResult.Sections out of band.
+	header := "<context-pack>\nBackground about the business that fits this message. Use it for business details and do not invent details it does not cover. What the person says now wins."
 	footer := "</context-pack>"
-	if len(missing) > 0 {
-		footer = fmt.Sprintf("(%d placeholder section(s) omitted as unfilled.)\n</context-pack>", len(missing))
+	if note := blankSectionNote(relevantBlanks); note != "" {
+		footer = note + "\n</context-pack>"
 	}
 	budget := capChars - len(header) - len(footer) - 2
 	var lines []string
 	var kept []MatchedSection
 	for _, sec := range matched {
-		line := "- [" + sec.PackID + "/" + sec.Kind + "] " + sec.Title + ": " + strings.Join(strings.Fields(sec.Body), " ")
+		line := renderPackSection(sec)
 		if len(line) > budget {
 			if budget < 80 {
 				break
 			}
-			line = strings.TrimSpace(line[:budget-3]) + "..."
+			line = config.EllipsisLine(line, budget)
+			if line == "" {
+				break
+			}
 			lines = append(lines, line)
 			sec.Body = line
 			kept = append(kept, sec)
@@ -638,6 +649,60 @@ func (s *Service) Match(query, runScope string, capChars int) MatchResult {
 		Block:    header + "\n" + strings.Join(lines, "\n") + "\n" + footer,
 		Sections: kept, Missing: missing,
 	}
+}
+
+// blankSectionNote names the relevant sections that are still
+// blank, in plain words, so the model says the detail is missing
+// instead of inventing it. Irrelevant blanks stay out of the block.
+func blankSectionNote(titles []string) string {
+	seen := map[string]bool{}
+	var names []string
+	for _, title := range titles {
+		title = strings.TrimSpace(title)
+		if title == "" || seen[strings.ToLower(title)] {
+			continue
+		}
+		seen[strings.ToLower(title)] = true
+		names = append(names, title)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) == 1 {
+		return "The " + names[0] + " section is still blank, so do not invent what belongs there."
+	}
+	shown := names
+	suffix := ""
+	if len(shown) > 3 {
+		shown = shown[:3]
+		suffix = ", and others"
+	}
+	return "These sections are still blank: " + strings.Join(shown, ", ") + suffix + ". Do not invent what belongs there."
+}
+
+// renderPackSection renders one section as a plain title line with
+// its body lines kept in shape, instead of flattening the body into
+// one wall of text. A body that repeats its own title loses the
+// repetition.
+func renderPackSection(sec MatchedSection) string {
+	body := strings.TrimSpace(sec.Body)
+	if prefix := sec.Title + ":"; len(body) > len(prefix) && strings.EqualFold(body[:len(prefix)], prefix) {
+		body = strings.TrimSpace(body[len(prefix):])
+	}
+	var lines []string
+	for _, line := range strings.Split(body, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return "- " + sec.Title
+	}
+	out := "- " + sec.Title + ": " + lines[0]
+	for _, line := range lines[1:] {
+		out += "\n  " + line
+	}
+	return out
 }
 
 // SeedJSON renders an onboarding seed in pack format. Field keys map

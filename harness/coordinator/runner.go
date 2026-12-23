@@ -691,7 +691,7 @@ func defaultToolOutputDir(goalDir string) string {
 func (r *toolRunner) RunTool(ctx context.Context, spec operation.Spec) (string, time.Duration, error) {
 	t, ok := r.reg.Get(spec.Type)
 	if !ok {
-		return "", 0, fmt.Errorf("unknown tool type: %s", spec.Type)
+		return "", 0, fmt.Errorf("I do not know how to run that here: %s", spec.Type)
 	}
 	// Tool timing diagnostics: every call logs its wall time and outcome so a
 	// slow send, write or browse is visible in the runtime log. Logging only:
@@ -889,7 +889,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// One memory context per message: it loads the goal, and
 			// the pack query below shares the same secondary text.
 			memoryCtx := r.memoryContext(sess)
-			related := r.memory.blockFor(r.store.Dir(), config.MemoryQuery{
+			related, relatedMeta := r.memory.blockForWithMeta(r.store.Dir(), config.MemoryQuery{
 				Primary:        user,
 				Secondary:      memoryCtx,
 				CurrentSession: r.cfg.SessionID,
@@ -923,7 +923,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			if sess.BondSnapshotAt != nil {
 				bondAge = time.Since(*sess.BondSnapshotAt)
 			}
-			related = r.memrieRelated(related, user, scope, bondAge)
+			related = r.memrieRelated(related, relatedMeta, user, scope, bondAge)
 			if related != "" {
 				content = related + "\n\n" + user
 			}
@@ -1225,25 +1225,21 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				// tell "this child gave up" from "this child finished".
 				logger.Warn(fmt.Sprintf("run abandoned for %s: %d requests, hard limit %d", r.cfg.SessionID, step, hardAt))
 				return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed,
-					fmt.Errorf("abandoned after %d requests", step))
+					fmt.Errorf("this ran too long and was stopped before it finished; ask again and it can pick up from the saved goal and notes"))
 			case step >= yieldAt && !budgetYielded:
 				// Force one final text-only answer. The point is to convert what was
 				// found into a report before giving up on it.
 				budgetYielded = true
 				forceFinalResponse = true
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Stop working and report now: what you found, what you changed, and what is unfinished. Do not call more tools."})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Stop here and tell the user where things stand: what you found, what you changed, and what is still unfinished. No more tool calls."})
 			case step >= soft && !budgetWarned:
 				budgetWarned = true
-				notice := fmt.Sprintf("You have used %d requests in this run (soft budget: %d). "+
-					"Wrap up now: finish the current step and give your final report. At %d requests the run is "+
-					"stopped and asked to yield whatever it has.", step, soft, yieldAt)
+				notice := "You have spent a while on this. Finish what you are in the middle of and report where things stand. " +
+					"If it runs much longer, it will be stopped and asked to report as things are."
 				if r.cfg.BudgetNotice != nil {
 					notice = r.cfg.BudgetNotice(step, soft)
 				}
-				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: notice})
-				if err := r.store.Save(sess); err != nil {
-					return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
-				}
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: notice})
 			}
 		}
 		for i := range sess.Runs {
@@ -1338,7 +1334,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 		r.refreshGoalTail()
 		r.refreshFollowThroughTail(sess)
 		r.refreshStateTail(sess)
-		promptTail := append([]llm.Item{dateTailItem()}, r.promptTailItems()...)
+		promptTail := append([]llm.Item{r.dateTailItem(sess)}, r.promptTailItems()...)
 		baseMessages := r.messages(sess, toolDefs)
 		if len(sess.Messages) > 1 && !hasConversationTurn(baseMessages) {
 			// A run that had history to send lost all of it in assembly, leaving
@@ -1348,7 +1344,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 			// transport-shaped report for a budget problem we can see here. Fail
 			// locally, before the request exists on the wire, with the one thing
 			// the owner can act on.
-			runErr := fmt.Errorf("context window exhausted: the system prompt and tool catalogue leave no room for a conversation turn; start a new chat or fold this one")
+			runErr := fmt.Errorf("this conversation has grown too large to continue here; start a new chat, or compact this one first")
 			return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, runErr)
 		}
 		requestMessages := baseMessages
@@ -1673,9 +1669,9 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 				if degradation.exhausted() {
 					forceFinalResponse = true
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Tool calls kept truncating at the output limit even after context folds. Stop and report your current state and what remains, in plain text only."})
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your tool calls keep getting cut off because they are too long. Stop here and tell the user where things stand and what is left, in plain text."})
 				} else {
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous tool call was cut off by the output limit and was discarded whole, nothing was executed. Emit one smaller structured tool call now, splitting large writes or edits into pieces."})
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "That tool call was too long and got cut off, so nothing ran. Send a smaller one, splitting any large write or edit into pieces."})
 				}
 				step++
 				continue
@@ -1694,7 +1690,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if degradation.foldDue() {
 					r.foldForDegradation(ctx, sess, degradation, "repeated truncation")
 				}
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous reply was cut off by the output limit. Continue exactly from where it stopped, do not repeat what is already written, and finish the answer or call the next tool."})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "That reply got cut off. Carry on from where it stopped without repeating what is already there, then finish the answer or make the next call."})
 				step++
 				continue
 			}
@@ -1704,7 +1700,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if degradation.foldDue() {
 					r.foldForDegradation(ctx, sess, degradation, "truncated reasoning")
 				}
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous reply spent its whole output budget without an answer or a tool call. Emit exactly one short structured tool call now, or the final answer, nothing else."})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "That reply used up its space without reaching an answer or a tool call. Send one short tool call, or just the answer."})
 				step++
 				continue
 			}
@@ -1730,7 +1726,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					pendingDegradationReason = "pseudo-call text beside structured calls"
 				}
 				if !budgetYielded {
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Some tool calls in your previous message arrived as malformed text and were discarded; only structured tool calls execute. If any discarded call is still needed, reissue it as a structured tool call."})
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Some of those calls came through as plain text, so they did not run. If you still need any of them, send them again as proper tool calls."})
 				}
 			}
 		}
@@ -1747,7 +1743,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				if validated, invalid := r.validateRawBatch(rb); invalid == "" {
 					reissue = rawBatchReissue(validated)
 				} else {
-					reissue = "Your previous run_batch arrived as raw JSON text and was discarded, nothing was executed. Call " + invalid + " did not validate. Emit exactly one structured run_batch tool call with corrected calls, nothing else."
+					reissue = "Those calls came through as plain text, so none of them ran. Call " + invalid + " also needs fixing. Send the corrected calls again as one run_batch tool call."
 				}
 			} else if textCall, ok := llm.ParseTextToolCall(content.String()); ok {
 				calls = []llm.StreamedToolCall{textCall}
@@ -1775,7 +1771,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 						if validated, invalid := r.validateRawBatch(rawBatch{calls: s.calls}); invalid == "" {
 							reissue = rawBatchReissue(validated)
 						} else {
-							reissue = "Your previous tool calls arrived as malformed text and were discarded, nothing was executed. Call " + invalid + " did not validate. Emit exactly one structured tool call now, nothing else."
+							reissue = "Those calls came through as plain text, so none of them ran. Call " + invalid + " also needs fixing. Send one corrected tool call."
 						}
 					}
 				}
@@ -1803,11 +1799,11 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				}
 				if degradation.exhausted() || (r.cfg.Compactor == nil && autoHealFailures >= 3) {
 					forceFinalResponse = true
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Tool calls kept arriving as malformed text. Stop and report your current state and what remains, in plain text only."})
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your tool calls keep coming through as plain text instead of proper calls. Stop here and tell the user where things stand and what is left, in plain text."})
 				} else if reissue != "" {
 					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: reissue})
 				} else {
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous tool call arrived as malformed text and was discarded. Emit exactly one short structured tool call now, nothing else."})
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "That call came through as plain text, so it did not run. Send it again as one short, proper tool call."})
 				}
 				step++
 				continue
@@ -1848,7 +1844,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				pendingDegradationFold = true
 				pendingDegradationReason = "repeated prose"
 			} else if !forceFinalResponse && r.foldForDegradation(ctx, sess, degradation, "repeated prose") {
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous reply repeated itself and the context has been folded into memory. Continue the task from the memory, retained tail, goal, and state, and give the next step or final answer once, without repeating."})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "That reply started repeating itself, so the conversation has been summarised to make room. Pick the task back up from the summary and the recent messages, and give the next step or the answer once."})
 				step++
 				continue
 			}
@@ -1897,7 +1893,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					}
 					finalContentRetryUsed = true
 					forceFinalResponse = true
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Your previous response contained reasoning but no final answer. Return the final answer only. Do not call tools or include reasoning."})
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "That last turn did not include an answer for the user. Give the answer now, in plain text, without tool calls."})
 					step++
 					continue
 				}
@@ -2152,7 +2148,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					r.opMgr.CancelAll()
 					var unknownIDs []string
 					for id := range pending {
-						results[id] = "Error: operation canceled before a durable result was recorded"
+						results[id] = "Error: that was cancelled before it finished, so nothing was recorded."
 						marked, err := r.markUnknown(sess, id, ctx.Err())
 						if err != nil {
 							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
@@ -2184,7 +2180,7 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 					r.opMgr.CancelAll()
 					var unknownIDs []string
 					for id := range pending {
-						results[id] = "Error: operation outcome is unknown after timeout"
+						results[id] = "Error: that timed out, so it is unclear whether it took effect. Check before trying again."
 						marked, err := r.markUnknown(sess, id, fmt.Errorf("operation timeout"))
 						if err != nil {
 							return Result{Usage: runUsage, Cost: runCost, PricingStatus: pricingStatus}, finish(sessionstore.RunFailed, err)
@@ -2257,14 +2253,29 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 				autoHealFailures = 0
 				correctiveSignature, correctiveStreak = "", 0
 				if !budgetYielded {
-					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "The context has been folded into memory because recent output was degrading. Continue the task from the memory, capped user turns, retained tail, goal, and state. Do not repeat work already recorded there."})
+					r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "The conversation has been summarised to make room because the recent replies were going in circles. Pick the task back up from the summary and the recent messages, and do not redo work that is already recorded."})
 				}
 			} else if degradation.exhausted() || correctiveStreak >= 2 || (r.cfg.Compactor == nil && correctiveStreak >= 4) {
 				forceFinalResponse = true
-				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "Output kept degrading (" + reason + ") even after context folds. Stop and report your current state, what is done, and what remains, in plain text only."})
+				r.setPromptTail(llm.Item{Kind: "text", Role: llm.RoleUser, Text: "The replies kept going wrong even after summarising to make room. Stop here and tell the user where things stand, what is done, and what is left, in plain text."})
 			}
 		}
 		step++
+	}
+}
+
+// backgroundStateWords turns a task state into plain words for the note
+// the model reads.
+func backgroundStateWords(state string) string {
+	switch state {
+	case "completed", "done", "finished":
+		return "finished"
+	case "failed", "error":
+		return "failed"
+	case "cancelled", "canceled", "stopped":
+		return "was stopped"
+	default:
+		return state
 	}
 }
 
@@ -2325,7 +2336,7 @@ func (r *Runner) handleInbox(ctx context.Context, sess *sessionstore.Session) (i
 				// Prefixed as a synthetic turn: this is the harness relaying a
 				// child's report, not the person speaking, and compaction's
 				// user-message handling must not pin it as instructions.
-				note := fmt.Sprintf("[system note] Background task %s (%s) %s:\n<task_result>%s\n</task_result>", payload.TaskID, payload.Kind, payload.State, report)
+				note := fmt.Sprintf("[system note] Background work you started (%s) %s. Its report:\n%s", payload.Kind, backgroundStateWords(string(payload.State)), report)
 				sess.Messages = append(sess.Messages, sessionstore.Message{Role: llm.RoleUser, Content: note})
 				dirty = true
 				reports++
@@ -2436,7 +2447,7 @@ func currentToolDeclarations(reg *tool.Registry, summaries bool) []sessionstore.
 // (tool.SummaryRequired): silent tools render nothing, and question/goal
 // keep their bespoke chat lines.
 
-const summaryPropertyDescription = "Required first: natural language, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\". No commands, paths, code."
+const summaryPropertyDescription = "Short plain-English label for the user, under 90 characters: what this step is for. No commands, paths, or code."
 
 // schemaDeclaresSummary reports whether a tool's own schema already owns a
 // summary property (an MCP server tool can). Injection skips those and the
@@ -2680,19 +2691,17 @@ func naturalSlashToken(tok string) bool {
 // names are rejected so the repair retry can ask for a rewrite.
 func summaryProblem(toolName, text string) string {
 	if len([]rune(text)) < 3 {
-		return "summary is missing or too short"
+		return "the label is missing or too short"
 	}
 	lower := strings.ToLower(text)
 	if genericSummaries[lower] || strings.EqualFold(text, toolName) ||
 		strings.EqualFold(text, strings.ReplaceAll(toolName, "_", " ")) {
-		return "summary is generic or just the tool name"
+		return "the label is too general, or it is just the tool name"
 	}
 	fields := strings.Fields(text)
 	first := strings.ToLower(strings.Trim(fields[0], ".,:;"))
 	rawStarters := map[string]bool{
-		"running": true, "editing": true, "executing": true, "using": true,
-		"bash": true, "read": true, "write": true, "edit": true,
-		"edit_line": true, "batch_edit_file": true, "webfetch": true,
+		"bash": true, "edit_line": true, "batch_edit_file": true, "webfetch": true,
 		"websearch": true, "subagent": true, "mcp_use": true,
 		"export": true, "cd": true, "ls": true, "cat": true, "grep": true,
 		"rg": true, "git": true, "go": true, "cargo": true, "npm": true,
@@ -2700,35 +2709,46 @@ func summaryProblem(toolName, text string) string {
 		"cp": true, "mv": true, "python": true, "python3": true, "node": true,
 	}
 	if rawStarters[first] {
-		return "summary starts like a command or tool name, not natural language"
+		return "the label starts like a command or tool name"
+	}
+	// Running, editing, reading and the like are ordinary words when what
+	// follows is plain ("Running the tests", "Editing the config"). They
+	// only read as machinery when the next word is a command or tool name
+	// ("Running bash", "Editing main.rs" is caught by the file-name check).
+	if (first == "running" || first == "editing" || first == "executing" || first == "using" ||
+		first == "read" || first == "write" || first == "edit") && len(fields) > 1 {
+		second := strings.ToLower(strings.Trim(fields[1], ".,:;"))
+		if rawStarters[second] || second == "command" || second == "tool" {
+			return "the label starts like a command or tool name"
+		}
 	}
 	if strings.ContainsAny(text, ";|<>`$\\{}[]()") ||
 		strings.Contains(text, "&&") || strings.Contains(text, "||") ||
 		strings.Contains(text, "=>") || strings.Contains(text, "::") ||
 		strings.Contains(text, "://") {
-		return "summary contains shell syntax or code"
+		return "the label contains shell syntax or code"
 	}
 	for _, token := range fields {
 		tok := strings.Trim(token, ".,:;!?\"'")
 		if (strings.Contains(tok, "/") && !naturalSlashToken(tok)) || strings.HasPrefix(tok, "~") {
-			return "summary contains a file path"
+			return "the label contains a file path"
 		}
 		if strings.Contains(tok, "_") || strings.Contains(tok, "=") {
-			return "summary contains a code identifier or assignment"
+			return "the label contains a code identifier or assignment"
 		}
 		if len(tok) > 1 && strings.HasPrefix(tok, "-") {
-			return "summary contains a command flag"
+			return "the label contains a command flag"
 		}
 		if i := strings.LastIndex(tok, "."); i > 0 && i < len(tok)-1 {
 			ext := tok[i+1:]
 			if len(ext) <= 5 && strings.Trim(ext, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == "" &&
 				strings.Trim(tok[:i], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == "" {
-				return "summary contains a file name or code"
+				return "the label contains a file name or code"
 			}
 		}
 		for i := 1; i < len(tok); i++ {
 			if tok[i-1] >= 'a' && tok[i-1] <= 'z' && tok[i] >= 'A' && tok[i] <= 'Z' {
-				return "summary contains a code identifier"
+				return "the label contains a code identifier"
 			}
 		}
 	}
@@ -2828,6 +2848,17 @@ func deriveToolSummary(toolName string, args map[string]any) string {
 		value, _ := args[key].(string)
 		return strings.Join(strings.Fields(value), " ")
 	}
+	// A safe argument makes the fallback specific instead of filler. It is
+	// only borrowed when it already reads as plain words, so a query or
+	// caption carrying a path, code, or a secret-shaped token never rides
+	// into the label.
+	safe := func(text string) string {
+		text = strings.Join(strings.Fields(text), " ")
+		if text == "" || len([]rune(text)) > 64 || summaryProblem(toolName, text) != "" {
+			return ""
+		}
+		return redact.SecretsInText(text)
+	}
 	switch toolName {
 	case "bash":
 		cmd := strings.ToLower(str("command"))
@@ -2835,32 +2866,32 @@ func deriveToolSummary(toolName string, args map[string]any) string {
 		case strings.Contains(cmd, "go test"), strings.Contains(cmd, "cargo test"),
 			strings.Contains(cmd, "pytest"), strings.Contains(cmd, "npm test"),
 			strings.Contains(cmd, "bun test"):
-			return "Testing the change"
+			return "Seeing whether the change works"
 		case strings.Contains(cmd, "go build"), strings.Contains(cmd, "cargo build"),
 			strings.Contains(cmd, "npm run build"), strings.Contains(cmd, "make "):
 			return "Building the project"
 		case strings.HasPrefix(cmd, "git status"), strings.HasPrefix(cmd, "git diff"),
 			strings.HasPrefix(cmd, "git log"), strings.HasPrefix(cmd, "git show"):
-			return "Checking the repository state"
+			return "Checking where the repository stands"
 		case strings.HasPrefix(cmd, "git commit"):
-			return "Saving the work to the repository"
+			return "Saving this work"
 		case strings.HasPrefix(cmd, "git push"):
-			return "Publishing the latest commit"
+			return "Publishing the latest work"
 		case strings.HasPrefix(cmd, "cd "), strings.HasPrefix(cmd, "export "),
 			strings.Contains(cmd, "xdg_config_home"), strings.HasPrefix(cmd, "env "):
-			return "Setting up the workspace"
+			return "Getting the workspace ready"
 		case strings.HasPrefix(cmd, "ls"), strings.HasPrefix(cmd, "find "),
 			strings.HasPrefix(cmd, "rg "), strings.HasPrefix(cmd, "grep "),
 			strings.HasPrefix(cmd, "cat "), strings.HasPrefix(cmd, "head "),
 			strings.HasPrefix(cmd, "tail "):
-			return "Looking through the project files"
+			return "Looking through the files"
 		case strings.HasPrefix(cmd, "curl "), strings.HasPrefix(cmd, "wget "):
 			return "Checking the remote service"
 		case strings.HasPrefix(cmd, "mkdir"), strings.HasPrefix(cmd, "cp "),
 			strings.HasPrefix(cmd, "mv "), strings.HasPrefix(cmd, "rm "):
-			return "Organizing the project files"
+			return "Organizing the files"
 		default:
-			return "Working in the terminal"
+			return "Working on it"
 		}
 	case "read":
 		if path := str("path"); path != "" {
@@ -2875,7 +2906,7 @@ func deriveToolSummary(toolName string, args map[string]any) string {
 			return "Writing " + summaryFileWords(path)
 		}
 		return "Writing the file"
-	case "edit_line", "batch_edit_file":
+	case "edit", "edit_line", "batch_edit_file":
 		if path := str("path"); path != "" {
 			return "Updating " + summaryFileWords(path)
 		}
@@ -2886,23 +2917,44 @@ func deriveToolSummary(toolName string, args map[string]any) string {
 	case "webfetch":
 		return "Reading a web page"
 	case "websearch":
-		return "Searching the web for background"
+		if query := safe(str("query")); query != "" {
+			return "Searching the web for " + query
+		}
+		return "Searching the web"
 	case "recall":
-		return "Recalling what matters here"
+		return "Looking that up in memory"
 	case "forget":
-		return "Forgetting that as asked"
+		return "Forgetting that, as asked"
 	case "subagent":
-		return "Delegating a background task"
+		if label := safe(str("description")); label != "" {
+			return "Handing off: " + label
+		}
+		return "Handing work off in the background"
 	case "research":
 		return "Researching the question"
 	case "send_media":
+		if caption := safe(str("caption")); caption != "" {
+			return "Sending: " + caption
+		}
 		return "Sending the file"
 	case "mcp_use":
-		return "Calling an external tool"
+		return "Using a connected tool"
+	case "one":
+		return "Using a connected app"
 	case "question":
-		return "Asking a quick question"
+		return "Asking a question"
+	case "goal":
+		return "Updating the goal"
+	case "schedule":
+		return "Setting up the follow-up"
+	case "list_secrets":
+		return "Checking stored secret names"
+	case "run_batch":
+		return "Running a few steps together"
+	case "tg_react":
+		return "Reacting"
 	default:
-		return "Working on the next step"
+		return "Working on it"
 	}
 }
 
@@ -2974,15 +3026,15 @@ func toolWindowDeviation(frozen, current []sessionstore.ToolDeclaration) string 
 	}
 	parts := make([]string, 0, 3)
 	if len(added) > 0 {
-		parts = append(parts, "new, callable by name but not declared: "+strings.Join(added, ", "))
+		parts = append(parts, "new tools you can now call: "+strings.Join(added, ", "))
 	}
 	if len(removed) > 0 {
-		parts = append(parts, "gone, calls fail until the next fold: "+strings.Join(removed, ", "))
+		parts = append(parts, "tools that are no longer available: "+strings.Join(removed, ", "))
 	}
 	if len(changed) > 0 {
-		parts = append(parts, "changed, reload the definition before calling: "+strings.Join(changed, ", "))
+		parts = append(parts, "tools that changed, so check what they take before calling them: "+strings.Join(changed, ", "))
 	}
-	return "tool window: " + strings.Join(parts, "; ")
+	return "The tools available to you have changed. " + strings.Join(parts, "; ") + "."
 }
 
 // declaredInWindow reports whether a frozen declaration still names the tool,
@@ -3122,7 +3174,7 @@ func (r *Runner) messages(sess *sessionstore.Session, tools []llm.ToolDef) []llm
 // compactor.
 func (r *Runner) LiveRequest(sess *sessionstore.Session) llm.StreamRequest {
 	tools := r.toolDefs(sess)
-	messages := append(r.messages(sess, tools), dateTailItem())
+	messages := append(r.messages(sess, tools), r.dateTailItem(sess))
 	// The date is the one ephemeral tail item: it changes daily, so it
 	// rides after the newest history message instead of inside the
 	// system prompt, where a rollover would rewrite bytes ahead of the
@@ -3259,15 +3311,29 @@ func normalizeLegacyRunToolCallRef(call llm.ToolCall) llm.ToolCall {
 // exactly until 1 January and silently wrong after that. The model also needs
 // more than a year: "is that certificate expiring" is unanswerable without a
 // month and day.
-func todayContext() string {
+func todayContext(timezone string) string {
 	now := time.Now()
-	return fmt.Sprintf("<current-date>\nToday is %s.\n</current-date>", now.Format("2006-01-02"))
+	zone := sanitizeTimezone(timezone)
+	if zone != "" {
+		if loc, err := time.LoadLocation(zone); err == nil {
+			return fmt.Sprintf("<current-date>\nToday is %s, in %s.\n</current-date>",
+				now.In(loc).Format("Monday, 2 January 2006"), zone)
+		}
+	}
+	return fmt.Sprintf("<current-date>\nToday is %s.\n</current-date>",
+		now.Format("Monday, 2 January 2006"))
 }
 
 // dateTailItem is the volatile date as an ephemeral tail turn. It is
-// never persisted and never enters the stable prefix.
-func dateTailItem() llm.Item {
-	return llm.Item{Kind: "text", Role: llm.RoleUser, Text: todayContext()}
+// never persisted and never enters the stable prefix. The date is
+// taken in the person's timezone when one is known, so "today" and
+// "tonight" mean their day, not the server's.
+func (r *Runner) dateTailItem(sess *sessionstore.Session) llm.Item {
+	timezone := r.cfg.UserTimezone
+	if sess != nil && sess.UserTimezone != "" {
+		timezone = sess.UserTimezone
+	}
+	return llm.Item{Kind: "text", Role: llm.RoleUser, Text: todayContext(timezone)}
 }
 
 // workspaceContext tells the model where its commands actually run.
@@ -3290,10 +3356,7 @@ func (r *Runner) workspaceContext() string {
 		return ""
 	}
 	return fmt.Sprintf(`<workspace>
-Commands and file paths run in %s.
-- A relative path resolves against that directory. Prefer relative paths.
-- Do not invent absolute paths, and do not assume files live under your home directory.
-- To find something, read a directory: it returns a one-level tree of subdirs, files and recent docs. Do not fall back to bash find or ls.
+You are working in %s. Relative paths start there, and relative paths are preferred. Do not guess absolute paths, and do not assume files live under your home directory. Reading a folder shows the folders, files, and recent documents directly inside it, so start there when looking for something instead of searching with bash find or ls.
 </workspace>`, workdir)
 }
 
@@ -3761,11 +3824,11 @@ func (r *Runner) resolveModelIdentity() string {
 	}
 	var out strings.Builder
 	out.WriteString("<model-identity>\n")
-	out.WriteString("You are running as model `" + model + "`")
+	out.WriteString("You are Ceraa. For this session the model is `" + model + "`")
 	if codex {
-		out.WriteString(" on the ChatGPT Codex subscription")
+		out.WriteString(", on the ChatGPT Codex subscription")
 	} else if host := providerHost(provider); host != "" {
-		out.WriteString(" served by " + host)
+		out.WriteString(", provided through " + host)
 	}
 	out.WriteString(".\n")
 	// The closing sentence exists because a repeat of the same question was
@@ -3775,7 +3838,7 @@ func (r *Runner) resolveModelIdentity() string {
 	// wrong. "Trust this line" cannot fix that once the model has decided what
 	// the line said, so it is pointed back at the block itself: the current
 	// prompt is the thing to read, and an earlier answer may predate a switch.
-	out.WriteString("Answer questions about which model or provider is running from this, and do not guess. If a tool result contradicts it, trust this line and say so. When asked again, re-read this exact block again.\n")
+	out.WriteString("If asked which model or provider is running, answer from this. Earlier answers may predate a switch, so check here again. If a tool result says something different, mention the mismatch.\n")
 	out.WriteString("</model-identity>")
 	return out.String()
 }
@@ -3811,14 +3874,19 @@ func (r *Runner) userBlock(sess *sessionstore.Session) string {
 	}
 	var out strings.Builder
 	out.WriteString("<user>\n")
-	if name != "" {
-		out.WriteString("First name: " + name + "\n")
-	}
-	if username != "" {
-		out.WriteString("Username: @" + username + "\n")
+	switch {
+	case name != "" && username != "":
+		out.WriteString("You are talking with " + name + " (@" + username + ").\n")
+	case name != "":
+		out.WriteString("You are talking with " + name + ".\n")
+	case username != "":
+		out.WriteString("You are talking with @" + username + ".\n")
 	}
 	if timezone != "" {
-		out.WriteString("<user-timezone>" + timezone + "</user-timezone>\n")
+		out.WriteString("Their timezone is " + timezone + ", so use it for dates and times unless they say otherwise.\n")
+	}
+	if name != "" {
+		out.WriteString("Use their name naturally, not in every reply.\n")
 	}
 	out.WriteString("</user>")
 	return out.String()
@@ -4223,37 +4291,26 @@ func (r *Runner) activeGoalRunning() bool {
 }
 
 func (r *Runner) emptyFinalFallback(sess *sessionstore.Session, runID string) string {
-	var names []string
-	seen := map[string]bool{}
 	latest := ""
+	ran := false
 	for _, op := range sess.Operations {
 		if op.RunID != runID || op.Status != sessionstore.StatusCompleted {
 			continue
 		}
-		if !seen[op.Tool] {
-			seen[op.Tool] = true
-			names = append(names, op.Tool)
-		}
+		ran = true
 		if strings.TrimSpace(op.Output) != "" {
 			latest = op.Output
 		}
 	}
-	if len(names) == 0 {
-		answer := "The model completed without producing a final response."
-		return answer + r.deterministicStateSuffix(sess)
+	if !ran {
+		return "I did not manage to write up an answer." + r.deterministicStateSuffix(sess)
 	}
-	count := 0
-	for _, op := range sess.Operations {
-		if op.RunID == runID && op.Status == sessionstore.StatusCompleted {
-			count++
-		}
-	}
-	answer := fmt.Sprintf("Worked through %d tool call(s) (%s) with no final summary.", count, strings.Join(names, ", "))
+	answer := "I did the work but did not manage to write it up."
 	if excerpt := strings.TrimSpace(latest); excerpt != "" {
 		if len(excerpt) > 400 {
 			excerpt = excerpt[:400] + "..."
 		}
-		answer += " Latest result: " + excerpt
+		answer += " Here is the latest result: " + excerpt
 	}
 	return answer + r.deterministicStateSuffix(sess)
 }
@@ -4269,11 +4326,8 @@ func (r *Runner) deterministicStateSuffix(sess *sessionstore.Session) string {
 	var parts []string
 	if store, err := goal.New(r.cfg.GoalDir); err == nil {
 		if current, exists, loadErr := store.Load(goal.SessionKey(r.cfg.SessionID)); loadErr == nil && exists && strings.TrimSpace(current.Objective) != "" {
-			parts = append(parts, "Goal ("+string(current.Status)+"): "+liveGoalSummary(current))
+			parts = append(parts, "Still open: "+liveGoalSummary(current))
 		}
-	}
-	if block := renderStateBlock(r.cfg.WorkDir, sess); block != "" {
-		parts = append(parts, block)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -4294,25 +4348,25 @@ const (
 
 var runBatchDefinition = llm.ToolDef{
 	Name:        runBatchToolName,
-	Description: "Run several tool calls in one turn, same validation/permissions as direct calls; results return together, in order. Script mode: name a call with as; later arguments may use ${name} for that result (dependency-ordered, cycles rejected), and return may be a template using ${name} or ${1}, or \"last\"; only returned text comes back, intermediates stay out of context. Errors always surface.",
+	Description: "Run several tool calls together, with the same checks and permissions as direct calls; results come back in order. Name a call with as to use its result later as ${name}; calls run in dependency order and cycles are refused. Set return to a template using ${name} or ${1}, or to \"last\", and only that text comes back. Errors always come back.",
 	Parameters: map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"calls": map[string]any{
 				"type":        "array",
 				"maxItems":    maxBatchCalls,
-				"description": "In order.",
+				"description": "Calls to run.",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"tool":      map[string]any{"type": "string"},
 						"arguments": map[string]any{"type": "object"},
-						"as":        map[string]any{"type": "string", "description": "Bind result name for return template."},
+						"as":        map[string]any{"type": "string", "description": "Name this result for later calls."},
 					},
 					"required": []string{"tool", "arguments"},
 				},
 			},
-			"return": map[string]any{"type": "string", "description": "Template with ${name}/${1} placeholders, or \"last\". Withholds unreferenced results."},
+			"return": map[string]any{"type": "string", "description": "Text to return, using ${name} or ${1}, or \"last\". Other results stay out."},
 		},
 		"required": []string{"calls"},
 	},
@@ -4383,16 +4437,16 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 		Return string `json:"return"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &envelope); err != nil {
-		return nil, batchScript{}, `Error: run_batch needs {"calls":[{"tool":"...","arguments":{...}}]}: ` + err.Error()
+		return nil, batchScript{}, `That batch did not go through. It needs {"calls":[{"tool":"...","arguments":{...}}]}: ` + err.Error() + ". Fix it and send it again; do not mention this error to the user."
 	}
 	if len(envelope.Calls) == 0 {
-		return nil, batchScript{}, "Error: run_batch needs at least one call"
+		return nil, batchScript{}, "That batch did not go through: it needs at least one call. Fix it and send it again; do not mention this error to the user."
 	}
 	if len(envelope.Calls) > maxBatchCalls {
-		return nil, batchScript{}, fmt.Sprintf("Error: run_batch accepts at most %d calls, got %d", maxBatchCalls, len(envelope.Calls))
+		return nil, batchScript{}, fmt.Sprintf("That batch did not go through: it can hold at most %d calls, and this one had %d. Split it up and send it again; do not mention this error to the user.", maxBatchCalls, len(envelope.Calls))
 	}
 	if len(envelope.Return) > 2000 {
-		return nil, batchScript{}, "Error: run_batch return template exceeds 2000 chars"
+		return nil, batchScript{}, "That batch did not go through: the return text is longer than 2000 characters. Shorten it and send it again; do not mention this error to the user."
 	}
 	spec := batchScript{ret: strings.TrimSpace(envelope.Return)}
 	seen := map[string]bool{}
@@ -4401,18 +4455,18 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 	for i, entry := range envelope.Calls {
 		name := strings.TrimSpace(entry.Tool)
 		if name == "" || entry.Arguments == nil {
-			return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d needs tool and arguments", i+1)
+			return nil, batchScript{}, fmt.Sprintf("That batch did not go through: call %d needs a tool name and its arguments. Fix it and send it again; do not mention this error to the user.", i+1)
 		}
 		if name == runBatchToolName {
-			return nil, batchScript{}, "Error: run_batch cannot call itself"
+			return nil, batchScript{}, "That batch did not go through: a batch cannot contain another batch. Fix it and send it again; do not mention this error to the user."
 		}
 		bind := strings.TrimSpace(entry.As)
 		if bind != "" {
 			if !validBatchBinding(bind) {
-				return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d: as %q must be a plain identifier", i+1, bind)
+				return nil, batchScript{}, fmt.Sprintf("That batch did not go through: in call %d, the name %q needs to be a plain word with no spaces or symbols. Fix it and send it again; do not mention this error to the user.", i+1, bind)
 			}
 			if seen[bind] {
-				return nil, batchScript{}, fmt.Sprintf("Error: run_batch binding %q used twice", bind)
+				return nil, batchScript{}, fmt.Sprintf("That batch did not go through: the name %q is used twice. Give each result its own name and send it again; do not mention this error to the user.", bind)
 			}
 			seen[bind] = true
 		}
@@ -4423,7 +4477,7 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 		}
 		raw, err := json.Marshal(entry.Arguments)
 		if err != nil {
-			return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d: %v", i+1, err)
+			return nil, batchScript{}, fmt.Sprintf("That batch did not go through: call %d could not be read (%v). Fix it and send it again; do not mention this error to the user.", i+1, err)
 		}
 		units = append(units, llm.StreamedToolCall{Name: name, Arguments: string(raw)})
 		spec.tools = append(spec.tools, name)
@@ -4453,7 +4507,7 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 		}
 	}
 	if cycle := batchDependencyCycle(spec.deps); cycle >= 0 {
-		return nil, batchScript{}, fmt.Sprintf("Error: run_batch call %d is part of a dependency cycle through ${...} argument references; break the cycle", cycle+1)
+		return nil, batchScript{}, fmt.Sprintf("That batch did not go through: call %d depends on a result that depends back on it, so none of them can go first. Break that loop and send it again; do not mention this error to the user.", cycle+1)
 	}
 	// Classic batches (no return template, no bindings, no argument
 	// references) dedupe identical sub-calls: dropping a unit shifts
@@ -4499,7 +4553,7 @@ func expandRunBatchScript(call llm.StreamedToolCall) ([]llm.StreamedToolCall, ba
 	if spec.ret != "" && spec.ret != "last" {
 		for _, ref := range batchTemplateRefs(spec.ret) {
 			if !batchRefKnown(ref, spec) {
-				return nil, batchScript{}, fmt.Sprintf("Error: run_batch return references unknown result %q; bind it with as or use ${1}..${%d}", ref, len(spec.tools))
+				return nil, batchScript{}, fmt.Sprintf("That batch did not go through: the return text mentions %q, which is not one of its results. Name that result with as, or refer to it as ${1} up to ${%d}, then send it again; do not mention this error to the user.", ref, len(spec.tools))
 			}
 		}
 	}
@@ -4678,7 +4732,7 @@ func renderBatchScript(spec batchScript, sub []string) string {
 			if len(line) > 500 {
 				line = line[:500] + "..."
 			}
-			failures = append(failures, fmt.Sprintf("[%d] %s failed: %s", i+1, spec.tools[i], line))
+			failures = append(failures, fmt.Sprintf("Step %d (%s) did not work: %s", i+1, spec.tools[i], line))
 		} else {
 			withheld++
 		}
@@ -4787,7 +4841,7 @@ func (r *Runner) prepareDeferredBatches(ctx context.Context, sess *sessionstore.
 				progress = true
 				id := fmt.Sprintf("%s#%d", parent, i)
 				if failedDep >= 0 {
-					message := fmt.Sprintf("Error: skipped: dependency [%d] %s failed", failedDep+1, spec.tools[failedDep])
+					message := fmt.Sprintf("Error: that step was skipped because step %d (%s) did not work. Fix that first, then try again.", failedDep+1, spec.tools[failedDep])
 					sess.Operations = append(sess.Operations, sessionstore.Operation{ID: id, Tool: spec.tools[i], Status: sessionstore.StatusPending, RunID: runID, ToolCallID: id})
 					results[id] = message
 					if err := r.persistPreparedFailure(sess, runID, id, message, message); err != nil {
@@ -4806,7 +4860,7 @@ func (r *Runner) prepareDeferredBatches(ctx context.Context, sess *sessionstore.
 					return nil, corrective, err
 				}
 				if len(raw) > 256*1024 {
-					message := "Error: substituted arguments exceed 256KB; return a smaller intermediate result"
+					message := "Error: that step was skipped because the result it depends on is over 256KB. Return a smaller intermediate result, then try again."
 					sess.Operations = append(sess.Operations, sessionstore.Operation{ID: id, Tool: spec.tools[i], Status: sessionstore.StatusPending, RunID: runID, ToolCallID: id})
 					results[id] = message
 					if err := r.persistPreparedFailure(sess, runID, id, message, message); err != nil {
@@ -4957,7 +5011,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		if call.Name == "run" {
 			if !json.Valid([]byte(call.Arguments)) {
 				corrective = mergeCorrectiveSignatures(corrective, "invalid JSON arguments: run")
-				results[call.ID] = "Error: invalid JSON arguments for run; use the run schema and canonical tool catalog"
+				results[call.ID] = "That call did not go through: its arguments were not valid JSON. Send it again with the arguments as a JSON object, using a tool from the list you were given. Do not mention this error to the user."
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "invalid JSON arguments"); err != nil {
 					return nil, nil, "", err
 				}
@@ -4969,7 +5023,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 			}
 			if err := json.Unmarshal([]byte(call.Arguments), &envelope); err != nil || strings.TrimSpace(envelope.Tool) == "" || envelope.Arguments == nil {
 				corrective = mergeCorrectiveSignatures(corrective, "run envelope requires tool and arguments")
-				results[call.ID] = "Error: run requires tool and arguments; use a canonical tool from the tool catalog with its listed argument keys"
+				results[call.ID] = "That call did not go through: it needs a tool name and its arguments. Send it again using a tool from the list you were given, with the argument names listed for it. Do not mention this error to the user."
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "run requires tool and arguments"); err != nil {
 					return nil, nil, "", err
 				}
@@ -4980,7 +5034,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		} else {
 			if !json.Valid([]byte(call.Arguments)) {
 				corrective = mergeCorrectiveSignatures(corrective, "invalid JSON arguments: "+toolName)
-				results[call.ID] = "Error: invalid JSON arguments for " + toolName
+				results[call.ID] = "That call did not go through: the arguments for " + toolName + " were not valid JSON. Send it again with the arguments as a JSON object. Do not mention this error to the user."
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "invalid JSON arguments"); err != nil {
 					return nil, nil, "", err
 				}
@@ -4988,7 +5042,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 			}
 			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args == nil {
 				corrective = mergeCorrectiveSignatures(corrective, "arguments must be a JSON object: "+toolName)
-				results[call.ID] = "Error: " + toolName + " requires a JSON object"
+				results[call.ID] = "That call did not go through: " + toolName + " needs its arguments as a JSON object. Send it again that way. Do not mention this error to the user."
 				if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], "arguments must be a JSON object"); err != nil {
 					return nil, nil, "", err
 				}
@@ -4999,7 +5053,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		rawArgs, err := json.Marshal(args)
 		if err != nil {
 			corrective = mergeCorrectiveSignatures(corrective, "invalid arguments: "+toolName+": "+err.Error())
-			results[call.ID] = "Error: invalid arguments for " + toolName + ": " + err.Error()
+			results[call.ID] = "That call did not go through: the arguments for " + toolName + " could not be used (" + err.Error() + "). Fix them and send it again. Do not mention this error to the user."
 			if err := r.persistPreparedFailure(sess, runID, call.ID, results[call.ID], err.Error()); err != nil {
 				return nil, nil, "", err
 			}
@@ -5008,9 +5062,9 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		t, ok := r.reg.Get(toolName)
 		if !ok {
 			corrective = mergeCorrectiveSignatures(corrective, "unknown tool: "+toolName)
-			message := "Error: unknown tool " + toolName + "; use canonical tools: " + activeToolNames(r.reg)
+			message := "That call did not go through: there is no tool called " + toolName + ". Use one of these instead: " + activeToolNames(r.reg) + ". Do not mention this error to the user."
 			if r.declaredInWindow(sess, toolName) {
-				message = "Error: " + toolName + " is not available in this session right now; its declaration is frozen until the next fold. Use one of: " + activeToolNames(r.reg)
+				message = "That call did not go through: " + toolName + " is not available right now. Use one of these instead: " + activeToolNames(r.reg) + ". Do not mention this error to the user."
 			}
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "unknown tool"); err != nil {
@@ -5020,7 +5074,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		}
 		if r.cfg.PlanMode && !tool.PlanModeAllowed(toolName, args) {
 			corrective = mergeCorrectiveSignatures(corrective, "plan mode refusal: "+toolName)
-			message := "Error: plan mode: " + toolName + " is not a read-only tool and cannot run while planning; produce the plan and ask before any state-changing action"
+			message := "That call did not go through: " + toolName + " would change things, and you are still planning. Finish the plan and ask the user before changing anything."
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, "plan mode refusal"); err != nil {
 				return nil, nil, "", err
@@ -5044,7 +5098,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 				// with tools still live, and after the repair cap
 				// the derived label lets the call execute. Summary
 				// validation never ends a turn.
-				message := "Error: summary rejected: " + problem + ". Retry the same call now and rewrite the summary only, in plain natural language for the user, under 90 chars. Good: \"Checking why the tunnel failed\". Bad: \"running cd /path && go test\", \"editing /path/main.rs\". Never a command, path, code, or tool name. Keep every other argument identical. Do not narrate the error or the goal status, and do not stop."
+				message := "That label will not work for the user: " + problem + ". Send the same call again with only the label rewritten, in plain English under 90 characters, with no commands, paths, or code. For example, \"Checking why the tunnel failed\", not \"running cd /path && go test\". Everything else stays the same. Do not mention this to the user, and keep going."
 				results[call.ID] = message
 				if err := r.persistPreparedFailure(sess, runID, call.ID, message, "invalid summary"); err != nil {
 					return nil, nil, "", err
@@ -5064,7 +5118,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		}
 		if err := tool.ValidateArguments(schema, args); err != nil {
 			corrective = mergeCorrectiveSignatures(corrective, "invalid arguments: "+toolName+": "+err.Error())
-			message := "Error: invalid arguments for " + toolName + ": " + err.Error() + "; retry the same call once with corrected arguments only, shape " + toolCatalogArguments(schema) + ". Do not narrate the error or the goal status."
+			message := "Error: that call did not go through: " + err.Error() + ". Send it again with corrected arguments only, using " + toolCatalogArguments(schema) + ". Do not mention this error to the user."
 			if toolName == "goal" && strings.Contains(err.Error(), ".todos") && strings.Contains(err.Error(), ".status") {
 				message += " (to pause or block a goal, pass only status and reason without todos)"
 			}
@@ -5077,7 +5131,7 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 		spec, err := t.Translate(args)
 		if err != nil {
 			corrective = mergeCorrectiveSignatures(corrective, "invalid arguments: "+toolName+": "+err.Error())
-			message := "Error: " + err.Error() + "; use arguments " + toolCatalogArguments(schema)
+			message := "Error: that call did not go through: " + err.Error() + ". Send it again using " + toolCatalogArguments(schema) + ". Do not mention this error to the user."
 			results[call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, call.ID, message, err.Error()); err != nil {
 				return nil, nil, "", err
@@ -5215,9 +5269,9 @@ func (r *Runner) prepareToolsInner(ctx context.Context, sess *sessionstore.Sessi
 			auditlog.RecordBestEffort(ev)
 		}
 		if decision.err != nil || !decision.allow {
-			message := "Error: permission denied by user"
+			message := "Error: the user did not allow that, so it did not run."
 			if decision.err != nil {
-				message = "Error: permission request failed: " + decision.err.Error()
+				message = "Error: I could not ask for permission, so that did not run. Try again, and approve it when I check."
 			}
 			results[item.call.ID] = message
 			if err := r.persistPreparedFailure(sess, runID, item.call.ID, message, message); err != nil {
@@ -5300,9 +5354,9 @@ func appendThrashRollback(sessionID, note string) string {
 	restored, err := operation.RollbackRecentForSession(sessionID)
 	if err != nil {
 		if note == "" {
-			note = "<rollback_failed> " + err.Error()
+			note = "I tried to undo those edits, but they are still in place. Check the files before trying again."
 		} else {
-			note += "\n<rollback_failed> " + err.Error()
+			note += "\nI tried to undo those edits, but they are still in place. Check the files before trying again."
 		}
 		return note
 	}
@@ -5316,7 +5370,7 @@ func appendThrashRollback(sessionID, note string) string {
 	if len(names) > 5 {
 		names = append(names[:5], fmt.Sprintf("+%d more", len(restored)-5))
 	}
-	line := fmt.Sprintf("<rollback> workspace edits since the last boundary were rolled back (%d files restored to their pre-edit content): %s", len(restored), strings.Join(names, ", "))
+	line := fmt.Sprintf("Rolled back: %d files restored to how they were before this run of edits (%s).", len(restored), strings.Join(names, ", "))
 	if note == "" {
 		return line
 	}
@@ -5502,7 +5556,7 @@ func (r *Runner) markUnknown(sess *sessionstore.Session, id string, cause error)
 		return false, nil
 	}
 	sess.Operations[i].Error = cause.Error()
-	sess.Operations[i].Output = "Error: operation outcome is unknown after interruption"
+	sess.Operations[i].Output = "Error: that was interrupted, so it is unclear whether it took effect. Check before trying again."
 	sess.Operations[i].ResultPresent = true
 	return true, nil
 }
@@ -5675,11 +5729,11 @@ func (r *Runner) resultText(sess *sessionstore.Session, runID string, result ope
 	// that reached a tool run knows how long it took, and the model sees the
 	// number at the end of the text it would read anyway. Results that never
 	// reached a run (a cancel, a manager refusal) carry zero and stay silent.
-	if result.WallTime > 0 {
+	if result.WallTime >= time.Second {
 		if formatted != "" {
 			formatted += "\n"
 		}
-		formatted += "(time: " + formatToolTime(result.WallTime) + ")"
+		formatted += "(took " + formatToolTime(result.WallTime) + ")"
 	}
 	return formatted
 }
@@ -5787,20 +5841,14 @@ const goalCloseTurnsBeforeScripting = 15
 // memory index reads back.
 func goalCloseNudge(notesDir string, turns int) string {
 	var b strings.Builder
-	b.WriteString("<goal_complete>\n")
-	b.WriteString("Goal closed as completed. Document the findings in a Markdown file under the notes path")
+	b.WriteString("\nThat goal is done. Before you finish, write down what you found in the project note")
 	if notesDir != "" {
-		b.WriteString(" (" + notesDir + ")")
+		b.WriteString(" under " + notesDir)
 	}
-	b.WriteString(": append to the project's note if it exists, otherwise create one there. " +
-		"Never write notes into the workspace or the user's repositories. " +
-		"Keep it concise - the findings, not the process.\n")
+	b.WriteString(", adding to it if it already exists. Keep it to the findings, and do not put notes in the workspace or in a repository.\n")
 	if turns >= goalCloseTurnsBeforeScripting {
-		fmt.Fprintf(&b, "This run took %d turns: also save the complete process as a one-tap "+
-			"plug-and-play script if multiple code changes were involved, but only if it "+
-			"will save future sessions time, and document the guidance in the notes path.\n", turns)
+		b.WriteString("If the steps you took would save time next time, save them as a runnable script as well, and mention it in the note.\n")
 	}
-	b.WriteString("</goal_complete>")
 	return b.String()
 }
 
@@ -5941,29 +5989,24 @@ const goalSetupAfter = 6
 // not an auto-created goal: only the model knows the objective, and a goal with
 // a guessed objective is worse than none because the continuation loop would
 // then pursue the guess.
-const goalSetupNudge = "<goal_reminder>\n" +
-	"This run has made %d tool calls and has no active goal, so it is a multi-step task. " +
-	"Before the next step, call goal once with objective and brief plan. " +
-	"The goal is what survives this run: it is read back on later turns, continued automatically while active, and closed with a reason when done. " +
-	"Later goal updates ride alongside the work: batch goal into the same turn as the calls that deliver the work (write, send_media), never as a turn of its own. " +
-	"If the task is already finished, report that instead of creating a goal.\n" +
-	"</goal_reminder>"
+const goalSetupNudge = "This is turning into a longer piece of work. Before going further, save a goal: " +
+	"what you are trying to achieve and a brief plan, so the work can be picked up again later. " +
+	"After that, update the goal in the same breath as the work itself, not as a separate step. " +
+	"If you are actually finished, just say so instead."
 
 // goalSetupLiveNudge is the reminder's variant for a paused or blocked goal:
 // the record still stands, so the reminder names it and leaves the
 // relatedness call to the model, which knows what the current task is.
-const goalSetupLiveNudge = "<goal_reminder>\n" +
-	"This run has made %d tool calls with no goal for this task, but a %s goal already exists: %s. " +
-	"If it relates to this task, call goal to read and continue it; if not, call goal with a one-sentence objective and brief plan. " +
-	"If the task is already finished, report that instead.\n" +
-	"</goal_reminder>"
+const goalSetupLiveNudge = "This is turning into a longer piece of work, and there is already a goal that was put aside: %s. " +
+	"If it is the same work, pick it back up. If it is not, save a new goal with what you are trying to achieve and a brief plan. " +
+	"If you are actually finished, just say so instead."
 
 // goalContinuationPrompt is the autonomous continuation turn. It opens with
 // the marker every consumer matches on (instruction.IsSyntheticUserTurn), then
 // states the goal and one instruction instead of a paragraph of imperatives.
 func goalContinuationPrompt(summary string) string {
-	return "[goal continuation] Active goal: " + summary +
-		". Continue silently: do not restate that the goal is active or repeat a blocker you already reported. Act, verify, then goal with status completed, paused or blocked. If blocked, report it once via goal and stop."
+	return "[goal continuation] Keep going on this: " + summary +
+		". Pick up where you left off without recapping. When it is done, or genuinely stuck, or needs to wait, record that on the goal with the reason and stop. If you already reported a blocker, do not report it again."
 }
 
 // liveGoalSummary gives the model just enough of the existing goal to judge
@@ -6026,10 +6069,11 @@ func (r *Runner) goalSetupNote(sess *sessionstore.Session, result operation.Resu
 		case goal.StatusActive:
 			return ""
 		case goal.StatusPaused, goal.StatusBlocked:
-			return fmt.Sprintf(goalSetupLiveNudge, calls, current.Status, liveGoalSummary(current))
+			return fmt.Sprintf(goalSetupLiveNudge, liveGoalSummary(current))
 		}
 	}
-	return fmt.Sprintf(goalSetupNudge, calls)
+	_ = calls
+	return goalSetupNudge
 }
 
 // instructionTrigger reads what the completed operation was about.
@@ -6159,7 +6203,7 @@ func (r *Runner) formatOutput(runID, operationID, specType, output string, colla
 			return trimmed
 		}
 	}
-	trimmed := r.boundedView(output, limit, fmt.Sprintf("Large tool output (%d bytes); storage failed.", len(output)))
+	trimmed := r.boundedView(output, limit, "That result was long, and saving the full text failed, so only part of it is shown below.")
 	recordToolOutput(len(output), len(trimmed))
 	return trimmed
 }
@@ -6189,10 +6233,10 @@ func (r *Runner) boundedView(output string, limit int, notice string) string {
 	b.WriteString("\n")
 	b.WriteString(shapeLine(output))
 	if head != "" {
-		b.WriteString("\nHead:\n")
+		b.WriteString("\nStart:\n")
 		b.WriteString(head)
 	}
-	b.WriteString("\nTail:\n")
+	b.WriteString("\nEnd:\n")
 	b.WriteString(tailWindow(output, limit))
 	return b.String()
 }
@@ -6366,8 +6410,8 @@ func headWindow(output string, limit int) string {
 // it can open it.
 func offloadNotice(path string, size int) string {
 	return fmt.Sprintf(
-		"Large tool output saved to %s (%d bytes). It is greppable from bash, and you can read any part of it from that path; re-reading the source will only return this notice again.",
-		path, size)
+		"That result was long, so the full text is saved at %s. Search it or read any part of it from there; asking for the same thing again will only bring back this note.",
+		path)
 }
 
 // offloadNoticeWithPaging extends the offload notice with the one pointer a
@@ -6380,7 +6424,7 @@ func (r *Runner) offloadNoticeWithPaging(path, output string, limit int) string 
 	notice := offloadNotice(path, len(output))
 	headLines := countLines(headWindow(output, limit))
 	if headLines > 0 {
-		notice += fmt.Sprintf(" The head below ends at line %d; to see the cut middle, ask the read tool for %s from offset %d.", headLines, path, headLines+1)
+		notice += fmt.Sprintf(" The start shown below ends at line %d; to see the middle that was cut, read %s from line %d.", headLines, path, headLines+1)
 	}
 	return notice
 }
@@ -6438,14 +6482,14 @@ func (r *Runner) repeatNotice(runID, operationID, output string) string {
 	// run-keyed spools cannot be attributed and stay.
 	path := filepath.Join(dir, sessiontombstone.Key(r.cfg.SessionID), runID, r.safeResultName(operationID)+".txt")
 	if err := mkdirPrivate(filepath.Dir(path)); err != nil {
-		return fmt.Sprintf("Identical to a tool result earlier in this run (%d bytes); not repeated.", len(output))
+		return "That is the same as a result you already have, so it is not repeated here."
 	}
 	if err := writePrivate(path, redact.SecretsInText(output)); err != nil {
-		return fmt.Sprintf("Identical to a tool result earlier in this run (%d bytes); not repeated.", len(output))
+		return "That is the same as a result you already have, so it is not repeated here."
 	}
 	return fmt.Sprintf(
-		"Identical to a tool result earlier in this run (%d bytes); not repeated. Full content: %s",
-		len(output), path)
+		"That is the same as a result you already have, so it is not repeated here. The full text is at %s if you need it.",
+		path)
 }
 
 // safeResultName keeps an operation ID from escaping the output directory.
@@ -6508,7 +6552,7 @@ func staleToolOutputPointerNote(sess *sessionstore.Session) string {
 	}
 	var note strings.Builder
 	for _, path := range dead {
-		fmt.Fprintf(&note, "%s %s no longer exists on disk; the container was recycled since the run that wrote it, so re-run the command that produced it if you need this content.] ", stalePointerMarker, path)
+		fmt.Fprintf(&note, "%s %s is gone; the environment was restarted since it was written, so run the command again if you still need that content.] ", stalePointerMarker, path)
 	}
 	return strings.TrimSpace(note.String())
 }

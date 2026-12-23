@@ -40,8 +40,8 @@ func applyActivity(entry toolActivity, value string) toolActivity {
 
 func TestScheduleToolRendersReadable(t *testing.T) {
 	cases := []struct{ run, done, want string }{
-		{"🔄 ·tool· Setting schedule", "✓ ·tool· Schedule set · at · 08:00 am UTC", "✓ <b>Schedule set</b> 08:00 am UTC"},
-		{"🔄 ·tool· Setting schedule", "✕ ·tool· Setting schedule failed", "✕ <b>Setting schedule failed</b>"},
+		{"🔄 ·tool· Setting up a follow-up", "✓ ·tool· Follow-up set · at · 08:00 am UTC", "✓ <b>Follow-up set</b> 08:00 am UTC"},
+		{"🔄 ·tool· Setting up a follow-up", "✕ ·tool· Setting up the follow-up failed", "✕ <b>Setting up the follow-up failed</b>"},
 	}
 	for _, c := range cases {
 		entry := applyActivity(toolActivity{}, c.run)
@@ -54,7 +54,7 @@ func TestScheduleToolRendersReadable(t *testing.T) {
 
 func TestScheduledTimeFromOutput(t *testing.T) {
 	at := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
-	out := "Scheduled job_x (probe), once at 2026-12-09T08:00:00Z, next run " + at.Format(time.RFC3339) + ". It runs in this session."
+	out := "Set. I will do \"probe\" once at 2026-12-09T08:00:00Z, next at " + at.Format(time.RFC3339) + ". Its id is job_x."
 	want := at.Local().Format("03:04 pm MST")
 	if got := scheduledTimeFromOutput(out); got != want {
 		t.Errorf("scheduledTimeFromOutput = %q, want %q", got, want)

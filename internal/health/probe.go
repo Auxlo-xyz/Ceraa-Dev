@@ -2,7 +2,6 @@ package health
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -53,17 +52,17 @@ func probeSubscriptionCredential(ctx context.Context, provider config.LLMProvide
 	case llm.CodexSubscription:
 		token, err := codexauth.AccessToken(ctx)
 		if err != nil {
-			return StatusUnhealthy, "Codex credential: " + err.Error()
+			return StatusUnhealthy, "Codex sign-in problem: " + err.Error()
 		}
 		if strings.TrimSpace(token) == "" {
-			return StatusUnhealthy, "Codex credential is empty; sign in again"
+			return StatusUnhealthy, "Codex is not signed in. Sign in again."
 		}
-		return StatusHealthy, "Codex credential resolves" + codexExpirySuffix()
+		return StatusHealthy, "signed in to Codex" + codexExpirySuffix()
 	case llm.HermesSubscription:
 		if _, err := hermesauth.NewStore().Resolve(ctx, provider.HermesProvider); err != nil {
-			return StatusUnhealthy, "Hermes credential: " + err.Error()
+			return StatusUnhealthy, "Hermes sign-in problem: " + err.Error()
 		}
-		return StatusHealthy, "Hermes credential resolves for " + provider.HermesProvider
+		return StatusHealthy, "signed in to Hermes as " + provider.HermesProvider
 	case llm.OpenCodeSubscription:
 		// A static bearer token, so unlike the OAuth providers there is
 		// nothing to refresh and a resolve is a presence check rather
@@ -76,11 +75,11 @@ func probeSubscriptionCredential(ctx context.Context, provider config.LLMProvide
 		// force rather than treating keyless as unresolved.
 		credential, err := opencodeauth.CredentialFor(ctx, provider.APIKey)
 		if err != nil {
-			return StatusUnhealthy, "OpenCode credential: " + err.Error()
+			return StatusUnhealthy, "OpenCode sign-in problem: " + err.Error()
 		}
-		detail := "OpenCode Zen credential resolves"
+		detail := "signed in to OpenCode Zen"
 		if credential.FreeTier {
-			detail = "OpenCode Zen free tier resolves (no key stored; a key from opencode.ai widens the catalog)"
+			detail = "using the OpenCode Zen free tier (no key saved; a key from opencode.ai gives you more models)"
 		} else if credential.ProjectID != "" {
 			detail += " (project " + credential.ProjectID + ")"
 		}
@@ -91,20 +90,20 @@ func probeSubscriptionCredential(ctx context.Context, provider config.LLMProvide
 		// resolves the grant itself, so this only answers whether a
 		// grant is stored at all.
 		if !deepseekauth.SignedIn() {
-			return StatusUnhealthy, "DeepSeek is not signed in; sign in again"
+			return StatusUnhealthy, "DeepSeek is not signed in. Sign in again."
 		}
-		return StatusHealthy, "DeepSeek credential present"
+		return StatusHealthy, "signed in to DeepSeek"
 	case llm.WorkBuddySubscription:
 		// Presence, not proof: the token refreshes on use, and a probe
 		// does not spend a chat turn to test it. Authenticated also
 		// catches a stored token past its expiry, which a bare presence
 		// check would not.
 		if !buddyauth.NewWorkBuddyManager().Authenticated() {
-			return StatusUnhealthy, "WorkBuddy is not signed in; sign in again"
+			return StatusUnhealthy, "WorkBuddy is not signed in. Sign in again."
 		}
-		return StatusHealthy, "WorkBuddy credential present and unexpired"
+		return StatusHealthy, "signed in to WorkBuddy, and it has not run out"
 	}
-	return StatusInfo, "no credential check for subscription provider " + provider.Subscription + "; configured state only"
+	return StatusInfo, "I cannot check the " + provider.Subscription + " sign-in from here, so this only says it is set up"
 }
 
 // codexExpirySuffix names the stored expiry, so the check says how much
@@ -118,7 +117,7 @@ func codexExpirySuffix() string {
 	if err != nil {
 		return ""
 	}
-	return ", valid until " + time.Unix(seconds, 0).UTC().Format(time.RFC3339)
+	return ", good until " + time.Unix(seconds, 0).Local().Format("Mon 2 Jan, 15:04")
 }
 
 // probeProviderModels is the free reachability check: a GET on the
@@ -149,15 +148,15 @@ func probeProviderModels(ctx context.Context, baseURL, apiKey string) (bool, str
 	}
 	resp, err := llm.GuardedProviderClient(httppool.With(probeTimeout)).Do(req)
 	if err != nil {
-		return false, "cannot reach provider: " + err.Error()
+		return false, "cannot reach the provider: " + err.Error()
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return false, "no models route under the base URL (HTTP 404)"
+		return false, "that provider address does not look right, nothing answered there"
 	case resp.StatusCode >= 200 && resp.StatusCode < 500:
-		return true, fmt.Sprintf("models route answered (HTTP %d)", resp.StatusCode)
+		return true, "the provider answered"
 	default:
-		return false, fmt.Sprintf("provider returned HTTP %d", resp.StatusCode)
+		return false, "the provider answered with a problem"
 	}
 }

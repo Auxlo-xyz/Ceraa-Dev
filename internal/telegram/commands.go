@@ -84,22 +84,25 @@ func startNewSession(token string, chatID int64) {
 	previous := currentSessionID(chatID)
 	store, err := configuredStore()
 	if err != nil {
-		send(token, chatID, "Failed to create session: "+err.Error())
+		logger.Error("Failed to create session: " + err.Error())
+		send(token, chatID, "I could not start a fresh chat just now. Try again.")
 		return
 	}
 	id := fmt.Sprintf("tg-%d", time.Now().UnixNano())
 	if err := store.Save(&sessionstore.Session{ID: id, Version: 2}); err != nil {
-		send(token, chatID, "Failed to create session: "+err.Error())
+		logger.Error("Failed to create session: " + err.Error())
+		send(token, chatID, "I could not start a fresh chat just now. Try again.")
 		return
 	}
 	if err := defaultState.setSession(chatID, id); err != nil {
-		send(token, chatID, "Session created, but state save failed: "+err.Error())
+		logger.Error("Session created, but state save failed: " + err.Error())
+		send(token, chatID, "Fresh chat started, but I could not save where we are. It may not stick after a restart.")
 		return
 	}
 	if previous != id {
 		flushHarvestOnSessionClose(chatID, previous)
 	}
-	send(token, chatID, "🆕 New session started. Send a task to name it automatically.")
+	send(token, chatID, "🆕 Fresh session. Say something and I will name it from that.")
 }
 
 // menuRoot is the screen a submenu should return to.
@@ -199,60 +202,100 @@ func sendNamedMenuMarkup(token string, chatID int64, name, text string, markup m
 func handleModelCommand(token string, chatID int64, text string) {
 	parts := strings.Fields(text)
 	if len(parts) < 2 || strings.TrimSpace(parts[1]) == "" {
-		sendMenuMarkup(token, chatID, "Select a model", menusInline("model"))
+		sendMenuMarkup(token, chatID, "Pick a model", menusInline("model"))
 		return
 	}
 	if err := defaultState.setModel(parts[1]); err != nil {
-		send(token, chatID, "Failed to set model: "+err.Error())
+		logger.Error("Failed to set model: " + err.Error())
+		send(token, chatID, "I could not switch to that model. Try again from Model.")
 		return
 	}
-	send(token, chatID, "✅ Model set to "+parts[1])
+	send(token, chatID, "✅ Using model "+parts[1])
 }
 
 func handleAgentCommand(token string, chatID int64, text string) {
 	parts := strings.Fields(text)
 	if len(parts) < 2 {
-		sendMenuMarkup(token, chatID, "Select an agent", menusInline("agent"))
+		sendMenuMarkup(token, chatID, "Pick how I should work", menusInline("agent"))
 		return
 	}
 	agent := parts[1]
 	if agent != "build" && agent != "plan" {
-		send(token, chatID, "Agent must be build or plan")
+		send(token, chatID, "That mode does not exist. Use build (I make changes) or plan (I only plan).")
 		return
 	}
 	if err := defaultState.setAgent(agent); err != nil {
-		send(token, chatID, "Failed to set agent: "+err.Error())
+		logger.Error("Failed to set agent: " + err.Error())
+		send(token, chatID, "I could not change how I work just now. Try again.")
 		return
 	}
-	send(token, chatID, "✅ Agent set to "+agent)
+	send(token, chatID, "✅ Working style: "+agent)
 }
 
 func handleTodosCommand(token string, chatID int64) {
 	cfg, err := config.Load()
 	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
+		logger.Warn("todos: load settings: " + err.Error())
+		send(token, chatID, "I could not load my settings, so I cannot show the to-do list.")
 		return
 	}
 	store, err := todo.New(cfg.SessionFile)
 	if err != nil {
-		send(token, chatID, "Todo store error: "+err.Error())
+		logger.Warn("todos: open list: " + err.Error())
+		send(token, chatID, "I could not open the to-do list just now.")
 		return
 	}
 	items, err := store.Load(goal.SessionKey(currentSessionID(chatID)))
 	if err != nil {
-		send(token, chatID, "No todos available")
+		send(token, chatID, "Nothing on the to-do list here yet.")
 		return
 	}
 	if len(items) == 0 {
-		send(token, chatID, "No todos in this session")
+		send(token, chatID, "Nothing on the to-do list here yet.")
 		return
 	}
 	var lines []string
 	for i, item := range items {
-		lines = append(lines, fmt.Sprintf("%d. [%s] %s", i+1, item.Status, item.Content))
+		lines = append(lines, fmt.Sprintf("%d. %s %s", i+1, todoStatusWords(string(item.Status)), item.Content))
 	}
-	text := "Todos:\n" + strings.Join(lines, "\n")
+	text := "To do:\n" + strings.Join(lines, "\n")
 	sendMenuMarkup(token, chatID, text, menus.InlineForChat("todos", 0, chatID, currentSessionID(chatID)))
+}
+
+// todoStatusWords says a to-do state in words, never the raw stored
+// value.
+func todoStatusWords(status string) string {
+	switch status {
+	case "in_progress":
+		return "doing now:"
+	case "completed":
+		return "done:"
+	case "canceled", "cancelled":
+		return "dropped:"
+	default:
+		return "still to do:"
+	}
+}
+
+func pluralTimes(n int) string {
+	if n == 1 {
+		return "time"
+	}
+	return "times"
+}
+
+func pluralReplies(n int) string {
+	if n == 1 {
+		return "reply"
+	}
+	return "replies"
+}
+
+func rejectedNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d left out because the provider numbers did not add up", n)
 }
 
 // statusReport builds the single report behind /status, the keyboard Status
@@ -266,18 +309,20 @@ func handleTodosCommand(token string, chatID int64) {
 func statusReport(chatID int64) (string, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return "", fmt.Errorf("config error: %w", err)
+		logger.Warn("status settings: " + err.Error())
+		return "", fmt.Errorf("I could not load my settings, so I cannot show status. Try again in a moment.")
 	}
 	store, err := configuredStore()
 	if err != nil {
-		return "", fmt.Errorf("session store error: %w", err)
+		logger.Warn("status chats: " + err.Error())
+		return "", fmt.Errorf("I cannot see my chats right now, so I cannot show status. Try again in a moment.")
 	}
 	tokens, messages := 0, 0
 	// cacheRead is a rendered string, not a number. The provider did not always
 	// report counts that describe the request, and 0% is a claim while "unknown"
 	// is the truth, so the two must not share a field.
-	cacheRead := "unavailable (provider token counts do not describe this request)"
-	sessionTitle := "Untitled session"
+	cacheRead := "not known yet (the provider numbers did not add up)"
+	sessionTitle := "Untitled chat"
 	// Cumulative usage across the whole session: billing, not a single request.
 	// Input comes from the runs and output from the messages, because input is the
 	// figure a provider has been observed misreporting and the runs are where we
@@ -375,14 +420,14 @@ func statusReport(chatID int64) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("📊 Status\n")
-	b.WriteString(fmt.Sprintf("Model name: %s\n\n", model))
+	b.WriteString(fmt.Sprintf("Model: %s\n\n", model))
 	if tokens > 0 {
-		b.WriteString(fmt.Sprintf("Context: %d%% used (%s of %s tokens)\n", percent, groupDigits(tokens), groupDigits(contextLimit)))
+		b.WriteString(fmt.Sprintf("Memory of this chat: %d%% full (%s of %s tokens)\n", percent, groupDigits(tokens), groupDigits(contextLimit)))
 	} else {
-		b.WriteString("Context: not reported by the provider yet\n")
+		b.WriteString("Memory of this chat: the provider has not reported it yet\n")
 	}
-	b.WriteString(fmt.Sprintf("Session: %s · %s · %d messages\n", sessionTitle, defaultState.project(chatID), messages))
-	b.WriteString(fmt.Sprintf("Mode: %s\n\n", agent))
+	b.WriteString(fmt.Sprintf("Chat: %s · %s · %d messages\n", sessionTitle, defaultState.project(chatID), messages))
+	b.WriteString(fmt.Sprintf("Working style: %s\n\n", agent))
 	if pending > 0 {
 		if pending == 1 {
 			b.WriteString("⏳ 1 thing is waiting for your answer.\n\n")
@@ -391,14 +436,14 @@ func statusReport(chatID int64) (string, error) {
 		}
 	}
 	b.WriteString("Details\n")
-	b.WriteString(fmt.Sprintf("Usage so far: %s uncached input · %s output · %s reasoning\n", groupDigits(usageInput), groupDigits(usageOutput), groupDigits(usageReasoning)))
-	b.WriteString(fmt.Sprintf("Cache reads returned by the provider: %s\n", cacheRead))
+	b.WriteString(fmt.Sprintf("Used so far: %s sent fresh · %s written back · %s thinking\n", groupDigits(usageInput), groupDigits(usageOutput), groupDigits(usageReasoning)))
+	b.WriteString(fmt.Sprintf("Came from cache: %s\n", cacheRead))
 	if tp.Runs > 0 {
-		b.WriteString(fmt.Sprintf("Speed: %s over %s streaming (%d timed replies)\n", humanRate(tp), humanSeconds(tp.Seconds), tp.Runs))
+		b.WriteString(fmt.Sprintf("Speed: %s over %s of replies (%d timed)\n", humanRate(tp), humanSeconds(tp.Seconds), tp.Runs))
 	}
-	b.WriteString(fmt.Sprintf("Provider: %s · Endpoint: %s", activeProvider, endpoint))
+	b.WriteString(fmt.Sprintf("Provider: %s · %s", activeProvider, endpoint))
 	if measuredRuns > 0 {
-		b.WriteString(fmt.Sprintf("\nSome input figures were measured by Ceraa because the provider's counts did not describe the request (%d of %d replies)", measuredRuns, measuredTotal))
+		b.WriteString(fmt.Sprintf("\nSome of these numbers are my own count, because the provider numbers did not add up (%d of %d replies)", measuredRuns, measuredTotal))
 	}
 	return b.String(), nil
 }
@@ -483,14 +528,15 @@ func handleCatalogCommand(token string, chatID int64, text string) {
 	}
 	switch strings.TrimPrefix(parts[0], "/") {
 	default:
-		send(token, chatID, "Unknown catalog")
+		send(token, chatID, "I do not know that list. Try /hub for the menu.")
 	}
 }
 
 func handleSkillsCommand(token string, chatID int64) {
 	skills, err := config.ListSkills()
 	if err != nil {
-		send(token, chatID, "Skills error: "+err.Error())
+		logger.Warn("skills list: " + err.Error())
+		send(token, chatID, "I could not list your saved skills just now. Try again in a moment.")
 		return
 	}
 	text := "Skills saved in " + config.SkillsDir()
@@ -508,21 +554,24 @@ func handleSkillsCommand(token string, chatID int64) {
 func handleSnapshotsCommand(token string, chatID int64) {
 	cfg, err := config.Load()
 	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
+		logger.Warn("load settings: " + err.Error())
+		send(token, chatID, "I could not load my settings just now. Try again in a moment.")
 		return
 	}
 	store, err := snapshot.New(paths.SnapshotDir(cfg.SessionFile))
 	if err != nil {
-		send(token, chatID, "Snapshot store error: "+err.Error())
+		logger.Warn("saved file copies: " + err.Error())
+		send(token, chatID, "I cannot see my saved file copies right now.")
 		return
 	}
 	entries, err := store.Entries()
 	if err != nil {
-		send(token, chatID, "Snapshot error: "+err.Error())
+		logger.Warn("saved file copies: " + err.Error())
+		send(token, chatID, "I cannot see my saved file copies right now.")
 		return
 	}
 	if len(entries) == 0 {
-		send(token, chatID, "No snapshots yet. File writes create snapshots automatically.")
+		send(token, chatID, "No saved file copies yet. I keep one automatically before I change a file.")
 		return
 	}
 	var lines []string
@@ -536,13 +585,13 @@ func handleSnapshotsCommand(token string, chatID int64) {
 		}
 		lines = append(lines, fmt.Sprintf("%d. `%s` (%s, %s)", i+1, entry.Path, state, entry.Timestamp.Format("2006-01-02 15:04")))
 	}
-	send(token, chatID, "Snapshots:\n"+strings.Join(lines, "\n")+"\n\nUse /revert <path> to restore the latest snapshot.")
+	send(token, chatID, "Saved file copies:\n"+strings.Join(lines, "\n")+"\n\nTo undo the latest change to a file, send its path like this: /revert main.go")
 }
 
 func handleRevertCommand(token string, chatID int64, text string) {
 	path := strings.TrimSpace(strings.TrimPrefix(text, "/revert"))
 	if path == "" {
-		send(token, chatID, "Usage: /revert <path>")
+		send(token, chatID, "Tell me which file, like this: /revert main.go")
 		return
 	}
 	if !filepath.IsAbs(path) {
@@ -550,20 +599,23 @@ func handleRevertCommand(token string, chatID int64, text string) {
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
+		logger.Warn("load settings: " + err.Error())
+		send(token, chatID, "I could not load my settings just now. Try again in a moment.")
 		return
 	}
 	store, err := snapshot.New(paths.SnapshotDir(cfg.SessionFile))
 	if err != nil {
-		send(token, chatID, "Snapshot store error: "+err.Error())
+		logger.Warn("saved file copies: " + err.Error())
+		send(token, chatID, "I cannot see my saved file copies right now.")
 		return
 	}
 	entry, err := store.RevertLatest(path)
 	if err != nil {
-		send(token, chatID, "Revert failed: "+err.Error())
+		logger.Warn("undo file change: " + err.Error())
+		send(token, chatID, "I could not undo that file change. Check the file name and try again.")
 		return
 	}
-	send(token, chatID, "↩️ Restored "+entry.Path)
+	send(token, chatID, "↩️ Put back "+entry.Path)
 }
 
 func menusInline(name string) map[string]any {
@@ -577,16 +629,18 @@ func menusInlineForSession(name, sessionID string) map[string]any {
 func handleSessions(token string, chatID int64) {
 	store, err := configuredStore()
 	if err != nil {
-		send(token, chatID, "Failed to open sessions: "+err.Error())
+		logger.Error("Failed to open sessions: " + err.Error())
+		send(token, chatID, "I cannot see my chats right now.")
 		return
 	}
 	ids, err := store.ListTopLevel()
 	if err != nil {
-		send(token, chatID, "Failed to list sessions: "+err.Error())
+		logger.Error("Failed to list sessions: " + err.Error())
+		send(token, chatID, "I cannot see my chats right now.")
 		return
 	}
 	if len(ids) == 0 {
-		send(token, chatID, "No sessions yet. Use /new to start.")
+		send(token, chatID, "No chats yet. Use /new to start one.")
 		return
 	}
 	var lines []string
@@ -604,7 +658,7 @@ func handleSessions(token string, chatID int64) {
 		}
 		lines = append(lines, fmt.Sprintf("• %s (%d messages)", sess.DisplayTitle(), len(sess.Messages)))
 	}
-	text := "Sessions:\n" + strings.Join(lines, "\n")
+	text := "Chats:\n" + strings.Join(lines, "\n")
 	sendMenuMarkup(token, chatID, text, menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
 }
 
@@ -628,12 +682,9 @@ var abortCleanupDelay = 2 * time.Second
 // passed, so the chat is not left with a command that has already done its job.
 // Deletion is best effort; a failure is logged, never surfaced.
 func handleAbort(token string, chatID int64, messageID int) {
-	text := "No active run to cancel"
-	if stopped, sessionID := stopActiveRun(chatID); stopped {
-		text = "🛑 Current run cancelled"
-		if sessionID != "" {
-			text += " (" + sessionID + ")"
-		}
+	text := "Nothing is running right now."
+	if stopped, _ := stopActiveRun(chatID); stopped {
+		text = "🛑 Stopped."
 	}
 	// An explicit stop also stops background children, which no longer die
 	// with the run: they are cancelled only here or at shutdown.
@@ -691,17 +742,17 @@ func handleCompaction(token string, chatID int64, text string) {
 			}
 		}
 		limit := displayContextLimit(cfg)
-		text := fmt.Sprintf("🗜️ Compaction status\n• Tokens: ~%d / %d\n• Compactions: %d\n• Keep: 8k recent tokens", tokens, limit, compactions)
+		text := fmt.Sprintf("🗜️ Memory of this chat\n• About %d of %d tokens used\n• Tidied %d %s so far\n• The most recent part always stays as it is", tokens, limit, compactions, pluralTimes(compactions))
 		sendMenuMarkup(token, chatID, text, menus.Inline("compaction_level", 0))
 		return
 	}
 	level := parts[1]
 	if level == "compact" || level == "now" {
 		requestForcedCompaction(currentSessionID(chatID))
-		send(token, chatID, "🗜️ Compaction queued for the next prompt in this session")
+		send(token, chatID, "🗜️ I will tidy my memory of this chat before your next message.")
 		return
 	}
-	send(token, chatID, "Usage: /compaction [now]")
+	send(token, chatID, "Use /compaction to see how full my memory of this chat is, or /compaction now to tidy it before your next message.")
 }
 
 func handlePendingInput(token string, chatID, messageID int64, text string) bool {
@@ -729,18 +780,20 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 	if value, ok := pendingTitleSetting.LoadAndDelete(chatID); ok {
 		if value.(string) == "model" {
 			if err := saveTitleModel(text); err != nil {
-				send(token, chatID, "Model save failed: "+err.Error())
+				logger.Error("Model save failed: " + err.Error())
+				send(token, chatID, "I could not save that model. Try again from Model.")
 				return true
 			}
-			sendMenuMarkup(token, chatID, "✅ Title model updated", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
+			sendMenuMarkup(token, chatID, "✅ Chat titles will use that model now.", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
 		} else {
 			saveErr := saveTitleKey(text)
 			_ = deleteTelegramMessage(token, chatID, int(messageID))
 			if saveErr != nil {
-				send(token, chatID, "API key save failed: "+saveErr.Error())
+				logger.Error("title key save: " + saveErr.Error())
+				send(token, chatID, "I could not save that key. Send it again from Title settings.")
 				return true
 			}
-			sendMenuMarkup(token, chatID, "🔑 Gemini API key saved securely", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
+			sendMenuMarkup(token, chatID, "🔑 Gemini key saved.", menus.InlineForChat("title_settings", 0, chatID, currentSessionID(chatID)))
 		}
 		return true
 	}
@@ -748,10 +801,11 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 		action := value.(sessionAction)
 		if action.Action == "rename" {
 			if err := renameSession(action.ID, text); err != nil {
-				send(token, chatID, "Rename failed: "+err.Error())
+				logger.Error("Rename failed: " + err.Error())
+				send(token, chatID, "I could not rename that chat just now. Try again.")
 				return true
 			}
-			sendMenuMarkup(token, chatID, "✏️ Session renamed", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
+			sendMenuMarkup(token, chatID, "✏️ Chat renamed.", menus.InlineForChat("session", 0, chatID, currentSessionID(chatID)))
 		}
 		return true
 	}
@@ -766,7 +820,7 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 		case "url":
 			if !strings.HasPrefix(text, "http://") && !strings.HasPrefix(text, "https://") {
 				logger.Warn("provider onboarding rejected a URL that is not http(s)")
-				send(token, chatID, "Provider URL must start with http:// or https://")
+				send(token, chatID, "That address needs to start with http:// or https://. Send it again.")
 				return true
 			}
 			logger.Info("provider onboarding: url accepted")
@@ -777,11 +831,11 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 			draft.Stage = "model"
 			pendingProvider.Store(chatID, draft)
 			logger.Info("provider onboarding: awaiting model id")
-			send(token, chatID, "Send the model ID for "+draft.ID+".")
+			send(token, chatID, "Send the model name for "+draft.ID+".")
 			return true
 		case "model":
 			if strings.TrimSpace(text) == "" {
-				send(token, chatID, "Model ID cannot be empty.")
+				send(token, chatID, "Send a model name, it cannot be blank.")
 				return true
 			}
 			draft.Model = text
@@ -789,43 +843,48 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 				// OpenCode key-first onboarding: model now chosen manually, save.
 				pendingProvider.Delete(chatID)
 				if err := opencodeauth.Save(opencodeauth.Credential{APIKey: draft.Key}); err != nil {
-					send(token, chatID, "OpenCode credential save failed: "+err.Error())
+					logger.Warn("save OpenCode key: " + err.Error())
+					send(token, chatID, "I could not save that key. Try again from Provider.")
 					return true
 				}
 				profile := config.ProviderProfile{URL: draft.URL, Model: draft.Model, Subscription: llm.OpenCodeSubscription}
 				if err := defaultState.setProviderProfile(draft.ID, profile); err != nil {
-					send(token, chatID, "Provider profile save failed: "+err.Error())
+					logger.Warn("Provider switch: " + err.Error())
+					send(token, chatID, "Signed in to Provider, but I could not switch to it. Try Provider in the menu.")
 					return true
 				}
 				if err := defaultState.setProvider(draft.ID); err != nil {
-					send(token, chatID, "Provider activation failed: "+err.Error())
+					logger.Warn("Provider switch: " + err.Error())
+					send(token, chatID, "Signed in to Provider, but I could not switch to it. Try Provider in the menu.")
 					return true
 				}
-				send(token, chatID, "✅ "+draft.ID+" is configured and active with model "+draft.Model+".")
+				send(token, chatID, "✅ Using "+draft.ID+" with model "+draft.Model+". Say something to try it.")
 				return true
 			}
 			if draft.ID == llm.HermesSubscription {
 				pendingProvider.Delete(chatID)
 				profile := config.ProviderProfile{Model: draft.Model, Subscription: llm.HermesSubscription}
 				if err := defaultState.setProviderProfile(draft.ID, profile); err != nil {
-					send(token, chatID, "Provider profile save failed: "+err.Error())
+					logger.Warn("Provider switch: " + err.Error())
+					send(token, chatID, "Signed in to Provider, but I could not switch to it. Try Provider in the menu.")
 					return true
 				}
 				if err := defaultState.setProvider(draft.ID); err != nil {
-					send(token, chatID, "Provider activation failed: "+err.Error())
+					logger.Warn("Provider switch: " + err.Error())
+					send(token, chatID, "Signed in to Provider, but I could not switch to it. Try Provider in the menu.")
 					return true
 				}
-				send(token, chatID, "🔐 Hermes subscription selected. Make sure Hermes is logged in, then send a task.")
+				send(token, chatID, "🔐 Using Hermes. Make sure you are signed in there, then say something.")
 				return true
 			}
 			draft.Stage = "key"
 			pendingProvider.Store(chatID, draft)
 			logger.Info("provider onboarding: model accepted, awaiting api key")
-			send(token, chatID, "Send the API key for "+draft.ID+".")
+			send(token, chatID, "Send the key for "+draft.ID+". I will delete that message once it is saved.")
 			return true
 		case "key":
 			if strings.TrimSpace(text) == "" {
-				send(token, chatID, "API key cannot be empty.")
+				send(token, chatID, "Send the key, it cannot be blank.")
 				return true
 			}
 			if draft.Model == "" {
@@ -837,7 +896,7 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 				draft.Key = text
 				draft.Stage = "model"
 				pendingProvider.Store(chatID, draft)
-				send(token, chatID, "Send the model ID for "+draft.ID+".")
+				send(token, chatID, "Send the model name for "+draft.ID+".")
 				return true
 			}
 			pendingProvider.Delete(chatID)
@@ -860,7 +919,7 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 			}
 			if verifyErr != nil {
 				logger.Warn("provider onboarding verification failed for " + draft.ID + ": " + verifyErr.Error())
-				send(token, chatID, "❌ That provider did not answer: "+verifyErr.Error()+"\n\nNothing was saved. Fix what is described above and start over.")
+				send(token, chatID, providerCheckFailureText(verifyErr))
 				return true
 			}
 			logger.Info("provider onboarding: verified " + draft.ID)
@@ -871,13 +930,15 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 				// opencodeauth reads it and because the store is encrypted while
 				// the profile field is not.
 				if err := opencodeauth.Save(opencodeauth.Credential{APIKey: text}); err != nil {
-					send(token, chatID, "OpenCode credential save failed: "+err.Error())
+					logger.Warn("save OpenCode key: " + err.Error())
+					send(token, chatID, "I could not save that key. Try again from Provider.")
 					return true
 				}
 				profile.Subscription = llm.OpenCodeSubscription
 			} else {
 				if err := secret.Set("provider_api_key_"+draft.ID, text); err != nil {
-					send(token, chatID, "Provider key save failed: "+err.Error())
+					logger.Warn("save provider key: " + err.Error())
+					send(token, chatID, "I could not save that key. Try again from Provider.")
 					return true
 				}
 			}
@@ -894,14 +955,16 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 				}
 			}
 			if err := defaultState.setProviderProfile(draft.ID, profile); err != nil {
-				send(token, chatID, "Provider profile save failed: "+err.Error())
+				logger.Warn("Provider switch: " + err.Error())
+				send(token, chatID, "Signed in to Provider, but I could not switch to it. Try Provider in the menu.")
 				return true
 			}
 			if err := defaultState.setProvider(draft.ID); err != nil {
-				send(token, chatID, "Provider activation failed: "+err.Error())
+				logger.Warn("Provider switch: " + err.Error())
+				send(token, chatID, "Signed in to Provider, but I could not switch to it. Try Provider in the menu.")
 				return true
 			}
-			confirm := "✅ " + draft.ID + " is configured and active."
+			confirm := "✅ Using " + draft.ID + " now. Say something to try it."
 			if keyDeleteErr != nil {
 				confirm += "\n\nI could not delete your API key message, so it is still in this chat. Please delete it yourself. The key is stored safely either way."
 			}
@@ -945,28 +1008,30 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 func handleScheduleCommand(token string, chatID int64, actor runActor, text string) {
 	cfg, err := config.Load()
 	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
+		logger.Warn("load settings: " + err.Error())
+		send(token, chatID, "I could not load my settings just now. Try again in a moment.")
 		return
 	}
 	store, err := scheduler.New(cfg.SchedulerFile)
 	if err != nil {
-		send(token, chatID, "Scheduler store error: "+err.Error())
+		logger.Warn("schedules: " + err.Error())
+		send(token, chatID, "I cannot see my schedules right now.")
 		return
 	}
 	parts := strings.Fields(text)
 	if len(parts) == 1 || parts[1] == "list" {
-		sendMenuMarkup(token, chatID, "⏰ Scheduled jobs", menus.InlineForChat("schedule", 0, chatID, currentSessionID(chatID)))
+		sendMenuMarkup(token, chatID, "⏰ Schedules", menus.InlineForChat("schedule", 0, chatID, currentSessionID(chatID)))
 		return
 	}
 	switch parts[1] {
 	case "add":
 		if len(parts) < 4 {
-			send(token, chatID, "Usage: /schedule add <interval like 30m> <prompt>")
+			send(token, chatID, "Like this: /schedule add 30m check the build")
 			return
 		}
 		interval, err := time.ParseDuration(parts[2])
 		if err != nil || interval < time.Minute {
-			send(token, chatID, "Interval must be a duration of at least 1m, for example 30m")
+			send(token, chatID, "Give a gap of at least a minute, like 30m or 2h.")
 			return
 		}
 		job := scheduler.Job{
@@ -982,27 +1047,29 @@ func handleScheduleCommand(token string, chatID int64, actor runActor, text stri
 			Interval:    interval,
 		}
 		if err := store.Add(job); err != nil {
-			send(token, chatID, "Schedule add failed: "+err.Error())
+			logger.Error("Schedule add failed: " + err.Error())
+			send(token, chatID, "I could not set that schedule just now. Try again.")
 			return
 		}
-		send(token, chatID, "Scheduled job added: "+job.ID+" — "+strings.Join(parts[3:], " "))
+		send(token, chatID, "Set. I will do that every "+parts[2]+": "+strings.Join(parts[3:], " ")+"\nRemove it with /schedule remove "+job.ID)
 	case "remove":
 		if len(parts) < 3 {
-			send(token, chatID, "Usage: /schedule remove <job_id>")
+			send(token, chatID, "Name the one to remove, like this: /schedule remove job_123. /schedule shows the ids.")
 			return
 		}
 		removed, err := store.RemoveAuthorized(parts[2], actor.userID, !actor.restricted)
 		if err != nil {
-			send(token, chatID, "Schedule remove failed: "+err.Error())
+			logger.Error("Schedule remove failed: " + err.Error())
+			send(token, chatID, "I could not remove that schedule just now. Try again.")
 			return
 		}
 		if removed {
-			send(token, chatID, "Scheduled job removed")
+			send(token, chatID, "That schedule is removed. It will not run again.")
 		} else {
-			send(token, chatID, "Scheduled job not found")
+			send(token, chatID, "I could not find that schedule.")
 		}
 	default:
-		send(token, chatID, "Usage: /schedule [list|add <interval> <prompt>|remove <job_id>]")
+		send(token, chatID, "Try one of these: /schedule, /schedule add 30m check the build, or /schedule remove job_123.")
 	}
 }
 
@@ -1014,7 +1081,7 @@ func handleFullHelp(token string, chatID int64) {
 	for _, command := range catalog {
 		lines = append(lines, "/"+command.Command+" - "+command.Description)
 	}
-	lines = append(lines, "", "Send any other text to run the agent.")
+	lines = append(lines, "", "Or just type what you need.")
 	send(token, chatID, strings.Join(lines, "\n"))
 }
 

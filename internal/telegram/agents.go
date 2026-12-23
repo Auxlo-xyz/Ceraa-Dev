@@ -98,23 +98,23 @@ func prepareNamedAgentRun(agent namedagents.Agent, userText string) (string, err
 
 func agentsOverview(agents []namedagents.Agent) string {
 	if len(agents) == 0 {
-		return "No named agents yet. Create one in the Mini App or with ceraa agents create. A fresh install starts with a chief of staff; existing installs are left alone."
+		return "No named agents yet. Create one in the Mini App, or with ceraa agents create. A fresh install starts with a chief of staff, and existing installs are left alone."
 	}
 	var b strings.Builder
-	b.WriteString("Named agents (roles Ceraa plays, each with its own session):\n")
+	b.WriteString("Named agents, the extra roles Ceraa can play, each with its own chat:\n")
 	for _, agent := range agents {
-		state := "enabled"
+		state := "on"
 		if !agent.Enabled {
-			state = "disabled"
+			state = "off"
 		}
-		fmt.Fprintf(&b, "\n%s: %s [%s, %s, scope %s, cap %d/day]\n%s\nTalk to it: /agents %s",
-			agent.ID, agent.Name, state, agent.ToolProfile, agent.Scope, agent.DailyCap, agent.Role, agent.ID)
+		fmt.Fprintf(&b, "\n%s (%s), %s, tools: %s, up to %d runs a day\n%s\nTalk to it: /agents %s",
+			agent.Name, agent.ID, state, agent.ToolProfile, agent.DailyCap, agent.Role, agent.ID)
 		if agent.Binding.ChatID != 0 {
-			fmt.Fprintf(&b, "\nBound to chat %d topic %d", agent.Binding.ChatID, agent.Binding.ThreadID)
+			fmt.Fprintf(&b, "\nLives in chat %d, topic %d", agent.Binding.ChatID, agent.Binding.ThreadID)
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n/agents handoffs shows the inter-agent log. Manage agents in the Mini App or with ceraa agents.")
+	b.WriteString("\n/agents handoffs shows messages passed between agents. Manage agents in the Mini App, or with ceraa agents.")
 	return b.String()
 }
 
@@ -124,14 +124,14 @@ func handleAgentsCommand(token string, chatID int64, text string) {
 	seedNamedAgentsIfFresh()
 	svc, err := namedAgentsService()
 	if err != nil {
-		send(token, chatID, "Named agents unavailable: "+err.Error())
+		send(token, chatID, "I could not load your named agents just now. Try again in a bit.")
 		return
 	}
 	parts := strings.Fields(text)
 	if len(parts) == 1 {
 		agents, err := svc.List(ownerID())
 		if err != nil {
-			send(token, chatID, "Named agents unavailable: "+err.Error())
+			send(token, chatID, "I could not load your named agents just now. Try again in a bit.")
 			return
 		}
 		send(token, chatID, agentsOverview(agents))
@@ -140,41 +140,41 @@ func handleAgentsCommand(token string, chatID int64, text string) {
 	if parts[1] == "handoffs" {
 		handoffs, err := svc.Handoffs(ownerID(), "")
 		if err != nil {
-			send(token, chatID, "Handoffs unavailable: "+err.Error())
+			send(token, chatID, "I could not load messages between agents just now. Try again in a bit.")
 			return
 		}
 		if len(handoffs) == 0 {
-			send(token, chatID, "No handoffs recorded. Queue one with ceraa agents handoff <from> <to> <message>.")
+			send(token, chatID, "No messages between agents yet. Pass one like this: ceraa agents handoff scout writer \"check the draft\".")
 			return
 		}
 		var b strings.Builder
-		b.WriteString("Inter-agent handoffs (owner-visible, nothing external):\n")
+		b.WriteString("Messages between agents, all where you can see them:\n")
 		for _, h := range handoffs {
-			fmt.Fprintf(&b, "\n%s: %s -> %s [%s]\n%s\n", h.ID, h.From, h.To, h.Status, h.Message)
+			fmt.Fprintf(&b, "\n%s to %s, %s\n%s\n", h.From, h.To, strings.ReplaceAll(h.Status, "_", " "), h.Message)
 		}
 		send(token, chatID, b.String())
 		return
 	}
 	agent, ok, err := svc.Get(parts[1])
 	if err != nil || !ok {
-		send(token, chatID, "Unknown agent: "+parts[1]+". Send /agents for the list.")
+		send(token, chatID, "I do not know an agent called "+parts[1]+". Send /agents for the list.")
 		return
 	}
 	if !agent.Enabled {
-		send(token, chatID, agent.Name+" is disabled. Enable it in the Mini App or with ceraa agents update "+agent.ID+" --enabled.")
+		send(token, chatID, agent.Name+" is off. Turn it on in the Mini App, or with ceraa agents update "+agent.ID+" --enabled.")
 		return
 	}
 	if agent.Scope != "owner" {
-		send(token, chatID, agent.Name+" is scoped to "+agent.Scope+" and runs there, not in this chat.")
+		send(token, chatID, agent.Name+" only works in its own place, not in this chat.")
 		return
 	}
 	previous := currentSessionID(chatID)
 	if err := defaultState.setSession(chatID, agent.SessionID); err != nil {
-		send(token, chatID, "Could not switch session: "+err.Error())
+		send(token, chatID, "I could not switch to "+agent.Name+" just now. Try again in a bit.")
 		return
 	}
 	if previous != agent.SessionID {
 		flushHarvestOnSessionClose(chatID, previous)
 	}
-	send(token, chatID, "Now talking to "+agent.Name+" ("+agent.Role+"), session "+agent.SessionID+". /sessions switches back.")
+	send(token, chatID, "Now talking to "+agent.Name+" ("+agent.Role+"). /sessions switches back.")
 }

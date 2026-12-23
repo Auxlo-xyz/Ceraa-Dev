@@ -135,10 +135,10 @@ func TestFollowThroughCallbackAnswerDurableAcrossNewStore(t *testing.T) {
 	if len(*wakes) != 1 {
 		t.Fatalf("wakes = %d, want 1", len(*wakes))
 	}
-	if !strings.Contains((*wakes)[0], "Retry benchmark") || !strings.Contains((*wakes)[0], "Do only that chosen action") {
+	if !strings.Contains((*wakes)[0], "Retry benchmark") || !strings.Contains((*wakes)[0], "Do only that, exactly as shown") {
 		t.Fatalf("wake prompt is not bounded to the chosen option: %q", (*wakes)[0])
 	}
-	if len(*edits) != 1 || !strings.Contains((*edits)[0], "Chosen: Retry benchmark") {
+	if len(*edits) != 1 || !strings.Contains((*edits)[0], "Retry benchmark it is.") {
 		t.Fatalf("edits = %v, want one chosen edit with buttons stripped", *edits)
 	}
 
@@ -167,7 +167,7 @@ func TestFollowThroughCallbackAnswerDurableAcrossNewStore(t *testing.T) {
 	if len(*wakes) != 1 {
 		t.Fatalf("wakes after second tap = %d, want still 1", len(*wakes))
 	}
-	if last := (*edits)[len(*edits)-1]; !strings.Contains(last, "Already answered") {
+	if last := (*edits)[len(*edits)-1]; !strings.Contains(last, "already answered") {
 		t.Fatalf("second tap edit = %q, want already-answered fact", last)
 	}
 }
@@ -194,8 +194,8 @@ func TestFollowThroughSupersededTapDoesNotExecute(t *testing.T) {
 	if len(*wakes) != 0 {
 		t.Fatalf("superseded tap woke the session %d times, want 0", len(*wakes))
 	}
-	if len(*edits) != 1 || !strings.Contains((*edits)[0], "superseded") {
-		t.Fatalf("edits = %v, want one superseded fact", *edits)
+	if len(*edits) != 1 || !strings.Contains((*edits)[0], "newer question replaced") {
+		t.Fatalf("edits = %v, want one plain replaced fact", *edits)
 	}
 	storedFirst, err := store.GetDecision(first.ID)
 	if err != nil || storedFirst.State != followthrough.DecisionSuperseded {

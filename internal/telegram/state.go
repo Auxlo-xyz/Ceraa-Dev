@@ -572,7 +572,7 @@ func (s *bridgeState) reasoning() string {
 func (s *bridgeState) setReasoning(level string) error {
 	level = strings.TrimSpace(level)
 	if level != "" && !llm.ReasonLevel(level).Valid() {
-		return errors.New("unknown reasoning level " + level)
+		return errors.New("I do not know that thinking level: " + level + ". Pick one from the list.")
 	}
 	return providers.setReasoning(level)
 }
@@ -735,7 +735,7 @@ func uploadContext(key uploadKey) string {
 	}
 	var lines []string
 	for _, note := range notes {
-		line := note.kind + " " + note.path
+		line := note.kind + " saved at " + note.path
 		if note.name != "" {
 			line = note.kind + " " + note.name + " saved at " + note.path
 		}
@@ -743,17 +743,17 @@ func uploadContext(key uploadKey) string {
 			line += " (read the file to see it)"
 		}
 		if note.kind == "voice" || note.kind == "audio" {
-			line += " (transcription is not available; ask the user for text if you need its content)"
+			line += " (you cannot listen to it here, and transcription is not available; ask the user for text if you need what it says)"
 		}
 		if note.kind == "video" || note.kind == "animation" {
-			line += " (this run cannot watch it; process it with shell tools like ffmpeg if you need its content)"
+			line += " (you cannot watch it; process it with shell tools like ffmpeg if you need its content)"
 		}
 		lines = append(lines, "- "+line)
 	}
-	context := "[Files the user sent since your last reply, oldest first. " +
+	context := "Files the user sent since your last reply, oldest first. " +
 		"The last one is the most recent, and a bare \"that file\" or \"it\" " +
 		"in the message below most plausibly means it unless the user names " +
-		"something else.]\n" + strings.Join(lines, "\n")
+		"something else.\n" + strings.Join(lines, "\n")
 	return context
 }
 

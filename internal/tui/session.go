@@ -109,7 +109,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	// and then fails with no credential, which reads as a broken login rather than
 	// an uninitialised store.
 	if err := secret.InitDefault(); err != nil {
-		return nil, fmt.Errorf("secret store: %w", err)
+		return nil, fmt.Errorf("I could not open where secrets are kept, so this did not start. Try again in a moment. Details: %w", err)
 	}
 	if cfg.EvaluationFile == "" {
 		cfg.EvaluationFile = "evaluations.json"
@@ -453,7 +453,7 @@ func (s *Session) Steer(text string) bool {
 // conversation loop.
 func (s *Session) Status(ctx context.Context) (sessioncontrol.SessionStatus, error) {
 	if s == nil || s.controller == nil {
-		return sessioncontrol.SessionStatus{}, fmt.Errorf("tui: status controller is unavailable")
+		return sessioncontrol.SessionStatus{}, fmt.Errorf("I cannot see that chat right now. Try again in a moment.")
 	}
 	return s.controller.Status(ctx, sessioncontrol.StatusRequest{SessionID: sessioncontrol.SessionID(s.session)})
 }

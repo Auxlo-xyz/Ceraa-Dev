@@ -553,9 +553,9 @@ func TestResultMessageNeverClaimsSuccessWhileWaiting(t *testing.T) {
 	if strings.Contains(waiting, "successful") {
 		t.Fatalf("a waiting flow must not read as a success: %q", waiting)
 	}
-	failed := renderStatus(State{Status: StatusFailed, Message: "code expired"})
-	if !strings.Contains(failed, "code expired") {
-		t.Fatalf("a failed flow should say why: %q", failed)
+	failed := renderStatus(State{Status: StatusFailed, Message: "code expired at https://example.invalid/token"})
+	if !strings.Contains(failed, "did not work") || strings.Contains(failed, "example.invalid") {
+		t.Fatalf("a failed flow should say plainly what did not happen, without the raw message: %q", failed)
 	}
 }
 

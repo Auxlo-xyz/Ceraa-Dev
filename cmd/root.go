@@ -40,7 +40,7 @@ func tuiSessionArgs(args []string) error {
 
 var root = &cobra.Command{
 	Use:   "ceraa [prompt]",
-	Short: "Ceraa - coding harness",
+	Short: "Ceraa, your agent in the terminal and on Telegram",
 	// Execute prints every failure once through formatError, and decides
 	// whether it was usage or runtime; cobra printing its own error and the
 	// full usage block on every failure is how a one-line mistake became
@@ -107,7 +107,7 @@ var verCmd = &cobra.Command{
 
 var startCmd = &cobra.Command{
 	Use:   "start",
-	Short: "Start the Ceraa Telegram service",
+	Short: "Start Ceraa on Telegram",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// A start while a daemon already holds the slot is a restart request:
 		// the operator ran start to get a fresh boot, so signal the running
@@ -125,7 +125,7 @@ var startCmd = &cobra.Command{
 		defer serveStop()
 		go func() {
 			if serr := sessionstore.Serve(serveCtx); serr != nil {
-				fmt.Fprintln(os.Stderr, "session socket:", serr)
+				fmt.Fprintln(os.Stderr, "chats could not be shared with other Ceraa commands:", serr)
 			}
 		}()
 		if err := telegram.Run(); err != nil {
@@ -144,7 +144,7 @@ var startCmd = &cobra.Command{
 
 var stopCmd = &cobra.Command{
 	Use:   "stop",
-	Short: "Stop a running Ceraa service",
+	Short: "Stop Ceraa",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runStop()
 	},
@@ -152,7 +152,7 @@ var stopCmd = &cobra.Command{
 
 var restartCmd = &cobra.Command{
 	Use:   "restart",
-	Short: "Restart the running Ceraa service in place",
+	Short: "Restart Ceraa",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runRestart()
 	},
@@ -160,7 +160,7 @@ var restartCmd = &cobra.Command{
 
 var setupCmd = &cobra.Command{
 	Use:   "setup",
-	Short: "Configure Ceraa interactively",
+	Short: "Set Ceraa up, step by step",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runSetup(os.Stdin, os.Stdout)
 	},
@@ -168,7 +168,7 @@ var setupCmd = &cobra.Command{
 
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
-	Short: "Check configuration, provider, Telegram, workspace, and storage",
+	Short: "Check your provider, Telegram, workspace, and storage",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runDoctor()
 	},
@@ -180,17 +180,17 @@ var docsOutput outputFlags
 var docsCmd = &cobra.Command{
 	Use:     "docs",
 	Aliases: []string{"doc"},
-	Short:   "Install bundled feature guidance",
+	Short:   "Install the built-in guides",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path := featuredocs.DefaultDir()
 		if docsMutation.dryRun {
-			fmt.Fprintf(cmd.OutOrStdout(), "would install feature guides in %s\n", path)
+			fmt.Fprintf(cmd.OutOrStdout(), "would install the guides in %s\n", path)
 			return nil
 		}
 		if err := featuredocs.Install(path); err != nil {
 			return err
 		}
-		return emitResult(cmd, &docsOutput, "Feature guides installed in "+path, struct {
+		return emitResult(cmd, &docsOutput, "Guides installed in "+path, struct {
 			Installed string `json:"installed"`
 		}{path})
 	},
@@ -210,14 +210,14 @@ func liveDaemonPath(path string) (procfile.Record, bool, error) {
 		return rec, false, nil
 	}
 	if err != nil {
-		return rec, false, fmt.Errorf("read pid file: %w", err)
+		return rec, false, fmt.Errorf("I could not tell whether Ceraa is already running, so that did not happen. Try again in a moment. Details: %w", err)
 	}
 	matches, matchErr := procfile.Matches(rec)
 	if matchErr != nil || !matches {
 		if rmErr := procfile.Remove(path); rmErr != nil {
 			return rec, false, rmErr
 		}
-		fmt.Printf("Ceraa is not running; cleared stale pid file for %d.\n", rec.PID)
+		fmt.Println("Ceraa was not running. Cleared the old record of it.")
 		return rec, false, nil
 	}
 	return rec, true, nil
@@ -237,20 +237,20 @@ func runStop() error {
 		return err
 	}
 	if !running {
-		fmt.Println("Ceraa is not running (no pid file).")
+		fmt.Println("Ceraa is not running.")
 		return nil
 	}
 	outcome, termErr := procfile.Terminate(rec, stopGrace)
 	switch outcome {
 	case procfile.AlreadyGone:
 		procfile.Remove(path)
-		fmt.Println("Ceraa exited before the signal landed.")
+		fmt.Println("Ceraa had already stopped.")
 	case procfile.StoppedCleanly:
 		procfile.Remove(path)
-		successf(os.Stdout, "Ceraa stopped (pid %d, SIGTERM).", rec.PID)
+		successf(os.Stdout, "Ceraa stopped.")
 	case procfile.StoppedKilled:
 		procfile.Remove(path)
-		warnf(os.Stdout, "Ceraa did not exit within %s; killed (pid %d).", stopGrace, rec.PID)
+		warnf(os.Stdout, "Ceraa did not stop within %s, so it was forced to stop.", stopGrace)
 	}
 	return termErr
 }
@@ -273,21 +273,21 @@ func runRestart() error {
 		return err
 	}
 	if !running {
-		fmt.Println("Ceraa is not running (no pid file). Start it with ceraa start.")
+		fmt.Println("Ceraa is not running. Start it with ceraa start.")
 		return nil
 	}
 	mark, markErr := os.Stat(path)
 	if markErr != nil {
-		return fmt.Errorf("stat pid file: %w", markErr)
+		return fmt.Errorf("I could not check whether Ceraa is running, so that did not happen. Try again in a moment. Details: %w", markErr)
 	}
 	if err := syscall.Kill(rec.PID, syscall.SIGUSR1); err != nil {
-		return fmt.Errorf("signal daemon (pid %d): %w", rec.PID, err)
+		return fmt.Errorf("I could not ask Ceraa to restart, so that did not happen. Try again in a moment. Details: %w", err)
 	}
-	fmt.Printf("Restart signalled (pid %d); waiting for it to come back...\n", rec.PID)
+	fmt.Println("Restarting Ceraa, waiting for it to come back...")
 	if err := waitForPidRewrite(path, mark.ModTime(), restartWait); err != nil {
 		alive, _, _ := procfile.Probe(rec.PID)
 		if !alive {
-			return fmt.Errorf("daemon exited without restarting; start it with ceraa start")
+			return fmt.Errorf("Ceraa stopped instead of restarting. Start it with ceraa start.")
 		}
 		// What is observable from here is only that the restart did not complete
 		// in time. Whether the daemon ignored the signal or is still shutting
@@ -303,14 +303,14 @@ func runRestart() error {
 		// "Shutdown requested" the moment it acts on the signal, so that line is
 		// what distinguishes the two cases, and guessing here would only replace
 		// one wrong diagnosis with a more confident one.
-		return fmt.Errorf("daemon did not restart within %s (pid %d is alive); it may still be shutting down - check the log for \"Shutdown requested\", or run ceraa stop and ceraa start", restartWait, rec.PID)
+		return fmt.Errorf("Ceraa has not come back within %s. It may still be shutting down. Check the log, or run ceraa stop and then ceraa start.", restartWait)
 	}
 	// The exec keeps the process, so the record must still match: a pid file
 	// that changed hands mid-restart belongs to someone else now.
 	if matches, matchErr := procfile.Matches(rec); matchErr != nil || !matches {
-		return fmt.Errorf("pid file changed hands during restart; check what holds it before starting anything")
+		return fmt.Errorf("something else took over while Ceraa was restarting. Check what is running before starting anything.")
 	}
-	successf(os.Stdout, "Ceraa restarted (pid %d).", rec.PID)
+	successf(os.Stdout, "Ceraa restarted.")
 	return nil
 }
 
@@ -325,7 +325,7 @@ func waitForPidRewrite(path string, since time.Time, timeout time.Duration) erro
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return fmt.Errorf("no new pid file within %s", timeout)
+	return fmt.Errorf("Ceraa did not come back within %s", timeout)
 }
 
 // configRow is the resolved configuration in machine-readable form. Secrets
@@ -346,7 +346,7 @@ var configOutput outputFlags
 var configCmd = &cobra.Command{
 	Use:     "config",
 	Aliases: []string{"cfg"},
-	Short:   "Show resolved configuration",
+	Short:   "Show your settings as Ceraa sees them",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.Load()
 		if err != nil {
@@ -390,7 +390,7 @@ var configCmd = &cobra.Command{
 			fmt.Fprintf(out, "Config:       %s\n", paths.ConfigFile())
 		}
 		if active.URL == "" {
-			fmt.Println("Provider URL: (none configured)")
+			fmt.Println("Provider URL: (none picked yet)")
 		} else {
 			fmt.Printf("Provider URL: %s\n", active.URL)
 		}
@@ -409,7 +409,7 @@ var configCmd = &cobra.Command{
 
 var configInitCmd = &cobra.Command{
 	Use:   "config-init",
-	Short: "Write a sample config file, refusing to overwrite an existing one",
+	Short: "Write a sample settings file, without touching an existing one",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// No workspace_root key. The sample used to carry the literal string
 		// "/absolute/path/to/ceraa/workspace", which is a placeholder for a human to
@@ -439,14 +439,14 @@ var configInitCmd = &cobra.Command{
 		// one, and overwriting a live config destroys the provider, the workspace
 		// and the session settings with no confirmation and no backup.
 		if _, err := os.Stat(path); err == nil {
-			return fmt.Errorf("refusing to overwrite the existing config at %s; edit it, or move it aside first", path)
+			return fmt.Errorf("there is already a settings file at %s. Edit it, or move it aside first.", path)
 		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("check for an existing config: %w", err)
+			return fmt.Errorf("I could not check for an existing settings file, so that did not happen. Try again in a moment. Details: %w", err)
 		}
 		if err := os.WriteFile(path, []byte(sample), 0o600); err != nil {
 			return err
 		}
-		fmt.Printf("Config written to %s\n", path)
+		fmt.Printf("Sample settings written to %s\n", path)
 		return nil
 	},
 }
@@ -552,9 +552,9 @@ func Execute() {
 // formatError is the one-line shape every failure prints: what failed, and
 // where to look next when the failure was usage rather than runtime.
 func formatError(err error) string {
-	line := "Error: " + strings.TrimSpace(err.Error())
+	line := strings.TrimSpace(err.Error())
 	if isUsageError(err) {
-		line += "\nRun 'ceraa --help' for usage."
+		line += "\nRun 'ceraa --help' to see what works."
 	}
 	return line
 }
@@ -579,6 +579,7 @@ func isUsageError(err error) bool {
 	message := err.Error()
 	for _, marker := range []string{
 		"unknown flag", "unknown shorthand flag", "unknown command",
+		"I do not know the flag", "I do not know the command",
 		"flag needs an argument", "accepts ", "requires at least",
 		"invalid argument",
 	} {

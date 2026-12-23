@@ -37,12 +37,13 @@ var (
 var healthCmd = &cobra.Command{
 	Use:     "health",
 	Aliases: []string{"status"},
-	Short:   "Report install health (provider, polling, disk, store, backup, runs)",
-	Long: `Health collects one local report over the whole install and exits
-0 when healthy, 1 when degraded, 2 when unhealthy, 3 when a check
-could not answer. Nothing is sent anywhere: --probe-provider adds a
-free GET on the provider's models route, and --check-update asks the
-release endpoint; both are off by default.`,
+	Short:   "Check how Ceraa is running (provider, Telegram, disk, memory, backups)",
+	Long: `Checks how this install is doing and exits 0 when all is
+good, 1 when some things need attention, 2 when something is broken,
+3 when a check could not answer. Nothing is sent anywhere:
+--probe-provider also asks the provider whether it is answering
+(a free check, never a billed call), and --check-update asks whether
+a newer Ceraa is out; both are off unless you ask.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runHealth(cmd)
@@ -50,8 +51,8 @@ release endpoint; both are off by default.`,
 }
 
 func init() {
-	healthCmd.Flags().BoolVar(&healthProbeFlag, "probe-provider", false, "also probe provider reachability (free models-route GET, no billed call)")
-	healthCmd.Flags().BoolVar(&healthCheckUpdFlag, "check-update", false, "also check whether a newer release exists")
+	healthCmd.Flags().BoolVar(&healthProbeFlag, "probe-provider", false, "also check the provider is answering (free, never a billed call)")
+	healthCmd.Flags().BoolVar(&healthCheckUpdFlag, "check-update", false, "also check whether a newer Ceraa is out")
 }
 
 // exitError carries a process exit code out of a command whose report
@@ -81,14 +82,43 @@ func runHealth(cmd *cobra.Command) error {
 		printHealthReport(out, report, healthOutput.verbose)
 	}
 	if code := report.Status.ExitCode(); code != 0 {
-		return &exitError{code: code, silent: true, msg: "health is " + string(report.Status)}
+		return &exitError{code: code, silent: true, msg: healthVerdict(report.Status)}
 	}
 	return nil
 }
 
+// healthVerdict says the overall result in plain words. The status
+// values themselves stay as they are in JSON and exit codes.
+func healthVerdict(status health.Status) string {
+	switch status {
+	case health.StatusHealthy:
+		return "all good"
+	case health.StatusDegraded:
+		return "some things need attention"
+	case health.StatusUnhealthy:
+		return "something is broken"
+	case health.StatusInfo:
+		return "all good, with notes"
+	default:
+		return "could not tell"
+	}
+}
+
+// plainTunnelService never shows the raw connection state.
+func plainTunnelService(service string) string {
+	switch service {
+	case "connected":
+		return "connected"
+	case "":
+		return "not started"
+	default:
+		return "not connected"
+	}
+}
+
 func printHealthReport(out io.Writer, report health.Report, verbose bool) {
-	fmt.Fprintf(out, "Ceraa health: %s (%d healthy, %d degraded, %d unhealthy, %d unknown, %d info) · ceraa %s\n",
-		report.Status, report.Counts.Healthy, report.Counts.Degraded,
+	fmt.Fprintf(out, "Ceraa: %s (%d fine, %d need attention, %d broken, %d could not tell, %d notes) · ceraa %s\n",
+		healthVerdict(report.Status), report.Counts.Healthy, report.Counts.Degraded,
 		report.Counts.Unhealthy, report.Counts.Unknown, report.Counts.Info, report.Version)
 	for _, check := range report.Checks {
 		mark := map[health.Status]string{
@@ -115,7 +145,7 @@ func collectHealthReport(ctx context.Context) (health.Report, error) {
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		return health.Report{}, fmt.Errorf("load config: %w", err)
+		return health.Report{}, fmt.Errorf("I could not read your settings, so that did not happen. Check the settings file, then try again. Details: %w", err)
 	}
 	// Open the credential store only when it already exists, so a health
 	// run on a fresh box observes the install instead of founding one.
@@ -146,15 +176,15 @@ func collectHealthReport(ctx context.Context) (health.Report, error) {
 func cliPollInput() health.PollInput {
 	rec, err := procfile.Read(procfile.Path(paths.DataDir()))
 	if err != nil {
-		return health.PollInput{Detail: "no daemon pid record; start it with ceraa start"}
+		return health.PollInput{Detail: "Ceraa does not look like it is running. Start it with ceraa start."}
 	}
 	matches, matchErr := procfile.Matches(rec)
 	if matchErr != nil || !matches {
-		return health.PollInput{Detail: fmt.Sprintf("stale daemon pid record for pid %d", rec.PID)}
+		return health.PollInput{Detail: "The record of the running Ceraa is out of date, so it is probably not running. Start it with ceraa start."}
 	}
 	return health.PollInput{
 		Running: true,
-		Detail:  fmt.Sprintf("daemon pid %d; poll freshness is reported by the Mini App health route", rec.PID),
+		Detail:  "Running. The Mini App shows whether Telegram messages are still coming through.",
 	}
 }
 
@@ -168,21 +198,21 @@ func cliTunnelInput() *health.TunnelInput {
 	}
 	var detail []string
 	if status.Binary != "" {
-		detail = append(detail, "binary "+status.Binary)
+		detail = append(detail, "helper at "+status.Binary)
 	}
 	if status.Binary != "" && status.BinaryNote != "" {
 		detail = append(detail, status.BinaryNote)
 	}
 	if status.Origin != "" {
-		detail = append(detail, "origin "+status.Origin)
+		detail = append(detail, "link "+status.Origin)
 	}
 	if status.StatePresent {
-		detail = append(detail, "state at "+status.StateDir)
+		detail = append(detail, "saved details at "+status.StateDir)
 	} else if status.StateDir != "" {
-		detail = append(detail, "no state yet at "+status.StateDir)
+		detail = append(detail, "nothing saved yet at "+status.StateDir)
 	}
 	if status.Service != "" {
-		detail = append(detail, "service "+status.Service)
+		detail = append(detail, "connection "+plainTunnelService(status.Service))
 	}
 	input.Detail = strings.Join(detail, "; ")
 	if status.Service == "connected" {

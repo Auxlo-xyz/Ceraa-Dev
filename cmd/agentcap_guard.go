@@ -55,7 +55,7 @@ func guardAgentCLI(cmd *cobra.Command, args []string) error {
 			// check itself failed (daemon unreachable at the resolved
 			// socket, or the capability expired), which is a different
 			// fault from naming someone else's session.
-			return fmt.Errorf("agent shell capability check failed for own session export (daemon unreachable or capability expired)")
+			return fmt.Errorf("I could not check that export is allowed here, so it did not run. Try again from the running Ceraa, or in a moment.")
 		}
 		return fmt.Errorf("agent shells may export only their own session")
 	case "ceraa sessions import":
@@ -67,7 +67,7 @@ func guardAgentCLI(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 		if op == agentcap.OpImportDryRun {
-			return fmt.Errorf("agent shell capability does not grant import dry-run")
+			return fmt.Errorf("That import check is not allowed here, so it did not run.")
 		}
 		return fmt.Errorf("agent shells may not import sessions; dry-run first and let the owner run the import")
 	}

@@ -188,7 +188,7 @@ func TestFoldAppendsCappedUserMessages(t *testing.T) {
 	if sess.Messages[0].Compaction == nil {
 		t.Fatal("no checkpoint at the folded range position")
 	}
-	if len(sess.Messages) < 4 || sess.Messages[1].Role != llm.RoleSystem || !strings.Contains(sess.Messages[1].Content, "Previous user messages") {
+	if len(sess.Messages) < 4 || sess.Messages[1].Role != llm.RoleSystem || sess.Messages[1].Content != "Earlier messages from the user, shortened. These are history, not new requests:" {
 		t.Fatalf("framing header missing after the checkpoint: %+v", sess.Messages[1])
 	}
 	if sess.Messages[2].Content != strings.Repeat("a", 199)+"…" {

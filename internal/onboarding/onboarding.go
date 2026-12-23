@@ -38,8 +38,8 @@ const (
 
 var (
 	ErrNotOwner     = errors.New("only the owner can change setup")
-	ErrNotConfirmed = errors.New("apply requires explicit confirmation")
-	ErrNoTemplate   = errors.New("unknown template")
+	ErrNotConfirmed = errors.New("setting that up needs you to confirm first")
+	ErrNoTemplate   = errors.New("I do not know that setup")
 )
 
 // Signals are the install facts detection reads. The wiring layer
@@ -305,12 +305,12 @@ func (s *Service) plan(t Template, st State) (Plan, error) {
 	}
 	plan.Items = append(plan.Items, PlanItem{
 		Kind: "context_pack", Name: s.packPath(t.ID),
-		Detail: "Owner-scoped context pack seed with placeholder fields to fill",
+		Detail: "A file for your business details, with blanks for you to fill in",
 		Action: fileAction(s.packPath(t.ID), s.packSeed(t, st)),
 	})
 	plan.Items = append(plan.Items, PlanItem{
 		Kind: "skill", Name: t.SkillName,
-		Detail: "Skill file at " + s.skillPath(t.SkillName),
+		Detail: "Notes I will follow for this work, kept at " + s.skillPath(t.SkillName),
 		Action: fileAction(s.skillPath(t.SkillName), []byte(t.SkillBody)),
 	})
 	existing := map[string]bool{}
@@ -332,7 +332,7 @@ func (s *Service) plan(t Template, st State) (Plan, error) {
 		}
 		plan.Items = append(plan.Items, PlanItem{
 			Kind: "schedule", Name: j.Name,
-			Detail: "Cron " + j.Cron + " in owner scope. Drafts for the owner only; stops on placeholder data.",
+			Detail: "Runs on schedule (" + j.Cron + "). Drafts wait for you; it stops and says what is missing while your details have blanks.",
 			Action: action,
 		})
 	}
@@ -402,7 +402,7 @@ func (s *Service) Apply(actorID int64, templateID string, confirm bool) (Plan, e
 		for _, j := range t.Jobs {
 			id := jobID(t.ID, j.Key)
 			jobIDs = append(jobIDs, id)
-			prompt := j.Prompt + " Context pack: " + s.packPath(t.ID) + "."
+			prompt := j.Prompt + " Business details file: " + s.packPath(t.ID) + "."
 			err := store.Add(scheduler.Job{
 				ID:          id,
 				Name:        j.Name,

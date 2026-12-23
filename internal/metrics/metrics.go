@@ -42,10 +42,10 @@ import (
 )
 
 var (
-	ErrNotOwner = errors.New("only the owner can manage metrics and rhythm")
-	ErrNotFound = errors.New("metric not found")
-	ErrInvalid  = errors.New("invalid metric")
-	ErrConfirm  = errors.New("rhythm changes need explicit owner confirmation")
+	ErrNotOwner = errors.New("only the owner can change numbers and rhythm")
+	ErrNotFound = errors.New("I do not know that number")
+	ErrInvalid  = errors.New("that number does not look right")
+	ErrConfirm  = errors.New("that rhythm change needs you to confirm first")
 )
 
 // Source kinds. A metric must name one of these plus a reference a
@@ -738,7 +738,7 @@ func (c RhythmConfig) InQuietHours(t time.Time) bool {
 func ValidateRhythm(c RhythmConfig) error {
 	c = c.withDefaults()
 	if _, err := time.LoadLocation(c.Timezone); err != nil {
-		return fmt.Errorf("%w: unknown timezone %q", ErrInvalid, c.Timezone)
+		return fmt.Errorf("%w: I do not know the timezone %q. Use a name like Africa/Lagos, Europe/London, or Asia/Tokyo.", ErrInvalid, c.Timezone)
 	}
 	for _, kind := range rhythmKinds {
 		if _, _, err := parseClock(c.Times[kind]); err != nil {
@@ -751,11 +751,11 @@ func ValidateRhythm(c RhythmConfig) error {
 		}
 	}
 	if c.DailyCap < 1 || c.DailyCap > len(rhythmKinds) {
-		return fmt.Errorf("%w: daily cap must be 1-%d", ErrInvalid, len(rhythmKinds))
+		return fmt.Errorf("%w: the daily limit must be between 1 and %d. Pick a number in that range.", ErrInvalid, len(rhythmKinds))
 	}
 	for kind := range c.Enabled {
 		if _, ok := KindFromJobID(JobID(kind)); !ok || !contains(rhythmKinds, kind) {
-			return fmt.Errorf("%w: unknown rhythm kind %q", ErrInvalid, kind)
+			return fmt.Errorf("%w: I do not know the rhythm kind %q. Pick one from the list.", ErrInvalid, kind)
 		}
 	}
 	// A draft scheduled inside quiet hours would be skipped every
@@ -995,7 +995,7 @@ func (s *Service) Decide(kind string, now time.Time) Decision {
 	defer s.mu.Unlock()
 	doc, err := s.load()
 	if err != nil {
-		return Decision{Reason: "rhythm state unavailable: " + err.Error()}
+		return Decision{Reason: "I cannot see your rhythm settings right now. Try again in a moment."}
 	}
 	return decide(doc, kind, now)
 }
@@ -1003,7 +1003,7 @@ func (s *Service) Decide(kind string, now time.Time) Decision {
 func decide(doc document, kind string, now time.Time) Decision {
 	cfg := doc.Rhythm.withDefaults()
 	if !contains(rhythmKinds, kind) {
-		return Decision{Reason: "unknown rhythm kind"}
+		return Decision{Reason: "I do not know that rhythm kind"}
 	}
 	if !cfg.Enabled[kind] {
 		return Decision{Reason: kind + " rhythm is off"}
@@ -1028,7 +1028,7 @@ func decide(doc document, kind string, now time.Time) Decision {
 		}
 	}
 	if count >= cfg.DailyCap {
-		return Decision{Reason: fmt.Sprintf("daily cap of %d draft(s) reached", cfg.DailyCap)}
+		return Decision{Reason: fmt.Sprintf("today's limit of %d drafts is reached", cfg.DailyCap)}
 	}
 	return Decision{Allow: true, Reason: "ok"}
 }
@@ -1041,7 +1041,7 @@ func (s *Service) ClaimDelivery(kind string, now time.Time) Decision {
 	defer s.mu.Unlock()
 	doc, err := s.load()
 	if err != nil {
-		return Decision{Reason: "rhythm state unavailable: " + err.Error()}
+		return Decision{Reason: "I cannot see your rhythm settings right now. Try again in a moment."}
 	}
 	decision := decide(doc, kind, now)
 	if !decision.Allow {

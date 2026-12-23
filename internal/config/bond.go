@@ -122,7 +122,7 @@ func RenderBond(path string, budgetChars int) string {
 	}
 	body = stripBondDetailSections(body)
 	body = strings.ReplaceAll(body, "</bond>", "< /bond>")
-	const head = "<bond>\nStanding core about the user. Already selected; use it directly.\n"
+	head := "<bond>\n" + BondHeader + "\n"
 	const tail = "\n</bond>"
 	if budgetChars <= 0 {
 		budgetChars = BudgetsForTier(TierStandard).BondChars
@@ -134,6 +134,12 @@ func RenderBond(path string, budgetChars int) string {
 	if len(body) > room {
 		body = capBondBody(body, room)
 	}
+	// Markers, the "# bond" heading, and claim citations stay in the
+	// file for consolidation; the model reads background, not the
+	// filing system. Cleaning after the cap keeps capBondBody's
+	// manual-text reservation working on the marked file shape, and
+	// cleaning only shrinks the body, so the budget still holds.
+	body = CleanBondBodyForRender(body)
 	if body == "" {
 		return ""
 	}

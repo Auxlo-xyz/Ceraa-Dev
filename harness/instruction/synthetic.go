@@ -23,15 +23,19 @@ var syntheticUserTurnPrefixes = []string{
 	// The earlier wording, still present in sessions recorded before the marker.
 	"Continue working autonomously on the active goal",
 	"Stop working and report now:",
+	"Stop here and tell the user where things stand:",
 	"Your previous response emitted a tool call as text",
 	"Your previous response contained reasoning but no final answer",
+	"That last turn did not include an answer for the user",
 	// The refusal nudge opens with this sentence; the coordinator holds the
 	// full text, the prefix is what every consumer matches on.
 	"Before reporting that something cannot be done",
+	"Do not conclude this cannot be done yet",
 	// The soft-budget yield notice opens with this. A coordinator that
 	// substitutes its own BudgetNotice text stays unrecognized here by
 	// design until a consumer needs it.
 	"You have used ",
+	"You have spent a while on this",
 }
 
 // IsSyntheticUserTurn reports whether a RoleUser turn was written by the

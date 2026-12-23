@@ -32,9 +32,9 @@ func TestVoiceSectionLeadsThePrompt(t *testing.T) {
 
 	for _, want := range []string{
 		"sharp colleague",
-		"Match the user's register",
-		"Lead with the outcome",
-		"no em dashes",
+		"Follow the person's tone and pace",
+		"Start with the answer",
+		"do not use em dashes",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("embedded prompt is missing voice rule %q", want)
@@ -45,16 +45,16 @@ func TestVoiceSectionLeadsThePrompt(t *testing.T) {
 // Clean-mode Telegram publishes interim prose previews, but only when the
 // model emits content text before tool calls. Reasoning-heavy models put
 // narration in the thought channel, which clean mode hides, so the prompt
-// has to ask for visible narration in the same turn. Pin the line so a
-// compression pass cannot trim it silently.
+// asks for a brief visible note when substantial work starts or direction
+// changes, without forcing a preamble before every obvious follow-on step.
 func TestNarrationLinePresent(t *testing.T) {
 	text := string(sourceprompt.System)
-	want := "- Before a batch of tool calls, write one or two sentences in your reply saying what you are about to do and why, then call the tools in the same turn. Never end a turn on narration alone."
+	want := "- When you start a substantial piece of work, or change direction, say briefly what you are doing and why, in the same turn as the tool calls. Skip the preamble when the next step is obvious or you just explained it. Never end a turn on narration alone."
 	if !strings.Contains(text, want) {
 		t.Errorf("embedded prompt is missing narration rule %q", want)
 	}
-	summary := strings.Index(text, "Every tool call carries summary")
-	narration := strings.Index(text, "Before a batch of tool calls")
+	summary := strings.Index(text, "Every tool call carries a summary")
+	narration := strings.Index(text, "When you start a substantial piece of work")
 	if summary < 0 || narration < summary {
 		t.Errorf("narration rule at %d does not follow summary rule at %d", narration, summary)
 	}
@@ -62,11 +62,12 @@ func TestNarrationLinePresent(t *testing.T) {
 
 // The prompt rides in the cached prefix of every request, so its size is a
 // standing cost. The ceiling leaves room for deliberate edits while making
-// accretion a conscious decision rather than drift. Raised from 9000 for
-// the work-default delegation block; the coordinator ratchet records the
-// trade.
+// accretion a conscious decision rather than drift. Raised from 9500 for
+// the plain-language prompt rewrite and its refusal and uncertainty
+// guidance, after cutting the browser action catalogue and tightening
+// tool-rule shorthand; the coordinator ratchet records the trade.
 func TestPromptStaysWithinSizeBudget(t *testing.T) {
-	const maxPromptBytes = 9500
+	const maxPromptBytes = 11500
 	if got := len(sourceprompt.System); got > maxPromptBytes {
 		t.Errorf("embedded prompt is %d bytes, over the %d byte budget", got, maxPromptBytes)
 	}

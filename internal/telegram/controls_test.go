@@ -179,7 +179,7 @@ func TestTokenOnlyStartupIsAccepted(t *testing.T) {
 // indistinguishable from a menu that failed to build.
 func TestEmptyMenusExplainTheirState(t *testing.T) {
 	cases := map[string]string{
-		"todos": "No active session",
+		"todos": "Nothing is open here yet.",
 	}
 	for name, want := range cases {
 		markup := menus.Inline(name, 0)

@@ -62,7 +62,7 @@ var restartState struct {
 // before cmd/root.go execs the new image. The stop runs on a short delay so
 // the confirmation send above has left the building first.
 func handleRestart(token string, chatID int64) {
-	send(token, chatID, "Restarting Ceraa. Back in a moment.")
+	send(token, chatID, "Restarting. Back in a moment.")
 	armRestart(chatID)
 	go func() {
 		time.Sleep(2 * time.Second)
@@ -145,7 +145,7 @@ func sendRestartNotice(token string) {
 	if !ok {
 		return
 	}
-	send(token, chatID, "Back online. Restart complete.\n\nThe Mini App address is unchanged.")
+	send(token, chatID, "Back. The Mini App link is the same as before.")
 }
 
 // restartShutdown stops the process the way a SIGTERM would. A variable

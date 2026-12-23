@@ -169,8 +169,8 @@ func TestShadowDiffAndCutoverAndRollback(t *testing.T) {
 
 	t.Setenv("CERAA_MEMORY_ENGINE", "memrie")
 	got = Consult(context.Background(), bin, "q", "owner", "standard", "s1", old, []string{"clm_old"}, 1800, time.Minute)
-	if !strings.Contains(got, "clm_new") || strings.Contains(got, "clm_old") {
-		t.Fatalf("cutover must inject engine, got %q", got)
+	if !strings.Contains(got, "Background that may help with this message:") || !strings.Contains(got, "- engine fact.") || strings.Contains(got, "clm_") {
+		t.Fatalf("cutover must inject engine background without ids, got %q", got)
 	}
 	if bond := BondBlock(context.Background(), bin, "owner", "standard", "<bond>old</bond>", 2600); !strings.Contains(bond, "engine bond core") {
 		t.Fatalf("cutover bond: %q", bond)

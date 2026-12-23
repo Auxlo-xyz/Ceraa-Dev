@@ -68,7 +68,7 @@ func TestCoordinatorWiresBackgroundDeliveryByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `state="running"`) {
+	if !strings.Contains(out, "Background task started.") {
 		t.Fatalf("delegation did not ack as running:\n%s", out)
 	}
 	sess := &sessionstore.Session{ID: "parent", Version: 2}

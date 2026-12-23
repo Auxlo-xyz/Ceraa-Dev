@@ -105,6 +105,13 @@ func ParseRelatedBlock(content string) (Block, bool) {
 	return block, len(block.Entries) > 0
 }
 
+// parseEntry reads one related-memory line. Current lines put the
+// content first and the handle after it ("- Topic. (From an earlier
+// conversation on 2026-11-18; session tg-1, entry 5.)" and
+// "- Topic. (From a note dated 2026-11-29: /notes/a.md.)"); the
+// pre-audit shapes ("- session:tg-1 [entry 5] (date): topic",
+// "- note /notes/a.md date: topic") still parse, because recorded
+// sessions carry them.
 func parseEntry(body string) (Entry, bool) {
 	var entry Entry
 	switch {
@@ -122,20 +129,54 @@ func parseEntry(body string) (Entry, bool) {
 				}
 			}
 		}
+		if idx := strings.LastIndex(body, "): "); idx >= 0 {
+			entry.Topic = strings.TrimSpace(body[idx+3:])
+		}
+		return entry, entry.Session != ""
 	case strings.HasPrefix(body, "note "):
 		entry.Kind = EntryNote
 		rest := strings.TrimPrefix(body, "note ")
 		path, _ := cut(rest, " ")
 		entry.Path = strings.TrimSpace(path)
+		if idx := strings.Index(body, ": "); idx >= 0 {
+			entry.Topic = strings.TrimSpace(body[idx+2:])
+		}
+		return entry, entry.Path != ""
+	case strings.Contains(body, "; session ") || strings.Contains(body, "(from session "):
+		entry.Kind = EntrySession
+		marker := "; session "
+		if !strings.Contains(body, marker) {
+			marker = "(from session "
+		}
+		rest := body[strings.Index(body, marker)+len(marker):]
+		rest = strings.TrimSuffix(strings.TrimSpace(rest), ".)")
+		rest = strings.TrimSuffix(rest, ")")
+		id, tail := cut(rest, ",")
+		entry.Session = strings.TrimSpace(id)
+		if idx := strings.Index(tail, "entry "); idx >= 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(tail[idx+len("entry "):])); err == nil {
+				entry.Number = n
+				entry.HasIndex = true
+			}
+		}
+		if idx := strings.Index(body, " (From an earlier conversation"); idx >= 0 {
+			entry.Topic = strings.TrimSpace(strings.TrimSuffix(body[:idx], "."))
+		}
+		return entry, entry.Session != ""
+	case strings.Contains(strings.ToLower(body), "(from a note"):
+		entry.Kind = EntryNote
+		rest := body[strings.Index(strings.ToLower(body), "(from a note"):]
+		if idx := strings.Index(rest, ": "); idx >= 0 {
+			entry.Path = strings.TrimSuffix(strings.TrimSpace(rest[idx+2:]), ".)")
+			entry.Path = strings.TrimSuffix(entry.Path, ")")
+		}
+		if idx := strings.Index(strings.ToLower(body), " (from a note"); idx >= 0 {
+			entry.Topic = strings.TrimSpace(strings.TrimSuffix(body[:idx], "."))
+		}
+		return entry, entry.Path != ""
 	default:
 		return Entry{}, false
 	}
-	if idx := strings.LastIndex(body, "): "); idx >= 0 {
-		entry.Topic = strings.TrimSpace(body[idx+3:])
-	} else if idx := strings.Index(body, ": "); idx >= 0 {
-		entry.Topic = strings.TrimSpace(body[idx+2:])
-	}
-	return entry, true
 }
 
 func cut(s, sep string) (string, string) {

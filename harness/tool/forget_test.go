@@ -39,7 +39,7 @@ func TestForgetLegacyRememberClaim(t *testing.T) {
 	searchOut, err := recall.Run(operation.Spec{Type: "recall", Args: map[string]any{
 		"session": "all", "regex": "em dashes", "memory_dir": t.TempDir(), "claims_file": path,
 	}})
-	if err != nil || !strings.Contains(searchOut, "claims:") {
+	if err != nil || !strings.Contains(searchOut, "Saved facts that match:") {
 		t.Fatalf("recall search: %q err=%v", searchOut, err)
 	}
 	openOut, err := recall.Run(operation.Spec{Type: "recall", Args: map[string]any{"claim": claim.ID, "claims_file": path}})

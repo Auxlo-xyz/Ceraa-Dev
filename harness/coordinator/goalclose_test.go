@@ -122,23 +122,23 @@ func TestClosingAGoalAsCompletedNudgesTheModelToRecordFindings(t *testing.T) {
 	results, sess, _ := goalCloseSeamRun(t, "goal-close", notesDir, []scriptedCall{createGoalCall, lockGoalCall})
 	carrying := 0
 	for _, text := range results {
-		if !strings.Contains(text, "<goal_complete>") {
+		if !strings.Contains(text, "That goal is done") {
 			continue
 		}
 		carrying++
-		for _, want := range []string{"Goal closed as completed", notesDir, "Never write notes into the workspace", "concise"} {
+		for _, want := range []string{"That goal is done", notesDir, "do not put notes in the workspace", "Keep it to the findings"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the nudge is missing %q: %q", want, text)
 			}
 		}
 		// A short run gets the findings request only: the script note is
 		// reserved for runs long enough to be worth replaying.
-		if strings.Contains(text, "one-tap") {
+		if strings.Contains(text, "runnable script") {
 			t.Errorf("the script note fired on a short run: %q", text)
 		}
 		// The tool's own answer has to survive: a reminder that replaces the
 		// result hides the goal record the model just wrote.
-		if !strings.Contains(text, `"status":"completed"`) {
+		if !strings.Contains(text, "Status: completed") {
 			t.Errorf("the nudge replaced the tool result rather than accompanying it: %q", text)
 		}
 	}
@@ -148,7 +148,7 @@ func TestClosingAGoalAsCompletedNudgesTheModelToRecordFindings(t *testing.T) {
 	// The other half of the same seam: the session record keeps what the tool
 	// returned, so a later reader is not told which reminders fired at the time.
 	for _, op := range sess.Operations {
-		if strings.Contains(op.Output, "<goal_complete>") {
+		if strings.Contains(op.Output, "That goal is done") {
 			t.Errorf("the nudge leaked into the stored operation record: %q", op.Output)
 		}
 	}
@@ -159,13 +159,12 @@ func TestClosingAGoalAsCompletedNudgesTheModelToRecordFindings(t *testing.T) {
 // for the process to be saved and its guidance documented in the notes path.
 func TestGoalCloseNudgeAsksForAScriptOnlyAfterALongRun(t *testing.T) {
 	short := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting-1)
-	if strings.Contains(short, "one-tap") {
+	if strings.Contains(short, "runnable script") {
 		t.Errorf("below the threshold the note already asks for a script: %q", short)
 	}
 	long := goalCloseNudge("/notes", goalCloseTurnsBeforeScripting)
 	for _, want := range []string{
-		"one-tap", "plug-and-play", "multiple code changes",
-		"save future sessions time", "document the guidance in the notes path", "15 turns",
+		"runnable script", "save time next time", "mention it in the note",
 	} {
 		if !strings.Contains(long, want) {
 			t.Errorf("the long-run note is missing %q: %q", want, long)
@@ -219,7 +218,7 @@ func TestClosingATrivialOrUnfinishedGoalWritesNoNote(t *testing.T) {
 				t.Fatal("no tool result reached the model")
 			}
 			for _, text := range results {
-				if !tc.nudge && strings.Contains(text, "<goal_complete>") {
+				if !tc.nudge && strings.Contains(text, "That goal is done") {
 					t.Errorf("unexpected <goal_complete> on %q: %q", tc.name, text)
 				}
 			}
@@ -338,14 +337,8 @@ func TestCompletedGoalNoteSurfacesInNextRunRelatedMemory(t *testing.T) {
 	if !strings.Contains(gotUser, "<related-memory>") {
 		t.Fatalf("expected <related-memory> block on follow-up run user message: %q", gotUser)
 	}
-	// The header wording depends on what else matched: notes alone say
-	// "use read to see full details:", while a session or claim match
-	// alongside the note switches to "read for notes:". Either proves
-	// the note pointer is there; pinning one wording made this test
-	// fail in the full suite, where the earlier session also matches.
-	notePointer := strings.Contains(gotUser, "Relevant memory selected for this message") ||
-		strings.Contains(gotUser, "read for notes:")
-	if !notePointer || !strings.Contains(gotUser, "- note ") {
+	notePointer := strings.Contains(gotUser, "Background that may help with this message:")
+	if !notePointer || !strings.Contains(gotUser, "(From a note") {
 		t.Fatalf("expected note pointer in <related-memory>: %q", gotUser)
 	}
 	if !strings.Contains(gotUser, "bun install") {

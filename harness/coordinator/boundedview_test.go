@@ -50,10 +50,10 @@ func buildLog(lines int, headError bool) string {
 func TestTheHeadIsPaidForOutOfUnusedCapNotTheTail(t *testing.T) {
 	body := buildLog(4000, false)
 	got, _ := trimmedResult(t, 12000, body)
-	if !strings.Contains(got, "Tail:") {
+	if !strings.Contains(got, "End:") {
 		t.Fatalf("no tail:\n%s", got[:200])
 	}
-	tail := got[strings.LastIndex(got, "Tail:"):]
+	tail := got[strings.LastIndex(got, "End:"):]
 	// The seam now prefers whole lines, so the one partial line the cut lands
 	// inside is shed: at most one buildLog line of slack, and the tail must
 	// still open on a line boundary.
@@ -63,7 +63,7 @@ func TestTheHeadIsPaidForOutOfUnusedCapNotTheTail(t *testing.T) {
 	if len(got) > 12000 {
 		t.Errorf("result is %d bytes, over the 12000 cap", len(got))
 	}
-	if !strings.Contains(got, "Head:") {
+	if !strings.Contains(got, "Start:") {
 		t.Error("no head section")
 	}
 }
@@ -74,7 +74,7 @@ func TestTheHeadIsPaidForOutOfUnusedCapNotTheTail(t *testing.T) {
 func TestATrimmedJSONArrayStillShowsItsShape(t *testing.T) {
 	body := jsonArray(3000)
 	got, _ := trimmedResult(t, 12000, body)
-	if !strings.Contains(got, "Head:\n[") {
+	if !strings.Contains(got, "Start:\n[") {
 		t.Error("the head does not start at the opening bracket")
 	}
 	if !strings.Contains(got, "\"name\"") {
@@ -161,7 +161,7 @@ func TestTheOffloadedOriginalIsStillWhole(t *testing.T) {
 	if string(stored) != body {
 		t.Errorf("the stored original is %d bytes, want %d", len(stored), len(body))
 	}
-	if !strings.Contains(got, "greppable") {
+	if !strings.Contains(got, "Search it") {
 		t.Error("the notice no longer says the path is usable")
 	}
 }
@@ -176,7 +176,7 @@ func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 		if len(got) > 5600 {
 			t.Fatalf("%s result not budgeted: %d chars", spec, len(got))
 		}
-		if !strings.Contains(got, "Tail:") {
+		if !strings.Contains(got, "End:") {
 			t.Fatalf("%s result lost its tail view: %q", spec, got[:120])
 		}
 	}
@@ -187,7 +187,7 @@ func TestFormatOutputBudgetsNoisyTools(t *testing.T) {
 	if len(got) > 12000 {
 		t.Fatalf("read budget not capped: %d chars", len(got))
 	}
-	if !strings.Contains(got, "Tail:") {
+	if !strings.Contains(got, "End:") {
 		t.Fatalf("read result lost its tail view: %q", got[:120])
 	}
 }
@@ -238,7 +238,7 @@ func TestBashSpoolKeepsAFatWholeLineHead(t *testing.T) {
 	b.WriteString("error: the failing step is here\n")
 	body := b.String()
 	got := r.formatOutput("run1", "call2", "bash", body, true)
-	if !strings.Contains(got, "Large tool output saved to") {
+	if !strings.Contains(got, "full text is saved at") {
 		t.Fatalf("expected a spool, got inline: %q", got[:120])
 	}
 	if len(got) > 10000 {

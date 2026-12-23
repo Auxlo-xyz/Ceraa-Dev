@@ -81,7 +81,7 @@ func TestBuddyLoginStartFailureNotifies(t *testing.T) {
 	handleCallback("test-token", &query)
 
 	joined := strings.Join(seen.snapshot(), "\n")
-	if !strings.Contains(joined, "Failed to start workbuddy login") {
+	if !strings.Contains(joined, "I could not start that sign-in") {
 		t.Errorf("no failure report; notified:\n%v", seen.snapshot())
 	}
 }
@@ -102,7 +102,7 @@ func TestBuddyLoginSuccessActivates(t *testing.T) {
 	if got := providers.active(); got != "workbuddy" {
 		t.Errorf("active = %q after a successful owned login; want workbuddy", got)
 	}
-	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "workbuddy provider activated") {
+	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "Signed in") {
 		t.Errorf("no activation confirmation; notified:\n%v", seen.snapshot())
 	}
 	if _, ok := buddyFlowOwnerOf("flow-1"); ok {
@@ -118,7 +118,7 @@ func TestBuddyLoginFailureNotifies(t *testing.T) {
 	deliverBuddyTerminal("test-token", "flow-2", false, "the user declined")
 
 	joined := strings.Join(seen.snapshot(), "\n")
-	if !strings.Contains(joined, "did not complete") {
+	if !strings.Contains(joined, "did not work") {
 		t.Errorf("no failure report; notified:\n%v", seen.snapshot())
 	}
 }

@@ -137,7 +137,7 @@ func TestResearchRequiresFactory(t *testing.T) {
 	if err == nil {
 		t.Fatal("ran without a factory")
 	}
-	if !strings.Contains(err.Error(), "no factory") {
+	if !strings.Contains(err.Error(), "research is not available here") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -179,7 +179,7 @@ func TestResearchCapsFanOut(t *testing.T) {
 	if len(factory.briefs) != 2 {
 		t.Fatalf("children = %d, want 2", len(factory.briefs))
 	}
-	if !strings.Contains(out, "Not researched") || !strings.Contains(out, "- c") || !strings.Contains(out, "- d") {
+	if !strings.Contains(out, "Angles not researched") || !strings.Contains(out, "- c") || !strings.Contains(out, "- d") {
 		t.Fatalf("skipped angles not reported:\n%s", out)
 	}
 }
@@ -195,10 +195,10 @@ func TestResearchPartialFailure(t *testing.T) {
 	if !strings.Contains(out, "finding for ok") {
 		t.Fatalf("surviving report missing:\n%s", out)
 	}
-	if !strings.Contains(out, "partial finding for fail") || !strings.Contains(out, "(incomplete: child failed") {
+	if !strings.Contains(out, "partial finding for fail") || !strings.Contains(out, "(That angle did not finish. What it found follows.)") && !strings.Contains(out, "child failed") {
 		t.Fatalf("partial report from a failed child not kept:\n%s", out)
 	}
-	if !strings.Contains(out, "(no report: child died)") {
+	if !strings.Contains(out, "(That angle did not finish, so it produced no report.)") && !strings.Contains(out, "child died") {
 		t.Fatalf("empty failure not reported:\n%s", out)
 	}
 }

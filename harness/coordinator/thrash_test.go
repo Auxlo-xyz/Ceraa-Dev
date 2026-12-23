@@ -28,11 +28,11 @@ func TestThrashNudgesOnRepeatedSignature(t *testing.T) {
 		t.Fatalf("second failure must not nudge: %s", n)
 	}
 	n, tripped := tr.observe("bash", "build failed\n again", nil, false)
-	if !strings.Contains(n, "3 in a row") || !tripped {
+	if !strings.Contains(n, "come up 3 times") || !tripped {
 		t.Fatalf("third failure must nudge and trip rollback: %s tripped=%v", n, tripped)
 	}
 	// The same streak does not nudge twice.
-	if n, _ := tr.observe("bash", "build failed", nil, false); strings.Contains(n, "in a row") {
+	if n, _ := tr.observe("bash", "build failed", nil, false); strings.Contains(n, "come up") {
 		t.Fatalf("re-nudge on the same streak: %s", n)
 	}
 	// A success resets the streak.
@@ -45,7 +45,7 @@ func TestThrashNudgesOnRepeatedSignature(t *testing.T) {
 	// A different signature restarts the streak.
 	tr.observe("bash", "build failed", nil, false)
 	tr.observe("bash", "build failed", nil, false)
-	if n, _ := tr.observe("edit_file", "permission denied", nil, false); strings.Contains(n, "in a row") {
+	if n, _ := tr.observe("edit_file", "permission denied", nil, false); strings.Contains(n, "come up") {
 		t.Fatalf("a different signature must not carry the streak: %s", n)
 	}
 }
@@ -115,7 +115,7 @@ func TestThrashBashSuccessClearsEditGrind(t *testing.T) {
 	if n, _ := tr.observe("bash", "exit status 1\nboom", []string{"core.go"}, false); n != "" {
 		t.Fatalf("still under the limit after the reset, got: %s", n)
 	}
-	if n, _ := tr.observe("bash", "exit status 1\nboom", []string{"core.go"}, false); !strings.Contains(n, "without a passing check") {
+	if n, _ := tr.observe("bash", "exit status 1\nboom", []string{"core.go"}, false); !strings.Contains(n, "without a check passing") {
 		t.Fatalf("third post-check edit must nudge again: %s", n)
 	}
 }
@@ -159,10 +159,10 @@ func TestThrashNudgesEarlierOnExpensiveTurns(t *testing.T) {
 		t.Fatalf("first failure must not nudge: %s", n)
 	}
 	n, _ := tr.observe("bash", "build failed", nil, true)
-	if !strings.Contains(n, "large context") {
+	if !strings.Contains(n, "come up 2 times") {
 		t.Fatalf("second failure on an expensive turn must nudge: %s", n)
 	}
-	if n, _ := tr.observe("bash", "build failed", nil, true); strings.Contains(n, "in a row") {
+	if n, _ := tr.observe("bash", "build failed", nil, true); strings.Contains(n, "come up") {
 		t.Fatalf("re-nudge on the same streak: %s", n)
 	}
 }
@@ -202,7 +202,7 @@ func TestCorrectiveSummaryRejectionsNeverRollBackEdits(t *testing.T) {
 			sawToolsDisabled.Store(true)
 		}
 		if encoded, err := json.Marshal(body); err == nil &&
-			(strings.Contains(string(encoded), "<rollback>") || strings.Contains(string(encoded), "pacing_breaker")) {
+			(strings.Contains(string(encoded), "Rolled back:") || strings.Contains(string(encoded), "pacing_breaker")) {
 			sawRollbackNote.Store(true)
 		}
 		call := func(id, name, args string) map[string]any {

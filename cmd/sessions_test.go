@@ -59,7 +59,7 @@ func TestRunSessionsListsRunsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	for _, want := range []string{"Session: alpha", "Title: Build report", "Messages: 0", "Runs: 1", "Updated: "} {
+	for _, want := range []string{"Chat: alpha", "Title: Build report", "Messages: 0, replies: 1", "Last active: "} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
@@ -101,7 +101,7 @@ func TestRunSessionsKeepsEachSessionOnLabeledLines(t *testing.T) {
 	if err := runSessions(&out, "multiline", outputFlags{}); err != nil {
 		t.Fatal(err)
 	}
-	want := "Session: multiline\nStatus: idle\nTitle: First line second line\nRuns: none\n"
+	want := "Chat: multiline\nHow it stands: waiting for you\nTitle: First line second line\nReplies: none yet\n"
 	if out.String() != want {
 		t.Fatalf("output = %q, want %q", out.String(), want)
 	}

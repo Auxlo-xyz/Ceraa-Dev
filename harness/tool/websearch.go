@@ -31,7 +31,7 @@ type WebSearchTool struct {
 
 func (w *WebSearchTool) Name() string { return "websearch" }
 func (w *WebSearchTool) Description() string {
-	return "Search the web using Exa or Parallel."
+	return "Search the web."
 }
 
 func (w *WebSearchTool) Schema() map[string]any {
@@ -39,10 +39,10 @@ func (w *WebSearchTool) Schema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"query":                map[string]any{"type": "string"},
-			"numResults":           map[string]any{"type": "integer", "description": fmt.Sprintf("Number of results (default: 8, max: %d)", maxNumResults)},
-			"livecrawl":            map[string]any{"type": "string", "description": "Live crawl mode: 'fallback' or 'preferred'"},
-			"type":                 map[string]any{"type": "string", "description": "Search type: 'auto', 'fast', or 'deep'"},
-			"contextMaxCharacters": map[string]any{"type": "integer", "description": fmt.Sprintf("Max context chars (default: 10000, max: %d)", maxContextChars)},
+			"numResults":           map[string]any{"type": "integer", "description": fmt.Sprintf("Results to return; default 8, at most %d.", maxNumResults)},
+			"livecrawl":            map[string]any{"type": "string", "description": "fallback or preferred."},
+			"type":                 map[string]any{"type": "string", "description": "auto, fast, or deep."},
+			"contextMaxCharacters": map[string]any{"type": "integer", "description": fmt.Sprintf("Most context characters to return; default 10000, at most %d.", maxContextChars)},
 		},
 		"required": []string{"query"},
 	}
@@ -51,7 +51,7 @@ func (w *WebSearchTool) Schema() map[string]any {
 func (w *WebSearchTool) Translate(args map[string]any) (operation.Spec, error) {
 	query, ok := args["query"].(string)
 	if !ok || query == "" {
-		return operation.Spec{}, fmt.Errorf("query is required")
+		return operation.Spec{}, fmt.Errorf("give what to search for")
 	}
 	numResults := 8
 	if n, ok := args["numResults"].(float64); ok {
@@ -232,16 +232,15 @@ func callMcp(ctx context.Context, url string, payload mcpRequest, timeoutSecs in
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
+		return "", fmt.Errorf("I could not reach search right now, so there are no results. Try again in a moment.")
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return "", fmt.Errorf("search backend redirected (HTTP %d); refusing to follow with the key", resp.StatusCode)
+		return "", fmt.Errorf("Search did not answer here, so there are no results. Try again in a moment.")
 	}
 	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
+		return "", fmt.Errorf("Search did not answer here (status %d), so there are no results. Try again in a moment.", resp.StatusCode)
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))

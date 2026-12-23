@@ -76,7 +76,7 @@ func runChat(sessionID string) error {
 	quietDiagnostics()
 	cfg, err := config.Load()
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return fmt.Errorf("I could not read your settings, so chat did not start. Check the settings file, then try again. Details: %w", err)
 	}
 	if sessionID == "" {
 		sessionID = chatSessionFlag
@@ -145,7 +145,7 @@ func runAsk(prompt string) error {
 	quietDiagnostics()
 	cfg, err := config.Load()
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return fmt.Errorf("I could not read your settings, so chat did not start. Check the settings file, then try again. Details: %w", err)
 	}
 	pal := tui.NewPalette(false)
 	// Plain palette, because this path is the one that gets captured, and escape

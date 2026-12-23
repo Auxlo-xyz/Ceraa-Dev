@@ -113,7 +113,7 @@ func TestReceiptDenyAndExpire(t *testing.T) {
 	req := memberRequest("call-expire")
 	req.Timeout = 20 * time.Millisecond
 	_, expireID, err := manager.CreateReceipt(context.Background(), req, nil)
-	if err == nil || !strings.Contains(err.Error(), "timeout") {
+	if err == nil || !strings.Contains(err.Error(), "no answer within") {
 		t.Fatalf("expire err = %v", err)
 	}
 	receipt, err = auditlog.GetReceipt(expireID, "")

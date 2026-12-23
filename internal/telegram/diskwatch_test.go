@@ -140,7 +140,7 @@ func TestDiskWatchNoteBodyNamesTheDevice(t *testing.T) {
 	if len(notes) != 1 {
 		t.Fatalf("%d notes, want 1", len(notes))
 	}
-	if want := "Disk usage on "; len(notes[0].Body) < len(want) || notes[0].Body[:len(want)] != want {
+	if want := "The disk holding "; len(notes[0].Body) < len(want) || notes[0].Body[:len(want)] != want {
 		t.Errorf("note body = %q, want it to start %q", notes[0].Body, want)
 	}
 	if fmt.Sprintf("%.0f%%", 92.4) != "92%" {

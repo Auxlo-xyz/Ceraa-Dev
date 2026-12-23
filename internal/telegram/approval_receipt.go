@@ -19,34 +19,62 @@ import (
 // approvalRequesterLabel names the requesting actor for a prompt.
 func approvalRequesterLabel(actor runActor) string {
 	role := actorRoleName(actor)
+	if role == "owner" {
+		return ""
+	}
 	if actor.userID == 0 {
-		return role + " (unknown id)"
+		return role
 	}
 	return role + " " + strconv.FormatInt(actor.userID, 10)
 }
 
+// plainToolAction names what a gated call would do, in words the
+// person tapping Allow or Deny would use. Unknown tools keep their
+// name, spaced out, rather than inventing a description.
+func plainToolAction(tool string) string {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "bash":
+		return "run this command"
+	case "write":
+		return "write this file"
+	case "edit", "edit_line", "batch_edit_file":
+		return "change this file"
+	case "read":
+		return "read this file"
+	case "webfetch":
+		return "fetch this page"
+	case "one", "mcp_use":
+		return "use this connected tool"
+	}
+	return "use " + strings.ReplaceAll(tool, "_", " ")
+}
+
 // permissionPromptText renders one approval prompt with its receipt.
 func permissionPromptText(prefix, tool string, args any, receiptID, requester string) string {
-	text := prefix + "🔒 Permission required for `" + tool + "`\n" + summariseToolRequest(tool, args)
+	text := prefix + "🔒 Can I " + plainToolAction(tool) + "?\n" + summariseToolRequest(tool, args)
+	if strings.TrimSpace(requester) != "" {
+		text += "\nAsked by " + requester
+	}
 	if receiptID != "" {
 		text += "\nReceipt `" + auditlog.ShortCodeFor(receiptID) + "`"
-		if strings.TrimSpace(requester) != "" {
-			text += " · requested by " + requester
-		}
 	}
 	return text
 }
 
-// permissionDecisionText is the edited prompt after a tap. Plain
-// outcome only, with the same non-emoji tick and cross the permission
-// buttons themselves carry; the receipt code stays on the prompt and
-// in the audit log, not in the result line.
+// permissionDecisionText is the edited prompt after a tap. It says
+// what the person chose, plainly: a deliberate deny or a timeout is
+// not a failure to grant. The receipt code stays in the audit log,
+// not in the result line.
 func permissionDecisionText(decision string) string {
 	switch decision {
-	case "allowOnce", "allowAlways":
-		return "✓ Permission granted."
+	case "allowOnce":
+		return "✓ Allowed."
+	case "allowAlways":
+		return "✓ Allowed from now on."
+	case "deny":
+		return "✕ Denied. I will not do that."
 	default:
-		return "✕ Granting permission failed."
+		return "✕ That request timed out, so nothing ran."
 	}
 }
 

@@ -101,7 +101,7 @@ func TestGeminiCodeStageActivates(t *testing.T) {
 	if got := providers.active(); got != "gemini" {
 		t.Errorf("active = %q after a successful paste; want gemini", got)
 	}
-	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "Gemini provider activated") {
+	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "Signed in") {
 		t.Errorf("no activation confirmation; notified:\n%v", seen.snapshot())
 	}
 }
@@ -119,7 +119,7 @@ func TestGeminiCodeStageFailureNotifies(t *testing.T) {
 	trackGeminiFlow(5151, geminiFlowOwner{flowOwner: flowOwner{chatID: 5151, activate: true, activeAtStart: "opencode"}, flow: &geminiauth.Flow{}})
 	pendingProvider.Store(5151, providerDraft{ID: "gemini", Stage: "code"})
 	handleGeminiCodeStage("test-token", 5151, "code-abc")
-	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "did not complete") {
+	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "did not work") {
 		t.Errorf("no failure report; notified:\n%v", seen.snapshot())
 	}
 }
@@ -189,7 +189,7 @@ func TestGeminiCodeStageCapturesVerificationStep(t *testing.T) {
 	if !strings.Contains(joined, "Step 2 of 2") || !strings.Contains(joined, "accounts.google.com/signin/continue") {
 		t.Errorf("the second step was not captured:\n%v", seen.snapshot())
 	}
-	if strings.Contains(joined, "Gemini provider activated") {
+	if strings.Contains(joined, "Signed in") {
 		t.Errorf("the flow claimed Gemini was ready before verification:\n%v", seen.snapshot())
 	}
 }
@@ -205,7 +205,7 @@ func TestGeminiVerifiedCallbackChecksAgain(t *testing.T) {
 		t.Fatalf("callback: %v", err)
 	}
 	handleCallback("test-token", &query)
-	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "verified and ready") {
+	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "ready to use") {
 		t.Errorf("gemini:verified did not confirm the account; notified:\n%v", seen.snapshot())
 	}
 }
@@ -226,7 +226,7 @@ func TestGeminiVerifiedCallbackRepeatsPendingLink(t *testing.T) {
 	}
 	handleCallback("test-token", &query)
 	joined := strings.Join(seen.snapshot(), "\n")
-	if !strings.Contains(joined, "still reports") || !strings.Contains(joined, "accounts.google.com/signin/continue") {
+	if !strings.Contains(joined, "still wants this account checked") || !strings.Contains(joined, "accounts.google.com/signin/continue") {
 		t.Errorf("a pending account was reported as verified:\n%v", seen.snapshot())
 	}
 }

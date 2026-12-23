@@ -87,7 +87,7 @@ func TestSkillRecommendationRidesTheNextToolResult(t *testing.T) {
 			t.Errorf("create_goal itself carried the recommendation: %q", text)
 		}
 	}
-	for _, want := range []string{"landing-page", "Craft distinctive frontend web UIs", "saved at: " + filepath.Join(dir, "landing-page", "SKILL.md")} {
+	for _, want := range []string{"landing-page", "Craft distinctive frontend web UIs", "at " + filepath.Join(dir, "landing-page", "SKILL.md") + ". It covers Craft distinctive frontend web UIs and hero sections. Read it before starting if it looks relevant."} {
 		if !strings.Contains(blocks[0], want) {
 			t.Errorf("the recommendation is missing %q: %q", want, blocks[0])
 		}

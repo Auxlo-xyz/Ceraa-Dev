@@ -52,7 +52,7 @@ func TestApprovalsCLIListShowExportAndAgentGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "apr_01234567") || !strings.Contains(out.String(), "denied") ||
-		!strings.Contains(out.String(), "member/777") || !strings.Contains(out.String(), "decided_by=42") {
+		!strings.Contains(out.String(), "asked by member") || !strings.Contains(out.String(), "decided by 42") {
 		t.Fatalf("approvals list:\n%s", out.String())
 	}
 
@@ -63,7 +63,7 @@ func TestApprovalsCLIListShowExportAndAgentGuard(t *testing.T) {
 	if err := approvalsShowCmd.RunE(approvalsShowCmd, []string{"apr_01234567"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{id, "status denied", "member/777", "owner/42", "grant_scope none", "args_hash abc123"} {
+	for _, want := range []string{id, "outcome: denied", "member/777", "owner/42", "approved: nothing, it was not approved", "fingerprint of those details: abc123"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("approvals show missing %q:\n%s", want, out.String())
 		}

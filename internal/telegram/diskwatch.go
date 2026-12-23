@@ -208,8 +208,8 @@ func checkDiskThreshold(threshold float64) {
 	}
 	if due {
 		body := fmt.Sprintf(
-			"Disk usage on %s is at %.0f%% (warning threshold %.0f%%). "+
-				"Check what is consuming space on this device, clean up anything that is clearly stale, "+
+			"The disk holding %s is %.0f%% full, past the %.0f%% warning line. "+
+				"See what is taking the space, clear anything that is clearly stale, "+
 				"and tell the user what you found and what, if anything, you need from them.",
 			paths.DataDir(), pct, threshold)
 		if err := agentnote.Write("disk", body); err != nil {

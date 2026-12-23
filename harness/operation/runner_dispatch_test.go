@@ -60,7 +60,7 @@ func TestUnknownTypeWithoutRunnerStillFails(t *testing.T) {
 		if result.Status != StatusFailed {
 			t.Fatalf("status = %v", result.Status)
 		}
-		if !strings.Contains(result.Error, "unknown operation type") {
+		if !strings.Contains(result.Error, "I do not know how to run that here") {
 			t.Fatalf("error = %q", result.Error)
 		}
 	case <-time.After(5 * time.Second):

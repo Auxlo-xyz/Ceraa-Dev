@@ -70,7 +70,7 @@ type mediaReservation struct {
 // per-file cap or either daily quota cannot hold it.
 func reserveGroupMedia(chatID, userID, size int64, now time.Time) (*mediaReservation, error) {
 	if size > groupMediaMaxFileBytes {
-		return nil, fmt.Errorf("it is %s, over the %s group file limit; send it in the owner's private chat instead",
+		return nil, fmt.Errorf("That file did not come through. It is %s, over the %s group file limit. Send it in the owner's private chat instead.",
 			humanBytes(size), humanBytes(groupMediaMaxFileBytes))
 	}
 	charge := size
@@ -89,11 +89,11 @@ func reserveGroupMedia(chatID, userID, size int64, now time.Time) (*mediaReserva
 		group = mediaQuotaEntry{day: day}
 	}
 	if user.bytes+charge > groupMediaUserDailyBytes {
-		return nil, fmt.Errorf("daily group upload quota reached for this sender (%s); try again tomorrow",
+		return nil, fmt.Errorf("That file did not come through. You have hit today's upload limit in this group (%s). Try again tomorrow.",
 			humanBytes(groupMediaUserDailyBytes))
 	}
 	if group.bytes+charge > groupMediaGroupDailyBytes {
-		return nil, fmt.Errorf("daily group upload quota reached for this group (%s); try again tomorrow",
+		return nil, fmt.Errorf("That file did not come through. This group has hit today's upload limit (%s). Try again tomorrow.",
 			humanBytes(groupMediaGroupDailyBytes))
 	}
 	user.bytes += charge

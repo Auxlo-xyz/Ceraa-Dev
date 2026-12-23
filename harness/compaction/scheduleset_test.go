@@ -37,7 +37,7 @@ func TestScheduleSetBlock(t *testing.T) {
 		scheduler.Job{ID: "job_3", Name: "unowned-poll", Interval: 30 * time.Minute},
 	)
 	got := c.scheduleSetBlock("ses-1")
-	if !strings.Contains(got, "<schedule-set>") || !strings.Contains(got, "Schedule(s) you've set") ||
+	if !strings.Contains(got, "<schedule-set>") || !strings.Contains(got, "Scheduled follow-ups you have set") ||
 		!strings.Contains(got, "job_1") || !strings.Contains(got, "kept-poll") {
 		t.Fatalf("block = %q", got)
 	}
@@ -70,7 +70,7 @@ func TestScheduleSetStripAndRefresh(t *testing.T) {
 	if got := stripScheduleSet(old); strings.Contains(got, "schedule-set") || strings.Contains(got, "stale-poll") {
 		t.Fatalf("strip left the snapshot behind: %q", got)
 	}
-	fresh := "<schedule-set>\nSchedule(s) you've set (as of now):\n- job_new: fresh-poll\n</schedule-set>"
+	fresh := "<schedule-set>\nScheduled follow-ups you have set (as of now):\n- fresh-poll (job_new), every 30m0s\n</schedule-set>"
 	got := appendScheduleSet(old, fresh)
 	if strings.Count(got, "<schedule-set>") != 1 || strings.Contains(got, "stale-poll") ||
 		!strings.Contains(got, "fresh-poll") {

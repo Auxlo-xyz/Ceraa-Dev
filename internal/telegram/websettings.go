@@ -50,7 +50,7 @@ func applyWebSettings(update map[string]any) error {
 	for key, raw := range update {
 		want, known := webSettingKeys[key]
 		if !known {
-			return fmt.Errorf("unknown setting %q", key)
+			return fmt.Errorf("I do not know the setting %q. Refresh and try again.", key)
 		}
 		switch want {
 		case "string":

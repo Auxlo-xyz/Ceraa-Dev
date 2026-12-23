@@ -34,13 +34,13 @@ func TestNamedAgentPromptLayersOverlayUnderCore(t *testing.T) {
 		Personality: "Brief and dry.", ToolProfile: namedagents.ProfileDraft, Scope: "owner",
 	}
 	composed := namedAgentPrompt(agent, true)
-	if !strings.HasPrefix(composed, "Your fixed name is Ceraa.") {
+	if !strings.HasPrefix(composed, "You are Ceraa, a sharp colleague.") {
 		t.Fatalf("core prompt is not first:\n%.200s", composed)
 	}
-	if strings.Index(composed, "Brief and dry") < strings.Index(composed, "Your fixed name is Ceraa") {
+	if strings.Index(composed, "Brief and dry") < strings.Index(composed, "You are Ceraa, a sharp colleague") {
 		t.Fatal("overlay outranks core")
 	}
-	if !strings.Contains(composed, "You remain Ceraa") {
+	if !strings.Contains(composed, "You are still Ceraa") {
 		t.Fatal("identity guard missing")
 	}
 	if plain := namedAgentPrompt(namedagents.Agent{}, false); strings.Contains(plain, "named-agent") {

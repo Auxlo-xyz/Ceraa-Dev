@@ -65,7 +65,7 @@ func TestPrintHealthReportShowsProblems(t *testing.T) {
 	var out bytes.Buffer
 	printHealthReport(&out, report, false)
 	text := out.String()
-	for _, want := range []string{"Ceraa health: degraded", "[OK  ] Provider", "[WARN] Backup", "run ceraa backup create"} {
+	for _, want := range []string{"Ceraa: some things need attention", "[OK  ] Provider", "[WARN] Backup", "run ceraa backup create"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("report missing %q:\n%s", want, text)
 		}

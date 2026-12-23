@@ -65,7 +65,7 @@ func TestSeamIsCorrectWithoutTheIdentityBlock(t *testing.T) {
 	if strings.Contains(full, "<current-date>") {
 		t.Error("with no identity block the date fell inside the system prompt")
 	}
-	if tail := dateTailItem(); !strings.Contains(tail.Text, "<current-date>") {
+	if tail := r.dateTailItem(nil); !strings.Contains(tail.Text, "<current-date>") {
 		t.Error("the date is not in the tail")
 	}
 }

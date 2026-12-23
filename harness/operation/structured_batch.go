@@ -23,7 +23,7 @@ type StructuredBatchItem struct {
 // and concurrency limits remain authoritative.
 func RunStructuredBatch(ctx context.Context, runner ToolRunner, items []StructuredBatchItem, maxConcurrency int) ([]ResultEvent, error) {
 	if runner == nil {
-		return nil, errors.New("structured batch runner is nil")
+		return nil, errors.New("that batch cannot be run here")
 	}
 	if err := validateStructuredBatch(items); err != nil {
 		return nil, err
@@ -58,7 +58,7 @@ func RunStructuredBatch(ctx context.Context, runner ToolRunner, items []Structur
 			return nil, ctx.Err()
 		case result := <-manager.Results():
 			if _, exists := byID[result.OpID]; exists {
-				return nil, fmt.Errorf("structured batch returned duplicate result %q", result.OpID)
+				return nil, fmt.Errorf("that batch returned two results for %q", result.OpID)
 			}
 			byID[result.OpID] = result
 		}
@@ -74,14 +74,14 @@ func validateStructuredBatch(items []StructuredBatchItem) error {
 	seen := make(map[string]struct{}, len(items))
 	for _, item := range items {
 		if item.ID == "" {
-			return errors.New("structured batch operation ID is empty")
+			return errors.New("one call in that batch has no id")
 		}
 		if _, exists := seen[item.ID]; exists {
-			return fmt.Errorf("structured batch operation ID %q is duplicated", item.ID)
+			return fmt.Errorf("two calls in that batch used the same id, %q", item.ID)
 		}
 		seen[item.ID] = struct{}{}
 		if item.Spec.Type == "" {
-			return fmt.Errorf("structured batch operation %q has no type", item.ID)
+			return fmt.Errorf("call %q in that batch has no tool name", item.ID)
 		}
 	}
 	return nil

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -22,15 +21,61 @@ import (
 
 var approvalsCmd = &cobra.Command{
 	Use:   "approvals",
-	Short: "List and show sensitive-action approval receipts",
-	Long: "Every permission prompt mints a durable receipt in the audit log:\n" +
-		"who requested the action, the redacted arguments and their hash,\n" +
-		"who approved or denied it, when, the expiry, the grant scope\n" +
-		"(once, or always for that actor, chat and tool), and the linked\n" +
-		"tool outcome. Denied and expired requests have receipts too.",
+	Short: "List and show approval records",
+	Long: "Every time Ceraa asks before doing something sensitive,\n" +
+		"a record is kept: who asked, what it wanted to do, who said\n" +
+		"yes or no, when, whether it was approved once or from then on,\n" +
+		"and what happened next. Denied and timed-out requests are\n" +
+		"recorded too.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runApprovalsList(cmd)
 	},
+}
+
+// plainApprovalStatus, plainGrantScope and plainApprovalScope keep
+// raw stored values out of what the user reads. Stored values and
+// the status filter keep their exact names.
+func plainApprovalStatus(status string) string {
+	switch status {
+	case "pending":
+		return "waiting for an answer"
+	case "approved_once":
+		return "approved once"
+	case "approved_always":
+		return "approved from then on"
+	case "denied":
+		return "denied"
+	case "expired":
+		return "timed out"
+	case "cancelled", "canceled":
+		return "called off"
+	default:
+		return strings.ReplaceAll(status, "_", " ")
+	}
+}
+
+func plainGrantScope(scope string) string {
+	switch scope {
+	case "none":
+		return "nothing, it was not approved"
+	case "", "once":
+		return "just that once"
+	case "always":
+		return "from then on, for that person, chat and tool"
+	default:
+		return strings.ReplaceAll(scope, "_", " ")
+	}
+}
+
+func plainApprovalScope(scope string) string {
+	switch {
+	case scope == "" || scope == "owner":
+		return "just you"
+	case strings.HasPrefix(scope, "telegram-group:"):
+		return "Telegram group " + strings.TrimPrefix(scope, "telegram-group:")
+	default:
+		return scope
+	}
 }
 
 type receiptFilterFlags struct {
@@ -42,11 +87,11 @@ type receiptFilterFlags struct {
 }
 
 func (f *receiptFilterFlags) add(cmd *cobra.Command) {
-	cmd.Flags().IntVar(&f.limit, "limit", 50, "most recent receipts (0 for all)")
-	cmd.Flags().StringVar(&f.scope, "scope", "", "only this scope (owner, telegram-group:<id>)")
-	cmd.Flags().StringVar(&f.actor, "actor", "", "only this requester id")
-	cmd.Flags().StringVar(&f.status, "status", "", "only this status (pending, approved_once, approved_always, denied, expired, cancelled)")
-	cmd.Flags().StringVar(&f.session, "session", "", "only this session id")
+	cmd.Flags().IntVar(&f.limit, "limit", 50, "most recent records (0 for all)")
+	cmd.Flags().StringVar(&f.scope, "scope", "", "only this place (owner, or telegram-group:<id>)")
+	cmd.Flags().StringVar(&f.actor, "actor", "", "only requests from this id")
+	cmd.Flags().StringVar(&f.status, "status", "", "only this outcome (pending, approved_once, approved_always, denied, expired, cancelled)")
+	cmd.Flags().StringVar(&f.session, "session", "", "only this chat id")
 }
 
 func (f *receiptFilterFlags) filter() auditlog.ReceiptFilter {
@@ -61,7 +106,7 @@ var approvalsListOutput outputFlags
 
 var approvalsListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "Show recent approval receipts",
+	Short: "Show recent approval records",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runApprovalsList(cmd)
@@ -81,18 +126,18 @@ func runApprovalsList(cmd *cobra.Command) error {
 	}
 	out := cmd.OutOrStdout()
 	if len(receipts) == 0 {
-		fmt.Fprintln(out, "no approval receipts recorded yet ("+auditlog.Path()+")")
+		fmt.Fprintln(out, "No approval records yet.")
 		return nil
 	}
 	for _, r := range receipts {
-		line := fmt.Sprintf("%s  %s  %s  %s/%s tool=%s",
-			r.ShortCode, r.RequestedAt.UTC().Format("2006-01-02 15:04:05Z"),
-			r.Status, r.Requester.Role, r.Requester.ID, r.Tool)
+		line := fmt.Sprintf("%s  %s  %s, asked by %s, wanted to use %s",
+			r.ShortCode, r.RequestedAt.Local().Format("2 Jan 15:04"),
+			plainApprovalStatus(r.Status), r.Requester.Role, r.Tool)
 		if r.Decider.ID != "" {
-			line += " decided_by=" + r.Decider.ID
+			line += ", decided by " + r.Decider.ID
 		}
 		if r.ToolOutcome != "" {
-			line += " outcome=" + r.ToolOutcome
+			line += ", then " + strings.ReplaceAll(r.ToolOutcome, "_", " ")
 		}
 		if r.ArgsPreview != "" {
 			line += "  " + r.ArgsPreview
@@ -106,8 +151,8 @@ var approvalsShowScope string
 var approvalsShowOutput outputFlags
 
 var approvalsShowCmd = &cobra.Command{
-	Use:   "show <receipt-id-or-short-code>",
-	Short: "Show one approval receipt in full",
+	Use:   "show <record-id-or-short-code>",
+	Short: "Show one approval record in full",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		receipt, err := auditlog.GetReceipt(args[0], approvalsShowScope)
@@ -118,34 +163,34 @@ var approvalsShowCmd = &cobra.Command{
 			return writeJSON(cmd.OutOrStdout(), receipt)
 		}
 		out := cmd.OutOrStdout()
-		fmt.Fprintf(out, "receipt %s (%s)\n", receipt.ID, receipt.ShortCode)
-		fmt.Fprintf(out, "status %s\n", receipt.Status)
-		fmt.Fprintf(out, "requested %s by %s/%s via %s\n",
-			receipt.RequestedAt.UTC().Format(time.RFC3339),
+		fmt.Fprintf(out, "Approval record %s (%s)\n", receipt.ID, receipt.ShortCode)
+		fmt.Fprintf(out, "outcome: %s\n", plainApprovalStatus(receipt.Status))
+		fmt.Fprintf(out, "asked %s by %s/%s via %s\n",
+			receipt.RequestedAt.Local().Format("Mon 2 Jan 2006, 15:04"),
 			receipt.Requester.Role, receipt.Requester.ID, receipt.Requester.Source)
 		if !receipt.ExpiresAt.IsZero() {
-			fmt.Fprintf(out, "expires %s\n", receipt.ExpiresAt.UTC().Format(time.RFC3339))
+			fmt.Fprintf(out, "runs out %s\n", receipt.ExpiresAt.Local().Format("Mon 2 Jan 2006, 15:04"))
 		}
 		if !receipt.DecidedAt.IsZero() {
 			fmt.Fprintf(out, "decided %s by %s/%s via %s (%s)\n",
-				receipt.DecidedAt.UTC().Format(time.RFC3339),
+				receipt.DecidedAt.Local().Format("Mon 2 Jan 2006, 15:04"),
 				receipt.Decider.Role, receipt.Decider.ID, receipt.Decider.Source, receipt.Decision)
 		}
-		fmt.Fprintf(out, "action %s (perm_key %s)\n", receipt.Tool, receipt.PermKey)
+		fmt.Fprintf(out, "wanted to use: %s\n", receipt.Tool)
 		if receipt.ArgsPreview != "" {
-			fmt.Fprintf(out, "args %s\n", receipt.ArgsPreview)
+			fmt.Fprintf(out, "details: %s\n", receipt.ArgsPreview)
 		}
-		fmt.Fprintf(out, "args_hash %s\n", receipt.ArgsHash)
-		fmt.Fprintf(out, "grant_scope %s\n", receipt.GrantScope)
-		fmt.Fprintf(out, "scope %s chat %s session %s", receipt.Scope, receipt.ChatID, receipt.SessionID)
+		fmt.Fprintf(out, "fingerprint of those details: %s\n", receipt.ArgsHash)
+		fmt.Fprintf(out, "approved: %s\n", plainGrantScope(receipt.GrantScope))
+		fmt.Fprintf(out, "where: %s, chat %s", plainApprovalScope(receipt.Scope), receipt.ChatID)
 		if receipt.RunID != "" {
-			fmt.Fprintf(out, " run %s", receipt.RunID)
+			fmt.Fprintf(out, ", reply %s", receipt.RunID)
 		}
 		fmt.Fprintln(out)
 		if receipt.ToolOutcome != "" {
-			fmt.Fprintf(out, "tool_outcome %s", receipt.ToolOutcome)
+			fmt.Fprintf(out, "what happened: %s", strings.ReplaceAll(receipt.ToolOutcome, "_", " "))
 			if !receipt.ToolCompletedAt.IsZero() {
-				fmt.Fprintf(out, " at %s", receipt.ToolCompletedAt.UTC().Format(time.RFC3339))
+				fmt.Fprintf(out, " at %s", receipt.ToolCompletedAt.Local().Format("Mon 2 Jan 2006, 15:04"))
 			}
 			if receipt.DurationMS > 0 {
 				fmt.Fprintf(out, " (%dms)", receipt.DurationMS)
@@ -153,14 +198,14 @@ var approvalsShowCmd = &cobra.Command{
 			fmt.Fprintln(out)
 		}
 		if receipt.Error != "" {
-			fmt.Fprintf(out, "error %s\n", receipt.Error)
+			fmt.Fprintf(out, "problem: %s\n", receipt.Error)
 		}
 		if len(receipt.AuditSeqs) > 0 {
 			seqs := make([]string, len(receipt.AuditSeqs))
 			for i, seq := range receipt.AuditSeqs {
 				seqs[i] = fmt.Sprint(seq)
 			}
-			fmt.Fprintf(out, "audit_seqs %s chain_head %s\n", strings.Join(seqs, ","), receipt.ChainHead)
+			fmt.Fprintf(out, "history entries %s, latest fingerprint %s\n", strings.Join(seqs, ", "), receipt.ChainHead)
 		}
 		return nil
 	},
@@ -172,7 +217,7 @@ var approvalsExportOut string
 
 var approvalsExportCmd = &cobra.Command{
 	Use:   "export",
-	Short: "Export approval receipts as JSON lines or CSV",
+	Short: "Export approval records as JSON lines or CSV",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		filter := approvalsExportFlags.filter()
@@ -204,7 +249,7 @@ var approvalsExportCmd = &cobra.Command{
 			return err
 		}
 		if approvalsExportOut != "" {
-			fmt.Fprintf(cmd.ErrOrStderr(), "exported %d approval receipts to %s\n", n, approvalsExportOut)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Exported %d approval records to %s\n", n, approvalsExportOut)
 		}
 		return nil
 	},
@@ -214,12 +259,12 @@ func init() {
 	approvalsListFlags.add(approvalsListCmd)
 	approvalsListFlags.add(approvalsCmd)
 	addOutputFlags(approvalsListCmd, &approvalsListOutput)
-	approvalsShowCmd.Flags().StringVar(&approvalsShowScope, "scope", "", "only this scope (owner, telegram-group:<id>)")
+	approvalsShowCmd.Flags().StringVar(&approvalsShowScope, "scope", "", "only this place (owner, or telegram-group:<id>)")
 	addOutputFlags(approvalsShowCmd, &approvalsShowOutput)
 	approvalsExportFlags.add(approvalsExportCmd)
 	approvalsExportFlags.limit = 0
 	approvalsExportCmd.Flags().StringVar(&approvalsExportFormat, "format", "jsonl", "export format: jsonl or csv")
-	approvalsExportCmd.Flags().StringVar(&approvalsExportOut, "out", "", "write to this file (0600) instead of stdout")
+	approvalsExportCmd.Flags().StringVar(&approvalsExportOut, "out", "", "write to this file instead of printing (only you can read it)")
 	approvalsCmd.AddCommand(approvalsListCmd)
 	approvalsCmd.AddCommand(approvalsShowCmd)
 	approvalsCmd.AddCommand(approvalsExportCmd)

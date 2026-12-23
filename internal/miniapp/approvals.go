@@ -40,12 +40,12 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, err := receiptFilterFromRequest(r, 100)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	receipts, err := auditlog.ListReceipts(filter)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	if receipts == nil {
@@ -60,7 +60,7 @@ func (s *Server) handleApprovalShow(w http.ResponseWriter, r *http.Request) {
 	}
 	receipt, err := auditlog.GetReceipt(r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("scope")))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writePlainError(w, err, http.StatusNotFound)
 		return
 	}
 	writeJSON(w, receipt)
@@ -72,7 +72,7 @@ func (s *Server) handleApprovalsExport(w http.ResponseWriter, r *http.Request) {
 	}
 	filter, err := receiptFilterFromRequest(r, 0)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
@@ -80,7 +80,7 @@ func (s *Server) handleApprovalsExport(w http.ResponseWriter, r *http.Request) {
 		format = "jsonl"
 	}
 	if format != "jsonl" && format != "csv" {
-		http.Error(w, "format must be jsonl or csv", http.StatusBadRequest)
+		http.Error(w, "Pick jsonl or csv for the export, then try again.", http.StatusBadRequest)
 		return
 	}
 	auditlog.RecordBestEffort(auditlog.Event{

@@ -221,35 +221,19 @@ func (t *TaskTool) Name() string { return "subagent" }
 // what to do with the result all live in the prompt's toolrules section, per
 // TestDescriptionsCarryNoUsageGuidance.
 func (t *TaskTool) Description() string {
-	return "Delegate background child agent. start: subagent_type, description, prompt. resume: task_id+prompt. Child sees only prompt. urgency low/normal/high accepted."
+	return "Hand work to a background agent. Start with subagent_type, description, and prompt, or resume with task_id and prompt. It sees only the prompt."
 }
 
 func (t *TaskTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action": map[string]any{
-				"type":        "string",
-				"enum":        []string{"start", "resume"},
-				"description": "Inferred if omitted.",
-			},
-			"subagent_type": map[string]any{
-				"type":        "string",
-				"enum":        SubagentTypes,
-				"description": "explore, general, review.",
-			},
-			"description": map[string]any{
-				"type":        "string",
-				"description": "start: 3-5 word label.",
-			},
-			"prompt": map[string]any{
-				"type":        "string",
-				"description": "Complete brief.",
-			},
-			"task_id": map[string]any{
-				"type":        "string",
-				"description": "resume: id from prior result.",
-			},
+			"action":        map[string]any{"type": "string", "enum": []string{"start", "resume"}},
+			"subagent_type": map[string]any{"type": "string", "enum": SubagentTypes},
+			"description":   map[string]any{"type": "string", "description": "Short label for the work."},
+			"prompt":        map[string]any{"type": "string", "description": "Complete brief: goal, context, and what to report."},
+			"task_id":       map[string]any{"type": "string", "description": "Id from an earlier result, to resume."},
+			"urgency":       map[string]any{"type": "string", "description": "low, normal, or high."},
 		},
 		"required": []string{"prompt"},
 	}
@@ -275,29 +259,29 @@ func (t *TaskTool) Translate(args map[string]any) (operation.Spec, error) {
 	switch action {
 	case "start":
 		if kind == "" {
-			return operation.Spec{}, fmt.Errorf("action=start requires subagent_type")
+			return operation.Spec{}, fmt.Errorf("to start, give subagent_type")
 		}
 		if !validSubagentType(kind) {
-			return operation.Spec{}, fmt.Errorf("unknown subagent_type %q; use one of %s", kind, strings.Join(SubagentTypes, ", "))
+			return operation.Spec{}, fmt.Errorf("subagent_type %q is not one of %s", kind, strings.Join(SubagentTypes, ", "))
 		}
 		if strings.TrimSpace(description) == "" {
-			return operation.Spec{}, fmt.Errorf("action=start requires description")
+			return operation.Spec{}, fmt.Errorf("to start, give a short description")
 		}
 		if strings.TrimSpace(prompt) == "" {
-			return operation.Spec{}, fmt.Errorf("action=start requires prompt; the child has no memory of this conversation")
+			return operation.Spec{}, fmt.Errorf("to start, give prompt as a complete brief; the background agent cannot see this conversation")
 		}
 	case "resume":
 		if strings.TrimSpace(resume) == "" {
-			return operation.Spec{}, fmt.Errorf("action=resume requires task_id, the id a previous result returned")
+			return operation.Spec{}, fmt.Errorf("to resume, give task_id from the earlier result")
 		}
 		if strings.TrimSpace(prompt) == "" {
-			return operation.Spec{}, fmt.Errorf("action=resume requires prompt")
+			return operation.Spec{}, fmt.Errorf("to resume, give prompt with the next instruction")
 		}
 	default:
-		return operation.Spec{}, fmt.Errorf("unknown action %q: use start or resume", action)
+		return operation.Spec{}, fmt.Errorf("action %q is not start or resume", action)
 	}
 	if depth, _ := args["_depth"].(int); depth > 0 {
-		return operation.Spec{}, fmt.Errorf("a child cannot delegate further; do this work in the parent")
+		return operation.Spec{}, fmt.Errorf("background work cannot hand work off again; do this part yourself")
 	}
 	urgency, _ := args["urgency"].(string)
 	if urgency != "" && urgency != "low" && urgency != "normal" && urgency != "high" {
@@ -352,10 +336,10 @@ func (t *TaskTool) RunContext(ctx context.Context, spec operation.Spec) (string,
 // hard-stop seam.
 func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error) {
 	if t.Factory == nil {
-		return "", fmt.Errorf("subagents are not available: no factory is attached")
+		return "", fmt.Errorf("background agents are not available here")
 	}
 	if t.Deliver == nil {
-		return "", fmt.Errorf("subagents are not available here: no background delivery is wired for this surface")
+		return "", fmt.Errorf("background agents are not available here because their reports cannot be delivered")
 	}
 	t.ensure()
 	kind, _ := spec.Args["subagent_type"].(string)
@@ -380,12 +364,12 @@ func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error)
 		t.mu.Unlock()
 		if running {
 			t.release(slot)
-			return "", fmt.Errorf("task %s is still running; wait for its report instead of resuming it", resume)
+			return "", fmt.Errorf("that background task is still running; wait for its report instead of resuming it")
 		}
 		child, err = t.Factory.SubagentFor(resume)
 		if err != nil {
 			t.release(slot)
-			return "", fmt.Errorf("cannot resume %q: %w", resume, err)
+			return "", fmt.Errorf("that background task could not be resumed, so it is not running. Start it again if it is still needed.")
 		}
 		id = resume
 		if kind == "" {
@@ -398,7 +382,7 @@ func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error)
 		child, id, err = t.Factory.NewSubagent(kind)
 		if err != nil {
 			t.release(slot)
-			return "", fmt.Errorf("cannot start a %s subagent: %w", kind, err)
+			return "", fmt.Errorf("that background task could not be started, so it is not running. Try again in a moment.")
 		}
 	}
 	t.mu.Lock()
@@ -413,7 +397,7 @@ func (t *TaskTool) run(ctx context.Context, spec operation.Spec) (string, error)
 	MarkTaskLive(id)
 	proactivity.RegisterSubagent(scopeOf(spec), sessionID, id, description)
 	go t.runBackground(id, kind, t.briefWithSiblings(id, brief), budget, child, slot)
-	return fmt.Sprintf("<task id=%q type=%q state=\"running\">\nStarted in the background. Its report will arrive as a message when it finishes. Continue with other work; do not start a duplicate.\n</task>", id, kind), nil
+	return fmt.Sprintf("Background task started.\nTask id: %s\nType: %s\nIts report will arrive here when it finishes. Carry on with other work, and do not start the same task again.", id, kind), nil
 }
 
 // runBackground drives a child after its tool call already returned, then hands
@@ -443,14 +427,14 @@ func (t *TaskTool) runBackground(id, kind, brief string, budget RequestBudget, c
 	switch {
 	case runErr != nil:
 		done.State = sessionstore.TaskFailed
-		done.Final = fmt.Sprintf("The task failed before reporting: %v", runErr)
+		done.Final = "That background task did not finish, so there is no report. Start it again if it is still needed."
 	case result.Yielded:
 		done.State = sessionstore.TaskStopped
 		// A stopped child must not read as a finished one: presenting a
 		// partial report as complete is how a model proceeds on a wrong
 		// belief, so the caveat rides inside the report itself.
-		done.Final = strings.TrimSpace(result.Final) + fmt.Sprintf("\nThis child was stopped at its request budget and asked to report early, "+
-			"so treat this as a partial result. It made %d of %d requests before being stopped.",
+		done.Final = strings.TrimSpace(result.Final) + fmt.Sprintf("\nIt ran long, so it was stopped and asked to report early. "+
+			"Treat this as partial. It used %d of %d requests.",
 			result.Requests, budget.Soft)
 	default:
 		done.State = sessionstore.TaskCompleted
@@ -481,7 +465,7 @@ func (t *TaskTool) briefWithSiblings(id, brief string) string {
 		if other == id {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- id=%s kind=%s description=%s", other, rec.kind, rec.description))
+		lines = append(lines, fmt.Sprintf("- Task id: %s; type: %s; work: %s", other, rec.kind, rec.description))
 	}
 	t.mu.Unlock()
 	if len(lines) == 0 {
@@ -489,7 +473,7 @@ func (t *TaskTool) briefWithSiblings(id, brief string) string {
 	}
 	// Sorted, because map order would make the same brief differ between runs.
 	sort.Strings(lines)
-	return brief + "\n\nConcurrent tasks running alongside this one (coordinate, do not duplicate):\n" +
+	return brief + "\n\nOther background tasks are running beside this one. Stay out of their way and do not repeat their work:\n" +
 		strings.Join(lines, "\n")
 }
 
@@ -514,7 +498,7 @@ func (t *TaskTool) acquire() (string, error) {
 		limit = 5
 	}
 	if len(t.live) >= limit {
-		return "", fmt.Errorf("%d subagents are already running, which is the limit; "+
+		return "", fmt.Errorf("%d background tasks are already running, which is the limit; "+
 			"wait for one to finish, or continue the work yourself", limit)
 	}
 	// A unique key per slot. A constant key would make every acquire overwrite the

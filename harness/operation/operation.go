@@ -90,7 +90,7 @@ type Manager interface {
 func resolveUsableSecret(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", fmt.Errorf("secret name is required")
+		return "", fmt.Errorf("give the stored secret name")
 	}
 	unusable := func() (string, error) {
 		similar := secret.SimilarUser(name, 5)
@@ -434,14 +434,14 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 	select {
 	case <-ctx.Done():
 		result.Status = StatusCanceled
-		result.Error = "canceled"
+		result.Error = "that was cancelled before it finished, so nothing was recorded"
 	default:
 	}
 
 	select {
 	case <-ctx.Done():
 		result.Status = StatusCanceled
-		result.Error = "canceled"
+		result.Error = "that was cancelled before it finished, so nothing was recorded"
 	default:
 		switch op.Spec.Type {
 		case "run_command_with_secret":
@@ -647,13 +647,13 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				}
 				if anyFailed {
 					result.Output = strings.Join(report, "\n")
-					result.Error = "some files in the batch failed; nothing was written"
+					result.Error = "some of those files could not be edited, so nothing was written"
 					result.Status = StatusFailed
 					break
 				}
 				if dryRun {
 					for _, pf := range prepared {
-						report = append(report, fmt.Sprintf("%s: would apply %d edits\n  %s", pf.path, pf.edits, renderEditOutcomes(pf.outcomes)))
+						report = append(report, fmt.Sprintf("%s: checked only, %d %s would work\n  %s", pf.path, pf.edits, plural(pf.edits, "edit", "edits"), renderEditOutcomes(pf.outcomes)))
 					}
 					result.Output = strings.Join(report, "\n")
 					result.Status = StatusCompleted
@@ -684,7 +684,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 							})
 						}
 						report = append(report, fmt.Sprintf("%s: %s", pf.path, writeErr.Error()))
-						report = append(report, fmt.Sprintf("rolled back %d written file(s)", len(written)))
+						report = append(report, fmt.Sprintf("put %d file(s) back as they were", len(written)))
 						writeFailed = true
 						break
 					}
@@ -693,12 +693,12 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 					delta := countLineDelta(pf.original, pf.updated)
 					added += delta.added
 					removed += delta.removed
-					report = append(report, fmt.Sprintf("%s: applied %d edits", pf.path, pf.edits))
+					report = append(report, fmt.Sprintf("%s: made %d %s", pf.path, pf.edits, plural(pf.edits, "edit", "edits")))
 				}
 				result.Output = strings.Join(report, "\n")
 				result.LinesAdded, result.LinesRemoved = added, removed
 				if writeFailed {
-					result.Error = "a write failed; files already written were restored"
+					result.Error = "a write failed, so the files already changed were put back"
 					result.Status = StatusFailed
 				} else {
 					result.Status = StatusCompleted
@@ -714,7 +714,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			}
 			edits := specEdits(op.Spec.Args["edits"])
 			if len(edits) == 0 {
-				result.Error = "no edits to apply"
+				result.Error = "there are no edits to make"
 				result.Status = StatusFailed
 				break
 			}
@@ -743,7 +743,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				break
 			}
 			if !applyRequested(op.Spec.Args) {
-				result.Output = fmt.Sprintf("dry run: %d changes would apply to %s; nothing written\n  %s", len(edits), p, renderEditOutcomes(outcomes))
+				result.Output = fmt.Sprintf("Checked only: %d %s would work in %s. Nothing was written.\n  %s", len(edits), plural(len(edits), "change", "changes"), p, renderEditOutcomes(outcomes))
 				result.Status = StatusCompleted
 				break
 			}
@@ -764,7 +764,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				result.Status = StatusFailed
 			} else {
 				recordFileStamp(p)
-				result.Output = fmt.Sprintf("applied %d changes to %s\n  %s", len(edits), p, renderEditOutcomes(outcomes))
+				result.Output = fmt.Sprintf("Made %d %s to %s\n  %s", len(edits), plural(len(edits), "change", "changes"), p, renderEditOutcomes(outcomes))
 				result.Status = StatusCompleted
 				delta := countLineDelta(content, updated)
 				result.LinesAdded, result.LinesRemoved = delta.added, delta.removed
@@ -819,10 +819,10 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				recordFileStamp(p)
 				result.Status = StatusCompleted
 				after := c
-				result.Output = "written " + p
+				result.Output = "Saved " + p
 				if mode == "append" {
 					after = previous + c
-					result.Output = "appended to " + p
+					result.Output = "Added to " + p
 				}
 				delta := countLineDelta(previous, after)
 				result.LinesAdded, result.LinesRemoved = delta.added, delta.removed
@@ -863,7 +863,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				var updated string
 				if replaceAll {
 					if !strings.Contains(content, oldText) {
-						return fmt.Errorf("old_text not found in %s", editFileLabel(p))
+						return fmt.Errorf("the exact text in old_text was not found in %s", editFileLabel(p))
 					}
 					updated = strings.ReplaceAll(content, oldText, newText)
 				} else {
@@ -899,7 +899,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			// todowrite writes: one record instead of a sidecar nothing ever read.
 			planOutput, planErr := runTodoWrite(op.Spec.Args)
 			if planErr != nil {
-				result.Error = "todowrite failed: " + planErr.Error()
+				result.Error = "I could not save that plan: " + planErr.Error()
 				result.Status = StatusFailed
 				break
 			}
@@ -946,7 +946,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 				// Check if context cancelled
 				select {
 				case <-ctx.Done():
-					result.Error = "question cancelled"
+					result.Error = "that question was cancelled, so no answer was recorded"
 				default:
 					result.Error = err.Error()
 				}
@@ -971,7 +971,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 					result.Status = StatusCompleted
 				}
 			} else {
-				result.Error = "tool runner not configured for: " + op.Spec.Type
+				result.Error = "that tool is not available here: " + op.Spec.Type
 				result.Status = StatusFailed
 			}
 		default:
@@ -993,7 +993,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 					result.Status = StatusCompleted
 				}
 			} else {
-				result.Error = "unknown operation type: " + op.Spec.Type
+				result.Error = "I do not know how to run that here: " + op.Spec.Type
 				result.Status = StatusFailed
 			}
 		}
@@ -1001,7 +1001,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 
 	if ctx.Err() != nil && result.Status == StatusFailed {
 		result.Status = StatusCanceled
-		result.Error = ctx.Err().Error()
+		result.Error = "that was cancelled or timed out, so it is unclear whether it took effect. Check before trying again."
 	}
 
 	// Scrub secrets from results before persistence
@@ -1041,7 +1041,7 @@ func (m *LocalManager) RunSync(ctx context.Context, spec Spec) (string, error) {
 	if result.Error != "" {
 		return "", errors.New(result.Error)
 	}
-	return "", fmt.Errorf("operation %s did not complete", spec.Type)
+	return "", fmt.Errorf("that step did not finish")
 }
 
 func operationPath(path, workDir string) string {
@@ -1356,4 +1356,11 @@ func specBatchFiles(raw any) []batchFileEdits {
 func specSessionID(op Operation) string {
 	id, _ := op.Spec.Args["session_id"].(string)
 	return id
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -292,7 +293,7 @@ func (m *Manager) recordDecision(req Request, receiptID string, decision Decisio
 	ev.Detail["decider_role"] = decider.Role
 	ev.Detail["decider_source"] = decider.Source
 	switch {
-	case waitErr != nil && strings.Contains(waitErr.Error(), "timeout"):
+	case waitErr != nil && errors.Is(waitErr, waiter.ErrTimeout):
 		ev.Outcome = "expired"
 		ev.Detail["grant_scope"] = req.grantScope("none")
 		ev.Detail["decider_id"] = "none"

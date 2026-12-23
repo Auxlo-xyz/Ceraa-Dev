@@ -26,27 +26,28 @@ func TestNoteLearnerDeterministicExtractsDurableSectionsOnly(t *testing.T) {
 		WorkDir:  "/workspace/ceraa/workspace/audio-lab",
 	})
 
-	memory := `## Objective
+	memory := `## Goal
 Fix WAV export clipping in the browser encoder.
 
-## Progress
+## Done so far
 - Edited exporter.ts three times.
 
-## Errors & Fixes
+## What went wrong
 - bun test failed until NODE_OPTIONS=--experimental-strip-types was set.
 - None.
 
-## Relevant Files
-Recorded (tool log, not recollection):
+## Files that matter
+Files touched, from the record:
 - src/exporter.ts (read)
+…and 3 more
 
 ## Decisions
 - Encode PCM as 16-bit signed LE instead of float32 for Safari compatibility.
 
-## Next Steps
+## Next
 - Open pull request.
 
-## Design Lessons Learnt
+## Lessons
 - Keep audio resampling deterministic in workers to match golden fixtures.`
 
 	hook(context.Background(), "cli-1", nil, memory)
@@ -101,7 +102,7 @@ func TestNoteLearnerWithConfiguredLLMRunsAsyncAndMerges(t *testing.T) {
 		{Role: llm.RoleUser, Content: "deploy the worker"},
 		{Role: llm.RoleAssistant, ToolCalls: []sessionstore.ToolCallRef{{ID: "1", Name: "bash", Args: `{"command":"bun install && wrangler deploy"}`}}},
 	}
-	hook(context.Background(), "tg-1", discarded, "## Objective\nDeploy\n## Errors & Fixes\nNone.")
+	hook(context.Background(), "tg-1", discarded, "## Goal\nDeploy\n## What went wrong\nNone.")
 
 	notePath := filepath.Join(notesDir, "streamleap.md")
 	deadline := time.Now().Add(3 * time.Second)
@@ -118,5 +119,26 @@ func TestNoteLearnerWithConfiguredLLMRunsAsyncAndMerges(t *testing.T) {
 	}
 	if !strings.Contains(text, "Use D1 for structured data") || !strings.Contains(text, "Run bun install inside subproject before wrangler deploy") {
 		t.Fatalf("LLM distilled note missing expected entries:\n%s", text)
+	}
+}
+
+// A stored summary with the legacy headings extracts the same way, and
+// its recorded-files list stays out of the note.
+func TestExtractDeterministicMemoryNotesReadsLegacyHeadings(t *testing.T) {
+	memory := "## Objective\nFix the exporter.\n\n## Errors & Fixes\n- Set NODE_OPTIONS first.\n\n" +
+		"## Relevant Files\nRecorded (tool log, not recollection):\n- src/exporter.ts (read)\n…2 more recorded files elided\n\n" +
+		"## Decisions\n- Encode PCM as 16-bit signed LE.\n\n## Design Lessons Learnt\n- Keep resampling deterministic.\n"
+	update := extractDeterministicMemoryNotes(memory, "/workspace/audio-lab")
+	if update.About != "Fix the exporter." {
+		t.Errorf("about = %q, want the legacy objective", update.About)
+	}
+	joined := strings.Join(append(update.Decisions, update.Facts...), "\n")
+	for _, want := range []string{"NODE_OPTIONS", "16-bit signed LE", "resampling deterministic"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("legacy extraction missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "exporter.ts") {
+		t.Errorf("recorded-files list leaked into the note:\n%s", joined)
 	}
 }

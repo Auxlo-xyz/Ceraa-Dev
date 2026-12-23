@@ -39,7 +39,7 @@ func (s *Server) handleBackupList(w http.ResponseWriter, r *http.Request) {
 	}
 	listed, err := backup.List(backup.BackupDir())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{"backups": listed})
@@ -53,13 +53,13 @@ func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 		Passphrase string `json:"passphrase"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
-		http.Error(w, "send a passphrase to lock the backup with", http.StatusBadRequest)
+		http.Error(w, "Enter a passphrase to lock the backup with, then try again.", http.StatusBadRequest)
 		return
 	}
 	name := backup.DefaultName(time.Now())
 	result, err := backup.Create(filepath.Join(backup.BackupDir(), name), backup.CreateOptions{Passphrase: body.Passphrase})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 		return
 	}
 	s.backupAudit("backup.created", "ok")
@@ -75,12 +75,12 @@ func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	if name != filepath.Base(name) || !strings.HasSuffix(name, backup.Extension) {
-		http.Error(w, "backup not found", http.StatusNotFound)
+		http.Error(w, "I could not find that backup. Refresh and try again.", http.StatusNotFound)
 		return
 	}
 	file, err := os.Open(filepath.Join(backup.BackupDir(), name))
 	if err != nil {
-		http.Error(w, "backup not found", http.StatusNotFound)
+		http.Error(w, "I could not find that backup. Refresh and try again.", http.StatusNotFound)
 		return
 	}
 	defer file.Close()
@@ -100,27 +100,27 @@ func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) receiveBackupUpload(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	passphrase := r.Header.Get("X-Ceraa-Backup-Passphrase")
 	if passphrase == "" {
-		http.Error(w, "send the backup passphrase in the X-Ceraa-Backup-Passphrase header", http.StatusBadRequest)
+		http.Error(w, "Send the backup passphrase in the X-Ceraa-Backup-Passphrase header, then try again.", http.StatusBadRequest)
 		return "", "", false
 	}
 	if err := os.MkdirAll(backup.BackupDir(), 0o700); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return "", "", false
 	}
 	tmp, err := os.CreateTemp(backup.BackupDir(), ".upload-*")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return "", "", false
 	}
 	if _, err := io.Copy(tmp, http.MaxBytesReader(w, r.Body, maxBackupUploadBytes)); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
-		http.Error(w, "that upload did not arrive whole", http.StatusBadRequest)
+		http.Error(w, "That upload did not arrive whole, so nothing changed. Send the file again.", http.StatusBadRequest)
 		return "", "", false
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmp.Name())
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 		return "", "", false
 	}
 	return tmp.Name(), passphrase, true
@@ -145,7 +145,7 @@ func (s *Server) handleBackupVerify(w http.ResponseWriter, r *http.Request) {
 	manifest, err := backup.Verify(path, passphrase)
 	if err != nil {
 		s.backupAudit("backup.verified", "failed")
-		http.Error(w, err.Error(), backupErrorStatus(err))
+		writePlainError(w, err, backupErrorStatus(err))
 		return
 	}
 	s.backupAudit("backup.verified", "ok")
@@ -170,13 +170,13 @@ func (s *Server) handleBackupPlan(w http.ResponseWriter, r *http.Request) {
 		mode = backup.ModeReplace
 	}
 	if mode != backup.ModeFail && mode != backup.ModeReplace && mode != backup.ModeMirror {
-		http.Error(w, "mode must be fail, replace or mirror", http.StatusBadRequest)
+		http.Error(w, "Pick fail, replace, or mirror, then try again.", http.StatusBadRequest)
 		return
 	}
 	plan, err := backup.RestorePlan(path, passphrase, nil, mode)
 	if err != nil {
 		s.backupAudit("backup.planned", "failed")
-		http.Error(w, err.Error(), backupErrorStatus(err))
+		writePlainError(w, err, backupErrorStatus(err))
 		return
 	}
 	s.backupAudit("backup.planned", "ok")

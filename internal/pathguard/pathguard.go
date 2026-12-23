@@ -76,7 +76,7 @@ func Sensitive(abs string) bool {
 // error naming the refusal. Relative paths resolve against workDir.
 func Resolve(path, workDir string) (string, error) {
 	if strings.ContainsRune(path, 0) {
-		return "", fmt.Errorf("invalid path")
+		return "", fmt.Errorf("that path does not work here. Name a file inside the allowed roots.")
 	}
 	if path == "" {
 		path = "."

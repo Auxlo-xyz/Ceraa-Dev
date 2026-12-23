@@ -258,7 +258,7 @@ func TestDoctorFailsWhenTheCredentialStoreCannotBeOpened(t *testing.T) {
 	// The wrap from opening the store, not a per-check failure discovered later.
 	// With the open removed, the codex check reported "Codex credential: secret
 	// store not initialized" instead, which is a different message.
-	if !strings.Contains(string(out), "secret store:") {
+	if !strings.Contains(string(out), "I could not open where secrets are kept") {
 		t.Errorf("doctor failed with %q, want it to fail opening the store", out)
 	}
 }
@@ -278,8 +278,8 @@ func TestSubscriptionProviderIsCheckedByCredentialNotByURL(t *testing.T) {
 	if strings.Contains(detail, "HTTP") {
 		t.Errorf("the codex check still probes a URL: %q", detail)
 	}
-	if !strings.Contains(detail, "Codex credential") {
-		t.Errorf("provider check said %q, want a credential result", detail)
+	if !strings.Contains(detail, "Codex is not signed in") && !strings.Contains(detail, "signed in to Codex") {
+		t.Errorf("provider check said %q, want a sign-in result", detail)
 	}
 }
 
@@ -324,7 +324,7 @@ func providerCheckDetail(t *testing.T) string {
 	t.Helper()
 	report := collectDoctorReport(2 * time.Second)
 	for _, check := range report.Checks {
-		if check.Name == "provider" {
+		if check.Name == "Provider" {
 			if check.Detail != "" {
 				return check.Detail
 			}
@@ -338,13 +338,14 @@ func providerCheckDetail(t *testing.T) string {
 func TestSuggestFlagNamesTheNearestFlag(t *testing.T) {
 	registerSubcommands()
 	err := suggestFlag(sessionsCmd, fmt.Errorf("unknown flag: --jsn"))
-	if err == nil || !strings.Contains(err.Error(), `did you mean "--json"`) {
+	if err == nil || !strings.Contains(err.Error(), `Did you mean "--json"`) {
 		t.Fatalf("suggestFlag(--jsn) = %v", err)
 	}
-	// A flag that is not close to anything is passed through unchanged.
-	plain := fmt.Errorf("unknown flag: --zzzzzz")
-	if got := suggestFlag(sessionsCmd, plain); got != plain {
-		t.Errorf("suggestFlag changed an unrelated error: %v", got)
+	// A flag that is not close to anything still gets the plain
+	// sentence and the help pointer, with no suggestion invented.
+	got := suggestFlag(sessionsCmd, fmt.Errorf("unknown flag: --zzzzzz"))
+	if got == nil || !strings.Contains(got.Error(), `I do not know the flag "--zzzzzz"`) || strings.Contains(got.Error(), "did you mean") {
+		t.Errorf("suggestFlag(--zzzzzz) = %v", got)
 	}
 }
 
@@ -356,7 +357,7 @@ func TestNestedSubcommandTypoSuggests(t *testing.T) {
 		t.Fatal("mcp has no Args after registerSubcommands")
 	}
 	err := mcpCmd.Args(mcpCmd, []string{"lst"})
-	if err == nil || !strings.Contains(err.Error(), `did you mean "list"`) {
+	if err == nil || !strings.Contains(err.Error(), `Did you mean "list"`) {
 		t.Fatalf("mcp Args(lst) = %v", err)
 	}
 }

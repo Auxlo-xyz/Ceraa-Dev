@@ -119,18 +119,18 @@ const (
 )
 
 var (
-	ErrItemNotFound        = errors.New("follow-through item not found")
-	ErrItemExists          = errors.New("follow-through item already exists")
-	ErrDecisionNotFound    = errors.New("follow-through decision not found")
-	ErrDecisionNotPending  = errors.New("follow-through decision is not pending")
-	ErrInvalidTransition   = errors.New("invalid follow-through state transition")
-	ErrInvalidItem         = errors.New("invalid follow-through item")
-	ErrInvalidDecision     = errors.New("invalid follow-through decision")
-	ErrScopeViolation      = errors.New("follow-through scope violation")
-	ErrAuthorityViolation  = errors.New("follow-through authority violation")
-	ErrDuplicateEvent      = errors.New("duplicate follow-through event")
-	ErrInvalidModelOutput  = errors.New("invalid model output for follow-through item")
-	ErrWatchNotAllowlisted = errors.New("watch command is not in the allowlist")
+	ErrItemNotFound        = errors.New("that open item is gone")
+	ErrItemExists          = errors.New("that open item is already being tracked")
+	ErrDecisionNotFound    = errors.New("that question is gone")
+	ErrDecisionNotPending  = errors.New("that question was already answered or timed out")
+	ErrInvalidTransition   = errors.New("that move is not allowed from here")
+	ErrInvalidItem         = errors.New("that open item does not look right")
+	ErrInvalidDecision     = errors.New("that question does not look right")
+	ErrScopeViolation      = errors.New("that is outside the chat it belongs to")
+	ErrAuthorityViolation  = errors.New("that goes further than I was allowed to go on my own")
+	ErrDuplicateEvent      = errors.New("that was already recorded")
+	ErrInvalidModelOutput  = errors.New("that reply did not make sense for this item")
+	ErrWatchNotAllowlisted = errors.New("that command is not one I may run to check")
 )
 
 // Transition is one audit entry on an item. It carries no private content:
@@ -585,32 +585,32 @@ func validAuthority(a AuthorityLevel) bool {
 // ValidateItem checks an item's shape before it is stored.
 func ValidateItem(it Item) error {
 	if strings.TrimSpace(it.Title) == "" {
-		return fmt.Errorf("%w: title is required", ErrInvalidItem)
+		return fmt.Errorf("%w: it needs a title", ErrInvalidItem)
 	}
 	if !validState(it.State) && it.State != "" {
-		return fmt.Errorf("%w: unknown state %q", ErrInvalidItem, it.State)
+		return fmt.Errorf("%w: I do not know the state %q", ErrInvalidItem, it.State)
 	}
 	if !validSourceKind(it.SourceKind) {
-		return fmt.Errorf("%w: unknown source kind %q", ErrInvalidItem, it.SourceKind)
+		return fmt.Errorf("%w: I do not know where %q came from", ErrInvalidItem, it.SourceKind)
 	}
 	if !validBlockerKind(it.BlockerKind) {
-		return fmt.Errorf("%w: unknown blocker kind %q", ErrInvalidItem, it.BlockerKind)
+		return fmt.Errorf("%w: I do not know what kind of blocker %q is", ErrInvalidItem, it.BlockerKind)
 	}
 	if !validWatchKind(it.WatchKind) {
-		return fmt.Errorf("%w: unknown watch kind %q", ErrInvalidItem, it.WatchKind)
+		return fmt.Errorf("%w: I do not know how to watch for %q", ErrInvalidItem, it.WatchKind)
 	}
 	if !validAuthority(it.AuthorityLevel) {
-		return fmt.Errorf("%w: unknown authority level %q", ErrInvalidItem, it.AuthorityLevel)
+		return fmt.Errorf("%w: I do not know how far %q lets me go", ErrInvalidItem, it.AuthorityLevel)
 	}
 	scope := NormalizeScope(it.OwnerScope)
 	if scope == ScopeNone || scope == ScopeShared {
-		return fmt.Errorf("%w: item scope must be a concrete owner or group scope", ErrScopeViolation)
+		return fmt.Errorf("%w: this has to belong to you or to one group", ErrScopeViolation)
 	}
 	if it.EffectiveCreatorRole() == RoleMember && scope == ScopeOwner {
-		return fmt.Errorf("%w: a member-created item cannot be owner scoped", ErrScopeViolation)
+		return fmt.Errorf("%w: something a group member started cannot become your private item", ErrScopeViolation)
 	}
 	if it.BackoffLevel < 0 {
-		return fmt.Errorf("%w: backoff level is negative", ErrInvalidItem)
+		return fmt.Errorf("%w: the wait between checks cannot be negative", ErrInvalidItem)
 	}
 	return nil
 }
@@ -620,32 +620,32 @@ func ValidateItem(it Item) error {
 func (p Policy) ValidateDecision(d Decision) error {
 	p = p.normalized()
 	if strings.TrimSpace(d.FollowThroughID) == "" {
-		return fmt.Errorf("%w: follow_through_id is required", ErrInvalidDecision)
+		return fmt.Errorf("%w: it needs to say which open item it is about", ErrInvalidDecision)
 	}
 	if strings.TrimSpace(d.Question) == "" {
-		return fmt.Errorf("%w: question is required", ErrInvalidDecision)
+		return fmt.Errorf("%w: it needs a question", ErrInvalidDecision)
 	}
 	if len(d.Options) == 0 {
-		return fmt.Errorf("%w: at least one option is required", ErrInvalidDecision)
+		return fmt.Errorf("%w: it needs at least one choice", ErrInvalidDecision)
 	}
 	if len(d.Options) > p.MaxOptions {
-		return fmt.Errorf("%w: at most %d options are allowed", ErrInvalidDecision, p.MaxOptions)
+		return fmt.Errorf("%w: at most %d choices, please", ErrInvalidDecision, p.MaxOptions)
 	}
 	seen := map[string]bool{}
 	for _, opt := range d.Options {
 		if strings.TrimSpace(opt.ID) == "" || strings.TrimSpace(opt.Label) == "" {
-			return fmt.Errorf("%w: every option needs an id and a label", ErrInvalidDecision)
+			return fmt.Errorf("%w: every choice needs a name", ErrInvalidDecision)
 		}
 		if seen[opt.ID] {
-			return fmt.Errorf("%w: duplicate option id %q", ErrInvalidDecision, opt.ID)
+			return fmt.Errorf("%w: the choice %q appears twice", ErrInvalidDecision, opt.ID)
 		}
 		seen[opt.ID] = true
 		if opt.NextState != "" && !validState(opt.NextState) {
-			return fmt.Errorf("%w: option %q has unknown next state %q", ErrInvalidDecision, opt.ID, opt.NextState)
+			return fmt.Errorf("%w: the choice %q leads somewhere I do not know (%q)", ErrInvalidDecision, opt.ID, opt.NextState)
 		}
 	}
 	if d.RecommendedOptionID != "" && !seen[d.RecommendedOptionID] {
-		return fmt.Errorf("%w: recommended option %q is not among the options", ErrInvalidDecision, d.RecommendedOptionID)
+		return fmt.Errorf("%w: the suggested choice %q is not one of the choices", ErrInvalidDecision, d.RecommendedOptionID)
 	}
 	return nil
 }
@@ -708,7 +708,7 @@ func isPrepareAction(a ActionKind) bool {
 // bypass a stated preference.
 func CheckAuthority(it Item, a ActionKind) error {
 	if IsForbiddenAction(a) {
-		return fmt.Errorf("%w: %s always needs explicit approval outside follow-through", ErrAuthorityViolation, a)
+		return fmt.Errorf("%w: %s is something you have to approve directly, not through me checking back", ErrAuthorityViolation, a)
 	}
 	level := it.AuthorityLevel
 	if level == "" {
@@ -728,7 +728,7 @@ func CheckAuthority(it Item, a ActionKind) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: authority %s does not permit %s", ErrAuthorityViolation, level, a)
+	return fmt.Errorf("%w: I am only allowed to go as far as %s here, so %s is out", ErrAuthorityViolation, level, a)
 }
 
 // GuardPreparation checks a planned preparation run's actions and returns
@@ -816,17 +816,17 @@ func (p Policy) ParseModelOutput(it Item, data []byte) (ModelVerdict, error) {
 	switch v.Verdict {
 	case "ready", "blocked", "decision", "watching", "held", "done", "resumed", "no_change":
 	default:
-		return ModelVerdict{}, fmt.Errorf("%w: unknown verdict %q", ErrInvalidModelOutput, v.Verdict)
+		return ModelVerdict{}, fmt.Errorf("%w: I do not know what %q means here", ErrInvalidModelOutput, v.Verdict)
 	}
 	if !validState(v.NextState) {
-		return ModelVerdict{}, fmt.Errorf("%w: unknown next state %q", ErrInvalidModelOutput, v.NextState)
+		return ModelVerdict{}, fmt.Errorf("%w: I do not know the state %q", ErrInvalidModelOutput, v.NextState)
 	}
 	if !CanTransition(it.State, v.NextState) {
-		return ModelVerdict{}, fmt.Errorf("%w: %s to %s is not a legal transition", ErrInvalidModelOutput, it.State, v.NextState)
+		return ModelVerdict{}, fmt.Errorf("%w: this cannot go from %s to %s", ErrInvalidModelOutput, it.State, v.NextState)
 	}
 	if v.Verdict == "decision" {
 		if v.NextState != StateDecisionPending {
-			return ModelVerdict{}, fmt.Errorf("%w: a decision verdict must move to decision_pending", ErrInvalidModelOutput)
+			return ModelVerdict{}, fmt.Errorf("%w: asking you means waiting on your answer", ErrInvalidModelOutput)
 		}
 		d := Decision{
 			FollowThroughID: it.ID,
@@ -837,18 +837,18 @@ func (p Policy) ParseModelOutput(it Item, data []byte) (ModelVerdict, error) {
 			return ModelVerdict{}, fmt.Errorf("%w: %v", ErrInvalidModelOutput, err)
 		}
 	} else if len(v.Options) > 0 {
-		return ModelVerdict{}, fmt.Errorf("%w: options are only allowed with a decision verdict", ErrInvalidModelOutput)
+		return ModelVerdict{}, fmt.Errorf("%w: choices only make sense when I am asking you", ErrInvalidModelOutput)
 	}
 	if len(v.Evidence) > 2000 {
-		return ModelVerdict{}, fmt.Errorf("%w: evidence is over the cap", ErrInvalidModelOutput)
+		return ModelVerdict{}, fmt.Errorf("%w: that is more detail than I can keep here", ErrInvalidModelOutput)
 	}
 	if v.ArtifactRef != "" && (len(v.ArtifactRef) > 512 || strings.ContainsAny(v.ArtifactRef, "\n\r")) {
-		return ModelVerdict{}, fmt.Errorf("%w: artifact reference is not a plain reference", ErrInvalidModelOutput)
+		return ModelVerdict{}, fmt.Errorf("%w: point me at the prepared work with a plain path or name", ErrInvalidModelOutput)
 	}
 	// A model verdict can never widen authority: resuming requires the item
 	// to already carry resume authority.
 	if v.NextState == StateResumed && it.AuthorityLevel != AuthorityResumeApprovedWork {
-		return ModelVerdict{}, fmt.Errorf("%w: resuming needs resume authority on the item", ErrInvalidModelOutput)
+		return ModelVerdict{}, fmt.Errorf("%w: picking this back up needs your go-ahead first", ErrInvalidModelOutput)
 	}
 	v.Evidence = truncate(cleanText(v.Evidence), 500)
 	return v, nil
@@ -858,31 +858,32 @@ func (p Policy) ParseModelOutput(it Item, data []byte) (ModelVerdict, error) {
 // It is capped so a small model never administers a queue, only one item.
 func (p Policy) StatePacket(it Item, evidence string) string {
 	p = p.normalized()
-	allowed := "prepare only"
+	allowed := "get things ready, nothing more"
 	switch it.AuthorityLevel {
 	case AuthorityObserve:
-		allowed = "observe only"
+		allowed = "just watch and report back"
 	case AuthorityResumeApprovedWork:
-		allowed = "prepare, or resume work already approved"
+		allowed = "get things ready, or pick back up work already approved"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Commitment: %s\n", cleanText(it.Title))
+	fmt.Fprintf(&b, "While %s is waiting", cleanText(it.Title))
 	if it.Objective != "" {
-		fmt.Fprintf(&b, "Objective: %s\n", truncate(cleanText(it.Objective), 400))
+		fmt.Fprintf(&b, " (%s)", truncate(cleanText(it.Objective), 400))
 	}
-	fmt.Fprintf(&b, "Current state: %s\n", it.State)
+	fmt.Fprintf(&b, ", it is %s.\n", sessionStatePhrase(it))
 	if it.BlockerSummary != "" {
-		fmt.Fprintf(&b, "Blocker: %s\n", truncate(cleanText(it.BlockerSummary), 300))
+		fmt.Fprintf(&b, "It is stuck on: %s\n", truncate(cleanText(it.BlockerSummary), 300))
 	}
 	if evidence != "" {
-		fmt.Fprintf(&b, "New evidence: %s\n", truncate(cleanText(evidence), 500))
+		fmt.Fprintf(&b, "What just changed: %s\n", truncate(cleanText(evidence), 500))
 	}
 	if it.PrepareHint != "" {
-		fmt.Fprintf(&b, "Preparation that would help: %s\n", truncate(cleanText(it.PrepareHint), 300))
+		fmt.Fprintf(&b, "Getting this ready would help: %s\n", truncate(cleanText(it.PrepareHint), 300))
 	}
-	fmt.Fprintf(&b, "Allowed actions: %s\n", allowed)
-	b.WriteString("Return: verdict, evidence, prepared artifact reference, options if a decision is needed, next state. " +
-		"Never publish, spend, delete, message third parties, or claim an unmeasured improvement.\n")
+	fmt.Fprintf(&b, "You may %s.\n", allowed)
+	b.WriteString("Reply with your judgement, what you saw, where the prepared work is, " +
+		"choices if the user needs to decide, and what should happen next. " +
+		"Never publish, spend, delete, message anyone else, or claim something got better without measuring it.\n")
 	return truncate(b.String(), p.StatePacketCap)
 }
 
@@ -908,14 +909,14 @@ func (p Policy) SessionContext(items []Item, runScope, sessionID string) string 
 	sort.SliceStable(open, func(i, j int) bool {
 		return stateRank(open[i].State) < stateRank(open[j].State)
 	})
-	lines := []string{"Open follow-through:"}
+	lines := []string{"Things still open from earlier:"}
 	for _, it := range open {
 		line := "- " + cleanText(it.Title) + ": " + sessionStatePhrase(it)
 		if it.BlockerSummary != "" && it.State != StateReady && it.State != StateDecisionPending {
 			line += "; " + truncate(cleanText(it.BlockerSummary), 120)
 		}
 		if len(it.PreparedArtifactRefs) > 0 {
-			line += "; prepared work attached"
+			line += "; something is ready to show"
 		}
 		candidate := strings.Join(append(append([]string{}, lines...), line), "\n")
 		if len(candidate) > p.SessionContextCap {
@@ -949,24 +950,27 @@ func stateRank(s State) int {
 	return 7
 }
 
+// sessionStatePhrase says where an open item stands in plain words, the
+// way a person would describe it, never the registry's state names. It
+// feeds the per-request tail and the evening digest alike.
 func sessionStatePhrase(it Item) string {
 	switch it.State {
 	case StateDecisionPending:
-		return "decision pending"
+		return "waiting on you"
 	case StateReady:
-		return "ready for review"
+		return "ready for you to look at"
 	case StateBlocked:
-		return "blocked"
+		return "stuck"
 	case StatePreparing:
-		return "preparation running"
+		return "being prepared"
 	case StateWatching:
-		return "watching for change"
+		return "waiting on a change"
 	case StateResumed:
-		return "resumed"
+		return "back in progress"
 	case StateHeld:
-		return "held"
+		return "put aside"
 	}
-	return string(it.State)
+	return "still open"
 }
 
 // DigestKind names a rhythm view over open items.
@@ -1044,33 +1048,33 @@ func (p Policy) BuildDigest(kind DigestKind, items []Item, decisions []Decision,
 				if d, ok := pendingByItem[it.ID]; ok {
 					q = ": " + truncate(cleanText(d.Question), 140)
 				}
-				add("Decisions pending", it, cleanText(it.Title)+q)
+				add("Waiting on you", it, cleanText(it.Title)+q)
 			case it.State == StateReady:
-				add("Ready", it, cleanText(it.Title)+readySuffix(it))
+				add("Ready to look at", it, cleanText(it.Title)+readySuffix(it))
 			case it.State == StateResumed:
-				add("Resumed", it, cleanText(it.Title))
+				add("Back on", it, cleanText(it.Title))
 			}
 		case DigestEvening:
 			switch {
 			case it.Open() && !it.LastChangedAt.IsZero() && !it.LastChangedAt.Before(dayStart):
-				add("Advanced today", it, cleanText(it.Title)+": "+sessionStatePhrase(it))
+				add("Moved today", it, cleanText(it.Title)+": "+sessionStatePhrase(it))
 			case it.State == StateBlocked || it.State == StateWatching:
-				add("Still waiting", it, cleanText(it.Title)+blockedSuffix(it))
+				add("Still stuck", it, cleanText(it.Title)+blockedSuffix(it))
 			case it.State == StateDecisionPending:
-				add("Needs a choice tomorrow", it, cleanText(it.Title))
+				add("Needs your call", it, cleanText(it.Title))
 			case it.State == StateReady:
-				add("Ready", it, cleanText(it.Title)+readySuffix(it))
+				add("Ready to look at", it, cleanText(it.Title)+readySuffix(it))
 			}
 		case DigestMistake:
 			switch {
 			case it.BlockerKind == BlockerFailedWork && it.Open():
-				add("Lost or failed work", it, cleanText(it.Title)+blockedSuffix(it))
+				add("Work got lost", it, cleanText(it.Title)+blockedSuffix(it))
 			case it.State == StateExpired:
-				add("Expired without value", it, cleanText(it.Title))
+				add("Let go", it, cleanText(it.Title))
 			case it.NotificationCount > p.DailyCap:
-				add("Noisy items", it, fmt.Sprintf("%s: %d notifications", cleanText(it.Title), it.NotificationCount))
+				add("Mentioned a lot", it, fmt.Sprintf("%s: mentioned %d times", cleanText(it.Title), it.NotificationCount))
 			case it.Open() && it.BackoffLevel >= 6:
-				add("Repeatedly blocked", it, cleanText(it.Title)+blockedSuffix(it))
+				add("Keeps getting stuck", it, cleanText(it.Title)+blockedSuffix(it))
 			}
 		}
 	}
@@ -1081,7 +1085,7 @@ func (p Policy) BuildDigest(kind DigestKind, items []Item, decisions []Decision,
 			}
 			for _, it := range sorted {
 				if it.ID == d.FollowThroughID {
-					add("Decisions that expired", it, cleanText(it.Title)+": "+truncate(cleanText(d.Question), 140))
+					add("Questions that timed out", it, cleanText(it.Title)+": "+truncate(cleanText(d.Question), 140))
 				}
 			}
 		}
@@ -1116,7 +1120,7 @@ func (p Policy) BuildDigest(kind DigestKind, items []Item, decisions []Decision,
 
 func readySuffix(it Item) string {
 	if len(it.PreparedArtifactRefs) > 0 {
-		return ": prepared work attached"
+		return ": something ready to show you"
 	}
 	return ""
 }

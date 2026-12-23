@@ -485,7 +485,7 @@ func TestManualCompactionGoesInBandByDefault(t *testing.T) {
 	}
 	last, _ := sent[len(sent)-1].(map[string]any)
 	content, _ := last["content"].(string)
-	if !strings.Contains(content, "write it as yourself, to yourself") {
+	if !strings.Contains(content, "Record what you need to remember from everything above") {
 		t.Errorf("the last message is not the compaction instruction: %.120q", content)
 	}
 	if first["tool_choice"] != "none" {

@@ -53,10 +53,10 @@ func TestRunInspectSearchAndReads(t *testing.T) {
 			t.Errorf("should stay skipped, found %q", gone)
 		}
 	}
-	if !strings.Contains(out, "missing.txt") || !strings.Contains(out, "no such file") {
+	if !strings.Contains(out, "missing.txt") || !strings.Contains(out, "There is no file at") {
 		t.Errorf("the missing read should be reported inline:\n%s", out)
 	}
-	if !strings.Contains(out, "READ "+filepath.Join(dir, "a.go")+" lines 1-") {
+	if !strings.Contains(out, "File "+filepath.Join(dir, "a.go")+", lines 1 to ") {
 		t.Errorf("read header missing:\n%s", out)
 	}
 }
@@ -105,16 +105,16 @@ func TestRunInspectReads(t *testing.T) {
 	if !strings.Contains(out, "(first 400 lines shown)") || !strings.Contains(out, "more below: ask for offset 401") {
 		t.Errorf("default-cap read missing its notes:\n%s", out)
 	}
-	if !strings.Contains(out, "lines 400-429 of 450") {
+	if !strings.Contains(out, "lines 400 to 429 of 450") {
 		t.Errorf("ranged read header missing:\n%s", out)
 	}
-	if !strings.Contains(out, "(directory)") {
+	if !strings.Contains(out, "Directory "+dir) {
 		t.Errorf("directory read not listed:\n%s", out)
 	}
 }
 
 func TestRunInspectEmpty(t *testing.T) {
-	if out := runInspect(map[string]any{}, ""); out != "inspect produced no output" {
+	if out := runInspect(map[string]any{}, ""); out != "Nothing to show." {
 		t.Fatalf("empty args produced %q", out)
 	}
 }
@@ -136,7 +136,7 @@ func TestInspectReadsSurviveTheToolLayerType(t *testing.T) {
 	if strings.Contains(out, "no output") {
 		t.Fatalf("the tool-layer reads shape was dropped: %q", out)
 	}
-	if !strings.Contains(out, "READS") {
+	if !strings.Contains(out, "Files read") {
 		t.Errorf("output = %q, want the reads section", out)
 	}
 }

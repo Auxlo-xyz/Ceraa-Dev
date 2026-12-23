@@ -39,8 +39,8 @@ func TestContextPackRoutesOwnerOnly(t *testing.T) {
 		strings.Contains(rec.Body.String(), "TODO: fill me") && !strings.Contains(rec.Body.String(), "missing") {
 		t.Fatalf("owner match = %d, body %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), `"block":"<context-pack>\\nBusiness context matched to this turn. Use only what is here; do not invent pack facts.\\n- [acme/tone]`) {
-		t.Fatalf("placeholder section in block: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), `- Tone: TODO`) || strings.Contains(rec.Body.String(), "[acme/") {
+		t.Fatalf("placeholder section or pack label in block: %s", rec.Body.String())
 	}
 	if rec := doBody(t, handler, http.MethodDelete, "/api/contextpacks/acme", owner, strings.NewReader(`{}`)); rec.Code != http.StatusBadRequest {
 		t.Errorf("unconfirmed delete = %d, want 400", rec.Code)

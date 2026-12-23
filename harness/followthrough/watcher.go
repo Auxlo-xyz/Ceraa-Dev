@@ -141,7 +141,7 @@ type TickResult struct {
 func (w *Watcher) Tick(ctx context.Context, now time.Time) (TickResult, error) {
 	var result TickResult
 	if w.Store == nil {
-		return result, errors.New("followthrough watcher has no store")
+		return result, errors.New("nowhere to keep track of open things")
 	}
 	expiredDecisions, expiredItems, err := w.Store.ExpireDue(now)
 	if err != nil {
@@ -151,11 +151,11 @@ func (w *Watcher) Tick(ctx context.Context, now time.Time) (TickResult, error) {
 	result.ExpiredItems = expiredItems
 	for _, d := range expiredDecisions {
 		w.notifyExpiry(&result, d.FollowThroughID, Fingerprint(d.FollowThroughID, "decision-expired", d.ID),
-			"A decision expired without an answer, so the item is held instead of being asked again.", now)
+			"You did not answer in time, so I put this aside instead of asking again.", now)
 	}
 	for _, it := range expiredItems {
 		w.notifyExpiry(&result, it.ID, Fingerprint(it.ID, "item-expired", it.LastFingerprint),
-			"The review deadline passed, so this commitment expired.", now)
+			"This sat too long, so I let it go.", now)
 	}
 
 	items, err := w.Store.ListAllItems()
@@ -343,7 +343,7 @@ func (w *Watcher) reviewHeld(result *TickResult, it Item, now time.Time) {
 	// A held item reaching its review time batches into one quiet note,
 	// fingerprinted by day so it cannot repeat, then waits again.
 	fingerprint := Fingerprint(it.ID, "held-review", now.In(w.policy().Location).Format("2006-01-02"))
-	summary := "Held item reached its review time."
+	summary := "Coming back to this. Do you still want it?"
 	_, _ = w.Store.UpdateItem(it.ID, reconcileActor, func(cur *Item) error {
 		cur.NextCheckAt = now.Add(w.policy().MaxBackoff)
 		cur.LastCheckedAt = now
@@ -396,13 +396,13 @@ func (w *Watcher) applyChange(result *TickResult, it Item, probe ProbeResult, no
 	kind := NotifyChanged
 	summary := probe.Summary
 	if summary == "" {
-		summary = "Something changed."
+		summary = "Something moved on this."
 	}
 	// Decision first: the durable record exists before any message.
 	if probe.DecisionNeeded && len(probe.Options) > 0 {
 		question := probe.Question
 		if question == "" {
-			question = "What should happen next with \"" + it.Title + "\"?"
+			question = "What do you want to do about \"" + it.Title + "\"?"
 		}
 		decision, updated, err := w.Store.CreateDecision(Decision{
 			FollowThroughID:      it.ID,
@@ -543,7 +543,7 @@ func (w *Watcher) buildNotification(it Item, kind NotifyKind, fingerprint, summa
 		b.WriteString(cleanText(decision.Question))
 	}
 	if len(it.PreparedArtifactRefs) > 0 && (kind == NotifyReady || kind == NotifyDecision || kind == NotifyBlockerCleared) {
-		b.WriteString(" Prepared work is attached.")
+		b.WriteString(" I have something ready to show you.")
 	}
 	n.Text = truncate(b.String(), 1000)
 	return n
@@ -565,19 +565,19 @@ func (w *Watcher) probe(ctx context.Context, it Item, now time.Time) (ProbeResul
 		return w.probeHTTP(ctx, it)
 	case WatchJobState:
 		if w.Probes.Job == nil {
-			return ProbeResult{}, errors.New("no job probe configured")
+			return ProbeResult{}, errors.New("nothing set up to check that scheduled job")
 		}
 		sp, err := w.Probes.Job(it.WatchTarget)
 		return stateProbeResult("job", it, sp), err
 	case WatchTaskState:
 		if w.Probes.Task == nil {
-			return ProbeResult{}, errors.New("no task probe configured")
+			return ProbeResult{}, errors.New("nothing set up to check that background work")
 		}
 		sp, err := w.Probes.Task(it.WatchTarget)
 		return stateProbeResult("task", it, sp), err
 	case WatchHealthState:
 		if w.Probes.Health == nil {
-			return ProbeResult{}, errors.New("no health probe configured")
+			return ProbeResult{}, errors.New("nothing set up to check how things are running")
 		}
 		sp, err := w.Probes.Health(it.WatchTarget)
 		return stateProbeResult("health", it, sp), err
@@ -590,13 +590,20 @@ func (w *Watcher) probe(ctx context.Context, it Item, now time.Time) (ProbeResul
 			Summary:     it.BlockerSummary,
 		}, nil
 	}
-	return ProbeResult{}, fmt.Errorf("unknown watch kind %q", it.WatchKind)
+	return ProbeResult{}, fmt.Errorf("I do not know how to watch for %q", it.WatchKind)
 }
 
 func stateProbeResult(kind string, it Item, sp StateProbe) ProbeResult {
 	summary := sp.Summary
 	if summary == "" {
-		summary = kind + " state is " + sp.State + "."
+		switch {
+		case sp.Failed:
+			summary = "That did not work out."
+		case sp.Done || sp.Cleared:
+			summary = "That is done."
+		default:
+			summary = "Still working on that."
+		}
 	}
 	return ProbeResult{
 		Fingerprint: Fingerprint(kind, it.WatchTarget, sp.State,
@@ -614,9 +621,9 @@ func (w *Watcher) probeTime(it Item, now time.Time) ProbeResult {
 		target = parsed
 	}
 	reached := !target.IsZero() && !now.Before(target)
-	summary := "Review time has not arrived yet."
+	summary := "Not time to check this yet."
 	if reached {
-		summary = "Review time reached."
+		summary = "Time to check this again."
 	}
 	return ProbeResult{
 		Fingerprint: Fingerprint("time", it.ID, target.Format(time.RFC3339), strconv.FormatBool(reached)),
@@ -629,7 +636,7 @@ func (w *Watcher) probeTime(it Item, now time.Time) ProbeResult {
 func (w *Watcher) probeFile(it Item) (ProbeResult, error) {
 	path := strings.TrimSpace(it.WatchTarget)
 	if path == "" {
-		return ProbeResult{}, errors.New("file watch has no target")
+		return ProbeResult{}, errors.New("no file named to watch for")
 	}
 	if len(w.FileRoots) > 0 {
 		if err := w.checkFileRoots(path); err != nil {
@@ -640,7 +647,7 @@ func (w *Watcher) probeFile(it Item) (ProbeResult, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return ProbeResult{
 			Fingerprint: Fingerprint("file", path, "missing"),
-			Summary:     "Watched file has not appeared yet.",
+			Summary:     "The file I am watching for has not shown up yet.",
 		}, nil
 	}
 	if err != nil {
@@ -656,7 +663,7 @@ func (w *Watcher) probeFile(it Item) (ProbeResult, error) {
 	}
 	return ProbeResult{
 		Fingerprint: Fingerprint(parts...),
-		Summary:     "Watched file is present.",
+		Summary:     "The file I was watching for is here.",
 		Cleared:     true,
 		Ready:       true,
 	}, nil
@@ -682,7 +689,7 @@ func (w *Watcher) checkFileRoots(path string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: file watch target is outside the approved roots", ErrScopeViolation)
+	return fmt.Errorf("%w: that file is outside the places I may look", ErrScopeViolation)
 }
 
 // limitedBuffer bounds command output kept for fingerprinting.
@@ -735,15 +742,15 @@ func (w *Watcher) probeCommand(ctx context.Context, it Item) (ProbeResult, error
 			// as evidence with a stable fingerprint.
 			return ProbeResult{
 				Fingerprint: Fingerprint("command", name, "unavailable"),
-				Summary:     "Watched command " + name + " is not available yet.",
+				Summary:     name + " is not available yet.",
 			}, nil
 		}
 	}
 	sum := sha256.Sum256(out.buf.Bytes())
 	cleared := exitCode == 0
-	summary := fmt.Sprintf("Watched command %s exited with code %d.", name, exitCode)
+	summary := name + " ran and hit a problem."
 	if cleared {
-		summary = "Watched command " + name + " is available."
+		summary = name + " is available now."
 	}
 	return ProbeResult{
 		Fingerprint: Fingerprint("command", name, strconv.Itoa(exitCode), hex.EncodeToString(sum[:]),
@@ -756,7 +763,7 @@ func (w *Watcher) probeCommand(ctx context.Context, it Item) (ProbeResult, error
 
 func (w *Watcher) probeHTTP(ctx context.Context, it Item) (ProbeResult, error) {
 	if w.Probes.HTTP == nil {
-		return ProbeResult{}, errors.New("no http probe configured; wiring must supply one through the egress guard")
+		return ProbeResult{}, errors.New("nothing set up to check that service")
 	}
 	hp, err := w.Probes.HTTP(ctx, it.WatchTarget)
 	if err != nil {
@@ -766,7 +773,7 @@ func (w *Watcher) probeHTTP(ctx context.Context, it Item) (ProbeResult, error) {
 	cleared := hp.StatusCode >= 200 && hp.StatusCode < 400
 	summary := hp.Summary
 	if summary == "" {
-		summary = fmt.Sprintf("Service answered with status %d.", hp.StatusCode)
+		summary = "That service answered, but not the way we hoped."
 	}
 	return ProbeResult{
 		Fingerprint: Fingerprint("http", it.WatchTargetRedacted, strconv.Itoa(class),

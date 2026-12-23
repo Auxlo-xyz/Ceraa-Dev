@@ -145,7 +145,7 @@ func followThroughReconcile(token string, allowID int64, now time.Time) bool {
 		case "retry_scheduled":
 			pendFollowThroughNotification(store, result.ItemID, followthrough.NotifyFailedWork,
 				followthrough.Fingerprint(result.ItemID, "recovery-retry", result.Loss),
-				result.Loss+". Retry is scheduled.")
+				result.Loss+". I will try again.")
 		case "decision_expired":
 			pendFollowThroughNotification(store, result.ItemID, followthrough.NotifyExpiry,
 				followthrough.Fingerprint(result.ItemID, "decision-expired", result.DecisionID), result.Loss)
@@ -242,18 +242,24 @@ func startFollowThroughPreparation(token string, allowID int64, store *followthr
 		logger.Warn("follow-through preparation begin failed: " + err.Error())
 		return
 	}
-	prompt := "Proactive follow-through preparation. Commitment: " + item.Title +
-		". Objective: " + item.Objective + ". Blocker: " + item.BlockerSummary +
-		". Prepare only: " + item.PrepareHint +
+	prompt := "While \"" + item.Title + "\" is waiting"
+	if item.Objective != "" {
+		prompt += " (" + item.Objective + ")"
+	}
+	if item.BlockerSummary != "" {
+		prompt += ", it is stuck on: " + item.BlockerSummary
+	}
+	prompt += ". Get this ready and nothing more: " + item.PrepareHint +
 		". Do not publish, post, submit, spend, delete, deploy, push, or message anyone. " +
-		"Do not bypass any stated preference. Leave the prepared work where it can be reviewed and report briefly what is ready and what decision, if any, is needed."
+		"Do not go against anything the user has said they want. Leave what you prepared where they can see it, " +
+		"and say briefly what is ready and what, if anything, you need from them."
 	go func() {
 		err := handlePromptInAs(token, allowID, prompt, 0, item.SessionID, "", runActor{userID: allowID})
 		outcome := followthrough.StateReady
-		summary := "Preparation ready for review."
+		summary := "That prep is ready for you to look at."
 		if err != nil {
 			outcome = followthrough.StateBlocked
-			summary = "Preparation run failed: " + err.Error()
+			summary = "That prep did not finish. It hit a problem along the way."
 		}
 		if _, cerr := store.CompletePreparation(item.ID, attemptID, outcome, nil, summary); cerr != nil {
 			logger.Warn("follow-through preparation complete failed: " + cerr.Error())
@@ -313,22 +319,22 @@ func followThroughJobProbe(schedulerFile, jobID string) (followthrough.StateProb
 		case scheduler.StatusSuccess:
 			probe.Done = true
 			probe.Cleared = true
-			probe.Summary = "Scheduled job finished successfully."
+			probe.Summary = "That scheduled job finished fine."
 		case scheduler.StatusError:
 			probe.Failed = true
-			probe.Summary = "Scheduled job last run failed."
+			probe.Summary = "That scheduled job failed last time it ran."
 		case scheduler.StatusRunning:
-			probe.Summary = "Scheduled job is running."
+			probe.Summary = "That scheduled job is running now."
 		default:
 			probe.State = "waiting"
-			probe.Summary = "Scheduled job is waiting for its next run."
+			probe.Summary = "That scheduled job is waiting for its next run."
 		}
 		return probe, nil
 	}
 	return followthrough.StateProbe{
 		State:   "missing",
 		Failed:  true,
-		Summary: "Scheduled job no longer exists.",
+		Summary: "That scheduled job is gone.",
 	}, nil
 }
 
@@ -347,13 +353,17 @@ func followThroughTaskProbe(taskID string) (followthrough.StateProbe, error) {
 	}
 	switch child.TaskState {
 	case sessionstore.TaskCompleted:
-		return followthrough.StateProbe{State: "completed", Done: true, Cleared: true, Summary: "Background task completed."}, nil
-	case sessionstore.TaskFailed, sessionstore.TaskStopped, sessionstore.TaskInterrupted:
-		return followthrough.StateProbe{State: string(child.TaskState), Failed: true, Summary: "Background task " + string(child.TaskState) + "."}, nil
+		return followthrough.StateProbe{State: "completed", Done: true, Cleared: true, Summary: "That background work finished."}, nil
+	case sessionstore.TaskFailed:
+		return followthrough.StateProbe{State: string(child.TaskState), Failed: true, Summary: "That background work failed."}, nil
+	case sessionstore.TaskStopped:
+		return followthrough.StateProbe{State: string(child.TaskState), Failed: true, Summary: "That background work was stopped before it finished."}, nil
+	case sessionstore.TaskInterrupted:
+		return followthrough.StateProbe{State: string(child.TaskState), Failed: true, Summary: "That background work was cut off before it finished."}, nil
 	case "":
-		return followthrough.StateProbe{State: "unreported", Summary: "Background task has not reported yet."}, nil
+		return followthrough.StateProbe{State: "unreported", Summary: "That background work has not said how it went yet."}, nil
 	default:
-		return followthrough.StateProbe{State: string(child.TaskState), Summary: "Background task state is " + string(child.TaskState) + "."}, nil
+		return followthrough.StateProbe{State: string(child.TaskState), Summary: "That background work is still going."}, nil
 	}
 }
 
@@ -363,18 +373,18 @@ func followThroughTaskProbe(taskID string) (followthrough.StateProbe, error) {
 // is a wiring gap and errors, which the watcher records silently.
 func followThroughHealthProbe(target string) (followthrough.StateProbe, error) {
 	if target != "" && target != "overall" {
-		return followthrough.StateProbe{}, fmt.Errorf("health probe target %q is not supported", target)
+		return followthrough.StateProbe{}, fmt.Errorf("I cannot check %q that way", target)
 	}
 	status := health.LoadAlertState(health.StatePath()).LastStatus
 	switch status {
 	case health.StatusHealthy:
-		return followthrough.StateProbe{State: string(status), Cleared: true, Done: true, Summary: "Health is back to healthy."}, nil
+		return followthrough.StateProbe{State: string(status), Cleared: true, Done: true, Summary: "Everything looks fine again."}, nil
 	case health.StatusUnhealthy:
-		return followthrough.StateProbe{State: string(status), Failed: true, Summary: "Health is unhealthy."}, nil
+		return followthrough.StateProbe{State: string(status), Failed: true, Summary: "Something is wrong. Worth a look."}, nil
 	case "":
-		return followthrough.StateProbe{State: "unknown", Summary: "No health report has been collected yet."}, nil
+		return followthrough.StateProbe{State: "unknown", Summary: "I have not checked how things are running yet."}, nil
 	default:
-		return followthrough.StateProbe{State: string(status), Summary: "Health is " + string(status) + "."}, nil
+		return followthrough.StateProbe{State: string(status), Summary: "Some things need attention. Worth a look."}, nil
 	}
 }
 
@@ -395,7 +405,7 @@ func followThroughHTTPProbe(ctx context.Context, target string) (followthrough.H
 		// No answer is evidence with a stable fingerprint, not a probe
 		// failure: when the service comes back, the change is what
 		// notifies. The error text can carry the URL, so it stays out.
-		return followthrough.HTTPProbe{StatusCode: 0, Summary: "Service did not answer."}, nil
+		return followthrough.HTTPProbe{StatusCode: 0, Summary: "That service did not answer."}, nil
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -403,7 +413,7 @@ func followThroughHTTPProbe(ctx context.Context, target string) (followthrough.H
 	return followthrough.HTTPProbe{
 		StatusCode: resp.StatusCode,
 		BodyHash:   hex.EncodeToString(sum[:]),
-		Summary:    fmt.Sprintf("Service answered with status %d.", resp.StatusCode),
+		Summary:    "That service answered.",
 	}, nil
 }
 
@@ -428,14 +438,14 @@ func followThroughManualProbe(item followthrough.Item) (followthrough.ProbeResul
 	if _, err := exec.LookPath(name); err == nil {
 		return followthrough.ProbeResult{
 			Fingerprint: followthrough.Fingerprint("manual-command", name, "available"),
-			Summary:     "Command " + name + " is available.",
+			Summary:     name + " is available now.",
 			Cleared:     true,
 			Ready:       true,
 		}, nil
 	}
 	return followthrough.ProbeResult{
 		Fingerprint: followthrough.Fingerprint("manual-command", name, "missing"),
-		Summary:     "Command " + name + " is not available yet.",
+		Summary:     name + " is not available yet.",
 	}, nil
 }
 
@@ -528,17 +538,18 @@ func followThroughNotificationMessage(store *followthrough.Store, notification f
 			}
 			var terms []string
 			if option.Cost != "" {
-				terms = append(terms, "cost: "+option.Cost)
+				terms = append(terms, "it costs "+option.Cost)
 			}
 			if option.Risk != "" {
-				terms = append(terms, "risk: "+option.Risk)
+				terms = append(terms, "the risk is "+option.Risk)
 			}
 			if option.Reversible {
-				terms = append(terms, "reversible")
+				terms = append(terms, "you can undo it")
 			} else {
-				terms = append(terms, "not reversible")
+				terms = append(terms, "you cannot undo it")
 			}
-			text += " (" + strings.Join(terms, "; ") + ")"
+			sentence := strings.Join(terms, ", ")
+			text += ". " + strings.ToUpper(sentence[:1]) + sentence[1:] + "."
 		}
 	}
 	return truncateRunesSuffix(text, 3500, "\n... (truncated)"), keyboard
@@ -593,7 +604,7 @@ func resolveFollowThroughDecision(store *followthrough.Store, ref string) (follo
 			continue
 		}
 		if match != nil {
-			return followthrough.Decision{}, fmt.Errorf("ambiguous follow-through decision reference")
+			return followthrough.Decision{}, fmt.Errorf("that question could be more than one thing")
 		}
 		match = &decisions[i]
 	}
@@ -625,27 +636,27 @@ func handleFollowThroughCallback(token string, q *callbackQuery) {
 	rest := strings.TrimPrefix(q.Data, "ft:")
 	cut := strings.LastIndex(rest, ":")
 	if cut <= 0 {
-		followThroughEdit(token, chatID, q.Message.MessageID, "That follow-through button is not valid. Nothing was run.", nil)
+		followThroughEdit(token, chatID, q.Message.MessageID, "That button is out of date, so I did nothing.", nil)
 		return
 	}
 	ref := rest[:cut]
 	index, err := strconv.Atoi(rest[cut+1:])
 	if err != nil || index < 0 {
-		followThroughEdit(token, chatID, q.Message.MessageID, "That follow-through button is not valid. Nothing was run.", nil)
+		followThroughEdit(token, chatID, q.Message.MessageID, "That button is out of date, so I did nothing.", nil)
 		return
 	}
 	store := FollowThroughStore()
 	if store == nil {
-		followThroughEdit(token, chatID, q.Message.MessageID, "Follow-through is turned off (CERAA_PROACTIVITY=off), so nothing was run.", nil)
+		followThroughEdit(token, chatID, q.Message.MessageID, "Checking back on open things is turned off, so I did nothing.", nil)
 		return
 	}
 	decision, err := resolveFollowThroughDecision(store, ref)
 	if err != nil {
-		followThroughEdit(token, chatID, q.Message.MessageID, "That follow-through decision is no longer available. Nothing was run.", nil)
+		followThroughEdit(token, chatID, q.Message.MessageID, "That question is gone, so I did nothing.", nil)
 		return
 	}
 	if index >= len(decision.Options) {
-		followThroughEdit(token, chatID, q.Message.MessageID, "That follow-through option is no longer available. Nothing was run.", nil)
+		followThroughEdit(token, chatID, q.Message.MessageID, "That choice is gone, so I did nothing.", nil)
 		return
 	}
 	option := decision.Options[index]
@@ -658,7 +669,7 @@ func handleFollowThroughCallback(token string, q *callbackQuery) {
 	if err != nil {
 		switch {
 		case errors.Is(err, followthrough.ErrDuplicateEvent):
-			followThroughEdit(token, chatID, q.Message.MessageID, "Already recorded. Nothing was run twice.", nil)
+			followThroughEdit(token, chatID, q.Message.MessageID, "Already got that tap. I will not do it twice.", nil)
 		case errors.Is(err, followthrough.ErrDecisionNotPending):
 			followThroughEdit(token, chatID, q.Message.MessageID, followThroughStaleDecisionText(store, decision.ID), nil)
 		default:
@@ -670,13 +681,13 @@ func handleFollowThroughCallback(token string, q *callbackQuery) {
 				text = decision.Question
 			}
 			followThroughEdit(token, chatID, q.Message.MessageID,
-				text+"\n\nCould not record that tap. Try again.",
+				text+"\n\nI could not save that tap. Try again.",
 				followThroughKeyboard(decision.ID, decision.Options))
 		}
 		return
 	}
 	followThroughEdit(token, chatID, q.Message.MessageID,
-		"✓ Chosen: "+chosen.Label+"\n"+item.Title, nil)
+		item.Title+"\n✓ "+chosen.Label+" it is.", nil)
 	// Holding, closing, or expiring is already recorded in the registry;
 	// waking a session to redo it would only risk undoing the choice.
 	switch item.State {
@@ -690,22 +701,22 @@ func handleFollowThroughCallback(token string, q *callbackQuery) {
 func followThroughStaleDecisionText(store *followthrough.Store, decisionID string) string {
 	decision, err := store.GetDecision(decisionID)
 	if err != nil {
-		return "That follow-through decision is no longer available. Nothing was run."
+		return "That question is gone, so I did nothing."
 	}
 	switch decision.State {
 	case followthrough.DecisionAnswered:
 		for _, option := range decision.Options {
 			if option.ID == decision.AnswerOptionID {
-				return "Already answered: " + option.Label + ". Nothing was run again."
+				return "You already answered that: " + option.Label + ". I did not do it again."
 			}
 		}
-		return "Already answered. Nothing was run again."
+		return "You already answered that. I did not do it again."
 	case followthrough.DecisionSuperseded:
-		return "That decision was superseded by a newer one, so this tap ran nothing."
+		return "A newer question replaced that one, so I did nothing with this tap."
 	case followthrough.DecisionExpired:
-		return "That decision expired without an answer, so this tap ran nothing. The item is held."
+		return "That question timed out and I put it aside, so I did nothing with this tap."
 	default:
-		return "That decision is no longer pending, so this tap ran nothing."
+		return "That question is not waiting on you any more, so I did nothing with this tap."
 	}
 }
 
@@ -728,15 +739,14 @@ func wakeFollowThroughSession(token string, owner int64, item followthrough.Item
 // that action and forbids everything beyond it.
 func followThroughWakePrompt(item followthrough.Item, decision followthrough.Decision, option followthrough.Option) string {
 	var b strings.Builder
-	b.WriteString("Follow-through decision answered by the owner.\n")
-	b.WriteString("Commitment: " + truncateRunesSuffix(item.Title, 200, "...") + "\n")
+	b.WriteString("The user chose what to do about " + truncateRunesSuffix(item.Title, 200, "...") + ".\n")
 	if item.Objective != "" {
-		b.WriteString("Objective: " + truncateRunesSuffix(item.Objective, 400, "...") + "\n")
+		b.WriteString("What it is for: " + truncateRunesSuffix(item.Objective, 400, "...") + "\n")
 	}
 	if decision.Question != "" {
-		b.WriteString("Question: " + truncateRunesSuffix(decision.Question, 300, "...") + "\n")
+		b.WriteString("You asked: " + truncateRunesSuffix(decision.Question, 300, "...") + "\n")
 	}
-	b.WriteString("Owner chose: \"" + option.Label + "\"")
+	b.WriteString("They picked: \"" + option.Label + "\"")
 	if option.Action != "" {
 		b.WriteString(" (" + truncateRunesSuffix(option.Action, 300, "...") + ")")
 	}
@@ -746,10 +756,10 @@ func followThroughWakePrompt(item followthrough.Item, decision followthrough.Dec
 		if len(refs) > 5 {
 			refs = refs[:5]
 		}
-		b.WriteString("Prepared work: " + strings.Join(refs, ", ") + "\n")
+		b.WriteString("What you prepared earlier is at: " + strings.Join(refs, ", ") + "\n")
 	}
-	b.WriteString("Do only that chosen action, exactly as shown. Do not do any other option, " +
-		"and do not publish, spend, delete, message third parties, or widen scope beyond it. " +
-		"If that exact action cannot be done safely, stop and report why instead of substituting another action.")
+	b.WriteString("Do only that, exactly as shown, and none of the other choices. " +
+		"Do not publish, spend, delete, or message anyone else along the way. " +
+		"If doing exactly that is not safe, stop and say why instead of doing something else instead.")
 	return b.String()
 }

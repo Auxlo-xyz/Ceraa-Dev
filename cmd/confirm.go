@@ -45,16 +45,16 @@ func (m *mutationFlags) confirm(cmd *cobra.Command, action string) error {
 	in := cmd.InOrStdin()
 	f, ok := in.(*os.File)
 	if !ok || !isatty.IsTerminal(f.Fd()) {
-		return fmt.Errorf("refusing to %s without confirmation: pass --yes in a non-interactive run", action)
+		return fmt.Errorf("I did not %s, because nobody confirmed it. Pass --yes if you mean it.", action)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "%s [y/N] ", action)
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && line == "" {
-		return fmt.Errorf("cancelled")
+		return fmt.Errorf("Cancelled. Nothing was changed.")
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
 		return nil
 	}
-	return fmt.Errorf("cancelled")
+	return fmt.Errorf("Cancelled. Nothing was changed.")
 }

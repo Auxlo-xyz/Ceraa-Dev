@@ -74,7 +74,7 @@ func HotDeltaBlock(claimsPath, runScope string, since time.Time, shown map[strin
 	if maxItems > 0 && len(hot) > maxItems {
 		hot = hot[len(hot)-maxItems:]
 	}
-	const head = "<hot-delta>\nNew rules and corrections since the standing core was frozen. These override older memory where they conflict.\n"
+	head := "<hot-delta>\n" + HotDeltaHeader + "\n"
 	const tail = "\n</hot-delta>"
 	if capChars <= 0 {
 		capChars, _ = HotDeltaCap(TierStandard)
@@ -84,15 +84,20 @@ func HotDeltaBlock(claimsPath, runScope string, since time.Time, shown map[strin
 	used := len(head) + len(tail)
 	// Newest first under the cap, rendered oldest first.
 	for i := len(hot) - 1; i >= 0; i-- {
-		line := "- " + hot[i].Text
+		line := "- " + PlainSentence(hot[i].Text)
 		if hot[i].Undetermined {
-			line += " (undetermined; versions: " + strings.Join(hot[i].Conflicts, " | ") + ")"
+			line = "- " + UnsettledSentence(hot[i].Text, hot[i].Conflicts)
 		}
 		if used+len(line)+1 > capChars && len(lines) > 0 {
+			// Whole items drop under the cap; a half-shown rule
+			// reads as a complete one.
 			continue
 		}
 		if used+len(line)+1 > capChars {
-			line = line[:capChars-used-1]
+			line = EllipsisLine(line, capChars-used-1)
+			if line == "" {
+				continue
+			}
 		}
 		lines = append([]string{line}, lines...)
 		ids = append([]string{hot[i].ID}, ids...)

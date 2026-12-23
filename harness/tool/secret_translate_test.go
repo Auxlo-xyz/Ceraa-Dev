@@ -21,7 +21,7 @@ func TestRunCommandWithSecretTranslatesTheTimeout(t *testing.T) {
 	if timeout["type"] != "integer" {
 		t.Errorf("timeout type = %v, want integer", timeout["type"])
 	}
-	if want := "Seconds, max 3600."; timeout["description"] != want {
+	if want := "Seconds to wait, at most 3600."; timeout["description"] != want {
 		t.Errorf("timeout description = %v, want %q", timeout["description"], want)
 	}
 

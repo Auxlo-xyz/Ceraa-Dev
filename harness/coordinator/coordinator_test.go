@@ -142,7 +142,7 @@ func TestRunnerAcceptsNativeAndRejectsUnknownDispatcherCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prepared) != 1 || prepared[0].tool.Name() != "read" || !strings.Contains(results["unknown"], "Error: unknown tool missing; use canonical tools:") {
+	if len(prepared) != 1 || prepared[0].tool.Name() != "read" || !strings.Contains(results["unknown"], "there is no tool called missing") {
 		t.Fatalf("dispatcher results = %#v, prepared = %#v", results, prepared)
 	}
 }
@@ -519,7 +519,7 @@ func TestFormatOutputStoresLargeResults(t *testing.T) {
 	if string(stored) != output {
 		t.Fatal("saved output does not match original")
 	}
-	if !strings.Contains(result, "Tail:") {
+	if !strings.Contains(result, "End:") {
 		t.Fatal("expected a bounded tail in the model-visible result")
 	}
 }
@@ -654,7 +654,7 @@ func TestCoordinatorReturnsFallbackForReasoningOnlyResponse(t *testing.T) {
 	}
 	select {
 	case answer := <-done:
-		if answer != "The model completed without producing a final response." {
+		if answer != "I did not manage to write up an answer." {
 			t.Fatalf("unexpected fallback answer: %q", answer)
 		}
 	case <-time.After(time.Second):
@@ -819,14 +819,14 @@ func TestARepeatedTrimIsNotResentInFull(t *testing.T) {
 	output := strings.Repeat("a long line of file content\n", 1500) // 43,500 B
 
 	first := runner.formatOutput("run1", "call1", "bash", output, true)
-	if !strings.Contains(first, "Tail:") {
+	if !strings.Contains(first, "End:") {
 		t.Fatalf("first result should carry a tail, got %q", first)
 	}
 	second := runner.formatOutput("run1", "call2", "bash", output, true)
-	if strings.Contains(second, "Tail:") {
+	if strings.Contains(second, "End:") {
 		t.Errorf("a repeat re-sent the tail: %d bytes", len(second))
 	}
-	if !strings.Contains(second, "Identical to a tool result earlier in this run") {
+	if !strings.Contains(second, "same as a result you already have") {
 		t.Errorf("a repeat should say it is identical, got %q", second)
 	}
 	if len(second) >= len(first)/2 {
@@ -850,7 +850,7 @@ func TestADifferentFileIsNotTreatedAsARepeat(t *testing.T) {
 	base := strings.Repeat("shared prefix line\n", 1000)
 	runner.formatOutput("run1", "call1", "bash", base+"first file tail\n", true)
 	other := runner.formatOutput("run1", "call2", "bash", base+"a different file tail\n", true)
-	if !strings.Contains(other, "Tail:") {
+	if !strings.Contains(other, "End:") {
 		t.Errorf("distinct content was collapsed as a repeat: %q", other)
 	}
 }
@@ -864,7 +864,7 @@ func TestAChangedFileIsNotTreatedAsARepeat(t *testing.T) {
 	after := strings.Repeat("line before the edit\n", 999) + "line after the edit\n"
 	runner.formatOutput("run1", "call1", "bash", before, true)
 	changed := runner.formatOutput("run1", "call2", "bash", after, true)
-	if !strings.Contains(changed, "Tail:") {
+	if !strings.Contains(changed, "End:") {
 		t.Errorf("an edited file was collapsed as a repeat: %q", changed)
 	}
 }
@@ -926,7 +926,7 @@ func TestRepeatedReadsOfLongFilesCollapseToOneNoticeEach(t *testing.T) {
 			formatted := runner.formatOutput("run1", fmt.Sprintf("call-%s-%d", name, i), "bash", bodies[name], true)
 			after += len(formatted)
 			calls++
-			if strings.Contains(formatted, "Identical to a tool result earlier") {
+			if strings.Contains(formatted, "same as a result you already have") {
 				collapsed++
 				continue
 			}
@@ -965,10 +965,10 @@ func TestTheTailWindowIsNotShrunkToMakeRoomForAHead(t *testing.T) {
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
 	output := strings.Repeat("tail content line here\n", 1500)
 	got := runner.formatOutput("run1", "call1", "other", output, true)
-	if !strings.Contains(got, "Tail:") {
+	if !strings.Contains(got, "End:") {
 		t.Fatalf("the tail label is gone:\n%s", head(t, got))
 	}
-	window := got[strings.LastIndex(got, "Tail:"):]
+	window := got[strings.LastIndex(got, "End:"):]
 	// The seam now prefers whole lines, so the one partial line the cut lands
 	// inside is shed: at most one line of these 23-byte lines of slack, and
 	// the tail still keeps every whole line it had.
@@ -1004,7 +1004,7 @@ func TestTheOffloadNoticeSaysTheFileIsUsable(t *testing.T) {
 	dir := t.TempDir()
 	runner := &Runner{cfg: RunnerConfig{MaxToolResultChars: 12000, ToolOutputDir: dir}}
 	got := runner.formatOutput("run1", "call1", "bash", strings.Repeat("body\n", 4000), true)
-	if !strings.Contains(got, "greppable from bash") {
+	if !strings.Contains(got, "Search it or read") {
 		t.Errorf("the notice does not say the file can be searched:\n%s", head(t, got))
 	}
 }
@@ -1100,7 +1100,14 @@ func TestTheSystemPromptStaysSmall(t *testing.T) {
 	// work out of the main context. The prompt was already 8882 bytes
 	// before the block, so this also absorbs that earlier drift openly
 	// instead of leaving the ratchet red. Same trade, same record.
-	const budget = 9500
+	//
+	// Raised from 9500 for the plain-language prompt rewrite: full
+	// sentences in place of fragments, plus refusal, uncertainty, and
+	// clarifying-question guidance. The browser action catalogue was cut
+	// and tool-rule shorthand tightened first; the remaining growth is
+	// the deliberate cost of sounding less mechanical. Same trade, same
+	// record.
+	const budget = 11500
 	if len(raw) > budget {
 		t.Errorf("prompt/system.txt is %d bytes, over the %d budget; cut something before adding",
 			len(raw), budget)
@@ -1214,8 +1221,8 @@ func TestEmptyFinalFallbackReportsCompletedTools(t *testing.T) {
 		sessionstore.Operation{ID: "op4", Tool: "bash", Status: sessionstore.StatusCompleted, Output: "other run", RunID: "run-9"},
 	)
 	got := r.emptyFinalFallback(sess, "run-1")
-	if !strings.Contains(got, "2 tool call(s) (bash)") {
-		t.Fatalf("fallback = %q, want the completed count and names", got)
+	if !strings.Contains(got, "I did the work but did not manage to write it up") {
+		t.Fatalf("fallback = %q, want the plain write-up line", got)
 	}
 	if !strings.Contains(got, "read the headers") {
 		t.Fatalf("fallback = %q, want the latest result excerpt", got)
@@ -1228,7 +1235,7 @@ func TestEmptyFinalFallbackReportsCompletedTools(t *testing.T) {
 func TestEmptyFinalFallbackHonestWhenNothingRan(t *testing.T) {
 	r := &Runner{}
 	sess := &sessionstore.Session{ID: "fallback-test"}
-	if got := r.emptyFinalFallback(sess, "run-1"); got != "The model completed without producing a final response." {
+	if got := r.emptyFinalFallback(sess, "run-1"); got != "I did not manage to write up an answer." {
 		t.Fatalf("fallback = %q, want the honest nothing-happened line", got)
 	}
 }
@@ -1244,12 +1251,12 @@ func TestRepeatCollapseStartsOverAfterAFold(t *testing.T) {
 	output := strings.Repeat("body\n", 900) // 4,500 B, past the collapse floor
 	runner.formatOutput("run1", "call1", "bash", output, true)
 	second := runner.formatOutput("run1", "call2", "bash", output, true)
-	if !strings.Contains(second, "Identical") {
+	if !strings.Contains(second, "same as a result you already have") {
 		t.Fatalf("expected the second identical result to collapse, got %.120q", second)
 	}
 	sess.PrefixRewrites++
 	third := runner.resultText(sess, "run1", operation.ResultEvent{OpID: "call3", SpecType: "bash", Output: output})
-	if strings.Contains(third, "Identical") {
+	if strings.Contains(third, "same as a result you already have") {
 		t.Fatalf("expected the read to pass through whole after the fold, got %.120q", third)
 	}
 }
@@ -1328,7 +1335,7 @@ func TestPersistResultDoesNotFalseCollapseFirstLargeOutput(t *testing.T) {
 	if len(sess.Operations) != 1 {
 		t.Fatalf("operations = %d, want 1", len(sess.Operations))
 	}
-	if strings.Contains(sess.Operations[0].Output, "Identical to a tool result") {
+	if strings.Contains(sess.Operations[0].Output, "same as a result you already have") {
 		t.Fatalf("first operation output was falsely collapsed on persist: %q", sess.Operations[0].Output)
 	}
 	if !strings.Contains(sess.Operations[0].Output, "alpha-beta-gamma-line") {
@@ -1349,7 +1356,7 @@ func TestABrowserResultIsNeverCollapsed(t *testing.T) {
 	if !strings.Contains(second, "snapshot line") {
 		t.Errorf("a browser repeat lost its content: %.200q", second)
 	}
-	if strings.Contains(second, "Identical to a tool result earlier in this run") {
+	if strings.Contains(second, "same as a result you already have") {
 		t.Errorf("a browser repeat collapsed to a notice: %.120q", second)
 	}
 }

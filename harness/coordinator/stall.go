@@ -100,7 +100,7 @@ func (w *stallWatch) Err() error {
 	if !w.fired.Load() {
 		return nil
 	}
-	return fmt.Errorf("provider stalled: no output for %s; the connection stayed open but the answer never arrived. Send the message again to retry", w.limit)
+	return fmt.Errorf("the model stopped responding partway through; send that again to retry")
 }
 
 // countsAsProgress reports whether a delta is output the run can use.

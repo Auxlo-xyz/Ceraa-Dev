@@ -161,7 +161,7 @@ func (l *Loop) Run(ctx context.Context) error {
 			// A slash line the loop does not own is a typo, and saying so is better
 			// than sending it to the model as a request.
 			if strings.HasPrefix(line, "/") {
-				l.render.line(l.pal.Dim("  unknown command " + line + " - try /help"))
+				l.render.line(l.pal.Dim("  I do not know that command. Try /help to see what works."))
 				continue
 			}
 			running = true

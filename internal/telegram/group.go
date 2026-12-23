@@ -859,7 +859,7 @@ func admitGroupPrompt(token string, msg *tgMessage) *admittedGroupRun {
 	now := time.Now()
 	if ok, notify := admitGroupRate(chatID, now); !ok {
 		if notify {
-			send(token, chatID, "Rate limit: too many requests in this group right now. Try again in a minute.")
+			send(token, chatID, "Too much at once in this group. Try again in a minute.")
 		}
 		return nil
 	}
@@ -867,7 +867,7 @@ func admitGroupPrompt(token string, msg *tgMessage) *admittedGroupRun {
 		if notify {
 			cfg := defaultState.group(chatID)
 			send(token, chatID, fmt.Sprintf(
-				"Daily cap reached for this group (%d runs). I will stay silent until tomorrow, or until the owner raises the cap with /group cap.",
+				"This group has used its %d replies for today. I will stay quiet until tomorrow, unless the owner raises the limit with /group cap.",
 				cfg.capLimit()))
 		}
 		releaseGroupRate(chatID, now)
@@ -876,7 +876,8 @@ func admitGroupPrompt(token string, msg *tgMessage) *admittedGroupRun {
 	sessionID, err := ensureGroupSession(chatID, msg.Chat.Title, threadID, topicNameOf(msg))
 	if err != nil {
 		logger.Warn("telegram: group session failed: " + err.Error())
-		send(token, chatID, "Failed to open the group session: "+err.Error())
+		logger.Warn("group chat: " + err.Error())
+		send(token, chatID, "I could not open this group chat just now. Try again in a moment.")
 		releaseGroupAdmission(chatID, now)
 		return nil
 	}
@@ -1065,7 +1066,7 @@ func handleGroupMessage(token string, allowID int64, u update) {
 				if admitted != nil {
 					admitted.release()
 				}
-				send(token, chatID, "✕ "+err.Error())
+				send(token, chatID, err.Error())
 				return
 			}
 			var submit func(string, bool)
@@ -1088,7 +1089,7 @@ func handleGroupMessage(token string, allowID int64, u update) {
 		reservation, err := reserveGroupMedia(chatID, msg.From.ID, photo.FileSize, time.Now())
 		if err != nil {
 			admitted.release()
-			send(token, chatID, "✕ "+err.Error())
+			send(token, chatID, err.Error())
 			return
 		}
 		noticeID := downloadNoticeStartThread(token, chatID, threadID)
@@ -1123,9 +1124,9 @@ func handleGroupMessage(token string, allowID int64, u update) {
 		// Addressed with nothing to do: a bare mention or a reply with no
 		// text. Answer once, briefly, so the addressing form is confirmed.
 		self := botSelf()
-		hint := "Mention me with a task, or reply to one of my messages."
+		hint := "Mention me and say what you need, or reply to one of my messages."
 		if self.Username != "" {
-			hint = "Mention me with a task: @" + self.Username + " summarise this thread. Commands take the same form, like /help@" + self.Username + "."
+			hint = "Mention me and say what you need: @" + self.Username + " summarise this thread. Commands take the same form, like /help@" + self.Username + "."
 		}
 		send(token, chatID, hint)
 		return
@@ -1188,7 +1189,7 @@ func saveGroupMedia(token string, msg *tgMessage, updateID int, fileID string, s
 	reservation, err := reserveGroupMedia(chatID, msg.From.ID, size, time.Now())
 	if err != nil {
 		admitted.release()
-		send(token, chatID, "✕ "+err.Error())
+		send(token, chatID, err.Error())
 		return
 	}
 	noticeID := downloadNoticeStartThread(token, chatID, threadID)
@@ -1257,13 +1258,14 @@ func handleGroupCommand(token string, allowID int64, msg *tgMessage, name, args 
 		send(token, chatID, groupHelpText(isOwner))
 	case "new":
 		if _, err := freshGroupSession(chatID, msg.Chat.Title, threadID, topicNameOf(msg)); err != nil {
-			send(token, chatID, "Failed to start a new session: "+err.Error())
+			logger.Warn("group fresh chat: " + err.Error())
+			send(token, chatID, "I could not start a fresh chat here. Try again in a moment.")
 			return
 		}
 		if threadID != 0 {
-			send(token, chatID, "🆕 New session started for this topic.")
+			send(token, chatID, "🆕 Fresh chat for this topic.")
 		} else {
-			send(token, chatID, "🆕 New session started for this group.")
+			send(token, chatID, "🆕 Fresh chat for this group.")
 		}
 	case "stop", "cancel", "abort":
 		if isOwner {
@@ -1293,7 +1295,7 @@ func handleGroupCommand(token string, allowID int64, msg *tgMessage, name, args 
 				return
 			}
 		}
-		send(token, chatID, "Unknown command. Try /help"+botAtSuffix())
+		send(token, chatID, "I do not know that command. Try /help"+botAtSuffix())
 	}
 }
 
@@ -1308,17 +1310,17 @@ func groupHelpText(isOwner bool) string {
 	at := botAtSuffix()
 	lines := []string{
 		"Ceraa in this group:",
-		"Mention me with a task, or reply to one of my messages.",
-		"/stop" + at + " - stop your current run",
-		"/todos" + at + " - session todos",
-		"/group" + at + " - group status and today's usage",
+		"Mention me and say what you need, or reply to one of my messages.",
+		"/stop" + at + " - stop what I am doing for you",
+		"/todos" + at + " - the to-do list",
+		"/group" + at + " - how this group is set up and today's use",
 	}
 	if isOwner {
 		lines = append(lines,
 			"",
-			"Owner: /new"+at+" - fresh session for this group or topic",
-			"/group"+at+" enable|disable|answerall on|off|detail on|off|cap <n>",
-			"/restart"+at+" also works here. Hub, provider, model, status, sessions, skills, schedules, and snapshots run in our private chat.",
+			"Owner: /new"+at+" - fresh chat for this group or topic",
+			"Owner settings look like this: /group"+at+" enable, /group"+at+" answerall on, /group"+at+" detail off, /group"+at+" cap 50",
+			"/restart"+at+" also works here. The menu, provider, model, status, chats, skills, schedules and saved file copies live in our private chat.",
 		)
 	}
 	return strings.Join(lines, "\n")
@@ -1348,7 +1350,7 @@ func handleMemberAbort(token string, msg *tgMessage, threadID int) {
 	} else {
 		return
 	}
-	replyID := send(token, chatID, "🛑 Current run cancelled")
+	replyID := send(token, chatID, "🛑 Stopped.")
 	go func() {
 		time.Sleep(abortCleanupDelay)
 		for _, id := range []int{msg.MessageID, replyID} {
@@ -1368,28 +1370,31 @@ func handleGroupTodos(token string, msg *tgMessage, threadID int) {
 	chatID := msg.Chat.ID
 	sessionID, err := ensureGroupSession(chatID, msg.Chat.Title, threadID, topicNameOf(msg))
 	if err != nil {
-		send(token, chatID, "Failed to open the group session: "+err.Error())
+		logger.Warn("group chat: " + err.Error())
+		send(token, chatID, "I could not open this group chat just now. Try again in a moment.")
 		return
 	}
 	cfg, err := config.Load()
 	if err != nil {
-		send(token, chatID, "Config error: "+err.Error())
+		logger.Warn("group todos settings: " + err.Error())
+		send(token, chatID, "I could not load my settings, so I cannot show the to-do list.")
 		return
 	}
 	store, err := todo.New(cfg.SessionFile)
 	if err != nil {
-		send(token, chatID, "Todo store error: "+err.Error())
+		logger.Warn("group todos: " + err.Error())
+		send(token, chatID, "I could not open the to-do list just now.")
 		return
 	}
 	items, err := store.Load(goal.SessionKey(sessionID))
 	if err != nil || len(items) == 0 {
-		send(token, chatID, "No todos in this session")
+		send(token, chatID, "Nothing on the to-do list here yet.")
 		return
 	}
 	lines := make([]string, 0, len(items)+1)
-	lines = append(lines, "Todos:")
+	lines = append(lines, "To do:")
 	for i, item := range items {
-		lines = append(lines, fmt.Sprintf("%d. [%s] %s", i+1, item.Status, item.Content))
+		lines = append(lines, fmt.Sprintf("%d. %s %s", i+1, todoStatusWords(string(item.Status)), item.Content))
 	}
 	send(token, chatID, strings.Join(lines, "\n"))
 }
@@ -1422,10 +1427,10 @@ func handleGroupConfigCommand(token string, msg *tgMessage, args string, isOwner
 			g.Disabled = true
 		})
 		stopMemberGroupJobs(chatID)
-		send(token, chatID, "Group disabled. I will stay silent here until the owner enables it again.")
+		send(token, chatID, "Turned off in this group. I will stay quiet here until the owner turns me back on.")
 	case "answerall":
 		if len(fields) < 2 || (fields[1] != "on" && fields[1] != "off") {
-			send(token, chatID, "Usage: /group answerall on|off")
+			send(token, chatID, "Use /group answerall on, or /group answerall off.")
 			return
 		}
 		on := fields[1] == "on"
@@ -1433,13 +1438,13 @@ func handleGroupConfigCommand(token string, msg *tgMessage, args string, isOwner
 			g.AnswerAll = on
 		})
 		if on {
-			send(token, chatID, "Answer-all on: every member message is a prompt now. The daily cap still applies.")
+			send(token, chatID, "Answering everyone now: every message here comes to me. Today's limit still applies.")
 		} else {
-			send(token, chatID, "Answer-all off: mention me, reply to me, or use a command.")
+			send(token, chatID, "Back to mentions only: mention me, reply to me, or use a command.")
 		}
 	case "detail":
 		if len(fields) < 2 || (fields[1] != "on" && fields[1] != "off") {
-			send(token, chatID, "Usage: /group detail on|off")
+			send(token, chatID, "Use /group detail on, or /group detail off.")
 			return
 		}
 		on := fields[1] == "on"
@@ -1447,20 +1452,20 @@ func handleGroupConfigCommand(token string, msg *tgMessage, args string, isOwner
 			g.DetailedActivity = on
 		})
 		if on {
-			send(token, chatID, "Detailed activity on: tool summaries and live answer previews will show in this group.")
+			send(token, chatID, "Detail on: this group will see what I am doing and previews of replies.")
 		} else {
-			send(token, chatID, "Detailed activity off: generic action lines and the final answer only.")
+			send(token, chatID, "Detail off: this group sees plain progress lines and the final answer only.")
 		}
 	case "cap":
 		if len(fields) < 2 {
 			cfg := defaultState.group(chatID)
-			send(token, chatID, fmt.Sprintf("Daily cap: %s. Set it with /group cap <n>, 0 for the default (%d), -1 for unlimited.",
+			send(token, chatID, fmt.Sprintf("Daily limit: %s. Set it like this: /group cap 50. Use 0 for the usual %d, or -1 for no limit.",
 				groupCapLabel(cfg), defaultGroupDailyCap))
 			return
 		}
 		n, err := strconv.Atoi(fields[1])
 		if err != nil || n < -1 {
-			send(token, chatID, "Usage: /group cap <n> (0 = default, -1 = unlimited)")
+			send(token, chatID, "Like this: /group cap 50. Use 0 for the usual limit, or -1 for no limit.")
 			return
 		}
 		_ = defaultState.mutateGroup(chatID, msg.Chat.Title, func(g *groupConfig) {
@@ -1469,9 +1474,9 @@ func handleGroupConfigCommand(token string, msg *tgMessage, args string, isOwner
 			// group run again today, not tomorrow.
 			g.CapNotifiedDay = ""
 		})
-		send(token, chatID, "Daily cap set: "+groupCapLabel(defaultState.group(chatID))+".")
+		send(token, chatID, "Set. This group gets "+groupCapLabel(defaultState.group(chatID))+" from now on.")
 	default:
-		send(token, chatID, "Usage: /group [enable|disable|answerall on|off|detail on|off|cap <n>]")
+		send(token, chatID, "I do not know that setting. Send /group for status, or try /group enable, /group answerall on, /group detail on, or /group cap 50.")
 	}
 }
 
@@ -1480,14 +1485,14 @@ func groupCapLabel(cfg *groupConfig) string {
 	if limit < 0 {
 		return "unlimited"
 	}
-	return fmt.Sprintf("%d runs/day", limit)
+	return fmt.Sprintf("%d replies a day", limit)
 }
 
 func groupStatusText(cfg *groupConfig) string {
 	used := groupUsageToday(cfg, groupToday(time.Now()))
 	mode := "mention, reply, or command"
 	if cfg.AnswerAll {
-		mode = "answer-all"
+		mode = "answering everyone"
 	}
 	topics := 0
 	for key := range cfg.Sessions {
@@ -1495,13 +1500,13 @@ func groupStatusText(cfg *groupConfig) string {
 			topics++
 		}
 	}
-	text := fmt.Sprintf("Group enabled. Mode: %s. Today: %d of %s used.",
+	text := fmt.Sprintf("On in this group, %s. Today: %d of %s used.",
 		mode, used, groupCapLabel(cfg))
 	if cfg.DetailedActivity {
-		text += " Detailed activity on."
+		text += " Detail on."
 	}
 	if topics > 0 {
-		text += fmt.Sprintf(" Topic sessions: %d.", topics)
+		text += fmt.Sprintf(" Topics with their own chat: %d.", topics)
 	}
 	return text
 }
@@ -1521,7 +1526,7 @@ func enableGroup(token string, chatID int64, title string) {
 	}
 	if token != "" {
 		at := botAtSuffix()
-		send(token, chatID, "Enabled. Mention me with a task, reply to one of my messages, or use /help"+at+". This group has its own session, and forum topics each get their own.")
+		send(token, chatID, "On in this group. Mention me and say what you need, reply to one of my messages, or use /help"+at+". This group has its own chat, and each topic gets its own too.")
 	}
 }
 
@@ -1529,7 +1534,7 @@ func enableGroup(token string, chatID int64, title string) {
 // Members see the text; only the owner's tap counts.
 func sendGroupEnablePrompt(token string, chatID int64, title string) {
 	sendGroupEnablePromptText(token, chatID,
-		"Ceraa is not enabled in this group yet. The owner can enable it here; after that, mention me with a task or reply to one of my messages. This group gets its own session.")
+		"I am not turned on in this group yet. The owner can turn me on here; after that, mention me and say what you need, or reply to one of my messages. This group gets its own chat.")
 }
 
 // sendGroupReaddPrompt is the welcome after a removal. Approval did not
@@ -1537,12 +1542,12 @@ func sendGroupEnablePrompt(token string, chatID int64, title string) {
 // left guessing and the owner knows history was kept, not resumed.
 func sendGroupReaddPrompt(token string, chatID int64) {
 	sendGroupEnablePromptText(token, chatID,
-		"Back in this group. Membership may have changed while I was away, so the owner needs to enable me again before I run tasks here. Earlier history is kept for the owner; this group starts a fresh session.")
+		"Back in this group. People may have changed while I was away, so the owner needs to turn me on again before I work here. The old history is kept for the owner; this group starts a fresh chat.")
 }
 
 func sendGroupEnablePromptText(token string, chatID int64, text string) {
 	markup := map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Enable in this group", "callback_data": "group:enable"}},
+		{{"text": "Turn on in this group", "callback_data": "group:enable"}},
 	}}
 	sendMessageWithMarkup(token, chatID, text+privacyHint(), markup)
 }
@@ -1651,7 +1656,7 @@ func handleGroupCallback(token string, allowID int64, q *callbackQuery) {
 		answerCallback(token, q.ID)
 		enableGroup(token, chatID, q.Message.Chat.Title)
 		editCallback(token, chatID, q.Message.MessageID,
-			"Ceraa enabled in this group. Mention me with a task, or reply to one of my messages.", nil)
+			"On in this group. Mention me and say what you need, or reply to one of my messages.", nil)
 		return
 	}
 	if !groupCallbackSafe(q.Data) {
@@ -1729,10 +1734,10 @@ type GroupUpdate struct {
 func applyGroupUpdate(update GroupUpdate) error {
 	chatID, err := strconv.ParseInt(strings.TrimSpace(update.ChatID), 10, 64)
 	if err != nil || chatID >= 0 {
-		return fmt.Errorf("unknown group")
+		return fmt.Errorf("I do not know that group")
 	}
 	if defaultState.group(chatID) == nil {
-		return fmt.Errorf("unknown group")
+		return fmt.Errorf("I do not know that group")
 	}
 	if update.DailyCap != nil && *update.DailyCap < -1 {
 		return fmt.Errorf("daily cap must be -1, 0, or a positive number")
@@ -1828,23 +1833,23 @@ func promptDestination(chatID int64) (int64, string) {
 func privateGroupSummary() string {
 	groups := defaultState.listGroups()
 	if len(groups) == 0 {
-		return "No groups yet. Add me to a Telegram group and I will ask for approval there."
+		return "No groups yet. Add me to a Telegram group and I will ask to be turned on there."
 	}
 	lines := []string{"Telegram groups:"}
 	for _, snap := range groups {
 		cfg := snap.Config
-		status := "pending approval"
+		status := "waiting for the owner to turn me on"
 		switch {
 		case cfg.Suspended && cfg.Present:
-			status = "awaiting owner re-enable after re-add"
+			status = "added back, needs the owner to turn me on again"
 		case cfg.Suspended:
-			status = "removed, approval suspended"
+			status = "removed"
 		case !cfg.Present:
-			status = "not in group"
+			status = "not in the group"
 		case cfg.enabled():
-			status = "enabled, " + groupStatusText(&cfg)
+			status = groupStatusText(&cfg)
 		case cfg.Approved:
-			status = "disabled"
+			status = "turned off"
 		}
 		title := cfg.Title
 		if title == "" {

@@ -27,12 +27,23 @@ func Key(sessionID, requestID string) string { return sessionID + ":" + requestI
 
 // ErrDuplicateWaiter reports a second wait registered under a key that
 // already has a waiter parked.
-var ErrDuplicateWaiter = errors.New("a waiter is already parked for this request")
+var ErrDuplicateWaiter = errors.New("that request is already waiting for an answer")
+
+// ErrTimeout marks a wait that ran out of time, so callers classify it by
+// identity rather than by matching the plain wording shown to the user.
+var ErrTimeout = errors.New("wait timed out")
+
+type timeoutError struct{ msg string }
+
+func (e timeoutError) Error() string { return e.msg }
+func (e timeoutError) Is(target error) bool {
+	return target == ErrTimeout
+}
 
 // Wait registers a waiter under sessionID:requestID, calls ready once it is
 // registered, and blocks until an answer, parent cancellation, or the
 // timeout. A timeout at or below zero falls back to defaultTimeout. kind
-// names the surface in the timeout error ("permission timeout after 5m0s").
+// names the surface for callers; the timeout error itself is plain.
 // The waiter is removed before Wait returns.
 func (m *Manager) Wait(parent context.Context, sessionID, requestID string, timeout, defaultTimeout time.Duration, kind string, ready func()) (string, error) {
 	ch := make(chan string, 1)
@@ -67,7 +78,31 @@ func (m *Manager) Wait(parent context.Context, sessionID, requestID string, time
 	case <-parent.Done():
 		return "", parent.Err()
 	case <-time.After(timeout):
-		return "", fmt.Errorf("%s timeout after %s", kind, timeout)
+		if kind == "question" {
+			return "", timeoutError{fmt.Sprintf("no answer within %s, so I am moving on without one", friendlyWait(timeout))}
+		}
+		return "", timeoutError{fmt.Sprintf("no answer within %s, so that did not run", friendlyWait(timeout))}
+	}
+}
+
+// friendlyWait says a wait bound the way a person would: 5 minutes,
+// an hour, not a Go duration like 5m0s.
+func friendlyWait(d time.Duration) string {
+	switch {
+	case d >= time.Hour && d%time.Hour == 0:
+		if d == time.Hour {
+			return "an hour"
+		}
+		return fmt.Sprintf("%d hours", int(d/time.Hour))
+	case d >= time.Minute && d%time.Minute == 0:
+		if d == time.Minute {
+			return "a minute"
+		}
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	case d >= time.Second:
+		return fmt.Sprintf("%d seconds", int(d.Round(time.Second)/time.Second))
+	default:
+		return "a moment"
 	}
 }
 

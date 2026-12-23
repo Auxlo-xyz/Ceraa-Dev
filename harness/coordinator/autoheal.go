@@ -412,14 +412,14 @@ func rawBatchReissue(rb rawBatch) string {
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 		summary, _ := args["summary"].(string)
 		if summary == "" {
-			summary = "Continuing the task"
+			summary = "Carrying on with the task"
 		}
 		delete(args, "summary")
 		entries = append(entries, entry{Summary: summary, Tool: call.Name, Arguments: args})
 	}
 	payload, _ := json.Marshal(map[string]any{"calls": entries})
-	return "Your previous tool calls arrived as malformed text and were discarded, nothing was executed. " +
-		"Emit exactly one structured run_batch tool call with exactly these calls, nothing else, no prose: " +
+	return "Those calls came through as plain text, so none of them ran. " +
+		"Send them again as one run_batch tool call, with exactly these calls: " +
 		string(payload)
 }
 

@@ -547,7 +547,7 @@ func upgradeLegacyCredential(ctx context.Context, store *Store, credential Crede
 		}
 		refreshed, err := workOSManager(client, storeDeviceEndpoints(store)).Refresh(ctx, workosRefresh)
 		if err != nil {
-			return Credential{}, fmt.Errorf("the stored cline sign-in could not be refreshed: %w; sign in again", err)
+			return Credential{}, fmt.Errorf("that sign-in has expired, so it did not work. Sign in again.")
 		}
 		workosAccess = strings.TrimSpace(refreshed.AccessToken)
 		workosRefresh = authstore.FirstNonEmptyTrimmed(refreshed.RefreshToken, workosRefresh)
@@ -557,7 +557,7 @@ func upgradeLegacyCredential(ctx context.Context, store *Store, credential Crede
 	}
 	account, err := registerAccount(ctx, client, storeRegisterEndpoint(store), RequestHeaders(""), workosAccess, workosRefresh)
 	if err != nil {
-		return Credential{}, fmt.Errorf("the stored cline sign-in could not be completed: %w; sign in again", err)
+		return Credential{}, fmt.Errorf("that sign-in could not be finished, so nothing was saved. Sign in again.")
 	}
 	if err := Save(account); err != nil {
 		return Credential{}, err

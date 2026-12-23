@@ -137,7 +137,7 @@ func InlineForChat(name string, page int, chatID int64, sessionID string) map[st
 		return projectMenu(workspaceRootPath())
 	case "file_browser":
 		if root == "" {
-			return simpleMenu("Files", "Choose a project before browsing files")
+			return simpleMenu("Files", "Pick a project first, then browse its files.")
 		}
 		return fileBrowserMenu(root)
 	case "provider":
@@ -583,24 +583,24 @@ func ModelMenu(chatID int64) map[string]any {
 // rather than a restatement of the model name.
 func detailsText(active string, found bool, profile config.ProviderProfile) string {
 	if !found || strings.TrimSpace(profile.Model) == "" {
-		return "No model is active yet.\nPick one below."
+		return "No model picked yet.\nPick one below."
 	}
 	lines := []string{"Provider: " + active}
 	if host := endpointHost(profile.URL); host != "" {
-		lines = append(lines, "Endpoint: "+host)
+		lines = append(lines, "Provider address: "+host)
 	}
 	if profile.ContextLimit > 0 {
-		lines = append(lines, "Context: "+humanTokens(profile.ContextLimit))
+		lines = append(lines, "Memory limit: "+humanTokens(profile.ContextLimit))
 	} else {
-		lines = append(lines, "Context: from catalog")
+		lines = append(lines, "Memory limit: from the model list")
 	}
 	if profile.MaxOutputTokens > 0 {
-		lines = append(lines, "Max output: "+humanTokens(profile.MaxOutputTokens))
+		lines = append(lines, "Longest reply: "+humanTokens(profile.MaxOutputTokens))
 	}
 	if llm.IsSubscription(profile.Subscription) {
-		lines = append(lines, "Auth: "+profile.Subscription+" subscription")
+		lines = append(lines, "Signed in with a "+profile.Subscription+" subscription")
 	} else if profile.APIKey != "" {
-		lines = append(lines, "Auth: API key")
+		lines = append(lines, "Signed in with an API key")
 	}
 	cache := strings.TrimSpace(profile.PromptCacheMode)
 	if cache == "" {
@@ -608,7 +608,7 @@ func detailsText(active string, found bool, profile config.ProviderProfile) stri
 	}
 	lines = append(lines, "Cache: "+cache)
 	if ttl := strings.TrimSpace(profile.PromptCacheTTL); ttl != "" {
-		lines = append(lines, "Cache TTL: "+ttl)
+		lines = append(lines, "Cache kept for: "+ttl)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -718,7 +718,7 @@ func modelTierName(tier string) string {
 // still selects the model it names. The returned map carries a "text"
 // heading beside the keyboard.
 func modelCatalogKeyboard(entries []llm.ModelMetadata, tier string, page int) map[string]any {
-	heading := "Model catalog — " + modelTierName(tier)
+	heading := "Models: " + modelTierName(tier)
 	if tier == "s" {
 		heading = "🔎 Model search"
 	}
@@ -739,10 +739,10 @@ func modelCatalogKeyboard(entries []llm.ModelMetadata, tier string, page int) ma
 	start, end, page, pageCount := pageSlice(len(idxs), page, modelPageSize)
 	if len(idxs) == 0 {
 		if tier == "s" {
-			heading = "🔎 Model search — no matches"
+			heading = "🔎 Model search: no matches"
 		}
 		return map[string]any{"text": heading, "inline_keyboard": [][]map[string]string{
-			{{"text": "🔍 Search models", "callback_data": "model_catalog_search"}, {"text": "⌨ Enter model ID", "callback_data": "provider:model_manual"}},
+			{{"text": "🔍 Search models", "callback_data": "model_catalog_search"}, {"text": "⌨ Type a model name", "callback_data": "provider:model_manual"}},
 			{{"text": "Back", "callback_data": "menu:model"}, {"text": "✕ Close", "callback_data": "close"}},
 		}}
 	}
@@ -761,7 +761,7 @@ func modelCatalogKeyboard(entries []llm.ModelMetadata, tier string, page int) ma
 	rows = append(rows, pagerNav(page, pageCount, func(next int) string {
 		return fmt.Sprintf("menu:model_catalog:%s:%d", tier, next)
 	}))
-	rows = append(rows, []map[string]string{{"text": "🔍 Search models", "callback_data": "model_catalog_search"}, {"text": "⌨ Enter model ID", "callback_data": "provider:model_manual"}})
+	rows = append(rows, []map[string]string{{"text": "🔍 Search models", "callback_data": "model_catalog_search"}, {"text": "⌨ Type a model name", "callback_data": "provider:model_manual"}})
 	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:model"}, {"text": "✕ Close", "callback_data": "close"}})
 	heading += fmt.Sprintf(" · page %d of %d", page+1, pageCount)
 	return map[string]any{"text": heading, "inline_keyboard": rows}
@@ -889,7 +889,7 @@ const sessionPageSize = 8
 func sessionMenu(active string, page int) map[string]any {
 	store, err := configuredStore()
 	if err != nil {
-		return simpleMenu("Sessions", "Session store unavailable")
+		return simpleMenu("Chats", "I cannot see my chats right now.")
 	}
 	ids, _ := store.ListTopLevel()
 	sort.Slice(ids, func(i, j int) bool {
@@ -908,24 +908,24 @@ func sessionMenu(active string, page int) map[string]any {
 		if err != nil || sess.ID != id || id == "inbox" {
 			continue
 		}
-		label := fmt.Sprintf("%s · %d msgs", sess.DisplayTitle(), len(sess.Messages))
+		label := fmt.Sprintf("%s · %d messages", sess.DisplayTitle(), len(sess.Messages))
 		if id == active {
 			label = "✓ " + label
 		}
 		rows = append(rows, []map[string]string{{"text": label, "callback_data": "attach_session:" + id}})
 		rows = append(rows, []map[string]string{
 			{"text": "Rename", "callback_data": "session_rename:" + id},
-			{"text": "Regenerate title", "callback_data": "session_regenerate:" + id},
+			{"text": "New title", "callback_data": "session_regenerate:" + id},
 			{"text": "Delete", "callback_data": "session_delete:" + id},
 		})
 	}
 	if len(rows) == 0 {
-		return simpleMenu("Sessions", "No sessions yet")
+		return simpleMenu("Chats", "No chats yet")
 	}
 	if pageCount > 1 {
 		rows = append(rows, pagerNav(page, pageCount, func(p int) string { return fmt.Sprintf("menu:session:%d", p) }))
 	}
-	rows = append(rows, []map[string]string{{"text": "New session", "callback_data": "new_session"}, {"text": "✕ Close", "callback_data": "close"}})
+	rows = append(rows, []map[string]string{{"text": "New chat", "callback_data": "new_session"}, {"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
 }
 
@@ -941,16 +941,16 @@ func callbackDataFits(data string) bool { return len(data) <= tgCallbackLimit }
 // within the callback_data cap: the user sees that something was hidden
 // instead of the menu silently dropping it.
 func tooLongRow(hidden int) []map[string]string {
-	return []map[string]string{{"text": fmt.Sprintf("⚠ %d hidden: path too long", hidden), "callback_data": "noop"}}
+	return []map[string]string{{"text": fmt.Sprintf("⚠ %d hidden: name too long to show here", hidden), "callback_data": "noop"}}
 }
 
 func fileBrowserMenu(path string) map[string]any {
 	if strings.TrimSpace(path) == "" {
-		return simpleMenu("Files", "Choose a project before browsing files")
+		return simpleMenu("Files", "Pick a project first, then browse its files.")
 	}
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return simpleMenu("Files", "Cannot read "+path)
+		return simpleMenu("Files", "I cannot read that folder: "+path)
 	}
 	rows := [][]map[string]string{}
 	hidden := 0
@@ -994,7 +994,7 @@ func projectMenu(roots ...string) map[string]any {
 		root = roots[0]
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
-		return simpleMenu("Projects", "Workspace root unavailable: "+err.Error())
+		return simpleMenu("Projects", "I cannot open the workspace folder just now.")
 	}
 	rows := [][]map[string]string{}
 	entries, _ := os.ReadDir(root)
@@ -1018,10 +1018,10 @@ func projectMenu(roots ...string) map[string]any {
 		rootData = ""
 	}
 	if len(rows) == 0 && hidden == 0 {
-		return simpleMenu("Projects", "Workspace root: "+root)
+		return simpleMenu("Projects", "Workspace folder: "+root)
 	}
 	if rootData != "" {
-		rows = append(rows, []map[string]string{{"text": "Workspace root", "callback_data": rootData}})
+		rows = append(rows, []map[string]string{{"text": "Workspace folder", "callback_data": rootData}})
 	}
 	if hidden > 0 {
 		rows = append(rows, tooLongRow(hidden))
@@ -1040,8 +1040,8 @@ func settingsMenu() map[string]any {
 	}
 	rows := [][]map[string]string{
 		{{"text": model, "callback_data": "menu:provider"}},
-		{{"text": "Session title settings", "callback_data": "menu:title_settings"}},
-		{{"text": "Context: " + strconv.Itoa(limit), "callback_data": "menu:context"}},
+		{{"text": "Chat title settings", "callback_data": "menu:title_settings"}},
+		{{"text": "Memory limit: " + strconv.Itoa(limit), "callback_data": "menu:context"}},
 		{{"text": url, "callback_data": "noop"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}
@@ -1054,14 +1054,14 @@ func titleSettingsMenu() map[string]any {
 	if cfg != nil {
 		model = cfg.TitleModel
 	}
-	current := "Not configured"
+	current := "Not set up yet"
 	if model != "" {
 		current = "Current: " + model
 	}
 	return map[string]any{"inline_keyboard": [][]map[string]string{
 		{{"text": current, "callback_data": "noop"}},
-		{{"text": "Enter custom model ID", "callback_data": "title_model:custom"}},
-		{{"text": "Set Gemini API key", "callback_data": "title_key:set"}, {"text": "Test title model", "callback_data": "title_test"}},
+		{{"text": "Type a model name", "callback_data": "title_model:custom"}},
+		{{"text": "Set Gemini key", "callback_data": "title_key:set"}, {"text": "Test title model", "callback_data": "title_test"}},
 		{{"text": "Settings", "callback_data": "menu:settings"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
@@ -1069,7 +1069,7 @@ func titleSettingsMenu() map[string]any {
 func statusMenu(sessionID string) map[string]any {
 	_ = sessionID
 	rows := [][]map[string]string{
-		{{"text": "Compact now", "callback_data": "compact:now"}},
+		{{"text": "Tidy memory now", "callback_data": "compact:now"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}
 	return map[string]any{"inline_keyboard": rows}
@@ -1087,17 +1087,32 @@ func toolsMenu() map[string]any {
 	return map[string]any{"inline_keyboard": rows}
 }
 
+// todoStatusWords says a to-do state in words, never the raw stored
+// value.
+func todoStatusWords(status string) string {
+	switch status {
+	case "in_progress":
+		return "doing now:"
+	case "completed":
+		return "done:"
+	case "canceled", "cancelled":
+		return "dropped:"
+	default:
+		return "still to do:"
+	}
+}
+
 func todosMenu(sessionID string) map[string]any {
 	if sessionID == "" {
-		return simpleMenu("Todos", "No active session")
+		return simpleMenu("To do", "Nothing is open here yet.")
 	}
 	cfg, _ := config.Load()
 	if cfg == nil {
-		return simpleMenu("Todos", "Config unavailable")
+		return simpleMenu("To do", "I could not load my settings.")
 	}
 	store, err := todo.New(cfg.SessionFile)
 	if err != nil {
-		return simpleMenu("Todos", err.Error())
+		return simpleMenu("To do", "I could not open the to-do list just now.")
 	}
 	items, _ := store.Load(goal.SessionKey(sessionID))
 	rows := [][]map[string]string{}
@@ -1105,11 +1120,11 @@ func todosMenu(sessionID string) map[string]any {
 		if i >= 10 {
 			break
 		}
-		label := string(item.Status) + " · " + item.Content
+		label := todoStatusWords(string(item.Status)) + " " + item.Content
 		rows = append(rows, []map[string]string{{"text": label, "callback_data": fmt.Sprintf("todo:%d:%s", i, item.Status)}})
 	}
 	if len(rows) == 0 {
-		return simpleMenu("Todos", "No todos in this session")
+		return simpleMenu("To do", "Nothing on the list here yet.")
 	}
 	rows = append(rows, []map[string]string{{"text": "✕ Close", "callback_data": "close"}})
 	return map[string]any{"inline_keyboard": rows}
@@ -1117,24 +1132,24 @@ func todosMenu(sessionID string) map[string]any {
 
 func compactionMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Compact now", "callback_data": "compact:now"}},
+		{{"text": "Tidy memory now", "callback_data": "compact:now"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func permissionMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Risky tool approvals", "callback_data": "permission:policy"}},
-		{{"text": "Always allow read/search", "callback_data": "permission:allow_read"}},
-		{{"text": "Reset policy", "callback_data": "permission:reset"}},
+		{{"text": "Approvals for risky actions", "callback_data": "permission:policy"}},
+		{{"text": "Always allow reading and searching", "callback_data": "permission:allow_read"}},
+		{{"text": "Back to default approvals", "callback_data": "permission:reset"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func snapshotMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Revert latest file", "callback_data": "revert:prompt"}},
-		{{"text": "List snapshots", "callback_data": "snapshots:list"}},
+		{{"text": "Undo latest file change", "callback_data": "revert:prompt"}},
+		{{"text": "Saved file copies", "callback_data": "snapshots:list"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
@@ -1149,7 +1164,7 @@ func historyMenu() map[string]any {
 
 func worktreeMenu() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Git worktrees", "callback_data": "worktree:list"}},
+		{{"text": "Git work folders", "callback_data": "worktree:list"}},
 		{{"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
@@ -1157,7 +1172,7 @@ func worktreeMenu() map[string]any {
 func skillsMenu() map[string]any {
 	skills, err := config.ListSkills()
 	if err != nil {
-		return simpleMenu("Skills", "Skills unavailable: "+err.Error())
+		return simpleMenu("Skills", "I cannot see my skills right now.")
 	}
 	if len(skills) == 0 {
 		return simpleMenu("Skills", "No skills saved yet. Skills live in "+config.SkillsDir()+": one folder per skill with a SKILL.md inside.")
@@ -1181,7 +1196,7 @@ func scheduleMenu() map[string]any {
 	cfg, _ := config.Load()
 	store, err := scheduler.New(cfg.SchedulerFile)
 	if err != nil {
-		return simpleMenu("Schedule", "Scheduler store unavailable")
+		return simpleMenu("Schedules", "I cannot see my schedules right now.")
 	}
 	jobs, _ := store.List()
 	rows := make([][]map[string]string, 0, len(jobs)+5)
@@ -1222,18 +1237,18 @@ func Onboarding() map[string]any {
 
 func Root() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
-		{{"text": "Status", "callback_data": "menu:status"}, {"text": "Sessions", "callback_data": "menu:session"}},
+		{{"text": "Status", "callback_data": "menu:status"}, {"text": "Chats", "callback_data": "menu:session"}},
 		{{"text": "Provider", "callback_data": "menu:provider"}, {"text": "Model", "callback_data": "menu:model"}},
-		{{"text": "Mode", "callback_data": "menu:agent"}},
+		{{"text": "Working style", "callback_data": "menu:agent"}},
 		{{"text": "Thinking", "callback_data": "menu:thinking"}},
 		{{"text": "Project", "callback_data": "menu:project"}},
-		{{"text": "Tools", "callback_data": "menu:tools"}, {"text": "Todos", "callback_data": "menu:todos"}, {"text": "✕ Close", "callback_data": "close"}},
+		{{"text": "Tools", "callback_data": "menu:tools"}, {"text": "To do", "callback_data": "menu:todos"}, {"text": "✕ Close", "callback_data": "close"}},
 	}}
 }
 
 func Hub() map[string]any {
 	labels := map[string]string{
-		"status": "Status", "provider": "Provider", "model": "Model", "schedule": "Schedule",
+		"status": "Status", "provider": "Provider", "model": "Model", "schedule": "Schedules",
 		"codex": codexHubLabel(), "hermes": hermesHubLabel(), "xai": xaiHubLabel(), "minimax": minimaxHubLabel(), "cline": clineHubLabel(),
 		"opencode": openCodeHubLabel(), "deepseek": deepseekHubLabel(), "claude": claudeHubLabel(),
 		"gemini": geminiHubLabel(), "workbuddy": workbuddyHubLabel(),
@@ -1262,7 +1277,7 @@ func Hub() map[string]any {
 func hubLabel(name, providerID string, signedIn bool) string {
 	switch {
 	case signedIn && selection().ActiveProvider == providerID:
-		return name + " · active"
+		return name + " · in use"
 	case signedIn:
 		return name + " · signed in"
 	default:
@@ -1333,11 +1348,11 @@ func claudeHubLabel() string {
 func openCodeHubLabel() string {
 	switch {
 	case opencodeauth.SignedIn() && selection().ActiveProvider == llm.OpenCodeSubscription:
-		return "OpenCode Zen · active"
+		return "OpenCode Zen · in use"
 	case opencodeauth.SignedIn():
 		return "OpenCode Zen · signed in"
 	case selection().ActiveProvider == llm.OpenCodeSubscription:
-		return "OpenCode Zen · active (free)"
+		return "OpenCode Zen · in use (free)"
 	default:
 		return "OpenCode Zen · sign in"
 	}
@@ -1421,7 +1436,7 @@ func subscriptionAuthMenu(label string, signedIn, active bool, entry string, key
 	switch {
 	case active:
 		rows = append(rows, []map[string]string{
-			row(""+label+" is active", "noop"),
+			row("Using "+label+" now", "noop"),
 			row("Model", entry+":models"),
 			row(rekey, relogin),
 		})
@@ -1526,7 +1541,7 @@ func subscriptionModelMenu(providerID string, tier string, page int) map[string]
 		// remains available; the generic catalog is not substituted for a
 		// subscription gateway list.
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "⌨ Enter model ID", "callback_data": "provider:model_manual"}},
+			{{"text": "⌨ Type a model name", "callback_data": "provider:model_manual"}},
 			{{"text": "Back", "callback_data": "menu:" + providerID}},
 		}}
 	}

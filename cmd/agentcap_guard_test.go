@@ -163,7 +163,7 @@ func TestAgentShellCapabilityScopesCLI(t *testing.T) {
 	if err == nil {
 		t.Fatal("capability-free agent shell exported")
 	}
-	if got := err.Error(); !strings.Contains(got, "capability check failed") {
+	if got := err.Error(); !strings.Contains(got, "could not check that export is allowed") {
 		t.Fatalf("own-session refusal misreported: %q", got)
 	}
 	if err := guardAgentCLI(export, []string{"group-session"}); err == nil ||

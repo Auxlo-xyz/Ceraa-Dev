@@ -164,6 +164,84 @@ func TestFixTablesRebuildsRowsByteForByte(t *testing.T) {
 	}
 }
 
+// Transcribed from the live transcript of Dec 23: the whole table arrived
+// collapsed into the paragraph, row newlines missing, prose before and
+// after it on the same line. The delimiter row anchors the repair: header
+// before it, body cells chunked by its width, the resumed paragraph back
+// below the table. No status is invented for the short final row.
+func TestFixTablesExpandsACollapsedInlineTable(t *testing.T) {
+	dirty := "The rewrite is complete: all seven files compile. Final status of the port: | File | Status | |---|---| | auth.rime | ported, compiles | | post_tweet.rime | ported, compiles | | like_tweet.rime | delete_tweet.rime | reply_tweet.rime | list_tweets.rime | refresh_cookies.rime | reply-tweet-browser.mjs | skipped by design (browser automation) | Honest caveats: compilation is verified for every file, but the actual network calls and the browser flow could not be exercised here, so nothing claims runtime success. The recurring gaps are documented in the file headers. Still open from your side: the rename. Say the word and it happens."
+	want := "The rewrite is complete: all seven files compile. Final status of the port:\n\n" +
+		"| File | Status |\n" +
+		"| --- | --- |\n" +
+		"| auth.rime | ported, compiles |\n" +
+		"| post_tweet.rime | ported, compiles |\n" +
+		"| like_tweet.rime | delete_tweet.rime |\n" +
+		"| reply_tweet.rime | list_tweets.rime |\n" +
+		"| refresh_cookies.rime | reply-tweet-browser.mjs |\n" +
+		"| skipped by design (browser automation) |  |\n\n" +
+		"Honest caveats: compilation is verified for every file, but the actual network calls and the browser flow could not be exercised here, so nothing claims runtime success. The recurring gaps are documented in the file headers. Still open from your side: the rename. Say the word and it happens."
+	if got := fixTables(dirty); got != want {
+		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
+	}
+	if again := fixTables(want); again != want {
+		t.Fatalf("fixTables is not idempotent:\n%q", again)
+	}
+}
+
+func TestFixTablesExpandsAnInlineTableWithoutProse(t *testing.T) {
+	dirty := "| A | B | |---|---| | one | two | | three | four |"
+	want := "| A | B |\n| --- | --- |\n| one | two |\n| three | four |"
+	if got := fixTables(dirty); got != want {
+		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestFixTablesExpandsAnInlineTableWithNoLeadingPipe(t *testing.T) {
+	dirty := "Status: File | State | --- | --- | auth.rime | ported | post.rime | ported |"
+	want := "Status:\n\n| File | State |\n| --- | --- |\n| auth.rime | ported |\n| post.rime | ported |"
+	if got := fixTables(dirty); got != want {
+		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestFixTablesSplitsCollapsedRowsWithNoDelimiter(t *testing.T) {
+	dirty := "| A | B | | one | two | | three | four |"
+	want := "| A | B |\n|---|---|\n| one | two |\n| three | four |"
+	if got := fixTables(dirty); got != want {
+		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestFixTablesSplitsAWideBodyRowAtTheHeaderWidth(t *testing.T) {
+	dirty := "| A | B |\n|---|---|\n| one | two | three | four |"
+	want := "| A | B |\n|---|---|\n| one | two |\n| three | four |"
+	if got := fixTables(dirty); got != want {
+		t.Fatalf("fixTables:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestFixTablesLeavesAnEmptyCellInABlockAlone(t *testing.T) {
+	well := "| A | B | C |\n|---|---|---|\n| one |  | three |"
+	if got := fixTables(well); got != well {
+		t.Fatalf("fixTables changed a row with an empty cell:\n%q", got)
+	}
+}
+
+func TestFixTablesSkipsACollapsedTableInsideAFence(t *testing.T) {
+	block := "```\n| A | B | |---|---| | one | two |\n```"
+	if got := fixTables(block); got != block {
+		t.Fatalf("fixTables healed inside a fence: %q", got)
+	}
+}
+
+func TestFixTablesLeavesProseDelimiterMentionsAlone(t *testing.T) {
+	prose := "the separator looks like | --- | --- | in the source"
+	if got := fixTables(prose); got != prose {
+		t.Fatalf("fixTables changed prose: %q", got)
+	}
+}
+
 func TestFixTablesLeavesAShortMessageAlone(t *testing.T) {
 	for _, md := range []string{"", "no pipes at all", "| one lonely line |"} {
 		if got := fixTables(md); got != md {

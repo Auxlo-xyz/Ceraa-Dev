@@ -289,7 +289,7 @@ func (c *StreamingClient) codexToken(ctx context.Context) (string, error) {
 	}
 	token, err := c.cfg.CodexTokens.AccessToken(ctx)
 	if err != nil {
-		return "", fmt.Errorf("codex credential unavailable: %w", err)
+		return "", fmt.Errorf("that Codex sign-in is not available right now. Sign in again, then retry.")
 	}
 	if strings.TrimSpace(token) == "" {
 		return "", fmt.Errorf("no Codex credential stored: run /codex-login to sign in")
@@ -330,7 +330,7 @@ func (c *StreamingClient) xaiToken(ctx context.Context) (string, error) {
 	}
 	token, err := c.cfg.XaiTokens.AccessToken(ctx)
 	if err != nil {
-		return "", fmt.Errorf("xai credential unavailable: %w", err)
+		return "", fmt.Errorf("that xAI sign-in is not available right now. Sign in again, then retry.")
 	}
 	if strings.TrimSpace(token) == "" {
 		return "", errors.New("no xAI credential stored: run /xai-login to sign in")

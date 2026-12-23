@@ -93,10 +93,10 @@ func TestASupersededSignInDoesNotOverwriteANewerChoice(t *testing.T) {
 	if len(*seen) != 1 {
 		t.Fatalf("got %d notifications, want 1: the user has to be told the sign-in landed", len(*seen))
 	}
-	if !strings.Contains((*seen)[0], "signed in") {
+	if !strings.Contains((*seen)[0], "Signed in") {
 		t.Errorf("the outcome did not say the credential is ready: %q", (*seen)[0])
 	}
-	if !strings.Contains((*seen)[0], "another provider was chosen") {
+	if !strings.Contains((*seen)[0], "you picked another provider") {
 		t.Errorf("the outcome did not say the switch was superseded, so the choice reads as ignored: %q", (*seen)[0])
 	}
 }

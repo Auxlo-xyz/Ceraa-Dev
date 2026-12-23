@@ -133,7 +133,7 @@ func subcommandNames() []string { return knownSubcommands }
 // errNearMiss is the error for a first argument that is clearly a mistyped
 // subcommand.
 func errNearMiss(input, suggestion string) error {
-	return fmt.Errorf("unknown command %q; did you mean %q? (a prompt is anything else, e.g. %q)",
+	return fmt.Errorf("I do not know the command %q. Did you mean %q? Anything else is a prompt, for example %q.",
 		input, suggestion, "ceraa \"summarise this repo\"")
 }
 
@@ -155,9 +155,9 @@ func suggestFlag(c *cobra.Command, err error) error {
 	}
 	bad := strings.TrimPrefix(msg, prefix)
 	if suggestion, ok := nearMiss(bad, flagNames(c)); ok {
-		return fmt.Errorf("unknown flag %q; did you mean %q? (see %q)", "--"+bad, "--"+suggestion, c.CommandPath()+" --help")
+		return fmt.Errorf("I do not know the flag %q. Did you mean %q? See %q for the flags that work.", "--"+bad, "--"+suggestion, c.CommandPath()+" --help")
 	}
-	return err
+	return fmt.Errorf("I do not know the flag %q. See %q for the flags that work.", "--"+bad, c.CommandPath()+" --help")
 }
 
 // subcommandArgs rejects an unknown first argument on a command that only
@@ -174,9 +174,9 @@ func subcommandArgs(c *cobra.Command, args []string) error {
 		}
 	}
 	if suggestion, ok := nearMiss(args[0], names); ok {
-		return fmt.Errorf("unknown command %q for %q; did you mean %q?", args[0], c.CommandPath(), suggestion)
+		return fmt.Errorf("I do not know the command %q for %q. Did you mean %q?", args[0], c.CommandPath(), suggestion)
 	}
-	return fmt.Errorf("unknown command %q for %q", args[0], c.CommandPath())
+	return fmt.Errorf("I do not know the command %q for %q. Run %q to see what works.", args[0], c.CommandPath(), c.CommandPath()+" --help")
 }
 
 // applySubcommandSuggestions gives every grouping command the suggestion

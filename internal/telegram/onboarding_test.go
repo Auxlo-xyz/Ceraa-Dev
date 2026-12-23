@@ -18,7 +18,7 @@ func TestSetupTextIsPlainAndComplete(t *testing.T) {
 			t.Errorf("overview missing preview command for %s", tmpl.ID)
 		}
 	}
-	if !strings.Contains(overview, "No provider is configured yet") {
+	if !strings.Contains(overview, "No provider picked yet") {
 		t.Error("overview should state provider state plainly")
 	}
 
@@ -29,11 +29,11 @@ func TestSetupTextIsPlainAndComplete(t *testing.T) {
 		DataSources:   []string{"Local git repositories"},
 	}
 	preview := setupPlanText(plan, false)
-	if !strings.Contains(preview, "nothing created yet") || !strings.Contains(preview, "/setup apply dev-ops") {
+	if !strings.Contains(preview, "Nothing exists yet") || !strings.Contains(preview, "/setup apply dev-ops") {
 		t.Errorf("preview text missing confirm path:\n%s", preview)
 	}
 	applied := setupPlanText(plan, true)
-	if !strings.Contains(applied, "fill the TODO fields") {
+	if !strings.Contains(applied, "fill in the blanks") {
 		t.Errorf("applied text missing next step:\n%s", applied)
 	}
 	for _, text := range []string{overview, preview, applied} {

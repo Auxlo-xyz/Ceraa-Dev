@@ -19,23 +19,24 @@ import (
 var mcpCmd = &cobra.Command{
 	Use:     "mcp",
 	Aliases: []string{"m"},
-	Short:   "manage third-party mcps",
-	Long: `Third-party mcps are declared in mcps.yaml in ceraa's data dir
-(name, command, args, optional sha256 pin and env). An mcp is code on this
-box, so its first spawn waits for an explicit approval: read what you are
-pointing ceraa at, then approve it here. An approval is tied to a digest of
-the whole configuration: binary, args, env, endpoint and credential binding.
-Any change goes back to pending. Remote https endpoints are approved the
-same way, over their URL and the secret that will be sent there.
+	Short:   "Manage extra tools from other people (MCPs)",
+	Long: `Extra tools from other people are listed in mcps.yaml in
+Ceraa's data folder. One of these is code running on this computer,
+so it does not start until you approve it: read what you are pointing
+Ceraa at, then approve it here. Your approval covers exactly what you
+saw, the program, its arguments, its settings and any secret it gets.
+Change any of that and it asks again. Tools that live elsewhere over
+https work the same way, approved over their address and the secret
+that will be sent there.
 
   ceraa mcp list
   ceraa mcp approve <name>
 
-The auto-install lane is the model's own: it resolves a server it discovered
-(https release URL, pypi or npm package), spawns it sandboxed (no ceraa
-environment, writes confined to its own directory, capped resources), and
-records it in the auto manifest document in the session database. Nothing waits for an approval here; the
-sandbox is the gate, and this CLI only mirrors the lane for the operator.
+Ceraa can also install one it found by itself. That copy runs fenced
+in: no access to Ceraa's own settings, writes kept to its own folder,
+and limits on what it can use. The fence is the safety there, so
+nothing waits for approval, and this command just shows you the same
+list.
 
   ceraa mcp install <source> [--name x] [--version v]
   ceraa mcp remove <name>`,
@@ -45,7 +46,7 @@ var mcpApproveOutput outputFlags
 
 var mcpApproveCmd = &cobra.Command{
 	Use:   "approve <name>",
-	Short: "approve an mcp, recording its full-configuration digest",
+	Short: "Approve one of these tools, exactly as it is set up now",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		summary, err := tool.McpApprovalSummary(args[0])
@@ -56,7 +57,7 @@ var mcpApproveCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return emitResult(cmd, &mcpApproveOutput, fmt.Sprintf("approved %s (config digest %s...)\n%s\nthe running ceraa picks this up on its next registry build; restart it if it is idle", args[0], digest[:12], summary), struct {
+		return emitResult(cmd, &mcpApproveOutput, fmt.Sprintf("Approved %s, exactly as set up now.\n%s\nA running Ceraa picks this up when it next loads its tools. Restart it if it is idle and you want it sooner.", args[0], summary), struct {
 			Name   string `json:"name"`
 			SHA256 string `json:"sha256"`
 		}{args[0], digest})
@@ -67,7 +68,7 @@ var mcpListOutput outputFlags
 
 var mcpListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "list the declared mcps and their trust state",
+	Short: "List these tools and whether each is approved",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		out := cmd.OutOrStdout()
@@ -85,14 +86,14 @@ var mcpListCmd = &cobra.Command{
 			return nil
 		}
 		if mcpListOutput.verbose {
-			fmt.Fprintf(out, "Config: %s\nTrust:  %s\n", tool.McpConfigPath(), tool.McpTrustPath())
+			fmt.Fprintf(out, "Listed in: %s\nApprovals kept in: %s\n", tool.McpConfigPath(), tool.McpTrustPath())
 		}
 		lines, err := tool.McpList()
 		if err != nil {
 			return err
 		}
 		if len(lines) == 0 {
-			fmt.Fprintln(out, "no mcps declared; add one to "+tool.McpConfigPath())
+			fmt.Fprintln(out, "None listed yet. Add one to "+tool.McpConfigPath()+".")
 			return nil
 		}
 		for _, line := range lines {
@@ -107,7 +108,7 @@ var mcpInstallOutput outputFlags
 
 var mcpInstallCmd = &cobra.Command{
 	Use:   "install <source>",
-	Short: "install a discovered mcp server through the auto lane",
+	Short: "Install one of these tools the fenced-in way",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, _ := cmd.Flags().GetString("name")
@@ -126,7 +127,7 @@ var mcpInstallCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return emitResult(cmd, &mcpInstallOutput, out+"\nthe running ceraa picks the auto manifest up on its next registry build; restart it if it is idle", struct {
+		return emitResult(cmd, &mcpInstallOutput, out+"\nA running Ceraa picks this up when it next loads its tools. Restart it if it is idle and you want it sooner.", struct {
 			Source string `json:"source"`
 			Name   string `json:"name,omitempty"`
 			Result string `json:"result"`
@@ -139,7 +140,7 @@ var mcpRemoveOutput outputFlags
 
 var mcpRemoveCmd = &cobra.Command{
 	Use:   "remove <name>",
-	Short: "remove an auto-lane install (manifest entry and directory)",
+	Short: "Remove a fenced-in install and its folder",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := mcpRemoveMutation.confirm(cmd, fmt.Sprintf("remove mcp %q", args[0])); err != nil {
@@ -170,8 +171,8 @@ func init() {
 	mcpInstallMutation.addDryRun(mcpInstallCmd)
 	mcpRemoveMutation.add(mcpRemoveCmd)
 	mcpCmd.AddCommand(mcpRemoveCmd)
-	mcpInstallCmd.Flags().String("name", "", "mcp name; derived from the source when omitted")
-	mcpInstallCmd.Flags().String("version", "", "version pin where the source form takes one")
-	mcpInstallCmd.Flags().String("transport", "", "http to force remote-endpoint mode, stdio to force a local child")
-	mcpInstallCmd.Flags().String("auth", "", "bearer token or api key the endpoint wants; stored in the secret store")
+	mcpInstallCmd.Flags().String("name", "", "name for it, worked out from the source if you leave this out")
+	mcpInstallCmd.Flags().String("version", "", "exact version, where the source lets you pick one")
+	mcpInstallCmd.Flags().String("transport", "", "http if it lives elsewhere, stdio if it runs here")
+	mcpInstallCmd.Flags().String("auth", "", "the key it wants, kept with your other secrets")
 }

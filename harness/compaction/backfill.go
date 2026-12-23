@@ -9,8 +9,8 @@ import (
 
 // Backfill: the one-time, opt-in walk that makes old work matchable.
 // It rebuilds each memory index so discarded extracts use the current
-// 16 KB cap instead of the old 4 KB one, and harvests the Memory
-// Harvest bullets stored compaction summaries already carry into the
+// 16 KB cap instead of the old 4 KB one, and harvests the
+// worth-remembering bullets stored summaries already carry into the
 // claim store. No model runs and no transcript is re-read for facts:
 // the session authored those bullets when it folded, and dedupe makes
 // a second run a no-op. Dry-run reports what it would touch and

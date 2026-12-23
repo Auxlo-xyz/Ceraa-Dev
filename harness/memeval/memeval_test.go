@@ -102,3 +102,18 @@ func TestEvaluateSeparatesSearchAndListFromOpens(t *testing.T) {
 		t.Fatalf("report = %+v", rep)
 	}
 }
+
+// Current plain lines parse too: content first, handle after it.
+func TestParseRelatedBlockPlainLines(t *testing.T) {
+	block, ok := ParseRelatedBlock("<related-memory>\nBackground that may help with this message:\n- batch_edit_file hardening. (From an earlier conversation on 2026-12-03; session tg-1, entry 23.)\n- LGR messages endpoint. (From a note dated 2026-12-04: /workspace/ceraa/notes/workspace.md.)\n- Prefers blue.\n</related-memory>\n\nDo the thing")
+	if !ok || len(block.Entries) != 2 {
+		t.Fatalf("plain block entries = %+v ok=%v", block.Entries, ok)
+	}
+	session, note := block.Entries[0], block.Entries[1]
+	if session.Kind != EntrySession || session.Session != "tg-1" || !session.HasIndex || session.Number != 23 || session.Topic != "batch_edit_file hardening" {
+		t.Fatalf("session entry = %+v", session)
+	}
+	if note.Kind != EntryNote || note.Path != "/workspace/ceraa/notes/workspace.md" || note.Topic != "LGR messages endpoint" {
+		t.Fatalf("note entry = %+v", note)
+	}
+}

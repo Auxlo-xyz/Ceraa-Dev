@@ -73,7 +73,7 @@ func (p *providerState) profiles() map[string]config.ProviderProfile {
 func (p *providerState) setActive(provider string) error {
 	provider = strings.TrimSpace(provider)
 	if provider == "default" {
-		return errors.New("there is no default provider; choose a named profile")
+		return errors.New("pick a provider by name; there is no default one")
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -104,12 +104,12 @@ func (p *providerState) setActive(provider string) error {
 		}
 	}
 	if pinned := strings.TrimSpace(envs.Get("PROVIDER")); pinned != "" {
-		return fmt.Errorf("provider switch to %q did not persist: CERAA_PROVIDER pins %q in this process environment", provider, pinned)
+		return fmt.Errorf("that switch did not stick: CERAA_PROVIDER is set to %q, and that wins over the menu", pinned)
 	}
 	if strings.TrimSpace(envs.Get("API_URL")) != "" {
-		return fmt.Errorf("provider switch to %q did not take effect: CERAA_API_URL defines the provider in this process environment", provider)
+		return fmt.Errorf("that switch did not stick: CERAA_API_URL is set, and that wins over the menu")
 	}
-	return fmt.Errorf("provider switch to %q did not persist: another writer reverted config.json", provider)
+	return fmt.Errorf("that switch did not stick; something changed the settings back. Try again")
 }
 
 func (p *providerState) hasProfile(name string) bool {
@@ -124,10 +124,10 @@ func (p *providerState) hasProfile(name string) bool {
 func (p *providerState) setProfile(name string, profile config.ProviderProfile) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return errors.New("provider name is empty")
+		return errors.New("give the provider a name")
 	}
 	if name == "default" {
-		return errors.New("there is no default provider; choose a named profile")
+		return errors.New("pick a provider by name; there is no default one")
 	}
 	// Thinking parameters are resolved here, at the one place every provider is
 	// written through, so a model added by subscription, by API key or by hand
@@ -197,7 +197,7 @@ func (p *providerState) removeProfile(name string) (bool, error) {
 	removed := false
 	err := p.store.Update(func(cfg *config.Config) error {
 		if _, ok := cfg.ProviderProfiles[name]; !ok {
-			return fmt.Errorf("no provider named %s", name)
+			return fmt.Errorf("no provider called %s", name)
 		}
 		delete(cfg.ProviderProfiles, name)
 		removed = true
@@ -243,7 +243,7 @@ func (p *providerState) reasoning() string {
 func (p *providerState) setReasoning(level string) error {
 	level = strings.TrimSpace(level)
 	if level != "" && !llm.ReasonLevel(level).Valid() {
-		return errors.New("unknown reasoning level " + level)
+		return errors.New("I do not know that thinking level: " + level)
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()

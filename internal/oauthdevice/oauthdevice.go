@@ -481,7 +481,7 @@ func (m *Manager) SetOnToken(fn OnToken) {
 
 func (m *Manager) succeed(flow *Flow, token Token) {
 	if token.AccessToken == "" {
-		msg := "Token response did not include access_token"
+		msg := "the provider did not finish that sign-in"
 		flow.setStatus(StatusFailed, msg)
 		m.finish(flow, StatusFailed, msg)
 		return
@@ -490,7 +490,7 @@ func (m *Manager) succeed(flow *Flow, token Token) {
 	// provider issues both halves and the rest of this file assumes them, so a
 	// response missing the refresh token is a failed login, not a degraded one.
 	if m.config.Dialect.RequireRefreshToken && token.RefreshToken == "" {
-		msg := "Token response did not include refresh_token"
+		msg := "the provider did not finish that sign-in"
 		flow.setStatus(StatusFailed, msg)
 		m.finish(flow, StatusFailed, msg)
 		return
@@ -500,7 +500,7 @@ func (m *Manager) succeed(flow *Flow, token Token) {
 	m.mu.Unlock()
 	if onToken != nil {
 		if err := onToken(flow.ID, token); err != nil {
-			msg := "Could not save login: " + err.Error()
+			msg := "could not save login"
 			flow.setStatus(StatusFailed, msg)
 			m.finish(flow, StatusFailed, msg)
 			return

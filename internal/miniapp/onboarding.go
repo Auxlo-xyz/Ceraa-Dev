@@ -28,7 +28,7 @@ func (s *Server) onboardingService(w http.ResponseWriter, r *http.Request) (*onb
 		return nil, false
 	}
 	if s.cfg.Onboarding == nil {
-		http.Error(w, "setup is not exposed on this surface", http.StatusServiceUnavailable)
+		http.Error(w, "Setup is not available here right now. Send /setup in chat.", http.StatusServiceUnavailable)
 		return nil, false
 	}
 	return s.cfg.Onboarding, true
@@ -37,7 +37,7 @@ func (s *Server) onboardingService(w http.ResponseWriter, r *http.Request) (*onb
 func decodeOnboarding(w http.ResponseWriter, r *http.Request) (onboardingRequest, bool) {
 	var req onboardingRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		http.Error(w, "That request did not make sense, so nothing changed. Refresh and try again.", http.StatusBadRequest)
 		return req, false
 	}
 	return req, true
@@ -46,11 +46,11 @@ func decodeOnboarding(w http.ResponseWriter, r *http.Request) (onboardingRequest
 func onboardingError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, onboarding.ErrNotOwner):
-		http.Error(w, err.Error(), http.StatusForbidden)
+		writePlainError(w, err, http.StatusForbidden)
 	case errors.Is(err, onboarding.ErrNotConfirmed), errors.Is(err, onboarding.ErrNoTemplate):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writePlainError(w, err, http.StatusBadRequest)
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writePlainError(w, err, http.StatusInternalServerError)
 	}
 }
 

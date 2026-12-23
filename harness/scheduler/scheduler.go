@@ -24,12 +24,12 @@ import (
 const schemaVersion = 1
 
 var (
-	ErrJobNotFound     = errors.New("job not found")
-	ErrJobExists       = errors.New("job already exists")
-	ErrInvalidSchedule = errors.New("invalid schedule")
-	ErrScheduleInPast  = errors.New("schedule has no future run")
-	ErrNoRunner        = errors.New("runner callback is nil")
-	ErrAttemptConflict = errors.New("scheduler attempt conflicts with current execution")
+	ErrJobNotFound     = errors.New("that follow-up is gone")
+	ErrJobExists       = errors.New("that follow-up already exists")
+	ErrInvalidSchedule = errors.New("that schedule does not work")
+	ErrScheduleInPast  = errors.New("that time never comes round again")
+	ErrNoRunner        = errors.New("follow-ups cannot run here")
+	ErrAttemptConflict = errors.New("that follow-up is already running or no longer current")
 )
 
 type Status string
@@ -105,7 +105,7 @@ type Store struct {
 
 func New(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create scheduler directory: %w", err)
+		return nil, fmt.Errorf("I cannot set up my schedules right now, so that did not happen. Try again in a moment.")
 	}
 	_ = os.Chmod(filepath.Dir(path), 0o700)
 	_ = os.Chmod(path, 0o600)
@@ -118,10 +118,10 @@ func NewStore(path string) (*Store, error) {
 
 func (s *Store) Add(job Job) error {
 	if sessiontombstone.Is(sessiontombstone.Path(filepath.Dir(s.path)), job.SessionID) {
-		return fmt.Errorf("session %s was deleted; its jobs are not recorded", job.SessionID)
+		return errors.New("that chat was deleted, so its follow-ups were not saved")
 	}
 	if job.ID == "" {
-		return fmt.Errorf("%w: job id is empty", ErrInvalidSchedule)
+		return fmt.Errorf("%w: the follow-up has no id", ErrInvalidSchedule)
 	}
 	now := s.currentTime()
 	if err := validateSchedule(job); err != nil {
@@ -307,7 +307,7 @@ func (s *Store) RemoveAuthorized(id string, actorID int64, isOwner bool) (bool, 
 
 func (s *Store) Update(id string, update func(*Job) error) error {
 	if update == nil {
-		return errors.New("job update is nil")
+		return errors.New("there is no follow-up change to save")
 	}
 	s.mu.Lock()
 	var updatedJob Job
@@ -440,7 +440,7 @@ func (s *Store) CompleteAttempt(id, attemptID string, status Status, runError st
 
 func (s *Store) complete(id, attemptID string, status Status, runError string) error {
 	if status != StatusSuccess && status != StatusError {
-		return fmt.Errorf("%w: completion status %q", ErrInvalidSchedule, status)
+		return fmt.Errorf("%w: I do not know that finishing state %q", ErrInvalidSchedule, status)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -454,13 +454,13 @@ func (s *Store) complete(id, attemptID string, status Status, runError string) e
 				continue
 			}
 			if attemptID != "" && doc.Jobs[i].AttemptID != attemptID {
-				return fmt.Errorf("%w: job %q attempt %q", ErrAttemptConflict, id, attemptID)
+				return fmt.Errorf("%w: follow-up %q, attempt %q", ErrAttemptConflict, id, attemptID)
 			}
 			// Completion is only valid from running. Without this a late
 			// callback after recovery flipped error back to success, and
 			// a duplicate completion overwrote the recorded outcome.
 			if doc.Jobs[i].LastStatus != StatusRunning {
-				return fmt.Errorf("%w: job %q is %s, not running", ErrAttemptConflict, id, doc.Jobs[i].LastStatus)
+				return fmt.Errorf("%w: follow-up %q is %s, not running", ErrAttemptConflict, id, doc.Jobs[i].LastStatus)
 			}
 			doc.Jobs[i].LastStatus = status
 			doc.Jobs[i].LastError = runError
@@ -539,7 +539,7 @@ func (s *Store) RunWithInterval(ctx context.Context, interval time.Duration, cal
 		return ErrNoRunner
 	}
 	if interval <= 0 {
-		return errors.New("runner interval must be positive")
+		return errors.New("the repeat interval must be more than zero")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -657,10 +657,10 @@ func validateSchedule(job Job) error {
 		count++
 	}
 	if count != 1 {
-		return fmt.Errorf("%w: set exactly one interval, run_at, or cron", ErrInvalidSchedule)
+		return fmt.Errorf("%w: give one of interval, run_at, or cron", ErrInvalidSchedule)
 	}
 	if job.Interval < 0 || math.IsNaN(float64(job.Interval)) || math.IsInf(float64(job.Interval), 0) {
-		return fmt.Errorf("%w: invalid interval", ErrInvalidSchedule)
+		return fmt.Errorf("%w: that interval does not work", ErrInvalidSchedule)
 	}
 	if job.Cron != "" {
 		if _, err := parseCron(job.Cron); err != nil {
@@ -668,7 +668,7 @@ func validateSchedule(job Job) error {
 		}
 		if job.Timezone != "" {
 			if _, err := time.LoadLocation(job.Timezone); err != nil {
-				return fmt.Errorf("%w: invalid timezone: %v", ErrInvalidSchedule, err)
+				return fmt.Errorf("%w: I do not know the timezone %q. Use a name like Africa/Lagos, Europe/London, or Asia/Tokyo.", ErrInvalidSchedule, job.Timezone)
 			}
 		}
 	}
@@ -681,11 +681,11 @@ func (s *Store) loadUnlocked() (*state, error) {
 		if os.IsNotExist(err) {
 			return &state{Version: schemaVersion, Jobs: []Job{}}, nil
 		}
-		return nil, fmt.Errorf("read scheduler state: %w", err)
+		return nil, fmt.Errorf("I cannot see my schedules right now, so that did not happen. Try again in a moment.")
 	}
 	var doc state
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("decode scheduler state: %w", err)
+		return nil, fmt.Errorf("I cannot read my schedules right now, so that did not happen. Try again in a moment.")
 	}
 	if doc.Version == 0 {
 		doc.Version = schemaVersion
@@ -705,7 +705,7 @@ func (s *Store) saveUnlocked(doc *state) error {
 	doc.Version = schemaVersion
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode scheduler state: %w", err)
+		return fmt.Errorf("I could not save that schedule, so nothing changed. Try again in a moment.")
 	}
 	return atomicWrite(s.path, data)
 }
@@ -713,7 +713,7 @@ func (s *Store) saveUnlocked(doc *state) error {
 func (s *Store) withLock(fn func() error) error {
 	lock, err := flock.Acquire(s.lockPath)
 	if err != nil {
-		return fmt.Errorf("lock scheduler state: %w", err)
+		return fmt.Errorf("My schedules are busy right now, so that did not happen. Try again in a moment.")
 	}
 	defer lock.Release()
 	return fn()
@@ -748,7 +748,7 @@ var weekdayNames = map[string]int{"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu":
 func parseCron(expression string) (cronFields, error) {
 	parts := strings.Fields(expression)
 	if len(parts) != 5 {
-		return cronFields{}, fmt.Errorf("%w: cron requires five fields", ErrInvalidSchedule)
+		return cronFields{}, fmt.Errorf("%w: a cron time needs five fields", ErrInvalidSchedule)
 	}
 	minute, err := parseCronField(parts[0], 0, 59, nil)
 	if err != nil {
@@ -798,21 +798,21 @@ func parseCronFieldWithWild(field string, min, max int, names map[string]int) (m
 	for _, token := range strings.Split(strings.ToLower(field), ",") {
 		token = strings.TrimSpace(token)
 		if token == "" {
-			return nil, false, fmt.Errorf("%w: empty cron field", ErrInvalidSchedule)
+			return nil, false, fmt.Errorf("%w: one cron field is empty", ErrInvalidSchedule)
 		}
 		parts := strings.Split(token, "/")
 		if len(parts) > 2 {
-			return nil, false, fmt.Errorf("%w: invalid cron field %q", ErrInvalidSchedule, field)
+			return nil, false, fmt.Errorf("%w: cron field %q does not work", ErrInvalidSchedule, field)
 		}
 		base := parts[0]
 		if base == "" {
-			return nil, false, fmt.Errorf("%w: invalid cron field %q", ErrInvalidSchedule, field)
+			return nil, false, fmt.Errorf("%w: cron field %q does not work", ErrInvalidSchedule, field)
 		}
 		step := 1
 		if len(parts) == 2 {
 			value, err := strconv.Atoi(parts[1])
 			if err != nil || value <= 0 {
-				return nil, false, fmt.Errorf("%w: invalid cron step %q", ErrInvalidSchedule, parts[1])
+				return nil, false, fmt.Errorf("%w: cron step %q does not work", ErrInvalidSchedule, parts[1])
 			}
 			step = value
 		}
@@ -823,7 +823,7 @@ func parseCronFieldWithWild(field string, min, max int, names map[string]int) (m
 		case strings.Contains(base, "-"):
 			bounds := strings.Split(base, "-")
 			if len(bounds) != 2 {
-				return nil, false, fmt.Errorf("%w: invalid cron range %q", ErrInvalidSchedule, base)
+				return nil, false, fmt.Errorf("%w: cron range %q does not work", ErrInvalidSchedule, base)
 			}
 			var err error
 			start, err = cronValue(bounds[0], min, max, names)
@@ -835,7 +835,7 @@ func parseCronFieldWithWild(field string, min, max int, names map[string]int) (m
 				return nil, false, err
 			}
 			if start > end {
-				return nil, false, fmt.Errorf("%w: invalid cron range %q", ErrInvalidSchedule, base)
+				return nil, false, fmt.Errorf("%w: cron range %q does not work", ErrInvalidSchedule, base)
 			}
 		default:
 			value, err := cronValue(base, min, max, names)
@@ -860,7 +860,7 @@ func cronValue(raw string, min, max int, names map[string]int) (int, error) {
 	}
 	value, err := strconv.Atoi(raw)
 	if err != nil || value < min || value > max {
-		return 0, fmt.Errorf("%w: invalid cron value %q", ErrInvalidSchedule, raw)
+		return 0, fmt.Errorf("%w: cron value %q does not work", ErrInvalidSchedule, raw)
 	}
 	return value, nil
 }
@@ -874,7 +874,7 @@ func nextCronRun(expression, timezone string, from time.Time) (time.Time, error)
 	if timezone != "" {
 		location, err = time.LoadLocation(timezone)
 		if err != nil {
-			return time.Time{}, fmt.Errorf("%w: invalid timezone: %v", ErrInvalidSchedule, err)
+			return time.Time{}, fmt.Errorf("%w: I do not know the timezone %q. Use a name like Africa/Lagos, Europe/London, or Asia/Tokyo.", ErrInvalidSchedule, timezone)
 		}
 	}
 	local := from.In(location)
@@ -885,7 +885,7 @@ func nextCronRun(expression, timezone string, from time.Time) (time.Time, error)
 			return candidate.UTC(), nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("%w: no next run for cron %q", ErrInvalidSchedule, expression)
+	return time.Time{}, fmt.Errorf("%w: that cron time never comes round again: %q", ErrInvalidSchedule, expression)
 }
 
 func cronMatches(fields cronFields, candidate time.Time) bool {

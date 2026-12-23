@@ -45,7 +45,7 @@ func TestHandleInboxAppendsBackgroundReport(t *testing.T) {
 		t.Fatalf("messages = %d, want 1", len(sess.Messages))
 	}
 	content := sess.Messages[0].Content
-	for _, want := range []string{"[system note] Background task task-a (explore) completed:", "<task_result>found it"} {
+	for _, want := range []string{"[system note] Background work you started (explore) finished. Its report:", "found it"} {
 		if !strings.Contains(content, want) {
 			t.Errorf("the report turn is missing %q:\n%s", want, content)
 		}

@@ -58,7 +58,7 @@ func TestPermissionAndToolEventsAreAudited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prepared) != 0 || !strings.Contains(results["call-1"], "permission denied") {
+	if len(prepared) != 0 || !strings.Contains(results["call-1"], "user did not allow that") {
 		t.Fatalf("prepared = %d, results = %#v", len(prepared), results)
 	}
 

@@ -141,17 +141,19 @@ func ownerClaims(claims []Claim) []Claim {
 }
 
 // DeterministicBondProse renders owner claims and owner topic notes as
-// prose paragraphs with claim-id provenance. It is the fallback when no
-// consolidation model is configured or its output fails validation.
+// background notes in plain sentences, under plain headings. Claim-id
+// citations stay in the file for checking and are stripped at render
+// (CleanBondBodyForRender). It is the fallback when no consolidation
+// model is configured or its output fails validation.
 func DeterministicBondProse(claims []Claim, docs []NoteDoc) string {
 	owner := ownerClaims(claims)
 	sections := []struct {
 		title string
 		types map[ClaimType]bool
 	}{
-		{"User", map[ClaimType]bool{ClaimProfile: true}},
-		{"Preferences", map[ClaimType]bool{ClaimPreference: true}},
-		{"Rules", map[ClaimType]bool{ClaimConstraint: true}},
+		{"About them", map[ClaimType]bool{ClaimProfile: true}},
+		{"What they prefer", map[ClaimType]bool{ClaimPreference: true}},
+		{"Things to always respect", map[ClaimType]bool{ClaimConstraint: true}},
 		{"People", map[ClaimType]bool{ClaimPerson: true}},
 		{"Goals and decisions", map[ClaimType]bool{ClaimGoal: true, ClaimDecision: true}},
 	}
@@ -163,11 +165,11 @@ func DeterministicBondProse(claims []Claim, docs []NoteDoc) string {
 			if !sec.types[c.Type] {
 				continue
 			}
-			text := strings.TrimSpace(c.Text)
+			text := PlainSentence(c.Text)
 			if c.Undetermined {
-				text = "UNDETERMINED, conflicting versions, do not treat as settled: " + text + " | also: " + strings.Join(c.Conflicts, " | ")
+				text = UnsettledSentence(c.Text, c.Conflicts)
 			}
-			sentences = append(sentences, ensureSentence(text)+" ["+c.ID+"]")
+			sentences = append(sentences, text+" ["+c.ID+"]")
 		}
 		if len(sentences) == 0 {
 			continue
@@ -183,7 +185,10 @@ func DeterministicBondProse(claims []Claim, docs []NoteDoc) string {
 			continue
 		}
 		if about := strings.TrimSpace(d.About); about != "" {
-			topics = append(topics, "- "+clipSingleLine(about, 160)+" ("+d.Slug+".md)")
+			// No note path: the detail index below the rendered
+			// slice keeps the link, and the core reads as topics,
+			// not a file listing.
+			topics = append(topics, "- "+clipSingleLine(about, 160))
 		}
 	}
 	sort.Strings(topics)
@@ -191,7 +196,7 @@ func DeterministicBondProse(claims []Claim, docs []NoteDoc) string {
 		topics = topics[:12]
 	}
 	if len(topics) > 0 {
-		b.WriteString("\n## Active topics\n\n" + strings.Join(topics, "\n") + "\n")
+		b.WriteString("\n## What has been coming up\n\n" + strings.Join(topics, "\n") + "\n")
 	}
 	return strings.TrimSpace(b.String())
 }

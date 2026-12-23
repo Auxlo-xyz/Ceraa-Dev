@@ -93,7 +93,7 @@ func classifyToolError(message string) ToolErrorClass {
 	switch {
 	case m == "":
 		return ErrUnknown
-	case m == "canceled" || strings.Contains(m, "context canceled"):
+	case m == "canceled" || strings.Contains(m, "context canceled") || strings.Contains(m, "that was cancelled"):
 		return ErrCanceled
 
 	// A binary that is not installed. Worth its own case because it is the one
@@ -125,7 +125,12 @@ func classifyToolError(message string) ToolErrorClass {
 		// tool refusing it correctly.
 		strings.Contains(m, "has no "),
 		strings.Contains(m, "unknown tool"),
+		strings.Contains(m, "there is no tool called"),
+		strings.Contains(m, "i do not know how to run that here"),
+		strings.Contains(m, "that call did not go through"),
+		strings.Contains(m, "was skipped because step"),
 		strings.Contains(m, "permission denied"),
+		strings.Contains(m, "user did not allow that"),
 		strings.Contains(m, "timed out"),
 		strings.Contains(m, "timeout"),
 		strings.Contains(m, "deadline exceeded"):
