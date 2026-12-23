@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -265,31 +266,31 @@ func TestAlertTransitionsCooldownAndDedupe(t *testing.T) {
 	if alert == nil || alert.Kind != "degraded" {
 		t.Fatalf("entry alert = %+v", alert)
 	}
-	state = MarkAlertSent(state, alert, now)
+	state = MarkAlertRecorded(state, alert, now)
 	// Same problem again: deduped.
 	state, alert = EvaluateAlert(state, reportWith(StatusDegraded, "disk"), now.Add(10*time.Minute), cooldown, true)
 	if alert != nil {
 		t.Fatalf("same fingerprint re-alerted: %+v", alert)
 	}
-	// A different problem inside the cooldown pends instead of sending.
+	// A different problem inside the cooldown pends instead of logging.
 	state, alert = EvaluateAlert(state, reportWith(StatusDegraded, "backup"), now.Add(20*time.Minute), cooldown, true)
 	if alert != nil || !state.Pending {
 		t.Fatalf("cooldown change alert=%+v pending=%v, want pended", alert, state.Pending)
 	}
-	// After the cooldown the pended alert sends.
+	// After the cooldown the pended alert logs.
 	state, alert = EvaluateAlert(state, reportWith(StatusDegraded, "backup"), now.Add(2*time.Hour), cooldown, true)
 	if alert == nil {
-		t.Fatal("pended alert never sent after cooldown")
+		t.Fatal("pended alert never logged after cooldown")
 	}
-	state = MarkAlertSent(state, alert, now.Add(2*time.Hour))
+	state = MarkAlertRecorded(state, alert, now.Add(2*time.Hour))
 	// Worsening bypasses the cooldown.
 	state, alert = EvaluateAlert(state, reportWith(StatusUnhealthy, "audit_chain"), now.Add(2*time.Hour+time.Minute), cooldown, true)
 	if alert == nil || alert.Kind != "unhealthy" {
 		t.Fatalf("worsening alert = %+v", alert)
 	}
-	state = MarkAlertSent(state, alert, now.Add(2*time.Hour+time.Minute))
+	state = MarkAlertRecorded(state, alert, now.Add(2*time.Hour+time.Minute))
 	// Improving to degraded is silent; recovery closes the incident,
-	// pended by the cooldown, then sent.
+	// pended by the cooldown, then logged.
 	state, alert = EvaluateAlert(state, reportWith(StatusDegraded, "disk"), now.Add(2*time.Hour+2*time.Minute), cooldown, true)
 	if alert != nil {
 		t.Fatalf("improvement alerted: %+v", alert)
@@ -302,7 +303,7 @@ func TestAlertTransitionsCooldownAndDedupe(t *testing.T) {
 	if alert == nil || alert.Kind != "recovered" {
 		t.Fatalf("pended recovery = %+v", alert)
 	}
-	state = MarkAlertSent(state, alert, now.Add(4*time.Hour))
+	state = MarkAlertRecorded(state, alert, now.Add(4*time.Hour))
 	if state.AlertedFingerprint != "" || state.Pending {
 		t.Errorf("state after recovery = %+v", state)
 	}
@@ -348,5 +349,28 @@ func TestAlertStatePersists(t *testing.T) {
 	}
 	if got := LoadAlertState(filepath.Join(t.TempDir(), "missing.json")); got.LastStatus != "" {
 		t.Errorf("missing state = %+v, want fresh", got)
+	}
+}
+
+// TestAlertLogTextIsNotChatCopy pins the surface split: a degraded
+// transition renders as one plain daemon-log line, with none of the
+// emoji, bullet block, or owner instruction the old chat DM carried.
+func TestAlertLogTextIsNotChatCopy(t *testing.T) {
+	report := Report{Status: StatusDegraded, Checks: []Check{{
+		ID: "tunnel", Name: "Mini App tunnel", Status: StatusDegraded,
+		Summary: "tunnel should be up but is error",
+	}}}
+	_, alert := EvaluateAlert(AlertState{}, report, testNow, time.Hour, true)
+	if alert == nil {
+		t.Fatal("degraded transition produced no alert")
+	}
+	want := "health monitor: degraded; Mini App tunnel: tunnel should be up but is error"
+	if alert.LogText != want {
+		t.Errorf("LogText = %q, want %q", alert.LogText, want)
+	}
+	for _, chatOnly := range []string{"\n", "•", "🟠", "Run `ceraa health`"} {
+		if strings.Contains(alert.LogText, chatOnly) {
+			t.Errorf("LogText carries chat copy %q: %q", chatOnly, alert.LogText)
+		}
 	}
 }
