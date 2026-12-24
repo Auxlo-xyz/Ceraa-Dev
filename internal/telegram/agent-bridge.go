@@ -232,7 +232,7 @@ func needsAuthorizationFor(actor runActor) func(string, map[string]any) bool {
 		return tool.NeedsPermission
 	}
 	return func(name string, args map[string]any) bool {
-		if name == "bash" || name == "one" || name == "mcp_use" || strings.Contains(name, ".") {
+		if name == "bash" || name == "run_command_with_secret" || name == "one" || name == "mcp_use" || strings.Contains(name, ".") {
 			return true
 		}
 		return tool.NeedsPermission(name, args)
@@ -241,10 +241,11 @@ func needsAuthorizationFor(actor runActor) func(string, map[string]any) bool {
 
 // memberBashScope reports whether a scope+permission-key pair is a
 // restricted member's call whose allow-always must never be recorded
-// anywhere: bash, connector and mcp keys. The key, not the bare tool
+// anywhere: bash, secret-command, connector and mcp keys. The key, not the bare tool
 // name, is what pending callbacks carry.
 func memberBashScope(scope, permKey string) bool {
-	if permKey != "bash" && !strings.HasPrefix(permKey, "one:") &&
+	if permKey != "bash" && !strings.HasPrefix(permKey, "run_command_with_secret:") &&
+		!strings.HasPrefix(permKey, "one:") &&
 		!strings.HasPrefix(permKey, "mcp_use:") && !strings.Contains(permKey, ".") {
 		return false
 	}
@@ -263,7 +264,7 @@ func recordGrantAllowed(scope, permKey string) bool {
 // individually every time, with allow-always never recorded.
 func memberForcedCall(actor runActor, name string) bool {
 	return actor.restricted &&
-		(name == "bash" || name == "one" || name == "mcp_use" || strings.Contains(name, "."))
+		(name == "bash" || name == "run_command_with_secret" || name == "one" || name == "mcp_use" || strings.Contains(name, "."))
 }
 
 // authorizeToolFor parks gated calls for the owner's decision, scoped to

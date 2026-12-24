@@ -117,6 +117,171 @@ func resolveUsableSecret(name string) (string, error) {
 	return value, nil
 }
 
+// MaxSecretBindings caps one command at five stored credentials. The cap is
+// a deliberate blast-radius limit: a deployment may need several credentials
+// at once, but one call should not become a way to sweep the whole store into
+// a child process.
+const MaxSecretBindings = 5
+
+// SecretBinding names one stored secret and the environment variable it is
+// injected as. It carries references only, never a value, so it is safe in a
+// persisted spec.
+type SecretBinding struct {
+	Secret string
+	EnvVar string
+}
+
+// SecretBindingsFromArgs parses the legacy secret/env_var pair and the
+// secrets/env_vars arrays into one canonical list. Both forms may be combined,
+// up to MaxSecretBindings in total. env_vars is parallel to secrets; a blank
+// entry, or no env_vars at all, defaults from the secret name. Duplicate
+// environment names are refused because the later value would silently shadow
+// the earlier one in the child.
+func SecretBindingsFromArgs(args map[string]any) ([]SecretBinding, error) {
+	var bindings []SecretBinding
+	if raw, present := args["secret"]; present && raw != nil {
+		name, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("secret must be a stored secret name")
+		}
+		if strings.TrimSpace(name) != "" {
+			envVar, err := secretEnvVarArg(args, "env_var")
+			if err != nil {
+				return nil, err
+			}
+			bindings = append(bindings, SecretBinding{Secret: strings.TrimSpace(name), EnvVar: envVar})
+		} else if _, hasEnv := args["env_var"]; hasEnv {
+			return nil, fmt.Errorf("give the stored secret name")
+		}
+	} else if _, hasEnv := args["env_var"]; hasEnv {
+		// An env_var with no secret names nothing to inject.
+		if envVar, _ := args["env_var"].(string); strings.TrimSpace(envVar) != "" {
+			return nil, fmt.Errorf("give the stored secret name")
+		}
+	}
+
+	names, err := secretStringListArg(args, "secrets")
+	if err != nil {
+		return nil, err
+	}
+	envVars, err := secretStringListArg(args, "env_vars")
+	if err != nil {
+		return nil, err
+	}
+	if len(envVars) > 0 && len(envVars) != len(names) {
+		return nil, fmt.Errorf("env_vars must match secrets one for one, got %d env_vars for %d secrets", len(envVars), len(names))
+	}
+	for i, name := range names {
+		if strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("secrets[%d] must be a stored secret name", i)
+		}
+		envVar := ""
+		if i < len(envVars) {
+			envVar = strings.TrimSpace(envVars[i])
+		}
+		bindings = append(bindings, SecretBinding{Secret: strings.TrimSpace(name), EnvVar: envVar})
+	}
+
+	if len(bindings) == 0 {
+		return nil, fmt.Errorf("give at least one stored secret name")
+	}
+	if len(bindings) > MaxSecretBindings {
+		return nil, fmt.Errorf("at most %d stored secrets per command, got %d", MaxSecretBindings, len(bindings))
+	}
+	seen := make(map[string]string, len(bindings))
+	for i := range bindings {
+		if bindings[i].EnvVar == "" {
+			bindings[i].EnvVar = DefaultSecretEnvVarName(bindings[i].Secret)
+		}
+		if !ValidSecretEnvVarName(bindings[i].EnvVar) {
+			return nil, fmt.Errorf("env_var must be an environment variable name, got %q", bindings[i].EnvVar)
+		}
+		if previous, duplicate := seen[bindings[i].EnvVar]; duplicate {
+			return nil, fmt.Errorf("env_var %q is used for both %q and %q; give each secret its own env_var", bindings[i].EnvVar, previous, bindings[i].Secret)
+		}
+		seen[bindings[i].EnvVar] = bindings[i].Secret
+	}
+	return bindings, nil
+}
+
+func secretEnvVarArg(args map[string]any, key string) (string, error) {
+	raw, present := args[key]
+	if !present || raw == nil {
+		return "", nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be an environment variable name", key)
+	}
+	return strings.TrimSpace(value), nil
+}
+
+// secretStringListArg reads a string array in either shape it can arrive in:
+// []string from Translate, []any after a JSON round trip through a persisted
+// spec or a model call.
+func secretStringListArg(args map[string]any, key string) ([]string, error) {
+	raw, present := args[key]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	switch typed := raw.(type) {
+	case []string:
+		return append([]string(nil), typed...), nil
+	case []any:
+		out := make([]string, 0, len(typed))
+		for i, entry := range typed {
+			value, ok := entry.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s[%d] must be a string", key, i)
+			}
+			out = append(out, value)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%s must be a list of names", key)
+	}
+}
+
+// DefaultSecretEnvVarName derives the injection name from the secret name when
+// the caller omits one: uppercased, non-alphanumerics folded to underscores, a
+// leading digit prefixed. An explicit env_var still wins when given.
+func DefaultSecretEnvVarName(secretName string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(secretName) {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r - 'a' + 'A')
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	name := b.String()
+	if name == "" || (name[0] >= '0' && name[0] <= '9') {
+		name = "_" + name
+	}
+	return name
+}
+
+// ValidSecretEnvVarName keeps an injected name to something a shell can use.
+// A name with a space or newline is either ignored by the shell or, worse,
+// splits into a second variable.
+func ValidSecretEnvVarName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r == '_':
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // specEdits reads the edits argument in either shape it can arrive in.
 //
 // A spec is a map[string]any that may have been through JSON, where a
@@ -453,23 +618,43 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			// scrubbed below by the same redaction every other result goes through,
 			// so `env` and `echo $VAR` cannot deliver the value into the model's
 			// context.
-			name, _ := op.Spec.Args["secret"].(string)
-			envVar, _ := op.Spec.Args["env_var"].(string)
 			cmd, _ := op.Spec.Args["command"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
-			value, err := resolveUsableSecret(name)
+			bindings, err := SecretBindingsFromArgs(op.Spec.Args)
 			if err != nil {
+				result.Error = err.Error()
+				result.Status = StatusFailed
+				break
+			}
+			// Resolve every credential before the command starts: a missing
+			// or reserved name fails the whole call, never a half-injected
+			// deployment that runs with some credentials and not others.
+			childEnv := make([]string, 0, len(bindings))
+			for _, binding := range bindings {
+				value, resolveErr := resolveUsableSecret(binding.Secret)
+				if resolveErr != nil {
+					err = resolveErr
+					break
+				}
+				childEnv = append(childEnv, binding.EnvVar+"="+value)
+			}
+			if err != nil {
+				for i := range childEnv {
+					childEnv[i] = ""
+				}
 				result.Error = err.Error()
 				result.Status = StatusFailed
 				break
 			}
 			workDir = operationPath(workDir, workDir)
 			captureRmTargets(cmd, primitives.ShellStateCwd(op.StateKey, workDir), specSessionID(op))
-			r, err := primitives.RunShellStateScoped(ctx, cmd, workDir, SpecTimeout(op.Spec),
-				[]string{envVar + "=" + value}, op.StateKey, op.Scope)
-			// Overwrite the local so it is not left in a long-lived slice while the
-			// rest of the operation finishes.
-			value = ""
+			r, err := primitives.RunShellStateScopedWithHTTPHeaders(ctx, cmd, workDir, SpecTimeout(op.Spec),
+				childEnv, op.StateKey, op.Scope)
+			// Overwrite the entries so values are not left in a long-lived
+			// slice while the rest of the operation finishes.
+			for i := range childEnv {
+				childEnv[i] = ""
+			}
 			result.Output = r.Content
 			result.OutputPath = r.OutputPath
 			if r.OutputPath != "" {
@@ -488,7 +673,7 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 			cmd, _ := op.Spec.Args["command"].(string)
 			workDir, _ := op.Spec.Args["workdir"].(string)
 			captureRmTargets(cmd, primitives.ShellStateCwd(op.StateKey, workDir), specSessionID(op))
-			r, err := primitives.RunShellStateScoped(ctx, cmd, workDir, SpecTimeout(op.Spec), nil, op.StateKey, op.Scope)
+			r, err := primitives.RunShellStateScopedWithHTTPHeaders(ctx, cmd, workDir, SpecTimeout(op.Spec), nil, op.StateKey, op.Scope)
 			result.Output = r.Content
 			result.OutputPath = r.OutputPath
 			if r.OutputPath != "" {

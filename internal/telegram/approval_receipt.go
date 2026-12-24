@@ -35,6 +35,8 @@ func plainToolAction(tool string) string {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
 	case "bash":
 		return "run this command"
+	case "run_command_with_secret":
+		return "run this command with stored secrets"
 	case "write":
 		return "write this file"
 	case "edit", "edit_line", "batch_edit_file":

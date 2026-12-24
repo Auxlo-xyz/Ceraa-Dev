@@ -246,7 +246,7 @@ func ShellStateCwd(key, workDir string) string {
 const maxDeltaLines = 128
 
 func RunShellContext(parent context.Context, command string, workDir string, timeout time.Duration) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, nil, "", "")
+	return runShell(parent, command, workDir, timeout, nil, "", "", false)
 }
 
 // RunShellState runs a command on a shell whose working directory and exported
@@ -263,14 +263,24 @@ func RunShellContext(parent context.Context, command string, workDir string, tim
 // captured state: a secret handed to one command must not silently become part
 // of every later command's environment.
 func RunShellState(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey string) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, extraEnv, stateKey, "")
+	return runShell(parent, command, workDir, timeout, extraEnv, stateKey, "", false)
 }
 
 // RunShellStateScoped is RunShellState with the run's privacy scope, which
 // decides what the shell's CLI capability may do. Empty scope earns the
 // restricted op set, never the owner's.
 func RunShellStateScoped(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey, scope string) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, extraEnv, stateKey, scope)
+	return runShell(parent, command, workDir, timeout, extraEnv, stateKey, scope, false)
+}
+
+// RunShellStateScopedWithHTTPHeaders is RunShellStateScoped for the
+// model's own bash tool: scripted HTTP (curl, wget, python requests)
+// carries browser-shaped default headers, explicit headers winning.
+// Internal shell calls keep the plain runner, so an installer or a
+// provider probe never grows an Origin it did not ask for. See
+// httpheaders.go.
+func RunShellStateScopedWithHTTPHeaders(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey, scope string) (PrimitiveResult, error) {
+	return runShell(parent, command, workDir, timeout, extraEnv, stateKey, scope, true)
 }
 
 // RunShellContextWithEnv runs a command with extra environment entries.
@@ -279,10 +289,10 @@ func RunShellStateScoped(parent context.Context, command string, workDir string,
 // appears in the command line — which means it cannot be read out of `ps` — and
 // never enters this process's own environment.
 func RunShellContextWithEnv(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string) (PrimitiveResult, error) {
-	return runShell(parent, command, workDir, timeout, extraEnv, "", "")
+	return runShell(parent, command, workDir, timeout, extraEnv, "", "", false)
 }
 
-func runShell(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey, scope string) (PrimitiveResult, error) {
+func runShell(parent context.Context, command string, workDir string, timeout time.Duration, extraEnv []string, stateKey, scope string, httpHeaders bool) (PrimitiveResult, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
@@ -303,6 +313,8 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	}
 	var state *shellState
 	var cwdReset string
+	var shims *httpHeaderShims
+	shimsTried := false
 	if stateKey != "" {
 		shellStateStore.Lock()
 		state = shellStateStore.m[stateKey]
@@ -348,12 +360,16 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 			cwdReset = "[shell state reset: previous cwd outside allowed roots]"
 		}
 		scrubShellState(state)
+		if httpHeaders {
+			shims = setupHTTPHeaderShims(spoolDir, append(sanitizedEnv(), extraEnv...), state)
+			shimsTried = true
+		}
 		if spoolDir != "" {
 			baseFile, _ = os.CreateTemp(spoolDir, "base-*.snap")
 			snapFile, _ = os.CreateTemp(spoolDir, "snap-*.snap")
 		}
 		if baseFile != nil && snapFile != nil {
-			wrapped = buildShellWrapper(command, workDir, state, baseFile.Name(), snapFile.Name())
+			wrapped = buildShellWrapper(command, workDir, state, baseFile.Name(), snapFile.Name(), shimDir(shims), shimPyDir(shims))
 		}
 	}
 	cmd := exec.CommandContext(ctx, "bash", "-s")
@@ -370,6 +386,20 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	}
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(sanitizedEnv(), extraEnv...)
+	if httpHeaders && !shimsTried {
+		shims = setupHTTPHeaderShims(spoolDir, cmd.Env, nil)
+	}
+	if shims != nil {
+		// Last PATH wins in exec's dedup. A state-scoped shell also
+		// re-prepends the shim dir in its wrapper, after replaying the
+		// exported PATH a previous call left behind.
+		cmd.Env = append(cmd.Env, "PATH="+shims.dir+string(os.PathListSeparator)+envValue(cmd.Env, "PATH"))
+		pythonPath := shims.pyDir
+		if existing := envValue(cmd.Env, "PYTHONPATH"); existing != "" {
+			pythonPath += string(os.PathListSeparator) + existing
+		}
+		cmd.Env = append(cmd.Env, "PYTHONPATH="+pythonPath)
+	}
 	if stateKey != "" {
 		// The shell knows which session it belongs to, so commands that
 		// act on the current session (ceraa sessions export --current)
@@ -424,7 +454,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 	err := cmd.Run()
 	content := output.String()
 	if stateKey != "" && baseFile != nil && snapFile != nil {
-		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID=", "CERAA_BIN=", agentcap.EnvName+"=", "OCELLUS_HOME=", "OCELLUS_PROFILE_DIR=", "OCELLUS_CREDENTIALS="))); ok {
+		if next, ok := captureShellState(baseFile.Name(), snapFile.Name(), content, state, envNames(append(extraEnv, "CERAA_SESSION_ID=", "CERAA_BIN=", agentcap.EnvName+"=", "OCELLUS_HOME=", "OCELLUS_PROFILE_DIR=", "OCELLUS_CREDENTIALS=")), shimScrubPrefixes(shims)); ok {
 			shellStateStore.Lock()
 			shellStateStore.m[stateKey] = next
 			shellStateStore.Unlock()
@@ -482,7 +512,7 @@ func runShell(parent context.Context, command string, workDir string, timeout ti
 
 // buildShellWrapper wraps a command with the replay-and-capture preamble and
 // postamble that give one call the state of the calls before it.
-func buildShellWrapper(command, workDir string, state *shellState, basePath, snapPath string) string {
+func buildShellWrapper(command, workDir string, state *shellState, basePath, snapPath, shimPath, shimPyPath string) string {
 	var b strings.Builder
 	b.WriteString("__ceraa_base=" + shQuote(basePath) + "\n")
 	b.WriteString("__ceraa_snap=" + shQuote(snapPath) + "\n")
@@ -505,6 +535,21 @@ func buildShellWrapper(command, workDir string, state *shellState, basePath, sna
 		for _, line := range state.delta {
 			b.WriteString(line + "\n")
 		}
+	}
+	if shimPath != "" {
+		// After the delta replay, so an exported PATH from an earlier
+		// call cannot shadow the HTTP header shims, and before the base
+		// snapshot, so the shim dir itself never reads as a change the
+		// command made. captureShellState also scrubs it out of any
+		// PATH the command does export.
+		b.WriteString("export PATH=" + shQuote(shimPath) + ":\"$PATH\"\n")
+	}
+	if shimPyPath != "" {
+		// PYTHONPATH as well as the python shim: activating a venv
+		// puts its bin ahead of the shim dir, and a direct
+		// .venv/bin/python never looks at PATH at all. The
+		// sitecustomize on this path is what covers those.
+		b.WriteString("export PYTHONPATH=" + shQuote(shimPyPath) + "${PYTHONPATH:+:$PYTHONPATH}\n")
 	}
 	b.WriteString("export -p > \"$__ceraa_base\" 2>/dev/null\n")
 	b.WriteString("{\n" + command + "\n} </dev/null\n")
@@ -530,7 +575,7 @@ func shQuote(s string) string {
 // this code re-quoted. A variable that was removed re-enters through the
 // process environment on the next call, so removals are recorded and replayed
 // as unsets; injected extraEnv names are excluded from both directions.
-func captureShellState(basePath, snapPath, out string, prev *shellState, excluded map[string]bool) (*shellState, bool) {
+func captureShellState(basePath, snapPath, out string, prev *shellState, excluded map[string]bool, scrubPathPrefixes []string) (*shellState, bool) {
 	marker := "\n__CERAA_STATE__"
 	idx := strings.LastIndex(out, marker)
 	if idx < 0 {
@@ -558,17 +603,18 @@ func captureShellState(basePath, snapPath, out string, prev *shellState, exclude
 	snapSet := map[string]string{}
 	for _, l := range baseLines {
 		if n := exportName(l); n != "" {
-			baseSet[n] = l
+			baseSet[n] = scrubPathLine(l, scrubPathPrefixes)
 		}
 	}
 	for _, l := range snapLines {
 		if n := exportName(l); n != "" {
-			snapSet[n] = l
+			snapSet[n] = scrubPathLine(l, scrubPathPrefixes)
 		}
 	}
 	nextDelta := map[string]string{}
 	if prev != nil {
 		for _, l := range prev.delta {
+			l = scrubPathLine(l, scrubPathPrefixes)
 			if n := exportName(l); n != "" {
 				if _, there := snapSet[n]; there && !secretShapedEnv(n) && redact.SecretsInText(l) == l {
 					nextDelta[n] = l

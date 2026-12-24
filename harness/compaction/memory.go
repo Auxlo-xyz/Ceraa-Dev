@@ -794,14 +794,14 @@ func redactMemoryMessages(messages []sessionstore.Message) []sessionstore.Messag
 	return out
 }
 
-// secretRefKeys are argument keys whose value names a stored secret rather
-// than carrying one: run_command_with_secret's schema defines "secret" as
-// the name of the stored secret to inject and "env_var" as the environment
-// variable to inject it as. The secret store resolves both at run time, so
+// secretRefKeys are argument keys whose value names stored secrets rather
+// than carrying them: run_command_with_secret's schema defines "secret" and
+// "secrets" as names to inject and "env_var"/"env_vars" as the environment
+// variables to inject them as. The secret store resolves them at run time, so
 // the memory keeps them whole: the name is what memory retrieval and an
 // audit need to know which secret a call used, and masking it protects
 // nothing. Top-level only, because the reference keys are schema fields.
-var secretRefKeys = map[string]bool{"secret": true, "env_var": true}
+var secretRefKeys = map[string]bool{"secret": true, "env_var": true, "secrets": true, "env_vars": true}
 
 // redactToolCallArgs scrubs one tool call's args without breaking their
 // shape. Args decode as JSON; the reference keys are lifted out whole,
