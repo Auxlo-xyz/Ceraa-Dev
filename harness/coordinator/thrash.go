@@ -94,13 +94,25 @@ func bashCommand(sess *sessionstore.Session, opID string) string {
 	return ""
 }
 
+// credentialRedactedNote is the warning that rides a result the credential
+// filter scrubbed. Redaction is not a failure and never rolls edits back:
+// the work stands, the user gets told, and the model must not retry with
+// the raw value to get around the filter.
+const credentialRedactedNote = "\nWarning: credentials in that result were redacted before they reached you. " +
+	"Nothing was rolled back and any edits are kept as they are. " +
+	"Tell the user the credentials were redacted, and do not retry with the raw credential; refer to it by its secret name instead."
+
 // observe records one tool outcome and returns the note to attach to the
 // result the model reads next, or "" when nothing is wrong. The second return
 // says whether a breaker fired on THIS call: a thrash streak or six
 // unverified edits to one file, which is when the runner rolls back to
 // the last boundary.
-func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expensive bool) (string, bool) {
+func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expensive bool, redacted ...bool) (string, bool) {
+	credentialRedacted := len(redacted) > 0 && redacted[0]
 	var notes []string
+	if credentialRedacted {
+		notes = append(notes, credentialRedactedNote)
+	}
 	tripped := false
 	for _, editedPath := range editedPaths {
 		t.edits[editedPath]++
@@ -108,9 +120,15 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 			t.rolledBackAt[editedPath] = t.edits[editedPath]
 			t.rolledBackFile[editedPath] = true
 			t.nudgedFile[editedPath] = true
-			notes = append(notes, fmt.Sprintf(editRepeatRollbackNudge, editedPath, t.edits[editedPath]))
-			tripped = true
-			t.trips++
+			if credentialRedacted {
+				// Warn only. A credential redaction never puts edits back,
+				// however many unverified edits stand behind it.
+				notes = append(notes, fmt.Sprintf(editRepeatNudge, editedPath, t.edits[editedPath]))
+			} else {
+				notes = append(notes, fmt.Sprintf(editRepeatRollbackNudge, editedPath, t.edits[editedPath]))
+				tripped = true
+				t.trips++
+			}
 		} else if t.edits[editedPath] >= editRepeatNudgeLimit && !t.nudgedFile[editedPath] {
 			t.nudgedFile[editedPath] = true
 			notes = append(notes, fmt.Sprintf(editRepeatNudge, editedPath, t.edits[editedPath]))
@@ -131,6 +149,12 @@ func (t *thrashTracker) observe(tool, errText string, editedPaths []string, expe
 			t.rolledBackFile = map[string]bool{}
 			t.rolledBackAt = map[string]int{}
 		}
+		return strings.Join(notes, "\n"), tripped
+	}
+	if credentialRedacted {
+		// A failure the credential filter touched is not grinding: the
+		// redaction warning above is the whole response, no streak, no
+		// rollback, edits preserved.
 		return strings.Join(notes, "\n"), tripped
 	}
 	sig := sigFor(tool, errText)

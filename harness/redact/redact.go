@@ -204,6 +204,10 @@ func isWordByte(c byte) bool {
 
 const redactionMarker = "«redacted"
 
+// HasMarker reports whether text already carries a redaction marker, so a
+// caller can tell a credential was scrubbed without seeing the value.
+func HasMarker(text string) bool { return strings.Contains(text, redactionMarker) }
+
 // Pattern is one credential shape in the shared table. Name identifies the
 // shape in findings and decisions; RE matches it; SecretGroup is the capture
 // group holding the credential itself, zero being the whole match. The table

@@ -630,6 +630,9 @@ func TestASecretHandedToACommandNeverComesBack(t *testing.T) {
 		if !strings.Contains(r.Output, "redacted") {
 			t.Errorf("expected a redaction marker in %q", r.Output)
 		}
+		if !r.Redacted {
+			t.Error("result must flag the redaction so the runner can warn instead of rolling back")
+		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("timeout")
 	}

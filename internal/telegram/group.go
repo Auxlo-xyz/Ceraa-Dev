@@ -1092,13 +1092,13 @@ func handleGroupMessage(token string, allowID int64, u update) {
 			send(token, chatID, err.Error())
 			return
 		}
-		noticeID := downloadNoticeStartThread(token, chatID, threadID)
+		noticeID := downloadNoticeStartFor(token, chatID, threadID, true)
 		path, err := downloadTelegramFileCapped(token, photo.FileID, photo.FileSize, "", groupMediaMaxFileBytes)
 		if err != nil {
 			logger.Warn("telegram: group photo download failed: " + err.Error())
 			reservation.release()
 			admitted.release()
-			downloadNoticeDone(token, chatID, noticeID, false)
+			downloadNoticeDoneFor(token, chatID, noticeID, false, true)
 			return
 		}
 		settleReservation(reservation, path)
@@ -1108,7 +1108,7 @@ func handleGroupMessage(token string, allowID int64, u update) {
 			kind: "photo", path: path, fileID: photo.FileID, caption: prompt,
 			width: photo.Width, height: photo.Height,
 		})
-		downloadNoticeDone(token, chatID, noticeID, true)
+		downloadNoticeDoneFor(token, chatID, noticeID, true, true)
 		admitted.enqueue(caption, u.UpdateID)
 		return
 	}
@@ -1192,13 +1192,14 @@ func saveGroupMedia(token string, msg *tgMessage, updateID int, fileID string, s
 		send(token, chatID, err.Error())
 		return
 	}
-	noticeID := downloadNoticeStartThread(token, chatID, threadID)
+	quiet := isImageUpload(kind, mediaMetaFromMessage(msg, kind, "", fileID, name).mimeType, name)
+	noticeID := downloadNoticeStartFor(token, chatID, threadID, quiet)
 	path, err := downloadTelegramFileCapped(token, fileID, size, name, groupMediaMaxFileBytes)
 	if err != nil {
 		logger.Warn("telegram: group media download failed: " + err.Error())
 		reservation.release()
 		admitted.release()
-		downloadNoticeDone(token, chatID, noticeID, false)
+		downloadNoticeDoneFor(token, chatID, noticeID, false, quiet)
 		return
 	}
 	settleReservation(reservation, path)
@@ -1208,7 +1209,7 @@ func saveGroupMedia(token string, msg *tgMessage, updateID int, fileID string, s
 	media.threadID = threadID
 	media.caption = caption
 	captureIncomingMedia(media)
-	downloadNoticeDone(token, chatID, noticeID, true)
+	downloadNoticeDoneFor(token, chatID, noticeID, true, quiet)
 	if admitted != nil {
 		admitted.enqueue(caption, updateID)
 	}

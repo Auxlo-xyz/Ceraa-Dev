@@ -168,6 +168,10 @@ type ResultEvent struct {
 	// or a manager-level refusal), which also keeps results persisted before
 	// this field existed free of a stale line.
 	WallTime time.Duration `json:"wall_time,omitempty"`
+	// Redacted says the credential filter scrubbed a value out of Output
+	// or Error. It is a warning signal, never a failure: the work stands,
+	// edits are preserved, and nothing rolls back because of it.
+	Redacted bool `json:"redacted,omitempty"`
 }
 
 // ToolRunner allows tools to be executed by the operation manager. RunTool
@@ -1004,9 +1008,17 @@ func (m *LocalManager) dispatch(ctx context.Context, op Operation) ResultEvent {
 		result.Error = "that was cancelled or timed out, so it is unclear whether it took effect. Check before trying again."
 	}
 
-	// Scrub secrets from results before persistence
-	result.Output = redact.SecretsInText(result.Output)
-	result.Error = redact.SecretsInText(result.Error)
+	// Scrub secrets from results before persistence. Record that it
+	// happened: the runner warns and notifies instead of treating the
+	// redaction as a failure or rolling edits back over it.
+	if scrubbed := redact.SecretsInText(result.Output); scrubbed != result.Output {
+		result.Output = scrubbed
+		result.Redacted = true
+	}
+	if scrubbed := redact.SecretsInText(result.Error); scrubbed != result.Error {
+		result.Error = scrubbed
+		result.Redacted = true
+	}
 
 	return result
 }

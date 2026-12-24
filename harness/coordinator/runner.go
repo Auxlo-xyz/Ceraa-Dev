@@ -2113,8 +2113,22 @@ func (r *Runner) Run(ctx context.Context, user string) (Result, error) {
 							thrashErr = cmd + "\n" + thrashErr
 						}
 					}
-					observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPaths(sess, result.OpID, result.Status), expensiveTurn(sess))
-					if tripped {
+					// Credential redaction is a warning, never a rollback:
+					// the filter scrubbing a value out of the result (or
+					// out of the call that made the edit) must not put
+					// edits back. The note tells the model to notify the
+					// user the credentials were redacted.
+					credentialRedacted := result.Redacted || redact.HasMarker(result.Output) || redact.HasMarker(result.Error)
+					if !credentialRedacted {
+						if call, ok := callByID[result.OpID]; ok && redact.SecretsInText(call.Arguments) != call.Arguments {
+							credentialRedacted = true
+						}
+					}
+					if credentialRedacted {
+						logger.Warn("credentials redacted in tool result; edits preserved, no rollback")
+					}
+					observeNote, tripped := thrash.observe(toolByCall[result.OpID], thrashErr, r.editedPaths(sess, result.OpID, result.Status), expensiveTurn(sess), credentialRedacted)
+					if tripped && !credentialRedacted {
 						observeNote = appendThrashRollback(r.cfg.SessionID, observeNote)
 						if degradation.note("thrash-trip", 2) {
 							pendingDegradationFold = true
