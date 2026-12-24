@@ -85,7 +85,7 @@ type externalRedactMark struct {
 // the stored copy is history, and history must not become the place a
 // credential outlives its store. Structured args are copied, never
 // mutated in place, because the live spec shares the map. The secret
-// and env_var reference keys keep their values: they name a stored
+// and env_var/secrets/env_vars reference keys keep their values: they name stored
 // secret, they are not one.
 //
 // Fields unchanged since the last save under the same literal

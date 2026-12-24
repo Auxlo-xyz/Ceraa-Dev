@@ -958,7 +958,7 @@ func redactArgsMap(args map[string]any) map[string]any {
 	refs := map[string]any{}
 	scrubbed := make(map[string]any, len(args))
 	for k, v := range args {
-		if k == "secret" || k == "env_var" {
+		if k == "secret" || k == "env_var" || k == "secrets" || k == "env_vars" {
 			refs[k] = v
 			continue
 		}

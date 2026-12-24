@@ -40,3 +40,22 @@ func TestRedactForPersistenceScrubsRawArgsSummariesOutputs(t *testing.T) {
 		t.Fatalf("secret reference name was masked: %s", sess.Messages[0].ToolCalls[0].Args)
 	}
 }
+
+// Multi-secret names are references, not values: persistence redaction keeps
+// them readable for audit while scrubbing real values around them.
+func TestRedactArgsMapKeepsMultiSecretReferences(t *testing.T) {
+	out := redactArgsMap(map[string]any{
+		"command":  "deploy",
+		"secrets":  []string{"API_KEY", "DB_PASS"},
+		"env_vars": []string{"API", "DB"},
+		"token":    "<redacted>",
+	})
+	secrets, _ := out["secrets"].([]string)
+	envVars, _ := out["env_vars"].([]string)
+	if len(secrets) != 2 || secrets[0] != "API_KEY" || len(envVars) != 2 || envVars[1] != "DB" {
+		t.Fatalf("multi-secret references were redacted: %v", out)
+	}
+	if out["token"] == "<redacted>" {
+		t.Fatalf("a real credential value survived: %v", out)
+	}
+}

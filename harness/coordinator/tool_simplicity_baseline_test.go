@@ -41,7 +41,7 @@ var toolByteBaseline = map[string]int{
 	"bash": 586, "edit": 755, "forget": 513, "goal": 396,
 	"list_secrets": 670, "mcp_use": 679, "one": 839, "question": 642,
 	"read": 598, "recall": 855, "research": 638, "run_batch": 1113,
-	"run_command_with_secret": 621, "schedule": 706, "send_media": 713,
+	"run_command_with_secret": 888, "schedule": 706, "send_media": 713,
 	"subagent": 889, "tg_react": 698, "webfetch": 681, "websearch": 749,
 	"write": 595,
 }
@@ -51,6 +51,11 @@ var toolByteBaseline = map[string]int{
 // history at all. Surfacing them costs 100 bytes on this tool, paid for
 // many times over by the shorter summary label description every
 // summary-carrying tool repeats; the catalogue total fell by 890 bytes.
+//
+// run_command_with_secret pin raised 2026-12-24: secrets/env_vars arrays
+// let one deployment command carry up to five credentials instead of one.
+// The declaration stays under the 900-byte lean ceiling, and the catalogue
+// total remains below its baseline.
 //
 // run_batch bytes: the summary-carrying envelope is what user-facing
 // runs always sent; it is now frozen in the tool window and measured

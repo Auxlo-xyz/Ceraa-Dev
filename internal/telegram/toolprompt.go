@@ -82,6 +82,10 @@ func plainArgLabel(key string) string {
 		return "input"
 	case "workdir", "cwd":
 		return "folder"
+	case "secret", "secrets":
+		return "secrets"
+	case "env_var", "env_vars":
+		return "env vars"
 	}
 	return strings.ReplaceAll(key, "_", " ")
 }
@@ -100,7 +104,7 @@ var payloadSizeFields = map[string]string{
 // whether that tool also carries a payload worth sizing.
 func primaryToolArg(tool string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "bash":
+	case "bash", "run_command_with_secret":
 		return "command", true
 	case "read", "write":
 		return "path", true
@@ -173,6 +177,8 @@ func scalarText(value any) string {
 		return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", typed), "0"), ".")
 	case int, int64, float32:
 		return fmt.Sprintf("%d", typed)
+	case []string:
+		return strings.Join(typed, ", ")
 	case []any, map[string]any:
 		if encoded, err := json.Marshal(typed); err == nil {
 			return string(encoded)

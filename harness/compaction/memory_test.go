@@ -474,3 +474,30 @@ func TestMemoryKeepsSecretReferenceNames(t *testing.T) {
 		t.Fatalf("a $VAR reference was masked in non-JSON args: %s", got)
 	}
 }
+
+// Multi-secret reference names survive stored-copy redaction exactly like the
+// legacy pair, while a real value elsewhere still scrubs.
+func TestMemoryKeepsMultiSecretReferenceNames(t *testing.T) {
+	msgs := []sessionstore.Message{{
+		Role: llm.RoleAssistant,
+		ToolCalls: []sessionstore.ToolCallRef{{
+			ID:   "call-5",
+			Name: "run_command_with_secret",
+			Args: `{"command":"deploy","secrets":["API_KEY","DB_PASS"],"env_vars":["API","DB"],"token":"<redacted>"}`,
+		}},
+	}}
+	got := redactMemoryMessages(msgs)[0].ToolCalls[0].Args
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatalf("stored args unparseable: %s", got)
+	}
+	secrets, _ := parsed["secrets"].([]any)
+	envVars, _ := parsed["env_vars"].([]any)
+	if len(secrets) != 2 || secrets[0] != "API_KEY" || secrets[1] != "DB_PASS" ||
+		len(envVars) != 2 || envVars[0] != "API" || envVars[1] != "DB" {
+		t.Fatalf("multi-secret reference names were redacted: %s", got)
+	}
+	if strings.Contains(got, "<redacted>") {
+		t.Fatalf("a real credential value survived: %s", got)
+	}
+}

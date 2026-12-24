@@ -29,91 +29,61 @@ type RunCommandWithSecretTool struct{}
 
 func (t *RunCommandWithSecretTool) Name() string { return "run_command_with_secret" }
 func (t *RunCommandWithSecretTool) Description() string {
-	return "Run a command with a stored secret in an environment variable. The value is never shown. env_var defaults to the secret name."
+	return "Run a command with up to five stored secrets in env vars. Values never shown. secret/env_var for one, secrets/env_vars for several; env names default to secret names."
 }
 func (t *RunCommandWithSecretTool) Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"command": map[string]any{"type": "string"},
-			"secret":  map[string]any{"type": "string"},
-			"env_var": map[string]any{"type": "string"},
-			"workdir": map[string]any{"type": "string"},
-			"timeout": map[string]any{"type": "integer", "description": "Seconds to wait, at most 3600."},
+			"command":  map[string]any{"type": "string"},
+			"secret":   map[string]any{"type": "string"},
+			"env_var":  map[string]any{"type": "string"},
+			"secrets":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": operation.MaxSecretBindings, "description": "Stored secret names, up to five total."},
+			"env_vars": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": operation.MaxSecretBindings, "description": "Env names matching secrets; blanks default."},
+			"workdir":  map[string]any{"type": "string"},
+			"timeout":  map[string]any{"type": "integer", "description": "Seconds to wait, at most 3600."},
 		},
-		"required": []string{"command", "secret"},
+		"required": []string{"command"},
 	}
 }
 
 func (t *RunCommandWithSecretTool) Translate(args map[string]any) (operation.Spec, error) {
 	command, _ := args["command"].(string)
-	name, _ := args["secret"].(string)
-	envVar, _ := args["env_var"].(string)
 	workdir, _ := args["workdir"].(string)
 	if strings.TrimSpace(command) == "" {
 		return operation.Spec{}, fmt.Errorf("give the command to run")
 	}
-	if strings.TrimSpace(name) == "" {
-		return operation.Spec{}, fmt.Errorf("give the stored secret name")
+	bindings, err := operation.SecretBindingsFromArgs(args)
+	if err != nil {
+		return operation.Spec{}, err
 	}
-	if strings.TrimSpace(envVar) == "" {
-		envVar = defaultEnvVarName(name)
-	}
-	if !validEnvVarName(envVar) {
-		return operation.Spec{}, fmt.Errorf("env_var must be an environment variable name, got %q", envVar)
-	}
-	return operation.Spec{Type: "run_command_with_secret", Args: map[string]any{
-		"command": command, "secret": strings.TrimSpace(name), "env_var": envVar, "workdir": workdir,
+	specArgs := map[string]any{
+		"command": command, "workdir": workdir,
 		// Carried raw, exactly as bash carries it: the schema above lets the
 		// coordinator coerce first, and SpecTimeout reads what arrives.
 		"timeout": args["timeout"],
-	}}, nil
+	}
+	if len(bindings) == 1 {
+		// Keep the original spec shape for one credential, so recorded
+		// sessions and older readers see exactly what they always saw.
+		specArgs["secret"] = bindings[0].Secret
+		specArgs["env_var"] = bindings[0].EnvVar
+	} else {
+		names := make([]string, 0, len(bindings))
+		envVars := make([]string, 0, len(bindings))
+		for _, binding := range bindings {
+			names = append(names, binding.Secret)
+			envVars = append(envVars, binding.EnvVar)
+		}
+		specArgs["secrets"] = names
+		specArgs["env_vars"] = envVars
+	}
+	return operation.Spec{Type: "run_command_with_secret", Args: specArgs}, nil
 }
 func (t *RunCommandWithSecretTool) TranslateResult(op operation.Operation) string { return op.Output }
 func (t *RunCommandWithSecretTool) Sequential() bool                              { return true }
 func (t *RunCommandWithSecretTool) SequentialQueue() string                       { return "shell" }
 func (t *RunCommandWithSecretTool) MutationKey(map[string]any) string             { return "secret-run" }
-
-// defaultEnvVarName derives the injection name from the secret name when the
-// caller omits env_var: uppercased, non-alphanumerics folded to underscores,
-// a leading digit prefixed. The explicit env_var still wins when given.
-func defaultEnvVarName(secret string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(secret) {
-		switch {
-		case r >= 'a' && r <= 'z':
-			b.WriteRune(r - 'a' + 'A')
-		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	name := b.String()
-	if name == "" || (name[0] >= '0' && name[0] <= '9') {
-		name = "_" + name
-	}
-	return name
-}
-
-// validEnvVarName keeps the injected name to something a shell can actually use.
-//
-// Checked here rather than at exec time because a name with a space or a newline
-// in it is either ignored by the shell or, worse, splits into a second variable.
-func validEnvVarName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for i, r := range name {
-		switch {
-		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r == '_':
-		case i > 0 && r >= '0' && r <= '9':
-		default:
-			return false
-		}
-	}
-	return true
-}
 
 // ListSecretsTool reports which secret names the model may ask for.
 //

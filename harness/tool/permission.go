@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"sort"
 	"strings"
 	"unicode"
 
+	"ceraa/harness/operation"
 	"ceraa/internal/pathguard"
 )
 
@@ -30,7 +32,8 @@ import (
 //     rendered command, crude and deliberate: prompting on every command
 //     makes ordinary work unusable, and the scan catches the shapes that
 //     matter. A secret-bearing command gets the same scan, so curl or wget
-//     with a secret in the environment asks first.
+//     with secrets in the environment asks first. A malformed or over-cap
+//     secret list also asks: Translate rejects it, but the gate fails closed.
 //   - one asks for every op=run, GET included. A GET through the
 //     passthrough still spends the whole connected-app grant: it can read
 //     any mailbox, drive or CRM the key reaches, and the method alone does
@@ -60,6 +63,11 @@ func NeedsPermission(name string, args map[string]any) bool {
 		// asks, and the operation layer refuses it outright regardless.
 		return pathguard.Sensitive(argString(args, "path"))
 	case "bash", "run_command_with_secret":
+		if name == "run_command_with_secret" {
+			if _, err := operation.SecretBindingsFromArgs(args); err != nil {
+				return true
+			}
+		}
 		lower := strings.ToLower(commandArg(args))
 		for _, risky := range riskyCommands {
 			if strings.Contains(lower, risky) {
@@ -147,11 +155,31 @@ func PlanModeAllowed(name string, args map[string]any) bool {
 // different authorities: mcp_use install, remove and each called tool are
 // separate grants, and a One run grant names the exact action+connection
 // pair (hashed, so the stored key carries no provider identifiers).
-// Legacy grants recorded under the bare names mcp_use and one therefore
+// A secret command grant names the exact secret/env pairs it approved
+// (hashed, so the stored key carries no secret names): approving one
+// credential set never blanket-approves another. Legacy grants recorded
+// under the bare names mcp_use, one, and run_command_with_secret therefore
 // stop matching and the next call prompts again: fail closed, never a
 // silent widening of an old yes.
 func PermissionKey(name string, args map[string]any) string {
 	switch name {
+	case "run_command_with_secret":
+		bindings, err := operation.SecretBindingsFromArgs(args)
+		if err != nil {
+			// Malformed calls get a key no valid grant can match.
+			raw, _ := json.Marshal(args)
+			sum := sha256.Sum256(raw)
+			return "run_command_with_secret:invalid:" + hex.EncodeToString(sum[:8])
+		}
+		parts := make([]string, 0, len(bindings))
+		for _, binding := range bindings {
+			parts = append(parts, binding.Secret+"\x00"+binding.EnvVar)
+		}
+		// Order in the call is presentation, not authority: the same set
+		// in another order is the same grant.
+		sort.Strings(parts)
+		sum := sha256.Sum256([]byte(strings.Join(parts, "\x01")))
+		return "run_command_with_secret:" + hex.EncodeToString(sum[:8])
 	case "mcp_use":
 		switch argString(args, "action") {
 		case "call":
