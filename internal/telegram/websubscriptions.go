@@ -62,7 +62,7 @@ func subscriptionFlowState(id string) miniapp.SubscriptionFlow {
 	if flow.SignedIn {
 		flow.Status = "signed_in"
 	}
-	owner := defaultState.allowedUserID()
+	owner := ownerID()
 	switch id {
 	case "codex":
 		if f := codexFlowForChat(owner); f != nil {
@@ -145,7 +145,7 @@ func webSubscriptionAction(token string) func(id, action, value string) (miniapp
 		if _, ok := subscriptionLabels[id]; !ok {
 			return miniapp.SubscriptionFlow{}, fmt.Errorf("I do not know that sign-in. Refresh and try again.")
 		}
-		owner := defaultState.allowedUserID()
+		owner := ownerID()
 		if owner <= 0 {
 			return miniapp.SubscriptionFlow{}, fmt.Errorf("no owner has claimed this bot yet, so sign-ins are off. Send /start in chat first.")
 		}
