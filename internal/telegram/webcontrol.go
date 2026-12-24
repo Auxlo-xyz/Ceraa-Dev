@@ -833,7 +833,7 @@ func webLiveRequest(cfg *config.Config, store *sessionstore.Store, sess *session
 
 func webTriggerCompaction(sessionID string) (map[string]any, error) {
 	if strings.TrimSpace(sessionID) == "" {
-		sessionID = currentSessionID(defaultState.allowedUserID())
+		sessionID = currentSessionID(ownerID())
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -904,7 +904,7 @@ func webTriggerCompaction(sessionID string) (map[string]any, error) {
 // only place the zone exists, since Telegram carries none, and the next
 // message stamps it on the session.
 func webSetTimezone(tz string) error {
-	chatID := defaultState.allowedUserID()
+	chatID := ownerID()
 	if chatID == 0 {
 		return fmt.Errorf("no chat has been claimed yet")
 	}
@@ -970,8 +970,8 @@ func webAddSchedule(job map[string]any) (string, error) {
 		ID:          id,
 		Cron:        strings.TrimSpace(cron),
 		Prompt:      strings.TrimSpace(task),
-		SessionID:   currentSessionID(defaultState.allowedUserID()),
-		ChatID:      defaultState.allowedUserID(),
+		SessionID:   currentSessionID(ownerID()),
+		ChatID:      ownerID(),
 		CreatorID:   ownerID(),
 		CreatorRole: "owner",
 		Scope:       "owner",

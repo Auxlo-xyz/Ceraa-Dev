@@ -244,3 +244,51 @@ func TestBridgeStateForgetSessions(t *testing.T) {
 		t.Fatal("forgotten binding persisted")
 	}
 }
+
+func TestAdoptOrphanSessionBindingHealsZeroChatSwitch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge-state.json")
+	state := loadBridgeStateFromFile(path)
+	// The dashboard switch that landed on chat "0" while the chat itself
+	// stayed bound to the older session.
+	if err := state.setSession(42, "session-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.setSession(0, "session-picked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.adoptOrphanSessionBinding(42); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.sessionID(42); got != "session-picked" {
+		t.Fatalf("chat session = %q, want the picked session", got)
+	}
+	loaded := loadBridgeStateFromFile(path)
+	if got := loaded.sessionID(42); got != "session-picked" {
+		t.Fatalf("persisted chat session = %q", got)
+	}
+	if _, ok := loaded.ActiveSessions["0"]; ok {
+		t.Fatal("orphan zero-chat binding survived adoption")
+	}
+	// No orphan: adoption is a no-op and never clobbers the binding.
+	if err := state.adoptOrphanSessionBinding(42); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.sessionID(42); got != "session-picked" {
+		t.Fatalf("session after no-op adoption = %q", got)
+	}
+}
+
+func TestOwnerChatIDUsesResolvedOwnerOverBridgeState(t *testing.T) {
+	previous := resolvedOwnerID.Load()
+	defer resolvedOwnerID.Store(previous)
+	// Owner configured by env or config: resolved, but bridge state may
+	// carry no allowed id at all.
+	resolvedOwnerID.Store(42)
+	if got := ownerChatID(0); got != 42 {
+		t.Fatalf("ownerChatID = %d, want resolved owner 42", got)
+	}
+	resolvedOwnerID.Store(0)
+	if got := ownerChatID(7); got != 7 {
+		t.Fatalf("ownerChatID fallback = %d, want 7", got)
+	}
+}

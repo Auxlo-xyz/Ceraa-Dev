@@ -297,6 +297,27 @@ func (s *bridgeState) activeSessionIDs() map[int64]string {
 	return out
 }
 
+// adoptOrphanSessionBinding heals a session binding written under chat
+// "0" by a dashboard that resolved the owner from bridge state alone
+// while the owner was configured by env or config. That switch was the
+// owner's explicit pick, so it moves onto the real private chat and
+// the orphan key goes away. No orphan, no write.
+func (s *bridgeState) adoptOrphanSessionBinding(chatID int64) error {
+	if chatID <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	orphan := s.ActiveSessions["0"]
+	if orphan == "" {
+		s.mu.Unlock()
+		return nil
+	}
+	delete(s.ActiveSessions, "0")
+	s.ActiveSessions[strconv.FormatInt(chatID, 10)] = orphan
+	s.mu.Unlock()
+	return s.save()
+}
+
 func (s *bridgeState) setSession(chatID int64, sessionID string) error {
 	key := strconv.FormatInt(chatID, 10)
 	s.mu.Lock()

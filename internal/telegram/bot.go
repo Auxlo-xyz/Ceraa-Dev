@@ -4559,6 +4559,19 @@ func currentProfile(providerID string) (config.ProviderProfile, bool) {
 	return providers.profiles()[providerID], providers.hasProfile(providerID)
 }
 
+// ownerChatID is the owner's private chat id for dashboard surfaces. It
+// must be the resolved owner (env, config, or state), never the raw
+// bridge-state allowed id alone: an owner configured by env or config
+// never lands in bridge state, so that read returns 0 and the dashboard
+// would bind sessions to chat "0" while Telegram reads the real chat,
+// leaving the switch showing ACTIVE and the chat on the old session.
+func ownerChatID(fallback int64) int64 {
+	if id := ownerID(); id > 0 {
+		return id
+	}
+	return fallback
+}
+
 // buildMiniAppSurface constructs and opens the Mini App surface.
 //
 // Separate from the decision to open it, because two paths now open it: boot,
@@ -4605,11 +4618,13 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 		// hub's session menu writes, so both surfaces agree about which
 		// transcript the next chat message opens.
 		ChatSession: func() (int64, string, error) {
-			chatID := defaultState.allowedUserID()
+			chatID := ownerChatID(allowID)
+			_ = defaultState.adoptOrphanSessionBinding(chatID)
 			return chatID, currentSessionID(chatID), nil
 		},
 		SetChatSession: func(sessionID string) error {
-			chatID := defaultState.allowedUserID()
+			chatID := ownerChatID(allowID)
+			_ = defaultState.adoptOrphanSessionBinding(chatID)
 			previous := currentSessionID(chatID)
 			if err := defaultState.setSession(chatID, sessionID); err != nil {
 				return err
