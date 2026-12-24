@@ -1668,15 +1668,17 @@ func Run() error {
 					queueAlbumPhotoDims(token, gid, uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, u.UpdateID, largest.FileID, largest.FileSize, largest.Width, largest.Height, u.Message.Caption, nil, nil)
 					continue
 				}
-				// Download largest photo via getFile -> attach to harness
+				// Download largest photo via getFile -> attach to harness.
+				// Images get no download confirmation: the run reply is
+				// the feedback. A failed download still says so.
 				fileID := u.Message.Photo[len(u.Message.Photo)-1].FileID
-				noticeID := downloadNoticeStart(token, u.Message.Chat.ID)
+				noticeID := downloadNoticeStartFor(token, u.Message.Chat.ID, -1, true)
 				path, err := downloadTelegramFile(token, fileID, 0, "")
 				if err != nil {
 					logger.Warn("telegram: photo download failed: " + err.Error())
-					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
+					downloadNoticeDoneFor(token, u.Message.Chat.ID, noticeID, false, true)
 				} else {
-					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
+					downloadNoticeDoneFor(token, u.Message.Chat.ID, noticeID, true, true)
 					largest := u.Message.Photo[len(u.Message.Photo)-1]
 					captureIncomingMedia(incomingMedia{
 						chatID: u.Message.Chat.ID, userID: u.Message.From.ID,
@@ -1699,7 +1701,6 @@ func Run() error {
 						}
 						answer += "\n[photo attached: saved at " + path + ", read the file to see it]"
 						if question.Default.Answer(answerSession, requestID, answer) {
-							send(token, u.Message.Chat.ID, "\u2705 Answered with the photo")
 							continue
 						}
 						// Stale expectation: fall through to the normal photo prompt.
@@ -1720,11 +1721,12 @@ func Run() error {
 			}
 			if u.Message.Document != nil {
 				GetDefaultInbox().CheckAndRecord(u.UpdateID)
-				noticeID := downloadNoticeStart(token, u.Message.Chat.ID)
+				quiet := isImageUpload("document", u.Message.Document.MimeType, u.Message.Document.FileName)
+				noticeID := downloadNoticeStartFor(token, u.Message.Chat.ID, -1, quiet)
 				path, err := downloadTelegramFile(token, u.Message.Document.FileID, u.Message.Document.FileSize, u.Message.Document.FileName)
 				if err != nil {
 					logger.Warn("telegram: document download failed: " + err.Error())
-					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, false)
+					downloadNoticeDoneFor(token, u.Message.Chat.ID, noticeID, false, quiet)
 				} else {
 					defaultState.noteUpload(uploadKey{chatID: u.Message.Chat.ID, userID: u.Message.From.ID}, "document", path, u.Message.Document.FileName)
 					captureIncomingMedia(incomingMedia{
@@ -1733,7 +1735,7 @@ func Run() error {
 						caption: u.Message.Caption, filename: u.Message.Document.FileName,
 						mimeType: u.Message.Document.MimeType,
 					})
-					downloadNoticeDone(token, u.Message.Chat.ID, noticeID, true)
+					downloadNoticeDoneFor(token, u.Message.Chat.ID, noticeID, true, quiet)
 				}
 				continue
 			}
@@ -2455,8 +2457,27 @@ func downloadTelegramFileCapped(token, fileID string, size int64, name string, m
 	return dst, nil
 }
 
-// downloadNoticeStart sends the unified in-progress notice every incoming
-// file download shows the moment it arrives, whatever the format. The
+// isImageUpload reports whether an incoming file is an image: a photo, or
+// a document carrying an image mime type or an image filename. Images get
+// no download confirmation in chat; the run reply is the feedback, and a
+// "Got it" line before it is noise. Failures still report.
+func isImageUpload(kind, mimeType, name string) bool {
+	if kind == "photo" {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mimeType)), "image/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".svg":
+		return true
+	}
+	return false
+}
+
+// downloadNoticeStart sends the unified in-progress notice an incoming
+// file download shows the moment it arrives. Images are the exception:
+// downloadNoticeStartFor with quiet set sends nothing. The
 // message is edited in place to its outcome, so a download reads as one
 // line changing state rather than a pair of chat messages. Bold rides
 // Markdown parse mode.
@@ -2470,8 +2491,19 @@ func downloadNoticeStart(token string, chatID int64) int {
 	return downloadNoticeStartThread(token, chatID, -1)
 }
 
-// downloadNoticeStartThread posts the notice into an exact topic. An
-// album flush runs on a timer, after other topics may have spoken, so
+// downloadNoticeStartFor is downloadNoticeStart with the image rule: a
+// quiet download posts no notice at all, so nothing needs resolving on
+// success. The zero id it returns still lets downloadNoticeDoneFor send
+// the failure line fresh.
+func downloadNoticeStartFor(token string, chatID int64, threadID int, quiet bool) int {
+	if quiet {
+		return 0
+	}
+	return downloadNoticeStartThread(token, chatID, threadID)
+}
+
+// downloadNoticeStartThread posts the notice into an exact topic. A
+// flush runs on a timer, after other topics may have spoken, so
 // last-writer routing would put its notice in the wrong topic.
 func downloadNoticeStartThread(token string, chatID int64, threadID int) int {
 	id, err := sendMessagePayloadThread(token, chatID, threadID, "*…Downloading*", "Markdown", nil)
@@ -2488,6 +2520,20 @@ func downloadNoticeStartThread(token string, chatID int64, threadID int) int {
 // in-place edit fails, the stuck notice is deleted and the outcome sent as
 // a fresh line, so the chat never stays on Downloading.
 func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
+	downloadNoticeDoneFor(token, chatID, messageID, ok, false)
+}
+
+// downloadNoticeDoneFor resolves a download notice. A quiet success (an
+// image) sends no confirmation: any notice somehow already posted is
+// deleted instead of edited into "Got it". A quiet failure still sends
+// the failure line, fresh when no notice was posted.
+func downloadNoticeDoneFor(token string, chatID int64, messageID int, ok, quiet bool) {
+	if ok && quiet {
+		if messageID > 0 {
+			_ = deleteTelegramMessage(token, chatID, messageID)
+		}
+		return
+	}
 	text := "✓ Got it. Send a message when you are ready."
 	if !ok {
 		text = "✕ That file did not come through. Try sending it again."
@@ -2505,7 +2551,7 @@ func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
 // it is safe to use, records it for the next prompt and tells the chat it landed.
 //
 // kind is the word uploadContext shows the run. The chat notice is the unified
-// download notice (see downloadNoticeStart), whatever the format; the agent
+// download notice (see downloadNoticeStart), quiet for images; the agent
 // side still carries the path and what can be done with the file.
 //
 // size is the file_size the update carried, or0 when it carried none. The
@@ -2516,17 +2562,18 @@ func downloadNoticeDone(token string, chatID int64, messageID int, ok bool) {
 func saveIncomingMedia(token string, msg *tgMessage, updateID int, fileID string, size int64, kind, name string) {
 	chatID, userID := msg.Chat.ID, msg.From.ID
 	GetDefaultInbox().CheckAndRecord(updateID)
-	noticeID := downloadNoticeStart(token, chatID)
+	quiet := isImageUpload(kind, mediaMetaFromMessage(msg, kind, "", fileID, name).mimeType, name)
+	noticeID := downloadNoticeStartFor(token, chatID, -1, quiet)
 	path, err := downloadTelegramFile(token, fileID, size, name)
 	if err != nil {
 		logger.Warn("telegram: " + kind + " download failed: " + err.Error())
-		downloadNoticeDone(token, chatID, noticeID, false)
+		downloadNoticeDoneFor(token, chatID, noticeID, false, quiet)
 		return
 	}
 	path = saveWithSenderName(path, name)
 	defaultState.noteUpload(uploadKey{chatID: chatID, userID: userID}, kind, path, name)
 	captureIncomingMedia(mediaMetaFromMessage(msg, kind, path, fileID, name))
-	downloadNoticeDone(token, chatID, noticeID, true)
+	downloadNoticeDoneFor(token, chatID, noticeID, true, quiet)
 }
 
 // mediaMetaFromMessage reads the capture metadata for one

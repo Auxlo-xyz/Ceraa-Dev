@@ -300,3 +300,38 @@ func TestCorrectiveSummaryRejectionsNeverRollBackEdits(t *testing.T) {
 		t.Fatalf("edit was rolled back by corrective errors: file=%q", got)
 	}
 }
+
+// Credential redaction is a warning, never a rollback: repeated failures the
+// filter touched do not trip the breaker, and the note tells the model to
+// notify the user the credentials were redacted with edits kept.
+func TestCredentialRedactionWarnsAndNeverRollsBack(t *testing.T) {
+	tr := newThrashTracker()
+	for i := 0; i < thrashLimit+2; i++ {
+		n, tripped := tr.observe("bash", "auth failed for «redacted 12 chars»", nil, false, true)
+		if tripped {
+			t.Fatalf("redacted failure %d tripped rollback: %s", i+1, n)
+		}
+		if !strings.Contains(n, "credentials in that result were redacted") ||
+			!strings.Contains(n, "Nothing was rolled back") ||
+			!strings.Contains(n, "Tell the user the credentials were redacted") {
+			t.Fatalf("redacted failure %d missing warning/notify note: %s", i+1, n)
+		}
+	}
+	if tr.Trips() != 0 {
+		t.Fatalf("redacted failures counted as trips: %d", tr.Trips())
+	}
+	// Six unverified edits with a redaction on the sixth: warn only, the
+	// edits stand.
+	tr = newThrashTracker()
+	var n string
+	var tripped bool
+	for i := 0; i < editRepeatRollbackLimit; i++ {
+		n, tripped = tr.observe("edit", "", []string{"/tmp/decoded.xml"}, false, i == editRepeatRollbackLimit-1)
+	}
+	if tripped {
+		t.Fatalf("sixth edit with redaction tripped rollback: %s", n)
+	}
+	if !strings.Contains(n, "Nothing was rolled back") || strings.Contains(n, "being put back") {
+		t.Fatalf("sixth edit note must warn and preserve edits: %s", n)
+	}
+}

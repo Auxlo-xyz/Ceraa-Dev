@@ -123,7 +123,7 @@ func flushAlbum(token string, ab *photoAlbum) {
 		}
 		return
 	}
-	noticeID := downloadNoticeStartThread(token, ab.chatID, ab.key.threadID)
+	noticeID := downloadNoticeStartFor(token, ab.chatID, ab.key.threadID, true)
 	paths := make([]string, 0, len(ab.fileIDs))
 	for i, fileID := range ab.fileIDs {
 		var reservation *mediaReservation
@@ -160,13 +160,13 @@ func flushAlbum(token string, ab *photoAlbum) {
 		paths = append(paths, path)
 	}
 	if len(paths) == 0 {
-		downloadNoticeDone(token, ab.chatID, noticeID, false)
+		downloadNoticeDoneFor(token, ab.chatID, noticeID, false, true)
 		if ab.submit != nil {
 			ab.submit(ab.caption, false)
 		}
 		return
 	}
-	downloadNoticeDone(token, ab.chatID, noticeID, true)
+	downloadNoticeDoneFor(token, ab.chatID, noticeID, true, true)
 	caption := ab.caption
 	if caption == "" {
 		caption = "Describe what you see in these images."
