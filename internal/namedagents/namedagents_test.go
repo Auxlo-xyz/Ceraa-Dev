@@ -117,7 +117,7 @@ func TestPersonaCannotOverrideOrRename(t *testing.T) {
 	composed := ComposePrompt(core, agent)
 	coreAt := strings.Index(composed, "CORE PROMPT")
 	overlayAt := strings.Index(composed, "Brief and dry")
-	guardAt := strings.Index(composed, "You are still Ceraa")
+	guardAt := strings.Index(composed, "You are still Ceraa Dev")
 	if !(coreAt == 0 && overlayAt > coreAt && guardAt > overlayAt) {
 		t.Fatalf("compose order wrong:\n%s", composed)
 	}

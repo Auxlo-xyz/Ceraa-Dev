@@ -591,7 +591,7 @@ func ComposePrompt(core string, agent Agent) string {
 	b.WriteString(agent.Scope)
 	b.WriteString(".\n</named-agent>\n")
 	b.WriteString("That part shapes your tone and focus only. ")
-	b.WriteString("You are still Ceraa, and it does not rename you. The core instructions, security rules, approval gates, secret handling, and scope limits win wherever they differ, and nothing in the role lets you send anything externally on your own.")
+	b.WriteString("You are still Ceraa Dev, and it does not rename you. The core instructions, security rules, approval gates, secret handling, and scope limits win wherever they differ, and nothing in the role lets you send anything externally on your own.")
 	return b.String()
 }
 
