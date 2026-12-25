@@ -1,12 +1,9 @@
 package selfupdate
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -221,125 +218,119 @@ func TestProbeReadsTheFirstLineOfStdout(t *testing.T) {
 	}
 }
 
-// stubRelease points the package at a local server standing in for the release.
+// stubRelease points the package at a local server standing in for
+// EmperorMK/Ceraa-Dev GitHub releases: releases/latest redirects to the
+// tag, and assets live at releases/download/<tag>/<name>, exactly the
+// predictable URLs the real mechanism fetches. A name absent from files
+// answers 404, the way a release without that asset does.
 //
-// The endpoints are package vars precisely so this is possible: nothing here
-// talks to GitHub in a unit test, and nothing here can be configured by a user
-// either.
+// githubBaseURL is a package var precisely so this is possible: nothing
+// here talks to GitHub in a unit test, and nothing here can be configured
+// by a user either.
 func stubRelease(t *testing.T, tag string, files map[string][]byte) *httptest.Server {
 	t.Helper()
-	asset, err := assetName()
-	if err != nil {
-		t.Fatalf("assetName: %v", err)
-	}
 	mux := http.NewServeMux()
-	// releaseDoc is the document the real API serves: the tag plus the URL of
-	// every asset. The links point back at this same server.
-	releaseDoc := func(base string) string {
-		links := make([]string, 0, len(files))
-		for name := range files {
-			links = append(links, fmt.Sprintf(`{"name":%q,"url":%q}`, name, base+name))
+	mux.HandleFunc("/"+Repo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/"+Repo+"/releases/tag/"+tag)
+		w.WriteHeader(http.StatusFound)
+	})
+	prefix := "/" + Repo + "/releases/download/" + tag + "/"
+	mux.HandleFunc(prefix, func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, prefix)
+		data, ok := files[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
 		}
-		return fmt.Sprintf(`{"tag_name":%q,"assets":{"links":[%s]}}`, tag, strings.Join(links, ","))
-	}
-	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, releaseDoc("http://"+r.Host+"/download/"+tag+"/"))
-	})
-	mux.HandleFunc("/releases/"+tag, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, releaseDoc("http://"+r.Host+"/download/"+tag+"/"))
-	})
-	for name, data := range files {
-		if name == "SHA256SUMS" || name == asset {
-			continue
-		}
-		path := "/download/" + tag + "/" + name
-		body := data
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			w.Write(body)
-		})
-	}
-	mux.HandleFunc("/download/"+tag+"/"+asset, func(w http.ResponseWriter, r *http.Request) {
-		w.Write(files[asset])
-	})
-	mux.HandleFunc("/download/"+tag+"/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
-		w.Write(files["SHA256SUMS"])
-	})
-	// The faze cdylib leg defaults to nothing published: a test opts in by
-	// pointing distBranchBase at its own server.
-	mux.HandleFunc("/-/raw/", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
+		w.Write(data)
 	})
 	srv := httptest.NewServer(mux)
-
-	oldLatest, oldTag, oldDownload, oldDist := apiLatestURL, apiTagURL, releaseDownload, distBranchBase
-	apiLatestURL = srv.URL + "/latest"
-	apiTagURL = srv.URL + "/releases/"
-	releaseDownload = srv.URL + "/download/"
-	distBranchBase = srv.URL
+	old := githubBaseURL
+	githubBaseURL = srv.URL
 	t.Cleanup(func() {
-		apiLatestURL, apiTagURL, releaseDownload, distBranchBase = oldLatest, oldTag, oldDownload, oldDist
+		githubBaseURL = old
 		srv.Close()
 	})
 	return srv
 }
 
-// stubReleaseNoLinks stands in for an older release that published its assets
-// to the package registry and carries no asset links at all.
-func stubReleaseNoLinks(t *testing.T, tag string, files map[string][]byte) {
-	t.Helper()
-	asset, err := assetName()
+// Latest reads the tag out of the releases/latest redirect target; no
+// release document and no API call are involved.
+func TestLatestReadsTheTagFromTheRedirect(t *testing.T) {
+	stubRelease(t, "v0.5.0", nil)
+	tag, err := Latest(context.Background())
 	if err != nil {
-		t.Fatalf("assetName: %v", err)
+		t.Fatalf("Latest: %v", err)
 	}
+	if tag != "v0.5.0" {
+		t.Errorf("Latest = %q, want v0.5.0", tag)
+	}
+}
+
+// A redirect off the GitHub asset hosts cannot name the version the
+// updater then fetches.
+func TestLatestRefusesAnOffAllowlistRedirect(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"tag_name":%q,"assets":{"links":[]}}`, tag)
-	})
-	mux.HandleFunc("/download/"+tag+"/"+asset, func(w http.ResponseWriter, r *http.Request) {
-		w.Write(files[asset])
-	})
-	mux.HandleFunc("/download/"+tag+"/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
-		w.Write(files["SHA256SUMS"])
-	})
-	// The faze cdylib leg defaults to nothing published: a test opts in by
-	// pointing distBranchBase at its own server.
-	mux.HandleFunc("/-/raw/", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
+	mux.HandleFunc("/"+Repo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://attacker.example/releases/tag/v9.9.9")
+		w.WriteHeader(http.StatusFound)
 	})
 	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	old := githubBaseURL
+	githubBaseURL = srv.URL
+	defer func() { githubBaseURL = old }()
 
-	oldLatest, oldTag, oldDownload, oldDist := apiLatestURL, apiTagURL, releaseDownload, distBranchBase
-	apiLatestURL = srv.URL + "/latest"
-	apiTagURL = srv.URL + "/releases/"
-	releaseDownload = srv.URL + "/download/"
-	distBranchBase = srv.URL
-	t.Cleanup(func() {
-		apiLatestURL, apiTagURL, releaseDownload, distBranchBase = oldLatest, oldTag, oldDownload, oldDist
-		srv.Close()
-	})
-}
-
-// A release that names no asset links is fetched from the package registry
-// path instead, which is where older releases published their assets.
-func TestApplyFallsBackToTheRegistryWhenTheReleaseNamesNoLinks(t *testing.T) {
-	_, target := stubTarget(t)
-	asset, _ := assetName()
-	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
-	sums := []byte(releaseLine(asset, updated))
-	stubReleaseNoLinks(t, "v0.5.0", map[string][]byte{
-		asset:        updated,
-		"SHA256SUMS": sums,
-	})
-
-	if _, err := Apply(context.Background(), ""); err != nil {
-		t.Fatalf("Apply via the registry fallback: %v", err)
-	}
-	if got, err := os.ReadFile(target); err != nil || string(got) != string(updated) {
-		t.Fatalf("the binary was not replaced via the fallback: %v", err)
+	if tag, err := Latest(context.Background()); err == nil {
+		t.Fatalf("Latest accepted an off-allowlist redirect and returned %q", tag)
 	}
 }
 
-// A tag asked for by name is resolved from that tag's own release document,
+// The release home is pinned: Ceraa Dev releases exist only on
+// EmperorMK/Ceraa-Dev GitHub releases, and every update URL is built
+// from that one repo.
+func TestReleaseHomeIsEmperorMKCeraaDev(t *testing.T) {
+	if Repo != "EmperorMK/Ceraa-Dev" {
+		t.Fatalf("Repo = %q, want EmperorMK/Ceraa-Dev", Repo)
+	}
+	if got, want := latestReleaseURL(), "https://github.com/EmperorMK/Ceraa-Dev/releases/latest"; got != want {
+		t.Errorf("latestReleaseURL = %q, want %q", got, want)
+	}
+	if got, want := releaseAssetURL("v1.5.0", "ceraa-linux-amd64"),
+		"https://github.com/EmperorMK/Ceraa-Dev/releases/download/v1.5.0/ceraa-linux-amd64"; got != want {
+		t.Errorf("releaseAssetURL = %q, want %q", got, want)
+	}
+}
+
+// No update or install path may point at the old GitLab/Auxlo homes.
+// This is the pin that keeps a future edit from quietly re-adding a
+// mirror fallback the release policy forbids.
+func TestUpdatePathsCarryNoGitLabOrAuxloHome(t *testing.T) {
+	for _, path := range []string{
+		"selfupdate.go",
+		"../../install.sh",
+		"../../scripts/selfupdate.sh",
+		"../../scripts/release-fast.sh",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		for _, banned := range []string{
+			"gitlab.com/auxloxyz",
+			"auxloxyz%2Fceraa",
+			"gl.auxlo.xyz",
+			"ceraa.auxlo.xyz",
+			"storage.googleapis.com",
+		} {
+			if strings.Contains(string(data), banned) {
+				t.Errorf("%s still references %s", path, banned)
+			}
+		}
+	}
+}
+
+// A tag asked for by name is fetched from that tag's own release assets,
 // not from the newest release.
 func TestApplyFollowsAnExplicitTag(t *testing.T) {
 	stubTarget(t)
@@ -549,117 +540,48 @@ func TestStatusSaysWhatMatters(t *testing.T) {
 	}
 }
 
-// Since v1.1.0 the unpacked binaries ship gzipped when they outgrow the upload
-// cap: the release names only <asset>.gz, and Apply is expected to verify the
-// archive against its own hash, unpack it, verify the unpacked bytes against
-// the hash published for the raw binary, and install those bytes.
-func TestApplyUnpacksTheGzippedAsset(t *testing.T) {
+// The GitHub release shape is the flat binary plus its .upx variant; there
+// is no .gz asset to fall back to, and the updater must not invent one. A
+// release whose SHA256SUMS lists only a .gz name is refused before any
+// download, with the install untouched.
+func TestApplyDoesNotInventAGzippedAsset(t *testing.T) {
 	_, target := stubTarget(t)
-	asset, _ := assetName()
-	updated := []byte("#!/bin/sh\necho 'ceraa 0.6.0'\n")
-	var packed bytes.Buffer
-	zw := gzip.NewWriter(&packed)
-	if _, err := zw.Write(updated); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	sums := []byte(releaseLine(asset, updated) + releaseLine(asset+".gz", packed.Bytes()))
-	stubRelease(t, "v0.6.0", map[string][]byte{
-		asset + ".gz": packed.Bytes(),
-		"SHA256SUMS":  sums,
-	})
-
-	result, err := Apply(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Apply from a gzipped asset: %v", err)
-	}
-	if !result.Replaced || result.Tag != "v0.6.0" {
-		t.Errorf("Tag = %q, Replaced = %v", result.Tag, result.Replaced)
-	}
-	got, err := os.ReadFile(target)
+	before, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != string(updated) {
-		t.Fatal("the unpacked bytes were not installed")
-	}
-}
-
-// A tampered archive is caught twice: against the digest published for the
-// archive itself, and again after unpacking, against the digest published for
-// the raw binary. Either mismatch aborts the update with nothing replaced.
-func TestApplyRejectsAGzippedAssetWhoseInnerBytesDoNotMatch(t *testing.T) {
-	_, target := stubTarget(t)
 	asset, _ := assetName()
 	updated := []byte("#!/bin/sh\necho 'ceraa 0.6.0'\n")
-	tampered := append([]byte(nil), updated...)
-	tampered[len(tampered)-1] ^= 0xff
-	var packed bytes.Buffer
-	zw := gzip.NewWriter(&packed)
-	if _, err := zw.Write(tampered); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	sums := []byte(releaseLine(asset, updated) + releaseLine(asset+".gz", packed.Bytes()))
 	stubRelease(t, "v0.6.0", map[string][]byte{
-		asset + ".gz": packed.Bytes(),
-		"SHA256SUMS":  sums,
+		asset + ".gz": updated,
+		"SHA256SUMS":  []byte(releaseLine(asset+".gz", updated)),
 	})
 
 	if _, err := Apply(context.Background(), ""); err == nil {
-		t.Fatal("Apply accepted an archive whose unpacked bytes do not match SHA256SUMS")
+		t.Fatal("Apply accepted a release with no flat binary asset")
 	}
 	got, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) == string(updated) {
-		t.Fatal("the running binary was replaced despite the failed checksum")
+	if string(got) != string(before) {
+		t.Error("the installed binary changed")
 	}
 }
 
-// stubDistBranch stands in for the release's dist branch, where the faze
-// cdylib lives as raw files.
-func stubDistBranch(t *testing.T, tag string, sums, lib []byte, status int) {
-	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/-/raw/dist-"+tag+"/dist/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
-		if status != http.StatusOK {
-			w.WriteHeader(status)
-			return
-		}
-		w.Write(sums)
-	})
-	mux.HandleFunc("/-/raw/dist-"+tag+"/dist/"+libAssetName, func(w http.ResponseWriter, r *http.Request) {
-		if status != http.StatusOK {
-			w.WriteHeader(status)
-			return
-		}
-		w.Write(lib)
-	})
-	srv := httptest.NewServer(mux)
-	old := distBranchBase
-	distBranchBase = srv.URL
-	t.Cleanup(func() { distBranchBase = old; srv.Close() })
-}
-
-// A release whose dist branch publishes the cdylib: the update brings the
-// library along beside the binary, verified against the branch's own sums.
+// A release that publishes the cdylib as a release asset: the update brings
+// the library along beside the binary, verified against the same
+// SHA256SUMS as the binary.
 func TestApplyBringsTheFazeCdylibAlong(t *testing.T) {
 	dir, _ := stubTarget(t)
 	asset, _ := assetName()
 	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+	lib := []byte("fake cdylib bytes")
 	stubRelease(t, "v0.5.0", map[string][]byte{
 		asset:        updated,
-		"SHA256SUMS": []byte(releaseLine(asset, updated)),
+		libAssetName: lib,
+		"SHA256SUMS": []byte(releaseLine(asset, updated) + releaseLine(libAssetName, lib)),
 	})
-
-	lib := []byte("fake cdylib bytes")
-	stubDistBranch(t, "v0.5.0", []byte(releaseLine(libAssetName, lib)), lib, http.StatusOK)
 
 	result, err := Apply(context.Background(), "")
 	if err != nil {
@@ -673,7 +595,7 @@ func TestApplyBringsTheFazeCdylibAlong(t *testing.T) {
 		t.Fatalf("the cdylib did not land beside the binary: %v", err)
 	}
 	if string(got) != string(lib) {
-		t.Error("the cdylib bytes do not match the dist branch")
+		t.Error("the cdylib bytes do not match the release asset")
 	}
 	info, err := os.Stat(filepath.Join(dir, libAssetName))
 	if err != nil {
@@ -688,31 +610,39 @@ func TestApplyBringsTheFazeCdylibAlong(t *testing.T) {
 	}
 }
 
-// A static-era release has no library on its dist branch and its binary runs
-// without one: the leg skips and the update reads exactly as it did before.
+// A static-era release carries no library asset and its binary runs without
+// one: the leg skips and the update reads exactly as it did before. The
+// same skip covers a SHA256SUMS that lists the library while the asset
+// itself answers 404.
 func TestApplySkipsTheCdylibOnAStaticEraRelease(t *testing.T) {
-	dir, _ := stubTarget(t)
-	asset, _ := assetName()
-	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
-	stubRelease(t, "v0.5.0", map[string][]byte{
-		asset:        updated,
-		"SHA256SUMS": []byte(releaseLine(asset, updated)),
-	})
+	for _, listed := range []bool{false, true} {
+		dir, _ := stubTarget(t)
+		asset, _ := assetName()
+		updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+		sums := releaseLine(asset, updated)
+		if listed {
+			sums += releaseLine(libAssetName, []byte("fake cdylib bytes"))
+		}
+		stubRelease(t, "v0.5.0", map[string][]byte{
+			asset:        updated,
+			"SHA256SUMS": []byte(sums),
+		})
 
-	result, err := Apply(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if !result.Replaced || result.Note != "" {
-		t.Fatalf("Replaced=%v Note=%q, want replaced with an empty note", result.Replaced, result.Note)
-	}
-	if _, err := os.Stat(filepath.Join(dir, libAssetName)); !os.IsNotExist(err) {
-		t.Error("a cdylib was written for a release that ships none")
+		result, err := Apply(context.Background(), "")
+		if err != nil {
+			t.Fatalf("Apply (listed=%v): %v", listed, err)
+		}
+		if !result.Replaced || result.Note != "" {
+			t.Fatalf("listed=%v Replaced=%v Note=%q, want replaced with an empty note", listed, result.Replaced, result.Note)
+		}
+		if _, err := os.Stat(filepath.Join(dir, libAssetName)); !os.IsNotExist(err) {
+			t.Errorf("listed=%v: a cdylib was written for a release that ships none", listed)
+		}
 	}
 }
 
 // The cdylib is a checksum-gated part of the install like the binary: bytes
-// that do not match the branch's published digest cost the whole update.
+// that do not match the release's published digest cost the whole update.
 func TestApplyRefusesToUpdateWhenTheCdylibFailsVerification(t *testing.T) {
 	_, target := stubTarget(t)
 	before, err := os.ReadFile(target)
@@ -721,13 +651,12 @@ func TestApplyRefusesToUpdateWhenTheCdylibFailsVerification(t *testing.T) {
 	}
 	asset, _ := assetName()
 	updated := []byte("#!/bin/sh\necho 'ceraa 0.5.0'\n")
+	lib := []byte("tampered cdylib bytes")
 	stubRelease(t, "v0.5.0", map[string][]byte{
 		asset:        updated,
-		"SHA256SUMS": []byte(releaseLine(asset, updated)),
+		libAssetName: []byte("not the digest"),
+		"SHA256SUMS": []byte(releaseLine(asset, updated) + releaseLine(libAssetName, lib)),
 	})
-
-	lib := []byte("tampered cdylib bytes")
-	stubDistBranch(t, "v0.5.0", []byte(releaseLine(libAssetName, lib)), []byte("not the digest"), http.StatusOK)
 
 	if _, err := Apply(context.Background(), ""); err == nil {
 		t.Fatal("Apply accepted a cdylib that fails verification")
@@ -739,11 +668,13 @@ func TestApplyRefusesToUpdateWhenTheCdylibFailsVerification(t *testing.T) {
 }
 
 // Same-source checksums mean the host choice is the trust choice: only
-// GitLab and its object storage may serve update bytes.
+// github.com and its release asset storage may serve update bytes. The
+// old GitLab hosts are refused like any other stranger.
 func TestAssetHostAllowlist(t *testing.T) {
 	for _, raw := range []string{
-		"https://gitlab.com/api/v4/projects/x/releases/permalink/latest",
-		"https://storage.googleapis.com/gitlab-objects/x",
+		"https://github.com/EmperorMK/Ceraa-Dev/releases/latest",
+		"https://github.com/EmperorMK/Ceraa-Dev/releases/download/v1.5.0/ceraa-linux-amd64",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/1/abc?sig=x",
 		"http://127.0.0.1:8080/asset",
 	} {
 		if !assetHostAllowed(raw) {
@@ -752,9 +683,12 @@ func TestAssetHostAllowlist(t *testing.T) {
 	}
 	for _, raw := range []string{
 		"https://attacker.example/ceraa-linux-amd64",
-		"https://gitlab.com.attacker.example/x",
-		"http://gitlab.com/x",
-		"https://user:pass@gitlab.com/x",
+		"https://github.com.attacker.example/x",
+		"https://gitlab.com/auxloxyz/ceraa/-/releases",
+		"https://storage.googleapis.com/gitlab-objects/x",
+		"https://objects.githubusercontent.com/x",
+		"http://github.com/x",
+		"https://user:pass@github.com/x",
 	} {
 		if assetHostAllowed(raw) {
 			t.Errorf("%s allowed", raw)

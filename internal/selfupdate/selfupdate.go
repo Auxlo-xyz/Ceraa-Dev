@@ -1,14 +1,15 @@
 // Package selfupdate downloads a newer Ceraa release and swaps it in over the
 // running binary.
 //
-// The public repository carries no source, so an installed copy cannot build
-// itself a new version and cannot ask a build system for one. The only two
-// things that exist are the release API, which names the tag and carries the
-// URLs its assets live at, and those assets, the binaries plus the SHA256SUMS
-// that say which bytes were published. install.sh performs the same three
-// steps in shell; this
-// package exists because the shell script installs a copy the running process
-// does not have yet, and this one replaces the copy that is running.
+// Ceraa Dev releases live only on EmperorMK/Ceraa-Dev GitHub releases, so
+// that is the only place this package looks: the releases/latest redirect
+// names the newest tag, and the assets live at predictable
+// releases/download/<tag>/ URLs, the binaries plus the SHA256SUMS that say
+// which bytes were published. No GitHub API call is made, so installs stay
+// clear of the unauthenticated API rate limit. install.sh performs the same
+// steps in shell; this package exists because the shell script installs a
+// copy the running process does not have yet, and this one replaces the copy
+// that is running.
 //
 // Replacing a running executable is safe on Linux and macOS only if the new
 // file is written in the same directory and renamed over the old one. The
@@ -25,11 +26,9 @@ package selfupdate
 import (
 	"bytes"
 	"ceraa/internal/envs"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,40 +47,44 @@ import (
 	"ceraa/internal/build"
 )
 
-// Repo is the public binary distribution, and the only place a release exists.
-// It is written as a GitLab project path with the slash percent-encoded, which
-// is how every GitLab API URL below asks for it.
-const Repo = "auxloxyz%2Fceraa"
+// Repo is the only place a Ceraa Dev release exists: the EmperorMK/Ceraa-Dev
+// GitHub repository. Releases are published to its GitHub releases and
+// nowhere else, so the update mechanism reads from there and nowhere else.
+const Repo = "EmperorMK/Ceraa-Dev"
 
-// The two endpoints, as vars rather than consts so a test can point them at a
-// local server. They are not settings: nothing in the product is configurable
-// about where a release comes from, because a tool that decides at runtime what
-// to download is a tool that can be made to download something else.
-var (
-	// permalink/latest is GitLab's stable alias for the newest release.
-	apiLatestURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/permalink/latest"
-	// /releases/<tag> is the same document pinned to one tag.
-	apiTagURL = "https://gitlab.com/api/v4/projects/" + Repo + "/releases/"
-	// Release assets are attached to the release, and the release JSON above
-	// names each asset's URL. Older releases published their assets to the
-	// generic package registry, one package named ceraa per tag, so the
-	// registry path stays as the fallback for a release that names no links.
-	releaseDownload = "https://gitlab.com/api/v4/projects/" + Repo + "/packages/generic/ceraa/"
-)
+// githubBaseURL is a var rather than a const so a test can point it at a
+// local server. It is not a setting: nothing in the product is configurable
+// about where a release comes from, because a tool that decides at runtime
+// what to download is a tool that can be made to download something else.
+var githubBaseURL = "https://github.com"
 
-// fetchBudget bounds a whole update: the API call, the checksum file, the
+// latestReleaseURL is GitHub's stable alias for the newest release. It
+// redirects to releases/tag/<tag>, and that redirect target is the answer.
+func latestReleaseURL() string {
+	return githubBaseURL + "/" + Repo + "/releases/latest"
+}
+
+// releaseAssetURL is where one release asset lives. The names are fixed by
+// the release process, so no release document has to be read to find them.
+func releaseAssetURL(tag, name string) string {
+	return githubBaseURL + "/" + Repo + "/releases/download/" + tag + "/" + name
+}
+
+// fetchBudget bounds a whole update: the latest lookup, the checksum file, the
 // binary and the prompt. Generous enough for a large binary on a slow link and
 // short enough that a hung endpoint is noticed while somebody is watching.
 const fetchBudget = 2 * time.Minute
 
 // assetHostAllowed reports whether an update fetch may come from this
-// URL. Release assets, their SHA256SUMS and the dist-branch library
-// live on GitLab, redirecting at most to GitLab's object storage. The
-// checksum is same-source, so whoever chooses the host chooses both
-// the bytes and the digest that blesses them; the allowlist keeps that
-// choice with the release publisher. Signing the sums is the product
-// decision that would replace this, and it is deferred, not forgotten.
-// Loopback http is the explicit test seam.
+// URL. Release assets and their SHA256SUMS live on github.com,
+// redirecting to GitHub's release asset storage at
+// release-assets.githubusercontent.com (verified against the live
+// v1.5.0 download redirect). The checksum is same-source, so whoever
+// chooses the host chooses both the bytes and the digest that blesses
+// them; the allowlist keeps that choice with the release publisher.
+// Signing the sums is the product decision that would replace this,
+// and it is deferred, not forgotten. Loopback http is the explicit
+// test seam.
 func assetHostAllowed(raw string) bool {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.User != nil {
@@ -95,7 +98,7 @@ func assetHostAllowed(raw string) bool {
 	if parsed.Scheme != "https" {
 		return false
 	}
-	return host == "gitlab.com" || host == "storage.googleapis.com"
+	return host == "github.com" || host == "release-assets.githubusercontent.com"
 }
 
 // updateClient is the only client update fetches ride: redirects stay
@@ -111,7 +114,7 @@ func updateClient() *http.Client {
 				return fmt.Errorf("refusing redirect to non-https URL %s", req.URL.Redacted())
 			}
 			if !assetHostAllowed(req.URL.String()) {
-				return fmt.Errorf("refusing redirect to non-GitLab asset host %s", req.URL.Hostname())
+				return fmt.Errorf("refusing redirect to non-GitHub asset host %s", req.URL.Hostname())
 			}
 			return nil
 		},
@@ -124,7 +127,7 @@ func updateClient() *http.Client {
 // the first byte, not after the checksum blesses it.
 func fetchChecked(req *http.Request) (*http.Response, error) {
 	if !assetHostAllowed(req.URL.String()) {
-		return nil, fmt.Errorf("refusing update fetch from non-GitLab asset host in %s", req.URL.Redacted())
+		return nil, fmt.Errorf("refusing update fetch from non-GitHub asset host in %s", req.URL.Redacted())
 	}
 	return updateClient().Do(req)
 }
@@ -139,12 +142,9 @@ const (
 
 // The faze cdylib is a sidecar the binary dlopens from its own directory at
 // startup, so an update that swaps the binary brings the library along. It
-// lives on the release's dist branch as raw files rather than release assets,
-// which is why the plain project path (not the percent-encoded API form)
-// names it. A dist branch without the library is a static-era release whose
-// binary runs without it.
-var distBranchBase = "https://gitlab.com/auxloxyz/ceraa"
-
+// ships as an asset on the same GitHub release as the binary, verified
+// against the same SHA256SUMS. A release without it is a static-era release
+// whose binary runs without it.
 const (
 	libAssetName = "libfaze_cdylib.so"
 	// maxLibBytes bounds the library fetch. The cdylib has run about 1 MB;
@@ -185,34 +185,52 @@ type Result struct {
 }
 
 // Latest returns the newest release tag, for example "v0.5.0".
+//
+// The tag is read from the releases/latest redirect target, the same
+// mechanism the companion resolver uses: no GitHub API call, no token, and
+// no rate limit to spend. The redirect itself is bound to the asset host
+// allowlist, so an arbitrary host cannot name a version the updater then
+// fetches, and the tag still passes normalizeTag before it is used.
 func Latest(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchBudget)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiLatestURL, nil)
+	url := latestReleaseURL()
+	if !assetHostAllowed(url) {
+		return "", fmt.Errorf("refusing update fetch from non-GitHub asset host in %s", url)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	// Named, so the request identifies itself in GitLab's access logs.
+	// Named, so the request identifies itself in GitHub's access logs.
 	req.Header.Set("User-Agent", "ceraa/"+build.Version)
-	resp, err := fetchChecked(req)
+	client := updateClient()
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// Stop at the first hop and read the Location ourselves; the tag
+		// lives there, the release page body is not needed.
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("reach %s: %w", apiLatestURL, err)
+		return "", fmt.Errorf("reach %s: %w", url, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("latest release: HTTP %d from the release API", resp.StatusCode)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxSumsBytes))
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusMovedPermanently {
+		return "", fmt.Errorf("latest release: HTTP %d from %s; is there a release?", resp.StatusCode, url)
 	}
-	var body struct {
-		TagName string `json:"tag_name"`
+	location := resp.Header.Get("Location")
+	if resolved, err := resp.Location(); err == nil {
+		location = resolved.String()
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSumsBytes)).Decode(&body); err != nil {
-		return "", fmt.Errorf("read the release API response: %w", err)
+	if !assetHostAllowed(location) {
+		return "", fmt.Errorf("latest release redirect to %q is off the asset host allowlist", location)
 	}
-	tag := strings.TrimSpace(body.TagName)
-	if tag == "" {
-		return "", errors.New("the release API named no tag; is there a release?")
+	i := strings.LastIndex(location, "/releases/tag/")
+	if i < 0 {
+		return "", fmt.Errorf("latest release redirect %q names no tag", location)
 	}
-	return tag, nil
+	return normalizeTag(location[i+len("/releases/tag/"):])
 }
 
 // Check compares the running version against the newest release.
@@ -230,67 +248,21 @@ func Check(ctx context.Context) (Status, error) {
 	return status, nil
 }
 
-// fetchRelease reads one release document: the tag it names and the URLs its
-// assets live at. An empty tag asks for the newest release; a named tag asks
-// for that one.
-func fetchRelease(ctx context.Context, tag string) (string, map[string]string, error) {
-	url := apiLatestURL
-	if tag != "" {
-		url = apiTagURL + tag
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", nil, err
-	}
-	// Named, so the request identifies itself in GitLab's access logs.
-	req.Header.Set("User-Agent", "ceraa/"+build.Version)
-	resp, err := fetchChecked(req)
-	if err != nil {
-		return "", nil, fmt.Errorf("reach %s: %w", url, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", nil, fmt.Errorf("release: HTTP %d from the release API", resp.StatusCode)
-	}
-	var body struct {
-		TagName string `json:"tag_name"`
-		Assets  struct {
-			Links []struct {
-				Name string `json:"name"`
-				URL  string `json:"url"`
-			} `json:"links"`
-		} `json:"assets"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSumsBytes)).Decode(&body); err != nil {
-		return "", nil, fmt.Errorf("read the release API response: %w", err)
-	}
-	links := make(map[string]string, 2)
-	for _, link := range body.Assets.Links {
-		if link.Name != "" && link.URL != "" {
-			links[link.Name] = link.URL
-		}
-	}
-	return strings.TrimSpace(body.TagName), links, nil
-}
-
 // fetchFazeLibrary stages the faze cdylib beside the target binary when the
-// release's dist branch publishes one, verified against that branch's own
-// SHA256SUMS. An empty path means there was nothing to bring: a static-era
-// release has no library on its dist branch and its binary runs without one.
-func fetchFazeLibrary(ctx context.Context, tag, target string) (string, error) {
-	sums, err := fetch(ctx, distBranchBase+"/-/raw/dist-"+tag+"/dist/SHA256SUMS", maxSumsBytes)
+// release publishes one, verified against the release's own SHA256SUMS (the
+// sums Apply already fetched for the binary). An empty path means there was
+// nothing to bring: a static-era release carries no library asset, or its
+// SHA256SUMS does not list one, and its binary runs without it.
+func fetchFazeLibrary(ctx context.Context, tag, target string, sums []byte) (string, error) {
+	if _, err := checksumFor(sums, libAssetName); err != nil {
+		return "", nil
+	}
+	data, err := fetch(ctx, releaseAssetURL(tag, libAssetName), maxLibBytes)
 	if err != nil {
 		var se *statusError
 		if errors.As(err, &se) && se.status == http.StatusNotFound {
 			return "", nil
 		}
-		return "", err
-	}
-	if !bytes.Contains(sums, []byte(libAssetName)) {
-		return "", nil
-	}
-	data, err := fetch(ctx, distBranchBase+"/-/raw/dist-"+tag+"/dist/"+libAssetName, maxLibBytes)
-	if err != nil {
 		return "", err
 	}
 	if err := verify(sums, libAssetName, data); err != nil {
@@ -316,17 +288,11 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	var links map[string]string
-	if tag != "" {
-		if tag, err = normalizeTag(tag); err != nil {
+	if tag == "" {
+		if tag, err = Latest(ctx); err != nil {
 			return result, err
 		}
-	}
-	tag, links, err = fetchRelease(ctx, tag)
-	if err != nil {
-		return result, err
-	}
-	if tag, err = normalizeTag(tag); err != nil {
+	} else if tag, err = normalizeTag(tag); err != nil {
 		return result, err
 	}
 	result.Tag = tag
@@ -337,37 +303,15 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	}
 	result.Binary = target
 
-	// Assets ride the release's own links when the release names them; a
-	// release that names none falls back to the package registry path, where
-	// older releases published their assets.
-	base := releaseDownload + tag
-	sumsURL := links["SHA256SUMS"]
-	if sumsURL == "" {
-		sumsURL = base + "/SHA256SUMS"
-	}
-	// The release names the plain binary when it ships one. Since v1.1.0 the
-	// unpacked binaries outgrew the upload cap and ship gzipped under
-	// <asset>.gz instead, so that name is the fallback and the bytes are
-	// unpacked below. SHA256SUMS carries a hash for both forms, so each leg is
-	// verified against the digest published for exactly the file fetched.
-	assetURL := links[asset]
-	gzipped := false
-	if assetURL == "" {
-		assetURL = links[asset+".gz"]
-		gzipped = assetURL != ""
-	}
-	if assetURL == "" {
-		assetURL = base + "/" + asset
-	}
-	sums, err := fetch(ctx, sumsURL, maxSumsBytes)
+	// Assets live at predictable releases/download/<tag>/ URLs on
+	// EmperorMK/Ceraa-Dev, the flat binary beside its SHA256SUMS. There is
+	// no registry or mirror fallback: a release that does not carry the
+	// asset there is not a Ceraa Dev release this updater can install.
+	sums, err := fetch(ctx, releaseAssetURL(tag, "SHA256SUMS"), maxSumsBytes)
 	if err != nil {
 		return result, err
 	}
-	fetched := asset
-	if gzipped {
-		fetched = asset + ".gz"
-	}
-	wantSum, err := checksumFor(sums, fetched)
+	wantSum, err := checksumFor(sums, asset)
 	if err != nil {
 		return result, err
 	}
@@ -382,40 +326,18 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	}
 	assetPath := assetFile.Name()
 	defer func() { _ = assetFile.Close(); _ = os.Remove(assetPath) }()
-	_, gotSum, err := fetchToFile(ctx, assetURL, maxBinaryBytes, assetFile)
+	_, gotSum, err := fetchToFile(ctx, releaseAssetURL(tag, asset), maxBinaryBytes, assetFile)
 	if err != nil {
 		return result, err
 	}
-	if err := verifyHex(fetched, wantSum, gotSum); err != nil {
+	if err := verifyHex(asset, wantSum, gotSum); err != nil {
 		return result, err
-	}
-
-	finalFile := assetFile
-	if gzipped {
-		wantRawSum, err := checksumFor(sums, asset)
-		if err != nil {
-			return result, err
-		}
-		rawFile, err := os.CreateTemp("", "ceraa-unpacked-*")
-		if err != nil {
-			return result, fmt.Errorf("create unpack file: %w", err)
-		}
-		rawPath := rawFile.Name()
-		defer func() { _ = rawFile.Close(); _ = os.Remove(rawPath) }()
-		_, rawSum, gunzipErr := gunzipTo(assetFile, rawFile, maxBinaryBytes)
-		if gunzipErr != nil {
-			return result, fmt.Errorf("unpack %s: %w", fetched, gunzipErr)
-		}
-		if err := verifyHex(asset, wantRawSum, rawSum); err != nil {
-			return result, err
-		}
-		finalFile = rawFile
 	}
 
 	// The candidate is written beside the target and only renamed over it once
 	// everything else has succeeded, so a failure anywhere below leaves the
 	// installed binary untouched.
-	candidate, err := stageFrom(target, finalFile, 0o755)
+	candidate, err := stageFrom(target, assetFile, 0o755)
 	if err != nil {
 		return result, err
 	}
@@ -436,9 +358,9 @@ func Apply(ctx context.Context, tag string) (Result, error) {
 	}
 	result.Probed = reported
 
-	// The faze cdylib rides the update when the release's dist branch
-	// publishes one, staged and verified before anything is replaced.
-	soStaged, err := fetchFazeLibrary(ctx, tag, target)
+	// The faze cdylib rides the update when the release publishes one,
+	// staged and verified before anything is replaced.
+	soStaged, err := fetchFazeLibrary(ctx, tag, target, sums)
 	if err != nil {
 		return result, fmt.Errorf("the faze cdylib leg failed; nothing was replaced: %w", err)
 	}
@@ -645,24 +567,6 @@ func verify(sums []byte, name string, data []byte) error {
 	return nil
 }
 
-// gunzip decompresses a gzipped asset, bounding the output at limit so a
-// malformed archive cannot allocate without end.
-func gunzip(data []byte, limit int64) ([]byte, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	defer zr.Close()
-	out, err := io.ReadAll(io.LimitReader(zr, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(out)) > limit {
-		return nil, fmt.Errorf("the unpacked binary is larger than the %d byte limit", limit)
-	}
-	return out, nil
-}
-
 // fetchToFile streams the asset at url into f without ever holding the whole
 // body in memory, hashing the bytes as they pass so the published checksum can
 // still be checked. The limit works the way fetch's does: one byte past it
@@ -688,29 +592,6 @@ func fetchToFile(ctx context.Context, url string, limit int64, f *os.File) (int6
 	}
 	if written > limit {
 		return written, "", fmt.Errorf("%s is larger than the %d byte limit", url, limit)
-	}
-	return written, hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// gunzipTo streams a gzipped asset from src into dst, bounding the output at
-// limit so a malformed archive cannot fill the disk without end. The digest is
-// computed over the unpacked bytes, the same thing verify compared before.
-func gunzipTo(src *os.File, dst *os.File, limit int64) (int64, string, error) {
-	if _, err := src.Seek(0, io.SeekStart); err != nil {
-		return 0, "", err
-	}
-	zr, err := gzip.NewReader(src)
-	if err != nil {
-		return 0, "", err
-	}
-	defer zr.Close()
-	h := sha256.New()
-	written, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(zr, limit+1))
-	if err != nil {
-		return written, "", err
-	}
-	if written > limit {
-		return written, "", fmt.Errorf("the unpacked binary is larger than the %d byte limit", limit)
 	}
 	return written, hex.EncodeToString(h.Sum(nil)), nil
 }

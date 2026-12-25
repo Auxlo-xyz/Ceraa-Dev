@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Ceraa self-update helper.
 #
-# Swaps the installed binary for the latest release from the public
-# mirror (auxloxyz/ceraa). With a runtime-dir layout it also restarts
+# Swaps the installed binary for the latest Ceraa Dev release from
+# EmperorMK/Ceraa-Dev GitHub releases, the only place releases are
+# published. With a runtime-dir layout it also restarts
 # the bot and rolls back if the new binary does not come up polling;
 # without one it swaps the binary and leaves the restart to whoever
 # supervises the service, because killing every process named ceraa
@@ -15,7 +16,7 @@
 #
 #   --check      print current and latest, change nothing
 #   --force      install even when not newer (downgrade or same version)
-#   --unpacked   install the plain .gz variant instead of the packed .upx
+#   --unpacked   install the plain flat variant instead of the packed .upx
 #   --runtime    point at a runtime-dir layout (run_ceraa.sh, bin/ceraa,
 #                bot-stdout.log); same as setting CERAA_RUNTIME_DIR
 #
@@ -33,7 +34,7 @@ RUNTIME_DIR="${CERAA_RUNTIME_DIR:-}"
 BIN=""
 LOG=""
 DATA_DIR="${CERAA_HOME:-$HOME/.config/ceraa}"
-MIRROR_API="https://gitlab.com/api/v4/projects/88247287"
+REPO="EmperorMK/Ceraa-Dev"
 
 FORCE=0
 CHECK=0
@@ -62,8 +63,8 @@ command -v sha256sum >/dev/null || die "sha256sum not found"
 # host chooses both the bytes and the digest that blesses them.
 check_url() {
   case "$1" in
-    https://gitlab.com/*|https://storage.googleapis.com/*) ;;
-    *) die "refusing download from non-GitLab host: $1" ;;
+    https://github.com/*|https://release-assets.githubusercontent.com/*) ;;
+    *) die "refusing download from non-GitHub host: $1" ;;
   esac
 }
 download() { # download URL OUT
@@ -98,11 +99,16 @@ case "$stripped_current" in
   *[!A-Za-z0-9.+-]*) die "current version $current is not a release version" ;;
 esac
 
-log "fetching latest release from the mirror"
-latest=$(curl --proto '=https' --proto-redir '=https' -fsSL "$MIRROR_API/releases?per_page=1" \
-  | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["tag_name"] if r else "")') \
-  || die "cannot list releases"
-[ -n "$latest" ] || die "the mirror has no releases"
+log "fetching latest release from EmperorMK/Ceraa-Dev"
+# The newest tag comes from the releases/latest redirect target: no
+# GitHub API call, so no unauthenticated rate limit is spent here.
+latest_url=$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' \
+  "https://github.com/$REPO/releases/latest") || die "cannot resolve the latest release"
+check_url "$latest_url"
+case "$latest_url" in
+  https://github.com/$REPO/releases/tag/v*) latest="v${latest_url##*/releases/tag/v}" ;;
+  *) die "latest release redirect $latest_url names no tag" ;;
+esac
 case "$latest" in
   v[0-9]*.[0-9]*.[0-9]*) ;;
   *) die "latest tag $latest is not a release tag" ;;
@@ -124,37 +130,17 @@ if [ "$newer" != "yes" ] && [ "$FORCE" != 1 ]; then
 fi
 
 log "resolving the $VARIANT linux-amd64 asset on $latest"
-release_json=$(curl --proto '=https' --proto-redir '=https' -fsSL "$MIRROR_API/releases/$latest") || die "cannot read release $latest"
-# Name and URL travel separately: the name is a plain asset filename
-# the checksum file lists, the URL is where it lives. Conflating them
-# downloaded to a filename made of URL and verified nothing.
-asset_info=$(printf '%s' "$release_json" | VARIANT="$VARIANT" python3 -c '
-import json, os, sys
-r = json.load(sys.stdin)
-want = ".upx" if os.environ["VARIANT"] == "packed" else ".gz"
-for link in r.get("assets", {}).get("links", []):
-    name = link.get("name", "")
-    low = name.lower()
-    if low.endswith(want) and "linux" in low and "amd64" in low:
-        print(name)
-        print(link.get("direct_asset_url") or link.get("url", ""))
-        break
-') || die "cannot parse release assets"
-asset_name=$(printf '%s\n' "$asset_info" | sed -n 1p)
-asset_url=$(printf '%s\n' "$asset_info" | sed -n 2p)
-[ -n "$asset_name" ] && [ -n "$asset_url" ] || die "no linux-amd64 $VARIANT asset on $latest"
-case "$asset_name" in
-  */*|*..*) die "asset name $asset_name is not a plain filename" ;;
+# Assets live at predictable releases/download/<tag>/ URLs: the packed
+# .upx variant by default, the plain flat binary for --unpacked, and
+# SHA256SUMS beside both.
+case "$VARIANT" in
+  packed)   asset_name="ceraa-linux-amd64.upx" ;;
+  unpacked) asset_name="ceraa-linux-amd64" ;;
+  *) die "unknown variant $VARIANT" ;;
 esac
-sums_url=$(printf '%s' "$release_json" | python3 -c '
-import json, sys
-r = json.load(sys.stdin)
-for link in r.get("assets", {}).get("links", []):
-    if link.get("name") == "SHA256SUMS":
-        print(link.get("direct_asset_url") or link.get("url", ""))
-        break
-')
-[ -n "$sums_url" ] || die "no SHA256SUMS on $latest"
+base="https://github.com/$REPO/releases/download/$latest"
+asset_url="$base/$asset_name"
+sums_url="$base/SHA256SUMS"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -173,24 +159,11 @@ verify() { # verify NAME, in $stage
 verify "$asset_name"
 log "checksum ok"
 
-# Stage the runnable binary: .gz unpacks, .upx is the packed binary
-# itself. The staged binary must report the version being installed
+# Stage the runnable binary: both variants are the binary itself, packed
+# or flat. The staged binary must report the version being installed
 # before anything on disk moves.
 staged="$stage/ceraa-new"
-case "$asset_name" in
-  *.gz)
-    command -v gzip >/dev/null || die "gzip not found"
-    gzip -dc "$stage/$asset_name" > "$staged" || die "gunzip failed for $asset_name"
-    inner="${asset_name%.gz}"
-    if grep -q " $inner\$" "$stage/SHA256SUMS"; then
-      cp "$staged" "$stage/$inner"
-      verify "$inner"
-    fi
-    ;;
-  *)
-    cp "$stage/$asset_name" "$staged"
-    ;;
-esac
+cp "$stage/$asset_name" "$staged"
 chmod 0755 "$staged"
 staged_version=$("$staged" version 2>/dev/null | head -1 | awk '{print $2}')
 [ "${staged_version#v}" = "$stripped_latest" ] \

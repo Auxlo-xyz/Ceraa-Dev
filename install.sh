@@ -7,8 +7,11 @@
 # release asset, so install.sh fetches it from the installed tag.
 #
 # Usage:
-#   curl --proto '=https' --proto-redir '=https' -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
-#   curl --proto '=https' --proto-redir '=https' -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh -s -- --version v0.2.0
+#   curl --proto '=https' --proto-redir '=https' -fsSL https://raw.githubusercontent.com/EmperorMK/Ceraa-Dev/main/install.sh | sh
+#   curl --proto '=https' --proto-redir '=https' -fsSL https://raw.githubusercontent.com/EmperorMK/Ceraa-Dev/main/install.sh | sh -s -- --version v1.5.0
+#
+# Ceraa Dev releases live only on EmperorMK/Ceraa-Dev GitHub releases, so
+# this installer resolves and downloads from there and nowhere else.
 #
 # Options, passed after `--`:
 #   --version VERSION   release tag to install (default: the latest release)
@@ -16,8 +19,8 @@
 #   --verify-only       check the download and checksum, then stop
 set -eu
 
-# REPO is the GitLab project path, percent-encoded as the API asks for it.
-REPO="auxloxyz%2Fceraa"
+# REPO is the GitHub repository whose releases carry every Ceraa Dev build.
+REPO="EmperorMK/Ceraa-Dev"
 VERSION=""
 INSTALL_DIR=""
 VERIFY_ONLY=0
@@ -31,29 +34,46 @@ info() { echo "install: $*"; }
 # hop alike (curl's --proto-redir pins the scheme; the effective URL
 # check pins the host the chain actually landed on). Signing the sums
 # would replace this and is a deferred product decision.
-check_gitlab_url() {
-  case "$1" in
-    https://gitlab.com/*|https://storage.googleapis.com/*) ;;
-    *) echo "install: refusing download from non-GitLab host: $1" >&2; return 1 ;;
-  esac
-}
 check_github_url() {
   case "$1" in
-    https://github.com/*|https://*.githubusercontent.com/*) ;;
+    https://github.com/*|https://release-assets.githubusercontent.com/*|https://raw.githubusercontent.com/*) ;;
     *) echo "install: refusing download from non-GitHub host: $1" >&2; return 1 ;;
   esac
 }
-# dl_gitlab URL OUT / dl_github URL OUT: download, then verify where the
-# redirect chain landed before the bytes are trusted.
-dl_gitlab() {
-  check_gitlab_url "$1" || return 1
-  _eff="$(curl --proto '=https' --proto-redir '=https' -fsSL -o "$2" -w '%{url_effective}' "$1")" || return 1
-  check_gitlab_url "$_eff"
-}
+# dl_github URL OUT: download, then verify where the redirect chain
+# landed before the bytes are trusted. Release downloads redirect from
+# github.com to release-assets.githubusercontent.com; anything else is
+# refused.
 dl_github() {
   check_github_url "$1" || return 1
   _eff="$(curl --proto '=https' --proto-redir '=https' -fsSL -o "$2" -w '%{url_effective}' "$1")" || return 1
   check_github_url "$_eff"
+}
+
+# gh_latest REPO: print the newest release version, without the v, by
+# following the releases/latest redirect to its tag URL. No GitHub API
+# call, so no unauthenticated rate limit is spent resolving a version.
+gh_latest() {
+  _url="$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
+  case "$_url" in
+    https://github.com/*) ;;
+    *) return 1 ;;
+  esac
+  case "$_url" in
+    */releases/tag/v*) printf '%s' "${_url##*/releases/tag/v}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# sha256_of FILE: print the file digest, with whichever tool exists.
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    return 1
+  fi
 }
 
 while [ $# -gt 0 ]; do
@@ -103,22 +123,13 @@ esac
 
 asset="ceraa-$os-$arch"
 
-# Resolve the release. The API is used rather than the /releases/latest redirect so
-# a wrong tag produces a clear message instead of an HTML page.
-# Resolve the release. The API is used rather than the /releases/latest redirect so
-# a wrong tag produces a clear message instead of an HTML page. The release JSON
-# is fetched in both cases: it names the tag when none was asked for, and it
-# carries the URLs the release's assets actually live at.
+# Resolve the release. The newest tag comes from the releases/latest
+# redirect on EmperorMK/Ceraa-Dev; the assets then live at predictable
+# releases/download/<tag>/ URLs, the flat binary beside its SHA256SUMS.
 if [ -z "$VERSION" ]; then
-  api="https://gitlab.com/api/v4/projects/$REPO/releases/permalink/latest"
   info "resolving the latest release"
-else
-  api="https://gitlab.com/api/v4/projects/$REPO/releases/$VERSION"
-fi
-body="$(curl --proto '=https' --proto-redir '=https' -fsSL "$api")" || die "could not reach $api"
-if [ -z "$VERSION" ]; then
-  VERSION="$(printf '%s' "$body" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
-  [ -n "$VERSION" ] || die "could not read a tag_name from the GitLab API response"
+  _latest="$(gh_latest "$REPO")" || die "could not resolve the latest Ceraa Dev release from https://github.com/$REPO/releases/latest"
+  VERSION="v$_latest"
   check_version "$VERSION"
 fi
 info "installing $VERSION ($asset)"
@@ -126,31 +137,10 @@ info "installing $VERSION ($asset)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-# The release's own asset links are where the bytes live; the package registry
-# path stays as the fallback for a release that names no links.
-base="https://gitlab.com/api/v4/projects/$REPO/packages/generic/ceraa/$VERSION"
-link_url() {
-  _rest="${body#*\"name\":\"$1\",\"url\":\"}"
-  [ "$_rest" = "$body" ] && return 1
-  printf '%s' "${_rest%%\"*}"
-}
-sums_url="$(link_url SHA256SUMS || true)"
-asset_url="$(link_url "$asset" || true)"
-gzipped=0
-if [ -z "$asset_url" ]; then
-  # Since v1.1.0 the unpacked binaries ship gzipped: they outgrew the ~50 MB
-  # upload cap. The plain name is tried first so a release that carries raw
-  # binaries again keeps working with no changes here.
-  asset_url="$(link_url "$asset.gz" || true)"
-  gzipped=1
-fi
-[ -n "$sums_url" ] || sums_url="$base/SHA256SUMS"
-[ -n "$asset_url" ] || asset_url="$base/$asset"
-dl="$asset"
-if [ "$gzipped" -eq 1 ]; then dl="$asset.gz"; fi
+base="https://github.com/$REPO/releases/download/$VERSION"
 info "downloading"
-dl_gitlab "$asset_url" "$tmp/$dl" || die "download failed: $asset_url"
-dl_gitlab "$sums_url" "$tmp/SHA256SUMS" || die "download failed: $sums_url"
+dl_github "$base/$asset" "$tmp/$asset" || die "download failed: $base/$asset"
+dl_github "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "download failed: $base/SHA256SUMS"
 # Match by suffix and not by prefix: a substring match would also accept
 # "ceraa-linux-amd64-notreally".
 info "verifying checksum"
@@ -159,25 +149,16 @@ verify() {
   ( cd "$tmp" && grep " $name\$" SHA256SUMS > "$tmp/expected" ) \
     || die "no checksum for $name in SHA256SUMS"
   want="$(awk '{print $1}' "$tmp/expected")"
-  got="$(sha256sum "$tmp/$name" | awk '{print $1}')"
+  got="$(sha256_of "$tmp/$name")" || die "no sha256 tool found (need sha256sum or shasum)"
   [ "$want" = "$got" ] || die "checksum mismatch for $name
   expected $want
   got      $got
 The download is corrupt or was tampered with. Do not run it."
 }
-verify "$dl"
+verify "$asset"
 if [ "$VERIFY_ONLY" -eq 1 ]; then
   info "checksum OK. Not installing because --verify-only was passed."
   exit 0
-fi
-
-# A gzipped download is unpacked and the inner binary is verified against the
-# raw hash that SHA256SUMS also lists.
-if [ "$gzipped" -eq 1 ]; then
-  need gzip
-  info "gunzipping"
-  gunzip -c "$tmp/$dl" > "$tmp/$asset" || die "gunzip failed for $dl"
-  verify "$asset"
 fi
 
 # Install location. A system directory needs root, and asking for sudo in a pipe
@@ -203,8 +184,8 @@ info "installed $INSTALL_DIR/ceraa"
 # checksum discipline above exists to refuse, and a tag that predates the
 # helper simply installs without it.
 selfup_raw() {
-  _url="https://gitlab.com/api/v4/projects/$REPO/repository/files/scripts%2Fselfupdate.sh/raw?ref=$1"
-  check_gitlab_url "$_url" || return 1
+  _url="https://raw.githubusercontent.com/$REPO/$1/scripts/selfupdate.sh"
+  check_github_url "$_url" || return 1
   curl --proto '=https' --proto-redir '=https' -fsSL "$_url" 2>/dev/null
 }
 selfup="$(selfup_raw "$VERSION")"
@@ -227,31 +208,6 @@ esac
 # lists them. Every leg below warns and leaves the ceraa install standing
 # when it cannot resolve: no release yet, assets not attached yet, or a
 # checksum that does not match.
-
-# gh_latest REPO: print the newest release version, without the v, by
-# following the releases/latest redirect to its tag URL.
-gh_latest() {
-  _url="$(curl --proto '=https' --proto-redir '=https' -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
-  case "$_url" in
-    https://github.com/*) ;;
-    *) return 1 ;;
-  esac
-  case "$_url" in
-    */releases/tag/v*) printf '%s' "${_url##*/releases/tag/v}" ;;
-    *) return 1 ;;
-  esac
-}
-
-# sha256_of FILE: print the file digest, with whichever tool exists.
-sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
-  else
-    return 1
-  fi
-}
 
 # sum_ok FILE SUMS NAME: the digest SHA256SUMS lists for NAME matches FILE.
 sum_ok() {

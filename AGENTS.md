@@ -150,10 +150,18 @@ this recipe first, not for a smaller package set.
 
 ### Distribution policy — read before any release
 
+- **Ceraa Dev releases go only to EmperorMK/Ceraa-Dev GitHub releases**
+  (Emperor M.K, 2026-12-25). That is the one release home: `install.sh`,
+  `ceraa update`, `scripts/selfupdate.sh` and the faze cdylib bootstrap all
+  read from `https://github.com/EmperorMK/Ceraa-Dev/releases`, and
+  `scripts/release-fast.sh publish` uploads there. No GitLab, Auxlo, R2 or
+  Releases-repo publishing, and no mirror fallback in any update path: a
+  tag that was not published on EmperorMK/Ceraa-Dev is not a release as far
+  as an installed copy is concerned.
 - **Ceraa is not open source. The source stays private, permanently.**
   `emperormk01/ceraa` on GitLab holds the source and is never published. The only
   thing that leaves this machine is the set of built release artifacts, and they
-  go to **auxloxyz/ceraa** on GitLab. Never publish source, never make the source repo public,
+  go to the **EmperorMK/Ceraa-Dev** GitHub release. Never publish source, never make the source repo public,
   and never attach source, a tarball of the tree, or a diff to a release.
 - **Markdown files go to the private repo only.** No `*.md` file is ever
   pushed to EmperorMK/Ceraa-Dev: not AGENTS.md, not docs, not READMEs. The public
@@ -202,13 +210,13 @@ this recipe first, not for a smaller package set.
   distribution, and never to the private source repo. `install.sh` and
   `ceraa update` both read `releases/latest` there, so a tag that was not
   published there is not a release as far as an installed copy is concerned.
-- Release assets are attached to the release itself: each file is uploaded
-  through the project uploads API (multipart, one file per call) and added to
-  the release as an asset link. `selfupdate` and `install.sh` resolve the
-  asset URLs from the release JSON and fall back to the generic package
-  registry path for a release that names no links. The registry upload route
-  left with the relay, so a release published without asset links is not
-  installable.
+- Release assets are attached to the GitHub release itself, one upload per
+  file. `selfupdate`, `install.sh` and `scripts/selfupdate.sh` resolve the
+  newest tag from the `releases/latest` redirect and fetch assets from the
+  predictable `releases/download/<tag>/` URLs: the flat binary, its `.upx`
+  variant, `libfaze_cdylib.so` when the release carries it, and
+  `SHA256SUMS` beside them. There is no package-registry or mirror
+  fallback, so a release published without those assets is not installable.
 - The local gate, in order, since no CI runs it:
   `git status` clean, then
   `go build -trimpath -o bin/ceraa .`, `go vet ./...`,
@@ -1372,39 +1380,34 @@ unpacked variant stays on offer beside it.
 `upx` is not installed system-wide on the deploy box; the release script
 needs it on PATH for the packed variants.
 
-## Release distribution: the gl.auxlo.xyz relay
+## Release distribution: EmperorMK/Ceraa-Dev GitHub releases only
 
-Status 2026-10-29: the gl-relay worker was deleted the same day, at Trey's request. He does not want extra dependencies or subdomains on his Cloudflare zone (usage burn rate), and deploy-time decisions about his account go to him first. The section below is kept for reference only until the release upload route is re-chosen.
+Superseded 2026-12-25 at Emperor M.K's direction: the gl.auxlo.xyz relay,
+the GitLab generic package registry route and every other mirror are dead
+routes. Do not upload through them, do not point an installer or updater
+at them, and do not revive them as a fallback.
 
+The one route now:
 
-Releases are never built or uploaded by GitLab CI (the 400 CI minutes per
-month would not survive it). Everything release-side happens on this box:
-
-- `scripts/release.sh` builds and packs the binaries; see "Release size
-  cap" for the unpacked/UPX pairing.
-- Uploads go through the `gl-relay` Cloudflare Worker at
-  `https://gl.auxlo.xyz` (source: `scripts/gl-relay/`). It takes
-  `POST /upload/{version}/{filename}` two ways: multipart/form-data with a
-  single binary part named `file`, or `application/json`
-  `{"file_url": "<url>"}` which it streams from that URL. Either way it
-  PUTs the bytes to the GitLab generic package registry
-  (`/api/v4/projects/88247287/packages/generic/ceraa/{version}/{filename}`)
-  and forwards the caller's `PRIVATE-TOKEN` header, storing and logging
-  nothing. Deploy it with wrangler; `routes` in `wrangler.toml` attaches
-  the custom domain because workers.dev is disabled on this account.
-- The release object itself is created via the GitLab API
-  (`POST /projects/88247287/releases` with `tag_name`, `name`,
-  `description` and `assets.links`). Point the asset links at the `api/v4`
-  package URLs: the `/-/packages` UI URLs throw a Cloudflare challenge at
-  script-style clients, the `api/v4` ones serve curl and browsers alike,
-  and `internal/selfupdate` plus `install.sh` already use the `api/v4`
-  paths.
-- Anonymous downloads require the project's
-  `package_registry_access_level=enabled` (set 2026-10-29 together with
-  `releases_access_level` and `builds_access_level`).
-- Proven end to end on v1.0.1 (2026-10-29): nine assets uploaded, all
-  sha256-verified against the published `SHA256SUMS`, and
-  `releases/permalink/latest` resolving to the release.
+- `scripts/release.sh` / `scripts/release-fast.sh` build and pack the
+  binaries; see "Release size cap" for the unpacked/UPX pairing.
+- `scripts/release-fast.sh publish` creates the release on
+  **EmperorMK/Ceraa-Dev** GitHub releases as a draft, uploads each dist
+  asset separately (flat binaries, `.upx` variants, `libfaze_cdylib.so`
+  when staged, `LICENSE`, `NOTICE`, `SHA256SUMS`), verifies the remote
+  sizes, then publishes the draft and verifies every public asset URL.
+  Without an authenticated `gh` it prints the exact commands and exits
+  nonzero; nothing is published by a script that cannot prove it.
+- Consumers read the same place: the `releases/latest` redirect names the
+  newest tag (no GitHub API call, no rate limit), and assets download
+  from `https://github.com/EmperorMK/Ceraa-Dev/releases/download/<tag>/`,
+  redirecting only to `release-assets.githubusercontent.com`. The
+  install one-liner is
+  `https://raw.githubusercontent.com/EmperorMK/Ceraa-Dev/main/install.sh`.
+- Proven live on v1.5.0 (2026-12-25): `releases/latest` redirects to
+  `releases/tag/v1.5.0`, and the release carries the flat linux binaries,
+  their `.upx` variants, `libfaze_cdylib.so`, `LICENSE`, `NOTICE` and
+  `SHA256SUMS` listing them.
 
 ## Vendored gotd fork
 

@@ -7,15 +7,17 @@
 #   release-fast.sh build      four release binaries (flags identical to release.sh)
 #   release-fast.sh pack       upx the linux pair in parallel, gzip all four,
 #                              stage LICENSE/NOTICE, write SHA256SUMS
-#   release-fast.sh publish    publish straight from this repo: commit dist/ on
-#                              a dist-vX.Y.Z hosting branch (cut from the mirror
-#                              repo's main inside a temporary worktree), force-
-#                              push it, then verify every asset URL answers 200
-#                              at the exact local byte size
+#   release-fast.sh publish    publish dist/ as a GitHub release on
+#                              EmperorMK/Ceraa-Dev, the only place Ceraa Dev
+#                              releases go: draft first, each asset uploaded
+#                              separately, remote sizes verified against the
+#                              local files, then the draft is published and
+#                              every asset URL verified at its exact size
 #   release-fast.sh all        the three in order (one long run)
 #
-# The release-page asset links still go up through the Wajo GitLab connector
-# (no GitLab token lives in scripts): publish prints the exact URLs to attach.
+# Publishing needs an authenticated gh (gh auth status). Without one,
+# publish prints the exact commands to run and exits nonzero, so a
+# missing credential can never read as a published release.
 # Build flags must stay in sync with scripts/build.sh and scripts/release.sh;
 # those scripts document why each flag exists.
 #
@@ -159,54 +161,116 @@ do_pack() {
     echo "release-fast: gzipped $f.gz"
   done
   cp -f LICENSE NOTICE dist/
-  ( cd dist && sha256sum ceraa-* LICENSE NOTICE > SHA256SUMS )
+  # SHA256SUMS covers every asset the release will carry, including the
+  # faze cdylib when it has been staged into dist/ before pack: the
+  # updater verifies the library against this same file and skips the
+  # leg when the library is not listed.
+  local sums_files=(ceraa-* LICENSE NOTICE)
+  [ -f dist/libfaze_cdylib.so ] && sums_files+=(libfaze_cdylib.so)
+  ( cd dist && sha256sum "${sums_files[@]}" > SHA256SUMS )
 }
 
 do_publish() {
-  # Publishes straight from this repo: no separate mirror checkout. The
-  # dist branch is cut from the mirror repo's main inside a temporary
-  # worktree, so the working tree here is never touched.
-  local REPO="$(cd "$(dirname "$0")/.." && pwd)"
-  local BRANCH="dist-v$VERSION"
+  # Ceraa Dev releases go only to EmperorMK/Ceraa-Dev GitHub releases.
+  # Staged the way AGENTS.md prescribes: draft first, each asset uploaded
+  # separately with its own exit status judged (never through a pipe),
+  # remote sizes verified, and only then draft=false.
+  local REPO="EmperorMK/Ceraa-Dev"
+  local TAG="v$VERSION"
   [ -f dist/SHA256SUMS ] || { echo "release-fast: dist/SHA256SUMS missing; run 'release-fast.sh pack' first" >&2; exit 1; }
-  local GITSSH="ssh -i /workspace/.ssh/gitlab_emperormk01 -o IdentitiesOnly=yes -o UserKnownHostsFile=/workspace/.ssh/known_hosts"
-  export GIT_SSH_COMMAND="$GITSSH"
-  local PUSH_URL="ssh://git@gitlab.com/auxloxyz/ceraa.git"
+  [ "$VERSION" != "0.0.0-dev" ] || { echo "release-fast: no version tag found; refusing to publish $TAG" >&2; exit 1; }
+  local assets=() f
+  for f in dist/*; do
+    [ -f "$f" ] && assets+=("$f")
+  done
+  [ "${#assets[@]}" -gt 0 ] || { echo "release-fast: dist/ is empty; run 'release-fast.sh pack' first" >&2; exit 1; }
+  if [ ! -f dist/libfaze_cdylib.so ]; then
+    echo "release-fast: warning: dist/libfaze_cdylib.so is absent, so this release carries no faze cdylib asset and updaters will skip the library leg" >&2
+  fi
+  print_publish_commands() {
+    echo "release-fast: publish $TAG to https://github.com/$REPO/releases with:"
+    echo "  gh release create $TAG --repo $REPO --draft --title $TAG --notes-file <notes>"
+    for f in "${assets[@]}"; do
+      echo "  gh release upload $TAG $f --repo $REPO --clobber"
+    done
+    echo "  gh api -X PATCH repos/$REPO/releases/<draft-id> -F draft=false"
+    echo "release-fast: asset URLs will be https://github.com/$REPO/releases/download/$TAG/<asset>"
+  }
   if [ "$DRYRUN" = "1" ]; then
-    echo "release-fast: DRYRUN - would publish dist/ from $REPO to $PUSH_URL as $BRANCH"
+    echo "release-fast: DRYRUN - would publish ${#assets[@]} assets from dist/ as $TAG on $REPO"
+    print_publish_commands
     return 0
   fi
-  git -C "$REPO" fetch "$PUSH_URL" main
-  local BASE="$(git -C "$REPO" rev-parse FETCH_HEAD)"
-  local WT=/tmp/ceraa-publish-wt
-  git -C "$REPO" worktree remove --force "$WT" 2>/dev/null || true
-  git -C "$REPO" worktree add --detach "$WT" "$BASE"
-  git -C "$WT" checkout -B "$BRANCH" "$BASE"
-  rm -rf "$WT/dist"
-  cp -a dist "$WT/dist"
-  git -C "$WT" add -f dist
-  git -C "$WT" -c user.name="Emperor M.K" -c user.email="emperormk01@gmail.com" \
-    commit -m "release artifacts for v$VERSION (temporary hosting branch)"
-  git -C "$WT" push --force "$PUSH_URL" "$BRANCH:$BRANCH"
-  git -C "$REPO" worktree remove --force "$WT"
-  echo "release-fast: verifying asset URLs on $BRANCH"
-  local base="https://gitlab.com/auxloxyz/ceraa/-/raw/$BRANCH/dist"
-  local fail=0 f code got local_size
-  for f in LICENSE NOTICE SHA256SUMS ceraa-darwin-amd64.gz ceraa-darwin-arm64.gz ceraa-linux-amd64.gz ceraa-linux-arm64.gz ceraa-linux-amd64.upx ceraa-linux-arm64.upx; do
-    local_size="$(stat -c %s "dist/$f")"
-    read -r code got < <(curl -sS -o /dev/null -w '%{http_code} %{size_download}' "$base/$f")
+  if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+    echo "release-fast: gh is missing or not authenticated; nothing was published" >&2
+    print_publish_commands
+    exit 1
+  fi
+  local is_draft=""
+  if is_draft="$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null)"; then
+    echo "release-fast: release $TAG already exists on $REPO (draft=$is_draft); uploading into it"
+  else
+    echo "release-fast: creating draft release $TAG on $REPO"
+    gh release create "$TAG" --repo "$REPO" --draft --title "$TAG" \
+      --notes "Ceraa Dev $TAG. Assets: flat and UPX-packed binaries, SHA256SUMS beside them." \
+      || { echo "release-fast: draft creation failed; check for a leftover draft before retrying (see AGENTS.md publishing gotchas)" >&2; exit 1; }
+    is_draft="true"
+  fi
+  for f in "${assets[@]}"; do
+    local out rc
+    out="$(gh release upload "$TAG" "$f" --repo "$REPO" --clobber 2>&1)"; rc=$?
+    if [ $rc -ne 0 ]; then
+      echo "release-fast: FAIL upload $f rc=$rc ${out:0:200}" >&2
+      exit 1
+    fi
+    echo "release-fast: uploaded $f ($(stat -c %s "$f") bytes)"
+  done
+  # Verify the remote asset set and sizes before publishing the draft.
+  gh api "repos/$REPO/releases/tags/$TAG" | python3 -c '
+import json, os, sys
+release = json.load(sys.stdin)
+remote = {a["name"]: a["size"] for a in release.get("assets", [])}
+fail = 0
+for name in sorted(os.listdir("dist")):
+    path = os.path.join("dist", name)
+    if not os.path.isfile(path):
+        continue
+    want = os.path.getsize(path)
+    got = remote.get(name)
+    if got != want:
+        print(f"release-fast: VERIFY FAIL {name} remote={got} want={want}")
+        fail = 1
+    else:
+        print(f"release-fast: ok {name} ({got} bytes)")
+sys.exit(fail)
+' || { echo "release-fast: remote asset verification FAILED; the draft stays unpublished" >&2; exit 1; }
+  if [ "$is_draft" = "true" ]; then
+    local draft_id
+    draft_id="$(gh api "repos/$REPO/releases/tags/$TAG" --jq .id)"
+    gh api -X PATCH "repos/$REPO/releases/$draft_id" -F draft=false >/dev/null \
+      || { echo "release-fast: publishing the draft failed" >&2; exit 1; }
+    echo "release-fast: published $TAG"
+  fi
+  echo "release-fast: verifying public asset URLs"
+  local fail=0 code got local_size
+  for f in "${assets[@]}"; do
+    local name="$(basename "$f")"
+    local_size="$(stat -c %s "$f")"
+    read -r code got < <(curl -sIL -o /dev/null -w '%{http_code} %{size_download}' "https://github.com/$REPO/releases/download/$TAG/$name" || echo "000 0")
+    # size_download is 0 for a HEAD chain; fall back to the final
+    # Content-Length header when curl reports no body size.
+    if [ "$got" = "0" ]; then
+      got="$(curl -sIL "https://github.com/$REPO/releases/download/$TAG/$name" | tr -d '\r' | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')"
+    fi
     if [ "$code" != "200" ] || [ "$got" != "$local_size" ]; then
-      echo "release-fast: VERIFY FAIL $f http=$code got=$got want=$local_size"
+      echo "release-fast: VERIFY FAIL $name http=$code got=$got want=$local_size"
       fail=1
     else
-      echo "release-fast: ok $f (200, $got bytes) $base/$f"
+      echo "release-fast: ok $name (200, $got bytes) https://github.com/$REPO/releases/download/$TAG/$name"
     fi
   done
   [ "$fail" = "0" ] || { echo "release-fast: URL verification FAILED" >&2; exit 1; }
-  echo "release-fast: all 9 asset URLs verified; attach these as release links:"
-  for f in LICENSE NOTICE SHA256SUMS ceraa-darwin-amd64.gz ceraa-darwin-arm64.gz ceraa-linux-amd64.gz ceraa-linux-arm64.gz ceraa-linux-amd64.upx ceraa-linux-arm64.upx; do
-    echo "  $f -> $base/$f"
-  done
+  echo "release-fast: $TAG is live at https://github.com/$REPO/releases/tag/$TAG"
 }
 
 run_stage() {

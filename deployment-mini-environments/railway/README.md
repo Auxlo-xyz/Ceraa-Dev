@@ -53,7 +53,7 @@ mangled.
 | `TELEGRAM_ALLOWED_USER_ID` | no | Your Telegram user ID. Recommended: with it set, the bot still knows who you are even if the state file below is ever lost. |
 | `CERAA_START_B32` | yes | The encoded boot script from `./encode-start-command.sh`. Regenerate it whenever `start-command.sh` changes; never hand-edit it. |
 | `CERAA_STATE_B64` | no | Optional. Base64 of a `bridge-state.json` (the bot's auth file: allowed user id and tool allowlist). Restored at boot when the file is missing on the volume. |
-| `CERAA_BIN_URL` | no | Where the packed binary is downloaded from. Default: `https://gitlab.com/auxloxyz/ceraa/-/raw/dist-v1.3.2/dist/ceraa-linux-amd64.upx` (move the version tag up as releases do). |
+| `CERAA_BIN_URL` | no | Where the packed binary is downloaded from. Default: `https://github.com/EmperorMK/Ceraa-Dev/releases/download/v1.5.0/ceraa-linux-amd64.upx` (move the version tag up as releases do). |
 | `CERAA_DATA_DIR` | no | Set to `/ceraa-data`, matching the volume mount and the start command. |
 | `CERAA_SYNC_MINUTES` | no | How often, in minutes, Ceraa runs a sync pass. |
 | `GOGC` | no | Go runtime memory tuning. `20` is the repo's low-memory starting point (see `AGENTS.md` at the repo root). |
@@ -120,8 +120,8 @@ Telegram.
 The start command re-downloads the binary on every deploy, so shipping a
 new build needs no changes here:
 
-1. Refresh the `.upx` (and `SHA256SUMS`) under `dist/` on the public
-   `dist-vX.Y.Z` branch.
+1. Publish the new release on EmperorMK/Ceraa-Dev GitHub releases and
+   move the version tag in `CERAA_BIN_URL` up to it.
 2. On the Railway service, Deployments tab, click the active deployment's
    actions menu and choose Redeploy.
 

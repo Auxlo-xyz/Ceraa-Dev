@@ -36,9 +36,8 @@ import (
 
 // Companions auto-resolve their latest release from GitHub. GitHub is
 // where the users and the releases already are, and release downloads
-// there cost the project nothing; resolving through auxlo.xyz would
-// spend Cloudflare quota on every install's startup check, and GitLab
-// is kept as a mirror, not the hot path.
+// there cost the project nothing; resolving through a project domain
+// would spend Cloudflare quota on every install's startup check.
 //
 // Resolution uses no GitHub API call and no token: the
 // /releases/latest redirect names the newest tag, and the assets live
@@ -134,9 +133,10 @@ var companions = []companion{
 		repo:           "EmperorMK/Faze",
 		floorVersion:   "0.3.0",
 		ceilingVersion: "1.0.0",
-		bootstrapURL:   "https://github.com/EmperorMK/Ceraa-Dev/raw/dist-v1.5.0/dist/libfaze_cdylib.so",
-		// The library shipped with ceraa dist-v1.3.2, the copy this
-		// build line was made against.
+		bootstrapURL:   "https://github.com/EmperorMK/Ceraa-Dev/releases/download/v1.5.0/libfaze_cdylib.so",
+		// The library asset on the Ceraa Dev v1.5.0 GitHub release,
+		// the copy this build line was made against. Its digest is the
+		// one that release's SHA256SUMS lists for libfaze_cdylib.so.
 		bootstrapSHA256: "358c3ebf0951627160025ac29e971565a56b6b8847bf1009fe20fd4e06c5dded",
 		bootstrapSize:   1293304,
 	},

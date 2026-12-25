@@ -9,10 +9,10 @@ Async-first Go coding agent with a durable Telegram bridge.
 ## Quick Install
 
 ```sh
-curl -fsSL https://ceraa.auxlo.xyz/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/EmperorMK/Ceraa-Dev/main/install.sh | sh
 ```
 
-Installs `ceraa` into `~/.local/bin`. Prebuilt binaries are also on the [releases page](https://gitlab.com/auxloxyz/ceraa/-/releases).
+Installs `ceraa` into `~/.local/bin`. Prebuilt binaries are also on the [releases page](https://github.com/EmperorMK/Ceraa-Dev/releases).
 
 This picks your platform, verifies the checksums, and installs `ceraa` alongside its three companions: `ocellus` for browsing, `anomis` for the security set, and `libfaze_cdylib.so`, the storage library `ceraa` loads from its own directory at startup. Companions and the storage library ship linux/amd64 only; on other platforms the installer skips them with a note. Then:
 
@@ -55,9 +55,9 @@ CGO_ENABLED=1 go build -o bin/ceraa .
 ./bin/ceraa setup
 ```
 
-`ceraa update` moves an installed copy to a newer release and re-fetches the storage library alongside it. Releases live at
-`https://gitlab.com/auxloxyz/ceraa/-/releases` with SHA256SUMS beside every
-binary.
+`ceraa update` moves an installed copy to a newer release and re-fetches the storage library alongside it. Ceraa Dev releases live only at
+`https://github.com/EmperorMK/Ceraa-Dev/releases` with SHA256SUMS beside every
+binary, and the installer and updater read from there.
 
 ## What it is
 

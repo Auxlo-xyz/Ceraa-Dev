@@ -32,7 +32,7 @@ wsl --install -d Ubuntu
 Open the Ubuntu terminal and run the usual Linux install:
 
 ```bash
-curl -fsSL https://gitlab.com/auxloxyz/ceraa/-/raw/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/EmperorMK/Ceraa-Dev/main/install.sh | sh
 ceraa setup     # Telegram bot token, then provider/model in Telegram onboarding
 ceraa doctor
 ceraa start
