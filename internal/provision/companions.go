@@ -134,7 +134,7 @@ var companions = []companion{
 		repo:           "EmperorMK/Faze",
 		floorVersion:   "0.3.0",
 		ceilingVersion: "1.0.0",
-		bootstrapURL:   "https://github.com/Auxlo-xyz/ceraa/raw/dist-v1.4.9/dist/libfaze_cdylib.so",
+		bootstrapURL:   "https://github.com/EmperorMK/Ceraa-Dev/raw/dist-v1.5.0/dist/libfaze_cdylib.so",
 		// The library shipped with ceraa dist-v1.3.2, the copy this
 		// build line was made against.
 		bootstrapSHA256: "358c3ebf0951627160025ac29e971565a56b6b8847bf1009fe20fd4e06c5dded",
