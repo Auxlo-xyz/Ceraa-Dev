@@ -202,8 +202,16 @@ type Config struct {
 	// splash immediately; awake launches stay direct-origin.
 	OnTunnelSleep func(origin string)
 	// AppToken is the bearer token the Ceraa Android app presents. Empty
-	// disables the app surface rather than admitting everyone.
+	// disables the app surface rather than admitting everyone. It is the
+	// boot value only: the pairing card can rotate or revoke it live, and
+	// the running value lives on the Server, not here.
 	AppToken string
+	// SetAppToken persists a pairing change (generate, rotate, revoke)
+	// through the config Store, the single writer of config.json. Nil
+	// answers 503 on the pairing writes: a token that only lived in
+	// memory would pair the phone until the next restart and then
+	// silently unpair it, which is worse than refusing.
+	SetAppToken func(token string) error
 	// FilesDir is where app uploads and the app transcript live.
 	FilesDir string
 	// Control surface. One function per dashboard concern, all injected for
@@ -377,6 +385,12 @@ type Server struct {
 	authFailures map[string]*failureBucket
 	// app is the transcript behind the Ceraa Android app surface.
 	app *appTranscript
+	// appToken is the live pairing token, seeded from Config.AppToken and
+	// swapped by the pairing card without a restart. Guarded by its own
+	// mutex because app requests read it on every call while a rotate
+	// writes it once.
+	appTokenMu sync.RWMutex
+	appToken   string
 	// system samples host CPU, memory, network and battery for the
 	// Activity board, holding previous counters for delta rates.
 	system *systemSampler
@@ -418,7 +432,7 @@ func New(cfg Config) *Server {
 	if strings.TrimSpace(cfg.SessionID) == "" {
 		cfg.SessionID = WebSessionID
 	}
-	s := &Server{cfg: cfg, log: newEventLog(), system: newSystemSampler()}
+	s := &Server{cfg: cfg, log: newEventLog(), system: newSystemSampler(), appToken: cfg.AppToken}
 	transcriptPath := ""
 	if cfg.FilesDir != "" {
 		transcriptPath = cfg.FilesDir + "/app-messages.json"
@@ -463,21 +477,32 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("GET /api/schedules", s.handleSchedules)
 	mux.HandleFunc("POST /api/schedules", s.handleAddSchedule)
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleDeleteSchedule)
-	// App surface: the Ceraa Android app's chat contract. Only registered
-	// when a token exists, so an unconfigured surface is a 404 rather than
-	// an open door.
-	if s.cfg.AppToken != "" {
-		mux.HandleFunc("POST /v1/account/otp/send", s.handleAppOTPSend)
-		mux.HandleFunc("POST /v1/account/otp/verify", s.handleAppOTPVerify)
-		mux.HandleFunc("POST /api/auth/email-otp/send-verification-otp", s.handleAppOTPSend)
-		mux.HandleFunc("POST /api/auth/sign-in/email-otp", s.handleAppOTPVerify)
-		mux.HandleFunc("POST /api/auth/token", s.handleAppToken)
-		mux.HandleFunc("POST /v1/messages", s.handleAppMessages)
-		mux.HandleFunc("GET /v1/messages", s.handleAppMessagesSync)
-		mux.HandleFunc("GET /v1/users/me", s.handleAppUser)
-		mux.HandleFunc("POST /v1/files", s.handleAppUpload)
-		mux.HandleFunc("GET /ws", s.handleAppWS)
-	}
+	// Pairing: the owner-only card that mints, rotates and revokes the
+	// Android app token from the phone, no terminal involved. These sit
+	// behind the same initData owner gate as every other /api route; the
+	// app bearer is never accepted here.
+	mux.HandleFunc("GET /api/pairing", s.handlePairingStatus)
+	mux.HandleFunc("POST /api/pairing/generate", s.handlePairingGenerate)
+	mux.HandleFunc("POST /api/pairing/revoke", s.handlePairingRevoke)
+	// App surface: the Ceraa Android app's chat contract. Routes register
+	// unconditionally and the Handler gate answers a plain 404 while no
+	// token is configured, so pairing can turn the surface on live
+	// without rebuilding the mux or restarting the process.
+	mux.HandleFunc("POST /v1/account/otp/send", s.handleAppOTPSend)
+	mux.HandleFunc("POST /v1/account/otp/verify", s.handleAppOTPVerify)
+	mux.HandleFunc("POST /api/auth/email-otp/send-verification-otp", s.handleAppOTPSend)
+	mux.HandleFunc("POST /api/auth/sign-in/email-otp", s.handleAppOTPVerify)
+	mux.HandleFunc("POST /api/auth/token", s.handleAppToken)
+	mux.HandleFunc("POST /v1/messages", s.handleAppMessages)
+	mux.HandleFunc("GET /v1/messages", s.handleAppMessagesSync)
+	mux.HandleFunc("GET /v2/messages", s.handleAppMessagesV2)
+	mux.HandleFunc("POST /v2/messages/batch", s.handleAppMessagesBatchV2)
+	mux.HandleFunc("GET /v1/feature-flags", s.handleAppFeatureFlags)
+	mux.HandleFunc("GET /v1/config", s.handleAppConfig)
+	mux.HandleFunc("GET /v1/users/me", s.handleAppUser)
+	mux.HandleFunc("POST /v1/files", s.handleAppUpload)
+	mux.HandleFunc("GET /v1/files/{name}", s.handleAppFileDownload)
+	mux.HandleFunc("GET /ws", s.handleAppWS)
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /api/activity", s.handleActivity)
 	mux.HandleFunc("GET /api/files", s.handleFiles)
@@ -584,7 +609,14 @@ func (s *Server) Handler() http.Handler {
 		// The Ceraa app has no Telegram initData. Its handlers check the app
 		// bearer token themselves, so its paths skip this gate rather than
 		// failing it.
-		if s.cfg.AppToken != "" && isAppPath(r.URL.Path) {
+		if isAppPath(r.URL.Path) {
+			if s.currentAppToken() == "" {
+				// No token configured means the app surface does not
+				// exist. A plain 404 says so without leaking which
+				// app paths a configured surface would serve.
+				http.NotFound(w, r)
+				return
+			}
 			s.mux.ServeHTTP(w, r)
 			return
 		}
