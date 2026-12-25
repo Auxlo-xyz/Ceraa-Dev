@@ -4591,8 +4591,17 @@ func buildMiniAppSurface(token string, allowID int64, workspaceRoot, appToken, a
 		WorkspaceRoot: workspaceRoot,
 		AppToken:      appToken,
 		FilesDir:      appFilesDir,
-		Bus:           event.Default,
-		SessionID:     miniapp.WebSessionID,
+		// Pairing writes go through the config Store, the single writer
+		// of config.json, so a phone-minted token survives restart and
+		// cannot clobber a concurrent menu edit.
+		SetAppToken: func(token string) error {
+			return config.NewStore().Update(func(cfg *config.Config) error {
+				cfg.AppToken = token
+				return nil
+			})
+		},
+		Bus:       event.Default,
+		SessionID: miniapp.WebSessionID,
 		// Its own session, and callbacks that say nothing: the reply reaches
 		// the page on the event bus as structured deltas, not as a line a
 		// renderer was asked to print. Reusing the chat session here would put
