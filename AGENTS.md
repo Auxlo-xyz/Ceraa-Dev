@@ -156,7 +156,7 @@ this recipe first, not for a smaller package set.
   go to **auxloxyz/ceraa** on GitLab. Never publish source, never make the source repo public,
   and never attach source, a tarball of the tree, or a diff to a release.
 - **Markdown files go to the private repo only.** No `*.md` file is ever
-  pushed to Auxlo-xyz/ceraa: not AGENTS.md, not docs, not READMEs. The public
+  pushed to EmperorMK/Ceraa-Dev: not AGENTS.md, not docs, not READMEs. The public
   repo carries code and release artifacts; prose about how the system is built,
   run, and released stays on `emperormk01/ceraa`. A commit touching a `.md`
   file is pushed to `origin` and never to `auxlo`, and before any push to the
@@ -198,7 +198,7 @@ this recipe first, not for a smaller package set.
   binary that lies about its version. It strips a leading `v` from the version
   argument itself, so `v0.6.3` and `0.6.3` are equivalent. No sidecars are
   staged: the prompt and the Mini App page are compiled into the binaries.
-- Releases are published to **Auxlo-xyz/ceraa**, the public binary
+- Releases are published to **EmperorMK/Ceraa-Dev**, the public binary
   distribution, and never to the private source repo. `install.sh` and
   `ceraa update` both read `releases/latest` there, so a tag that was not
   published there is not a release as far as an installed copy is concerned.
@@ -233,7 +233,7 @@ this recipe first, not for a smaller package set.
   checked rather than run. Say so rather than implying all four were tested.
   Every binary contains the literal `<version>-dev` once as dead data; the
   shipped v0.6.2 has the same signature, so this is expected and harmless.
-- Publish the release on **Auxlo-xyz/ceraa** first, then push the source tag to
+- Publish the release on **EmperorMK/Ceraa-Dev** first, then push the source tag to
   the private repo. Then confirm the release-artifact job passed on the public
   repo: publishing fires `.github/workflows/ci.yml` job `artifacts` (shown as
   `release artifacts`) on `release: published`, and a `workflow_dispatch` with
@@ -277,14 +277,14 @@ this recipe first, not for a smaller package set.
   approving as `Auxlo-xyz` returns a token for a different account and either
   replaces the active login or is rejected as a mismatch. `emperormk01` is the
   one account that can already push to both `emperormk01/ceraa` and
-  `Auxlo-xyz/ceraa`, so it is the one to refresh.
+  `EmperorMK/Ceraa-Dev`, so it is the one to refresh.
 - Confirm `gh auth status` lists `workflow` before retrying the push. The scope
   belongs to the token, so it does not survive a re-login or a move to another
   machine.
 
 ### Exercising the release job without publishing
 
-- `gh workflow run ci.yml --repo Auxlo-xyz/ceraa -f tag=v0.8.1` checks an
+- `gh workflow run ci.yml --repo EmperorMK/Ceraa-Dev -f tag=v0.8.1` checks an
   already published release. On a dispatch only `release artifacts` runs;
   `test`, `fuzz`, `dist` and `docker` skip, because they are gated to `push` and
   `pull_request`. That asymmetry is the point: a dispatch is the cheap way to
@@ -298,7 +298,7 @@ this recipe first, not for a smaller package set.
   parsed as 64-bit Mach-O, `x86_64` and `arm64`, each carrying `0.8.1`.
 - A change to `ci.yml` reaches the public repo only once it is mirrored there;
   the private copy stays `disabled_manually`. Mirror the code commit to
-  `Auxlo-xyz/ceraa` and turn the `workflow` scope on first, since the mirror
+  `EmperorMK/Ceraa-Dev` and turn the `workflow` scope on first, since the mirror
   push hits the same `.github/workflows/` restriction.
 
 ### Publishing gotchas — read before running `gh release`
@@ -343,9 +343,9 @@ one, because it reports success while doing nothing.
   uploading into it:
 
   ```bash
-  gh api repos/Auxlo-xyz/ceraa/releases --jq '.[] | select(.draft==true) | "\(.id) \(.tag_name)"'
-  gh api -X DELETE repos/Auxlo-xyz/ceraa/releases/<id>
-  gh api repos/Auxlo-xyz/ceraa/git/ref/tags/<tag>   # confirm no stray tag
+  gh api repos/EmperorMK/Ceraa-Dev/releases --jq '.[] | select(.draft==true) | "\(.id) \(.tag_name)"'
+  gh api -X DELETE repos/EmperorMK/Ceraa-Dev/releases/<id>
+  gh api repos/EmperorMK/Ceraa-Dev/git/ref/tags/<tag>   # confirm no stray tag
   ```
 - **`gh api` types values by flag: `-f` is a string, `-F` is typed.** Creating
   the draft with `-f draft=true` is rejected with `422 ... "true" is not a

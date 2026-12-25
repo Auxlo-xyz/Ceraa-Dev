@@ -242,7 +242,7 @@ func TestAssetHostAllowlist(t *testing.T) {
 	for _, raw := range []string{
 		"https://github.com/EmperorMK/ocellus/releases/download/v1/ocellus-linux-amd64",
 		"https://objects.githubusercontent.com/github-production-release-asset/x",
-		"https://raw.githubusercontent.com/Auxlo-xyz/ceraa/dist/libfaze_cdylib.so",
+		"https://raw.githubusercontent.com/EmperorMK/Ceraa-Dev/dist/libfaze_cdylib.so",
 		"http://127.0.0.1:8080/asset",
 	} {
 		if !assetHostAllowed(raw) {
