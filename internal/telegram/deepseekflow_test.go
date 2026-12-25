@@ -191,7 +191,7 @@ func TestDeepSeekCodeStageExchangesAndActivates(t *testing.T) {
 	if !handlePendingInput("test-token", int64(79), 0, "pasted-code-value") {
 		t.Fatal("the code stage did not consume the message")
 	}
-	if len(*seen) != 1 || !strings.Contains((*seen)[0], "Signed in") {
+	if len(*seen) != 1 || !strings.Contains((*seen)[0], "Using DeepSeek with model") {
 		t.Fatalf("activation was not reported: %v", *seen)
 	}
 	if _, ok := pendingProvider.Load(79); ok {

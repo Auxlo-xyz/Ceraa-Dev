@@ -2824,7 +2824,9 @@ func activateHermesProvider(token string, chatID int64, flowID string) {
 	model := hermesModelForAccount(flowID)
 	model, err := guardModel("hermes", model)
 	if err != nil {
-		logger.Warn("Hermes activate: " + err.Error())
+		if presentPickerOnModelProblem(token, chatID, "hermes", err) {
+			return
+		}
 		logger.Warn("Hermes switch: " + err.Error())
 		send(token, chatID, switchFailureText("Hermes", err))
 		return
@@ -2846,7 +2848,7 @@ func activateHermesProvider(token string, chatID int64, flowID string) {
 		send(token, chatID, switchFailureText("Hermes", err))
 		return
 	}
-	send(token, chatID, "✅ Signed in to Hermes, using model "+model+".")
+	send(token, chatID, "✅ Using Hermes with model "+model+".")
 }
 
 func handleCodexLogin(token string, chatID int64) {
@@ -3027,8 +3029,13 @@ func selectCodexProvider(token string, chatID int64) {
 func activateCodexProvider(token string, chatID int64) {
 	model := codexModelForAccount()
 	if model == "" {
-		codexNotify(token, chatID, "Signed in to Codex. Pick a model in the Mini App or under Model, and I will switch to it.", codexStatusKeyboard(true, false))
+		presentSubscriptionModelPicker(token, chatID, "codex")
 		return
+	}
+	if _, err := guardModel("codex", model); err != nil {
+		if presentPickerOnModelProblem(token, chatID, "codex", err) {
+			return
+		}
 	}
 	profile := config.ProviderProfile{
 		URL:             llm.CodexBaseURL,
@@ -3058,7 +3065,7 @@ func activateCodexProvider(token string, chatID int64) {
 		return
 	}
 	pendingCodexActivation.Delete(chatID)
-	codexNotify(token, chatID, "✅ Signed in to Codex, using model <code>"+html.EscapeString(model)+"</code>.\nSay something to try it.", nil)
+	codexNotify(token, chatID, "✅ Using Codex with model <code>"+html.EscapeString(model)+"</code>.", nil)
 }
 
 // codexContextLimit is the shared default local budget. The endpoint does
@@ -3202,7 +3209,9 @@ func activateXaiProvider(token string, chatID int64, flowID string) {
 	model := xaiModelForAccount(flowID)
 	model, err := guardModel("xai", model)
 	if err != nil {
-		logger.Warn("xAI activate: " + err.Error())
+		if presentPickerOnModelProblem(token, chatID, "xai", err) {
+			return
+		}
 		logger.Warn("xAI switch: " + err.Error())
 		send(token, chatID, switchFailureText("xAI", err))
 		return
@@ -3226,7 +3235,7 @@ func activateXaiProvider(token string, chatID int64, flowID string) {
 		send(token, chatID, switchFailureText("xAI", err))
 		return
 	}
-	send(token, chatID, "✅ Signed in to xAI/Grok, using model "+model+". Say something to try it.")
+	send(token, chatID, "✅ Using xAI with model "+model+".")
 }
 
 // xaiModelForAccount picks the model to activate.
@@ -3304,7 +3313,9 @@ func activateMinimaxProvider(token string, chatID int64, flowID string) {
 	model := minimaxModelForAccount(flowID)
 	model, err := guardModel("minimax", model)
 	if err != nil {
-		logger.Warn("MiniMax activate: " + err.Error())
+		if presentPickerOnModelProblem(token, chatID, "minimax", err) {
+			return
+		}
 		logger.Warn("MiniMax switch: " + err.Error())
 		send(token, chatID, switchFailureText("MiniMax", err))
 		return
@@ -3330,7 +3341,7 @@ func activateMinimaxProvider(token string, chatID int64, flowID string) {
 		return
 	}
 	logger.Info("minimax activate: provider=" + defaultState.provider() + " model=" + model)
-	send(token, chatID, "✅ Signed in to MiniMax, using model "+model+". Say something to try it.")
+	send(token, chatID, "✅ Using MiniMax with model "+model+".")
 }
 
 // deepseekCallbackBase is the redirect_uri sent at auth_init. It names the
@@ -3439,6 +3450,9 @@ type subscriptionActivation struct {
 func (a subscriptionActivation) activate(token string, chatID int64) {
 	model, err := guardModel(a.providerID, a.modelFor())
 	if err != nil {
+		if presentPickerOnModelProblem(token, chatID, a.providerID, err) {
+			return
+		}
 		logger.Warn(a.label + " activate: " + err.Error())
 		a.notify(token, chatID, switchFailureText(a.label, err), nil)
 		return
@@ -3454,7 +3468,7 @@ func (a subscriptionActivation) activate(token string, chatID int64) {
 		return
 	}
 	logger.Info(a.providerID + " activate: provider=" + defaultState.provider() + " model=" + model)
-	a.notify(token, chatID, "✅ Signed in, using model "+model+". Say something to try it.", nil)
+	a.notify(token, chatID, "✅ Using "+a.label+" with model "+model+".", nil)
 }
 
 // activateQuiet is the activation without the announcement, for the login
@@ -3704,11 +3718,14 @@ func geminiModelForAccount() string { return configuredSubscriptionModel(llm.Gem
 func activateGeminiProvider(token string, chatID int64) {
 	model, err := activateGeminiProviderQuiet()
 	if err != nil {
+		if presentPickerOnModelProblem(token, chatID, "gemini", err) {
+			return
+		}
 		logger.Warn("gemini switch: " + err.Error())
 		geminiNotify(token, chatID, switchFailureText("Gemini", err), nil)
 		return
 	}
-	geminiNotify(token, chatID, "✅ Signed in to Gemini, using model "+model+". Say something to try it.", nil)
+	geminiNotify(token, chatID, "✅ Using Gemini with model "+model+".", nil)
 }
 
 // activateGeminiProviderQuiet switches to Gemini without announcing that it
@@ -3947,11 +3964,15 @@ func geminiVerificationStage(token string, chatID int64, owner flowOwner) bool {
 		return false
 	}
 	note := ""
+	needsModel := false
 	if activationWanted {
 		if _, err := activateGeminiProviderQuiet(); err != nil {
-			logger.Warn("gemini switch: " + err.Error())
-			geminiNotify(token, chatID, switchFailureText("Gemini", err), nil)
-			return true
+			if !subscriptionModelProblem(err) {
+				logger.Warn("gemini switch: " + err.Error())
+				geminiNotify(token, chatID, switchFailureText("Gemini", err), nil)
+				return true
+			}
+			needsModel = true
 		}
 	} else {
 		note = "\n\n" + flowNotActiveReason("Gemini", owner.activate)
@@ -3960,6 +3981,9 @@ func geminiVerificationStage(token string, chatID int64, owner flowOwner) bool {
 		"\u2705 Google sign-in complete. One more step before Gemini can answer.\n\n"+
 			geminiVerificationText(validation)+note,
 		geminiVerificationKeyboard(validation.URL))
+	if needsModel {
+		presentSubscriptionModelPicker(token, chatID, "gemini")
+	}
 	return true
 }
 
@@ -4045,6 +4069,9 @@ func buddyModelForAccount() string { return configuredSubscriptionModel(llm.Work
 func activateBuddyProvider(token string, chatID int64, product buddyauth.Product) {
 	model, err := guardModel(product.ID, buddyModelForAccount())
 	if err != nil {
+		if presentPickerOnModelProblem(token, chatID, product.ID, err) {
+			return
+		}
 		logger.Warn(product.ID + " activate: " + err.Error())
 		logger.Warn("provider switch: " + err.Error())
 		buddyNotify(token, chatID, "Signed in, but I could not switch to it. Try Provider in the menu.", nil)
@@ -4069,7 +4096,7 @@ func activateBuddyProvider(token string, chatID int64, product buddyauth.Product
 		return
 	}
 	logger.Info(product.ID + " activate: provider=" + defaultState.provider() + " model=" + model)
-	buddyNotify(token, chatID, "✅ Signed in, using model "+model+". Say something to try it.", nil)
+	buddyNotify(token, chatID, "✅ Using "+menus.SubscriptionLabel(product.ID)+" with model "+model+".", nil)
 }
 
 // buddyAPIEndpoint is the chat surface, not the login surface. Saving the
@@ -4246,13 +4273,13 @@ func guardModel(providerID, model string) (string, error) {
 	}
 	model = strings.TrimSpace(model)
 	if model == "" {
-		return "", fmt.Errorf("pick a model for %s first, from the list under Model or by typing one in the Mini App", providerID)
+		return "", fmt.Errorf("pick a model for %s first", providerID)
 	}
 	if profile, ok := currentProfile(providerID); ok && strings.EqualFold(strings.TrimSpace(profile.Model), model) {
 		return model, nil
 	}
 	if live := llm.SubscriptionModels(subscriptionMarkerFor(providerID)); len(live) > 0 && !llm.IsSubscriptionModel(subscriptionMarkerFor(providerID), model) {
-		return "", fmt.Errorf("that model is not on the %s list; pick one under Model, or type it in the Mini App if it is right", providerID)
+		return "", fmt.Errorf("that model is not on the %s list", providerID)
 	}
 	return model, nil
 }
@@ -4303,7 +4330,7 @@ var openCodeEntryPoint = func(token string, chatID int64) {
 // only has to establish that a credential exists.
 func startOpenCodeOnboarding(token string, chatID int64) {
 	pendingProvider.Store(chatID, openCodeDraft())
-	send(token, chatID, "Send your OpenCode Zen key, or type cancel.\n\nThe free models keep working meanwhile. Pick your model under Model afterwards.")
+	send(token, chatID, "Send your OpenCode Zen key, or type cancel.\n\nThe free models keep working meanwhile. I will ask for a model next.")
 }
 
 // openCodeDraft is the onboarding state, split out so the stage it starts at can
@@ -4332,7 +4359,9 @@ func activateOpenCodeProvider(token string, chatID int64, model string) {
 	}
 	model, err := guardModel(llm.OpenCodeSubscription, model)
 	if err != nil {
-		logger.Warn("OpenCode activate: " + err.Error())
+		if presentPickerOnModelProblem(token, chatID, llm.OpenCodeSubscription, err) {
+			return
+		}
 		logger.Warn("OpenCode switch: " + err.Error())
 		send(token, chatID, switchFailureText("OpenCode", err))
 		return
@@ -4352,7 +4381,7 @@ func activateOpenCodeProvider(token string, chatID int64, model string) {
 		send(token, chatID, switchFailureText("OpenCode", err))
 		return
 	}
-	send(token, chatID, "🌌 Using OpenCode Zen with model "+model+". Say something to try it.")
+	send(token, chatID, "✅ Using OpenCode Zen with model "+model+".")
 }
 
 // activateOpenCodePublicProvider saves a keyless Zen profile on the public
@@ -4365,8 +4394,13 @@ func activateOpenCodePublicProvider(token string, chatID int64, model string) {
 		}
 	}
 	if strings.TrimSpace(model) == "" {
-		send(token, chatID, "Pick a model for OpenCode Zen first, in the Mini App or under Model.")
+		presentSubscriptionModelPicker(token, chatID, llm.OpenCodeSubscription)
 		return
+	}
+	if _, err := guardModel(llm.OpenCodeSubscription, model); err != nil {
+		if presentPickerOnModelProblem(token, chatID, llm.OpenCodeSubscription, err) {
+			return
+		}
 	}
 	profile := config.ProviderProfile{
 		URL:          llm.OpenCodePublicBaseURL,
@@ -4383,7 +4417,7 @@ func activateOpenCodePublicProvider(token string, chatID int64, model string) {
 		send(token, chatID, switchFailureText("OpenCode", err))
 		return
 	}
-	send(token, chatID, "🌌 Using OpenCode Zen (free models) with model "+model+".\n\nYou can add a key later under Provider, then OpenCode Zen, for the full model list.")
+	send(token, chatID, "✅ Using OpenCode Zen (free models) with model "+model+".")
 }
 
 // clineEntryPoint is the real entry point, indirected so a test can assert the
@@ -4424,7 +4458,9 @@ func activateClineProvider(token string, chatID int64, flowID string) {
 	model := clineModelForAccount(flowID)
 	model, err := guardModel("cline", model)
 	if err != nil {
-		logger.Warn("Cline activate: " + err.Error())
+		if presentPickerOnModelProblem(token, chatID, "cline", err) {
+			return
+		}
 		logger.Warn("Cline switch: " + err.Error())
 		send(token, chatID, switchFailureText("Cline", err))
 		return
@@ -4446,7 +4482,7 @@ func activateClineProvider(token string, chatID int64, flowID string) {
 		send(token, chatID, switchFailureText("Cline", err))
 		return
 	}
-	send(token, chatID, "✅ Signed in to Cline, using model "+model+". Say something to try it.")
+	send(token, chatID, "✅ Using Cline with model "+model+".")
 }
 
 // clineModelForAccount picks the model to activate.
@@ -4464,47 +4500,15 @@ func activateClineProvider(token string, chatID int64, flowID string) {
 // means the mistake cannot be made again.
 func clineModelForAccount(flowID string) string { return configuredSubscriptionModel("cline") }
 
-// selectSubscriptionModel writes a chosen model into a subscription profile.
-//
-// The model catalog is a shared list keyed on OpenAI-compatible hosts, so it
-// never carried these providers' models and there was no way to change the
-// default one a provider activated with. The lists behind this picker are the
-// same ones the transports validate against, so a choice cannot be one the
-// endpoint rejects.
-//
-// Switching is left to a separate press: picking a model is a common thing to do
-// while comparing, and making every tap also change the answering provider would
-// surprise someone mid-sentence.
+// selectSubscriptionModel saves a chosen model and switches to that
+// provider in the same tap. Picking a model used to only save it and
+// tell the user to switch somewhere else, which stranded a signed-in
+// provider with no profile behind a second hunt. The activation path
+// sends the one confirmation.
 func selectSubscriptionModel(token string, chatID int64, providerID, model string) {
-	marker := subscriptionMarkerFor(providerID)
-	if marker == "" {
-		send(token, chatID, "I do not know that provider.")
-		return
+	if err := applySubscriptionModelChoice(token, chatID, providerID, model, false); err != nil {
+		send(token, chatID, err.Error()+".")
 	}
-	// Only a model this provider is known to serve, so a crafted callback cannot
-	// write a profile the endpoint will reject.
-	if !llm.IsSubscriptionModel(marker, model) {
-		send(token, chatID, "That model is not on the "+providerID+" list. Type it in the Mini App if it is right.")
-		return
-	}
-	profile := config.ProviderProfile{Model: model, Subscription: marker}
-	if existing, ok := currentProfile(providerID); ok {
-		profile = existing
-		profile.Model = model
-		profile.Subscription = marker
-	}
-	profile.MaxOutputTokens = 8192
-	if err := defaultState.setProviderProfile(providerID, profile); err != nil {
-		logger.Warn("save model: " + err.Error())
-		send(token, chatID, "I could not save that model. Try again under Model.")
-		return
-	}
-	active := defaultState.provider()
-	verb := "saved for"
-	if active == providerID {
-		verb = "applied to"
-	}
-	send(token, chatID, "✅ Model "+model+" "+verb+" "+providerID+". Switch to it under 🔌 Provider when you want it.")
 }
 
 // openCodeKeyed reports whether the OpenCode Zen grant in force is the keyed

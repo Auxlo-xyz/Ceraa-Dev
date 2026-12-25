@@ -1271,12 +1271,22 @@ func TestProviderAndSubscriptionSheets(t *testing.T) {
 		"sheet-code",
 		"Sign out",
 		"Use free tier",
+		// The subscription sheet carries its own model picker: a
+		// signed-in provider with no configured model picks one there
+		// and switches in the same tap.
+		"subModelOpen",
+		"body.flow.needs_model",
+		"subFlow.needs_model",
+		`subAction("model", m)`,
+		"subFlow.models",
+		"Live models from this provider. Picking one switches to it.",
+		"No live list from this provider. Type a model name to use it.",
 	} {
 		if !strings.Contains(markup, want) {
 			t.Errorf("config sheets lost %q", want)
 		}
 	}
-	for _, gone := range []string{"addingProfile", "Manage from Telegram", "Connect from Telegram"} {
+	for _, gone := range []string{"addingProfile", "Manage from Telegram", "Connect from Telegram", "Pick a model in the Mini App"} {
 		if strings.Contains(markup, gone) {
 			t.Errorf("old provider surface %q is back", gone)
 		}

@@ -92,6 +92,8 @@ func subscriptionFlowState(id string) miniapp.SubscriptionFlow {
 			flow.Message = "Paste an OpenCode Zen API key, or use the free tier from Set active."
 		}
 	}
+	flow.Model = configuredSubscriptionModel(id)
+	flow.NeedsModel = (flow.SignedIn || id == "opencode") && flow.Model == ""
 	// The sheet shows flow.Message as it is, so it gets the same one
 	// plain sentence the chat gets. The provider message is raw and
 	// goes to the log only.
@@ -107,6 +109,20 @@ func subscriptionFlowState(id string) miniapp.SubscriptionFlow {
 		flow.Message = "Sign-in cancelled. Nothing was saved."
 	case "succeeded":
 		flow.Message = "Signed in. It is ready to use."
+	}
+	return flow
+}
+
+// enrichSubscriptionFlow fetches the live model list for the sheet
+// picker and refreshes the model fields against it. Opening the sheet,
+// asking for models, and activating all go through here, so a provider
+// signed in after boot shows its models without waiting for the timer.
+func enrichSubscriptionFlow(id string) miniapp.SubscriptionFlow {
+	flow := subscriptionFlowState(id)
+	if flow.SignedIn || id == "opencode" {
+		flow.Models = refreshSubscriptionModelList(id)
+		flow.Model = configuredSubscriptionModel(id)
+		flow.NeedsModel = flow.Model == ""
 	}
 	return flow
 }
@@ -151,7 +167,30 @@ func webSubscriptionAction(token string) func(id, action, value string) (miniapp
 		}
 		switch action {
 		case "status":
-			return subscriptionFlowState(id), nil
+			return enrichSubscriptionFlow(id), nil
+		case "models":
+			if id != "opencode" && !subscriptionSignedIn(id) {
+				return miniapp.SubscriptionFlow{}, fmt.Errorf("%s is not signed in yet. Sign in first, then pick a model.", subscriptionLabels[id])
+			}
+			return enrichSubscriptionFlow(id), nil
+		case "model":
+			if id != "opencode" && !subscriptionSignedIn(id) {
+				return miniapp.SubscriptionFlow{}, fmt.Errorf("%s is not signed in yet. Sign in first, then pick a model.", subscriptionLabels[id])
+			}
+			if strings.TrimSpace(value) == "" {
+				return miniapp.SubscriptionFlow{}, fmt.Errorf("pick a model for %s first", subscriptionLabels[id])
+			}
+			// Refresh first so the pick is validated against the live
+			// list, then save and switch in the same tap.
+			refreshSubscriptionModelList(id)
+			if err := applySubscriptionModel(token, owner, id, strings.TrimSpace(value)); err != nil {
+				return miniapp.SubscriptionFlow{}, err
+			}
+			flow := enrichSubscriptionFlow(id)
+			if !flow.Active || flow.Model != strings.TrimSpace(value) {
+				return miniapp.SubscriptionFlow{}, fmt.Errorf("I could not switch to %s. Try again in a moment.", subscriptionLabels[id])
+			}
+			return flow, nil
 		case "signin":
 			if err := startSubscriptionSignIn(id, owner); err != nil {
 				return miniapp.SubscriptionFlow{}, err
@@ -164,13 +203,19 @@ func webSubscriptionAction(token string) func(id, action, value string) (miniapp
 			if err := pasteSubscriptionCode(token, id, owner, strings.TrimSpace(value)); err != nil {
 				return miniapp.SubscriptionFlow{}, err
 			}
-			return subscriptionFlowState(id), nil
+			return enrichSubscriptionFlow(id), nil
 		case "activate":
 			if id != "opencode" && !subscriptionSignedIn(id) {
 				return miniapp.SubscriptionFlow{}, fmt.Errorf("%s is not signed in yet. Sign in first, then switch to it.", subscriptionLabels[id])
 			}
+			// No configured model: hand the sheet its picker instead
+			// of activating into a dead end. Picking a model there
+			// saves and switches in one tap.
+			if flow := enrichSubscriptionFlow(id); flow.NeedsModel {
+				return flow, nil
+			}
 			activateSubscription(token, id, owner)
-			return subscriptionFlowState(id), nil
+			return enrichSubscriptionFlow(id), nil
 		case "signout":
 			if err := signOutSubscription(id); err != nil {
 				return miniapp.SubscriptionFlow{}, err
@@ -252,7 +297,9 @@ func pasteSubscriptionCode(token, id string, owner int64, value string) error {
 			return err
 		}
 		clearDeepSeekFlow(owner)
-		activateDeepSeekProvider(token, owner)
+		if !subscriptionNeedsModel("deepseek") {
+			activateDeepSeekProvider(token, owner)
+		}
 	case "claude":
 		ownerFlow, ok := claudeFlowOwnerOf(owner)
 		if !ok || ownerFlow.flow == nil {
@@ -262,7 +309,9 @@ func pasteSubscriptionCode(token, id string, owner int64, value string) error {
 			return err
 		}
 		clearClaudeFlow(owner)
-		activateClaudeProvider(token, owner)
+		if !subscriptionNeedsModel("claude") {
+			activateClaudeProvider(token, owner)
+		}
 	case "opencode":
 		if err := verifyOpenCodeKey(ctx, llm.OpenCodeBaseURL, value, opencodeauth.RequestHeaders("verify", "")); err != nil {
 			logger.Warn("opencode key check: " + err.Error())
@@ -271,7 +320,9 @@ func pasteSubscriptionCode(token, id string, owner int64, value string) error {
 		if err := opencodeauth.Save(opencodeauth.Credential{APIKey: value}); err != nil {
 			return err
 		}
-		activateOpenCodeProvider(token, owner, "")
+		if !subscriptionNeedsModel("opencode") {
+			activateOpenCodeProvider(token, owner, "")
+		}
 	default:
 		return fmt.Errorf("%s signs in with a code in the browser, nothing to paste", subscriptionLabels[id])
 	}

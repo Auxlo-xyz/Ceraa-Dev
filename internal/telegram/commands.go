@@ -817,6 +817,28 @@ func handlePendingInput(token string, chatID, messageID int64, text string) bool
 	if value, ok := pendingProvider.Load(chatID); ok {
 		draft := value.(providerDraft)
 		switch draft.Stage {
+		case "subscription_model":
+			// A typed model for one subscription provider. The draft
+			// names that provider, so the model saves there and
+			// switches to it, never to the provider that was active
+			// when the menu opened.
+			if strings.EqualFold(strings.TrimSpace(text), "cancel") {
+				pendingProvider.Delete(chatID)
+				send(token, chatID, "Model entry cancelled. Nothing changed.")
+				return true
+			}
+			if strings.TrimSpace(text) == "" {
+				send(token, chatID, "Send a model name, it cannot be blank.")
+				return true
+			}
+			pendingProvider.Delete(chatID)
+			if err := applySubscriptionModel(token, chatID, draft.ID, strings.TrimSpace(text)); err != nil {
+				send(token, chatID, err.Error()+".")
+				if subscriptionModelProblem(err) {
+					presentSubscriptionModelPicker(token, chatID, draft.ID)
+				}
+			}
+			return true
 		case "url":
 			if !strings.HasPrefix(text, "http://") && !strings.HasPrefix(text, "https://") {
 				logger.Warn("provider onboarding rejected a URL that is not http(s)")

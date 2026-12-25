@@ -161,6 +161,8 @@ func swapAuthManager(t *testing.T, mgr *codexauth.Manager) func() {
 // indication a credential had arrived.
 func TestCompletionIsReportedWithoutTheCheckTap(t *testing.T) {
 	isolateState(t)
+	// No configured model, so completion presents the live picker.
+	stubLiveModels(t, "codex", []string{"gpt-live-a"})
 	seen, signal := captureCodexNotifications(t)
 	stub := newStubAuth(t)
 	restore := swapAuthManager(t, codexauth.NewManagerWithOptions(stub.endpoints(), "client", stub.server.Client()))

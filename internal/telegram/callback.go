@@ -525,18 +525,19 @@ func handleCallback(token string, q *callbackQuery) {
 			tier, pageStr, _ := strings.Cut(value, ":")
 			page, _ := strconv.Atoi(pageStr)
 			label := menus.SubscriptionLabel(providerID)
-			note := ""
-			if active := defaultState.provider(); active != providerID {
-				// Naming the provider is the point: this list is deliberately not
-				// the active provider's, so the screen has to say whose it is.
-				note = "\n\nCeraa is on <b>" + html.EscapeString(active) + "</b>. " +
-					"Pick a " + html.EscapeString(label) + " model, then switch to it under Provider."
+			if tier == "all" && page == 0 {
+				// Opening the list fetches it live, so a provider signed
+				// in after boot shows its models instead of an empty
+				// menu. Paging and tier taps reuse the list just read.
+				refreshSubscriptionModelList(providerID)
 			}
 			editHTML(token, chatID, q.Message.MessageID,
-				"<b>"+html.EscapeString(label)+" models</b>"+note,
+				"Pick a "+html.EscapeString(label)+" model",
 				menus.SubscriptionModelMenuTier(providerID, tier, page))
 		case providerRoutePickModel:
 			selectSubscriptionModel(token, chatID, providerID, value)
+		case providerRouteManualModel:
+			startSubscriptionManualModel(token, chatID, providerID)
 		case providerRouteRelogin:
 			// An explicit re-authentication, distinct from switching to a provider
 			// that is already signed in. Reached because the two used to share a
@@ -575,6 +576,10 @@ func handleCallback(token string, q *callbackQuery) {
 		return
 	}
 	if data == "provider:model_manual" {
+		if active := defaultState.provider(); subscriptionMarkerFor(active) != "" {
+			startSubscriptionManualModel(token, chatID, active)
+			return
+		}
 		cfg, err := config.Load()
 		if err != nil {
 			logger.Warn("load settings: " + err.Error())

@@ -57,6 +57,9 @@ func TestSubscriptionModelMenuIsScopedToItsProvider(t *testing.T) {
 	if !strings.Contains(minimax, "provider:minimax:model:") {
 		t.Errorf("MiniMax model buttons do not route back through MiniMax:\n%s", minimax)
 	}
+	if !strings.Contains(xai, "provider:xai:model_manual") {
+		t.Errorf("xAI manual entry is not scoped to xAI:\n%s", xai)
+	}
 }
 
 func TestRouteProviderCallbackShapes(t *testing.T) {
@@ -71,6 +74,8 @@ func TestRouteProviderCallbackShapes(t *testing.T) {
 		{"provider:xai:models:free:1", "xai", providerRouteModels, "free:1"},
 		{"provider:xai:models:2", "xai", providerRouteModels, "all:2"},
 		{"provider:xai:model:grok-4.7", "xai", providerRoutePickModel, "grok-4.7"},
+		{"provider:xai:model_manual", "xai", providerRouteManualModel, ""},
+		{"provider:codex:model_manual", "codex", providerRouteManualModel, ""},
 		{"provider:xai:relogin", "xai", providerRouteRelogin, ""},
 		// Not subscription providers, or not this family at all.
 		{"provider:custom", "", providerRouteNone, ""},

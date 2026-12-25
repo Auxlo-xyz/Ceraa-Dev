@@ -36,10 +36,9 @@ func TestSelectingAModelWritesTheProfile(t *testing.T) {
 	}
 }
 
-// Choosing a model must not discard the rest of the profile. Rebuilding it from
-// scratch on every choice would drop the URL and context limit, and the provider
-// would stop working.
-func TestChoosingAModelKeepsTheRestOfTheProfile(t *testing.T) {
+// Picking a model switches to that provider with the full profile its
+// activation path writes, replacing whatever partial profile was stored.
+func TestChoosingAModelSwitchesWithFullProfile(t *testing.T) {
 	restore := stubState(t)
 	defer restore()
 
@@ -54,21 +53,24 @@ func TestChoosingAModelKeepsTheRestOfTheProfile(t *testing.T) {
 
 	llm.SetRefreshedModels(llm.ClineSubscription, []string{"live-cline-model"}, time.Now())
 	t.Cleanup(llm.ClearRefreshedModels)
+	beginCapture(t)
 	selectSubscriptionModel("test-token", 1, "cline", "live-cline-model")
 
+	if got := defaultState.provider(); got != "cline" {
+		t.Errorf("active provider = %q, want cline after pick", got)
+	}
 	profile, ok := currentProfile("cline")
 	if !ok {
 		t.Fatal("the profile vanished")
 	}
-	if profile.URL != original.URL {
-		t.Errorf("choosing a model discarded the URL: %q -> %q", original.URL, profile.URL)
-	}
-	if profile.ContextLimit != original.ContextLimit {
-		t.Errorf("choosing a model discarded the context limit: %d -> %d",
-			original.ContextLimit, profile.ContextLimit)
+	if profile.URL != llm.ClineGatewayBase {
+		t.Errorf("profile URL = %q, want activation URL %q", profile.URL, llm.ClineGatewayBase)
 	}
 	if profile.Model != "live-cline-model" {
 		t.Errorf("the model was not changed: %q", profile.Model)
+	}
+	if profile.Subscription != llm.ClineSubscription {
+		t.Errorf("the subscription marker was lost: %q", profile.Subscription)
 	}
 }
 

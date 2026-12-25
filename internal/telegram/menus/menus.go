@@ -1541,7 +1541,7 @@ func subscriptionModelMenu(providerID string, tier string, page int) map[string]
 		// remains available; the generic catalog is not substituted for a
 		// subscription gateway list.
 		return map[string]any{"inline_keyboard": [][]map[string]string{
-			{{"text": "⌨ Type a model name", "callback_data": "provider:model_manual"}},
+			{{"text": "⌨ Type a model name", "callback_data": "provider:" + providerID + ":model_manual"}},
 			{{"text": "Back", "callback_data": "menu:" + providerID}},
 		}}
 	}
@@ -1582,7 +1582,10 @@ func subscriptionModelMenu(providerID string, tier string, page int) map[string]
 	if tiered {
 		rows = append(rows, []map[string]string{{"text": fmt.Sprintf("All models (%d)", len(models)), "callback_data": "provider:" + providerID + ":models:0"}})
 	}
-	rows = append(rows, []map[string]string{{"text": "Back", "callback_data": "menu:" + providerID}})
+	rows = append(rows, []map[string]string{
+		{"text": "⌨ Type a model name", "callback_data": "provider:" + providerID + ":model_manual"},
+		{"text": "Back", "callback_data": "menu:" + providerID},
+	})
 	return map[string]any{"inline_keyboard": rows}
 }
 

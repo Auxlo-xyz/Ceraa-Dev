@@ -90,6 +90,13 @@ type SubscriptionFlow struct {
 	VerificationURL string `json:"verification_url,omitempty"`
 	NeedsPaste      bool   `json:"needs_paste,omitempty"`
 	Message         string `json:"message,omitempty"`
+	// Models is the live model list fetched when the sheet opens, Model
+	// is the model configured for this provider, and NeedsModel says
+	// activation cannot land until the user picks one. The sheet shows
+	// its picker from these three; no credential rides along.
+	Models     []string `json:"models,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	NeedsModel bool     `json:"needs_model,omitempty"`
 }
 
 // SecretEntry names one stored user secret with its length, never its value.
@@ -1174,7 +1181,7 @@ func (s *Server) handleSetGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSubscriptionAction drives one subscription sign-in from the sheet:
-// signin, status, paste, signout, activate, cancel. The wiring owns the
+// signin, status, paste, signout, activate, cancel, models, model. The wiring owns the
 // flows; here a nil function answers 503 like the other injected concerns.
 func (s *Server) handleSubscriptionAction(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.SubscriptionAction == nil {

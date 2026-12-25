@@ -4212,6 +4212,8 @@
       const [subPaste, setSubPaste] = useState("");
       const [subBusy, setSubBusy] = useState(false);
       const [subError, setSubError] = useState(null);
+      const [subModelOpen, setSubModelOpen] = useState(false);
+      const [subModelQuery, setSubModelQuery] = useState("");
       const [profileDraft, setProfileDraft] = useState({
         name: "",
         endpoint: "",
@@ -4963,7 +4965,11 @@
         try {
           const body = await Api.call("/api/subscriptions/" + encodeURIComponent(subSheet.id), "POST",
             { action: action, value: value || "" });
-          if (body && body.flow) setSubFlow(body.flow);
+          if (body && body.flow) {
+            setSubFlow(body.flow);
+            if (body.flow.needs_model) setSubModelOpen(true);
+            if (action === "model") { setSubModelOpen(false); setSubModelQuery(""); }
+          }
           if (action === "paste") setSubPaste("");
           await refreshSubscriptions();
           await refreshProviders();
@@ -4978,10 +4984,15 @@
         setSubError(null);
         setSubPaste("");
         setSubFlow(null);
+        setSubModelOpen(false);
+        setSubModelQuery("");
         setSubSheet(sub);
         try {
           const body = await Api.call("/api/subscriptions/" + encodeURIComponent(sub.id), "POST", { action: "status" });
-          if (body && body.flow) setSubFlow(body.flow);
+          if (body && body.flow) {
+            setSubFlow(body.flow);
+            if (body.flow.needs_model) setSubModelOpen(true);
+          }
         } catch (err) { setSubError(plainApiError(err, "That sign-in step did not work, so nothing changed. Try again from Provider.")); }
       };
       const closeSubSheet = () => closeSheet(setSubSheetClosing, () => { setSubSheet(null); setSubFlow(null); });
@@ -4994,6 +5005,7 @@
             const body = await Api.call("/api/subscriptions/" + encodeURIComponent(subSheet.id), "POST", { action: "status" });
             if (body && body.flow) {
               setSubFlow(body.flow);
+              if (body.flow.needs_model) setSubModelOpen(true);
               if (body.flow.signed_in) { refreshSubscriptions(); refreshProviders(); }
             }
           } catch (err) { /* next poll retries */ }
@@ -7471,6 +7483,49 @@ contextLimit: p.context_limit || 0,
                               onChange={(e) => setSubPaste(e.target.value)} />
                           </label>
                         )}
+                        {subFlow && (subFlow.signed_in || subSheet.id === "opencode") && (
+                          <div>
+                            <button type="button" className="model-row" disabled={subBusy}
+                              aria-expanded={subModelOpen}
+                              onClick={() => setSubModelOpen(!subModelOpen)}>
+                              <span>Model</span>
+                              <span style={{ color: "var(--ink-3)" }}>{subFlow.model || "Pick a model"}</span>
+                            </button>
+                            {subModelOpen && (
+                              <div>
+                                <input type="text" className="input-clean" placeholder="Search or type a model id"
+                                  value={subModelQuery} autoComplete="off" spellCheck="false"
+                                  aria-label={"Search or type a " + subSheet.provider + " model id"}
+                                  onChange={(e) => setSubModelQuery(e.target.value)}
+                                  onKeyDown={(e) => { if (e.key === "Enter" && subModelQuery.trim()) subAction("model", subModelQuery.trim()); }} />
+                                <div className="model-list">
+                                  {(subFlow.models || [])
+                                    .filter((m) => m.toLowerCase().includes(subModelQuery.trim().toLowerCase()))
+                                    .map((m) => (
+                                      <button key={m} type="button" className="model-row" disabled={subBusy}
+                                        onClick={() => subAction("model", m)}>
+                                        <span>{m}</span>
+                                        {m === subFlow.model ? (
+                                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+                                        ) : null}
+                                      </button>
+                                    ))}
+                                  {subModelQuery.trim() && !(subFlow.models || []).includes(subModelQuery.trim()) && (
+                                    <button type="button" className="model-row" disabled={subBusy}
+                                      onClick={() => subAction("model", subModelQuery.trim())}>
+                                      <span>Use “{subModelQuery.trim()}”</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="secret-edit-hint">
+                                  {(subFlow.models || []).length > 0
+                                    ? "Live models from this provider. Picking one switches to it."
+                                    : "No live list from this provider. Type a model name to use it."}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {subError && (
                           <div className="secret-edit-hint" style={{ color: "var(--fault)", fontWeight: 600 }}>{subError}</div>
                         )}
@@ -7494,13 +7549,13 @@ contextLimit: p.context_limit || 0,
                           )}
                           {subFlow && subFlow.signed_in && !subFlow.active && (
                             <button type="button" className="sheet-save" disabled={subBusy}
-                              onClick={() => subAction("activate")}>
+                              onClick={() => { if (subFlow.needs_model) { setSubModelOpen(true); } else { subAction("activate"); } }}>
                               Set active
                             </button>
                           )}
                           {subSheet.id === "opencode" && subFlow && !subFlow.signed_in && !subFlow.active && (
                             <button type="button" className="sheet-cancel" disabled={subBusy}
-                              onClick={() => subAction("activate")}>
+                              onClick={() => { if (subFlow.needs_model) { setSubModelOpen(true); } else { subAction("activate"); } }}>
                               Use free tier
                             </button>
                           )}

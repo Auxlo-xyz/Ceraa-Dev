@@ -102,7 +102,7 @@ func TestBuddyLoginSuccessActivates(t *testing.T) {
 	if got := providers.active(); got != "workbuddy" {
 		t.Errorf("active = %q after a successful owned login; want workbuddy", got)
 	}
-	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "Signed in") {
+	if joined := strings.Join(seen.snapshot(), "\n"); !strings.Contains(joined, "Using WorkBuddy with model") {
 		t.Errorf("no activation confirmation; notified:\n%v", seen.snapshot())
 	}
 	if _, ok := buddyFlowOwnerOf("flow-1"); ok {

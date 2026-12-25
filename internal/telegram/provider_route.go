@@ -25,6 +25,7 @@ const (
 	providerRouteActivate
 	providerRouteModels
 	providerRoutePickModel
+	providerRouteManualModel
 	providerRouteRelogin
 )
 
@@ -93,6 +94,8 @@ func routeProviderCallback(data string) (providerID string, kind providerRouteKi
 			}
 		}
 		return providerID, providerRouteModels, tier + ":" + strconv.Itoa(page)
+	case tail == "model_manual":
+		return providerID, providerRouteManualModel, ""
 	case tail == "relogin":
 		if !isSwitchable(providerID) {
 			return "", providerRouteNone, ""
